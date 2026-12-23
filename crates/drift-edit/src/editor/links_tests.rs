@@ -7,7 +7,7 @@ use drift_core::{
 };
 use drift_geom::links::{Broken, Names, point_source, regenerate, source_place};
 
-use crate::editor::Editor;
+use crate::editor::{EditError, Editor};
 
 fn v(x: f64, y: f64) -> DVec2 {
     DVec2::new(x, y)
@@ -345,19 +345,23 @@ fn a_links_guide_is_held_and_its_view_undoes_alone() {
 
 // ----- Following an edit (design note §6.1 and §5.3) ---------------------------------------------
 
-/// A source point and its guide's place, for each link of a drawing.
+/// Every guide is at its source to the bit, or its source can't be found, and it is broken for
+/// that. (Whether one is broken for anything else, a test asks for itself.)
 fn guides_follow(ed: &Editor) {
     let names = Names::of(&ed.doc);
     for (id, l) in ed.doc.links() {
         let made = l.made.expect("a guide");
-        if ed.broken_links().contains_key(&id) {
-            continue;
+        let why = ed.broken_links().get(&id);
+        match drift_geom::links::wanted(&ed.doc, &names, l) {
+            Ok(ends) => {
+                assert_eq!(why, None, "{id}");
+                assert!(
+                    drift_geom::links::in_place(&ed.doc, made, ends, true),
+                    "{id} isn't at its source"
+                );
+            }
+            Err(e) => assert_eq!(why, Some(&e), "{id}"),
         }
-        let ends = drift_geom::links::wanted(&ed.doc, &names, l).expect("a source");
-        assert!(
-            drift_geom::links::in_place(&ed.doc, made, ends, true),
-            "{id} isn't at its source"
-        );
     }
 }
 
@@ -650,7 +654,7 @@ fn a_view_follows_edges_and_offsets() {
     assert!(ed.broken_links().is_empty());
 }
 
-/// Moving a view's end moves its guides, and what is drawn on them; moving its mark doesn't.
+/// Moving a view's end moves its guides, and what is drawn on them.
 #[test]
 fn a_moved_view_takes_its_guides_along() {
     let mut s = span();
@@ -942,6 +946,365 @@ fn an_edit_that_would_take_locked_geometry_along_is_undone() {
     assert_eq!(bits(&s.ed), was);
 }
 
+/// Two plan sources on walls' corners, an offset's corners or a chain: a variable that sizes
+/// them and what is drawn on their guides is solved only when those have moved.
+#[test]
+fn a_variable_of_what_is_generated_and_its_view_changes_both() {
+    use drift_core::units::Kind;
+    for walls in [true, false] {
+        let mut ed = Editor::default();
+        ed.prefs.auto_relations = false;
+        let w = ed.add_variable("w", "1000", Kind::Length).unwrap();
+        let ends = if walls {
+            let id = wall(&mut ed, &[v(0.0, 0.0), v(1000.0, 0.0)], false);
+            let curve = ed.wall_curves(id)[0];
+            let [a, b] = ed.doc.get(curve).unwrap().kind.ends().unwrap();
+            [curve, a, b]
+        } else {
+            line(&mut ed, v(0.0, 0.0), v(1000.0, 0.0))
+        };
+        let at = v(0.0, 0.0);
+        ed.add_constraints("Fix", &[Constraint::Fix { point: ends[1], at }])
+            .unwrap();
+        ed.add_constraints("Level", &[Constraint::Horizontal { line: ends[0] }])
+            .unwrap();
+        let [_, a, b] = ends;
+        size_by(
+            &mut ed,
+            Constraint::Distance {
+                a,
+                b,
+                value: 1000.0,
+            },
+            "w",
+        );
+        let from = if walls {
+            sources(&ed, &[v(0.0, -50.0), v(1000.0, -50.0)])
+        } else {
+            ed.offset(ends[0], 200.0, v(500.0, 200.0)).unwrap();
+            let offset = ed.doc.offsets().next().unwrap().0;
+            [a, b]
+                .map(|at| LinkSource::OffsetVertex {
+                    offset,
+                    at,
+                    leaving: true,
+                })
+                .to_vec()
+        };
+        let guides = link(&mut ed, view(), &from);
+        let brace = line(&mut ed, v(0.0, -3000.0), v(1000.0, -2250.0));
+        for (p, g) in [(brace[1], guides[0]), (brace[2], guides[1])] {
+            ed.add_constraints("On", &[on(p, g)]).unwrap();
+        }
+        let long = Constraint::Distance {
+            a: brace[1],
+            b: brace[2],
+            value: 1250.0,
+        };
+        size_by(&mut ed, long, "w*1.25");
+        for size in [500.0, 2000.0] {
+            step(&mut ed, |ed| {
+                ed.set_variable(w, &size.to_string())
+                    .unwrap_or_else(|e| panic!("walls {walls}, {size}: {e}"));
+            });
+            let [a, b] = [brace[1], brace[2]].map(|p| ed.doc.point(p).unwrap());
+            assert!(near(b.x - a.x, size) && near(a.distance(b), 1.25 * size));
+        }
+    }
+}
+
+/// The same through a chain: what the second view follows is itself solved in this edit.
+#[test]
+fn a_variable_of_two_views_in_a_chain_changes_both() {
+    let mut s = span();
+    let w =
+        s.ed.add_variable("w", "1000", drift_core::units::Kind::Length)
+            .unwrap();
+    // On the first guide alone, with a length of its own; and across the guides of that.
+    let first = line(&mut s.ed, v(500.0, -2500.0), v(1500.0, -2500.0));
+    s.ed.add_constraints("On", &[on(first[1], s.guides[0])])
+        .unwrap();
+    s.ed.add_constraints("Level", &[Constraint::Horizontal { line: first[0] }])
+        .unwrap();
+    let size = |l: [EntityId; 3]| Constraint::Distance {
+        a: l[1],
+        b: l[2],
+        value: 1000.0,
+    };
+    size_by(&mut s.ed, size(first), "w");
+    let mut second = view();
+    second.to = ViewPlace::new(v(0.0, -9000.0), DVec2::X).unwrap();
+    let ends = [first[1], first[2]].map(LinkSource::Point);
+    let guides = link(&mut s.ed, second, &ends);
+    let brace = line(&mut s.ed, v(500.0, -8000.0), v(1500.0, -7250.0));
+    s.ed.add_constraints("On", &[on(brace[1], guides[0])])
+        .unwrap();
+    s.ed.add_constraints("On", &[on(brace[2], guides[1])])
+        .unwrap();
+    let across = Constraint::Distance {
+        a: brace[1],
+        b: brace[2],
+        value: 1250.0,
+    };
+    size_by(&mut s.ed, across, "w*1.25");
+    step(&mut s.ed, |ed| ed.set_variable(w, "1700").unwrap());
+    let [a, b] = [brace[1], brace[2]].map(|p| s.ed.doc.point(p).unwrap());
+    assert!(near(b.x - a.x, 1700.0) && near(a.distance(b), 2125.0));
+}
+
+/// What can't follow takes no edit that would do nothing: a size it can't have is refused, by
+/// whatever sets it; one it can have frees it.
+#[test]
+fn a_held_target_refuses_a_size_it_cant_take() {
+    use drift_core::units::Kind;
+    let mut s = span();
+    hold_sill(&mut s);
+    let size = s.ed.doc.constraints();
+    let size = size
+        .filter(|(_, c)| matches!(c, Constraint::Distance { .. }))
+        .map(|(id, _)| id)
+        .next()
+        .unwrap();
+    let w = s.ed.add_variable("w", "1000", Kind::Length).unwrap();
+    s.ed.doc.begin();
+    s.ed.doc.set_expression(size, Some("w".into()));
+    assert!(s.ed.commit("Link"));
+    let end = s.plan[2];
+    set_point(&mut s.ed, end, v(1800.0, 300.0));
+    let was = bits(&s.ed);
+    assert_eq!(s.ed.set_variable(w, "1100"), Err(EditError::Conflict));
+    assert_eq!(bits(&s.ed), was);
+    let depth = s.ed.history.undo_depth();
+    let post = Constraint::VerticalDistance {
+        a: s.sill[1],
+        b: s.sill[2],
+        value: 70.0,
+    };
+    assert!(s.ed.add_dimension(post, None).is_err());
+    assert_eq!(bits(&s.ed), was);
+    assert_eq!(s.ed.history.undo_depth(), depth);
+    step(&mut s.ed, |ed| ed.set_variable(w, "1300").unwrap());
+    assert!(near(x(&s.ed, s.sill[2]), 1800.0));
+}
+
+/// Something locked on a guide stays when it moves; what is joined to that still follows, if
+/// it can.
+#[test]
+fn a_locked_neighbour_on_a_guide_stops_nothing() {
+    let mut s = span();
+    let ground = line(&mut s.ed, v(1500.0, -3500.0), v(3000.0, -3500.0));
+    s.ed.add_constraints("On", &[on(ground[1], s.guides[1])])
+        .unwrap();
+    s.ed.doc.begin();
+    let top = s.ed.doc.add_point(v(1500.0, -2800.0));
+    s.ed.doc.add_line(ground[1], top).unwrap();
+    s.ed.doc.add_constraint(on(top, s.guides[1])).unwrap();
+    let locked = s.ed.doc.add_layer(drift_core::Layer::new("Ground"));
+    s.ed.doc.set_entity_layer(ground[0], locked).unwrap();
+    assert!(s.ed.commit("Post"));
+    s.ed.doc.begin();
+    let mut layer = s.ed.doc.layer(locked).unwrap().clone();
+    layer.locked = true;
+    s.ed.doc.set_layer(locked, layer);
+    assert!(s.ed.commit("Lock"));
+    let end = s.plan[2];
+    for to in [1800.0, 1650.0] {
+        step(&mut s.ed, |ed| set_point(ed, end, v(to, 300.0)));
+        assert_eq!(s.ed.out.notice, None);
+        assert!(near(x(&s.ed, top), to) && near(x(&s.ed, s.sill[2]), to));
+        assert!(near(x(&s.ed, ground[1]), 1500.0));
+    }
+}
+
+/// A source joined to its own offset is no tie: no guide is in it.
+#[test]
+fn a_source_joined_to_its_own_offset_is_no_tie() {
+    let mut s = span();
+    s.ed.offset(s.plan[0], 200.0, v(1000.0, 500.0))
+        .expect("offset");
+    let (_, o) = s.ed.doc.offsets().next().unwrap();
+    let mut made = o.made.points.values().copied();
+    let corner = made.find(|p| near(x(&s.ed, *p), 500.0)).unwrap();
+    s.ed.doc.begin();
+    let start = s.plan[1];
+    s.ed.doc.add_line(start, corner).unwrap();
+    assert!(s.ed.commit("Cap"), "{:?}", s.ed.out.notice);
+    let end = s.plan[2];
+    step(&mut s.ed, |ed| set_point(ed, end, v(1900.0, 300.0)));
+    assert!(near(x(&s.ed, s.sill[2]), 1900.0));
+}
+
+/// What is drawn on a guide from an offset arc's end, the arc's own centre held by something
+/// locked.
+#[test]
+fn a_target_joined_to_an_offset_arc_is_solved_apart() {
+    let mut s = span();
+    s.ed.doc.begin();
+    let [c, a, b] =
+        [v(3000.0, -2000.0), v(3300.0, -2000.0), v(3000.0, -1700.0)].map(|p| s.ed.doc.add_point(p));
+    let arc = s.ed.doc.add_arc(c, a, b).unwrap();
+    assert!(s.ed.commit("Arc"));
+    s.ed.offset(arc, 100.0, v(3400.0, -2000.0)).expect("offset");
+    let (_, o) = s.ed.doc.offsets().next().unwrap();
+    let mut made = o.made.points.values().copied();
+    let corner = made.find(|p| near(x(&s.ed, *p), 3400.0)).unwrap();
+    s.ed.doc.begin();
+    let far = s.ed.doc.add_point(v(2900.0, -2600.0));
+    let axis = s.ed.doc.add_line(c, far).unwrap();
+    let locked = s.ed.doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Axes")
+    });
+    s.ed.doc.set_entity_layer(axis, locked).unwrap();
+    let end = s.ed.doc.add_point(v(1500.0, -2400.0));
+    s.ed.doc.add_line(corner, end).unwrap();
+    s.ed.doc.add_constraint(on(end, s.guides[1])).unwrap();
+    assert!(s.ed.commit("Line"), "{:?}", s.ed.out.notice);
+    let p = s.plan[2];
+    step(&mut s.ed, |ed| set_point(ed, p, v(1800.0, 300.0)));
+    assert!(near(x(&s.ed, end), 1800.0) && near(x(&s.ed, corner), 3400.0));
+}
+
+/// The two halves of the tie rule nothing else shows: a view can't follow what is drawn in it,
+/// though it be on another of its guides; and what no view follows may be joined to a target.
+#[test]
+fn ties_are_judged_by_view() {
+    let mut s = span();
+    let (z, _) = s.ed.doc.linked_views().next().unwrap();
+    s.ed.doc.begin();
+    let into_itself = Link::new(z, LinkSource::Point(s.sill[2]));
+    s.ed.doc.add_link(into_itself).unwrap();
+    assert!(!s.ed.commit("Project"));
+    let said = s.ed.out.notice.take().unwrap_or_default();
+    assert!(said.contains("tie the plan"), "{said}");
+    let free = line(&mut s.ed, v(1500.0, -900.0), v(2500.0, -900.0));
+    let above = Constraint::HorizontalDistance {
+        a: s.sill[2],
+        b: free[2],
+        value: 1000.0,
+    };
+    s.ed.add_dimension(above, None).unwrap();
+    let end = s.plan[2];
+    step(&mut s.ed, |ed| set_point(ed, end, v(1800.0, 300.0)));
+    assert!(near(x(&s.ed, free[2]), 2800.0));
+}
+
+/// A tie already in a file: that view's guides stay, broken, and everything else goes on,
+/// what is on its guides and a sound view's too.
+#[test]
+fn a_tie_in_a_file_breaks_its_view_alone() {
+    let s = span();
+    let mut doc = s.ed.doc.clone();
+    let mut second = view();
+    second.to = ViewPlace::new(v(0.0, -9000.0), DVec2::X).unwrap();
+    let z = doc.add_linked_view(second).unwrap();
+    let y = doc
+        .add_link(Link::new(z, LinkSource::Point(s.sill[1])))
+        .unwrap();
+    regenerate(&mut doc);
+    let guide = doc.link(y).unwrap().made.unwrap();
+    // The sill's post stands on the guide that follows the sill.
+    let (foot, top) = (doc.add_point(v(500.0, -7000.0)), s.sill[1]);
+    doc.add_line(foot, top).unwrap();
+    doc.add_constraint(on(foot, guide.line)).unwrap();
+    let text = drift_io::save(&doc, &Default::default());
+    let mut ed = Editor::new(drift_io::load(&text).unwrap().0);
+    let tied = |ed: &Editor| ed.broken_links().get(&y) == Some(&Broken::Tied);
+    assert!(tied(&ed) && ed.broken_links().len() == 1);
+    let stays = ed.doc.shape(guide.line);
+    set_point(&mut ed, s.plan[2], v(1800.0, 300.0));
+    assert!(near(x(&ed, s.sill[2]), 1800.0), "the sound view's guide");
+    assert_eq!(ed.doc.shape(guide.line), stays);
+    // A view that only follows the tied one is no new tie.
+    let free = line(&mut ed, v(500.0, -8000.0), v(700.0, -8000.0));
+    let mut third = view();
+    third.to = ViewPlace::new(v(0.0, -20000.0), DVec2::X).unwrap();
+    link(&mut ed, third, &[LinkSource::Point(free[1])]);
+    ed.add_constraints("On", &[on(free[1], guide.line)])
+        .unwrap();
+    assert!(tied(&ed));
+}
+
+/// A corner filleted away is kept where its sides cross for the guide that follows it, as for
+/// a dimension; a trim leaves the other end its guide.
+#[test]
+fn a_filleted_or_trimmed_source_goes_on() {
+    let mut s = span();
+    let up = {
+        s.ed.doc.begin();
+        let top = s.ed.doc.add_point(v(1500.0, 1300.0));
+        let l = s.ed.doc.add_line(s.plan[2], top).unwrap();
+        assert!(s.ed.commit("Side"));
+        l
+    };
+    let (corner, base) = (s.plan[2], s.plan[0]);
+    step(&mut s.ed, |ed| {
+        ed.fillet(corner, 200.0).expect("a round");
+    });
+    assert!(s.ed.broken_links().is_empty());
+    assert!(near(x(&s.ed, s.sill[2]), 1500.0));
+    let _ = (up, base);
+}
+
+/// Refused for what is on a locked layer, a variable's edit says so.
+#[test]
+fn a_refused_variable_says_why() {
+    let mut s = span();
+    let w =
+        s.ed.add_variable("w", "1000", drift_core::units::Kind::Length)
+            .unwrap();
+    let [_, a, b] = s.plan;
+    let at = s.ed.doc.point(a).unwrap();
+    s.ed.add_constraints("Fix", &[Constraint::Fix { point: a, at }])
+        .unwrap();
+    size_by(
+        &mut s.ed,
+        Constraint::Distance {
+            a,
+            b,
+            value: 1000.0,
+        },
+        "w",
+    );
+    s.ed.offset(s.sill[0], 200.0, v(1000.0, -1800.0))
+        .expect("offset");
+    let (_, o) = s.ed.doc.offsets().next().unwrap();
+    let mut made = o.made.points.values().copied();
+    let corner = made.find(|p| near(x(&s.ed, *p), 1500.0)).unwrap();
+    s.ed.doc.begin();
+    let far = s.ed.doc.add_point(v(3000.0, -1000.0));
+    let l = s.ed.doc.add_line(corner, far).unwrap();
+    let locked = s.ed.doc.add_layer(drift_core::Layer {
+        locked: true,
+        ..drift_core::Layer::new("Fixed")
+    });
+    s.ed.doc.set_entity_layer(l, locked).unwrap();
+    assert!(s.ed.commit("Line"));
+    let why = s.ed.set_variable(w, "1200").unwrap_err().to_string();
+    assert!(why.contains("locked layer"), "{why}");
+}
+
+/// Sources that change sides: what is drawn across their guides goes over with them, level or
+/// not, and no further.
+#[test]
+fn what_is_across_two_guides_turns_over_with_them() {
+    for level in [true, false] {
+        let mut s = span();
+        if !level {
+            let flat = Constraint::Horizontal { line: s.sill[0] };
+            let ids = s.ed.doc.constraints().filter(|(_, c)| **c == flat);
+            let id = ids.map(|(id, _)| id).next().unwrap();
+            s.ed.doc.begin();
+            s.ed.doc.remove_constraint(id);
+            assert!(s.ed.commit("Delete"));
+        }
+        let end = s.plan[2];
+        step(&mut s.ed, |ed| set_point(ed, end, v(-1000.0, 300.0)));
+        let [a, b] = [s.sill[1], s.sill[2]].map(|p| s.ed.doc.point(p).unwrap());
+        assert!(a.distance(v(500.0, -2000.0)) < 1e-6 && b.distance(v(-1000.0, -2000.0)) < 1e-6);
+    }
+}
+
 // ----- Whatever is edited ------------------------------------------------------------------------
 
 mod props {
@@ -1110,14 +1473,45 @@ mod props {
             guides_follow(&ed);
             for (k, s) in sills.iter().enumerate() {
                 let shape = [s[1], s[2]].map(|p| now.get(&p).copied());
-                let met = ed
+                let at = [s[1], s[2]].map(|p| ed.doc.point(p).unwrap());
+                let guide = |g: usize| {
+                    let ends = ed.doc.defining_points([guides[g]]);
+                    x(&ed, ends.into_iter().next().unwrap())
+                };
+                let (from, to) = (guide(2 * k), guide(2 * k + 1));
+                let size = ed
                     .doc
                     .constraints_on(s[1])
-                    .chain(ed.doc.constraints_on(s[2]))
-                    .all(|c| !ed.analysis().conflicts.contains(&c));
-                let kept = shape == shapes[k];
+                    .find_map(|c| match ed.doc.constraint(c) {
+                        Some(Constraint::Distance { value, .. }) => Some(*value),
+                        _ => None,
+                    });
+                let met = near(at[0].x, from)
+                    && near(at[1].x, to)
+                    && size.is_none_or(|d| near(at[0].distance(at[1]), d));
+                // (Its ends are free to go up and down: only a size under the span is one it
+                // can't have.)
+                let can = size.is_none_or(|d| d > (to - from).abs() + 1e-3);
+                if size.is_none() && on_plan {
+                    let far = [0, 1].map(|i| {
+                        let was = shapes[k][i].unwrap();
+                        at[i].distance(v(f64::from_bits(was[0]), f64::from_bits(was[1])))
+                    });
+                    let went = far[0].max(far[1]);
+                    prop_assert!(went < 1300.0, "sill {} went {} after {:?}", k, went, e);
+                }
                 let dragged = matches!(e, Edit::Target(j, ..) if j % n == k);
-                prop_assert!(met || kept || dragged, "sill {} after {:?}", k, e);
+                let kept = shape == shapes[k] || dragged;
+                prop_assert!(
+                    met || (kept && !can),
+                    "sill {} {:?} across {} to {}, size {:?}, after {:?}",
+                    k,
+                    at,
+                    from,
+                    to,
+                    size,
+                    e
+                );
             }
         }
         while states.len() > 1 {

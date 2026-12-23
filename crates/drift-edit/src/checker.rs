@@ -399,7 +399,8 @@ impl Editor {
         self.refresh_driven();
         let was_broken = self.broken_links().clone();
         let followed = self.follow_links();
-        if tied || followed.refused || self.doc.locked_moved_in_transaction().is_some() {
+        let took_locked = followed.changed && self.doc.locked_moved_in_transaction().is_some();
+        if tied || followed.refused || took_locked {
             on_walls.truncate(before);
             self.doc.rollback();
             self.sync();

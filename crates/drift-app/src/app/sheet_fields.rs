@@ -36,8 +36,24 @@ pub(crate) struct FieldEdit {
 fn waits(field: SheetField) -> bool {
     matches!(
         field,
-        SheetField::Scale | SheetField::Paper | SheetField::ViewScale(_)
+        SheetField::Scale
+            | SheetField::Paper
+            | SheetField::ViewScale(_)
+            | SheetField::ViewNumber(_)
     )
+}
+
+/// Why a view can't have the number `typed`, as the status line says it.
+pub(crate) fn view_number_refusal(why: drift_core::ViewNumberError, typed: &str) -> String {
+    use drift_core::ViewNumberError as E;
+    match why {
+        E::Blank => "A view needs a number".to_owned(),
+        E::Long => format!(
+            "A view's number is at most {} characters",
+            drift_core::sheets::VIEW_NUMBER_LENGTH
+        ),
+        E::Taken => format!("Another view on this sheet is number {}", typed.trim()),
+    }
 }
 
 /// The text field open on the sheet, by its egui id.
@@ -69,6 +85,7 @@ fn name(field: SheetField) -> &'static str {
         SheetField::Revision(..) => "By",
         SheetField::ViewName(_) => "View name",
         SheetField::ViewScale(_) => "View scale",
+        SheetField::ViewNumber(_) => "View number",
     }
 }
 
@@ -101,7 +118,7 @@ impl DriftApp {
             Some((_, crate::app::sheets_ui::ViewGrip::Move))
                 if matches!(
                     spot.field,
-                    SheetField::ViewName(_) | SheetField::ViewScale(_)
+                    SheetField::ViewName(_) | SheetField::ViewScale(_) | SheetField::ViewNumber(_)
                 ) =>
             {
                 None
@@ -166,6 +183,9 @@ impl DriftApp {
             }),
             SheetField::ViewName(i) => views.get(i).map_or_else(String::new, |v| v.name.clone()),
             SheetField::ViewScale(i) => scale(views.get(i)),
+            SheetField::ViewNumber(i) => {
+                views.get(i).map_or_else(String::new, |v| v.number.clone())
+            }
         }
     }
 
@@ -238,6 +258,14 @@ impl DriftApp {
             }
             SheetField::Scale => rescale(&mut views, None)?,
             SheetField::ViewScale(i) => rescale(&mut views, Some(i))?,
+            SheetField::ViewNumber(i) => {
+                let number = sheet
+                    .checked_view_number(i, &text)
+                    .map_err(|e| view_number_refusal(e, &text))?;
+                if let Some(v) = views.get_mut(i) {
+                    v.number = number;
+                }
+            }
             SheetField::Paper => {
                 let typed = text.trim();
                 match drift_core::PaperSize::STANDARD
@@ -266,6 +294,7 @@ impl DriftApp {
                 SheetField::Scale | SheetField::ViewScale(_) => "View scale",
                 SheetField::Paper => "Edit sheet",
                 SheetField::ViewName(_) => "Rename view",
+                SheetField::ViewNumber(_) => "View number",
                 _ => "Edit sheet text",
             }
         };

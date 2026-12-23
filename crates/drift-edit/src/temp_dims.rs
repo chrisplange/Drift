@@ -1817,7 +1817,7 @@ mod tests {
     fn a_typed_radius_on_one_end_of_a_slot_moves_it_by_about_the_change() {
         for equal in [false, true] {
             for how in 0..3 {
-                for wanted in [20.1, 21.0, 24.0, 30.0, 16.0] {
+                for wanted in [20.1, 21.0, 24.0, 30.0, 16.0, 45.0, 60.0] {
                     let what = format!("equal {equal}, way {how}, {wanted}");
                     let (ed, was, [first, second, c1, c2]) = typed_in_a_slot(equal, how, wanted);
                     let r = drift_solver::radius_of(&ed.doc, first).unwrap();
@@ -1851,8 +1851,11 @@ mod tests {
                             "{what}: the other centre moved {}",
                             moved(c2)
                         );
+                        // (#763: a large size typed slid the round 2.97 times the change (60:
+                        // 119 mm), under the four a small one is held to.)
+                        let limit = if change > 20.0 { 1.5 } else { 4.0 };
                         assert!(
-                            most <= 4.0 * change,
+                            most <= limit * change,
                             "{what}: a point moved {most}, {} times the change",
                             most / change
                         );

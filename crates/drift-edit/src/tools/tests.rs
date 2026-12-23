@@ -8985,6 +8985,77 @@ fn a_gap_between_circles_on_two_centre_points_holds_them_concentric() {
     );
 }
 
+/// Two centre points each fixed at the same spot are concentric already: the gap adds no
+/// Concentric the analysis would then list as redundant (#523). Nor where only a chain of
+/// other relations holds them.
+#[test]
+fn a_gap_adds_no_concentric_the_sketch_already_implies() {
+    for fixed_both in [true, false] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let (c1, c2) = (ed.doc.add_point(v(0.0, 0.0)), ed.doc.add_point(v(0.0, 0.0)));
+        let inner = ed.doc.add_circle(c1, 40.0).unwrap();
+        let outer = ed.doc.add_circle(c2, 65.0).unwrap();
+        ed.commit("Rings");
+        let fix = |point| Constraint::Fix {
+            point,
+            at: v(0.0, 0.0),
+        };
+        ed.add_constraints("Fix", &[fix(c1)]).unwrap();
+        if fixed_both {
+            ed.add_constraints("Fix", &[fix(c2)]).unwrap();
+        }
+        let gap = Constraint::RadialGap {
+            a: inner,
+            b: outer,
+            value: 25.0,
+        };
+        ed.add_constraints("Gap", &[gap]).unwrap();
+        let concentric = ed
+            .doc
+            .constraints()
+            .any(|(_, c)| matches!(c, Constraint::Concentric { .. }));
+        assert_eq!(concentric, !fixed_both);
+        assert!(ed.analysis().redundant.is_empty());
+        ed.undo();
+        assert!(
+            !ed.doc.constraints().any(|(_, c)| matches!(
+                c,
+                Constraint::RadialGap { .. } | Constraint::Concentric { .. }
+            )),
+            "one step"
+        );
+    }
+}
+
+/// A gap made a reference, its circles dragged past each other, then made driving again
+/// holds them as they are now, inner first: nothing moves (their sizes swapped: re-review
+/// of #521, #523).
+#[test]
+fn a_gap_made_driving_after_its_circles_crossed_holds_them_as_drawn() {
+    let (mut ed, inner, outer, gap) = ring(true, false);
+    ed.set_driven(gap, true).unwrap();
+    ed.doc.begin();
+    assert!(ed.drag_radius(inner, 80.0));
+    ed.commit("Drag");
+    ed.set_driven(gap, false).unwrap();
+    let r = (radius(&ed, inner), radius(&ed, outer));
+    assert!(
+        (r.0 - 80.0).abs() < 1e-8 && (r.1 - 65.0).abs() < 1e-8,
+        "{r:?}"
+    );
+    assert!(matches!(
+        ed.doc.constraint(gap),
+        Some(Constraint::RadialGap { a, b, value }) if *a == outer && *b == inner && (value - 15.0).abs() < 1e-8
+    ));
+    ed.set_dimension(gap, 20.0).unwrap();
+    assert!((radius(&ed, inner) - radius(&ed, outer) - 20.0).abs() < 1e-8);
+    ed.undo();
+    ed.undo();
+    assert!(ed.doc.is_driven(gap));
+    assert!(matches!(ed.doc.constraint(gap), Some(Constraint::RadialGap { a, .. }) if *a == inner));
+}
+
 /// A gap the drawing already has unmet (red, as a file can hold it) is the drawing's: it
 /// doesn't block every other edit (it did: an unrelated Horizontal was refused, Fable
 /// re-review of #521).

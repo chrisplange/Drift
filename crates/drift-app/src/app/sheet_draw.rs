@@ -188,16 +188,16 @@ impl PaperDraw {
     /// What to do next.
     fn hint(&self) -> &'static str {
         match (self.kind, self.points.len()) {
-            (PaperTool::Line, 0) => "Line on the sheet: click where it starts · Esc for Select",
+            (PaperTool::Line, 0) => "Line: click where it starts · Esc for Select",
             (PaperTool::Line, 1) => "Click the next point · Shift: 45° steps · Esc cancels",
             (PaperTool::Line, _) => {
                 "Click the next point, or the start to close · Enter or right-click finishes"
             }
-            (PaperTool::Rectangle, 0) => "Rectangle on the sheet: click a corner · Esc for Select",
+            (PaperTool::Rectangle, 0) => "Rectangle: click a corner · Esc for Select",
             (PaperTool::Rectangle, _) => "Click the opposite corner · Shift: a square",
-            (PaperTool::Circle, 0) => "Circle on the sheet: click its centre · Esc for Select",
+            (PaperTool::Circle, 0) => "Circle: click its centre · Esc for Select",
             (PaperTool::Circle, _) => "Click a point on the circle · Esc cancels",
-            (PaperTool::Arc, 0) => "Arc on the sheet: click its centre · Esc for Select",
+            (PaperTool::Arc, 0) => "Arc: click its centre · Esc for Select",
             (PaperTool::Arc, 1) => "Click where the arc starts · Esc cancels",
             (PaperTool::Arc, _) => "Click where the arc ends · Esc cancels",
         }
@@ -622,7 +622,7 @@ impl DriftApp {
             for p in &draft.points {
                 painter.circle_filled(map.to_screen(*p), 2.5, accent);
             }
-            Self::paint_sheet_hint(painter, rect, draft.hint());
+            // (Its step is in the status bar, and the toast says it is on the sheet.)
             return;
         }
         for at in self.paper_grips(&map) {

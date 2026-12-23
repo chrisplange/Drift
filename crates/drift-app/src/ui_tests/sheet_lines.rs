@@ -641,7 +641,7 @@ fn the_hint_says_a_line_is_drawn_on_the_sheet() {
     assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET), "as painted");
     // The status bar gives the tool's step, not the Select tool's.
     assert!(
-        h.query_by_label_contains("Line on the sheet: click where it starts")
+        h.query_by_label_contains("Line: click where it starts")
             .is_some()
     );
     assert!(

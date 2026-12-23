@@ -239,7 +239,7 @@ pub(crate) struct CopyDim {
     spot: Option<drift_core::LabelSpot>,
     note: Option<drift_core::DimNote>,
     shown: drift_core::Shown,
-    style: drift_core::StyleOverride,
+    pub(crate) style: drift_core::StyleOverride,
 }
 
 /// The dimensions on any of `copies`' geometry.

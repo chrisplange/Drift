@@ -23,6 +23,7 @@ pub mod expr;
 pub mod fonts;
 pub mod groups;
 pub mod layers;
+pub mod named_styles;
 pub mod offsets;
 pub mod openings;
 pub mod params;
@@ -64,6 +65,7 @@ pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
 pub use layers::{Appearance, Layer, LayerId, LineType, LineWeight, Rgb};
+pub use named_styles::{NamedStyle, NamedStyleError, StyleId};
 pub use offsets::{Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};
 pub use openings::{
     Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, SizeSetId, Symbol, WallFace,

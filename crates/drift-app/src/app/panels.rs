@@ -1507,6 +1507,7 @@ impl DriftApp {
              Dimensions follow their geometry.",
         );
         self.visibility_section(ui);
+        self.style_section(ui);
         self.array_panel(ui, ui.input(|i| i.time));
         true
     }

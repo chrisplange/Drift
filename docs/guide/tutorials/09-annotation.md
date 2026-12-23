@@ -266,6 +266,11 @@ turns blue and a reset arrow appears beside it. Everything you leave alone keeps
 the drawing, so a later change to the drawing's style still reaches it.
 
 - The reset arrow puts one setting back to the drawing's; **Reset all** puts them all back.
+- **Named style** gives it a set of these under a name. Type a name in that menu to make one from
+  how this looks, then pick it for others. A change of the style changes everything that follows
+  it, in the model and on sheets, except what you changed on one of them yourself. Change it in
+  **File → Drawing settings → Named styles**, or change one of its followers and press **Update
+  style**.
 - Text height (0.5 to 100 mm), arrows and arrow size, a dimension's extension gap and how
   far its lines run past, aligned text, zeros, dual units and colour can be overridden. The
   standard and the scale belong to the drawing.

@@ -1414,6 +1414,7 @@ impl DriftApp {
         };
         let through = scale_text(&self.drawing.editor.doc, &a);
         let draft = self.drawing.editor.doc.draft_style();
+        let styles = self.drawing.editor.doc.named_styles_shared();
         // Where each of a note's leaders goes, and what its row asked for.
         let goes: Vec<String> = match &a {
             SheetAnnotation::Note { leaders, .. } => {
@@ -1601,6 +1602,10 @@ impl DriftApp {
                     &StyleRows {
                         drawing: draft,
                         own: &[*look],
+                        styles: styles.clone(),
+                        for_notes: Some(true),
+                        notes: &[*style],
+                        of_style: false,
                         text_height: false,
                         arrows: false,
                         two_ends: false,
@@ -1693,6 +1698,10 @@ impl DriftApp {
                     &StyleRows {
                         drawing: draft,
                         own: &[*look],
+                        styles: styles.clone(),
+                        for_notes: Some(false),
+                        notes: &[],
+                        of_style: false,
                         text_height: true,
                         arrows: true,
                         two_ends: crate::app::drafting_ui::has_two_ends(measure),
@@ -1708,34 +1717,22 @@ impl DriftApp {
             SheetAnnotation::Line { shape, pen, ends } => {
                 let dark = ui.visuals().dark_mode;
                 crate::app::sheet_draw::line_rows(ui, shape.is_open(), &mut [(pen, ends)], dark);
-                style_change = crate::app::drafting_ui::StyleChange {
-                    edit: None,
-                    open_settings: false,
-                };
+                style_change = crate::app::drafting_ui::StyleChange::NONE;
             }
             SheetAnnotation::Cloud(c) => {
                 let doc = &self.drawing.editor.doc;
                 new_revision = crate::app::cloud_ui::cloud_rows(ui, doc, &mut [c]);
-                style_change = crate::app::drafting_ui::StyleChange {
-                    edit: None,
-                    open_settings: false,
-                };
+                style_change = crate::app::drafting_ui::StyleChange::NONE;
             }
             SheetAnnotation::Table(t) => {
                 let doc = &self.drawing.editor.doc;
                 crate::app::sheet_table_ui::table_rows(ui, doc, t, area, imperial);
-                style_change = crate::app::drafting_ui::StyleChange {
-                    edit: None,
-                    open_settings: false,
-                };
+                style_change = crate::app::drafting_ui::StyleChange::NONE;
             }
             SheetAnnotation::Symbol { what, angle, .. } => {
                 let doc = &self.drawing.editor.doc;
                 bar_view = symbol_rows(ui, doc, sheet, (what, angle), imperial);
-                style_change = crate::app::drafting_ui::StyleChange {
-                    edit: None,
-                    open_settings: false,
-                };
+                style_change = crate::app::drafting_ui::StyleChange::NONE;
             }
             SheetAnnotation::Region { fill, outline, .. } => {
                 self.sync_patterns();
@@ -1745,10 +1742,7 @@ impl DriftApp {
                     draft.scale,
                     &mut [(fill, outline)],
                 );
-                style_change = crate::app::drafting_ui::StyleChange {
-                    edit: None,
-                    open_settings: false,
-                };
+                style_change = crate::app::drafting_ui::StyleChange::NONE;
             }
         }
         theme::section(ui, "Arrange");
@@ -1788,6 +1782,10 @@ impl DriftApp {
         if let Some(leader) = aim {
             let now = ui.input(|i| i.time);
             self.aim_sheet_leader(sheet, id, leader, now);
+        }
+        if let Some(pick) = &style_change.pick {
+            let picked = [drift_edit::match_props::Annotated::Sheet(sheet, id)];
+            self.pick_named_style(ui.ctx(), &picked, pick);
         }
         if style_change.open_settings {
             self.open_drawing_settings(ui.ctx());

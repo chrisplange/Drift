@@ -237,6 +237,26 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             };
             assert_eq!(caption, want, "{}", at("a view's title"));
         }
+        // (53) Named styles, and a dimension that follows one.
+        let named: Vec<_> = doc
+            .named_styles()
+            .iter()
+            .map(|(i, s)| (*i, s.clone()))
+            .collect();
+        if version >= 53 {
+            let styles: Vec<_> = named.iter().map(|(_, s)| s.clone()).collect();
+            assert_eq!(styles, fixture_named_styles(), "{}", at("named styles"));
+            let look = first_sheet_dimension(&doc).1.look();
+            assert_eq!(look.named, Some(named[0].0), "{}", at("a followed style"));
+            assert_eq!(
+                look.text_height,
+                Some(2.5),
+                "{}",
+                at("a setting of its own")
+            );
+        } else {
+            assert!(named.is_empty(), "{}", at("named styles"));
+        }
         // (53) Marks in the model.
         let marks: Vec<Annotation> = doc
             .annotations()
@@ -974,6 +994,48 @@ fn write_current_fixture() {
     // It must open the same.
     let (doc, _) = drift_io::load(&text).unwrap();
     assert_eq!(doc, fixture_drawing());
+}
+
+/// The drawing's named styles (53).
+fn fixture_named_styles() -> [drift_core::NamedStyle; 2] {
+    use drift_core::{ArrowStyle, NamedStyle, NoteFrame, NoteStyle, StyleOverride};
+    [
+        NamedStyle {
+            name: "Clear sizes".into(),
+            look: StyleOverride {
+                arrow: Some(ArrowStyle::Tick),
+                arrow_far: Some(ArrowStyle::OpenDot),
+                ..Default::default()
+            },
+            note: None,
+        },
+        NamedStyle {
+            name: "Finishes".into(),
+            look: StyleOverride {
+                color: Some(None),
+                ..Default::default()
+            },
+            note: Some(NoteStyle {
+                frame: NoteFrame::Box,
+                bold: true,
+                height: Some(3.0),
+                ..Default::default()
+            }),
+        },
+    ]
+}
+
+/// The first dimension of the first sheet's own.
+fn first_sheet_dimension(
+    doc: &Document,
+) -> (drift_core::SheetAnnotationId, drift_core::SheetAnnotation) {
+    let sheet = doc.sheets().next().expect("the fixture's sheet").1;
+    let is = |a: &drift_core::SheetAnnotation| {
+        matches!(a, drift_core::SheetAnnotation::Dimension { .. })
+    };
+    let found = sheet.annotations.iter().find(|(_, a)| is(a));
+    let (id, a) = found.expect("its dimension");
+    (*id, a.clone())
 }
 
 /// The plan's title on its sheet (53).
@@ -1744,6 +1806,19 @@ fn fixture_drawing() -> Document {
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();
     doc.set_sheet(id, sheet);
+    // (53, last again) Named styles, one for dimensions that the sheet's first follows with a
+    // text height of its own, and one for notes that nothing does.
+    let [dims, notes] = fixture_named_styles();
+    let look = dims.look;
+    let dims = doc.add_named_style(dims).unwrap();
+    doc.add_named_style(notes).unwrap();
+    let (of, mut a) = first_sheet_dimension(&doc);
+    a.set_look(drift_core::StyleOverride {
+        named: Some(dims),
+        text_height: a.look().text_height,
+        ..look
+    });
+    doc.set_sheet_annotation(id, of, a).unwrap();
     // (53, last again) Marks in the model.
     for mark in fixture_marks(&doc) {
         doc.add_annotation(mark).unwrap();

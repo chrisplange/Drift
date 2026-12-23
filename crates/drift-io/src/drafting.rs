@@ -4,8 +4,9 @@
 use drift_core::{
     Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DVec2, DimNote, Document,
     DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch, LastShape, LayerId, Leader,
-    LeaderEnd, LeaderShape, LineWeight, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge,
-    Rgb, Shown, SlopeFormat, SpotKind, Standard, StyleOverride, TextAlign, Tolerance,
+    LeaderEnd, LeaderShape, LineWeight, MarkStyle, NamedStyle, NoteFrame, NoteStyle, OrdinateAxis,
+    OutlineEdge, Rgb, Shown, SlopeFormat, SpotKind, Standard, StyleId, StyleOverride, TextAlign,
+    Tolerance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1161,6 +1162,10 @@ pub(crate) struct StyleRecord {
     /// annotation's `style`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     of: String,
+    /// The named style it follows (an addition, #805): one the file doesn't have is passed
+    /// over, and the settings here stand as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text_height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1200,6 +1205,7 @@ pub(crate) fn override_record(r: AnnotationRef, s: &StyleOverride) -> StyleRecor
 pub(crate) fn look_record(of: String, s: &StyleOverride) -> StyleRecord {
     StyleRecord {
         of,
+        named: s.named.map(|id| id.to_string()),
         text_height: s.text_height,
         arrow: s.arrow.map(|a| a.key().to_owned()),
         arrow_far: s.arrow_far.map(|a| a.key().to_owned()),
@@ -1243,6 +1249,11 @@ pub(crate) fn parse_look(id: &str, r: StyleRecord) -> Result<StyleOverride, Load
         v => Ok(v),
     };
     Ok(StyleOverride {
+        named: r
+            .named
+            .as_deref()
+            .and_then(|n| parse_prefixed(n, 'y').ok())
+            .map(StyleId),
         text_height: size(r.text_height, "text_height", f64::MIN_POSITIVE)?,
         arrow: match &r.arrow {
             Some(a) => Some(ArrowStyle::parse(a).ok_or_else(|| bad("arrow"))?),
@@ -1275,6 +1286,77 @@ pub(crate) fn parse_look(id: &str, r: StyleRecord) -> Result<StyleOverride, Load
             Some(c) => Some(Some(Rgb::parse(c).ok_or_else(|| bad("color"))?)),
         },
     })
+}
+
+/// One of the drawing's named styles (an addition, #805).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct NamedStyleRecord {
+    id: String,
+    name: String,
+    /// What it sets over the drafting style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<StyleRecord>,
+    /// How a note's text is set: there for a style for notes, and only for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<NoteLookRecord>,
+}
+
+/// How a named style sets a note's text, spelled as a note's own is.
+#[derive(Debug, Serialize, Deserialize)]
+struct NoteLookRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    align: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frame: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    mask: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    italic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<f64>,
+}
+
+pub(crate) fn named_style_record((id, s): (&StyleId, &NamedStyle)) -> NamedStyleRecord {
+    NamedStyleRecord {
+        id: id.to_string(),
+        name: s.name.clone(),
+        look: (!s.look.is_empty()).then(|| look_record(String::new(), &s.look)),
+        note: s.note.map(|n| NoteLookRecord {
+            align: (n.align != TextAlign::Left).then(|| n.align.name().to_owned()),
+            frame: (n.frame != NoteFrame::None).then(|| n.frame.key().to_owned()),
+            mask: n.mask,
+            bold: n.bold,
+            italic: n.italic,
+            height: n.height,
+        }),
+    }
+}
+
+pub(crate) fn parse_named_style(r: NamedStyleRecord) -> Result<(StyleId, NamedStyle), LoadError> {
+    let id = StyleId(parse_prefixed(&r.id, 'y')?);
+    let look = match r.look {
+        Some(look) => parse_look(&r.id, look)?,
+        None => StyleOverride::default(),
+    };
+    let note = match r.note {
+        Some(n) => Some(NoteStyle {
+            mask: n.mask,
+            bold: n.bold,
+            italic: n.italic,
+            ..parse_note_style(
+                &r.id,
+                n.align.as_deref(),
+                None,
+                n.frame.as_deref(),
+                n.height,
+            )?
+        }),
+        None => None,
+    };
+    let name = r.name;
+    Ok((id, NamedStyle { name, look, note }))
 }
 
 /// The drafting style; written in full when it isn't the default.

@@ -1,0 +1,182 @@
+//! The drawing's named styles: picked in the Inspector, and listed, renamed, changed and
+//! deleted in Drawing settings.
+
+use drift_core::{NamedStyle, NoteStyle, StyleId, StyleOverride};
+use drift_edit::match_props::Annotated;
+use drift_edit::named_styles::StylePick;
+use eframe::egui;
+
+use crate::app::drafting_ui::{StyleRows, style_rows};
+use crate::*;
+
+impl DriftApp {
+    /// Do what was picked in the Inspector's menu of named styles. A name that can't be used
+    /// is said.
+    pub(crate) fn pick_named_style(
+        &mut self,
+        ctx: &egui::Context,
+        picked: &[Annotated],
+        pick: &StylePick,
+    ) {
+        if let Err(why) = self.drawing.editor.pick_named_style(picked, pick) {
+            let now = ctx.input(|i| i.time);
+            self.set_status(why.to_string(), true, now);
+        }
+    }
+
+    /// Drawing settings' list of named styles.
+    pub(crate) fn named_styles_section(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Named styles");
+        theme::hint(
+            ui,
+            "Pick one for a dimension or a note in the Inspector. A change here changes \
+             everything that follows it.",
+        );
+        let styles = self.drawing.editor.doc.named_styles_shared();
+        for (id, style) in styles.iter() {
+            ui.push_id(("named_style", id.0), |ui| {
+                self.named_style_entry(ui, *id, style);
+            });
+        }
+        let mut new = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("New dimension style").clicked() {
+                new = Some(false);
+            }
+            if ui.button("New note style").clicked() {
+                new = Some(true);
+            }
+        });
+        if let Some(notes) = new {
+            let doc = &mut self.drawing.editor.doc;
+            let name = if notes {
+                "Note style"
+            } else {
+                "Dimension style"
+            };
+            let style = NamedStyle {
+                name: doc.free_style_name(name, notes),
+                look: StyleOverride::default(),
+                note: notes.then(NoteStyle::default),
+            };
+            doc.begin();
+            let made = doc.add_named_style(style);
+            self.drawing.editor.commit("New style");
+            self.drawing.open_style = made.ok();
+        }
+    }
+
+    /// One style of the list: its name, which opens and shuts it, and what it sets.
+    fn named_style_entry(&mut self, ui: &mut egui::Ui, id: StyleId, was: &NamedStyle) {
+        let open = self.drawing.open_style == Some(id);
+        let kind = if was.for_notes() {
+            "notes"
+        } else {
+            "dimensions"
+        };
+        let uses = self.drawing.editor.doc.named_style_uses(id);
+        ui.horizontal(|ui| {
+            if ui.selectable_label(open, &was.name).clicked() {
+                self.drawing.open_style = (!open).then_some(id);
+            }
+            let used = format!("for {kind} \u{b7} used by {uses}");
+            ui.label(egui::RichText::new(used).small().weak());
+        });
+        if !open {
+            return;
+        }
+        let mut now = was.clone();
+        let mut renamed = false;
+        ui.indent("named_style_rows", |ui| {
+            renamed = self.style_name_row(ui, id, &mut now);
+            let doc = &self.drawing.editor.doc;
+            let (draft, unit) = (doc.draft_style(), doc.units().text_size_unit());
+            if let Some(note) = &mut now.note
+                && let Some(edit) =
+                    crate::app::sheet_inspector::note_rows(ui, &[*note], &draft, unit, false)
+            {
+                edit(note);
+            }
+            let notes = was.for_notes();
+            let change = style_rows(
+                ui,
+                &StyleRows {
+                    drawing: draft,
+                    own: &[was.look],
+                    styles: Default::default(),
+                    for_notes: None,
+                    notes: &[],
+                    of_style: true,
+                    text_height: !notes,
+                    arrows: !notes,
+                    two_ends: !notes,
+                    numbers: !notes,
+                    extension: !notes,
+                    unit,
+                },
+            );
+            if let Some(edit) = change.edit {
+                edit(&mut now.look);
+            }
+            if theme::danger_button(ui, "Delete style")
+                .on_hover_text("What follows it stays as it looks")
+                .clicked()
+            {
+                self.drawing.editor.doc.begin();
+                self.drawing.editor.doc.remove_named_style(id);
+                self.drawing.editor.commit("Delete style");
+                self.drawing.open_style = None;
+                now = was.clone();
+            }
+            ui.add_space(6.0);
+        });
+        if now == *was {
+            return;
+        }
+        self.drawing.editor.doc.begin();
+        match self.drawing.editor.doc.set_named_style(id, now) {
+            // A value dragged is one undo step.
+            Ok(()) if renamed => {
+                self.drawing.editor.commit("Rename style");
+            }
+            Ok(()) => {
+                let key = format!("named style {}", id.0);
+                self.commit_typing("Change style", Some(&key));
+            }
+            Err(why) => {
+                self.drawing.editor.doc.rollback();
+                let time = ui.input(|i| i.time);
+                self.set_status(why.to_string(), true, time);
+            }
+        }
+    }
+
+    /// A style's name, taken when the typing ends (Esc puts it back). True if it was changed.
+    fn style_name_row(&mut self, ui: &mut egui::Ui, id: StyleId, style: &mut NamedStyle) -> bool {
+        let typed = ui.id().with(("style_name", id.0));
+        let mut text = ui
+            .data(|d| d.get_temp::<String>(typed))
+            .unwrap_or_else(|| style.name.clone());
+        let mut done = false;
+        theme::row(ui, "Name", |ui| {
+            let field = theme::field(
+                ui,
+                egui::TextEdit::singleline(&mut text).desired_width(ui.available_width()),
+            );
+            field.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Style name")
+            });
+            if field.has_focus() {
+                ui.data_mut(|d| d.insert_temp(typed, text.clone()));
+            } else {
+                ui.data_mut(|d| d.remove::<String>(typed));
+                done = field.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
+            }
+        });
+        let changed = done && text.trim() != style.name;
+        if changed {
+            style.name = text;
+        }
+        changed
+    }
+}

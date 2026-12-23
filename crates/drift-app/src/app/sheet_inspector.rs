@@ -30,6 +30,18 @@ pub(crate) fn sheet_note_rows(
     draft: &DraftStyle,
     unit: TextSizeUnit,
 ) -> Option<NoteEdit> {
+    note_rows(ui, styles, draft, unit, true)
+}
+
+/// [`sheet_note_rows`], with the row for the width they wrap to only if `wrap` (a named style
+/// has none).
+pub(crate) fn note_rows(
+    ui: &mut egui::Ui,
+    styles: &[NoteStyle],
+    draft: &DraftStyle,
+    unit: TextSizeUnit,
+    wrap: bool,
+) -> Option<NoteEdit> {
     let first = *styles.first()?;
     let mut edit: Option<NoteEdit> = None;
     let mixed = |of: fn(&NoteStyle) -> bool| differ(styles.iter().map(of));
@@ -59,8 +71,7 @@ pub(crate) fn sheet_note_rows(
                 }
             });
             ui.end_row();
-            ui.label("Wrap");
-            ui.horizontal(|ui| {
+            let wrap_row = |ui: &mut egui::Ui, edit: &mut Option<NoteEdit>| {
                 let several = differ(styles.iter().map(|s| s.wrap));
                 // (A mixed tick is a dash; a click wraps them all.)
                 let mut wraps = first.wrap.is_some() && !several;
@@ -70,7 +81,7 @@ pub(crate) fn sheet_note_rows(
                     .on_hover_text("Wrap the text to a width")
                     .changed()
                 {
-                    edit = Some(Box::new(move |s| {
+                    *edit = Some(Box::new(move |s| {
                         s.wrap = wraps.then(|| s.wrap.unwrap_or(WRAP_START));
                     }));
                 }
@@ -86,10 +97,14 @@ pub(crate) fn sheet_note_rows(
                     .on_hover_text("The width on the paper its lines break at")
                     .changed()
                 {
-                    edit = Some(Box::new(move |s| s.wrap = Some(w)));
+                    *edit = Some(Box::new(move |s| s.wrap = Some(w)));
                 }
-            });
-            ui.end_row();
+            };
+            if wrap {
+                ui.label("Wrap");
+                ui.horizontal(|ui| wrap_row(ui, &mut edit));
+                ui.end_row();
+            }
             ui.label("Frame");
             let several = differ(styles.iter().map(|s| s.frame));
             egui::ComboBox::from_id_salt("sheet-note-frame")
@@ -522,16 +537,17 @@ impl DriftApp {
             .map(|(_, a)| a.look())
             .collect();
         let change = if own.is_empty() {
-            crate::app::drafting_ui::StyleChange {
-                edit: None,
-                open_settings: false,
-            }
+            crate::app::drafting_ui::StyleChange::NONE
         } else {
             style_rows(
                 ui,
                 &StyleRows {
                     drawing: draft,
                     own: &own,
+                    styles: doc.named_styles_shared(),
+                    for_notes: (notes || dimensions).then_some(notes),
+                    notes: &styles,
+                    of_style: false,
                     text_height: dimensions,
                     arrows: !notes,
                     two_ends: picked.iter().all(|(_, a)| {
@@ -589,6 +605,13 @@ impl DriftApp {
                 let ctx = ui.ctx().clone();
                 self.run_command(&ctx, command);
             }
+        }
+        if let Some(pick) = &change.pick {
+            let picked: Vec<_> = picked
+                .iter()
+                .map(|(id, _)| drift_edit::match_props::Annotated::Sheet(sheet, *id))
+                .collect();
+            self.pick_named_style(ui.ctx(), &picked, pick);
         }
         if change.open_settings {
             self.open_drawing_settings(ui.ctx());

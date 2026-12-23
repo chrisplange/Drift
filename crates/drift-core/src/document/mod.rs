@@ -40,6 +40,7 @@ mod grouping;
 mod issues;
 mod journal;
 mod layers;
+mod named_styles;
 mod offsets;
 mod settings;
 mod sheets;
@@ -95,6 +96,8 @@ pub struct Document {
     only_in: Shared<BTreeMap<crate::AnnotationRef, BTreeSet<ViewId>>>,
     /// Dimensions and annotations with settings of their own over the drawing's style.
     styles: Shared<BTreeMap<crate::AnnotationRef, crate::StyleOverride>>,
+    /// The styles they can follow, by name.
+    named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
     draft: DraftStyle,
     /// Hatch patterns imported from `.pat` files, as `.pat` text, so they travel with the file.
     patterns: Shared<String>,
@@ -342,6 +345,7 @@ impl PartialEq for Document {
             && self.shown == other.shown
             && self.only_in == other.only_in
             && self.styles == other.styles
+            && self.named_styles == other.named_styles
             && self.draft == other.draft
             && self.patterns == other.patterns
             && self.logo == other.logo
@@ -385,6 +389,7 @@ impl Default for Document {
             shown: BTreeMap::new().into(),
             only_in: BTreeMap::new().into(),
             styles: BTreeMap::new().into(),
+            named_styles: Shared::default(),
             draft: DraftStyle::default(),
             patterns: String::new().into(),
             logo: String::new().into(),
@@ -494,8 +499,8 @@ impl Document {
                 'v' | 'k' | 'm' | 'l' => self.next_param_id = self.next_param_id.max(next),
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
-                // revisions (`j`), and views (`w`, like walls).
-                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' => {
+                // revisions (`j`), named styles (`y`), and views (`w`, like walls).
+                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'y' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
                 'w' => {
@@ -533,6 +538,7 @@ impl Document {
             'g' => self.group(GroupId(n)).is_some(),
             'p' => self.path(PathId(n)).is_some(),
             's' => self.sheet(SheetId(n)).is_some(),
+            'y' => self.named_style(crate::StyleId(n)).is_some(),
             'j' => self.issue(crate::IssueId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),
             'u' => self.underlay(UnderlayId(n)).is_some(),

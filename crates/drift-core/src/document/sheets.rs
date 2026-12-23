@@ -96,6 +96,7 @@ impl Document {
     /// the list says. Returns whether anything changed.
     pub fn settle_sheet(&self, sheet: &mut Sheet) -> bool {
         let revisions = self.settle_revisions(sheet);
+        self.settle_looks(sheet);
         sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions
     }
 

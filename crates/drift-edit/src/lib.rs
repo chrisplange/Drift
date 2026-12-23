@@ -50,6 +50,7 @@ pub mod library;
 pub mod match_props;
 pub mod measure;
 pub mod modify;
+pub mod named_styles;
 pub mod objects;
 pub mod offsets;
 #[cfg(test)]

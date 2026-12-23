@@ -4333,6 +4333,7 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
 
 #[test]
 fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
+    use crate::agent::raster::Ground;
     use crate::app::sheets_ui::PngMode;
     let Some(mut h) = harness() else { return };
     h.get_by_label("File").click();
@@ -4353,7 +4354,7 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     assert!(prompt.whole_drawing && prompt.selection.is_none());
     assert!(h.query_by_label("Selection").is_some());
     assert_eq!(h.state().png_mode, PngMode::Auto);
-    assert!(h.query_by_label("White background").is_some());
+    assert!(h.query_by_label("White").is_some());
     assert!(h.query_by_label_contains(" px at ").is_some());
     save_png("drift_ui_export_png_dialog.png", &mut h);
     let painter = h.ctx.layer_painter(egui::LayerId::background());
@@ -4402,9 +4403,14 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     h.get_by_label("Width").click();
     h.run();
     assert_eq!(h.state().png_mode, PngMode::Width);
-    h.get_by_label("White background").click();
+    h.get_by_label("Clear, white ink").click();
     h.run();
-    assert!(h.state().png_white);
+    h.run();
+    assert_eq!(h.state().png_ground, Ground::WhiteInk);
+    save_png("drift_ui_export_png_white_ink.png", &mut h);
+    h.get_by_label("White").click();
+    h.run();
+    assert_eq!(h.state().png_ground, Ground::White);
     let bytes = h
         .state_mut()
         .png_bytes(&painter, true)

@@ -3679,7 +3679,7 @@ fn a_fill_hidden_under_a_piece_is_warned_of() {
 #[test]
 #[ignore = "pictures to look at"]
 fn sketched_plan_pictures() {
-    use crate::agent::raster::{PngSize, model_png, preview};
+    use crate::agent::raster::{Ground, PngSize, model_png, preview};
     use crate::agent::sketch::SketchStyle;
     let mut s = Session::new();
     run(&mut s, include_str!("plans/cottage.txt"));
@@ -3697,11 +3697,13 @@ fn sketched_plan_pictures() {
         ("watercolour", Some(SketchStyle::WATERCOLOUR)),
     ] {
         let t = std::time::Instant::now();
-        let png = model_png(&d, n, PngSize::Width(3000), false, style).unwrap();
+        let png = model_png(&d, n, PngSize::Width(3000), Ground::Clear, style).unwrap();
         let export = t.elapsed();
         let t = std::time::Instant::now();
-        preview(&d, n, drift_core::DVec2::new(880.0, 560.0), style).unwrap();
+        preview(&d, n, drift_core::DVec2::new(880.0, 560.0), false, style).unwrap();
         eprintln!("{name}: export {export:?}, preview {:?}", t.elapsed());
         std::fs::write(dir.join(format!("sketch_{name}.png")), png).unwrap();
+        let png = model_png(&d, n, PngSize::Width(3000), Ground::WhiteInk, style).unwrap();
+        std::fs::write(dir.join(format!("sketch_{name}_white.png")), png).unwrap();
     }
 }

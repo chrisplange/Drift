@@ -7,6 +7,17 @@ use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform,
 };
 
+/// What a picture export is on, and so what it is drawn with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Ground {
+    /// Nothing, in the drawing's own colours.
+    #[default]
+    Clear,
+    White,
+    /// Nothing, all in white ink: to go on something dark.
+    WhiteInk,
+}
+
 /// A picture of a page: page millimetres (y up, from the lower left) onto pixels.
 pub(crate) struct Canvas {
     pub pixmap: Pixmap,
@@ -17,6 +28,8 @@ pub(crate) struct Canvas {
     /// No paper: masks clear to transparent instead of painting white.
     transparent: bool,
     page_height: f64,
+    /// Drawn in white, as strongly as each colour shows on paper.
+    white_ink: bool,
     /// Clear pixels between the picture's edges and the page.
     inset: f64,
 }
@@ -46,6 +59,7 @@ impl Canvas {
             transparent: false,
             page_height: page_size.y,
             inset: 0.0,
+            white_ink: false,
         })
     }
 
@@ -59,7 +73,18 @@ impl Canvas {
             transparent: true,
             page_height: page_size.y,
             inset: 0.0,
+            white_ink: false,
         })
+    }
+
+    /// What a colour of the drawing is drawn with.
+    fn ink(&self, c: Rgb, alpha: f64) -> Paint<'static> {
+        if self.white_ink {
+            let (_, much) = super::sketch::off_paper(c);
+            paint(super::sketch::WHITE, alpha * much)
+        } else {
+            paint(c, alpha)
+        }
     }
 
     /// Wipe rings back to clear (a mask with no paper behind it).
@@ -169,8 +194,13 @@ impl Canvas {
             dash: dash.and_then(|d| StrokeDash::new(d, 0.0)),
             ..Stroke::default()
         };
-        self.pixmap
-            .stroke_path(&path, &paint(c, 1.0), &stroke, Transform::identity(), None);
+        self.pixmap.stroke_path(
+            &path,
+            &self.ink(c, 1.0),
+            &stroke,
+            Transform::identity(),
+            None,
+        );
     }
 
     /// Rings filled even–odd (holes inside outlines).
@@ -186,9 +216,22 @@ impl Canvas {
             b.close();
         }
         if let Some(path) = b.finish() {
-            self.pixmap
-                .fill_path(&path, &paint(c, alpha), rule, Transform::identity(), None);
+            self.pixmap.fill_path(
+                &path,
+                &self.ink(c, alpha),
+                rule,
+                Transform::identity(),
+                None,
+            );
         }
+    }
+
+    /// An area in its colour, hiding what is under it (white ink doesn't by itself).
+    fn area(&mut self, rings: &[Vec<DVec2>], c: Rgb) {
+        if self.white_ink {
+            self.erase(rings);
+        }
+        self.fill(rings, c, 1.0, FillRule::EvenOdd);
     }
 
     /// A round dot `radius` pixels across.
@@ -197,7 +240,7 @@ impl Canvas {
         if let Some(path) = PathBuilder::from_circle(x, y, radius) {
             self.pixmap.fill_path(
                 &path,
-                &paint(c, 1.0),
+                &self.ink(c, 1.0),
                 FillRule::Winding,
                 Transform::identity(),
                 None,
@@ -495,7 +538,7 @@ fn draw(
             inset: canvas.inset,
             height: canvas.page_height * paper,
         };
-        Hand::new(style, frame, &d)
+        Hand::new(style, frame, &d, canvas.white_ink)
     });
     let lts = if d.line_type_scale > 0.0 {
         d.line_type_scale
@@ -539,7 +582,7 @@ fn draw(
         if let Prim::Fill { rings, .. } = &it.prim {
             match &mut hand {
                 Some(hand) => hand.fill(&mut canvas.pixmap, rings, it.pen.color),
-                None => canvas.fill(rings, it.pen.color, 1.0, FillRule::EvenOdd),
+                None => canvas.area(rings, it.pen.color),
             }
         }
     }
@@ -572,7 +615,7 @@ fn draw(
                 } else {
                     it.pen.color
                 };
-                canvas.fill(rings, c, 1.0, FillRule::EvenOdd);
+                canvas.area(rings, c);
             }
             Prim::Text { .. } => draw_text(canvas, hand.as_mut(), it, None),
             Prim::Insert { .. } => {}
@@ -800,6 +843,7 @@ fn draw_cropped(
     d: &Drawing,
     n: f64,
     pen_k: f64,
+    white_ink: bool,
     sketch: Option<SketchStyle>,
 ) -> Result<Pixmap, String> {
     let k = pen_k / n;
@@ -812,22 +856,23 @@ fn draw_cropped(
     let mut canvas = Canvas::clear(w, h, size, pen_k).ok_or("the picture is too big")?;
     canvas.k = k;
     canvas.inset = inset;
+    canvas.white_ink = white_ink;
     draw(&mut canvas, d, |_| {}, sketch);
     crop(&canvas.pixmap, PAD_PX).ok_or_else(|| "nothing to draw".into())
 }
 
 /// A model page (`d`, at 1 : 1 with its annotations and line types sized for 1 : `n`) as a
 /// PNG for slides and Canva, as it prints at 1 : `n` at the `size` asked for: cropped to
-/// what's drawn, on a clear background or (with `white`) on white, with its pixels per inch
+/// what's drawn, on the `ground` asked for, with its pixels per inch
 /// written in it. A width or height asked for is the picture's own, exactly.
 pub(crate) fn model_png(
     d: &Drawing,
     n: f64,
     size: PngSize,
-    white: bool,
+    ground: Ground,
     sketch: Option<SketchStyle>,
 ) -> Result<Vec<u8>, String> {
-    let (pixmap, ppi) = model_picture(d, n, size, white, sketch)?;
+    let (pixmap, ppi) = model_picture(d, n, size, ground, sketch)?;
     let png = pixmap.encode_png().map_err(|e| e.to_string())?;
     Ok(with_ppi(png, ppi))
 }
@@ -837,12 +882,13 @@ pub(crate) fn model_picture(
     d: &Drawing,
     n: f64,
     size: PngSize,
-    white: bool,
+    ground: Ground,
     sketch: Option<SketchStyle>,
 ) -> Result<(Pixmap, f64), String> {
     let n = if n > 0.0 { n } else { 1.0 };
+    let white_ink = ground == Ground::WhiteInk;
     let plan = png_plan(d, n, size).ok_or("nothing to draw")?;
-    let mut pixmap = draw_cropped(d, n, plan.pen_k, sketch)?;
+    let mut pixmap = draw_cropped(d, n, plan.pen_k, white_ink, sketch)?;
     let mut ppi = plan.ppi();
     // An exact width or height: what's drawn measured, drawn again to fit, then set in a
     // picture of just that size.
@@ -855,7 +901,7 @@ pub(crate) fn model_picture(
         let pad = 2 * PAD_PX;
         if got != want && got > pad && want > pad {
             let k = plan.pen_k * f64::from(want - pad) / f64::from(got - pad);
-            pixmap = draw_cropped(d, n, k, sketch)?;
+            pixmap = draw_cropped(d, n, k, white_ink, sketch)?;
             ppi = k * INCH;
         }
         let (w, h) = match size {
@@ -875,7 +921,7 @@ pub(crate) fn model_picture(
         );
         pixmap = exact;
     }
-    if white {
+    if ground == Ground::White {
         let mut paper = Pixmap::new(pixmap.width(), pixmap.height()).ok_or("too big")?;
         paper.fill(Color::WHITE);
         paper.draw_pixmap(
@@ -897,6 +943,7 @@ pub(crate) fn preview(
     d: &Drawing,
     n: f64,
     most: DVec2,
+    white_ink: bool,
     sketch: Option<SketchStyle>,
 ) -> Result<Pixmap, String> {
     let n = if n > 0.0 { n } else { 1.0 };
@@ -905,7 +952,7 @@ pub(crate) fn preview(
     if page.min_element() <= 0.0 {
         return Err("nothing to draw".into());
     }
-    draw_cropped(d, n, (most / page).min_element(), sketch)
+    draw_cropped(d, n, (most / page).min_element(), white_ink, sketch)
 }
 
 /// A picture's pixels as straight (not premultiplied) RGBA bytes, for the clipboard.
@@ -1051,7 +1098,7 @@ mod tests {
             ..SketchStyle::default()
         };
         for sketch in [None, Some(ruled)] {
-            let pixmap = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), sketch).unwrap();
+            let pixmap = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), false, sketch).unwrap();
             // (Cropped to the lines: 100 mm across, the top one 25 above the bottom one.)
             let k = f64::from(pixmap.width() - 2 * PAD_PX) / 100.0;
             let ink = |x: f64, y: f64| {
@@ -1096,12 +1143,44 @@ mod tests {
         });
         text.layer = crate::output::ANNOTATION_LAYER.into();
         d.items = vec![tint, mask, text];
-        let p = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), None).unwrap();
+        let p = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), false, None).unwrap();
         let clear = (100..500)
             .flat_map(|y| (100..900).map(move |x| (x, y)))
             .filter(|(x, y)| p.pixel(*x, *y).is_none_or(|p| p.alpha() < 255))
             .count();
         assert_eq!(clear, 0, "no holes in the tint");
+    }
+
+    #[test]
+    fn white_ink_is_all_white_and_as_strong_as_the_colour_was_dark() {
+        use super::super::sketch::Medium;
+        let whole = [(5.0, 5.0), (105.0, 5.0), (105.0, 55.0), (5.0, 55.0)].map(DVec2::from);
+        let mut d = square_page();
+        let mut tint = item(Prim::Fill {
+            rings: vec![whole.to_vec()],
+            triangles: Vec::new(),
+            mask: false,
+        });
+        tint.pen = tint.pen.with_color(Rgb([150, 170, 190]));
+        d.items.insert(0, tint);
+        let by_hand = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
+        for sketch in [None].into_iter().chain(by_hand) {
+            let size = PngSize::Width(600);
+            let p = decode(&model_png(&d, 1.0, size, Ground::WhiteInk, sketch).unwrap());
+            let seen = p.pixels().iter().filter(|p| p.alpha() > 40);
+            for px in seen.map(|p| p.demultiply()) {
+                let least = px.red().min(px.green()).min(px.blue());
+                assert!(least >= 250, "{sketch:?}: {px:?}");
+            }
+            // The outline is strong, the tint in the middle isn't.
+            let most = p.pixels().iter().map(|p| p.alpha()).max().unwrap();
+            assert!(most > 200, "{sketch:?}: {most}");
+            let middle = p.pixel(p.width() / 2, p.height() / 2).unwrap().alpha();
+            assert!(middle < 170, "{sketch:?}: {middle}");
+            if sketch.is_none_or(|s| s.medium == Medium::Felt) {
+                assert!(middle > 10, "{sketch:?}: {middle}");
+            }
+        }
     }
 
     #[test]
@@ -1124,7 +1203,7 @@ mod tests {
             &square_page(),
             1.0,
             PngSize::Width(1200),
-            false,
+            Ground::Clear,
             Some(style),
         )
         .unwrap()
@@ -1147,7 +1226,9 @@ mod tests {
                 tone,
                 ..SketchStyle::default()
             };
-            let p = decode(&model_png(&d, 1.0, PngSize::Width(1200), false, Some(style)).unwrap());
+            let p = decode(
+                &model_png(&d, 1.0, PngSize::Width(1200), Ground::Clear, Some(style)).unwrap(),
+            );
             let (x, y) = (p.width() / 2, p.height() / 2);
             for dx in 0..40 {
                 let px = p.pixel(x + dx, y).unwrap().demultiply();
@@ -1183,7 +1264,8 @@ mod tests {
                 ..SketchStyle::default()
             };
             let size = PngSize::Ppi(254.0);
-            decode(&model_png(&square_page(), 1.0, size, false, Some(style)).unwrap()).width()
+            decode(&model_png(&square_page(), 1.0, size, Ground::Clear, Some(style)).unwrap())
+                .width()
         };
         assert!((1000..1030).contains(&width(0.0)), "{}", width(0.0));
         assert!(width(3.0) > width(0.0) + 25, "{}", width(3.0));
@@ -1195,7 +1277,8 @@ mod tests {
 
     #[test]
     fn a_picture_export_is_clear_round_the_drawing_and_cropped_to_it() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, false, None).unwrap());
+        let p =
+            decode(&model_png(&square_page(), 1.0, PngSize::Auto, Ground::Clear, None).unwrap());
         // The 100 x 50 mm square enlarged to 3000 px across, plus the line and the padding.
         assert!((3000..3030).contains(&p.width()), "{}", p.width());
         assert!((1500..1530).contains(&p.height()), "{}", p.height());
@@ -1207,7 +1290,8 @@ mod tests {
 
     #[test]
     fn a_picture_export_on_white_has_no_clear_pixels() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, true, None).unwrap());
+        let p =
+            decode(&model_png(&square_page(), 1.0, PngSize::Auto, Ground::White, None).unwrap());
         assert!(p.pixels().iter().all(|px| px.alpha() == 255));
     }
 
@@ -1220,7 +1304,7 @@ mod tests {
             }
         }
         d.size *= 100.0;
-        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false, None).unwrap());
+        let p = decode(&model_png(&d, 1.0, PngSize::Auto, Ground::Clear, None).unwrap());
         assert!(p.width() <= 6000 + 2 * PAD_PX + 64, "{}", p.width());
     }
 
@@ -1238,7 +1322,7 @@ mod tests {
             triangles: Vec::new(),
             mask: true,
         }));
-        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false, None).unwrap());
+        let p = decode(&model_png(&d, 1.0, PngSize::Auto, Ground::Clear, None).unwrap());
         // The left edge is masked off, so the picture starts at the mask's right side.
         assert!(p.width() < 2600, "{}", p.width());
     }
@@ -1255,7 +1339,14 @@ mod tests {
     #[test]
     fn a_ppi_sizes_the_picture_as_it_prints_and_is_written_in_it() {
         // 100 mm at 1 : 2 prints 50 mm: at 254 ppi, 500 px.
-        let bytes = model_png(&square_page(), 2.0, PngSize::Ppi(254.0), false, None).unwrap();
+        let bytes = model_png(
+            &square_page(),
+            2.0,
+            PngSize::Ppi(254.0),
+            Ground::Clear,
+            None,
+        )
+        .unwrap();
         let p = decode(&bytes);
         assert!((500..530).contains(&p.width()), "{}", p.width());
         assert_eq!(per_metre(&bytes), 10_000);
@@ -1263,10 +1354,28 @@ mod tests {
 
     #[test]
     fn a_width_or_height_in_pixels_is_the_pictures_own() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Width(1200), false, None).unwrap());
+        let p = decode(
+            &model_png(
+                &square_page(),
+                1.0,
+                PngSize::Width(1200),
+                Ground::Clear,
+                None,
+            )
+            .unwrap(),
+        );
         assert_eq!(p.width(), 1200);
         assert!((595..615).contains(&p.height()), "{}", p.height());
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Height(900), true, None).unwrap());
+        let p = decode(
+            &model_png(
+                &square_page(),
+                1.0,
+                PngSize::Height(900),
+                Ground::White,
+                None,
+            )
+            .unwrap(),
+        );
         assert_eq!(p.height(), 900);
         assert!((1760..1820).contains(&p.width()), "{}", p.width());
         // The plan says so beforehand.

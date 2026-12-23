@@ -190,6 +190,7 @@ const STEP: f64 = 0.6;
 const FINE: f64 = 0.1;
 /// A filled area smaller than this (paper mm²) is just filled (an arrowhead).
 const SMALL_FILL: f64 = 6.0;
+pub(super) const WHITE: Rgb = Rgb([255; 3]);
 /// Steps of a pencil's strength, each with a tile of its own, and the most tiles kept.
 const STRENGTHS: f64 = 100.0;
 const MOST_TILES: usize = 24;
@@ -406,6 +407,8 @@ pub(crate) struct Line<'a> {
 pub(crate) struct Hand {
     style: SketchStyle,
     frame: Frame,
+    /// All in white, for a dark ground.
+    white_ink: bool,
     /// Which way lines leave each place they end at (into the line), to tell a corner from a
     /// line that another carries on.
     ends: HashMap<(i64, i64), Vec<DVec2>>,
@@ -417,7 +420,7 @@ pub(crate) struct Hand {
 }
 
 impl Hand {
-    pub fn new(style: SketchStyle, frame: Frame, d: &Drawing) -> Self {
+    pub fn new(style: SketchStyle, frame: Frame, d: &Drawing, white_ink: bool) -> Self {
         let mut ends: HashMap<_, Vec<_>> = HashMap::new();
         for it in &d.items {
             let Some((pts, false)) = super::raster::prim_polyline(&it.prim) else {
@@ -440,6 +443,7 @@ impl Hand {
         Self {
             style,
             frame,
+            white_ink,
             ends,
             tooth,
             tile,
@@ -645,6 +649,9 @@ impl Hand {
 
     /// What the pen or pencil makes of a line's colour: graphite and ink aren't quite black.
     fn line_colour(&self, c: Rgb) -> Rgb {
+        if self.white_ink {
+            return c;
+        }
         Rgb(match self.style.medium {
             Medium::Felt => c.0.map(|v| v.max(22)),
             Medium::Pencil => c.0.map(|v| (f64::from(v) * 0.8 + 46.0).min(255.0) as u8),
@@ -661,6 +668,11 @@ impl Hand {
         with: Medium,
         rule: FillRule,
     ) {
+        let (c, much) = if self.white_ink {
+            (WHITE, much * off_paper(c).1)
+        } else {
+            (c, much)
+        };
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
@@ -834,6 +846,7 @@ impl Hand {
         let (x0, y0) = (x0 as usize, y0 as usize);
         let side = self.tile as usize;
         let across = pixmap.width() as usize;
+        let ink = if self.white_ink { WHITE } else { ink };
         let rgb = ink.0.map(f64::from);
         // The slow changes, worked out every few pixels and along a row between them.
         const EVERY: usize = 8;
@@ -988,7 +1001,7 @@ fn blurred(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
 /// A colour as Drift puts it on white paper, taken off it again: the strongest ink that
 /// makes it, and how much of that ink (0 to 1). On white it is the same colour; on anything
 /// else, or on nothing, it is ink and not a patch of white.
-fn off_paper(c: Rgb) -> (Rgb, f64) {
+pub(super) fn off_paper(c: Rgb) -> (Rgb, f64) {
     let least = c.0.iter().copied().min().unwrap_or(0);
     let much = 1.0 - f64::from(least) / 255.0;
     if much <= 0.0 {

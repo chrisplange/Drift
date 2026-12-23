@@ -6,7 +6,7 @@ use drift_core::{PaperSize, PlacedView, Sheet, SheetId, ViewFrame, ViewId, Viewp
 use drift_draft::page::Drawing;
 use drift_platform::FileType;
 
-use crate::agent::raster::PngSize;
+use crate::agent::raster::{Ground, PngSize};
 use crate::agent::sketch::{Medium, SketchStyle, Tone};
 use crate::output::PdfPlacement;
 use crate::*;
@@ -49,7 +49,7 @@ pub(crate) struct PngPrompt {
 /// The picture Export PNG would make, small, and what it was drawn with (which page, how
 /// by hand, and how many pixels).
 pub(crate) struct PngPreview {
-    of: (bool, Option<SketchStyle>, u32),
+    of: (bool, Ground, Option<SketchStyle>, u32),
     texture: egui::TextureHandle,
 }
 
@@ -60,7 +60,7 @@ impl PngPrompt {
         &mut self,
         ui: &mut egui::Ui,
         height: f32,
-        white: bool,
+        ground: Ground,
         sketch: Option<SketchStyle>,
     ) {
         let size = egui::vec2(ui.available_width(), height);
@@ -68,40 +68,46 @@ impl PngPrompt {
         let dragging = ui.input(|i| i.pointer.any_down());
         let sharp = ui.pixels_per_point().max(2.0);
         let px = (size.x * if dragging { 1.0 } else { sharp }).round() as u32;
-        let of = (self.whole_drawing, sketch, px);
+        let of = (self.whole_drawing, ground, sketch, px);
         let page = if self.whole_drawing {
             self.whole.as_ref()
         } else {
             self.selection.as_ref()
         };
         // (A press that changes nothing leaves the sharp one up.)
-        let stale = self
-            .preview
-            .as_ref()
-            .is_none_or(|p| (p.of.0, p.of.1) != (of.0, of.1) || (!dragging && p.of.2 != px));
+        let stale = self.preview.as_ref().is_none_or(|p| {
+            (p.of.0, p.of.1, p.of.2) != (of.0, of.1, of.2) || (!dragging && p.of.3 != px)
+        });
         if stale && let Some(d) = page {
             let k = f64::from(px) / f64::from(size.x);
             let most = DVec2::new(f64::from(size.x), f64::from(size.y)) * k;
-            self.preview = crate::agent::raster::preview(d, self.n, most, sketch)
-                .ok()
-                .map(|p| {
-                    let image = egui::ColorImage::from_rgba_premultiplied(
-                        [p.width() as usize, p.height() as usize],
-                        p.data(),
-                    );
-                    let texture =
-                        ui.ctx()
-                            .load_texture("png_preview", image, egui::TextureOptions::LINEAR);
-                    PngPreview { of, texture }
-                });
+            self.preview =
+                crate::agent::raster::preview(d, self.n, most, ground == Ground::WhiteInk, sketch)
+                    .ok()
+                    .map(|p| {
+                        let image = egui::ColorImage::from_rgba_premultiplied(
+                            [p.width() as usize, p.height() as usize],
+                            p.data(),
+                        );
+                        let texture = ui.ctx().load_texture(
+                            "png_preview",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        PngPreview { of, texture }
+                    });
             if dragging {
                 ui.ctx().request_repaint();
             }
         }
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 4.0, egui::Color32::WHITE);
-        if !white {
-            // Clear shows as a light check.
+        // Clear shows as a check: light, or dark under white ink.
+        let (back, check) = match ground {
+            Ground::WhiteInk => (egui::Color32::from_gray(38), egui::Color32::from_gray(48)),
+            _ => (egui::Color32::WHITE, egui::Color32::from_gray(238)),
+        };
+        painter.rect_filled(rect, 4.0, back);
+        if ground != Ground::White {
             let cell = 8.0;
             let (nx, ny) = ((size.x / cell) as i32, (size.y / cell) as i32);
             for (i, j) in (0..=ny).flat_map(|j| (0..=nx).map(move |i| (i, j))) {
@@ -110,7 +116,7 @@ impl PngPrompt {
                     painter.rect_filled(
                         egui::Rect::from_min_size(at, egui::Vec2::splat(cell)),
                         0.0,
-                        egui::Color32::from_gray(238),
+                        check,
                     );
                 }
             }
@@ -1289,7 +1295,7 @@ impl DriftApp {
             &d,
             n,
             self.png_size(),
-            self.png_white,
+            self.png_ground,
             self.png_sketch(),
         ))
     }
@@ -1328,7 +1334,7 @@ impl DriftApp {
             &d,
             n,
             self.png_size(),
-            self.png_white,
+            self.png_ground,
             self.png_sketch(),
         );
         match picture {
@@ -1412,8 +1418,19 @@ impl DriftApp {
             }
         });
         ui.add_space(4.0);
-        theme::checkbox(ui, &mut self.png_white, "White background")
-            .on_hover_text("Clear (transparent) when off");
+        ui.horizontal(|ui| {
+            theme::radio_value(ui, &mut self.png_ground, Ground::Clear, "Clear")
+                .on_hover_text("No background, in the drawing's own colors");
+            theme::radio_value(ui, &mut self.png_ground, Ground::White, "White")
+                .on_hover_text("On a white background");
+            theme::radio_value(
+                ui,
+                &mut self.png_ground,
+                Ground::WhiteInk,
+                "Clear, white ink",
+            )
+            .on_hover_text("No background, all drawn in white: to go on something dark");
+        });
         ui.add_space(4.0);
         self.png_style_rows(ui);
         ui.add_space(4.0);
@@ -1545,13 +1562,13 @@ impl DriftApp {
                 if wide {
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui(egui::vec2(420.0, 440.0), |ui| {
-                            prompt.show_preview(ui, 440.0, self.png_white, sketch);
+                            prompt.show_preview(ui, 440.0, self.png_ground, sketch);
                         });
                         ui.add_space(8.0);
                         ui.vertical(|ui| self.png_choices(ui, &mut prompt, plan));
                     });
                 } else {
-                    prompt.show_preview(ui, 200.0, self.png_white, sketch);
+                    prompt.show_preview(ui, 200.0, self.png_ground, sketch);
                     ui.add_space(6.0);
                     self.png_choices(ui, &mut prompt, plan);
                 }

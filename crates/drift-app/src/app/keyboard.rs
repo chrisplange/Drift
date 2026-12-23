@@ -17,8 +17,8 @@ enum Phase {
     /// Keys that act during a grab or a turn too.
     Early,
     /// The rest (with `skip_tools`: R or S was taken by a turn or a scale, or P by Align, so no
-    /// tool key acts).
-    Late { skip_tools: bool },
+    /// tool key acts; with `skip_delete`: Backspace took back a tool's last step).
+    Late { skip_tools: bool, skip_delete: bool },
 }
 
 impl DriftApp {
@@ -193,7 +193,7 @@ impl DriftApp {
         // chained arc: Space steps tangent, reverse tangent, free (#500).
         // Placing a block: Space steps through its types.
         let space_claimed = claimed(Key::Space, ToolKey::Space);
-        claimed(Key::Backspace, ToolKey::Backspace);
+        let took_back = claimed(Key::Backspace, ToolKey::Backspace);
         // P: flush or parallel, aligning; otherwise it's the pen.
         let p_claimed = claimed(Key::P, ToolKey::P);
         if space_claimed && self.tool.kind() == ToolKind::Block {
@@ -250,6 +250,7 @@ impl DriftApp {
             if self.cancel_note_drag()
                 || self.drawing.why_held.take().is_some()
                 || self.drawing.adding_leader.take().is_some()
+                || self.drawing.picking_from.take().is_some()
                 || self.drawing.align_edge.take().is_some()
                 || self.drawing.selected_leader.take().is_some()
                 || self.drawing.selected_constraint.take().is_some()
@@ -282,6 +283,7 @@ impl DriftApp {
             ctx,
             Phase::Late {
                 skip_tools: r_claimed || s_claimed || p_claimed,
+                skip_delete: took_back,
             },
         );
     }
@@ -474,10 +476,14 @@ impl DriftApp {
             let ours = match phase {
                 Phase::Global => spec.global,
                 Phase::Early => !spec.global && spec.in_grab,
-                Phase::Late { skip_tools } => {
+                Phase::Late {
+                    skip_tools,
+                    skip_delete,
+                } => {
                     !spec.global
                         && !spec.in_grab
                         && !(skip_tools && matches!(spec.command, Command::Tool(_)))
+                        && !(skip_delete && spec.command == Command::Delete)
                 }
             };
             // While the tool takes typed values, digits are numbers, never shortcuts.

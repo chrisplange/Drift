@@ -170,6 +170,8 @@ pub fn label_world(doc: &Document, a: &Annotation) -> Option<DVec2> {
             let (a, b) = line_ends(doc, *line)?;
             Some(if heads[0] && !heads[1] { a } else { b })
         }
+        // (Its label is so far from there on paper, at whatever scale.)
+        Annotation::Spot { at, .. } => doc.anchor_pos(at),
     }
 }
 
@@ -192,11 +194,18 @@ pub fn with_label_at(doc: &Document, a: &Annotation, to: DVec2) -> Option<Annota
                 OrdinateAxis::Y => to.x - o.x,
             };
         }
-        Annotation::CentreMark { .. } | Annotation::Centreline { .. } | Annotation::Grid { .. } => {
+        Annotation::CentreMark { .. }
+        | Annotation::Centreline { .. }
+        | Annotation::Spot { .. }
+        | Annotation::Grid { .. } => {
             return None;
         }
-        Annotation::Section { a, b, .. } => {
-            *b += to - *a;
+        Annotation::Section { a, b, via, .. } => {
+            let by = to - *a;
+            *b += by;
+            for p in via {
+                *p += by;
+            }
             *a = to;
         }
         Annotation::Elevation { at, .. } => *at = to,
@@ -207,14 +216,17 @@ pub fn with_label_at(doc: &Document, a: &Annotation, to: DVec2) -> Option<Annota
 /// The next unused label for a new section (`A`, `B` … then `A1` …) or elevation (`1`,
 /// `2` …).
 pub fn next_mark_label(doc: &Document, section: bool) -> String {
-    let used: Vec<&str> = doc
-        .annotations()
-        .filter_map(|(_, a)| match a {
-            Annotation::Section { label, .. } if section => Some(label.as_str()),
-            Annotation::Elevation { label, .. } if !section => Some(label.as_str()),
-            _ => None,
-        })
-        .collect();
+    let mut used: Vec<&str> = Vec::new();
+    for (_, a) in doc.annotations() {
+        match a {
+            Annotation::Section { label, .. } if section => used.push(label),
+            Annotation::Elevation { label, more, .. } if !section => {
+                used.push(label);
+                used.extend(more.iter().map(|arm| arm.label.as_str()));
+            }
+            _ => {}
+        }
+    }
     // `used` is finite, so one of the labels is free and the loops end.
     let free = |label: &str| !used.contains(&label);
     if section {
@@ -310,6 +322,7 @@ mod tests {
         assert_eq!(next_mark_label(&doc, false), "1");
         for label in ["A", "C"] {
             doc.add_annotation(Annotation::Section {
+                via: Vec::new(),
                 a: DVec2::ZERO,
                 b: DVec2::X,
                 label: label.into(),
@@ -320,6 +333,7 @@ mod tests {
             .unwrap();
         }
         doc.add_annotation(Annotation::Elevation {
+            more: Vec::new(),
             at: DVec2::ZERO,
             angle: 0.0,
             label: "1".into(),

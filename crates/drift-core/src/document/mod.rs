@@ -14,6 +14,7 @@ use crate::blocks::{Block, BlockId, BlockItem, Instance, InstanceId};
 use crate::constraint::Slot;
 use crate::drafting::{
     Anchor, Annotation, AnnotationId, DimNote, DraftStyle, Fill, FillId, LabelSpot, Leader,
+    SpotKind, SpotValue,
 };
 use crate::groups::{Group, GroupId};
 use crate::layers::{Appearance, Layer, LayerId};

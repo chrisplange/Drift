@@ -16,6 +16,7 @@ use crate::agent::Session;
 
 type R<T> = Result<T, String>;
 
+mod label;
 mod place;
 mod walls;
 use place::Look;
@@ -109,6 +110,10 @@ pub(super) struct Runner<'s> {
     /// The library's name for each piece placed from it.
     pub placed: std::collections::BTreeMap<String, String>,
     rooms: Vec<String>,
+    /// The rooms' labels, which go in last.
+    labels: Vec<label::Waiting>,
+    /// What trims took off whole shapes, in order.
+    trims: Vec<label::Trimmed>,
     image: Option<Vec<u8>>,
     /// Each statement's source, by line, for errors that involve earlier lines.
     pub sources: HashMap<usize, String>,
@@ -626,6 +631,8 @@ impl<'s> Runner<'s> {
             notes: Vec::new(),
             placed: Default::default(),
             rooms: Vec::new(),
+            labels: Vec::new(),
+            trims: Vec::new(),
             image: None,
             sources: HashMap::new(),
             trim_areas: HashMap::new(),
@@ -1468,18 +1475,12 @@ impl<'s> Runner<'s> {
             } => {
                 self.dimension(*kind, a, b.as_ref(), *dir, value.as_ref(), *reference)?;
             }
-            Stmt::Label { of, text, height } => {
-                let mut at = self.centre_of(of)?;
-                let h = match height {
-                    Some(h) => self.len(h)?,
-                    None => self.doc().draft_style().text_world_height(),
-                };
-                at.y -= h / 2.0;
-                self.exec(
-                    "add_text",
-                    json!({ "text": text, "at": xy(at), "height": h, "align": "center" }),
-                )?;
-            }
+            Stmt::Label {
+                of,
+                text,
+                height,
+                centred,
+            } => self.label(ln, of, text, height.as_ref(), *centred)?,
             Stmt::Text {
                 text,
                 at,
@@ -1752,6 +1753,7 @@ impl<'s> Runner<'s> {
                 .entry(by.root.clone())
                 .or_insert(area.clone());
         }
+        let cut_by = area.clone();
         let ids: Vec<Value> = a[1..].iter().map(|c| s(*c)).collect();
         let by_ids: Vec<Value> = b.iter().map(|c| s(*c)).collect();
         let v = self.exec(
@@ -1771,6 +1773,8 @@ impl<'s> Runner<'s> {
             .map(eid)
             .collect::<R<_>>()?;
         if what.parts.is_empty() {
+            let cut = label::Trimmed::new(&what.root, inside, &cut_by);
+            self.trims.push(cut);
             self.trimmed_into
                 .entry(what.root.clone())
                 .or_default()

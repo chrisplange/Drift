@@ -444,14 +444,18 @@ fn cell(
         Align::Left,
         label,
     );
-    d.text(
-        FRAME_LAYER,
-        text,
-        DVec2::new(min.x + 1.5, min.y + 1.6),
-        height,
-        Align::Left,
-        value,
-    );
+    // (A cell too low for its value is drawn without it, not with it upside down.)
+    if height > 0.0 {
+        d.text(
+            FRAME_LAYER,
+            text,
+            DVec2::new(min.x + 1.5, min.y + 1.6),
+            height,
+            Align::Left,
+            value,
+        );
+    }
+    let height = height.max(1.0);
     spots.extend(field.map(|field| FieldSpot {
         field,
         area: Bounds { min, max },
@@ -726,6 +730,11 @@ pub fn sheet_token(
         "paper" => sheet.paper.label(),
         _ => return None,
     })
+}
+
+/// Whether token `token` is a field that can be typed on the sheet.
+pub fn can_type_token(token: &str) -> bool {
+    template_field(token).is_some()
 }
 
 /// The field typing token `token` in place sets, if it can be typed.
@@ -1021,6 +1030,73 @@ fn draw_template_block(
                 }
             }
         }
+    }
+}
+
+/// The box `draw` takes in its block (mm from the block's bottom-left corner), for picking it
+/// in the template editor: a text's is the room it is fitted to, else what it reads with its
+/// tokens filled in by `fill`.
+pub fn template_item_bounds(draw: &TemplateDraw, fill: impl Fn(&str) -> String) -> Bounds {
+    if let Some((a, b)) = draw.corners() {
+        return Bounds {
+            min: a.min(b),
+            max: a.max(b),
+        };
+    }
+    match draw {
+        TemplateDraw::Text {
+            at,
+            height,
+            align,
+            look,
+            width,
+            text,
+        } => {
+            let w = width.filter(|w| *w > 0.0).unwrap_or_else(|| {
+                let mut text = fill(text);
+                if look.caps {
+                    text = text.to_uppercase();
+                }
+                // (An empty one still has somewhere to click.)
+                styled_width(&text, *height, style_of(look)).max(*height)
+            });
+            let x = match align {
+                TextAlign::Left => at.x,
+                TextAlign::Center => at.x - w / 2.0,
+                TextAlign::Right => at.x - w,
+            };
+            Bounds {
+                min: DVec2::new(x, at.y),
+                max: DVec2::new(x + w, at.y + height),
+            }
+        }
+        TemplateDraw::Field {
+            at,
+            label,
+            size,
+            width,
+            ..
+        } => Bounds {
+            min: *at,
+            max: DVec2::new(
+                at.x + width.max(*size),
+                at.y + size
+                    + if label.trim().is_empty() {
+                        0.0
+                    } else {
+                        2.5 + LABEL
+                    },
+            ),
+        },
+        TemplateDraw::Line { a, b, .. } => Bounds {
+            min: a.min(*b),
+            max: a.max(*b),
+        },
+        // (Boxes, above.)
+        _ => Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::ZERO,
+        },
     }
 }
 
@@ -2296,6 +2372,36 @@ mod tests {
             });
         }
         assert_eq!(read(&sheet, text), "B 2026-02-01 Issue B");
+    }
+
+    #[test]
+    fn a_cell_too_low_for_its_value_leaves_it_out() {
+        for (high, drawn) in [(4.0, false), (9.0, true)] {
+            let (mut d, mut spots) = (Drawing::new(DVec2::splat(100.0)), Vec::new());
+            let max = DVec2::new(40.0, high);
+            let field = Some(SheetField::Title);
+            cell(
+                &mut d,
+                &mut spots,
+                field,
+                DVec2::ZERO,
+                max,
+                "Title",
+                "Plate",
+                2.5,
+            );
+            let texts: Vec<(&str, f64)> = d
+                .items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Text { text, height, .. } => Some((text.as_str(), *height)),
+                    _ => None,
+                })
+                .collect();
+            assert!(texts.iter().all(|(_, h)| *h > 0.0), "{texts:?}");
+            assert_eq!(texts.iter().any(|(t, _)| *t == "Plate"), drawn);
+            assert!(spots[0].height > 0.0);
+        }
     }
 
     #[test]

@@ -277,6 +277,8 @@ impl DriftApp {
             .iter()
             .map(|(k, v)| format!("{k}={}", u8::from(*v)))
             .collect();
+        prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
+        prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
         prefs.push(format!("wheel={}", self.wheel.mode.key()));
         prefs.push(format!("layerpick={}", self.layer_on_pick.key()));
@@ -344,6 +346,13 @@ impl DriftApp {
                         .parse::<f64>()
                         .ok()
                         .filter(|step| ANGLE_STEPS.contains(step));
+                }
+                // Export PNG's look, and how it's drawn by hand.
+                "pnglook" => self.png_by_hand = on,
+                "pngsketch" => {
+                    if let Some(style) = crate::agent::sketch::SketchStyle::from_pref(value) {
+                        self.png_sketch_style = style;
+                    }
                 }
                 "rels" => {
                     if let Some(mode) = crate::app::view::ShowRelations::from_key(value) {
@@ -736,6 +745,27 @@ impl DriftApp {
     /// comes to the front. Closing the window asks about each in turn: every answer comes
     /// back here for the next one.
     pub(crate) fn request(&mut self, action: Pending) {
+        // A title block being edited, with changes not on its sheet yet, would go without a
+        // word (the drawing itself may be saved): its editor asks, and closing waits.
+        let edited = (0..self.drawing_count()).find(|i| {
+            self.tab(*i).is_some_and(|d| {
+                let goes = match action {
+                    Pending::Close(id) => d.id == id,
+                    _ => action.closes_window(),
+                };
+                goes && d.has_unapplied()
+            })
+        });
+        if let Some(index) = edited {
+            self.show_drawing(index);
+            if let Some(e) = &mut self.drawing.title_block_editor {
+                e.ask();
+            }
+            self.stop_closing();
+            // (A question already up was about the drawing that was in front.)
+            self.pending = None;
+            return;
+        }
         let ask = match action {
             Pending::Close(id) => self
                 .tab_of(id)

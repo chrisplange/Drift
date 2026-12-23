@@ -293,7 +293,7 @@ impl TemplateDraw {
 }
 
 /// `p`, no farther out than a file may hold.
-fn near(p: DVec2) -> DVec2 {
+pub fn near(p: DVec2) -> DVec2 {
     p.clamp(DVec2::splat(-FARTHEST), DVec2::splat(FARTHEST))
 }
 
@@ -310,17 +310,21 @@ impl TemplateItem {
 }
 
 /// The shift nearest `shift` (within `within`) that puts one of `edges` on one of `targets`;
-/// with none that near, the one that puts the first edge on a multiple of `step`.
+/// with none that near, `shift` in whole `step`s. One under half a step is none at all, so a
+/// drag along one axis leaves the other alone, wherever the item lies.
 pub fn snap_shift(edges: &[f64], shift: f64, targets: &[f64], within: f64, step: f64) -> f64 {
+    if shift.abs() < step / 2.0 {
+        return 0.0;
+    }
     let best = edges
         .iter()
         .flat_map(|e| targets.iter().map(move |t| t - e))
         .filter(|s| (s - shift).abs() <= within)
         .min_by(|a, b| (a - shift).abs().total_cmp(&(b - shift).abs()));
-    match (best, edges.first()) {
-        (Some(s), _) => s,
-        (None, Some(e)) if step > 0.0 => ((e + shift) / step).round() * step - e,
-        _ => shift,
+    match best {
+        Some(s) => s,
+        None if step > 0.0 => (shift / step).round() * step,
+        None => shift,
     }
 }
 
@@ -397,8 +401,10 @@ mod tests {
     fn a_shift_snaps_to_an_edge_then_to_the_step() {
         // The right edge (20) comes to 30.
         assert_eq!(snap_shift(&[10.0, 20.0], 9.6, &[0.0, 30.0], 1.0, 0.5), 10.0);
-        // Nothing near: the first edge to the half millimetre.
-        assert_eq!(snap_shift(&[10.2], 3.1, &[0.0], 1.0, 0.5), 13.5 - 10.2);
-        assert_eq!(snap_shift(&[], 3.1, &[0.0], 1.0, 0.5), 3.1);
+        // Nothing near: by half millimetres, from where it was.
+        assert_eq!(snap_shift(&[10.2], 3.1, &[0.0], 1.0, 0.5), 3.0);
+        // Not dragged this way: it stays, off the grid and beside an edge.
+        assert_eq!(snap_shift(&[14.4], 0.0, &[14.6], 1.0, 0.5), 0.0);
+        assert_eq!(snap_shift(&[14.4], -0.2, &[14.6], 1.0, 0.5), 0.0);
     }
 }

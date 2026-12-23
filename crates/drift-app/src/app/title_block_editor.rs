@@ -8,10 +8,11 @@
 use std::sync::Arc;
 
 use drift_core::sheets::TitleFields;
-use drift_core::title_template::edit::{FARTHEST, Grip, ItemKind, snap_shift};
+use drift_core::title_template::edit::{FARTHEST, Grip, ItemKind, near, snap_shift};
 use drift_core::{
-    Bounds, DVec2, PaperSize, Pin, Project, RevisionTable, Rgb, Sheet, SheetId, TemplateBorder,
-    TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlockTemplate,
+    Bounds, DVec2, PaperSize, Pin, Project, Revision, RevisionTable, Rgb, Sheet, SheetId,
+    TemplateBorder, TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock,
+    TitleBlockTemplate,
 };
 use eframe::egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
@@ -55,8 +56,9 @@ struct Drag {
 pub(crate) struct TitleBlockEditor {
     /// The sheet it was opened for, which Apply changes.
     sheet: SheetId,
-    /// The template as it was opened.
+    /// The template as it was opened, and the sheet's title block then.
     start: TitleBlockTemplate,
+    was: (TitleBlock, Option<TitleBlockTemplate>),
     pub(crate) template: TitleBlockTemplate,
     /// The item picked, or none for the block's own settings.
     pub(crate) picked: Option<usize>,
@@ -65,8 +67,17 @@ pub(crate) struct TitleBlockEditor {
     portrait: bool,
     /// Shown as in a drawing with a logo.
     logo: bool,
-    /// The picked item isn't drawn on the paper shown.
-    absent: bool,
+    /// Which items are drawn on the paper shown, by index.
+    drawn: Vec<bool>,
+    /// An item was picked in the list or added: the preview scrolls to it and takes the keys.
+    reveal: bool,
+    /// Come to the front of the other windows.
+    raise: bool,
+    /// Told apart from every other list of items there has been: a field's own undo, kept by
+    /// egui under its id, never brings in what was typed for another item.
+    round: u64,
+    /// What had the keyboard last: a step of the undo ends as it moves on.
+    focus: Option<egui::Id>,
     /// The item the list last showed as picked: another is scrolled to.
     listed: Option<usize>,
     zoom: Zoom,
@@ -88,18 +99,30 @@ enum Asked {
     Save,
 }
 
+/// A number not given out before.
+fn next_round() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl TitleBlockEditor {
     fn new(id: SheetId, sheet: &Sheet, template: TitleBlockTemplate, logo: bool) -> Self {
         Self {
             sheet: id,
             start: template.clone(),
+            was: (sheet.title_block, sheet.template().cloned()),
             settled: template.clone(),
             template,
             picked: None,
             paper: sheet.paper,
             portrait: sheet.portrait,
             logo,
-            absent: false,
+            drawn: Vec::new(),
+            reveal: false,
+            raise: true,
+            round: next_round(),
+            focus: None,
             listed: None,
             zoom: Zoom::Block(1.0),
             drag: None,
@@ -120,9 +143,19 @@ impl TitleBlockEditor {
         !self.changed()
     }
 
+    /// Come forward and ask what to do with the changes.
+    pub(crate) fn ask(&mut self) {
+        self.asking = self.changed();
+        self.raise = true;
+    }
+
     /// One step of its undo, or its redo. (A change still under way is a step first.)
     fn step(&mut self, back: bool) {
         self.settle();
+        let picked = self
+            .picked
+            .and_then(|i| self.template.items.get(i).cloned());
+        let count = self.template.items.len();
         let (from, to) = if back {
             (&mut self.undo, &mut self.redo)
         } else {
@@ -132,7 +165,16 @@ impl TitleBlockEditor {
             to.push(std::mem::replace(&mut self.template, t.clone()));
             self.settled = t;
         }
-        self.keep_pick();
+        // The same item stays picked: where it is now, or, changed itself, where it was.
+        let items = &self.template.items;
+        self.picked = picked.and_then(|item| {
+            let there = self.picked.filter(|i| items.get(*i) == Some(&item));
+            there
+                .or_else(|| items.iter().position(|i| *i == item))
+                .or(self.picked.filter(|_| items.len() == count))
+        });
+        self.drag = None;
+        self.round = next_round();
     }
 
     /// Make what has changed since the last step a step.
@@ -145,12 +187,6 @@ impl TitleBlockEditor {
             }
             self.redo.clear();
         }
-    }
-
-    /// Let go of a picked item that is no longer there.
-    fn keep_pick(&mut self) {
-        self.picked = self.picked.filter(|i| *i < self.template.items.len());
-        self.drag = None;
     }
 
     fn add(&mut self, kind: ItemKind) {
@@ -168,6 +204,8 @@ impl TitleBlockEditor {
         self.picked = Some(t.items.len() - 1);
         // (To be seen, a logo's box needs one.)
         self.logo |= kind == ItemKind::Logo;
+        self.reveal = true;
+        self.round = next_round();
     }
 
     fn delete_picked(&mut self) {
@@ -175,6 +213,7 @@ impl TitleBlockEditor {
             self.template.items.remove(i);
             self.picked = None;
             self.drag = None;
+            self.round = next_round();
         }
     }
 
@@ -186,6 +225,8 @@ impl TitleBlockEditor {
             item.draw.move_by(DVec2::new(2.0, -2.0));
             self.template.items.insert(i + 1, item);
             self.picked = Some(i + 1);
+            self.reveal = true;
+            self.round = next_round();
         }
     }
 
@@ -196,12 +237,38 @@ impl TitleBlockEditor {
         if let Some(to) = to.filter(|to| *to < self.template.items.len()) {
             self.template.items.swap(i, to);
             self.picked = Some(to);
+            self.round = next_round();
         }
     }
 }
 
-/// An item's row in the list: what it is and what tells it from others of its kind.
+/// An item's row in the list: what it is, and what tells it from others of its kind, the
+/// widths and drawings it is for among them (Modern has a title for each).
 fn item_name(item: &TemplateItem) -> String {
+    let mut name = item_text(item);
+    let mm = |v: f64| (v * 10.0).round() / 10.0;
+    let (from, to) = (mm(item.min_width), mm(item.max_width));
+    let widths = match (from > 0.0, to > 0.0) {
+        (true, true) => format!("{from}–{to} mm"),
+        (true, false) => format!("from {from} mm"),
+        (false, true) => format!("under {to} mm"),
+        (false, false) => String::new(),
+    };
+    let logo = match item.logo {
+        Some(true) => "logo",
+        Some(false) => "no logo",
+        None => "",
+    };
+    for part in [widths.as_str(), logo] {
+        if !part.is_empty() {
+            name.push_str(" · ");
+            name.push_str(part);
+        }
+    }
+    name
+}
+
+fn item_text(item: &TemplateItem) -> String {
     let kind = item.draw.kind().label();
     let what = match &item.draw {
         TemplateDraw::Text { text, .. } => text,
@@ -215,7 +282,7 @@ fn item_name(item: &TemplateItem) -> String {
         TemplateDraw::Spot { field, .. } => field,
         _ => return kind.to_owned(),
     };
-    format!("{kind} · {}", theme::shortened(what.trim(), 22))
+    format!("{kind} · {}", theme::shortened(what.trim(), 18))
 }
 
 /// What the preview needs to know of the sheet to place, measure and pick the items.
@@ -308,6 +375,12 @@ impl Shown<'_> {
             }
             let (ex, ey) = match drag.grip {
                 Some(grip) => {
+                    // (A line's end comes level with its other end, too.)
+                    if let TemplateDraw::Line { a, b, .. } = &was {
+                        let other = if grip == Grip::Start { b } else { a };
+                        xs.push(other.x);
+                        ys.push(other.y);
+                    }
                     let at = was.grips().into_iter().find(|(g, _)| *g == grip);
                     at.map_or((vec![], vec![]), |(_, at)| (vec![at.x], vec![at.y]))
                 }
@@ -333,7 +406,19 @@ impl Shown<'_> {
 
 impl DriftApp {
     /// Open the editor on sheet `id`'s title block: its template, or its built-in block as one.
-    pub(crate) fn edit_title_block(&mut self, ctx: &egui::Context, id: SheetId) {
+    /// One that is open with changes stays, and comes forward: on another sheet, it asks what
+    /// to do with them first.
+    pub(crate) fn edit_title_block(&mut self, id: SheetId) {
+        if let Some(e) = self.drawing.title_block_editor.as_mut() {
+            if e.sheet == id && e.changed() {
+                e.raise = true;
+                return;
+            }
+            if e.changed() {
+                e.ask();
+                return;
+            }
+        }
         let doc = &self.drawing.editor.doc;
         let Some(sheet) = doc.sheet(id) else { return };
         let Some(mut t) = drift_draft::sheet::builtin_template(sheet, doc.project()) else {
@@ -345,7 +430,6 @@ impl DriftApp {
         }
         let logo = !doc.logo().is_empty();
         self.drawing.title_block_editor = Some(TitleBlockEditor::new(id, sheet, t, logo));
-        crate::app::dialogs::bring_to_front(ctx, EDITOR);
     }
 
     pub(crate) fn title_block_editor_window(&mut self, ctx: &egui::Context) {
@@ -356,6 +440,15 @@ impl DriftApp {
         let Some(sheet) = self.drawing.editor.doc.sheet(e.sheet).cloned() else {
             return;
         };
+        if std::mem::take(&mut e.raise) {
+            crate::app::dialogs::bring_to_front(ctx, EDITOR);
+        }
+        // What was typed is a step of its own, before a click does the next thing.
+        let focus = ctx.memory(|m| m.focused());
+        if focus != e.focus || ctx.input(|i| i.pointer.any_pressed()) {
+            e.settle();
+            e.focus = focus;
+        }
         if !ctx.text_edit_focused() {
             use egui::{Key, Modifiers};
             let redo = ctx.input_mut(|i| {
@@ -375,10 +468,13 @@ impl DriftApp {
         theme::dialog(ctx, EDITOR).show(ctx, |ui| {
             ui.set_width((screen.x - 60.0).clamp(420.0, 940.0));
             close = theme::dialog_title(ui, EDITOR, true);
+            let label = crate::app::sheet_editor::sheet_label(&sheet);
+            ui.add(egui::Label::new(egui::RichText::new(label).small().weak()).truncate());
             self.preview_bar(ui, &mut e, &sheet);
-            self.title_block_preview(ui, &mut e, &sheet);
+            // What the preview doesn't need of the height goes to the settings.
+            let room = (screen.y - 260.0).clamp(260.0, 550.0);
+            let height = room - self.title_block_preview(ui, &mut e, &sheet, room);
             ui.add_space(8.0);
-            let height = (screen.y - 480.0).clamp(130.0, 330.0);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     vec2(270.0, height),
@@ -395,17 +491,19 @@ impl DriftApp {
                         .show(ui, |ui| {
                             ui.set_max_width(ui.available_width() - 10.0);
                             // (By item, so a field's caret never carries to another.)
-                            ui.push_id(("title_block_item", e.picked), |ui| settings(ui, &mut e));
+                            ui.push_id((e.round, e.picked), |ui| settings(ui, &mut e));
                         });
                 });
             });
             asked = foot(ui, &mut e);
         });
-        // A step ends when the button is up and no text is being typed.
-        if !ctx.input(|i| i.pointer.any_down()) && !ctx.text_edit_focused() {
+        // A step ends when the button is up and no text is being typed (nor was as it came up:
+        // a number dragged beside a text leaves the keyboard with the text).
+        let (down, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
+        if !down && (released || !ctx.text_edit_focused()) {
             e.settle();
         }
-        if e.template != before {
+        if e.template != before || e.reveal {
             // (The preview is drawn before the settings under it.)
             ctx.request_repaint();
         }
@@ -424,12 +522,21 @@ impl DriftApp {
         self.drawing.title_block_editor = Some(e);
     }
 
-    /// Put the edited template on its sheet: one undo step (none, if nothing was changed).
+    /// Put the edited template on its sheet, and show it: one undo step (none, if the sheet
+    /// has that title block already, or nothing was changed here or there).
     fn apply_title_block(&mut self, e: TitleBlockEditor) {
+        if self.current_sheet() != Some(e.sheet) {
+            self.show_sheet(Some(e.sheet));
+        }
         let doc = &mut self.drawing.editor.doc;
-        let Some(mut sheet) = doc.sheet(e.sheet).filter(|_| e.changed()).cloned() else {
+        let Some(mut sheet) = doc.sheet(e.sheet).cloned() else {
             return;
         };
+        let now = (sheet.title_block, sheet.template());
+        let same = now == (e.was.0, e.was.1.as_ref());
+        if sheet.template() == Some(&e.template) || (same && !e.changed()) {
+            return;
+        }
         sheet.set_template(Some(Arc::new(e.template)));
         doc.begin();
         doc.set_sheet(e.sheet, sheet);
@@ -471,13 +578,29 @@ impl DriftApp {
         ui.add_space(4.0);
     }
 
-    /// The title block as it is drawn on the paper chosen, to pick and drag its items in.
-    fn title_block_preview(&self, ui: &mut egui::Ui, e: &mut TitleBlockEditor, sheet: &Sheet) {
+    /// The title block as it is drawn on the paper chosen, to pick and drag its items in. It
+    /// takes as much of the window's `room` as it needs, up to a part of it: how much.
+    fn title_block_preview(
+        &self,
+        ui: &mut egui::Ui,
+        e: &mut TitleBlockEditor,
+        sheet: &Sheet,
+        room: f32,
+    ) -> f32 {
         let doc = &self.drawing.editor.doc;
         let project = doc.project();
         let mut shown = sheet.clone();
         (shown.paper, shown.portrait) = (e.paper, e.portrait);
         shown.set_template(Some(Arc::new(e.template.clone())));
+        if e.zoom == Zoom::Sheet && shown.revisions.is_empty() {
+            // One to show the table's style by.
+            shown.revisions.push(Revision {
+                rev: "A".into(),
+                date: crate::app::sheets_ui::today(),
+                description: "Issued".into(),
+                ..Default::default()
+            });
+        }
         let count = doc.sheets().count();
         let place = doc.sheets().position(|(id, _)| id == e.sheet).unwrap_or(0);
         let number = (place + 1, count);
@@ -495,7 +618,6 @@ impl DriftApp {
         drift_draft::sheet::draw_frame(&shown, project, &scale, number, logo.as_ref(), &mut d);
         d.set_colours(sheet.colours);
 
-        let pane = vec2(ui.available_width(), 210.0);
         let block = drift_draft::sheet::title_block_bounds(&shown);
         let paper = Bounds {
             min: DVec2::ZERO,
@@ -512,13 +634,24 @@ impl DriftApp {
             _ => (paper, 1.0),
         };
         let size = region.size();
+        let across = ui.available_width();
+        let most = (room * 0.42).min(220.0);
+        let tall = match e.zoom {
+            // (With a little desk round it, and room for the scroll bar.)
+            Zoom::Block(k) if block.is_some() && size.x > 0.0 => {
+                (size.y as f32 * across / size.x as f32 * k + 20.0).clamp(80.0, most)
+            }
+            _ => most,
+        };
+        let pane = vec2(across, tall);
         let desk = theme::desk(ui.visuals().dark_mode);
         if !(size.is_finite() && size.min_element() > 0.0) {
             ui.allocate_ui(pane, |ui| {
                 ui.set_min_size(pane);
                 theme::hint(ui, "The border's margins leave no room on this paper.");
             });
-            return;
+            e.drawn.clear();
+            return tall;
         }
         let fit = (pane.x / size.x as f32).min(pane.y / size.y as f32);
         let px = fit * times;
@@ -552,6 +685,7 @@ impl DriftApp {
                         .with_clip_rect(rect.intersect(sheet_rect).intersect(ui.clip_rect()));
                     on_page.rect_filled(rect, 0.0, Color32::WHITE);
                     crate::output::paint_drawing(&on_page, &d, to_screen, px);
+                    e.drawn.clear();
                     let Some(block) = block else { return };
                     let f: TitleFields = shown.fields_with(project);
                     let fill = |text: &str| filled(text, &shown, &f, project, &scale, number);
@@ -570,11 +704,22 @@ impl DriftApp {
                     };
                     e.point(ui, &response, &shown, from_screen, f64::from(px));
                     let t = &e.template;
-                    let item = e.picked.and_then(|i| t.items.get(i));
-                    e.absent = item.is_some_and(|item| shown.placed(t, item).is_none());
+                    let placed = t.items.iter().map(|item| shown.placed(t, item));
+                    let placed: Vec<Option<TemplateDraw>> = placed.collect();
+                    e.drawn = placed.iter().map(Option::is_some).collect();
                     e.paint_picks(ui, &response, &shown, |p| to_screen(block.min + p), px);
+                    if std::mem::take(&mut e.reveal) {
+                        response.request_focus();
+                        let picked = e.picked.and_then(|i| placed.get(i)?.as_ref());
+                        if let Some(b) = picked.map(|draw| shown.bounds(draw)) {
+                            let (a, b) =
+                                (to_screen(block.min + b.min), to_screen(block.min + b.max));
+                            ui.scroll_to_rect(Rect::from_two_pos(a, b).expand(8.0), None);
+                        }
+                    }
                 });
         });
+        tall
     }
 }
 
@@ -772,12 +917,22 @@ fn item_list(ui: &mut egui::Ui, e: &mut TitleBlockEditor, height: f32) {
                 e.picked = None;
             }
             for (i, item) in e.template.items.iter().enumerate() {
-                let row = theme::list_row(ui, e.picked == Some(i), &item_name(item));
+                let name = item_name(item);
+                // (One not drawn on the paper shown is dimmed.)
+                let drawn = e.drawn.get(i).copied().unwrap_or(true);
+                let row = ui
+                    .scope(|ui| {
+                        ui.multiply_opacity(if drawn { 1.0 } else { 0.5 });
+                        theme::list_row(ui, e.picked == Some(i), &name)
+                    })
+                    .inner
+                    .on_hover_text(&name);
                 if e.picked == Some(i) && e.listed != e.picked {
                     row.scroll_to_me(None);
                 }
                 if row.clicked() {
                     e.picked = Some(i);
+                    e.reveal = true;
                 }
             }
             e.listed = e.picked;
@@ -835,9 +990,10 @@ fn item_list(ui: &mut egui::Ui, e: &mut TitleBlockEditor, height: f32) {
 /// The picked item's settings, or the block's.
 fn settings(ui: &mut egui::Ui, e: &mut TitleBlockEditor) {
     let stretch = e.template.stretch;
+    let absent = e.picked.and_then(|i| e.drawn.get(i)) == Some(&false);
     match e.picked.and_then(|i| e.template.items.get_mut(i)) {
         Some(item) => {
-            if e.absent {
+            if absent {
                 theme::hint(
                     ui,
                     "Not drawn as shown above: it is for other paper, or for drawings with \
@@ -859,10 +1015,29 @@ fn number(v: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64) -> egui
         .max_decimals(3)
 }
 
+/// The field for number `v`, `width` wide, `dress`ed with what goes round it. Only a change that
+/// shows is one: leaving a field that was clicked into doesn't round the number in it.
+fn number_field(
+    ui: &mut egui::Ui,
+    width: f32,
+    v: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+    dress: impl for<'a> FnOnce(egui::DragValue<'a>) -> egui::DragValue<'a>,
+) -> egui::Response {
+    let mut now = *v;
+    let response = theme::drag_sized(ui, width, dress(number(&mut now, range, speed)));
+    if (now - *v).abs() > 0.000_501 {
+        *v = now;
+    }
+    response
+}
+
 /// A row with one measure in mm.
 fn mm_row(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>) {
     theme::row(ui, label, |ui| {
-        theme::drag(ui, number(v, range, 0.1).suffix(" mm"));
+        let width = ui.available_width();
+        number_field(ui, width, v, range, 0.1, |d| d.suffix(" mm"));
     });
 }
 
@@ -877,8 +1052,8 @@ fn pair_row(
     theme::row(ui, label, |ui| {
         let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
         for (v, name) in [&mut v.x, &mut v.y].into_iter().zip(names) {
-            let value = number(v, range.clone(), 0.1).prefix(format!("{name} "));
-            theme::drag_sized(ui, width, value);
+            let name = format!("{name} ");
+            number_field(ui, width, v, range.clone(), 0.1, |d| d.prefix(name));
         }
     });
 }
@@ -949,26 +1124,33 @@ fn look_rows(ui: &mut egui::Ui, look: &mut TextLook, unset: (&str, Rgb)) {
         theme::checkbox(ui, &mut look.caps, "Capitals");
     });
     theme::row(ui, "Tracking", |ui| {
-        theme::drag(ui, number(&mut look.tracking, -1.0..=2.0, 0.005))
+        let width = ui.available_width();
+        number_field(ui, width, &mut look.tracking, -1.0..=2.0, 0.005, |d| d)
             .on_hover_text("Space added after each letter, as a part of the letters' height");
     });
     colour_row(ui, "Color", &mut look.color, unset);
 }
 
-/// A box's corner and size. (Its size has a floor, so it can't turn inside out.)
+/// A box's corner and size. (Its size has a floor, so it can't turn inside out, and the two
+/// together keep its far corner where a file may hold it: past that, the drawing wouldn't open.)
 fn box_rows(ui: &mut egui::Ui, min: &mut DVec2, max: &mut DVec2) {
     let mut size = *max - *min;
     let (at, was) = (*min, size);
     place_row(ui, "Position", min);
     pair_row(ui, "Size", &mut size, ["W", "H"], 0.0..=FARTHEST);
+    let most = DVec2::splat(FARTHEST);
+    if *min != at {
+        *min = min.min(most - size);
+    }
     if *min != at || size != was {
-        *max = *min + size;
+        *max = *min + size.min(most - *min);
     }
 }
 
 fn pen_row(ui: &mut egui::Ui, pen: &mut f64) {
     theme::row(ui, "Pen", |ui| {
-        theme::drag(ui, number(pen, 0.0..=10.0, 0.01).suffix(" mm"));
+        let width = ui.available_width();
+        number_field(ui, width, pen, 0.0..=10.0, 0.01, |d| d.suffix(" mm"));
     });
 }
 
@@ -1034,7 +1216,8 @@ fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
                     *width = fit.then_some(40.0);
                 }
                 if let Some(w) = width {
-                    theme::drag(ui, number(w, 0.0..=FARTHEST, 0.1).suffix(" mm"));
+                    let width = ui.available_width();
+                    number_field(ui, width, w, 0.0..=FARTHEST, 0.1, |d| d.suffix(" mm"));
                 }
             });
             look_rows(ui, look, BLACK);
@@ -1082,7 +1265,12 @@ fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
             theme::row(ui, "Field", |ui| {
                 egui::ComboBox::from_id_salt("title_block_spot")
                     .icon(theme::combo_icon)
-                    .selected_text(field.clone())
+                    .selected_text(
+                        drift_core::title_template::TOKENS
+                            .iter()
+                            .find(|(token, _)| token == field)
+                            .map_or(field.as_str(), |(_, what)| what),
+                    )
                     .width(ui.available_width())
                     .truncate()
                     .show_ui(ui, |ui| {
@@ -1096,7 +1284,10 @@ fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
                         }
                     });
             });
+            let was = *min;
             box_rows(ui, min, max);
+            // (Where its text starts goes with it, as in a drag.)
+            *at = near(*at + (*min - was));
             place_row(ui, "Text at", at);
             mm_row(ui, "Height", height, LEAST_TEXT..=FARTHEST);
         }
@@ -1132,26 +1323,31 @@ fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
     // (0 is no limit, and says so.)
     let limit = |ui: &mut egui::Ui, label: &str, v: &mut f64, none: &'static str| {
         theme::row(ui, label, |ui| {
-            let value = number(v, 0.0..=FARTHEST, 1.0).custom_formatter(move |v, _| {
-                if v <= 0.0 {
-                    none.to_owned()
-                } else {
-                    format!("{} mm", (v * 1000.0).round() / 1000.0)
-                }
-            });
-            // (Read back as it is shown.)
-            let value =
-                value.custom_parser(|s| s.trim().trim_end_matches("mm").trim().parse::<f64>().ok());
-            theme::drag(ui, value).on_hover_text("The width of the title block; 0 for any");
+            let width = ui.available_width();
+            number_field(ui, width, v, 0.0..=FARTHEST, 1.0, |d| {
+                d.custom_formatter(move |v, _| {
+                    if v <= 0.0 {
+                        none.to_owned()
+                    } else {
+                        format!("{} mm", (v * 1000.0).round() / 1000.0)
+                    }
+                })
+                // (Read back as it is shown.)
+                .custom_parser(move |s| match s.trim() {
+                    s if s == none => Some(0.0),
+                    s => s.trim_end_matches("mm").trim().parse::<f64>().ok(),
+                })
+            })
+            .on_hover_text("The width of the title block; 0 for any");
         });
     };
     limit(ui, "Shown from", &mut item.min_width, "Any width");
     limit(ui, "Shown below", &mut item.max_width, "Any width");
-    theme::row(ui, "Shown", |ui| {
+    theme::row(ui, "In drawings", |ui| {
         let when = [
-            (None, "Always"),
+            (None, "All"),
             (Some(true), "With a logo"),
-            (Some(false), "Without"),
+            (Some(false), "Without one"),
         ];
         if let Some(l) = theme::segmented(ui, item.logo, &when) {
             item.logo = l;
@@ -1176,6 +1372,12 @@ fn block_settings(ui: &mut egui::Ui, t: &mut TitleBlockTemplate) {
     });
     let width = if t.stretch { "Laid out at" } else { "Width" };
     mm_row(ui, width, &mut t.size.x, 0.0..=FARTHEST);
+    if t.stretch {
+        theme::hint(
+            ui,
+            "The width its items are placed for. On other paper each keeps to its side.",
+        );
+    }
     mm_row(ui, "Height", &mut t.size.y, 0.0..=FARTHEST);
     theme::row(ui, "Revisions", |ui| {
         let styles = [
@@ -1183,10 +1385,17 @@ fn block_settings(ui: &mut egui::Ui, t: &mut TitleBlockTemplate) {
             (RevisionTable::BoxedCaps, "Capitals"),
             (RevisionTable::Hairline, "Hairline"),
         ];
-        if let Some(r) = theme::segmented(ui, t.revisions, &styles) {
-            t.revisions = r;
-        }
+        // (Without a border there is no table.)
+        ui.add_enabled_ui(t.border.is_some(), |ui| {
+            if let Some(r) = theme::segmented(ui, t.revisions, &styles) {
+                t.revisions = r;
+            }
+        });
     });
+    theme::hint(
+        ui,
+        "The revision table is at the border's top right: Sheet, over the preview, shows it.",
+    );
     theme::section(ui, "Border");
     let mut on = t.border.is_some();
     if theme::checkbox(ui, &mut on, "Draw a border").changed() {

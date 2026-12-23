@@ -444,14 +444,18 @@ fn cell(
         Align::Left,
         label,
     );
-    d.text(
-        FRAME_LAYER,
-        text,
-        DVec2::new(min.x + 1.5, min.y + 1.6),
-        height,
-        Align::Left,
-        value,
-    );
+    // (A cell too low for its value is drawn without it, not with it upside down.)
+    if height > 0.0 {
+        d.text(
+            FRAME_LAYER,
+            text,
+            DVec2::new(min.x + 1.5, min.y + 1.6),
+            height,
+            Align::Left,
+            value,
+        );
+    }
+    let height = height.max(1.0);
     spots.extend(field.map(|field| FieldSpot {
         field,
         area: Bounds { min, max },
@@ -2368,6 +2372,36 @@ mod tests {
             });
         }
         assert_eq!(read(&sheet, text), "B 2026-02-01 Issue B");
+    }
+
+    #[test]
+    fn a_cell_too_low_for_its_value_leaves_it_out() {
+        for (high, drawn) in [(4.0, false), (9.0, true)] {
+            let (mut d, mut spots) = (Drawing::new(DVec2::splat(100.0)), Vec::new());
+            let max = DVec2::new(40.0, high);
+            let field = Some(SheetField::Title);
+            cell(
+                &mut d,
+                &mut spots,
+                field,
+                DVec2::ZERO,
+                max,
+                "Title",
+                "Plate",
+                2.5,
+            );
+            let texts: Vec<(&str, f64)> = d
+                .items
+                .iter()
+                .filter_map(|i| match &i.prim {
+                    Prim::Text { text, height, .. } => Some((text.as_str(), *height)),
+                    _ => None,
+                })
+                .collect();
+            assert!(texts.iter().all(|(_, h)| *h > 0.0), "{texts:?}");
+            assert_eq!(texts.iter().any(|(t, _)| *t == "Plate"), drawn);
+            assert!(spots[0].height > 0.0);
+        }
     }
 
     #[test]

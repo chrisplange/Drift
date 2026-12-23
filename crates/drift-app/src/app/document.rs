@@ -736,6 +736,25 @@ impl DriftApp {
     /// comes to the front. Closing the window asks about each in turn: every answer comes
     /// back here for the next one.
     pub(crate) fn request(&mut self, action: Pending) {
+        // A title block being edited, with changes not on its sheet yet, would go without a
+        // word (the drawing itself may be saved): its editor asks, and closing waits.
+        let edited = (0..self.drawing_count()).find(|i| {
+            self.tab(*i).is_some_and(|d| {
+                let goes = match action {
+                    Pending::Close(id) => d.id == id,
+                    _ => action.closes_window(),
+                };
+                goes && d.title_block_editor.as_ref().is_some_and(|e| e.changed())
+            })
+        });
+        if let Some(index) = edited {
+            self.show_drawing(index);
+            if let Some(e) = &mut self.drawing.title_block_editor {
+                e.ask();
+            }
+            self.stop_closing();
+            return;
+        }
         let ask = match action {
             Pending::Close(id) => self
                 .tab_of(id)

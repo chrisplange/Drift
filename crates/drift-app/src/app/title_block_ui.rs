@@ -67,7 +67,7 @@ impl DriftApp {
                     .clicked();
         });
         if let (true, Some(id)) = (edit, self.current_sheet()) {
-            self.edit_title_block(ui.ctx(), id);
+            self.edit_title_block(id);
         }
         if load {
             self.pick_file(crate::app::document::Picking::TitleBlock);

@@ -161,6 +161,16 @@ impl Document {
         }
     }
 
+    /// Say when a block made of entity `id` shows it (none: always). See [`Entity::shown`].
+    pub fn set_shown_when(&mut self, id: EntityId, shown: Option<crate::ShownWhen>) {
+        if self.entities.get(&id).is_some_and(|e| e.shown != shown) {
+            self.touch(id);
+            if let Some(e) = self.entities.get_mut(&id) {
+                e.shown = shown;
+            }
+        }
+    }
+
     pub fn set_point(&mut self, id: EntityId, at: DVec2) -> Result<(), DocumentError> {
         self.own_point(id)?;
         // A NaN saved is written as `null`, and the file then won't open.

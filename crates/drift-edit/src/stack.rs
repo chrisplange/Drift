@@ -130,7 +130,7 @@ impl Editor {
                 *known.entry((copy.block, copy.set)).or_insert_with(|| {
                     self.doc
                         .drawn_block(copy)
-                        .is_some_and(|(items, _)| items.iter().any(|i| i.under))
+                        .is_some_and(|(items, _)| items.iter().any(|i| i.under && !i.hidden))
                 })
             })
             .map(|(id, _)| id)

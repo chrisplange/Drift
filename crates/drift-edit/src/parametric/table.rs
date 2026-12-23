@@ -30,6 +30,9 @@ pub struct TypeTable {
     pub block: String,
     /// The block's plain variables: a column each.
     pub columns: Vec<(VariableId, String)>,
+    /// Those of the columns that are yes/no values (#820): a cell is `Yes` or `No`, a box
+    /// to tick, and has no limits.
+    pub yes_no: BTreeSet<VariableId>,
     pub rows: Vec<TableRow>,
     /// How many copies are of no type.
     pub untyped: usize,
@@ -136,6 +139,11 @@ impl Editor {
         let sketch = b.sketch.as_ref()?;
         let plain = plain_variables(sketch);
         let columns = columns(sketch);
+        let yes_no: BTreeSet<VariableId> = columns
+            .iter()
+            .map(|(v, _)| *v)
+            .filter(|v| sketch.variable(*v).is_some_and(|x| x.kind == Kind::YesNo))
+            .collect();
         let rows = b
             .types()
             .into_iter()
@@ -147,10 +155,11 @@ impl Editor {
                     cells: columns
                         .iter()
                         .map(|(v, _)| {
+                            let kind = sketch.variable(*v).map_or(Kind::Length, |x| x.kind);
                             set.values
                                 .get(v)
                                 .or_else(|| plain.get(v))
-                                .map(|e| drift_core::units::tidy_expression(e))
+                                .map(|e| shown_value(kind, e))
                                 .unwrap_or_default()
                         })
                         .collect(),
@@ -163,6 +172,7 @@ impl Editor {
         Some(TypeTable {
             block: b.name.clone(),
             columns,
+            yes_no,
             rows,
             untyped: self.copies_of(block, None).len(),
         })
@@ -323,7 +333,7 @@ impl Editor {
                 b.drawn(i.set)
                     .0
                     .iter()
-                    .filter(|item| !matches!(item.shape, Shape::Point(_)))
+                    .filter(|item| !item.hidden && !matches!(item.shape, Shape::Point(_)))
                     .map(move |item| crate::tools::preview(i.apply_shape(&item.shape)))
             })
             .collect()

@@ -312,6 +312,31 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 drift_core::ValueLimits::default()
             };
             assert_eq!(limits, want, "{}", at("value limits"));
+            // (52) A yes/no value shows its far edge and, unticked, its top's fill: Narrow
+            // has it unticked, so its far edge is hidden and its fill isn't.
+            let sketch = table.sketch.as_ref().expect("a sketch");
+            let edge = sketch.variable_named("Edge");
+            assert_eq!(edge.is_some(), version >= 52, "{}", at("a yes/no value"));
+            if let Some(edge) = edge {
+                assert_eq!(sketch.variable(edge).map(|v| v.kind), Some(Kind::YesNo));
+                let shown: Vec<_> = sketch.iter().filter_map(|(_, e)| e.shown).collect();
+                assert_eq!(
+                    shown,
+                    [drift_core::ShownWhen {
+                        variable: edge,
+                        is: true
+                    }],
+                    "{}",
+                    at("a curve's condition")
+                );
+                assert_eq!(table.fills[0].shown.map(|s| s.is), Some(false));
+                assert!(table.fills[0].hidden && table.items.iter().all(|i| !i.hidden));
+                let narrow = &table.sets[&table.type_named("Narrow").expect("Narrow")];
+                assert_eq!(narrow.values[&edge], "0");
+                let hidden: Vec<bool> = narrow.items.iter().map(|i| i.hidden).collect();
+                assert_eq!(hidden, [false, false, true, false], "{}", at("hidden"));
+                assert!(!narrow.fills[0].hidden, "{}", at("a fill shown"));
+            }
             // (50.3) The depth's label off its line, without a leader.
             let depth = doc
                 .constraints()
@@ -777,8 +802,12 @@ fn parametric_table() -> (drift_core::Block, u32) {
     let corners = |w: f64| [(0.0, 0.0), (w, 0.0), (w, 400.0), (0.0, 400.0)];
     let mut sketch = Document::new();
     let p = corners(600.0).map(|(x, y)| sketch.add_point(DVec2::new(x, y)));
+    let mut far_edge = None;
     for k in 0..4 {
         let l = sketch.add_line(p[k], p[(k + 1) % 4]).unwrap();
+        if k == 2 {
+            far_edge = Some(l);
+        }
         sketch
             .add_constraint(if k % 2 == 0 {
                 Constraint::Horizontal { line: l }
@@ -815,10 +844,35 @@ fn parametric_table() -> (drift_core::Block, u32) {
             value: 400.0,
         })
         .unwrap();
+    // (52) A yes/no value that shows the table's far edge, and its top's fill by not being
+    // ticked: Narrow has it unticked.
+    let edge = sketch
+        .add_variable(Variable {
+            name: "Edge".into(),
+            expr: "1".into(),
+            kind: Kind::YesNo,
+        })
+        .unwrap();
+    sketch.set_shown_when(
+        far_edge.unwrap(),
+        Some(drift_core::ShownWhen {
+            variable: edge,
+            is: true,
+        }),
+    );
+    let top = |hidden: bool| Fill {
+        shown: Some(drift_core::ShownWhen {
+            variable: edge,
+            is: false,
+        }),
+        hidden,
+        ..Fill::new(Vec::new(), DVec2::new(200.0, 200.0), FillKind::Solid)
+    };
     let drawn = |w: f64| -> Vec<drift_core::BlockItem> {
         let c = corners(w).map(DVec2::from);
         (0..4)
             .map(|k| drift_core::BlockItem {
+                hidden: false,
                 under: false,
                 shape: drift_core::Shape::Line {
                     a: c[k],
@@ -829,9 +883,12 @@ fn parametric_table() -> (drift_core::Block, u32) {
             })
             .collect()
     };
+    let mut narrow = drawn(480.0);
+    narrow[2].hidden = true;
     let block = drift_core::Block {
         name: "Table".into(),
         items: drawn(600.0),
+        fills: vec![top(true)],
         sketch: Some(sketch.sketch_copy().into()),
         sets: [
             (
@@ -841,6 +898,7 @@ fn parametric_table() -> (drift_core::Block, u32) {
                     order: 1,
                     values: [(width, "900 mm".to_owned())].into(),
                     items: drawn(900.0),
+                    fills: vec![top(true)],
                     ..Default::default()
                 },
             ),
@@ -849,8 +907,9 @@ fn parametric_table() -> (drift_core::Block, u32) {
                 2,
                 drift_core::ValueSet {
                     name: "Narrow".into(),
-                    values: [(width, "480 mm".to_owned())].into(),
-                    items: drawn(480.0),
+                    values: [(width, "480 mm".to_owned()), (edge, "0".to_owned())].into(),
+                    items: narrow,
+                    fills: vec![top(false)],
                     ..Default::default()
                 },
             ),
@@ -861,6 +920,7 @@ fn parametric_table() -> (drift_core::Block, u32) {
                     base: Some(1),
                     values: [(width, "1 mm".to_owned())].into(),
                     items: drawn(900.0),
+                    fills: vec![top(true)],
                     failed: Some("the sketch can't take these values".into()),
                     ..Default::default()
                 },
@@ -1128,6 +1188,7 @@ fn fixture_drawing() -> Document {
     let seat = [(0.0, 0.0), (450.0, 0.0), (450.0, 450.0), (0.0, 450.0)].map(DVec2::from);
     let items = (0..4)
         .map(|i| drift_core::BlockItem {
+            hidden: false,
             under: false,
             shape: drift_core::Shape::Line {
                 a: seat[i],
@@ -1425,6 +1486,7 @@ fn a_template_an_older_build_replaced_is_let_go() {
 fn tucked_counter() -> drift_core::Block {
     let c = [(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)].map(DVec2::from);
     let item = |shape, under| drift_core::BlockItem {
+        hidden: false,
         shape,
         style: Default::default(),
         appearance: Default::default(),

@@ -525,7 +525,7 @@ fn outline_of(
     let moves = ed.made_by_segments(&walls, ids);
     let faces = made.into_iter().flatten().filter(|id| moves(*id));
     let copies = instances.iter();
-    let copies = copies.flat_map(|(id, _)| ed.doc.instance_items(*id).into_iter().map(|i| i.shape));
+    let copies = copies.flat_map(|(id, _)| ed.doc.instance_shown(*id).into_iter().map(|i| i.shape));
     let shapes: Vec<Shape> = curves
         .chain(faces)
         .filter_map(|id| ed.doc.shape(id))

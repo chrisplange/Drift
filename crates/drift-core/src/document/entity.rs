@@ -189,6 +189,9 @@ pub struct Entity {
     /// to; Tab chains only within one (#439). `None` for points, circles and ellipses, and
     /// for curves from files saved before figures, which chain with whatever they meet.
     pub figure: Option<FigureId>,
+    /// When a block made of it shows it (#820): none, always. It does nothing in the
+    /// drawing itself: there a curve is always shown.
+    pub shown: Option<crate::ShownWhen>,
 }
 
 /// One shape as it was drawn: the curves a drawing operation made, and those later joined to
@@ -212,6 +215,7 @@ impl Entity {
             appearance: Appearance::default(),
             order: None,
             figure: None,
+            shown: None,
         }
     }
 }

@@ -110,6 +110,8 @@ impl Document {
                         appearance: e.appearance,
                         order: None,
                         figure: None,
+                        // (As `src` says it: the variable it names is the caller's to map.)
+                        shown: e.shown,
                     },
                 );
                 out.entities.insert(*id, new);

@@ -296,7 +296,12 @@ impl Document {
     pub fn block_curve(&self, copy: InstanceId, curve: u32) -> Option<&BlockItem> {
         let i = self.instances.get(&copy)?;
         let b = self.blocks.get(&i.block)?;
-        b.drawn(i.set).0.get(b.curve_index(curve)?)
+        // (One the copy's values hide isn't there to measure: what is on it is lost until
+        // it shows again.)
+        b.drawn(i.set)
+            .0
+            .get(b.curve_index(curve)?)
+            .filter(|item| !item.hidden)
     }
 
     /// Where a point of copy `copy` itself is, in the world: a corner, side middle or the
@@ -308,7 +313,7 @@ impl Document {
             return Some(i.at);
         }
         let mut b = Bounds::EMPTY;
-        for item in self.instance_items(copy) {
+        for item in self.instance_shown(copy) {
             let s = item.shape.bounds();
             b.include(s.min);
             b.include(s.max);

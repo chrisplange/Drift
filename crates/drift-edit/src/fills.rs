@@ -2830,7 +2830,8 @@ impl Editor {
                     regions
                 }
             };
-            for (index, f) in fills.iter().enumerate() {
+            // (Less what the copy's values hide.)
+            for (index, f) in fills.iter().enumerate().filter(|(_, f)| !f.hidden) {
                 if let Some(region) = regions.at(f) {
                     out.push(CopyFill {
                         instance: id,

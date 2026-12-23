@@ -358,6 +358,19 @@ impl Document {
                 .filter(|(_, e)| uses(e))
                 .map(|(c, _)| format!("dimension {c}")),
         );
+        let shows = |s: &Option<crate::ShownWhen>| s.is_some_and(|s| s.variable == id);
+        users.extend(
+            self.entities
+                .iter()
+                .filter(|(_, e)| shows(&e.shown))
+                .map(|(e, _)| format!("curve {e} (shown by it)")),
+        );
+        users.extend(
+            self.fills
+                .iter()
+                .filter(|(_, f)| shows(&f.shown))
+                .map(|(f, _)| format!("fill {f} (shown by it)")),
+        );
         users.extend(
             self.walls
                 .iter()
@@ -380,6 +393,21 @@ impl Document {
                 .map(|(o, _)| format!("offset {o}")),
         );
         users
+    }
+
+    /// Whether another variable's expression or a dimension's formula names variable `id`:
+    /// whether changing it can move anything.
+    pub fn variable_drives(&self, id: VariableId) -> bool {
+        let Some(name) = self.variables.get(&id).map(|v| v.name.as_str()) else {
+            return false;
+        };
+        let uses = |text: &str| {
+            crate::expr::parse(text).is_ok_and(|e| e.identifiers().iter().any(|i| i == name))
+        };
+        self.variables
+            .iter()
+            .any(|(v, var)| *v != id && uses(&var.expr))
+            || self.expressions.values().any(|e| uses(e))
     }
 
     /// Remove a variable that nothing uses (variant values for it go too).

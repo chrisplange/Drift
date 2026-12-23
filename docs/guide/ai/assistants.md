@@ -119,8 +119,12 @@ What happens then:
   with your own. Undo one and carry on drawing.
 - You can keep working while it works. A call that arrives while you're in the middle of
   an edit (dragging, say) waits until you finish.
-- The assistant never replaces a drawing with unsaved changes. To start or open another
-  drawing it must ask you to save first. It saves only when asked, with Drift's own save.
+- The assistant works on the drawing in front. If you switch to another tab while it is
+  working, its next call is refused and changes nothing: it is told which drawing is in front
+  now, and carries on there only by calling again. Every answer it gets names the drawing it
+  is about.
+- A drawing the assistant starts or opens gets a tab of its own. Yours stays open as it was,
+  unsaved changes included. It saves only when asked, with Drift's own save.
 - Click **Assistant connected** to disconnect it, or untick the preference to turn the
   link off.
 
@@ -154,7 +158,7 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | `export` | PDF or SVG of the sheets, DWG or DXF (AutoCAD 2018, or R12 for laser cutters) of model space, or a PNG. |
 | `run_script` | A [Drift script](script.md): rooms, walls, doors, grids, arrays, relations and dimensions written by name, in one call. |
 | `undo`, `redo`, `batch` | Every change the assistant makes is one undo step, and all or nothing: a call that fails changes nothing. `batch` makes several calls one step. |
-| `drift_link` | Which drawing the tools work on: the one open in Drift, or the server's own. |
+| `drift_link` | Which drawing the tools work on: the one in front in Drift, or the server's own. |
 
 The renders mark up the drawing for the assistant. Curves are coloured by how well they are
 defined: black when fully defined, blue when they can still move, red when constraints

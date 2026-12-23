@@ -151,11 +151,15 @@ impl ServerHandler for Drift {
 
 /// How the live link changes things, added to the tools' instructions.
 const LIVE_INSTRUCTIONS: &str = "\
-When the user has Drift open with its AI link on, the tools work on the drawing in that window \
-and the user watches each change as it is made (drawing_info names the window; drift_link \
-says which drawing you're on). Treat it as the user's drawing: don't start or open another one \
-unless asked, and save only when asked. Your changes are undo steps in Drift like the user's \
-own, and what you just made is picked so the user sees it.";
+When the user has Drift open with its AI link on, the tools work on the drawing in front in that \
+window and the user watches each change as it is made (drift_link says which drawing that is, \
+and every reply names the drawing it is about in `drawing`). Drift can have several drawings open \
+as tabs, and the link follows the tab in front: the first call after the user switches tabs is \
+refused, changes nothing, and names the drawing now in front. Call again only if your work \
+belongs in that drawing (ids from the other one don't apply); otherwise ask the user to switch \
+back. Treat it as the user's drawing: don't start or open another one unless asked (it opens in a \
+tab of its own, and you are on it from then on), and save only when asked. Your changes are undo \
+steps in Drift like the user's own, and what you just made is picked so the user sees it.";
 
 const USAGE: &str = "\
 drift-mcp: a Model Context Protocol server (stdio) for Drift drawings.

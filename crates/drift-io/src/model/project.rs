@@ -703,7 +703,7 @@ fn pieces(loops: &[CutLoop], size: f64) -> Vec<Vec<Vec<Shape>>> {
     let around: Vec<Vec<usize>> = (0..loops.len()).map(around).collect();
     let whole = |i: usize| closed(&loops[i]);
     (0..loops.len())
-        .filter(|i| whole(*i) && around[*i].len() % 2 == 0)
+        .filter(|i| whole(*i) && around[*i].len().is_multiple_of(2))
         .map(|i| {
             let holes = (0..loops.len()).filter(|j| {
                 whole(*j) && around[*j].contains(&i) && around[*j].len() == around[i].len() + 1

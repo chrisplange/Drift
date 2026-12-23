@@ -19,6 +19,7 @@
 //! The keys in [`table`] are Drift's defaults; the user's own keys and presets (#499) are in
 //! `keymap.rs`, read through [`Spec::shortcuts`].
 
+use crate::sheet_symbols::SymbolPick;
 use std::sync::LazyLock;
 
 use eframe::egui::Key;
@@ -187,6 +188,8 @@ pub(crate) enum Command {
     SheetSetup,
     TracePreviousSheet,
     StopTracing,
+    /// Put a symbol on the sheet shown.
+    SheetSymbol(crate::sheet_symbols::SymbolPick),
     About,
     UserGuide,
     ReportProblem,
@@ -555,7 +558,7 @@ impl When {
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
             When::TypedCopies => "Pick copies of one parametric block",
-            When::UnusedBlocks => "Every block in the drawing has copies",
+            When::UnusedBlocks => "Every block in the drawing is in use",
             When::Clipboard => "Nothing copied yet",
             When::CanUndo => "Nothing to undo",
             When::CanRedo => "Nothing to redo",
@@ -2275,6 +2278,35 @@ fn table() -> Vec<Spec> {
         tool("draw.fill", C::Draw, ToolKind::Fill)
             .keys(const { &[plain(Key::H)] })
             .aliases(&["HATCH", "H", "BHATCH"]),
+        // On a sheet's paper.
+        Spec::new(
+            "sheet.north_arrow",
+            C::Draw,
+            K::SheetSymbol(SymbolPick::NorthArrow),
+            "North arrow",
+            "A north arrow on this sheet's paper: click where it goes",
+        )
+        .when(When::Sheet)
+        .words("symbol compass orientation"),
+        Spec::new(
+            "sheet.scale_bar",
+            C::Draw,
+            K::SheetSymbol(SymbolPick::ScaleBar),
+            "Scale bar",
+            "A graphic scale on this sheet's paper, for the view you click on or beside. It \
+             follows that view's scale",
+        )
+        .when(When::Sheet)
+        .words("symbol graphic scale ruler"),
+        Spec::new(
+            "sheet.break_line",
+            C::Draw,
+            K::SheetSymbol(SymbolPick::BreakLine),
+            "Break line",
+            "A break line on this sheet's paper: click its two ends",
+        )
+        .when(When::Sheet)
+        .words("symbol zigzag cut"),
         // Build.
         tool("build.wall", C::Build, ToolKind::Wall)
             .keys(const { &[plain(Key::W)] })

@@ -150,7 +150,9 @@ fn alike(doc: &Document, of: Annotated) -> Option<Alike> {
             SheetAnnotation::Dimension { measure, look, .. } => {
                 Some(dimension_alike(doc, measure, *look))
             }
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => None,
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => None,
         },
     }
 }
@@ -190,7 +192,9 @@ pub fn look_of(doc: &Document, of: Annotated) -> Option<Look> {
                 note: None,
                 leader: None,
             }),
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => None,
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => None,
         },
     }
 }

@@ -135,7 +135,8 @@ impl DriftApp {
                         }
                         SheetAnnotation::Dimension { .. }
                         | SheetAnnotation::Line { .. }
-                        | SheetAnnotation::Region { .. } => {
+                        | SheetAnnotation::Region { .. }
+                        | SheetAnnotation::Symbol { .. } => {
                             return None;
                         }
                     },

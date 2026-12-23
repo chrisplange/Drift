@@ -18,6 +18,7 @@ use eframe::egui::{self, PointerButton};
 use crate::app::drafting_ui::differ;
 use crate::app::sheet_editor::SheetPick;
 use crate::overlay::ScreenMap;
+use crate::sheet_symbols::SymbolPick;
 use crate::*;
 
 /// How near the pointer (screen points) a point on the paper takes it.
@@ -46,9 +47,12 @@ pub(crate) enum PaperTool {
     Arc,
     /// A filled area: a rectangle dragged, or a polygon clicked corner by corner.
     Fill,
+    /// A symbol: one click, or a break line's two ends.
+    Symbol(SymbolPick),
 }
 
 impl PaperTool {
+    /// The tools with a button of their own on the sheet's rail (symbols share one).
     pub(crate) const ALL: [PaperTool; 5] = [
         PaperTool::Line,
         PaperTool::Rectangle,
@@ -78,6 +82,7 @@ impl PaperTool {
             PaperTool::Circle => "Circle",
             PaperTool::Arc => "Arc",
             PaperTool::Fill => "Fill",
+            PaperTool::Symbol(pick) => pick.label(),
         }
     }
 
@@ -89,17 +94,20 @@ impl PaperTool {
             PaperTool::Circle => "C",
             PaperTool::Arc => "A",
             PaperTool::Fill => "H",
+            PaperTool::Symbol(_) => "",
         }
     }
 
-    /// The model tool whose icon it wears on the rail.
-    pub(crate) fn icon(self) -> ToolKind {
+    /// The model tool for the same shape, whose icon it wears on the rail (none for a
+    /// symbol).
+    pub(crate) fn icon(self) -> Option<ToolKind> {
         match self {
-            PaperTool::Line => ToolKind::Line,
-            PaperTool::Rectangle => ToolKind::Rectangle,
-            PaperTool::Circle => ToolKind::Circle,
-            PaperTool::Arc => ToolKind::Arc,
-            PaperTool::Fill => ToolKind::Fill,
+            PaperTool::Line => Some(ToolKind::Line),
+            PaperTool::Rectangle => Some(ToolKind::Rectangle),
+            PaperTool::Circle => Some(ToolKind::Circle),
+            PaperTool::Arc => Some(ToolKind::Arc),
+            PaperTool::Fill => Some(ToolKind::Fill),
+            PaperTool::Symbol(_) => None,
         }
     }
 
@@ -123,6 +131,7 @@ impl PaperTool {
                 "A fill, a hatch or a white-out on this sheet's paper: drag a rectangle, or \
                  click corners. H again switches solid and hatch"
             }
+            PaperTool::Symbol(_) => "A symbol on this sheet's paper",
         }
     }
 
@@ -134,6 +143,12 @@ impl PaperTool {
             PaperTool::Circle => "Draw circle on sheet",
             PaperTool::Arc => "Draw arc on sheet",
             PaperTool::Fill => "Draw fill on sheet",
+            PaperTool::Symbol(pick) => match pick {
+                SymbolPick::NorthArrow => "Place north arrow",
+                SymbolPick::ScaleBar => "Place scale bar",
+                SymbolPick::BreakLine => "Place break line",
+                SymbolPick::Block(_) => "Place block on sheet",
+            },
         }
     }
 }
@@ -168,7 +183,9 @@ impl PaperDraw {
         match self.kind {
             PaperTool::Line => self.points.len() >= 2,
             PaperTool::Fill => self.boxed.is_none() && self.points.len() >= 3,
-            PaperTool::Rectangle | PaperTool::Circle | PaperTool::Arc => false,
+            PaperTool::Rectangle | PaperTool::Circle | PaperTool::Arc | PaperTool::Symbol(_) => {
+                false
+            }
         }
     }
 
@@ -246,6 +263,15 @@ impl PaperDraw {
     /// What to do next. `hatch`: a fill would be a hatch now.
     fn hint(&self, hatch: bool) -> &'static str {
         match (self.kind, self.points.len()) {
+            (PaperTool::Symbol(pick), n) => match pick {
+                SymbolPick::NorthArrow => "North arrow: click where it goes · Esc for Select",
+                SymbolPick::ScaleBar => "Scale bar: click on or beside its view · Esc for Select",
+                SymbolPick::BreakLine if n == 0 => {
+                    "Break line: click where it starts · Esc for Select"
+                }
+                SymbolPick::BreakLine => "Click where it ends · Shift: 45° steps · Esc cancels",
+                SymbolPick::Block(_) => "Block: click where it goes · Esc for Select",
+            },
             (PaperTool::Fill, 0) if hatch => {
                 "Fill: drag a rectangle, or click corners · H: solid · Esc for Select"
             }
@@ -307,6 +333,13 @@ fn snap_points(sheet: &Sheet, views: &[PlacedView], skip: Option<SheetAnnotation
         match a {
             SheetAnnotation::Note { at, .. } => out.push(*at),
             SheetAnnotation::Dimension { .. } => {}
+            SheetAnnotation::Symbol { what, at, angle } => {
+                out.push(*at);
+                if let drift_core::PaperSymbol::BreakLine { length } = what {
+                    let along = drift_core::blocks::exact_rotor(*angle);
+                    out.push(*at + along * *length);
+                }
+            }
             SheetAnnotation::Line { shape, .. } | SheetAnnotation::Region { shape, .. } => {
                 match shape {
                     PaperShape::Polyline { points, .. } => out.extend(points),
@@ -451,7 +484,8 @@ impl DriftApp {
         if matches!(grip, crate::app::sheets_ui::ViewGrip::Resize(..)) {
             return None;
         }
-        let kind = draft.kind.icon();
+        // (A symbol has no tool in the model to go on with.)
+        let kind = draft.kind.icon()?;
         self.drawing.view.paper_draw = None;
         Some(kind)
     }
@@ -471,6 +505,26 @@ impl DriftApp {
             fresh: false,
             boxed: None,
         });
+    }
+
+    /// Take the tool that puts symbol `pick` on the sheet shown. Without a view on it there
+    /// is no scale for a bar to read: that is said, and the tool isn't taken.
+    pub(crate) fn start_symbol(&mut self, pick: SymbolPick) {
+        let Some(id) = self
+            .current_sheet()
+            .filter(|_| self.drawing.view.sheet_preview)
+        else {
+            return;
+        };
+        let doc = &self.drawing.editor.doc;
+        let views = doc
+            .sheet(id)
+            .is_some_and(|s| !doc.placed_views(s).is_empty());
+        if pick == SymbolPick::ScaleBar && !views {
+            self.status_next = Some("Place a view first".into());
+            return;
+        }
+        self.start_paper_draw(id, PaperTool::Symbol(pick));
     }
 
     /// What is being drawn on the paper, if anything is.
@@ -532,8 +586,71 @@ impl DriftApp {
         } else {
             SheetAnnotation::line(shape, PaperPen::default())
         };
+        self.add_paper_item(draft, |_| Some(line));
+    }
+
+    /// The symbol a click at `at` puts down, and the index of the viewport a scale bar reads
+    /// (its `port` is a stand-in until that has an id). `None`: a click that makes none.
+    fn symbol_at(
+        &self,
+        draft: &PaperDraw,
+        sheet: &Sheet,
+        at: DVec2,
+    ) -> Option<(SheetAnnotation, Option<(usize, PlacedView)>)> {
+        let PaperTool::Symbol(pick) = draft.kind else {
+            return None;
+        };
+        let doc = &self.drawing.editor.doc;
+        let (from, along) = match (pick, draft.points.first()) {
+            (SymbolPick::BreakLine, Some(from)) => (*from, at - *from),
+            (SymbolPick::BreakLine, None) => return None,
+            _ => (at, DVec2::ZERO),
+        };
+        let view = (pick == SymbolPick::ScaleBar)
+            .then(|| crate::sheet_symbols::bar_view(doc, sheet, at))
+            .flatten();
+        let port = drift_core::PortId::default();
+        let what = crate::sheet_symbols::new_symbol(doc, sheet, pick, port, along.length())?;
+        let symbol = SheetAnnotation::Symbol {
+            what,
+            at: from,
+            angle: along.to_angle().to_degrees(),
+        };
+        symbol.is_valid().then_some((symbol, view))
+    }
+
+    /// Put down the symbol in hand at `at`.
+    fn place_symbol(&mut self, draft: &PaperDraw, sheet: &Sheet, at: DVec2) {
+        let Some((mut symbol, view)) = self.symbol_at(draft, sheet, at) else {
+            return;
+        };
+        let on = draft.sheet;
+        self.add_paper_item(draft, move |doc| {
+            if let SheetAnnotation::Symbol {
+                what: drift_core::PaperSymbol::ScaleBar { port, .. },
+                ..
+            } = &mut symbol
+            {
+                // (A view of an older drawing has no id until something is tied to it.)
+                *port = doc.tie_viewport(on, view?.0)?;
+            }
+            Some(symbol)
+        });
+    }
+
+    /// Put what `make` gives on the draft's sheet, as [`Self::add_paper_line`] does.
+    fn add_paper_item(
+        &mut self,
+        draft: &PaperDraw,
+        make: impl FnOnce(&mut drift_core::Document) -> Option<SheetAnnotation>,
+    ) {
         let ed = &mut self.drawing.editor;
         ed.doc.begin();
+        let Some(line) = make(&mut ed.doc) else {
+            ed.doc.rollback();
+            ed.sync();
+            return;
+        };
         match ed.doc.add_sheet_annotation(draft.sheet, line) {
             Ok(id) => {
                 ed.commit(draft.kind.step());
@@ -569,7 +686,10 @@ impl DriftApp {
         let Some(mut draft) = self.drawing.view.paper_draw.clone() else {
             return false;
         };
-        if draft.sheet != id {
+        // (A block that went, by an undo, can't be placed.)
+        let gone = matches!(draft.kind, PaperTool::Symbol(SymbolPick::Block(b))
+            if self.drawing.editor.doc.block(b).is_none());
+        if draft.sheet != id || gone {
             self.drawing.view.paper_draw = None;
             return false;
         }
@@ -614,7 +734,9 @@ impl DriftApp {
             (PaperTool::Fill, [corner]) if shift && draft.boxed.is_some() => {
                 Some(square_from(*corner, raw))
             }
-            (PaperTool::Line | PaperTool::Fill, [.., last]) if shift => Some(on_step(*last, raw)),
+            (PaperTool::Line | PaperTool::Fill | PaperTool::Symbol(_), [.., last]) if shift => {
+                Some(on_step(*last, raw))
+            }
             (PaperTool::Rectangle, [corner]) if shift => Some(square_from(*corner, raw)),
             _ => None,
         };
@@ -667,11 +789,24 @@ impl DriftApp {
                 return true;
             }
         }
+        if let PaperTool::Symbol(pick) = draft.kind {
+            if pick == SymbolPick::BreakLine && draft.points.is_empty() {
+                draft.points.push(at);
+                self.drawing.view.paper_draw = Some(draft);
+            } else if self.double_clicked(response) {
+                // (The second of two quick clicks: one symbol, or no break line yet.)
+                self.drawing.view.paper_draw = Some(draft);
+            } else {
+                self.drawing.view.paper_draw = Some(draft.clone());
+                self.place_symbol(&draft, sheet, at);
+            }
+            return true;
+        }
         // (A second click right after the first on an untouched tool may be a double-click
         // on a view: see `paper_double_click`.)
         draft.fresh = draft.points.is_empty();
         let needs = match draft.kind {
-            PaperTool::Line | PaperTool::Fill => usize::MAX,
+            PaperTool::Line | PaperTool::Fill | PaperTool::Symbol(_) => usize::MAX,
             PaperTool::Rectangle | PaperTool::Circle => 1,
             PaperTool::Arc => 2,
         };
@@ -720,8 +855,28 @@ impl DriftApp {
             let to_screen = |points: Vec<DVec2>| -> Vec<egui::Pos2> {
                 points.into_iter().map(|p| map.to_screen(p)).collect()
             };
+            let on = self.drawing.editor.doc.sheet(draft.sheet);
             if let Some((at, on_point)) = draft.hover {
+                let symbol = on.and_then(|s| self.symbol_at(draft, s, at));
+                if let Some((SheetAnnotation::Symbol { what, at, angle }, view)) = &symbol {
+                    let doc = &self.drawing.editor.doc;
+                    let scale = view.as_ref().map_or(1.0, |(_, v)| v.scale);
+                    // The view a scale bar would read, outlined.
+                    if let Some((_, v)) = view {
+                        let b = v.frame.bounds();
+                        let r =
+                            egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max));
+                        painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
+                    }
+                    let colors = crate::annotations::AnnotationColors::new(dark);
+                    crate::sheet_symbols::layout(&map, doc, what, *at, *angle, scale).paint(
+                        painter,
+                        crate::annotations::AnnotationState::Preview,
+                        &colors,
+                    );
+                }
                 match draft.shape_with(at) {
+                    _ if symbol.is_some() => {}
                     Some(shape) => {
                         painter.add(egui::Shape::line(
                             to_screen(shape.outline(tolerance)),
@@ -763,22 +918,25 @@ impl DriftApp {
         }
     }
 
-    /// The grips of the one line picked on the sheet shown (none with several things
-    /// picked), on screen.
+    /// The grips of the one line, fill or symbol picked on the sheet shown (none with several
+    /// things picked), on screen.
     fn paper_grips(&self, map: &ScreenMap) -> Vec<egui::Pos2> {
-        self.picked_paper_line()
-            .map(|(_, _, shape)| {
-                shape
-                    .grips()
-                    .into_iter()
-                    .map(|p| map.to_screen(p))
-                    .collect()
+        let doc = &self.drawing.editor.doc;
+        self.picked_paper_item()
+            .and_then(|(sheet, _, a)| {
+                Some(match a.paper_shape() {
+                    Some(shape) => shape.grips(),
+                    None => crate::sheet_symbols::grips(doc, doc.sheet(sheet)?, a),
+                })
             })
             .unwrap_or_default()
+            .into_iter()
+            .map(|p| map.to_screen(p))
+            .collect()
     }
 
-    /// The one line picked on the sheet shown, when it is all that is picked.
-    fn picked_paper_line(&self) -> Option<(SheetId, SheetAnnotationId, &PaperShape)> {
+    /// The one line, fill or symbol picked on the sheet shown, when it is all that is picked.
+    fn picked_paper_item(&self) -> Option<(SheetId, SheetAnnotationId, &SheetAnnotation)> {
         if self.drawing.view.sheet_pick != SheetPick::Annotation
             || self.picked_sheet_annotations().len() != 1
         {
@@ -786,10 +944,8 @@ impl DriftApp {
         }
         let (sheet, id) = self.picked_sheet_annotation()?;
         match self.drawing.editor.doc.sheet_annotation(sheet, id)? {
-            a @ (SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. }) => {
-                Some((sheet, id, a.paper_shape()?))
-            }
-            _ => None,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => None,
+            a => Some((sheet, id, a)),
         }
     }
 
@@ -805,9 +961,7 @@ impl DriftApp {
     ) -> bool {
         let map = self.paper_map(rect);
         if let Some(drag) = self.drawing.view.paper_grip.clone() {
-            if let Some(pos) = response.interact_pointer_pos()
-                && let Some(shape) = drag.was.paper_shape()
-            {
+            if let Some(pos) = response.interact_pointer_pos() {
                 let raw = map.to_world(pos);
                 let reach = f64::from(SNAP_REACH) / map.camera.scale;
                 let at = if ui.input(|i| i.modifiers.alt) {
@@ -817,9 +971,20 @@ impl DriftApp {
                 };
                 // (A place that would leave no shape, a radius of nothing, is passed over:
                 // the line stays as the drag last left it.)
-                if let Some(shape) = shape.with_grip(drag.grip, at) {
-                    let mut to = drag.was.clone();
-                    to.set_paper_shape(shape);
+                // (Shift holds a symbol's angle to 45° steps.)
+                let steps = ui.input(|i| i.modifiers.shift);
+                let doc = &self.drawing.editor.doc;
+                let to = match drag.was.paper_shape() {
+                    Some(shape) => shape.with_grip(drag.grip, at).map(|shape| {
+                        let mut to = drag.was.clone();
+                        to.set_paper_shape(shape);
+                        to
+                    }),
+                    None => doc.sheet(drag.sheet).and_then(|s| {
+                        crate::sheet_symbols::with_grip(doc, s, &drag.was, drag.grip, at, steps)
+                    }),
+                };
+                if let Some(to) = to {
                     let _ = self
                         .drawing
                         .editor
@@ -834,11 +999,10 @@ impl DriftApp {
                     self.drawing.editor.doc.rollback();
                     self.drawing.editor.sync();
                 } else {
-                    let fill = matches!(drag.was, SheetAnnotation::Region { .. });
-                    self.drawing.editor.commit(if fill {
-                        "Edit sheet fill"
-                    } else {
-                        "Edit sheet line"
+                    self.drawing.editor.commit(match drag.was {
+                        SheetAnnotation::Region { .. } => "Edit sheet fill",
+                        SheetAnnotation::Symbol { .. } => "Edit sheet symbol",
+                        _ => "Edit sheet line",
                     });
                 }
             }
@@ -850,7 +1014,7 @@ impl DriftApp {
         if response.drag_started_by(PointerButton::Primary)
             && let Some(from) = ui.input(|i| i.pointer.press_origin())
             && let Some(grip) = near(from)
-            && let Some((sheet, id, _)) = self.picked_paper_line()
+            && let Some((sheet, id, _)) = self.picked_paper_item()
             && let Some(was) = self.drawing.editor.doc.sheet_annotation(sheet, id).cloned()
         {
             self.drawing.view.paper_grip = Some(PaperGripDrag {

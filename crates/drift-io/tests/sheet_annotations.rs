@@ -8,7 +8,7 @@ use drift_core::{
     LeaderShape, NoteFrame, NoteStyle, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
     SheetLeader, StyleOverride, TextAlign, Tolerance, View, Viewport,
 };
-use drift_core::{FillKind, FillStyle, Hatch};
+use drift_core::{Block, BlockId, FillKind, FillStyle, Hatch, PaperSymbol};
 use drift_core::{LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use drift_io::{FORMAT_VERSION, Metadata, READER_VERSION, load, load_with_notes, save};
 use proptest::prelude::*;
@@ -28,6 +28,8 @@ struct Drawing {
     sheet: SheetId,
     /// The ids of the first sheet's three viewports.
     ports: [PortId; 3],
+    /// A block, once a test has made one.
+    block: BlockId,
 }
 
 fn drawing() -> Drawing {
@@ -70,6 +72,7 @@ fn drawing() -> Drawing {
         ring,
         sheet,
         ports,
+        block: BlockId::default(),
     }
 }
 
@@ -407,6 +410,93 @@ fn every_kind_of_region_and_the_drawing_order_round_trip() {
             .drawing_order(),
         order
     );
+}
+
+/// A drawing with one symbol of each kind on its sheet, as saved: the arrow turned, and the
+/// block (`b…`) drawn at a twentieth.
+fn symbols() -> (Drawing, String, BlockId) {
+    let mut d = drawing();
+    let block = d.doc.add_block(Block {
+        name: "Seat".into(),
+        ..Block::default()
+    });
+    let port = d.ports[1];
+    for (k, what) in [
+        PaperSymbol::NorthArrow { size: 15.0 },
+        PaperSymbol::ScaleBar { port, length: 60.0 },
+        PaperSymbol::BreakLine { length: 40.0 },
+        PaperSymbol::Block { block, scale: 0.05 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        d.add(SheetAnnotation::Symbol {
+            what,
+            at: V(20.0 * k as f64, 33.0),
+            angle: if k == 0 { 30.0 } else { 0.0 },
+        });
+    }
+    let text = save(&d.doc, &Metadata::default());
+    (d, text, block)
+}
+
+#[test]
+fn every_kind_of_symbol_round_trips() {
+    let (d, _, block) = symbols();
+    let text = round_trip(&d.doc);
+    let port = d.ports[1];
+    for want in [
+        r#""kind":"north_arrow","at":[0.0,33.0],"angle":30.0,"size":15.0}"#.to_owned(),
+        format!(r#""kind":"scale_bar","at":[20.0,33.0],"port":"{port}","length":60.0}}"#),
+        r#""kind":"break_line","at":[40.0,33.0],"length":40.0}"#.to_owned(),
+        format!(r#""kind":"block","at":[60.0,33.0],"block":"{block}","scale":0.05}}"#),
+    ] {
+        assert!(text.contains(&want), "{want} in {text}");
+    }
+}
+
+#[test]
+fn a_symbol_of_a_deleted_block_is_dropped() {
+    let (d, text, block) = symbols();
+    let gone = text.replacen(
+        &format!("\"block\":\"{block}\",\"scale\""),
+        "\"block\":\"b9999\",\"scale\"",
+        1,
+    );
+    assert_ne!(gone, text);
+    let (doc, _, notes) = load_with_notes(&gone).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("block"), "{notes:?}");
+    assert_eq!(doc.sheet(d.sheet).unwrap().annotations.len(), 3);
+    round_trip(&doc);
+}
+
+#[test]
+fn a_bad_symbol_is_refused() {
+    let (d, text, block) = symbols();
+    let port = d.ports[1];
+    for (from, to) in [
+        // A kind this build doesn't know, one without what it has, one with another's.
+        ("\"north_arrow\"".to_owned(), "\"south_arrow\""),
+        (",\"size\":15.0".to_owned(), ""),
+        (
+            format!(",\"port\":\"{port}\",\"length\":60.0"),
+            ",\"length\":60.0",
+        ),
+        (",\"length\":60.0".to_owned(), ""),
+        (",\"length\":40.0".to_owned(), ""),
+        (format!(",\"block\":\"{block}\",\"scale\""), ",\"scale\""),
+        (",\"scale\":0.05".to_owned(), ""),
+        ("\"size\":15.0".to_owned(), "\"size\":15.0,\"length\":3.0"),
+        // Numbers that can't be drawn.
+        ("\"size\":15.0".to_owned(), "\"size\":0.0"),
+        ("\"length\":40.0".to_owned(), "\"length\":1e9"),
+        ("\"scale\":0.05".to_owned(), "\"scale\":-1.0"),
+        ("\"at\":[40.0,33.0]".to_owned(), "\"at\":[40.0,2.5e5]"),
+    ] {
+        assert_eq!(text.matches(&from).count(), 1, "{from} in {text}");
+        assert!(load(&text.replacen(&from, to, 1)).is_err(), "{from} → {to}");
+    }
 }
 
 /// A drawing with a paper triangle, a hatched circle with an outline, and a note arranged
@@ -799,8 +889,16 @@ fn a_52_file_opens_and_saves_as_53() {
         leaders[0].leader.end = LeaderEnd::Box;
     }
     doc.set_sheet_annotation(sheet, id, note).unwrap();
+    // And a symbol.
+    let arrow = SheetAnnotation::Symbol {
+        what: PaperSymbol::NorthArrow { size: 15.0 },
+        at: V(30.0, 30.0),
+        angle: 0.0,
+    };
+    doc.add_sheet_annotation(sheet, arrow).unwrap();
     let saved = save(&doc, &meta);
     assert!(saved.contains(r#""end":"box""#), "{saved}");
+    assert!(saved.contains(r#""kind":"north_arrow""#), "{saved}");
     assert!(saved.contains(&format!("\n  \"reader\": {READER_VERSION},")));
     assert_eq!(load(&saved).unwrap().0, doc);
 }
@@ -1198,7 +1296,8 @@ fn a_dimension_its_geometry_no_longer_fits_is_dropped_not_refused() {
             SheetAnnotation::Note { leaders, .. } => leaders.iter().find(|l| l.port.is_some()),
             SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Line { .. }
-            | SheetAnnotation::Region { .. } => None,
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => None,
         })
         .filter_map(|l| doc.sheet_leader_tip(sheet, l))
         .collect();
@@ -1448,6 +1547,15 @@ enum Made {
         weight: Option<usize>,
         outline: Option<usize>,
     },
+    Symbol {
+        /// 0 an arrow, 1 a scale bar, 2 a break line, 3 the block.
+        kind: u8,
+        at: DVec2,
+        angle: f64,
+        /// Its size or length; a block's scale.
+        size: f64,
+        port: usize,
+    },
 }
 
 fn made() -> impl Strategy<Value = Made> {
@@ -1537,6 +1645,20 @@ fn made() -> impl Strategy<Value = Made> {
                     }
                 }
             ),
+        (
+            0..4u8,
+            point(),
+            -720.0..720.0f64,
+            0.001..500.0f64,
+            0..3usize
+        )
+            .prop_map(|(kind, at, angle, size, port)| Made::Symbol {
+                kind,
+                at,
+                angle,
+                size,
+                port,
+            }),
     ]
 }
 
@@ -1654,6 +1776,28 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 ends: [LeaderEnd::ALL[ends.0], LeaderEnd::ALL[ends.1]],
             }
         }
+        Made::Symbol {
+            kind,
+            at,
+            angle,
+            size,
+            port,
+        } => SheetAnnotation::Symbol {
+            what: match kind {
+                0 => PaperSymbol::NorthArrow { size: *size },
+                1 => PaperSymbol::ScaleBar {
+                    port: d.ports[*port],
+                    length: *size,
+                },
+                2 => PaperSymbol::BreakLine { length: *size },
+                _ => PaperSymbol::Block {
+                    block: d.block,
+                    scale: *size,
+                },
+            },
+            at: *at,
+            angle: *angle,
+        },
         Made::Region {
             round,
             points,
@@ -1730,6 +1874,10 @@ proptest! {
         turned in 0..12usize,
     ) {
         let mut d = drawing();
+        d.block = d.doc.add_block(Block {
+            name: "Seat".into(),
+            ..Block::default()
+        });
         for m in &all {
             let a = build(&d, m);
             d.add(a);
@@ -1782,6 +1930,10 @@ proptest! {
         edits in prop::collection::vec((any::<prop::sample::Index>(), 0..6u8, any::<u8>()), 1..6),
     ) {
         let mut d = drawing();
+        d.block = d.doc.add_block(Block {
+            name: "Seat".into(),
+            ..Block::default()
+        });
         for m in &all {
             let a = build(&d, m);
             d.add(a);

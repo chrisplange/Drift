@@ -326,7 +326,8 @@ impl Editor {
                 continue;
             };
             block.sets.retain(|k, s| s.is_type() || shown.contains(k));
-            if shown.is_empty() && untouched(&block, own) {
+            let symbols = self.doc.block_symbols(id);
+            if shown.is_empty() && symbols == 0 && untouched(&block, own) {
                 self.doc.remove_block(id);
                 if self.place_block == Some(id) {
                     self.place_block = None;

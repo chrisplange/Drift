@@ -525,6 +525,24 @@ the Inspector sets its fill and an **Outline** with a weight, line type and colo
 its square grips, as you would a line. A double-click on a fill over a view still enters the
 view.
 
+#### Symbols on the paper
+
+**Symbol** on the sheet's rail opens a menu of things to put on the paper. Each click places
+one, and the tool stays in hand until Esc.
+
+- **North arrow:** click where it goes, then turn it by the grip at its top or type its
+  **Angle**.
+- **Scale bar:** click on or beside a view. The view it will read is outlined. It is divided at
+  round lengths in the drawing's units, and its marks follow if you change that view's scale.
+  **View** in the Inspector points it at another view.
+- **Break line:** click its two ends (Shift: 45° steps).
+- **A block:** any block of the drawing, at a size on paper that no view's scale changes.
+  Clicking a block in the **Blocks** panel while a sheet is shown does the same. The block goes
+  in as it was drawn, not as one of its types.
+
+Pick a symbol to move it, or drag its grip to turn and size it; the Inspector has its size and
+angle. A scale bar goes along when its view is moved, copied or taken off the sheet.
+
 The same five tools draw in the model once you are inside a view: double-click a view on
 the sheet to enter it, and every tool and key is the model's there until Esc or **Finish**
 takes you back to the sheet. The model's other tools (**Pen**, **Polygon**, **Wall**,

@@ -67,6 +67,9 @@ struct Space<'a> {
     view: Option<drift_core::ViewId>,
     /// What is drawn, when it is only some of the sketch (a model export of the selection).
     only: Option<&'a Scope>,
+    /// Fills take nothing from the layer they say they are on: not whether it shows, nor its
+    /// colour (a block as a symbol on a sheet).
+    no_layer: bool,
 }
 
 /// What a model export is limited to: the picked curves, copies of blocks, text and fills, and
@@ -325,42 +328,13 @@ fn copies(
                 // them. What an item takes from its layer is
                 // "by block", so each copy shows its own layer's look (the pens here are
                 // this first copy's, for formats that explode copies).
-                let curves = |under: bool| {
-                    drawn_items
-                        .iter()
-                        .filter(move |it| {
-                            it.under == under
-                                && !it.hidden
-                                && (it.style != LineKind::Construction || s.construction)
-                                && it.appearance.line_type.is_none_or(LineType::is_stroked)
-                        })
-                        .filter_map(|it| {
-                            let prim = shape_prim(&local, &it.shape)?;
-                            let pen = Pen {
-                                by_block: by_block(it.style, it.appearance),
-                                ..pen_for(it.style, it.appearance, layer)
-                            };
-                            Some(item("0", pen, prim, None))
-                        })
-                };
-                let fills = |under: bool| {
-                    if !s.cad {
-                        return Vec::new();
-                    }
-                    block_fills(
-                        ed,
-                        patterns,
-                        &local,
-                        drawn_items,
-                        drawn_fills,
-                        copy.layer,
-                        under,
-                    )
-                };
-                let mut items: Vec<Item> = fills(true);
-                items.extend(curves(true));
-                items.extend(fills(false));
-                items.extend(curves(false));
+                let items = block_items(
+                    ed,
+                    patterns,
+                    &local,
+                    (drawn_items, drawn_fills),
+                    (copy.layer, layer),
+                );
                 d.blocks.push(drift_draft::page::BlockDef {
                     name: name.clone(),
                     items,
@@ -382,6 +356,104 @@ fn copies(
             copy_curves(ed, s, id, layer, false, d);
         }
     }
+}
+
+/// What a block's definition holds, in the block's coordinates (`local`), first drawn first:
+/// the fills under the curves under its fills, those curves, then the other fills (for CAD,
+/// and a symbol on a sheet), then the rest of its curves over them. `on`: the layer of the
+/// copy it is made for.
+fn block_items(
+    ed: &Editor,
+    patterns: &PatternLibrary,
+    local: &Space,
+    (drawn, fills): (&[drift_core::BlockItem], &[drift_core::Fill]),
+    on: (LayerId, &drift_core::Layer),
+) -> Vec<Item> {
+    let curves = |under: bool| {
+        drawn
+            .iter()
+            .filter(move |it| {
+                it.under == under
+                    && !it.hidden
+                    && (it.style != LineKind::Construction || local.construction)
+                    && it.appearance.line_type.is_none_or(LineType::is_stroked)
+            })
+            .filter_map(|it| {
+                let prim = shape_prim(local, &it.shape)?;
+                let pen = Pen {
+                    by_block: by_block(it.style, it.appearance),
+                    ..pen_for(it.style, it.appearance, on.1)
+                };
+                Some(item("0", pen, prim, None))
+            })
+    };
+    let fills = |under: bool| {
+        if !local.cad && !local.no_layer {
+            return Vec::new();
+        }
+        block_fills(ed, patterns, local, drawn, fills, on.0, under)
+    };
+    let mut items: Vec<Item> = fills(true);
+    items.extend(curves(true));
+    items.extend(fills(false));
+    items.extend(curves(false));
+    items
+}
+
+/// A block of the drawing as a symbol on a sheet's paper: `scale` paper mm to a mm of it, its
+/// lines in their own weights and its hatches at their size on paper, whatever a view's
+/// scale. What it would take from a layer is plain ink.
+fn block_symbol(
+    ed: &Editor,
+    patterns: &PatternLibrary,
+    block: drift_core::BlockId,
+    (at, angle, scale): (DVec2, f64, f64),
+    d: &mut Drawing,
+) {
+    let Some(b) = ed.doc.block(block) else {
+        return;
+    };
+    let hidden = BTreeSet::new();
+    let local = Space {
+        no_layer: true,
+        ..paper_space(&hidden, scale)
+    };
+    let ink = drift_core::Layer {
+        color: None,
+        weight: drift_core::LineWeight(25),
+        line_type: LineType::Continuous,
+        ..drift_core::Layer::new("0")
+    };
+    let mut items = block_items(
+        ed,
+        patterns,
+        &local,
+        (&b.items, &b.fills),
+        (LayerId::DEFAULT, &ink),
+    );
+    for it in &mut items {
+        if matches!(it.prim, Prim::Fill { .. }) {
+            it.pen.by_block.color = false;
+        }
+    }
+    // (Its hatches' lines are fills' too: their colour is worked out already.)
+    let mut one = Drawing::new(d.size);
+    one.blocks.push(drift_draft::page::BlockDef {
+        name: String::new(),
+        items,
+    });
+    let insert = Prim::Insert {
+        block: String::new(),
+        at,
+        angle,
+        scale: 1.0,
+        mirror: false,
+    };
+    one.items
+        .push(item(ANNOTATION_LAYER, Pen::new(0.25), insert, None));
+    let placed = one.exploded().into_owned().items;
+    d.items
+        .extend(placed.into_iter().filter(|i| prim_is_finite(&i.prim)));
 }
 
 /// A copy's curves in place: those `under` its block's fills, or the rest.
@@ -616,7 +688,8 @@ fn fill(
     region: &drift_geom::regions::Region,
     d: &mut Drawing,
 ) {
-    let layer = ed.doc.layer(fill.layer).cloned();
+    // (A symbol on a sheet is on none.)
+    let layer = ed.doc.layer(fill.layer).filter(|_| !s.no_layer).cloned();
     if layer.as_ref().is_some_and(|l| !s.draws(fill.layer, l)) {
         return;
     }
@@ -1021,7 +1094,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
 /// under notes and dimensions (a note's mask hides a line behind its text). Lines and fills
 /// are each in their own weight, dashes and colour; what a recorder drew is thin and solid.
 fn sheet_annotations(
-    doc: &drift_core::Document,
+    ed: &Editor,
     patterns: &PatternLibrary,
     painter: &egui::Painter,
     sheet: &Sheet,
@@ -1040,6 +1113,7 @@ fn sheet_annotations(
         },
     };
     let colors = print_colors();
+    let doc = &ed.doc;
     let arrow_size = doc.draft_style().arrow_size;
     let to_page = |p: Pos2| paper.to_world(p);
     let len = |v: f32| f64::from(v) / pt;
@@ -1071,6 +1145,17 @@ fn sheet_annotations(
                     );
                 }
             }
+            Some(SheetAnnotation::Symbol { what, at, angle }) => {
+                if let drift_core::PaperSymbol::Block { block, scale } = *what {
+                    block_symbol(ed, patterns, block, (*at, *angle, scale), d);
+                } else {
+                    let scale = crate::sheet_symbols::view_scale(doc, sheet, what);
+                    lines(
+                        crate::sheet_symbols::prims(doc, what, *at, *angle, scale),
+                        d,
+                    );
+                }
+            }
             _ => {
                 let recorder = Recorder::new(painter);
                 layout.paint(&recorder, AnnotationState::Normal, &colors);
@@ -1086,6 +1171,28 @@ fn sheet_annotations(
     });
 }
 
+/// A sheet's paper to draw on, `k` paper mm to a unit of what is drawn; a pattern at its size
+/// on paper is one there.
+fn paper_space(hidden: &BTreeSet<LayerId>, k: f64) -> Space<'_> {
+    Space {
+        world: DVec2::ZERO,
+        page: DVec2::ZERO,
+        k,
+        n: 1.0 / k,
+        labels: None,
+        clip: None,
+        inserts: false,
+        cad: false,
+        dimensions: false,
+        notes: false,
+        construction: false,
+        hidden,
+        view: None,
+        only: None,
+        no_layer: false,
+    }
+}
+
 /// A filled area of the paper, its pattern at its size on paper. Only what is on the paper
 /// is hatched.
 fn sheet_region(
@@ -1099,22 +1206,7 @@ fn sheet_region(
         return;
     };
     let hidden = BTreeSet::new();
-    let paper = Space {
-        world: DVec2::ZERO,
-        page: DVec2::ZERO,
-        k: 1.0,
-        n: 1.0,
-        labels: None,
-        clip: None,
-        inserts: false,
-        cad: false,
-        dimensions: false,
-        notes: false,
-        construction: false,
-        hidden: &hidden,
-        view: None,
-        only: None,
-    };
+    let paper = paper_space(&hidden, 1.0);
     let page = Bounds {
         min: DVec2::ZERO,
         max: sheet.size(),
@@ -1345,6 +1437,7 @@ pub(crate) fn uncropped_sheet(
             hidden: &v.hidden_layers,
             view: Some(v.id),
             only: None,
+            no_layer: false,
         };
         view(ed, patterns, painter, &space, &mut d);
         if v.is_round() {
@@ -1372,7 +1465,7 @@ pub(crate) fn uncropped_sheet(
         logo.as_ref(),
         &mut d,
     );
-    sheet_annotations(&ed.doc, patterns, painter, sheet, &mut d);
+    sheet_annotations(ed, patterns, painter, sheet, &mut d);
     // In the sheet's colours: what the preview shows is what prints.
     d.set_colours(sheet.colours);
     d
@@ -1424,6 +1517,7 @@ fn full_size(
         hidden: &ALL_LAYERS,
         view: None,
         only: None,
+        no_layer: false,
     };
     view(ed, patterns, painter, &space, &mut d);
     let b = d.bounds();
@@ -1554,6 +1648,7 @@ fn model_page_for(
         hidden: &ALL_LAYERS,
         view: None,
         only,
+        no_layer: false,
     };
     view(ed, patterns, painter, &space, &mut d);
     // Only the layers drawn on, in their order, each a group of its own.
@@ -1594,6 +1689,7 @@ pub fn view_drawing(
         hidden: &ALL_LAYERS,
         view: None,
         only: None,
+        no_layer: false,
     };
     view(ed, patterns, painter, &space, &mut d);
     d

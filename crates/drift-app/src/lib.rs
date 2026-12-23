@@ -53,6 +53,7 @@ mod perf_tests;
 mod picks;
 mod sheet_lines;
 mod sheet_notes;
+mod sheet_symbols;
 mod soak;
 #[cfg(test)]
 mod test_gpu;

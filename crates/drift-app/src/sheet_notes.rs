@@ -63,7 +63,7 @@ impl SheetLayout {
     /// text's, or a line's own.
     pub fn pick_rect(&self) -> Option<egui::Rect> {
         match &self.shape {
-            SheetShape::Line(l) => Some(l.bounds()),
+            SheetShape::Line(l) => Some(l.bounds()).filter(|r| r.is_finite()),
             _ => self.text_rect(),
         }
     }
@@ -577,6 +577,17 @@ pub fn layout_sheet_annotation_as(
             space: paper_space(paper),
             style,
         }),
+        SheetAnnotation::Symbol { what, at, angle } => {
+            let scale = crate::sheet_symbols::view_scale(doc, sheet, what);
+            Some(SheetLayout {
+                id,
+                shape: SheetShape::Line(crate::sheet_symbols::layout(
+                    paper, doc, what, *at, *angle, scale,
+                )),
+                space: paper_space(paper),
+                style,
+            })
+        }
     }
 }
 

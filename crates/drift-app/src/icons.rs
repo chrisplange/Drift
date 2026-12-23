@@ -52,6 +52,8 @@ pub enum Glyph {
     AddView,
     /// A detail view: a circle, and a bigger one it leads to.
     DetailView,
+    /// A north arrow: symbols on a sheet.
+    Symbol,
     // Commands on the tool rail.
     /// Lasso: a loop of rope, its end hanging down.
     Lasso,
@@ -791,6 +793,13 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             p.line((6.0, 10.0), (10.0, 8.0));
             p.line((16.0, 12.5), (16.0, 18.5));
             p.line((13.0, 15.5), (19.0, 15.5));
+        }
+        Glyph::Symbol => {
+            p.line((10.0, 2.5), (14.5, 17.0));
+            p.line((14.5, 17.0), (10.0, 14.0));
+            p.line((10.0, 14.0), (5.5, 17.0));
+            p.line((5.5, 17.0), (10.0, 2.5));
+            p.line((10.0, 2.5), (10.0, 14.0));
         }
         Glyph::DetailView => {
             p.circle(5.0, 14.5, 2.6);

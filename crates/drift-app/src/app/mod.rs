@@ -36,6 +36,7 @@ mod layer_guard;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
 pub(crate) mod mark_grips;
+pub(crate) mod mark_ui;
 pub(crate) mod mark_views;
 pub(crate) mod match_props;
 mod measure_ui;
@@ -75,6 +76,7 @@ pub(crate) mod sheet_trace;
 pub(crate) mod sheets_ui;
 pub(crate) mod smart_guides;
 pub(crate) mod snap_pie;
+pub(crate) mod spot_ui;
 pub(crate) mod start_ui;
 pub(crate) mod temp_dims_ui;
 pub(crate) mod text_ui;

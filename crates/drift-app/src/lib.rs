@@ -407,6 +407,8 @@ struct Drawing {
     /// Whether the picks can be distributed, and the Distribute window.
     distribute: app::distribute_ui::DistributeUi,
     grid_ui: app::grid_ui::GridUi,
+    /// The level or coordinates whose point to measure from the next click picks.
+    picking_from: Option<drift_core::AnnotationId>,
     /// The Find and replace window.
     find: app::find_replace::FindUi,
     /// Match properties in hand: the look the notes and dimensions clicked next are given.

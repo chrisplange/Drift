@@ -158,6 +158,7 @@ fn a_deleted_mark_leaves_its_view_unmarked() {
         .add_annotation(Annotation::Elevation {
             at: v(0.0, 0.0),
             angle: 90.0,
+            more: Default::default(),
             label: String::new(),
             sheet: String::new(),
             view: None,

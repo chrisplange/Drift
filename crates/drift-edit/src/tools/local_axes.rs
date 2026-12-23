@@ -1,6 +1,6 @@
-//! The directions X and Y go in during a move: the global ones, or a line's. A line rested on while
-//! moving (a smart guides source) lends the move its direction: X runs along it and Y square to
-//! it, until the move ends.
+//! The directions X and Y go in during a move: the global ones, the coordinate base's, or a
+//! line's. A line rested on while moving (a smart guides source) changes nothing by itself: the
+//! same key pressed again goes along it (X) or square to it (Y) (#774).
 
 use super::*;
 use crate::guides::LineSource;
@@ -139,8 +139,8 @@ pub(super) struct Lock {
     pub(super) axis: Axis,
     /// The pair `axis` is one of, as it was when the key was pressed.
     pub(super) axes: [DVec2; 2],
-    /// The line's direction was passed on the way here: the same key lets go next.
-    passed: bool,
+    /// `axes` are those of a line rested on (the second press).
+    pub(super) by_line: bool,
 }
 
 impl Lock {
@@ -158,25 +158,35 @@ impl Lock {
         self.axes != GLOBAL
     }
 
-    /// The lock after the key for `axis`, with `line` the axes of the line rested on: that
-    /// line's direction, then the global one, then none.
-    pub(super) fn next(now: Option<Self>, axis: Axis, line: Option<[DVec2; 2]>) -> Option<Self> {
-        let local = line.map(|axes| Self {
-            axis,
-            axes,
-            passed: false,
-        });
-        let global = |passed| Self {
-            axis,
-            axes: GLOBAL,
-            passed,
+    /// The lock after the key for `axis`: first `base` (the coordinate base's axes, or the
+    /// global ones), then `line` (those of the line rested on, if it goes another way), then
+    /// none (#774).
+    pub(super) fn next(
+        now: Option<Self>,
+        axis: Axis,
+        base: [DVec2; 2],
+        line: Option<[DVec2; 2]>,
+    ) -> Option<Self> {
+        match now.filter(|l| l.axis == axis) {
+            None => Some(Self {
+                axis,
+                axes: base,
+                by_line: false,
+            }),
+            Some(l) => l.along_line(line),
+        }
+    }
+
+    /// What the same key goes to next, if that is the direction of `line`.
+    pub(super) fn along_line(&self, line: Option<[DVec2; 2]>) -> Option<Self> {
+        // (As good as the same way: nothing to press it for.)
+        const SAME: f64 = 1e-9;
+        let there = Self {
+            axes: line?,
+            by_line: true,
+            ..*self
         };
-        let Some(l) = now.filter(|l| l.axis == axis) else {
-            return Some(local.unwrap_or(global(false)));
-        };
-        // (Another line rested on since: that one's.)
-        let other = local.filter(|new| !l.passed && new.axes != l.axes);
-        other.or(l.is_local().then(|| global(true)))
+        (!self.by_line && there.dir().distance(self.dir()) > SAME).then_some(there)
     }
 }
 
@@ -208,30 +218,29 @@ mod tests {
     }
 
     #[test]
-    fn a_key_goes_to_the_line_then_global_then_off() {
+    fn a_key_goes_to_the_base_then_the_line_then_off() {
         let line = axes([0.0, 0.0], [40.0, 30.0]);
-        let first = Lock::next(None, Axis::X, line);
-        assert_eq!(first.map(|l| Some(l.axes)), Some(line));
-        let second = Lock::next(first, Axis::X, line);
-        assert_eq!(second.map(|l| l.dir()), Some(DVec2::X));
-        assert_eq!(Lock::next(second, Axis::X, line), None);
-        // A level line is global already: on and off.
-        let level = Lock::next(None, Axis::X, Some(GLOBAL));
-        assert_eq!(level.map(|l| l.dir()), Some(DVec2::X));
-        assert_eq!(Lock::next(level, Axis::X, Some(GLOBAL)), None);
-        // The other key starts afresh.
-        assert_eq!(
-            Lock::next(second, Axis::Y, line).map(|l| l.dir()),
-            line.map(|l| l[1])
-        );
-        // With no line rested on, on and off as ever.
-        let global = Lock::next(None, Axis::Y, None);
-        assert_eq!(global.map(|l| l.dir()), Some(DVec2::Y));
-        assert_eq!(Lock::next(global, Axis::Y, None), None);
-        // A line rested on after the global lock: the same key takes it.
-        assert_eq!(
-            Lock::next(global, Axis::Y, line).map(|l| l.dir()),
-            line.map(|l| l[1])
-        );
+        let turned = axes([0.0, 0.0], [30.0, 40.0]).unwrap();
+        for base in [GLOBAL, turned] {
+            let first = Lock::next(None, Axis::X, base, line);
+            assert_eq!(first.map(|l| l.axes), Some(base));
+            let second = Lock::next(first, Axis::X, base, line);
+            assert_eq!(second.map(|l| Some(l.axes)), Some(line));
+            assert_eq!(Lock::next(second, Axis::X, base, line), None);
+            // Another line rested on since: off all the same.
+            let other = axes([0.0, 0.0], [10.0, 50.0]);
+            assert_eq!(Lock::next(second, Axis::X, base, other), None);
+            // The other key starts afresh.
+            let y = Lock::next(second, Axis::Y, base, line);
+            assert_eq!(y.map(|l| l.dir()), Some(base[1]));
+            // With no line rested on, or one that goes the same way, on and off.
+            for line in [None, Some(base)] {
+                assert_eq!(Lock::next(first, Axis::X, base, line), None);
+            }
+        }
+        // Nor does rounding make a parallel line another way.
+        let first = Lock::next(None, Axis::X, turned, None);
+        let parallel = axes([0.1, 0.7], [0.1 + 0.3, 0.7 + 0.4]);
+        assert_eq!(Lock::next(first, Axis::X, turned, parallel), None);
     }
 }

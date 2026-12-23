@@ -22,13 +22,6 @@ pub(crate) enum ImportSource {
 
 /// What File → Import takes: CAD drawings, and artwork from Illustrator and the like.
 pub(crate) const IMPORT_FILE: FileType = FileType {
-    name: "DWG, DXF, SVG, PDF, Illustrator or 3D model",
-    extensions: &["dwg", "dxf", "svg", "pdf", "ai", "obj", "stl"],
-};
-
-/// What the Underlays section's Import takes: a drawing, to trace.
-#[cfg(not(test))]
-const UNDERLAY_FILE: FileType = FileType {
     name: "DWG, DXF, SVG, PDF or Illustrator",
     extensions: &["dwg", "dxf", "svg", "pdf", "ai"],
 };
@@ -36,18 +29,40 @@ const UNDERLAY_FILE: FileType = FileType {
 /// What File → Open takes: sketches, and every drawing Import takes (each opens as a new
 /// drawing, through the import dialog).
 pub(crate) const OPEN_FILE: FileType = FileType {
-    name: "Drift sketch, DWG, DXF, SVG, PDF, Illustrator or 3D model",
-    extensions: &[
-        drift_io::EXTENSION,
-        "dwg",
-        "dxf",
-        "svg",
-        "pdf",
-        "ai",
-        "obj",
-        "stl",
-    ],
+    name: "Drift sketch, DWG, DXF, SVG, PDF or Illustrator",
+    extensions: &[drift_io::EXTENSION, "dwg", "dxf", "svg", "pdf", "ai"],
 };
+
+/// [`IMPORT_FILE`], with 3D models to draw views of if `models` are on.
+pub(crate) fn import_file(models: bool) -> FileType {
+    if !models {
+        return IMPORT_FILE;
+    }
+    FileType {
+        name: "DWG, DXF, SVG, PDF, Illustrator or 3D model",
+        extensions: &["dwg", "dxf", "svg", "pdf", "ai", "obj", "stl"],
+    }
+}
+
+/// [`OPEN_FILE`], with 3D models to draw views of if `models` are on.
+pub(crate) fn open_file(models: bool) -> FileType {
+    if !models {
+        return OPEN_FILE;
+    }
+    FileType {
+        name: "Drift sketch, DWG, DXF, SVG, PDF, Illustrator or 3D model",
+        extensions: &[
+            drift_io::EXTENSION,
+            "dwg",
+            "dxf",
+            "svg",
+            "pdf",
+            "ai",
+            "obj",
+            "stl",
+        ],
+    }
+}
 
 /// Scales this close (as a fraction) are the same scale.
 const SAME_SCALE: f64 = 1e-9;
@@ -213,13 +228,15 @@ thread_local! {
     pub(crate) static PANIC_IN_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether a file name is one Import takes.
+/// Whether a file name is one Import takes, or a 3D model's (on or not: see
+/// [`DriftApp::begin_model`]).
 pub(crate) fn importable(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     IMPORT_FILE
         .extensions
         .iter()
         .any(|e| lower.ends_with(&format!(".{e}")))
+        || drift_io::model::is_model(name)
 }
 
 impl DriftApp {
@@ -233,8 +250,7 @@ impl DriftApp {
         });
         // (Tests pick their files themselves: no system dialog.)
         #[cfg(not(test))]
-        self.files
-            .open(if underlay { UNDERLAY_FILE } else { IMPORT_FILE });
+        self.files.open(import_file(self.model_views && !underlay));
     }
 
     /// A file opened to import: ask how it should come in, starting on `as_` (editable

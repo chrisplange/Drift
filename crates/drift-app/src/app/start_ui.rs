@@ -1,8 +1,6 @@
 //! The start panel over an empty sketch (new, open, recent files, a few tips), the About
 //! window, and Preferences.
 
-use drift_io::model::Angle;
-
 use crate::app::new_drawing::NewUnits;
 use crate::*;
 
@@ -738,8 +736,11 @@ impl DriftApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Blocks => self.block_prefs(ui),
-            #[cfg(not(target_arch = "wasm32"))]
-            PrefsPage::Experimental => self.link_prefs(ui),
+            PrefsPage::Experimental => {
+                self.model_prefs(ui);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.link_prefs(ui);
+            }
         }
         ui.add_space(4.0);
     }
@@ -796,25 +797,6 @@ impl DriftApp {
             egui::RichText::new(
                 "Opening a file keeps its own units. One drawing's units are in File → \
                  Drawing settings.",
-            )
-            .small()
-            .weak(),
-        );
-        let angles = [
-            (Angle::Third, "Third angle (ASME)"),
-            (Angle::First, "First angle (ISO)"),
-        ];
-        let mut angle = None;
-        theme::row(ui, "3D views", |ui| {
-            angle = theme::segmented(ui, self.new_drawing.projection, &angles);
-        });
-        if let Some(angle) = angle {
-            self.new_drawing.projection = angle;
-        }
-        ui.label(
-            egui::RichText::new(
-                "How views drawn from a 3D model are set round the front one: in third angle \
-                 the top view goes above it, in first angle below.",
             )
             .small()
             .weak(),
@@ -1192,7 +1174,6 @@ pub(crate) enum PrefsPage {
     /// The block library's folders.
     #[cfg(not(target_arch = "wasm32"))]
     Blocks,
-    #[cfg(not(target_arch = "wasm32"))]
     Experimental,
 }
 
@@ -1211,6 +1192,7 @@ impl PrefsPage {
         &[PrefsPage::General],
         &[PrefsPage::Interface, PrefsPage::Editing],
         &[PrefsPage::Input],
+        &[PrefsPage::Experimental],
     ];
 
     fn label(self) -> &'static str {
@@ -1221,7 +1203,6 @@ impl PrefsPage {
             PrefsPage::Input => "Input",
             #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Blocks => "Blocks",
-            #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Experimental => "Experimental",
         }
     }

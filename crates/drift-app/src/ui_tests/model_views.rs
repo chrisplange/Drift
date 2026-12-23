@@ -2,12 +2,23 @@
 //! sheet it makes, and one undo taking it all back.
 
 use super::import::drop_file;
-use super::*;
+use super::{harness as plain_harness, harness_sized as plain_harness_sized, *};
 use crate::app::import_ui::ImportAs;
 
 /// A bearing bracket, 120 × 80 × 103: a base with four counterbored holes, an upright with a
 /// bored head, and a rib.
 const BRACKET: &[u8] = include_bytes!("../../../drift-io/src/testdata/bracket.stl");
+
+/// A window with views from 3D models turned on.
+fn harness_sized(w: f32, tall: f32) -> Option<Harness<'static, DriftApp>> {
+    let mut h = plain_harness_sized(w, tall)?;
+    h.state_mut().model_views = true;
+    Some(h)
+}
+
+fn harness() -> Option<Harness<'static, DriftApp>> {
+    harness_sized(1280.0, 800.0)
+}
 
 fn file(test: &str, name: &str, bytes: &[u8]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("drift-ui-model-{}-{test}", std::process::id()));
@@ -321,4 +332,73 @@ fn enter_draws_the_views_and_an_underlay_is_refused() {
     h.run();
     assert!(h.state().pending_model.is_none());
     assert_eq!(h.state().drawing.editor.doc.views().count(), 4);
+}
+
+/// Off, as it is until ticked in Preferences → Experimental, Drift is as it was without it.
+#[test]
+fn models_are_off_until_ticked_in_preferences() {
+    use crate::app::import_ui::{IMPORT_FILE, OPEN_FILE, import_file, open_file};
+    let Some(mut h) = plain_harness() else { return };
+    assert!(!h.state().model_views);
+    assert_eq!(import_file(false).extensions, IMPORT_FILE.extensions);
+    assert_eq!(open_file(false).extensions, OPEN_FILE.extensions);
+    for (file, off) in [
+        (import_file(true), IMPORT_FILE),
+        (open_file(true), OPEN_FILE),
+    ] {
+        for ext in drift_io::model::EXTENSIONS {
+            assert!(file.extensions.contains(&ext) && !off.extensions.contains(&ext));
+        }
+        assert!(off.extensions.iter().all(|e| file.extensions.contains(e)));
+    }
+    let finds = |h: &mut Harness<'_, DriftApp>| {
+        let found = h.state_mut().palette_matches("stl");
+        found.iter().any(|e| e.title.starts_with("Import"))
+    };
+    assert!(!finds(&mut h));
+    // Dropped or opened anyway, one says where to turn them on.
+    let path = file("off", "bracket.stl", BRACKET);
+    drop_file(&mut h, &path);
+    assert!(h.state().dropped.is_none() && h.state().pending_model.is_none());
+    assert!(
+        h.state()
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("Experimental"))
+    );
+    h.state_mut().status = None;
+    h.state().files.open_path(&path);
+    h.run_steps(3);
+    assert!(h.state().pending_model.is_none());
+    assert!(
+        h.state()
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("Experimental"))
+    );
+    let kept = h.state().view_prefs();
+    assert!(kept.contains("models=0"));
+
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .show_preferences(&ctx, crate::app::start_ui::PrefsPage::Experimental);
+    h.run_steps(3);
+    assert!(h.query_by_label("Third angle (ASME)").is_none());
+    h.get_by_label("Draw views from 3D models").click();
+    h.run_steps(4);
+    assert!(h.state().model_views);
+    assert!(h.query_by_label("Third angle (ASME)").is_some());
+    save_png("drift_ui_model_prefs.png", &mut h);
+    assert!(finds(&mut h));
+    // Kept for the next start.
+    let kept = h.state().view_prefs();
+    let Some(mut next) = plain_harness() else {
+        return;
+    };
+    next.state_mut().apply_view_prefs(&kept);
+    assert!(next.state().model_views);
+    next.state_mut()
+        .begin_model("bracket.stl", BRACKET, None, 0.0);
+    assert!(next.state().pending_model.is_some());
+    let _ = std::fs::remove_file(path);
 }

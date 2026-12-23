@@ -182,7 +182,53 @@ fn place(
     added
 }
 
+/// What a 3D model says while they are off.
+pub(crate) const OFF: &str = "Views from 3D models are experimental: turn them on in \
+                              Preferences → Experimental";
+
+/// Whether a palette query is one of the words for a 3D model.
+pub(crate) fn is_searched_by(query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.len() >= 2
+        && [
+            "3d model", "model", "obj", "stl", "mesh", "views", "section",
+        ]
+        .iter()
+        .any(|w| w.starts_with(&query))
+}
+
 impl DriftApp {
+    /// Preferences → Experimental: drawing views from 3D models.
+    pub(crate) fn model_prefs(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "3D models");
+        let small = |ui: &mut egui::Ui, text: &str| {
+            ui.label(egui::RichText::new(text).small().weak());
+        };
+        small(ui, "Still taking shape: it may change between versions.");
+        theme::checkbox(ui, &mut self.model_views, "Draw views from 3D models")
+            .on_hover_text("File → Import and Open take OBJ and STL files, and dropped ones too");
+        if !self.model_views {
+            return;
+        }
+        small(
+            ui,
+            "Import an OBJ or STL file to draw its front, top and other views on a sheet.",
+        );
+        let angles = [
+            (Angle::Third, "Third angle (ASME)"),
+            (Angle::First, "First angle (ISO)"),
+        ];
+        theme::row(ui, "Layout", |ui| {
+            if let Some(angle) = theme::segmented(ui, self.new_drawing.projection, &angles) {
+                self.new_drawing.projection = angle;
+            }
+        });
+        small(
+            ui,
+            "In third angle the top view goes above the front one, in first angle below.",
+        );
+    }
+
     /// Read a model file and ask which views to draw.
     pub(crate) fn begin_model(
         &mut self,
@@ -191,8 +237,12 @@ impl DriftApp {
         as_: Option<ImportAs>,
         now: f64,
     ) {
+        if !self.model_views {
+            self.set_status(OFF.into(), true, now);
+            return;
+        }
         if as_ == Some(ImportAs::Underlay) {
-            let why = "a 3D model can't be an underlay: use File › Import to draw views of it";
+            let why = "a 3D model can't be an underlay: use File → Import to draw views of it";
             self.set_status(format!("Could not import {name}: {why}"), true, now);
             return;
         }
@@ -592,7 +642,7 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
         };
         ui.label(egui::RichText::new(now).weak());
         if followed(ui.link(to))
-            .on_hover_text("Kept for next time (also in Preferences › General)")
+            .on_hover_text("Kept for next time (also in Preferences → Experimental)")
             .clicked()
         {
             pending.options.angle = other;

@@ -237,22 +237,7 @@ impl Canvas {
         c: Rgb,
         halo: f32,
     ) {
-        let width = drift_draft::outline::styled_line_width(text, font, style.bold, height);
-        let shift = match align {
-            Align::Left => 0.0,
-            Align::Center => width / 2.0,
-            Align::Right => width,
-        };
-        let start = at - DVec2::from_angle(angle) * shift;
-        let contours = drift_draft::outline::styled_text_contours(
-            text,
-            font,
-            style,
-            height,
-            start,
-            angle.to_degrees(),
-        );
-        let rings = drift_draft::outline::contour_rings(&contours);
+        let rings = text_rings(text, font, style, at, height, angle, align);
         if halo > 0.0 {
             for ring in &rings {
                 self.stroke(ring, true, Rgb([255, 255, 255]), halo, None);
@@ -261,9 +246,197 @@ impl Canvas {
         self.fill(&rings, c, 1.0, FillRule::Winding);
     }
 
+    /// Wipe a line of type, and `halo` pixels round its letters, back to `tones`.
+    #[allow(clippy::too_many_arguments)]
+    fn clear_text(
+        &mut self,
+        text: &str,
+        font: &TextFont,
+        style: drift_draft::page::TextStyle,
+        at: DVec2,
+        height: f64,
+        angle: f64,
+        align: Align,
+        halo: f32,
+        tones: &Pixmap,
+    ) {
+        let rings = text_rings(text, font, style, at, height, angle, align);
+        let p = back_to(tones);
+        let round = Stroke {
+            width: 2.0 * halo,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        for ring in &rings {
+            let Some(path) = self.path(ring, true) else {
+                continue;
+            };
+            let t = Transform::identity();
+            self.pixmap.stroke_path(&path, &p, &round, t, None);
+        }
+    }
+
     pub fn png(&self) -> Result<Vec<u8>, String> {
         self.pixmap.encode_png().map_err(|e| e.to_string())
     }
+}
+
+/// A paint that puts back what `tones`, a picture of the same size, has.
+pub(super) fn back_to(tones: &Pixmap) -> Paint<'_> {
+    Paint {
+        shader: tiny_skia::Pattern::new(
+            tones.as_ref(),
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::FilterQuality::Nearest,
+            1.0,
+            Transform::identity(),
+        ),
+        blend_mode: tiny_skia::BlendMode::Source,
+        anti_alias: true,
+        ..Paint::default()
+    }
+}
+
+/// The outlines of a line of type, in page mm.
+fn text_rings(
+    text: &str,
+    font: &TextFont,
+    style: drift_draft::page::TextStyle,
+    at: DVec2,
+    height: f64,
+    angle: f64,
+    align: Align,
+) -> Vec<Vec<DVec2>> {
+    let width = drift_draft::outline::styled_line_width(text, font, style.bold, height);
+    let shift = match align {
+        Align::Left => 0.0,
+        Align::Center => width / 2.0,
+        Align::Right => width,
+    };
+    let start = at - DVec2::from_angle(angle) * shift;
+    let contours = drift_draft::outline::styled_text_contours(
+        text,
+        font,
+        style,
+        height,
+        start,
+        angle.to_degrees(),
+    );
+    drift_draft::outline::contour_rings(&contours)
+}
+
+/// The patch of paper behind a dimension's text or an unframed note's. A picture has no paper
+/// to patch with, and a box cut out of the drawing would show: so the annotation's own lines
+/// stop at the patch, and what is drawn there is cleared only close round the letters, down
+/// to the tone of the area they are on.
+struct TextPatch {
+    /// Where the patch is among the page's items.
+    index: usize,
+    ring: Vec<DVec2>,
+    /// The items that are its text.
+    texts: Vec<usize>,
+}
+
+/// How far round letters a picture is cleared, for letters 1 tall.
+const HALO: f64 = 0.28;
+
+/// The patches behind text of a page. One with a frame drawn round it isn't among them: its
+/// inside is clear, as its frame says.
+fn text_patches(items: &[drift_draft::page::Item]) -> Vec<TextPatch> {
+    let annotation = |it: &drift_draft::page::Item| it.layer == crate::output::ANNOTATION_LAYER;
+    let mut out = Vec::new();
+    for (index, it) in items.iter().enumerate() {
+        let Prim::Fill {
+            rings, mask: true, ..
+        } = &it.prim
+        else {
+            continue;
+        };
+        let [ring] = &rings[..] else { continue };
+        if !annotation(it) || ring.len() < 3 {
+            continue;
+        }
+        let bounds = |p: &[DVec2]| {
+            (p.iter()).fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(*p), h.max(*p)))
+        };
+        let (lo, hi) = bounds(ring);
+        let near = (hi - lo).max_element() * 0.02;
+        let (mut texts, mut framed) = (Vec::new(), false);
+        // (What belongs to it follows it, up to the next one's.)
+        for (k, after) in items.iter().enumerate().skip(index + 1) {
+            match &after.prim {
+                _ if !annotation(after) => break,
+                Prim::Fill { mask: true, .. } => break,
+                Prim::Text { at, .. } if inside(ring, *at) => texts.push(k),
+                Prim::Polyline { points, .. } => {
+                    let (l, h) = bounds(points);
+                    framed |=
+                        (l - lo).abs().max_element() < near && (h - hi).abs().max_element() < near;
+                }
+                _ => {}
+            }
+        }
+        if !texts.is_empty() && !framed {
+            out.push(TextPatch {
+                index,
+                ring: ring.clone(),
+                texts,
+            });
+        }
+    }
+    out
+}
+
+/// Whether `p` is in a convex ring, whichever way it goes round.
+fn inside(ring: &[DVec2], p: DVec2) -> bool {
+    let next = ring.iter().cycle().skip(1);
+    let (mut left, mut right) = (false, false);
+    for (a, b) in ring.iter().zip(next) {
+        let side = (*b - *a).perp_dot(p - *a);
+        left |= side > 0.0;
+        right |= side < 0.0;
+    }
+    !(left && right)
+}
+
+/// The parts of a line outside a convex ring.
+fn outside(line: &[DVec2], ring: &[DVec2]) -> Vec<Vec<DVec2>> {
+    let area: f64 = (ring.iter().zip(ring.iter().cycle().skip(1)))
+        .map(|(a, b)| a.perp_dot(*b))
+        .sum();
+    let mut out: Vec<Vec<DVec2>> = Vec::new();
+    let mut add = |a: DVec2, b: DVec2| match out.last_mut() {
+        Some(l) if l.last() == Some(&a) => l.push(b),
+        _ => out.push(vec![a, b]),
+    };
+    for s in line.windows(2) {
+        let (a, b) = (s[0], s[1]);
+        // How much of it is inside every edge.
+        let (mut from, mut to) = (0.0_f64, 1.0_f64);
+        for (p, q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let side = |x: DVec2| (*q - *p).perp_dot(x - *p) * area.signum();
+            let (u, v) = (side(a), side(b));
+            if u < 0.0 && v < 0.0 {
+                to = -1.0;
+            } else if u < 0.0 {
+                from = from.max(u / (u - v));
+            } else if v < 0.0 {
+                to = to.min(u / (u - v));
+            }
+        }
+        if from >= to {
+            add(a, b);
+            continue;
+        }
+        if from > 0.0 {
+            add(a, a.lerp(b, from));
+        }
+        if to < 1.0 {
+            add(a.lerp(b, to), b);
+        }
+    }
+    out
 }
 
 /// Points along a primitive's curve, in page mm.
@@ -306,7 +479,7 @@ pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
     draw(canvas, d, between, None);
 }
 
-/// [`draw_over`], by hand when a `sketch` style is given (text stays set in type).
+/// [`draw_over`], by hand when a `sketch` style is given.
 fn draw(
     canvas: &mut Canvas,
     d: &Drawing,
@@ -329,6 +502,33 @@ fn draw(
     } else {
         1.0
     };
+    // Patches behind text, where there is no paper.
+    let patches = if canvas.transparent {
+        text_patches(&d.items)
+    } else {
+        Vec::new()
+    };
+    // The picture with its areas and none of its lines: what is left round those letters.
+    let tones = (!patches.is_empty())
+        .then(|| {
+            let mut areas = Drawing::new(d.size);
+            areas.items = (d.items.iter())
+                .filter(|it| {
+                    matches!(it.prim, Prim::Fill { .. })
+                        && it.layer != crate::output::ANNOTATION_LAYER
+                })
+                .cloned()
+                .collect();
+            let mut c = Canvas {
+                pixmap: Pixmap::new(canvas.pixmap.width(), canvas.pixmap.height())?,
+                ..*canvas
+            };
+            // (A plain `fn`, so this has one type however deep it is called.)
+            let nothing: fn(&mut Canvas) = |_| {};
+            draw(&mut c, &areas, nothing, sketch);
+            Some(c.pixmap)
+        })
+        .flatten();
     // (From the first mask on, fills keep their place: one over a mask isn't hidden by it.)
     let first_mask = d
         .items
@@ -347,6 +547,12 @@ fn draw(
     for (k, it) in d.items.iter().enumerate() {
         match &it.prim {
             Prim::Fill { mask: false, .. } if k < first_mask => {}
+            Prim::Fill { mask: true, .. } if patches.iter().any(|p| p.index == k) => {
+                let texts = (patches.iter().filter(|p| p.index == k)).flat_map(|p| &p.texts);
+                for text in texts {
+                    draw_text(canvas, hand.as_mut(), &d.items[*text], tones.as_ref());
+                }
+            }
             Prim::Fill {
                 rings, mask: true, ..
             } if canvas.transparent => match &hand {
@@ -368,47 +574,124 @@ fn draw(
                 };
                 canvas.fill(rings, c, 1.0, FillRule::EvenOdd);
             }
-            Prim::Text {
-                at,
-                height,
-                angle,
-                align,
-                text,
-                style,
-                font,
-            } => {
-                let font = font.clone().unwrap_or(TextFont::Sans);
-                for (i, line) in text.lines().enumerate() {
-                    let down = DVec2::from_angle(*angle - std::f64::consts::FRAC_PI_2)
-                        * (i as f64 * height * drift_core::SketchText::SPACING);
-                    canvas.styled_text(
-                        line,
-                        &font,
-                        *style,
-                        *at + down,
-                        *height,
-                        *angle,
-                        *align,
-                        it.pen.color,
-                        0.0,
-                    );
-                }
-            }
+            Prim::Text { .. } => draw_text(canvas, hand.as_mut(), it, None),
             Prim::Insert { .. } => {}
             prim => {
-                if let Some((pts, closed)) = prim_polyline(prim) {
+                let Some((pts, closed)) = prim_polyline(prim) else {
+                    continue;
+                };
+                // An annotation's lines stop at the patches still to come.
+                let mut cut = Vec::new();
+                if it.layer == crate::output::ANNOTATION_LAYER {
+                    for p in patches.iter().filter(|p| p.index > k) {
+                        let whole = cut.is_empty();
+                        let mut line = pts.clone();
+                        if closed && let Some(first) = pts.first() {
+                            line.push(*first);
+                        }
+                        let from = if whole {
+                            vec![line.clone()]
+                        } else {
+                            cut.clone()
+                        };
+                        let left: Vec<_> = from.iter().flat_map(|l| outside(l, &p.ring)).collect();
+                        if whole && left.len() == 1 && left[0] == line {
+                            continue;
+                        }
+                        cut = left;
+                        if cut.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                let pieces = if cut.is_empty() {
+                    vec![(pts, closed)]
+                } else {
+                    cut.into_iter().map(|l| (l, false)).collect()
+                };
+                for (pts, closed) in pieces {
                     if let Some(hand) = &mut hand {
                         let pattern = drift_draft::page::dash_pattern(it.pen.line_type);
                         let to_paper = lts * canvas.k / canvas.pen_k;
                         let dash = (!pattern.is_empty())
                             .then(|| pattern.iter().map(|d| d.abs() * to_paper).collect());
                         hand.stroke(&mut canvas.pixmap, &pts, closed, &it.pen, dash);
-                        continue;
+                    } else {
+                        let (w, dash) = pen_px(canvas, &it.pen, lts);
+                        canvas.stroke(&pts, closed, it.pen.color, w, dash);
                     }
-                    let (w, dash) = pen_px(canvas, &it.pen, lts);
-                    canvas.stroke(&pts, closed, it.pen.color, w, dash);
                 }
             }
+        }
+    }
+}
+
+/// Draw a text item, by hand if there's a letter for each of its characters; or, given
+/// the picture's `tones`, wipe where it goes and close round its letters back to them.
+fn draw_text(
+    canvas: &mut Canvas,
+    mut hand: Option<&mut Hand>,
+    it: &drift_draft::page::Item,
+    tones: Option<&Pixmap>,
+) {
+    let Prim::Text {
+        at,
+        height,
+        angle,
+        align,
+        text,
+        style,
+        font,
+    } = &it.prim
+    else {
+        return;
+    };
+    let font = font.clone().unwrap_or(TextFont::Sans);
+    let halo = HALO * height;
+    for (i, line) in text.lines().enumerate() {
+        let down = DVec2::from_angle(*angle - std::f64::consts::FRAC_PI_2)
+            * (i as f64 * height * drift_core::SketchText::SPACING);
+        if let Some(hand) = hand.as_deref_mut() {
+            let line = super::sketch::Line {
+                text: line,
+                at: *at + down,
+                height: *height,
+                width: drift_draft::outline::styled_line_width(line, &font, style.bold, *height),
+                angle: *angle,
+                align: *align,
+                look: *style,
+                color: it.pen.color,
+            };
+            if hand.letter(&mut canvas.pixmap, &line, tones.map(|t| (halo, t))) {
+                continue;
+            }
+        }
+        if let Some(tones) = tones {
+            let px = (halo * canvas.k) as f32;
+            canvas.clear_text(
+                line,
+                &font,
+                *style,
+                *at + down,
+                *height,
+                *angle,
+                *align,
+                px,
+                tones,
+            );
+        } else {
+            let c = it.pen.color;
+            canvas.styled_text(
+                line,
+                &font,
+                *style,
+                *at + down,
+                *height,
+                *angle,
+                *align,
+                c,
+                0.0,
+            );
         }
     }
 }
@@ -732,6 +1015,109 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_dimensions_text_clears_only_round_its_letters() {
+        // A line of the drawing passes high through a dimension's patch, clear of its
+        // letters; the dimension's own line passes through its middle.
+        let layer = |mut it: Item| {
+            it.layer = crate::output::ANNOTATION_LAYER.into();
+            it
+        };
+        let across = |y: f64| Prim::Line(DVec2::new(5.0, y), DVec2::new(105.0, y));
+        let corners = [(40.0, 20.0), (70.0, 20.0), (70.0, 40.0), (40.0, 40.0)];
+        let mut d = Drawing::new(DVec2::new(110.0, 60.0));
+        d.items = vec![
+            item(across(38.0)),
+            item(across(55.0)),
+            layer(item(across(30.0))),
+            layer(item(Prim::Fill {
+                rings: vec![corners.map(DVec2::from).to_vec()],
+                triangles: Vec::new(),
+                mask: true,
+            })),
+            layer(item(Prim::Text {
+                at: DVec2::new(50.0, 28.0),
+                height: 4.0,
+                angle: 0.0,
+                align: Align::Left,
+                text: "42".into(),
+                style: drift_draft::page::TextStyle::REGULAR,
+                font: None,
+            })),
+        ];
+        let ruled = SketchStyle {
+            looseness: 0.0,
+            overshoot: 0.0,
+            ..SketchStyle::default()
+        };
+        for sketch in [None, Some(ruled)] {
+            let pixmap = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), sketch).unwrap();
+            // (Cropped to the lines: 100 mm across, the top one 25 above the bottom one.)
+            let k = f64::from(pixmap.width() - 2 * PAD_PX) / 100.0;
+            let ink = |x: f64, y: f64| {
+                let (px, py) = ((x - 5.0) * k, (55.0 - y) * k);
+                (-4..=4).any(|dy| {
+                    let at = f64::from(PAD_PX) + py + f64::from(dy);
+                    let p = pixmap.pixel(PAD_PX + px as u32, at.max(0.0) as u32);
+                    p.is_some_and(|p| p.alpha() > 60)
+                })
+            };
+            assert!(ink(60.0, 38.0), "{sketch:?}: the drawing's line goes on");
+            assert!(ink(20.0, 30.0), "{sketch:?}: the dimension's line is there");
+            assert!(!ink(45.0, 30.0), "{sketch:?}: and stops at its text");
+            assert!(!ink(65.0, 30.0), "{sketch:?}: on both sides");
+        }
+    }
+
+    #[test]
+    fn a_dimensions_text_keeps_the_tone_it_is_on() {
+        let whole = [(5.0, 5.0), (105.0, 5.0), (105.0, 55.0), (5.0, 55.0)].map(DVec2::from);
+        let patch = [(40.0, 20.0), (70.0, 20.0), (70.0, 40.0), (40.0, 40.0)].map(DVec2::from);
+        let fill = |ring: [DVec2; 4], mask| {
+            item(Prim::Fill {
+                rings: vec![ring.to_vec()],
+                triangles: Vec::new(),
+                mask,
+            })
+        };
+        let mut d = Drawing::new(DVec2::new(110.0, 60.0));
+        let mut tint = fill(whole, false);
+        tint.pen = tint.pen.with_color(Rgb([200, 220, 230]));
+        let mut mask = fill(patch, true);
+        mask.layer = crate::output::ANNOTATION_LAYER.into();
+        let mut text = item(Prim::Text {
+            at: DVec2::new(50.0, 28.0),
+            height: 4.0,
+            angle: 0.0,
+            align: Align::Left,
+            text: "42".into(),
+            style: drift_draft::page::TextStyle::REGULAR,
+            font: None,
+        });
+        text.layer = crate::output::ANNOTATION_LAYER.into();
+        d.items = vec![tint, mask, text];
+        let p = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), None).unwrap();
+        let clear = (100..500)
+            .flat_map(|y| (100..900).map(move |x| (x, y)))
+            .filter(|(x, y)| p.pixel(*x, *y).is_none_or(|p| p.alpha() < 255))
+            .count();
+        assert_eq!(clear, 0, "no holes in the tint");
+    }
+
+    #[test]
+    fn a_line_is_cut_where_it_crosses_a_patch() {
+        let ring = [(4.0, -1.0), (6.0, -1.0), (6.0, 1.0), (4.0, 1.0)].map(DVec2::from);
+        let line = [DVec2::ZERO, DVec2::new(10.0, 0.0)];
+        let cut = outside(&line, &ring);
+        assert_eq!(cut.len(), 2);
+        assert!(cut[0][1].distance(DVec2::new(4.0, 0.0)) < 1e-9);
+        assert!(cut[1][0].distance(DVec2::new(6.0, 0.0)) < 1e-9);
+        let clear = [DVec2::new(0.0, 5.0), DVec2::new(10.0, 5.0)];
+        assert_eq!(outside(&clear, &ring), [clear.to_vec()]);
+        let within = [DVec2::new(4.5, 0.0), DVec2::new(5.5, 0.0)];
+        assert!(outside(&within, &ring).is_empty());
+    }
+
     /// The square page drawn by hand.
     fn by_hand(style: SketchStyle) -> Vec<u8> {
         model_png(
@@ -742,6 +1128,33 @@ mod tests {
             Some(style),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_sketched_light_fill_is_clear_ink_not_a_pale_patch() {
+        use super::super::sketch::Tone;
+        for tone in [Tone::Marker, Tone::Lines, Tone::Wash, Tone::Water] {
+            let mut d = square_page();
+            let ring = [(5.0, 5.0), (105.0, 5.0), (105.0, 55.0), (5.0, 55.0)];
+            let mut fill = item(Prim::Fill {
+                rings: vec![ring.map(DVec2::from).to_vec()],
+                triangles: Vec::new(),
+                mask: false,
+            });
+            fill.pen = fill.pen.with_color(Rgb([215, 215, 215]));
+            d.items.insert(0, fill);
+            let style = SketchStyle {
+                tone,
+                ..SketchStyle::default()
+            };
+            let p = decode(&model_png(&d, 1.0, PngSize::Width(1200), false, Some(style)).unwrap());
+            let (x, y) = (p.width() / 2, p.height() / 2);
+            for dx in 0..40 {
+                let px = p.pixel(x + dx, y).unwrap().demultiply();
+                assert!(px.alpha() < 120, "{tone:?}: {px:?}");
+                assert!(px.alpha() < 8 || px.red() < 60, "{tone:?}: {px:?}");
+            }
+        }
     }
 
     #[test]

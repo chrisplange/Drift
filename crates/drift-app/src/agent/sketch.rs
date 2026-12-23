@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use drift_core::{DVec2, Rgb};
-use drift_draft::page::{Drawing, Pen};
+use drift_draft::page::{Align, Drawing, Pen, TextStyle};
 use tiny_skia::{
     Color, FillRule, FilterQuality, Paint, PathBuilder, Pattern, Pixmap, SpreadMode, Transform,
 };
@@ -26,10 +26,27 @@ pub(crate) enum Medium {
     Felt,
 }
 
+/// How a sketched picture's filled areas are toned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tone {
+    /// The overlapping streaks of a marker.
+    Marker,
+    /// A mass of fine upright pencil lines.
+    Lines,
+    /// Coloured pencil laid on softly, side on.
+    #[default]
+    Wash,
+    /// Watercolour: thin paint that settles unevenly and pools at its edges.
+    Water,
+}
+
 /// How a sketched picture is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SketchStyle {
     pub medium: Medium,
+    pub tone: Tone,
+    /// Text in a draughtsman's capitals (else in its own font).
+    pub lettering: bool,
     /// How far lines wander: 0 (ruled) to 1.
     pub looseness: f64,
     /// How far lines run on past their corners, in paper mm; 0 stops them there.
@@ -40,16 +57,121 @@ pub(crate) struct SketchStyle {
 
 impl Default for SketchStyle {
     fn default() -> Self {
-        Self {
-            medium: Medium::default(),
-            looseness: 0.2,
-            overshoot: 1.5,
-            seed: 1,
-        }
+        Self::PRAIRIE
     }
 }
 
 impl SketchStyle {
+    /// Ruled ink that crosses at its corners, toned in coloured pencil: Wright's studio.
+    pub const PRAIRIE: Self = Self {
+        medium: Medium::Felt,
+        tone: Tone::Wash,
+        lettering: true,
+        looseness: 0.1,
+        overshoot: 2.0,
+        seed: 1,
+    };
+    /// A sharp, hard pencil, its tone all fine lines: Eliel Saarinen.
+    pub const NORDIC: Self = Self {
+        medium: Medium::Pencil,
+        tone: Tone::Lines,
+        overshoot: 1.0,
+        ..Self::PRAIRIE
+    };
+    /// A first idea, quick and loose: Eero Saarinen.
+    pub const CONCEPT: Self = Self {
+        tone: Tone::Marker,
+        looseness: 0.75,
+        overshoot: 3.0,
+        ..Self::PRAIRIE
+    };
+    /// Watercolour laid over a pencil drawing.
+    pub const WATERCOLOUR: Self = Self {
+        medium: Medium::Pencil,
+        tone: Tone::Water,
+        looseness: 0.3,
+        overshoot: 1.5,
+        ..Self::PRAIRIE
+    };
+    pub const PRESETS: [(&'static str, &'static str, Self); 4] = [
+        (
+            "Prairie",
+            "Ruled ink crossing at its corners, toned in colored pencil",
+            Self::PRAIRIE,
+        ),
+        (
+            "Nordic",
+            "A sharp, hard pencil, its tone all fine lines",
+            Self::NORDIC,
+        ),
+        (
+            "Concept",
+            "A quick, loose felt pen and marker",
+            Self::CONCEPT,
+        ),
+        (
+            "Watercolor",
+            "Watercolor over a pencil drawing",
+            Self::WATERCOLOUR,
+        ),
+    ];
+
+    /// The same look, whichever drawing of it.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        Self { seed: 0, ..*self } == Self { seed: 0, ..*other }
+    }
+
+    /// It as kept with Drift's settings.
+    pub fn to_pref(self) -> String {
+        format!(
+            "{},{},{},{:.3},{:.2}",
+            match self.medium {
+                Medium::Felt => "felt",
+                Medium::Pencil => "pencil",
+            },
+            match self.tone {
+                Tone::Marker => "marker",
+                Tone::Lines => "lines",
+                Tone::Wash => "wash",
+                Tone::Water => "water",
+            },
+            u8::from(self.lettering),
+            self.looseness,
+            self.overshoot
+        )
+    }
+
+    pub fn from_pref(text: &str) -> Option<Self> {
+        let [medium, tone, lettering, looseness, overshoot] =
+            text.split(',').collect::<Vec<_>>()[..]
+        else {
+            return None;
+        };
+        let number = |s: &str, most: f64| {
+            (s.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, most))
+        };
+        Some(Self {
+            medium: match medium {
+                "felt" => Medium::Felt,
+                "pencil" => Medium::Pencil,
+                _ => return None,
+            },
+            tone: match tone {
+                "marker" => Tone::Marker,
+                "lines" => Tone::Lines,
+                "wash" => Tone::Wash,
+                "water" => Tone::Water,
+                _ => return None,
+            },
+            lettering: lettering == "1",
+            looseness: number(looseness, 1.0)?,
+            overshoot: number(overshoot, 5.0)?,
+            seed: 1,
+        })
+    }
+
     /// Paper mm to leave round the page for what strays off it.
     pub fn margin(&self) -> f64 {
         self.overshoot * 1.3 + self.looseness + 1.0
@@ -68,6 +190,9 @@ const STEP: f64 = 0.6;
 const FINE: f64 = 0.1;
 /// A filled area smaller than this (paper mm²) is just filled (an arrowhead).
 const SMALL_FILL: f64 = 6.0;
+/// Steps of a pencil's strength, each with a tile of its own, and the most tiles kept.
+const STRENGTHS: f64 = 100.0;
+const MOST_TILES: usize = 24;
 /// The most strokes that shade one area; a big one is shaded more coarsely.
 const MOST_SHADING: f64 = 3000.0;
 
@@ -263,6 +388,20 @@ fn split_corners(pts: &[DVec2], closed: bool) -> (Vec<Vec<DVec2>>, bool) {
     (out, false)
 }
 
+/// A line of text on the page.
+pub(crate) struct Line<'a> {
+    pub text: &'a str,
+    /// Where its baseline starts (or its middle or end is, as `align` says), page mm.
+    pub at: DVec2,
+    /// How tall its capitals are, and how wide its type is: hand lettering is no wider.
+    pub height: f64,
+    pub width: f64,
+    pub angle: f64,
+    pub align: Align,
+    pub look: TextStyle,
+    pub color: Rgb,
+}
+
 /// The hand that draws one picture.
 pub(crate) struct Hand {
     style: SketchStyle,
@@ -271,10 +410,10 @@ pub(crate) struct Hand {
     /// line that another carries on.
     ends: HashMap<(i64, i64), Vec<DVec2>>,
     /// The paper's tooth: how much graphite takes at each pixel of a tile, and the tile in
-    /// each colour drawn so far.
+    /// each colour and strength (of [`STRENGTHS`]) drawn so far.
     tooth: Vec<u8>,
     tile: u32,
-    tiles: HashMap<[u8; 3], Pixmap>,
+    tiles: HashMap<([u8; 3], u8), Pixmap>,
 }
 
 impl Hand {
@@ -293,7 +432,7 @@ impl Hand {
                 }
             }
         }
-        let (tooth, tile) = if style.medium == Medium::Pencil {
+        let (tooth, tile) = if style.medium == Medium::Pencil || style.tone != Tone::Marker {
             tooth(frame.px)
         } else {
             (Vec::new(), 0)
@@ -402,11 +541,18 @@ impl Hand {
             let (x, y) = self.frame.at(s.at((from + to) / 2.0));
             if let Some(path) = PathBuilder::from_circle(x, y, (width * 0.6 * self.frame.px) as f32)
             {
-                self.lay(pixmap, &path, pen.color, press);
+                self.lay(
+                    pixmap,
+                    &path,
+                    self.line_colour(pen.color),
+                    press,
+                    self.style.medium,
+                    FillRule::Winding,
+                );
             }
             return;
         }
-        let steps = (len / STEP).ceil().clamp(3.0, 20_000.0) as usize;
+        let steps = (len / STEP).ceil().clamp(16.0, 20_000.0) as usize;
         let mut line = Vec::with_capacity(steps + 1);
         for i in 0..=steps {
             let at = mix(from, to, i as f64 / steps as f64);
@@ -416,13 +562,44 @@ impl Hand {
                 Medium::Felt => 1.05 + 0.35 * (-end / 0.4).exp(),
                 // Pressed at the ends, and lifted off just as it leaves.
                 Medium::Pencil => {
-                    (1.0 + 0.3 * (-end / 1.5).exp()) * mix(0.45, 1.0, smooth(end / 0.7))
+                    (1.0 + 0.3 * (-end / 1.5).exp())
+                        * mix(0.45, 1.0, smooth(end / 0.7_f64.min(len * 0.2)))
                 }
             };
             line.push((s.at(at), (width * pressed * shape).max(0.8 / self.frame.px)));
         }
         if let Some(path) = self.ribbon(&line) {
-            self.lay(pixmap, &path, pen.color, press);
+            self.lay(
+                pixmap,
+                &path,
+                self.line_colour(pen.color),
+                press,
+                self.style.medium,
+                FillRule::Winding,
+            );
+        }
+    }
+
+    /// Wipe a stroke's way, `width` paper mm wide, back to `tones`.
+    fn wipe(&self, pixmap: &mut Pixmap, s: &Stroke, width: f64, tones: &Pixmap) {
+        let mut b = PathBuilder::new();
+        for i in 0..=16 {
+            let (x, y) = self.frame.at(s.at(s.length() * f64::from(i) / 16.0));
+            if i == 0 {
+                b.move_to(x, y);
+            } else {
+                b.line_to(x, y);
+            }
+        }
+        let paint = super::raster::back_to(tones);
+        let round = tiny_skia::Stroke {
+            width: (width * self.frame.px) as f32,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..tiny_skia::Stroke::default()
+        };
+        if let Some(path) = b.finish() {
+            pixmap.stroke_path(&path, &paint, &round, Transform::identity(), None);
         }
     }
 
@@ -466,50 +643,62 @@ impl Hand {
         b.finish()
     }
 
-    /// Lay ink or graphite over a path: `much` of what the medium does at full strength.
-    fn lay(&mut self, pixmap: &mut Pixmap, path: &tiny_skia::Path, c: Rgb, much: f64) {
-        self.lay_by(pixmap, path, c, much, FillRule::Winding);
+    /// What the pen or pencil makes of a line's colour: graphite and ink aren't quite black.
+    fn line_colour(&self, c: Rgb) -> Rgb {
+        Rgb(match self.style.medium {
+            Medium::Felt => c.0.map(|v| v.max(22)),
+            Medium::Pencil => c.0.map(|v| (f64::from(v) * 0.8 + 46.0).min(255.0) as u8),
+        })
     }
 
-    fn lay_by(
+    /// Lay ink or pencil over a path: `much` of what it does at full strength.
+    fn lay(
         &mut self,
         pixmap: &mut Pixmap,
         path: &tiny_skia::Path,
         c: Rgb,
         much: f64,
+        with: Medium,
         rule: FillRule,
     ) {
         let mut paint = Paint {
             anti_alias: true,
             ..Paint::default()
         };
-        match self.style.medium {
+        match with {
             Medium::Felt => {
-                let [r, g, b] = c.0.map(|v| v.max(22));
+                let [r, g, b] = c.0;
                 let alpha = (much * 0.92 * 255.0).round() as u8;
                 paint.set_color(Color::from_rgba8(r, g, b, alpha));
             }
             Medium::Pencil => {
-                // Graphite, not black.
-                let rgb = c.0.map(|v| (f64::from(v) * 0.8 + 46.0).min(255.0) as u8);
+                let rgb = c.0;
+                // (The strength is in the tile, not the pattern's opacity: tiny-skia leaves
+                // that out along antialiased edges, which is most of a thin stroke.)
+                let strength = (much * STRENGTHS).round().clamp(1.0, STRENGTHS);
+                let of = (rgb, strength as u8);
                 let (tooth, side) = (&self.tooth, self.tile);
-                if !self.tiles.contains_key(&rgb)
+                if !self.tiles.contains_key(&of)
                     && let Some(mut p) = Pixmap::new(side, side)
                 {
-                    for (px, a) in p.pixels_mut().iter_mut().zip(tooth) {
-                        *px =
-                            tiny_skia::ColorU8::from_rgba(rgb[0], rgb[1], rgb[2], *a).premultiply();
+                    if self.tiles.len() >= MOST_TILES {
+                        self.tiles.clear();
                     }
-                    self.tiles.insert(rgb, p);
+                    for (px, a) in p.pixels_mut().iter_mut().zip(tooth) {
+                        let a = (f64::from(*a) * strength / STRENGTHS).round() as u8;
+                        *px =
+                            tiny_skia::ColorU8::from_rgba(rgb[0], rgb[1], rgb[2], a).premultiply();
+                    }
+                    self.tiles.insert(of, p);
                 }
-                let Some(tile) = self.tiles.get(&rgb) else {
+                let Some(tile) = self.tiles.get(&of) else {
                     return;
                 };
                 paint.shader = Pattern::new(
                     tile.as_ref(),
                     SpreadMode::Repeat,
                     FilterQuality::Nearest,
-                    much as f32,
+                    1.0,
                     Transform::identity(),
                 );
             }
@@ -556,35 +745,257 @@ impl Hand {
         }
     }
 
-    /// Fill an area: shaded in pencil, or in the overlapping streaks of a marker.
+    /// Fill an area in the style's tone. It hides what is under it, and is itself as clear
+    /// as its colour is light: ink on the paper, not a patch of paper of its own.
     pub fn fill(&mut self, pixmap: &mut Pixmap, rings: &[Vec<DVec2>], c: Rgb) {
-        let rings = self.wandered(rings);
-        let Some(path) = self.path(&rings) else {
+        let moved = self.wandered(rings);
+        let Some(path) = self.path(&moved) else {
             return;
         };
-        let area: f64 = (rings.iter())
+        let area: f64 = (moved.iter())
             .map(|r| {
                 let next = r.iter().cycle().skip(1);
                 r.iter().zip(next).map(|(a, b)| a.perp_dot(*b)).sum::<f64>() / 2.0
             })
             .sum::<f64>()
             .abs();
-        if area < SMALL_FILL {
-            self.lay_by(pixmap, &path, c, 1.0, FillRule::EvenOdd);
+        let (ink, dark) = off_paper(c);
+        if dark <= 0.0 {
+            self.erase(pixmap, rings);
             return;
         }
-        let (flat, streak, apart, width, angle) = match self.style.medium {
-            Medium::Pencil => (0.35, 0.8, 0.42, 0.2, std::f64::consts::FRAC_PI_2),
-            Medium::Felt => (0.8, 0.22, 1.5, 1.1, 0.9),
+        if area < SMALL_FILL {
+            let with = self.style.medium;
+            let ink = self.line_colour(ink);
+            self.lay(pixmap, &path, ink, dark, with, FillRule::EvenOdd);
+            return;
+        }
+        self.erase(pixmap, rings);
+        if self.style.tone == Tone::Water {
+            self.water(pixmap, &moved, ink, dark);
+            return;
+        }
+        let (with, flat, streak, apart, width, angle) = match self.style.tone {
+            Tone::Marker => (Medium::Felt, 0.8, 0.22, 1.5, 1.1, 0.9),
+            Tone::Lines => {
+                let upright = std::f64::consts::FRAC_PI_2;
+                (Medium::Pencil, 0.35, 0.8, 0.42, 0.2, upright)
+            }
+            Tone::Wash | Tone::Water => (Medium::Pencil, 0.75, 0.32, 0.9, 1.0, 0.7),
         };
-        self.lay_by(pixmap, &path, c, flat, FillRule::EvenOdd);
-        for [a, b] in shading(&rings, apart, width, angle, self.style.seed) {
+        self.lay(pixmap, &path, ink, flat * dark, with, FillRule::EvenOdd);
+        for [a, b] in shading(&moved, apart, width, angle, self.style.seed) {
             let w = |k: u32| width * mix(0.7, 1.2, unit(key(a).0, key(b).1, k));
             if let Some(path) = self.ribbon(&[(a, w(1)), (a.lerp(b, 0.5), w(2)), (b, w(3))]) {
-                self.lay(pixmap, &path, c, streak);
+                self.lay(pixmap, &path, ink, streak * dark, with, FillRule::Winding);
             }
         }
     }
+
+    /// Lay watercolour over an area (rings in paper mm): thin where it ran out and strong
+    /// where it settled, dark along the edge it dried back from, grainy with the paper.
+    fn water(&self, pixmap: &mut Pixmap, rings: &[Vec<DVec2>], ink: Rgb, dark: f64) {
+        let seed = self.style.seed;
+        // A brush keeps to a line only so well.
+        let stray = 0.12 + 0.45 * self.style.looseness;
+        let brushed: Vec<Vec<DVec2>> = rings
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|p| {
+                        let n = |k: u32| noise2(p.x / 6.0, p.y / 6.0, seed ^ k, None) * 2.0 - 1.0;
+                        *p + DVec2::new(n(0x71), n(0x72)) * stray
+                    })
+                    .collect()
+            })
+            .collect();
+        let Some(path) = self.path(&brushed) else {
+            return;
+        };
+        let b = path.bounds();
+        let (x0, y0) = (b.left().floor().max(0.0), b.top().floor().max(0.0));
+        let (x1, y1) = (
+            b.right().ceil().min(pixmap.width() as f32),
+            b.bottom().ceil().min(pixmap.height() as f32),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let Some(mut wet) = tiny_skia::Mask::new(w, h) else {
+            return;
+        };
+        let to = Transform::from_translate(-x0, -y0);
+        wet.fill_path(&path, FillRule::EvenOdd, true, to);
+        let wet = wet.data();
+        let (w, h) = (w as usize, h as usize);
+        // How much paint is round each place: less by an edge.
+        let round = blurred(wet, w, h, ((0.55 * self.frame.px).round() as usize).max(1));
+        let (x0, y0) = (x0 as usize, y0 as usize);
+        let side = self.tile as usize;
+        let across = pixmap.width() as usize;
+        let rgb = ink.0.map(f64::from);
+        // The slow changes, worked out every few pixels and along a row between them.
+        const EVERY: usize = 8;
+        let mm = |v: usize| v as f64 / self.frame.px;
+        let settled = |x: usize, y: usize| {
+            let (u, v) = (mm(x), mm(y));
+            let slow = 0.65 * noise2(u / 26.0, v / 26.0, seed ^ 0x81, None)
+                + 0.35 * noise2(u / 8.0, v / 8.0, seed ^ 0x82, None);
+            // Where a second wash dried back over the first: strong on one side of a line.
+            let bloom = noise2(u / 17.0, v / 17.0, seed ^ 0x83, None) - 0.55;
+            let bloom = if bloom > 0.0 {
+                (-bloom / 0.035).exp()
+            } else {
+                0.0
+            };
+            0.55 + 0.75 * slow + 0.16 * bloom
+        };
+        let pixels = pixmap.data_mut();
+        let mut row = vec![0.0; w / EVERY + 2];
+        for y in 0..h {
+            let line = &wet[y * w..(y + 1) * w];
+            if line.iter().all(|c| *c == 0) {
+                continue;
+            }
+            for (i, s) in row.iter_mut().enumerate() {
+                *s = settled(x0 + i * EVERY, y0 + y);
+            }
+            for (x, c) in line.iter().enumerate().filter(|(_, c)| **c > 0) {
+                let t = (x % EVERY) as f64 / EVERY as f64;
+                let settled = mix(row[x / EVERY], row[x / EVERY + 1], t);
+                let edge = (2.0 * (1.0 - f64::from(round[y * w + x]) / 255.0)).min(1.0);
+                let grain =
+                    f64::from(self.tooth[((y0 + y) % side) * side + (x0 + x) % side]) / 255.0;
+                let much = settled * (0.86 + 0.55 * edge * edge) * (0.78 + 0.28 * grain);
+                let a = (dark * 0.92 * much).min(1.0) * f64::from(*c) / 255.0;
+                let at = ((y0 + y) * across + x0 + x) * 4;
+                let px = &mut pixels[at..at + 4];
+                for (v, ink) in px.iter_mut().zip([rgb[0], rgb[1], rgb[2], 255.0]) {
+                    *v = (ink * a + f64::from(*v) * (1.0 - a)).round() as u8;
+                }
+                // (Rounded, a colour mustn't pass its alpha: these are premultiplied.)
+                let most = px[3];
+                px[..3].iter_mut().for_each(|v| *v = (*v).min(most));
+            }
+        }
+    }
+
+    /// Letter a line of text in capitals; or, given `clear` (page mm, and the picture's
+    /// tones), only wipe that far round where its strokes go, back to the tones. `false` (and nothing done) when it has a character there
+    /// is no hand-drawn letter for.
+    pub fn letter(
+        &mut self,
+        pixmap: &mut Pixmap,
+        l: &Line<'_>,
+        clear: Option<(f64, &Pixmap)>,
+    ) -> bool {
+        if !self.style.lettering {
+            return false;
+        }
+        let Some((letters, wide)) = super::lettering::line(l.text) else {
+            return false;
+        };
+        let (at, height, width) = (
+            l.at * self.frame.paper,
+            l.height * self.frame.paper,
+            l.width * self.frame.paper,
+        );
+        let up = height / super::lettering::TALL;
+        let across = if wide > 0.0 { up.min(width / wide) } else { up };
+        let shift = match l.align {
+            Align::Left => 0.0,
+            Align::Center => wide * across / 2.0,
+            Align::Right => wide * across,
+        };
+        let slant = if l.look.italic { 0.2 } else { 0.0 };
+        let heavy = if l.look.bold { 1.6 } else { 1.0 };
+        let pen = Pen::new((height * 0.085).clamp(0.15, 0.6) * heavy).with_color(l.color);
+        let turn = DVec2::from_angle(l.angle);
+        for (i, letter) in letters.iter().enumerate() {
+            // Each sits a little off the line.
+            let off = |k: i64| {
+                (unit(key(at).0 + i as i64, key(at).1 + k, self.style.seed) - 0.5)
+                    * height
+                    * (0.02 + 0.08 * self.style.looseness)
+            };
+            let off = DVec2::new(off(1), off(2));
+            for stroke in letter {
+                let pts = stroke
+                    .iter()
+                    .map(|p| {
+                        let q = DVec2::new(p.x * across + slant * p.y * up - shift, p.y * up);
+                        at + turn.rotate(q + off)
+                    })
+                    .collect();
+                if let Some(s) = Stroke::new(pts, &self.style, 0, false) {
+                    if let Some((round, tones)) = clear {
+                        self.wipe(
+                            pixmap,
+                            &s,
+                            pen.width * 1.4 + 2.0 * round * self.frame.paper,
+                            tones,
+                        );
+                    } else {
+                        self.ink(pixmap, &s, 0.0, s.length(), &pen, 1.0);
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// A mask blurred by a box `r` pixels each way; past its edges is dry.
+fn blurred(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+    let box_width = (2 * r + 1) as u32;
+    let mut rows = vec![0_u8; mask.len()];
+    for (from, to) in mask.chunks_exact(w).zip(rows.chunks_exact_mut(w)) {
+        let mut sum: u32 = from.iter().take(r).map(|v| u32::from(*v)).sum();
+        for x in 0..w {
+            sum += from.get(x + r).map_or(0, |v| u32::from(*v));
+            to[x] = (sum / box_width) as u8;
+            if x >= r {
+                sum -= u32::from(from[x - r]);
+            }
+        }
+    }
+    let mut out = vec![0_u8; mask.len()];
+    let mut sums = vec![0_u32; w];
+    for row in rows.chunks_exact(w).take(r) {
+        for (s, v) in sums.iter_mut().zip(row) {
+            *s += u32::from(*v);
+        }
+    }
+    for y in 0..h {
+        if y + r < h {
+            for (s, v) in sums.iter_mut().zip(&rows[(y + r) * w..]) {
+                *s += u32::from(*v);
+            }
+        }
+        for (o, s) in out[y * w..(y + 1) * w].iter_mut().zip(&sums) {
+            *o = (*s / box_width) as u8;
+        }
+        if y >= r {
+            for (s, v) in sums.iter_mut().zip(&rows[(y - r) * w..]) {
+                *s -= u32::from(*v);
+            }
+        }
+    }
+    out
+}
+
+/// A colour as Drift puts it on white paper, taken off it again: the strongest ink that
+/// makes it, and how much of that ink (0 to 1). On white it is the same colour; on anything
+/// else, or on nothing, it is ink and not a patch of white.
+fn off_paper(c: Rgb) -> (Rgb, f64) {
+    let least = c.0.iter().copied().min().unwrap_or(0);
+    let much = 1.0 - f64::from(least) / 255.0;
+    if much <= 0.0 {
+        return (c, 0.0);
+    }
+    let ink = (c.0).map(|v| (255.0 - (255.0 - f64::from(v)) / much).round() as u8);
+    (Rgb(ink), much)
 }
 
 /// Lines at `angle` across an area (even-odd), `width` wide and about `apart` from each other.
@@ -685,6 +1096,45 @@ mod tests {
         for i in 0..=80 {
             let p = s.at(f64::from(i));
             assert!(p.distance(DVec2::new(f64::from(i), 0.0)) < 1.6, "{p}");
+        }
+    }
+
+    #[test]
+    fn a_colour_off_the_paper_is_the_same_on_it() {
+        for c in [[150, 160, 172], [0, 0, 0], [240, 230, 200], [255, 255, 255]] {
+            let (ink, much) = off_paper(Rgb(c));
+            for (v, i) in c.iter().zip(ink.0) {
+                let on = 255.0 - (255.0 - f64::from(i)) * much;
+                assert!((on - f64::from(*v)).abs() < 1.0, "{c:?}: {on}");
+            }
+        }
+        assert_eq!(off_paper(Rgb([255; 3])).1, 0.0, "white is nothing");
+    }
+
+    #[test]
+    fn a_blur_keeps_the_middle_and_thins_the_edge() {
+        let (w, h) = (40, 30);
+        let b = blurred(&vec![255; w * h], w, h, 3);
+        assert_eq!(b[15 * w + 20], 255);
+        assert!((130..160).contains(&b[15 * w]), "{}", b[15 * w]);
+        assert!((130..160).contains(&b[29 * w + 20]), "{}", b[29 * w + 20]);
+        // Wider than the mask is no matter.
+        assert_eq!(blurred(&[255; 6], 3, 2, 9).len(), 6);
+    }
+
+    #[test]
+    fn a_look_is_kept_as_text() {
+        for (_, _, style) in SketchStyle::PRESETS {
+            assert_eq!(SketchStyle::from_pref(&style.to_pref()), Some(style));
+        }
+        for bad in [
+            "",
+            "felt",
+            "felt,wash,1,x,1",
+            "felt,wash,1,NaN,1",
+            "ink,wash,1,0,1",
+        ] {
+            assert_eq!(SketchStyle::from_pref(bad), None, "{bad}");
         }
     }
 

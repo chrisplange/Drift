@@ -7,7 +7,7 @@ use drift_draft::page::Drawing;
 use drift_platform::FileType;
 
 use crate::agent::raster::PngSize;
-use crate::agent::sketch::{Medium, SketchStyle};
+use crate::agent::sketch::{Medium, SketchStyle, Tone};
 use crate::output::PdfPlacement;
 use crate::*;
 
@@ -56,8 +56,14 @@ pub(crate) struct PngPreview {
 impl PngPrompt {
     /// Show what the picture will look like, drawn again whenever its look changes: more
     /// coarsely while a slider is dragged, so it keeps up.
-    fn show_preview(&mut self, ui: &mut egui::Ui, white: bool, sketch: Option<SketchStyle>) {
-        let size = egui::vec2(ui.available_width(), 280.0);
+    fn show_preview(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        white: bool,
+        sketch: Option<SketchStyle>,
+    ) {
+        let size = egui::vec2(ui.available_width(), height);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let dragging = ui.input(|i| i.pointer.any_down());
         let sharp = ui.pixels_per_point().max(2.0);
@@ -1354,27 +1360,131 @@ impl DriftApp {
         }
     }
 
+    /// Export PNG's choices: what, how big, on what, and its look.
+    fn png_choices(
+        &mut self,
+        ui: &mut egui::Ui,
+        prompt: &mut PngPrompt,
+        plan: Option<crate::agent::raster::PngPlan>,
+    ) {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(prompt.selection.is_some(), |ui| {
+                theme::radio_value(ui, &mut prompt.whole_drawing, false, "Selection");
+            });
+            ui.add_enabled_ui(prompt.whole.is_some(), |ui| {
+                theme::radio_value(ui, &mut prompt.whole_drawing, true, "Whole drawing");
+            });
+        });
+        ui.add_space(6.0);
+        theme::radio_value(ui, &mut self.png_mode, PngMode::Auto, "Auto")
+            .on_hover_text("3000 to 6000 pixels on its longer side");
+        ui.horizontal(|ui| {
+            theme::radio_value(ui, &mut self.png_mode, PngMode::Ppi, "PPI");
+            let r = theme::drag_sized(
+                ui,
+                80.0,
+                egui::DragValue::new(&mut self.png_ppi)
+                    .range(1.0..=2400.0)
+                    .speed(1.0)
+                    .max_decimals(0),
+            )
+            .on_hover_text("Pixels per inch of paper, at the annotation scale");
+            if r.changed() || r.gained_focus() {
+                self.png_mode = PngMode::Ppi;
+            }
+        });
+        ui.horizontal(|ui| {
+            theme::radio_value(ui, &mut self.png_mode, PngMode::Width, "Width");
+            theme::radio_value(ui, &mut self.png_mode, PngMode::Height, "Height");
+            let r = theme::drag_sized(
+                ui,
+                80.0,
+                egui::DragValue::new(&mut self.png_px)
+                    .range(32..=16_000)
+                    .speed(10.0)
+                    .suffix(" px"),
+            )
+            .on_hover_text("The picture's width or height in pixels; the other follows");
+            if (r.changed() || r.gained_focus())
+                && !matches!(self.png_mode, PngMode::Width | PngMode::Height)
+            {
+                self.png_mode = PngMode::Width;
+            }
+        });
+        ui.add_space(4.0);
+        theme::checkbox(ui, &mut self.png_white, "White background")
+            .on_hover_text("Clear (transparent) when off");
+        ui.add_space(4.0);
+        self.png_style_rows(ui);
+        ui.add_space(4.0);
+        let size = match plan {
+            Some(p) if p.reduced => format!(
+                "{} × {} px at {:.0} ppi: reduced to the most Drift makes",
+                p.width,
+                p.height,
+                p.ppi()
+            ),
+            // (A width or height is exact; otherwise text is measured by its box.)
+            Some(p) if matches!(self.png_mode, PngMode::Width | PngMode::Height) => {
+                format!("{} × {} px at {:.0} ppi", p.width, p.height, p.ppi())
+            }
+            Some(p) => format!("About {} × {} px at {:.0} ppi", p.width, p.height, p.ppi()),
+            None => "Nothing to draw".into(),
+        };
+        ui.label(egui::RichText::new(size).small().weak());
+    }
+
     /// Export PNG's look: clean, or by hand and how.
     fn png_style_rows(&mut self, ui: &mut egui::Ui) {
-        let mut look = self.png_by_hand.then_some(self.png_sketch_style.medium);
-        ui.horizontal(|ui| {
-            theme::radio_value(ui, &mut look, None, "Clean");
-            theme::radio_value(ui, &mut look, Some(Medium::Felt), "Felt pen");
-            theme::radio_value(ui, &mut look, Some(Medium::Pencil), "Pencil");
+        ui.horizontal_wrapped(|ui| {
+            if theme::radio(ui, !self.png_by_hand, "Clean").clicked() {
+                self.png_by_hand = false;
+            }
+            for (name, hint, preset) in SketchStyle::PRESETS {
+                let on = self.png_by_hand && self.png_sketch_style.looks_like(&preset);
+                if theme::radio(ui, on, name).on_hover_text(hint).clicked() {
+                    self.png_by_hand = true;
+                    self.png_sketch_style = SketchStyle {
+                        seed: self.png_sketch_style.seed,
+                        ..preset
+                    };
+                }
+            }
         });
-        self.png_by_hand = look.is_some();
-        let Some(medium) = look else { return };
+        if !self.png_by_hand {
+            return;
+        }
+        ui.add_space(6.0);
         let style = &mut self.png_sketch_style;
-        style.medium = medium;
+        // A row's name, the names all as wide.
+        let named = |ui: &mut egui::Ui, name: &str| {
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(egui::vec2(72.0, 20.0), left, |ui| {
+                ui.set_min_width(72.0);
+                ui.label(name)
+            })
+            .inner
+        };
+        ui.horizontal(|ui| {
+            named(ui, "Lines");
+            theme::radio_value(ui, &mut style.medium, Medium::Felt, "Felt pen");
+            theme::radio_value(ui, &mut style.medium, Medium::Pencil, "Pencil");
+        });
+        ui.horizontal(|ui| {
+            named(ui, "Tone").on_hover_text("How filled areas are shaded");
+            theme::radio_value(ui, &mut style.tone, Tone::Wash, "Colored pencil");
+            theme::radio_value(ui, &mut style.tone, Tone::Marker, "Marker");
+        });
+        ui.horizontal(|ui| {
+            named(ui, "");
+            theme::radio_value(ui, &mut style.tone, Tone::Lines, "Fine lines");
+            theme::radio_value(ui, &mut style.tone, Tone::Water, "Watercolor");
+        });
         let mut loose = style.looseness * 100.0;
         let row =
             |ui: &mut egui::Ui, name: &str, hint: &str, slider: &mut dyn FnMut(&mut egui::Ui)| {
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [72.0, 20.0],
-                        egui::Label::new(name).halign(egui::Align::Min),
-                    )
-                    .on_hover_text(hint);
+                    named(ui, name).on_hover_text(hint);
                     slider(ui);
                 });
             };
@@ -1396,6 +1506,8 @@ impl DriftApp {
                 theme::value_slider(ui, &mut style.overshoot, 0.0..=5.0, " mm", false);
             },
         );
+        theme::checkbox(ui, &mut style.lettering, "Hand lettering")
+            .on_hover_text("Text in a draughtsman's capitals; off keeps its own font");
         if ui
             .button("Redraw")
             .on_hover_text("The same drawing by hand again, a little different")
@@ -1420,80 +1532,29 @@ impl DriftApp {
             prompt.selection.as_ref()
         };
         let plan = page.and_then(|d| crate::agent::raster::png_plan(d, prompt.n, self.png_size()));
+        // The picture beside its choices, where there's room.
+        let wide = ctx.content_rect().width() >= 840.0;
         theme::dialog(ctx, title)
             .id(egui::Id::new("png_export"))
             .show(ctx, |ui| {
-                ui.set_width(440.0);
+                ui.set_width(if wide { 780.0 } else { 400.0 });
                 if theme::dialog_title(ui, title, true) {
                     close = true;
                 }
-                prompt.show_preview(ui, self.png_white, self.png_sketch());
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(prompt.selection.is_some(), |ui| {
-                        theme::radio_value(ui, &mut prompt.whole_drawing, false, "Selection");
+                let sketch = self.png_sketch();
+                if wide {
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui(egui::vec2(420.0, 440.0), |ui| {
+                            prompt.show_preview(ui, 440.0, self.png_white, sketch);
+                        });
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| self.png_choices(ui, &mut prompt, plan));
                     });
-                    ui.add_enabled_ui(prompt.whole.is_some(), |ui| {
-                        theme::radio_value(ui, &mut prompt.whole_drawing, true, "Whole drawing");
-                    });
-                });
-                ui.add_space(6.0);
-                theme::radio_value(ui, &mut self.png_mode, PngMode::Auto, "Auto")
-                    .on_hover_text("3000 to 6000 pixels on its longer side");
-                ui.horizontal(|ui| {
-                    theme::radio_value(ui, &mut self.png_mode, PngMode::Ppi, "PPI");
-                    let r = theme::drag_sized(
-                        ui,
-                        80.0,
-                        egui::DragValue::new(&mut self.png_ppi)
-                            .range(1.0..=2400.0)
-                            .speed(1.0)
-                            .max_decimals(0),
-                    )
-                    .on_hover_text("Pixels per inch of paper, at the annotation scale");
-                    if r.changed() || r.gained_focus() {
-                        self.png_mode = PngMode::Ppi;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    theme::radio_value(ui, &mut self.png_mode, PngMode::Width, "Width");
-                    theme::radio_value(ui, &mut self.png_mode, PngMode::Height, "Height");
-                    let r = theme::drag_sized(
-                        ui,
-                        80.0,
-                        egui::DragValue::new(&mut self.png_px)
-                            .range(32..=16_000)
-                            .speed(10.0)
-                            .suffix(" px"),
-                    )
-                    .on_hover_text("The picture's width or height in pixels; the other follows");
-                    if (r.changed() || r.gained_focus())
-                        && !matches!(self.png_mode, PngMode::Width | PngMode::Height)
-                    {
-                        self.png_mode = PngMode::Width;
-                    }
-                });
-                ui.add_space(4.0);
-                theme::checkbox(ui, &mut self.png_white, "White background")
-                    .on_hover_text("Clear (transparent) when off");
-                ui.add_space(4.0);
-                self.png_style_rows(ui);
-                ui.add_space(4.0);
-                let size = match plan {
-                    Some(p) if p.reduced => format!(
-                        "{} × {} px at {:.0} ppi: reduced to the most Drift makes",
-                        p.width,
-                        p.height,
-                        p.ppi()
-                    ),
-                    // (A width or height is exact; otherwise text is measured by its box.)
-                    Some(p) if matches!(self.png_mode, PngMode::Width | PngMode::Height) => {
-                        format!("{} × {} px at {:.0} ppi", p.width, p.height, p.ppi())
-                    }
-                    Some(p) => format!("About {} × {} px at {:.0} ppi", p.width, p.height, p.ppi()),
-                    None => "Nothing to draw".into(),
-                };
-                ui.label(egui::RichText::new(size).small().weak());
+                } else {
+                    prompt.show_preview(ui, 200.0, self.png_white, sketch);
+                    ui.add_space(6.0);
+                    self.png_choices(ui, &mut prompt, plan);
+                }
                 theme::dialog_buttons(ui, |ui| {
                     if ui.add(theme::primary_button("Export…", dark)).clicked() {
                         go = true;

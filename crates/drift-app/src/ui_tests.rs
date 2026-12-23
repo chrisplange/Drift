@@ -4375,7 +4375,7 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     let _ = std::fs::write(std::env::temp_dir().join("drift_model.png"), &bytes);
     // Drawn by hand: its choices show, and the preview follows them.
     assert!(h.query_by_label("Overshoot").is_none());
-    h.get_by_label("Felt pen").click();
+    h.get_by_label("Prairie").click();
     h.run();
     h.run();
     assert!(h.state().png_sketch().is_some());
@@ -4386,9 +4386,18 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     h.run();
     let again = h.state_mut().png_bytes(&painter, true).unwrap().unwrap();
     assert!(sketched != again, "Redraw draws it again");
+    // Its look is kept with the settings.
+    let kept = h.state().view_prefs();
+    let style = h.state().png_sketch_style;
     h.get_by_label("Clean").click();
     h.run();
     assert!(h.state().png_sketch().is_none());
+    h.state_mut().png_sketch_style = crate::agent::sketch::SketchStyle::CONCEPT;
+    h.state_mut().apply_view_prefs(&kept);
+    let back = h.state().png_sketch().expect("by hand");
+    assert!(back.looks_like(&style), "{back:?}");
+    h.get_by_label("Clean").click();
+    h.run();
     // A width in pixels, exactly; on white, no clear pixels.
     h.get_by_label("Width").click();
     h.run();

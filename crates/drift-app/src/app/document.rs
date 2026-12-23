@@ -277,6 +277,8 @@ impl DriftApp {
             .iter()
             .map(|(k, v)| format!("{k}={}", u8::from(*v)))
             .collect();
+        prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
+        prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
         prefs.push(format!("wheel={}", self.wheel.mode.key()));
         prefs.push(format!("layerpick={}", self.layer_on_pick.key()));
@@ -344,6 +346,13 @@ impl DriftApp {
                         .parse::<f64>()
                         .ok()
                         .filter(|step| ANGLE_STEPS.contains(step));
+                }
+                // Export PNG's look, and how it's drawn by hand.
+                "pnglook" => self.png_by_hand = on,
+                "pngsketch" => {
+                    if let Some(style) = crate::agent::sketch::SketchStyle::from_pref(value) {
+                        self.png_sketch_style = style;
+                    }
                 }
                 "rels" => {
                     if let Some(mode) = crate::app::view::ShowRelations::from_key(value) {

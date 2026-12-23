@@ -23,6 +23,7 @@ mod files;
 mod geometry;
 mod inspect;
 mod layout;
+mod lettering;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod link;

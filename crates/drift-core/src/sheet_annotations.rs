@@ -13,6 +13,7 @@
 
 use glam::DVec2;
 
+use crate::IssueId;
 use crate::document::EntityId;
 use crate::drafting::{
     Anchor, DimNote, FillKind, FillStyle, Leader, LeaderEnd, NoteStyle, StyleOverride,
@@ -83,6 +84,8 @@ pub enum Tie<'a> {
     Anchor(&'a Anchor),
     /// The block a symbol draws: the drawing must have it.
     Block(BlockId),
+    /// The revision a cloud is for: the drawing must have it.
+    Issue(IssueId),
 }
 
 /// The furthest from the paper's origin a sheet annotation's paper numbers may be (mm): far
@@ -419,6 +422,57 @@ pub enum SheetAnnotation {
     },
     /// A table: typed, or filled from the drawing. Tied to nothing.
     Table(PaperTable),
+    /// A revision cloud, and its tag.
+    Cloud(RevisionCloud),
+}
+
+/// A cloud round what a revision changed, with a tag naming the revision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RevisionCloud {
+    /// Its corners, in order round it: model points seen through viewport `port`, so it stays
+    /// on what changed wherever the view goes and at whatever scale; without one, paper mm.
+    pub ring: Vec<DVec2>,
+    pub port: Option<PortId>,
+    /// The drawing's revision it is for ([`Document::issues`](crate::Document::issues)).
+    pub issue: Option<IssueId>,
+    /// The middle of its tag, in paper mm from its first corner as that lies on the paper
+    /// (`None`: it has none).
+    pub tag: Option<DVec2>,
+    /// How long each scallop's chord is on the paper (mm), about.
+    pub arc: f64,
+}
+
+/// The most corners a revision cloud has.
+pub const MAX_CLOUD_POINTS: usize = 1_000;
+/// How long a cloud's scallops can be (paper mm), and how long a new one's are.
+pub const CLOUD_ARCS: std::ops::RangeInclusive<f64> = 1.0..=100.0;
+pub const NEW_CLOUD_ARC: f64 = 8.0;
+
+impl RevisionCloud {
+    /// What is wrong with it, as the field a file has it in: `None` for one that can be kept.
+    pub fn fault(&self) -> Option<&'static str> {
+        let paper = |p: &DVec2| p.is_finite() && p.abs().max_element() <= PAPER_REACH;
+        let there = |p: &DVec2| {
+            if self.port.is_some() {
+                p.is_finite()
+            } else {
+                paper(p)
+            }
+        };
+        let one_place = self.ring.iter().all(|p| Some(p) == self.ring.first());
+        if !(3..=MAX_CLOUD_POINTS).contains(&self.ring.len())
+            || one_place
+            || !self.ring.iter().all(there)
+        {
+            Some("points")
+        } else if !self.tag.iter().all(paper) {
+            Some("tag")
+        } else if !CLOUD_ARCS.contains(&self.arc) {
+            Some("arc")
+        } else {
+            None
+        }
+    }
 }
 
 /// A symbol a sheet can have on its paper. Sizes and lengths are paper mm.
@@ -465,7 +519,8 @@ impl SheetAnnotation {
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => None,
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => None,
         }
     }
 
@@ -478,7 +533,8 @@ impl SheetAnnotation {
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => {}
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => {}
         }
     }
 
@@ -488,7 +544,9 @@ impl SheetAnnotation {
         match self {
             SheetAnnotation::Region { .. } => 0,
             SheetAnnotation::Table(_) => 1,
-            SheetAnnotation::Line { .. } | SheetAnnotation::Symbol { .. } => 2,
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Cloud(_) => 2,
             SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => 3,
         }
     }
@@ -550,12 +608,14 @@ impl SheetAnnotation {
                 PaperSymbol::Block { .. } => "Sheet block",
             },
             SheetAnnotation::Table(_) => "Sheet table",
+            SheetAnnotation::Cloud(_) => "Revision cloud",
         }
     }
 
     /// The viewports it is tied to.
     pub fn ports(&self) -> Vec<PortId> {
         match self {
+            SheetAnnotation::Cloud(c) => c.port.into_iter().collect(),
             SheetAnnotation::Note { leaders, .. } => {
                 leaders.iter().filter_map(|l| l.port).collect()
             }
@@ -578,7 +638,9 @@ impl SheetAnnotation {
                 .filter_map(|l| l.leader.to.entity())
                 .collect(),
             SheetAnnotation::Dimension { measure, .. } => measure.entities().collect(),
-            SheetAnnotation::Symbol { .. } | SheetAnnotation::Table(_) => Vec::new(),
+            SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => Vec::new(),
             SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
         }
     }
@@ -590,7 +652,8 @@ impl SheetAnnotation {
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => StyleOverride::default(),
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => StyleOverride::default(),
         }
     }
 
@@ -602,7 +665,8 @@ impl SheetAnnotation {
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => {}
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => {}
         }
     }
 
@@ -692,6 +756,7 @@ impl SheetAnnotation {
                     }
             }
             SheetAnnotation::Table(t) => t.is_valid(),
+            SheetAnnotation::Cloud(c) => c.fault().is_none(),
             SheetAnnotation::Symbol { what, at, angle } => {
                 let long = |mm: f64| mm.is_finite() && mm > 0.0 && mm <= PAPER_REACH;
                 paper(*at)
@@ -720,6 +785,9 @@ impl SheetAnnotation {
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Table(_) => true,
+            SheetAnnotation::Cloud(c) => {
+                c.port.is_none_or(port) && c.issue.is_none_or(|i| tie(Tie::Issue(i)))
+            }
             SheetAnnotation::Symbol { what, .. } => match what {
                 PaperSymbol::ScaleBar { port: p, .. } => port(*p),
                 PaperSymbol::Block { block, .. } => tie(Tie::Block(*block)),
@@ -733,7 +801,8 @@ impl SheetAnnotation {
     /// geometry, or when its geometry is no longer of the kind it measures (`None`), as a
     /// model dimension does; a note keeps its text where it is and loses only the leaders
     /// whose viewport or geometry went, as a model note does; a scale bar goes with its
-    /// viewport, and a symbol made of a block with the block.
+    /// viewport, and a symbol made of a block with the block; a revision cloud goes with its
+    /// viewport, and stays without its revision.
     pub fn surviving(
         &self,
         port: &dyn Fn(PortId) -> bool,
@@ -769,6 +838,11 @@ impl SheetAnnotation {
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Table(_) => Some(self.clone()),
+            SheetAnnotation::Cloud(c) => c.port.is_none_or(port).then(|| {
+                let mut c = c.clone();
+                c.issue = c.issue.filter(|i| tie(Tie::Issue(*i)));
+                SheetAnnotation::Cloud(c)
+            }),
             SheetAnnotation::Symbol { .. } => self.holds(port, tie).then(|| self.clone()),
         }
     }
@@ -789,7 +863,8 @@ impl SheetAnnotation {
             SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => {}
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => {}
         }
     }
 }

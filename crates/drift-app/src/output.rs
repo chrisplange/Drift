@@ -1146,6 +1146,7 @@ fn sheet_annotations(
                     );
                 }
             }
+            Some(SheetAnnotation::Cloud(c)) => lines(crate::sheet_clouds::prims(doc, sheet, c), d),
             Some(SheetAnnotation::Table(t)) => {
                 use crate::sheet_tables as tables;
                 let (texts, boxes) = (tables::texts(&on, t), tables::boxes(doc, t));
@@ -1357,6 +1358,13 @@ fn prim_is_finite(prim: &Prim) -> bool {
         Prim::Text {
             at, height, angle, ..
         } => at.is_finite() && height.is_finite() && angle.is_finite(),
+        Prim::Circle { center, radius } => center.is_finite() && radius.is_finite(),
+        Prim::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => center.is_finite() && radius.is_finite() && start.is_finite() && sweep.is_finite(),
         _ => true,
     }
 }
@@ -1464,8 +1472,9 @@ pub(crate) fn uncropped_sheet(
         .filter(|svg| !svg.is_empty())
         .and_then(|svg| drift_draft::logo::parse(svg).ok());
     let scale = drift_core::sheets::scale_text(views.iter().map(|v| v.scale), imperial);
+    let shown = ed.doc.with_shown_revisions(sheet);
     drift_draft::sheet::draw_frame(
-        sheet,
+        &shown,
         ed.doc.project(),
         &scale,
         number,

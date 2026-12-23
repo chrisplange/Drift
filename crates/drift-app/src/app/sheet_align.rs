@@ -142,7 +142,8 @@ impl DriftApp {
                         SheetAnnotation::Dimension { .. }
                         | SheetAnnotation::Line { .. }
                         | SheetAnnotation::Region { .. }
-                        | SheetAnnotation::Symbol { .. } => {
+                        | SheetAnnotation::Symbol { .. }
+                        | SheetAnnotation::Cloud(_) => {
                             return None;
                         }
                     },
@@ -249,7 +250,7 @@ impl DriftApp {
                             .then_some(first)
                     })
                     .filter(moves)?;
-                Some((*a, moved_whole(was, by, None)))
+                Some((*a, moved_whole(was, by, Default::default())))
             })
             .collect();
         if views.is_empty() && notes.is_empty() {

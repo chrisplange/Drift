@@ -51,6 +51,7 @@ mod perf_big;
 #[cfg(test)]
 mod perf_tests;
 mod picks;
+mod sheet_clouds;
 mod sheet_lines;
 mod sheet_notes;
 mod sheet_symbols;

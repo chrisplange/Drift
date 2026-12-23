@@ -43,6 +43,7 @@ impl Document {
                     what: crate::PaperSymbol::ScaleBar { port, .. },
                     ..
                 } => *port = ports[port],
+                SheetAnnotation::Cloud(c) => c.port = c.port.map(|p| ports[&p]),
                 SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Symbol { .. }
@@ -85,6 +86,7 @@ impl Document {
                 own && self.anchor_pos(a).is_some()
             }
             Tie::Block(b) => self.blocks.contains_key(&b),
+            Tie::Issue(i) => self.issue(i).is_some(),
         }
     }
 
@@ -291,6 +293,13 @@ impl Document {
                 "block {block} does not exist"
             )));
         }
+        if let SheetAnnotation::Cloud(c) = a
+            && let Some(issue) = c.issue.filter(|i| self.issue(*i).is_none())
+        {
+            return Err(DocumentError::BadName(format!(
+                "revision {issue} does not exist"
+            )));
+        }
         if let SheetAnnotation::Dimension { measure, .. } = a {
             // The value is irrelevant: validate the references only.
             self.validate(&measure.with_value(1.0))?;
@@ -391,6 +400,23 @@ impl Document {
             number: sheet.view_number(i)?,
             ..placed
         })
+    }
+
+    /// A revision cloud's corners on the paper (mm), through its viewport if it is tied to
+    /// one. `None` while that isn't there, or with a corner further out than any paper: it
+    /// isn't drawn.
+    pub fn cloud_ring(&self, sheet: &Sheet, c: &crate::RevisionCloud) -> Option<Vec<DVec2>> {
+        let ring = match c.port {
+            None => c.ring.clone(),
+            Some(port) => {
+                let view = self.port_view(sheet, port)?;
+                c.ring.iter().map(|p| view.to_paper(*p)).collect()
+            }
+        };
+        let near = |p: &DVec2| {
+            p.is_finite() && p.abs().max_element() <= crate::sheet_annotations::PAPER_REACH
+        };
+        ring.iter().all(near).then_some(ring)
     }
 
     /// Where a sheet note's leader points on the paper now (mm): its paper point, or its

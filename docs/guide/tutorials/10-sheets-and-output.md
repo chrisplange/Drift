@@ -561,6 +561,21 @@ one; open it with the arrow at its right for who it is **By**, who it was **Issu
 A sheet can still have revisions of its own. Notes and title blocks can show the latest one's
 `{rev}`, `{rev_date}` and `{rev_description}`.
 
+#### Revision clouds
+
+**Revision cloud** on the sheet's rail draws a cloud round what changed: drag a box, or click its
+corners and finish on the first one, with Enter or with a right-click. Inside a view, the cloud
+belongs to that view and stays on what it is round when the view moves or changes scale.
+
+A new cloud is for the drawing's latest revision that isn't marked **Issued**, and its tag shows
+that revision's name. The sheet's revision table and title block list the revision for as long as
+the cloud is there. Pick a cloud to choose another **Revision** or make a **New revision**, to set
+its **Arc size** or to take its **Tag** off. Drag the tag by itself, or drag a corner.
+
+In **Drawing settings → Revisions**, **Clouds** shows a revision's clouds on every sheet, only
+their tags, or neither. Once a revision is marked **Issued**, its clouds can't be changed until
+you untick it.
+
 #### Tables on the paper
 
 **Table** on the sheet's rail opens a menu of four. One click puts the table's top left corner,

@@ -55,6 +55,7 @@ pub enum Glyph {
     /// A north arrow: symbols on a sheet.
     Symbol,
     Table,
+    Cloud,
     // Commands on the tool rail.
     /// Lasso: a loop of rope, its end hanging down.
     Lasso,
@@ -807,6 +808,26 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             p.line((3.0, 8.0), (17.0, 8.0));
             p.line((3.0, 12.0), (17.0, 12.0));
             p.line((8.0, 4.0), (8.0, 16.0));
+        }
+        Glyph::Cloud => {
+            let ring = [
+                (5.5, 7.5),
+                (10.0, 5.8),
+                (14.5, 7.5),
+                (14.5, 12.5),
+                (10.0, 14.2),
+                (5.5, 12.5),
+            ];
+            for (i, (x, y)) in ring.into_iter().enumerate() {
+                let mid = std::f32::consts::PI + i as f32 * std::f32::consts::FRAC_PI_3 + 0.6;
+                let arc: Vec<(f32, f32)> = (0..=8)
+                    .map(|k| {
+                        let a = mid + (k as f32 / 8.0 - 0.5) * 3.4;
+                        (x + 2.6 * a.cos(), y + 2.6 * a.sin())
+                    })
+                    .collect();
+                p.poly(&arc, false);
+            }
         }
         Glyph::DetailView => {
             p.circle(5.0, 14.5, 2.6);

@@ -58,7 +58,8 @@ fn overall_of(
         | SheetAnnotation::Line { .. }
         | SheetAnnotation::Region { .. }
         | SheetAnnotation::Symbol { .. }
-        | SheetAnnotation::Table(_) => None,
+        | SheetAnnotation::Table(_)
+        | SheetAnnotation::Cloud(_) => None,
     };
     let parts: Vec<_> = chain.iter().filter_map(part).collect();
     let (port, u, _) = *parts.first()?;
@@ -98,7 +99,8 @@ pub(crate) fn sheet_chain_of(
         | SheetAnnotation::Line { .. }
         | SheetAnnotation::Region { .. }
         | SheetAnnotation::Symbol { .. }
-        | SheetAnnotation::Table(_) => None,
+        | SheetAnnotation::Table(_)
+        | SheetAnnotation::Cloud(_) => None,
     };
     let Some((port, first)) = part(&id) else {
         return vec![id];
@@ -398,7 +400,8 @@ impl DriftApp {
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => String::new(),
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => String::new(),
         };
         let own = |a: &SheetAnnotation| !text(a).is_empty() && text(a) != EQ;
         let kept = linear.iter().filter(|(_, a, _)| own(a)).count();
@@ -566,7 +569,8 @@ impl DriftApp {
             | SheetAnnotation::Line { .. }
             | SheetAnnotation::Region { .. }
             | SheetAnnotation::Symbol { .. }
-            | SheetAnnotation::Table(_) => None,
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => None,
         });
         let Some(view) = through else {
             return;

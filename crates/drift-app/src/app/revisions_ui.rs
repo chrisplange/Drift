@@ -17,6 +17,22 @@ pub(crate) fn typing_key(id: IssueId) -> String {
     format!("issue {id}")
 }
 
+/// The revision after the drawing's last: its name, today's date, and the last one's By.
+pub(crate) fn next_issue(doc: &drift_core::Document) -> Issue {
+    let last = doc.issues().last().map(|(_, i)| i);
+    Issue {
+        rev: next_revision(last.map(|i| i.rev.as_str())),
+        date: today(),
+        description: if last.is_none() {
+            "First issue".into()
+        } else {
+            String::new()
+        },
+        by: last.map_or_else(String::new, |i| i.by.clone()),
+        ..Issue::default()
+    }
+}
+
 impl DriftApp {
     /// Write a revision's text as it is being typed, on every sheet that has it: one undo step
     /// a visit.
@@ -89,18 +105,7 @@ impl DriftApp {
                     .clicked();
         });
         if add {
-            let last = issues.last().map(|(_, i)| i);
-            let issue = Issue {
-                rev: next_revision(last.map(|i| i.rev.as_str())),
-                date: today(),
-                description: if last.is_none() {
-                    "First issue".into()
-                } else {
-                    String::new()
-                },
-                by: last.map_or_else(String::new, |i| i.by.clone()),
-                ..Issue::default()
-            };
+            let issue = next_issue(&self.drawing.editor.doc);
             let mut made = None;
             self.change_issues("Add revision", |doc| made = Some(doc.add_issue(issue)));
             self.drawing.open_issue = made;
@@ -184,8 +189,9 @@ impl DriftApp {
                 ui.add_enabled_ui(!was.issued, |ui| theme::field(ui, field));
             });
         }
-        theme::checkbox(ui, &mut issued, "Issued")
-            .on_hover_text("It has gone out: its text is locked until this is unticked");
+        theme::checkbox(ui, &mut issued, "Issued").on_hover_text(
+            "It has gone out: its text and its clouds are locked until this is unticked",
+        );
         self.type_issue(id, issue.clone());
         if issued != was.issued {
             let label = if issued {
@@ -194,6 +200,28 @@ impl DriftApp {
                 "Unmark issued"
             };
             self.change_issues(label, |doc| doc.set_issue(id, Issue { issued, ..issue }));
+        }
+        // (What the sheets draw isn't its text: it can change once it is issued.)
+        let now = self.drawing.editor.doc.issue(id).cloned();
+        if let Some(now) = now {
+            let mut clouds = now.clouds;
+            theme::row(ui, "Clouds", |ui| {
+                egui::ComboBox::from_id_salt("issue-clouds")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(clouds.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for c in drift_core::CloudShow::ALL {
+                            ui.selectable_value(&mut clouds, c, c.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("How much of this revision's clouds the sheets draw");
+            });
+            if clouds != now.clouds {
+                let label = "Revision clouds shown";
+                self.change_issues(label, |doc| doc.set_issue(id, Issue { clouds, ..now }));
+            }
         }
         self.issue_sheets(ui, id);
         let mut to = None;
@@ -216,7 +244,13 @@ impl DriftApp {
     /// Which sheets an entry is on: a menu that stays open while they are ticked.
     fn issue_sheets(&mut self, ui: &mut egui::Ui, id: IssueId) {
         let doc = &self.drawing.editor.doc;
-        let on: Vec<SheetId> = doc.sheets_with_issue(id).collect();
+        // (By a cloud too, whether or not it is ticked: that one goes with the cloud.)
+        let on: Vec<SheetId> = doc.sheets_showing_issue(id).collect();
+        let clouded: Vec<SheetId> = doc
+            .sheets()
+            .filter(|(_, s)| drift_core::Document::cloud_issues(s).contains(&id))
+            .map(|(s, _)| s)
+            .collect();
         let sheets: Vec<(SheetId, String)> = doc
             .sheets()
             .map(|(s, sheet)| (s, crate::app::sheet_editor::sheet_label(sheet)))
@@ -245,7 +279,14 @@ impl DriftApp {
                         .show(ui, |ui| {
                             for (s, label) in &sheets {
                                 let there = on.contains(s);
-                                if theme::menu_check(ui, there, label, "").clicked() {
+                                let cloud = clouded.contains(s);
+                                let row = ui.add_enabled_ui(!cloud, |ui| {
+                                    theme::menu_check(ui, there, label, "")
+                                });
+                                let row = row
+                                    .inner
+                                    .on_disabled_hover_text("It has a cloud of this revision");
+                                if row.clicked() {
                                     put.push((*s, !there));
                                 }
                             }

@@ -506,7 +506,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                53.. => 10,
+                53.. => 12,
                 45.. => 2,
                 _ => 0,
             },
@@ -524,6 +524,14 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             assert_eq!(table, Some(&fixture_table()), "{}", at("the table"));
             let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
             assert!(!listed[0], "{}", at("listed"));
+            // Revision clouds, one through the plan for the first revision, one on the paper.
+            let clouds: Vec<_> = own()
+                .filter(|a| matches!(a, drift_core::SheetAnnotation::Cloud(_)))
+                .cloned()
+                .collect();
+            let port = doc.sheets().next().and_then(|(_, s)| s.viewports[0].id);
+            let want = fixture_clouds(port, doc.issues()[0].0);
+            assert_eq!(clouds, want, "{}", at("clouds"));
             // Symbols, one of each kind.
             let symbols: Vec<&str> = own()
                 .filter(|a| matches!(a, drift_core::SheetAnnotation::Symbol { .. }))
@@ -617,14 +625,14 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .flat_map(|(_, s)| s.viewports.iter())
             .filter(|p| p.id.is_some())
             .count();
-        // (53.1) The drawing's revisions, one on the sheet under a row of its own.
+        // (53) The drawing's revisions, one on the sheet under a row of its own.
         let issues: Vec<_> = doc.issues().iter().map(|(_, i)| i.clone()).collect();
         let rows: Vec<_> = doc
             .sheets()
             .flat_map(|(_, s)| &s.revisions)
             .map(|r| (r.rev.as_str(), r.issue.is_some()))
             .collect();
-        if (version, addition) >= (53, 1) {
+        if version >= 53 {
             assert_eq!(issues, fixture_issues(), "{}", at("revisions"));
             assert_eq!(rows, [("0", false), ("A", true)], "{}", at("rows"));
         } else {
@@ -1590,7 +1598,7 @@ fn fixture_drawing() -> Document {
     doc.set_sheet(id, sheet);
     let table = drift_core::SheetAnnotation::Table(fixture_table());
     doc.add_sheet_annotation(id, table).unwrap();
-    // (53.1, last again) The drawing's revisions: one that was issued, on the sheet under a
+    // (53, last again) The drawing's revisions: one that was issued, on the sheet under a
     // row of the sheet's own, and one on no sheet.
     let [first, second] = fixture_issues();
     let first = doc.add_issue(first);
@@ -1603,7 +1611,39 @@ fn fixture_drawing() -> Document {
     }];
     doc.set_sheet(id, sheet);
     doc.put_issue_on(first, id, true);
+    // (53) And a cloud for it through the plan, and one on the paper for none.
+    let port = doc.tie_viewport(id, 0);
+    for cloud in fixture_clouds(port, first) {
+        doc.add_sheet_annotation(id, cloud).unwrap();
+    }
     doc
+}
+
+fn fixture_clouds(
+    port: Option<drift_core::PortId>,
+    issue: drift_core::IssueId,
+) -> [drift_core::SheetAnnotation; 2] {
+    let ring = |x: f64, y: f64, w: f64, h: f64| {
+        let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        corners.map(DVec2::from).to_vec()
+    };
+    [
+        drift_core::RevisionCloud {
+            ring: ring(100.0, 200.0, 900.0, 600.0),
+            port,
+            issue: Some(issue),
+            tag: Some(DVec2::new(40.0, 25.5)),
+            arc: 6.0,
+        },
+        drift_core::RevisionCloud {
+            ring: ring(330.0, 40.0, 40.0, 25.0),
+            port: None,
+            issue: None,
+            tag: None,
+            arc: 8.0,
+        },
+    ]
+    .map(drift_core::SheetAnnotation::Cloud)
 }
 
 fn fixture_issues() -> [drift_core::Issue; 2] {
@@ -1615,6 +1655,7 @@ fn fixture_issues() -> [drift_core::Issue; 2] {
             by: "CL".into(),
             to: "Client".into(),
             issued: true,
+            clouds: drift_core::CloudShow::TagOnly,
         },
         drift_core::Issue {
             rev: "B".into(),

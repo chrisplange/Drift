@@ -271,8 +271,44 @@ pub struct Issue {
     pub by: String,
     /// Who it was issued to.
     pub to: String,
-    /// It has gone out: its text isn't changed any more, until this is taken off.
+    /// It has gone out: its text and its clouds aren't changed any more, until this is taken
+    /// off.
     pub issued: bool,
+    /// How much of its clouds the sheets draw.
+    pub clouds: CloudShow,
+}
+
+/// How much of a revision's clouds is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudShow {
+    #[default]
+    All,
+    TagOnly,
+    Hidden,
+}
+
+impl CloudShow {
+    pub const ALL: [CloudShow; 3] = [CloudShow::All, CloudShow::TagOnly, CloudShow::Hidden];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            CloudShow::All => "all",
+            CloudShow::TagOnly => "tag",
+            CloudShow::Hidden => "hidden",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CloudShow::All => "Shown",
+            CloudShow::TagOnly => "Tag only",
+            CloudShow::Hidden => "Hidden",
+        }
+    }
 }
 
 impl Issue {
@@ -296,6 +332,7 @@ impl Issue {
             by: row.by.clone(),
             to: String::new(),
             issued: false,
+            clouds: CloudShow::All,
         }
     }
 

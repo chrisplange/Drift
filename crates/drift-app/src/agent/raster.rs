@@ -1,5 +1,6 @@
 //! Drawing a page ([`Drawing`]) into pixels on the CPU, with tiny-skia.
 
+use super::sketch::{Frame, Hand, SketchStyle};
 use drift_core::{DVec2, Rgb, TextFont};
 use drift_draft::page::{Align, Drawing, Pen, Prim};
 use tiny_skia::{
@@ -16,6 +17,8 @@ pub(crate) struct Canvas {
     /// No paper: masks clear to transparent instead of painting white.
     transparent: bool,
     page_height: f64,
+    /// Clear pixels between the picture's edges and the page.
+    inset: f64,
 }
 
 fn color(c: Rgb, alpha: f64) -> Color {
@@ -42,6 +45,7 @@ impl Canvas {
             pen_k: k,
             transparent: false,
             page_height: page_size.y,
+            inset: 0.0,
         })
     }
 
@@ -54,6 +58,7 @@ impl Canvas {
             pen_k,
             transparent: true,
             page_height: page_size.y,
+            inset: 0.0,
         })
     }
 
@@ -79,8 +84,8 @@ impl Canvas {
 
     fn px(&self, p: DVec2) -> (f32, f32) {
         (
-            (p.x * self.k) as f32,
-            ((self.page_height - p.y) * self.k) as f32,
+            (p.x * self.k + self.inset) as f32,
+            ((self.page_height - p.y) * self.k + self.inset) as f32,
         )
     }
 
@@ -262,7 +267,7 @@ impl Canvas {
 }
 
 /// Points along a primitive's curve, in page mm.
-fn prim_polyline(prim: &Prim) -> Option<(Vec<DVec2>, bool)> {
+pub(super) fn prim_polyline(prim: &Prim) -> Option<(Vec<DVec2>, bool)> {
     let tol = drift_core::tolerance::FLATTEN_MM;
     Some(match prim {
         Prim::Line(a, b) => (vec![*a, *b], false),
@@ -298,7 +303,27 @@ fn pen_px(canvas: &Canvas, pen: &Pen, line_type_scale: f64) -> (f32, Option<Vec<
 /// Draw a page, with `between` drawn over its filled areas and under everything else (as the
 /// canvas draws underlays).
 pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&mut Canvas)) {
+    draw(canvas, d, between, None);
+}
+
+/// [`draw_over`], by hand when a `sketch` style is given (text stays set in type).
+fn draw(
+    canvas: &mut Canvas,
+    d: &Drawing,
+    between: impl FnOnce(&mut Canvas),
+    sketch: Option<SketchStyle>,
+) {
     let d = d.exploded();
+    let mut hand = sketch.map(|style| {
+        let paper = canvas.k / canvas.pen_k;
+        let frame = Frame {
+            paper,
+            px: canvas.pen_k,
+            inset: canvas.inset,
+            height: canvas.page_height * paper,
+        };
+        Hand::new(style, frame, &d)
+    });
     let lts = if d.line_type_scale > 0.0 {
         d.line_type_scale
     } else {
@@ -312,7 +337,10 @@ pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
         .unwrap_or(d.items.len());
     for it in &d.items[..first_mask] {
         if let Prim::Fill { rings, .. } = &it.prim {
-            canvas.fill(rings, it.pen.color, 1.0, FillRule::EvenOdd);
+            match &mut hand {
+                Some(hand) => hand.fill(&mut canvas.pixmap, rings, it.pen.color),
+                None => canvas.fill(rings, it.pen.color, 1.0, FillRule::EvenOdd),
+            }
         }
     }
     between(canvas);
@@ -321,7 +349,17 @@ pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
             Prim::Fill { mask: false, .. } if k < first_mask => {}
             Prim::Fill {
                 rings, mask: true, ..
-            } if canvas.transparent => canvas.erase(rings),
+            } if canvas.transparent => match &hand {
+                Some(hand) => hand.erase(&mut canvas.pixmap, rings),
+                None => canvas.erase(rings),
+            },
+            Prim::Fill {
+                rings, mask: false, ..
+            } if hand.is_some() => {
+                if let Some(hand) = &mut hand {
+                    hand.fill(&mut canvas.pixmap, rings, it.pen.color);
+                }
+            }
             Prim::Fill { rings, mask, .. } => {
                 let c = if *mask {
                     Rgb([255, 255, 255])
@@ -359,6 +397,14 @@ pub(crate) fn draw_over(canvas: &mut Canvas, d: &Drawing, between: impl FnOnce(&
             Prim::Insert { .. } => {}
             prim => {
                 if let Some((pts, closed)) = prim_polyline(prim) {
+                    if let Some(hand) = &mut hand {
+                        let pattern = drift_draft::page::dash_pattern(it.pen.line_type);
+                        let to_paper = lts * canvas.k / canvas.pen_k;
+                        let dash = (!pattern.is_empty())
+                            .then(|| pattern.iter().map(|d| d.abs() * to_paper).collect());
+                        hand.stroke(&mut canvas.pixmap, &pts, closed, &it.pen, dash);
+                        continue;
+                    }
                     let (w, dash) = pen_px(canvas, &it.pen, lts);
                     canvas.stroke(&pts, closed, it.pen.color, w, dash);
                 }
@@ -467,16 +513,23 @@ pub(crate) fn png_plan(d: &Drawing, n: f64, size: PngSize) -> Option<PngPlan> {
 }
 
 /// Draw model page `d` cropped to what's drawn, at `pen_k` pixels per paper mm.
-fn draw_cropped(d: &Drawing, n: f64, pen_k: f64) -> Result<Pixmap, String> {
+fn draw_cropped(
+    d: &Drawing,
+    n: f64,
+    pen_k: f64,
+    sketch: Option<SketchStyle>,
+) -> Result<Pixmap, String> {
     let k = pen_k / n;
     let size = d.size;
+    let inset = sketch.map_or(0.0, |s| (s.margin() * pen_k).ceil());
     let (w, h) = (
-        ((size.x * k).ceil() as u32).max(1),
-        ((size.y * k).ceil() as u32).max(1),
+        ((size.x * k + 2.0 * inset).ceil() as u32).max(1),
+        ((size.y * k + 2.0 * inset).ceil() as u32).max(1),
     );
     let mut canvas = Canvas::clear(w, h, size, pen_k).ok_or("the picture is too big")?;
     canvas.k = k;
-    draw_over(&mut canvas, d, |_| {});
+    canvas.inset = inset;
+    draw(&mut canvas, d, |_| {}, sketch);
     crop(&canvas.pixmap, PAD_PX).ok_or_else(|| "nothing to draw".into())
 }
 
@@ -489,8 +542,9 @@ pub(crate) fn model_png(
     n: f64,
     size: PngSize,
     white: bool,
+    sketch: Option<SketchStyle>,
 ) -> Result<Vec<u8>, String> {
-    let (pixmap, ppi) = model_picture(d, n, size, white)?;
+    let (pixmap, ppi) = model_picture(d, n, size, white, sketch)?;
     let png = pixmap.encode_png().map_err(|e| e.to_string())?;
     Ok(with_ppi(png, ppi))
 }
@@ -501,10 +555,11 @@ pub(crate) fn model_picture(
     n: f64,
     size: PngSize,
     white: bool,
+    sketch: Option<SketchStyle>,
 ) -> Result<(Pixmap, f64), String> {
     let n = if n > 0.0 { n } else { 1.0 };
     let plan = png_plan(d, n, size).ok_or("nothing to draw")?;
-    let mut pixmap = draw_cropped(d, n, plan.pen_k)?;
+    let mut pixmap = draw_cropped(d, n, plan.pen_k, sketch)?;
     let mut ppi = plan.ppi();
     // An exact width or height: what's drawn measured, drawn again to fit, then set in a
     // picture of just that size.
@@ -517,7 +572,7 @@ pub(crate) fn model_picture(
         let pad = 2 * PAD_PX;
         if got != want && got > pad && want > pad {
             let k = plan.pen_k * f64::from(want - pad) / f64::from(got - pad);
-            pixmap = draw_cropped(d, n, k)?;
+            pixmap = draw_cropped(d, n, k, sketch)?;
             ppi = k * INCH;
         }
         let (w, h) = match size {
@@ -551,6 +606,23 @@ pub(crate) fn model_picture(
         pixmap = paper;
     }
     Ok((pixmap, ppi))
+}
+
+/// A model page as [`model_picture`] draws it, no more than `most` pixels: to look at while
+/// choosing how.
+pub(crate) fn preview(
+    d: &Drawing,
+    n: f64,
+    most: DVec2,
+    sketch: Option<SketchStyle>,
+) -> Result<Pixmap, String> {
+    let n = if n > 0.0 { n } else { 1.0 };
+    let stray = sketch.map_or(0.0, |s| 2.0 * s.margin());
+    let page = d.size / n + DVec2::splat(stray);
+    if page.min_element() <= 0.0 {
+        return Err("nothing to draw".into());
+    }
+    draw_cropped(d, n, (most / page).min_element(), sketch)
 }
 
 /// A picture's pixels as straight (not premultiplied) RGBA bytes, for the clipboard.
@@ -660,13 +732,57 @@ mod tests {
         d
     }
 
+    /// The square page drawn by hand.
+    fn by_hand(style: SketchStyle) -> Vec<u8> {
+        model_png(
+            &square_page(),
+            1.0,
+            PngSize::Width(1200),
+            false,
+            Some(style),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_sketch_is_the_same_each_time_until_it_is_drawn_again() {
+        use super::super::sketch::Medium;
+        for medium in [Medium::Felt, Medium::Pencil] {
+            let style = SketchStyle {
+                medium,
+                ..SketchStyle::default()
+            };
+            let a = by_hand(style);
+            assert_eq!(decode(&a).width(), 1200);
+            assert!(a == by_hand(style), "the same picture");
+            assert!(a != by_hand(SketchStyle { seed: 2, ..style }), "another");
+        }
+    }
+
+    #[test]
+    fn a_sketchs_lines_run_past_their_corners_only_when_asked() {
+        // The square's outline alone is 100 mm across; lines that run on make it wider, so
+        // at a set PPI the picture is.
+        let width = |overshoot| {
+            let style = SketchStyle {
+                overshoot,
+                looseness: 0.0,
+                ..SketchStyle::default()
+            };
+            let size = PngSize::Ppi(254.0);
+            decode(&model_png(&square_page(), 1.0, size, false, Some(style)).unwrap()).width()
+        };
+        assert!((1000..1030).contains(&width(0.0)), "{}", width(0.0));
+        assert!(width(3.0) > width(0.0) + 25, "{}", width(3.0));
+    }
+
     fn decode(bytes: &[u8]) -> Pixmap {
         Pixmap::decode_png(bytes).expect("a png")
     }
 
     #[test]
     fn a_picture_export_is_clear_round_the_drawing_and_cropped_to_it() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, false).unwrap());
+        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, false, None).unwrap());
         // The 100 x 50 mm square enlarged to 3000 px across, plus the line and the padding.
         assert!((3000..3030).contains(&p.width()), "{}", p.width());
         assert!((1500..1530).contains(&p.height()), "{}", p.height());
@@ -678,7 +794,7 @@ mod tests {
 
     #[test]
     fn a_picture_export_on_white_has_no_clear_pixels() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, true).unwrap());
+        let p = decode(&model_png(&square_page(), 1.0, PngSize::Auto, true, None).unwrap());
         assert!(p.pixels().iter().all(|px| px.alpha() == 255));
     }
 
@@ -691,7 +807,7 @@ mod tests {
             }
         }
         d.size *= 100.0;
-        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false).unwrap());
+        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false, None).unwrap());
         assert!(p.width() <= 6000 + 2 * PAD_PX + 64, "{}", p.width());
     }
 
@@ -709,7 +825,7 @@ mod tests {
             triangles: Vec::new(),
             mask: true,
         }));
-        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false).unwrap());
+        let p = decode(&model_png(&d, 1.0, PngSize::Auto, false, None).unwrap());
         // The left edge is masked off, so the picture starts at the mask's right side.
         assert!(p.width() < 2600, "{}", p.width());
     }
@@ -726,7 +842,7 @@ mod tests {
     #[test]
     fn a_ppi_sizes_the_picture_as_it_prints_and_is_written_in_it() {
         // 100 mm at 1 : 2 prints 50 mm: at 254 ppi, 500 px.
-        let bytes = model_png(&square_page(), 2.0, PngSize::Ppi(254.0), false).unwrap();
+        let bytes = model_png(&square_page(), 2.0, PngSize::Ppi(254.0), false, None).unwrap();
         let p = decode(&bytes);
         assert!((500..530).contains(&p.width()), "{}", p.width());
         assert_eq!(per_metre(&bytes), 10_000);
@@ -734,10 +850,10 @@ mod tests {
 
     #[test]
     fn a_width_or_height_in_pixels_is_the_pictures_own() {
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Width(1200), false).unwrap());
+        let p = decode(&model_png(&square_page(), 1.0, PngSize::Width(1200), false, None).unwrap());
         assert_eq!(p.width(), 1200);
         assert!((595..615).contains(&p.height()), "{}", p.height());
-        let p = decode(&model_png(&square_page(), 1.0, PngSize::Height(900), true).unwrap());
+        let p = decode(&model_png(&square_page(), 1.0, PngSize::Height(900), true, None).unwrap());
         assert_eq!(p.height(), 900);
         assert!((1760..1820).contains(&p.width()), "{}", p.width());
         // The plan says so beforehand.

@@ -7,6 +7,7 @@ use drift_draft::page::Drawing;
 use drift_platform::FileType;
 
 use crate::agent::raster::PngSize;
+use crate::agent::sketch::{Medium, SketchStyle};
 use crate::output::PdfPlacement;
 use crate::*;
 
@@ -42,6 +43,83 @@ pub(crate) struct PngPrompt {
     pub selection: Option<Drawing>,
     pub n: f64,
     pub whole_drawing: bool,
+    pub preview: Option<PngPreview>,
+}
+
+/// The picture Export PNG would make, small, and what it was drawn with (which page, how
+/// by hand, and how many pixels).
+pub(crate) struct PngPreview {
+    of: (bool, Option<SketchStyle>, u32),
+    texture: egui::TextureHandle,
+}
+
+impl PngPrompt {
+    /// Show what the picture will look like, drawn again whenever its look changes: more
+    /// coarsely while a slider is dragged, so it keeps up.
+    fn show_preview(&mut self, ui: &mut egui::Ui, white: bool, sketch: Option<SketchStyle>) {
+        let size = egui::vec2(ui.available_width(), 280.0);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let dragging = ui.input(|i| i.pointer.any_down());
+        let sharp = ui.pixels_per_point().max(2.0);
+        let px = (size.x * if dragging { 1.0 } else { sharp }).round() as u32;
+        let of = (self.whole_drawing, sketch, px);
+        let page = if self.whole_drawing {
+            self.whole.as_ref()
+        } else {
+            self.selection.as_ref()
+        };
+        // (A press that changes nothing leaves the sharp one up.)
+        let stale = self
+            .preview
+            .as_ref()
+            .is_none_or(|p| (p.of.0, p.of.1) != (of.0, of.1) || (!dragging && p.of.2 != px));
+        if stale && let Some(d) = page {
+            let k = f64::from(px) / f64::from(size.x);
+            let most = DVec2::new(f64::from(size.x), f64::from(size.y)) * k;
+            self.preview = crate::agent::raster::preview(d, self.n, most, sketch)
+                .ok()
+                .map(|p| {
+                    let image = egui::ColorImage::from_rgba_premultiplied(
+                        [p.width() as usize, p.height() as usize],
+                        p.data(),
+                    );
+                    let texture =
+                        ui.ctx()
+                            .load_texture("png_preview", image, egui::TextureOptions::LINEAR);
+                    PngPreview { of, texture }
+                });
+            if dragging {
+                ui.ctx().request_repaint();
+            }
+        }
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 4.0, egui::Color32::WHITE);
+        if !white {
+            // Clear shows as a light check.
+            let cell = 8.0;
+            let (nx, ny) = ((size.x / cell) as i32, (size.y / cell) as i32);
+            for (i, j) in (0..=ny).flat_map(|j| (0..=nx).map(move |i| (i, j))) {
+                if (i + j) % 2 == 0 {
+                    let at = rect.min + egui::vec2(i as f32, j as f32) * cell;
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(at, egui::Vec2::splat(cell)),
+                        0.0,
+                        egui::Color32::from_gray(238),
+                    );
+                }
+            }
+        }
+        if let Some(p) = &self.preview {
+            let t = p.texture.size_vec2();
+            let fit = (rect.shrink(8.0).size() / t).min_elem();
+            painter.image(
+                p.texture.id(),
+                egui::Rect::from_center_size(rect.center(), t * fit),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+    }
 }
 
 /// How Export PNG sizes the picture.
@@ -1176,6 +1254,11 @@ impl DriftApp {
         }
     }
 
+    /// The hand-drawn look Export PNG gives the picture, if any.
+    pub(crate) fn png_sketch(&self) -> Option<SketchStyle> {
+        self.png_by_hand.then_some(self.png_sketch_style)
+    }
+
     /// How big Export PNG makes the picture, from its choices.
     pub(crate) fn png_size(&self) -> PngSize {
         match self.png_mode {
@@ -1201,6 +1284,7 @@ impl DriftApp {
             n,
             self.png_size(),
             self.png_white,
+            self.png_sketch(),
         ))
     }
 
@@ -1221,6 +1305,7 @@ impl DriftApp {
             whole,
             selection,
             n: self.drawing.editor.doc.draft_style().scale,
+            preview: None,
         });
     }
 
@@ -1233,7 +1318,13 @@ impl DriftApp {
             return;
         };
         let n = self.drawing.editor.doc.draft_style().scale;
-        let picture = crate::agent::raster::model_picture(&d, n, self.png_size(), self.png_white);
+        let picture = crate::agent::raster::model_picture(
+            &d,
+            n,
+            self.png_size(),
+            self.png_white,
+            self.png_sketch(),
+        );
         match picture {
             Ok((p, _)) => {
                 let (w, h) = (p.width(), p.height());
@@ -1263,6 +1354,57 @@ impl DriftApp {
         }
     }
 
+    /// Export PNG's look: clean, or by hand and how.
+    fn png_style_rows(&mut self, ui: &mut egui::Ui) {
+        let mut look = self.png_by_hand.then_some(self.png_sketch_style.medium);
+        ui.horizontal(|ui| {
+            theme::radio_value(ui, &mut look, None, "Clean");
+            theme::radio_value(ui, &mut look, Some(Medium::Felt), "Felt pen");
+            theme::radio_value(ui, &mut look, Some(Medium::Pencil), "Pencil");
+        });
+        self.png_by_hand = look.is_some();
+        let Some(medium) = look else { return };
+        let style = &mut self.png_sketch_style;
+        style.medium = medium;
+        let mut loose = style.looseness * 100.0;
+        let row =
+            |ui: &mut egui::Ui, name: &str, hint: &str, slider: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [72.0, 20.0],
+                        egui::Label::new(name).halign(egui::Align::Min),
+                    )
+                    .on_hover_text(hint);
+                    slider(ui);
+                });
+            };
+        row(
+            ui,
+            "Looseness",
+            "How far lines wander: 0 is ruled",
+            &mut |ui| {
+                if theme::value_slider(ui, &mut loose, 0.0..=100.0, " %", false).changed() {
+                    style.looseness = loose / 100.0;
+                }
+            },
+        );
+        row(
+            ui,
+            "Overshoot",
+            "How far lines run on past corners, on paper: 0 stops them there",
+            &mut |ui| {
+                theme::value_slider(ui, &mut style.overshoot, 0.0..=5.0, " mm", false);
+            },
+        );
+        if ui
+            .button("Redraw")
+            .on_hover_text("The same drawing by hand again, a little different")
+            .clicked()
+        {
+            style.seed = style.seed.wrapping_add(1);
+        }
+    }
+
     /// The Export PNG dialog: how big (automatic, a PPI, or a width or height in pixels) and
     /// on what, with the size in pixels it makes; then the file.
     pub(crate) fn png_window(&mut self, ctx: &egui::Context) {
@@ -1281,10 +1423,12 @@ impl DriftApp {
         theme::dialog(ctx, title)
             .id(egui::Id::new("png_export"))
             .show(ctx, |ui| {
-                ui.set_width(340.0);
+                ui.set_width(440.0);
                 if theme::dialog_title(ui, title, true) {
                     close = true;
                 }
+                prompt.show_preview(ui, self.png_white, self.png_sketch());
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(prompt.selection.is_some(), |ui| {
                         theme::radio_value(ui, &mut prompt.whole_drawing, false, "Selection");
@@ -1332,6 +1476,8 @@ impl DriftApp {
                 ui.add_space(4.0);
                 theme::checkbox(ui, &mut self.png_white, "White background")
                     .on_hover_text("Clear (transparent) when off");
+                ui.add_space(4.0);
+                self.png_style_rows(ui);
                 ui.add_space(4.0);
                 let size = match plan {
                     Some(p) if p.reduced => format!(

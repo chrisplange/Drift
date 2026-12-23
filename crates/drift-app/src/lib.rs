@@ -886,6 +886,9 @@ pub struct DriftApp {
     png_ppi: f64,
     png_px: u32,
     png_white: bool,
+    /// Whether it's drawn by hand, and how.
+    png_by_hand: bool,
+    png_sketch_style: agent::sketch::SketchStyle,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
     cad_format: output::CadFormat,
@@ -1138,6 +1141,8 @@ impl DriftApp {
             png_ppi: 300.0,
             png_px: 4000,
             png_white: false,
+            png_by_hand: false,
+            png_sketch_style: Default::default(),
             cad_dialog: false,
             cad_format: Default::default(),
             pdf_place_dialog: None,

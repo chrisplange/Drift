@@ -30,6 +30,7 @@ pub(crate) mod raster;
 mod render;
 mod schema;
 mod script;
+pub(crate) mod sketch;
 mod walls;
 
 use std::path::PathBuf;

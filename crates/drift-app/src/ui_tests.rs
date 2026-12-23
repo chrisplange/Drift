@@ -4372,6 +4372,22 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     assert_eq!(p.pixel(0, 0).unwrap().alpha(), 0);
     assert!(p.pixels().iter().any(|px| px.alpha() == 255));
     let _ = std::fs::write(std::env::temp_dir().join("drift_model.png"), &bytes);
+    // Drawn by hand: its choices show, and the preview follows them.
+    assert!(h.query_by_label("Overshoot").is_none());
+    h.get_by_label("Felt pen").click();
+    h.run();
+    h.run();
+    assert!(h.state().png_sketch().is_some());
+    assert!(h.query_by_label("Looseness").is_some() && h.query_by_label("Overshoot").is_some());
+    save_png("drift_ui_export_png_sketch.png", &mut h);
+    let sketched = h.state_mut().png_bytes(&painter, true).unwrap().unwrap();
+    h.get_by_label("Redraw").click();
+    h.run();
+    let again = h.state_mut().png_bytes(&painter, true).unwrap().unwrap();
+    assert!(sketched != again, "Redraw draws it again");
+    h.get_by_label("Clean").click();
+    h.run();
+    assert!(h.state().png_sketch().is_none());
     // A width in pixels, exactly; on white, no clear pixels.
     h.get_by_label("Width").click();
     h.run();

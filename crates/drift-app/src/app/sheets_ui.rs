@@ -2667,10 +2667,20 @@ impl DriftApp {
                 let n = doc.instances().filter(|(_, i)| i.block == *b).count();
                 (
                     format!("Delete the block \u{201c}{name}\u{201d}?"),
-                    if n == 1 {
-                        "Its copy in the drawing goes with it.".to_owned()
-                    } else {
-                        format!("All {n} of its copies in the drawing go with it.")
+                    {
+                        let mut goes = Vec::new();
+                        match n {
+                            0 => {}
+                            1 => goes.push("Its copy in the drawing goes with it.".to_owned()),
+                            n => goes
+                                .push(format!("All {n} of its copies in the drawing go with it.")),
+                        }
+                        match doc.block_symbols(*b) {
+                            0 => {}
+                            1 => goes.push("Its symbol on a sheet goes with it.".to_owned()),
+                            n => goes.push(format!("Its {n} symbols on sheets go with it.")),
+                        }
+                        goes.join(" ")
                     },
                     "Delete block",
                 )

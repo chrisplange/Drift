@@ -56,7 +56,8 @@ fn overall_of(
         }
         SheetAnnotation::Note { .. }
         | SheetAnnotation::Line { .. }
-        | SheetAnnotation::Region { .. } => None,
+        | SheetAnnotation::Region { .. }
+        | SheetAnnotation::Symbol { .. } => None,
     };
     let parts: Vec<_> = chain.iter().filter_map(part).collect();
     let (port, u, _) = *parts.first()?;
@@ -94,7 +95,8 @@ pub(crate) fn sheet_chain_of(
         SheetAnnotation::Dimension { port, measure, .. } => Some((*port, *measure)),
         SheetAnnotation::Note { .. }
         | SheetAnnotation::Line { .. }
-        | SheetAnnotation::Region { .. } => None,
+        | SheetAnnotation::Region { .. }
+        | SheetAnnotation::Symbol { .. } => None,
     };
     let Some((port, first)) = part(&id) else {
         return vec![id];
@@ -392,7 +394,8 @@ impl DriftApp {
             SheetAnnotation::Dimension { note, .. } => note.text.clone(),
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Line { .. }
-            | SheetAnnotation::Region { .. } => String::new(),
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => String::new(),
         };
         let own = |a: &SheetAnnotation| !text(a).is_empty() && text(a) != EQ;
         let kept = linear.iter().filter(|(_, a, _)| own(a)).count();
@@ -558,7 +561,8 @@ impl DriftApp {
             SheetAnnotation::Dimension { port, .. } => ed.doc.port_view(s, *port),
             SheetAnnotation::Note { .. }
             | SheetAnnotation::Line { .. }
-            | SheetAnnotation::Region { .. } => None,
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => None,
         });
         let Some(view) = through else {
             return;

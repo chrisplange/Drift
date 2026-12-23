@@ -108,11 +108,16 @@ pub(crate) fn label_now(
 }
 
 /// The views a note's leaders point through, if every one of them points through a view (and
-/// it has one): the note belongs to those views, and goes where they all go. The one rule
-/// for a drag, a nudge and Align on sheet.
+/// it has one), or the view a scale bar reads: it belongs to those views, and goes where they
+/// all go. The one rule for a drag, a nudge and Align on sheet.
 pub(crate) fn note_views(sheet: &Sheet, a: &SheetAnnotation) -> Option<Vec<usize>> {
-    let SheetAnnotation::Note { leaders, .. } = a else {
-        return None;
+    let leaders = match a {
+        SheetAnnotation::Note { leaders, .. } => leaders,
+        SheetAnnotation::Symbol {
+            what: drift_core::PaperSymbol::ScaleBar { port, .. },
+            ..
+        } => return Some(vec![sheet.port(*port)?.0]),
+        _ => return None,
     };
     let through = |l: &drift_core::SheetLeader| Some(sheet.port(l.port?)?.0);
     let views: Option<Vec<usize>> = leaders.iter().map(through).collect();
@@ -241,9 +246,11 @@ impl DriftApp {
         let mut ids = self.picked_sheet_annotations();
         ids.extend(sheet.annotations.iter().filter_map(|(id, a)| {
             match a {
-                SheetAnnotation::Note { .. } => note_views(sheet, a)
-                    .is_some_and(|through| through.iter().all(|i| views.contains(i)))
-                    .then_some(*id),
+                SheetAnnotation::Note { .. } | SheetAnnotation::Symbol { .. } => {
+                    note_views(sheet, a)
+                        .is_some_and(|through| through.iter().all(|i| views.contains(i)))
+                        .then_some(*id)
+                }
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. } => None,
@@ -424,7 +431,11 @@ impl DriftApp {
             && ids.iter().all(|a| {
                 matches!(
                     self.drawing.editor.doc.sheet_annotation(id, *a),
-                    Some(SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. })
+                    Some(
+                        SheetAnnotation::Line { .. }
+                            | SheetAnnotation::Region { .. }
+                            | SheetAnnotation::Symbol { .. }
+                    )
                 )
             });
         let text = if !words.is_empty() {
@@ -603,7 +614,7 @@ impl DriftApp {
                     text.push_str(&format!(" · {left} left out"));
                 } else if left > 0 {
                     text.push_str(&format!(
-                        " · {left} left out (this sheet doesn't show what they measure)"
+                        " · {left} left out (this sheet doesn't show their view)"
                     ));
                 }
                 if gone > 0 {

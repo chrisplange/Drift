@@ -115,6 +115,8 @@ mod sheet_lines;
 mod sheet_regions;
 /// Sheet setup: the dialog, and what opens it (#662).
 mod sheet_setup;
+/// Symbols on a sheet's paper: north arrow, scale bar, break line and blocks.
+mod sheet_symbols;
 mod sheets_panel;
 /// The frame: the top bar, the options bar and the status bar.
 mod shell;

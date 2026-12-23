@@ -247,6 +247,69 @@ pub(crate) fn free_spot_on_sheet(
 }
 
 impl DriftApp {
+    /// The rail's Symbol button: a menu of what can be put on the paper.
+    fn symbol_button(&mut self, ui: &mut egui::Ui, names: bool, edge: f32) {
+        use crate::app::rail;
+        use crate::app::sheet_draw::PaperTool;
+        use crate::sheet_symbols::SymbolPick;
+        let on = matches!(self.paper_tool(), Some(PaperTool::Symbol(_)));
+        let draw = |p: &egui::Painter, r: egui::Rect, c: egui::Color32| {
+            icons::glyph(p, r.shrink(1.0), Glyph::Symbol, c);
+        };
+        let button = if names {
+            icons::tool_row(ui, on, "Symbol", None, draw)
+        } else {
+            let size = egui::vec2(rail::TILE_WIDTH, rail::TILE);
+            icons::tool_tile(ui, size, on, "Symbol", draw)
+        };
+        rail::tip_beside(&button, edge, |ui| {
+            theme::command_tip(
+                ui,
+                "Symbol",
+                "",
+                "A north arrow, a scale bar that reads a view, a break line, or any block of the \
+                 drawing, on this sheet's paper",
+            );
+        });
+        let mut pick = None;
+        egui::Popup::menu(&button).show(|ui| {
+            ui.set_min_width(170.0);
+            for symbol in [
+                SymbolPick::NorthArrow,
+                SymbolPick::ScaleBar,
+                SymbolPick::BreakLine,
+            ] {
+                if ui.button(symbol.label()).clicked() {
+                    pick = Some(symbol);
+                }
+            }
+            let mut blocks: Vec<_> = self
+                .drawing
+                .editor
+                .doc
+                .blocks()
+                .map(|(id, b)| (b.name.clone(), id))
+                .collect();
+            blocks.sort();
+            if !blocks.is_empty() {
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for (name, id) in blocks {
+                            if ui.button(name).clicked() {
+                                pick = Some(SymbolPick::Block(id));
+                            }
+                        }
+                    });
+            }
+        });
+        if let Some(pick) = pick {
+            egui::Popup::close_all(ui.ctx());
+            self.start_symbol(pick);
+        }
+    }
+
     /// Show a sheet (or the model, with `None`) on the canvas.
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
         // From inside a view: its own sheet is that sheet as it was (Finish); the model or
@@ -924,12 +987,13 @@ impl DriftApp {
                 tool.label(),
                 tool.key(),
                 tool.tip(),
-                Err(tool.icon()),
+                Err(tool.icon().unwrap_or(ToolKind::Line)),
             ) && let Some(id) = self.current_sheet()
             {
                 self.start_paper_draw(id, tool);
             }
         }
+        self.symbol_button(ui, names, edge);
         if place(
             ui,
             false,

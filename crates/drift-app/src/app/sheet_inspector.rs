@@ -186,13 +186,19 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
         .iter()
         .filter(|(_, a)| matches!(a, SheetAnnotation::Region { .. }))
         .count();
-    if fills == picked.len() {
+    let symbols = picked
+        .iter()
+        .filter(|(_, a)| matches!(a, SheetAnnotation::Symbol { .. }))
+        .count();
+    if symbols == picked.len() {
+        "sheet symbols"
+    } else if fills == picked.len() {
         "sheet fills"
     } else if notes == picked.len() {
         "sheet notes"
     } else if lines == picked.len() {
         "sheet lines"
-    } else if notes + lines + fills == 0 {
+    } else if notes + lines + fills + symbols == 0 {
         "sheet dimensions"
     } else {
         "sheet annotations"
@@ -241,19 +247,15 @@ impl DriftApp {
         self.drawing.editor.sync();
     }
 
-    /// Write changed fills of `sheet` back as one undo step; a run of typing or dragging in
-    /// one field of theirs is one step.
-    pub(crate) fn update_sheet_regions(
+    /// Write changed fills or symbols of `sheet` back as one undo step named `label`; a run of
+    /// typing or dragging in one field of theirs is one step.
+    pub(crate) fn update_drawn_on_sheet(
         &mut self,
         sheet: SheetId,
         changed: Vec<(SheetAnnotationId, SheetAnnotation)>,
+        label: &str,
     ) {
         let ids: Vec<String> = changed.iter().map(|(id, _)| id.to_string()).collect();
-        let label = if changed.len() == 1 {
-            "Edit sheet fill"
-        } else {
-            "Edit sheet fills"
-        };
         let doc = &mut self.drawing.editor.doc;
         let changed: Vec<_> = changed
             .into_iter()
@@ -270,7 +272,7 @@ impl DriftApp {
                 return;
             }
         }
-        let key = format!("sheet fills {}", ids.join(","));
+        let key = format!("drawn on sheet {}", ids.join(","));
         self.commit_typing(label, Some(&key));
     }
 
@@ -319,7 +321,8 @@ impl DriftApp {
                 SheetAnnotation::Note { style, .. } => Some(*style),
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
-                | SheetAnnotation::Region { .. } => None,
+                | SheetAnnotation::Region { .. }
+                | SheetAnnotation::Symbol { .. } => None,
             })
             .collect();
         let notes = styles.len() == picked.len();
@@ -332,7 +335,8 @@ impl DriftApp {
                     SheetAnnotation::Note { leaders, .. } => leaders.as_slice(),
                     SheetAnnotation::Dimension { .. }
                     | SheetAnnotation::Line { .. }
-                    | SheetAnnotation::Region { .. } => &[],
+                    | SheetAnnotation::Region { .. }
+                    | SheetAnnotation::Symbol { .. } => &[],
                 })
                 .map(|l| l.leader.end)
                 .collect();
@@ -393,7 +397,8 @@ impl DriftApp {
                 )),
                 SheetAnnotation::Note { .. }
                 | SheetAnnotation::Line { .. }
-                | SheetAnnotation::Region { .. } => None,
+                | SheetAnnotation::Region { .. }
+                | SheetAnnotation::Symbol { .. } => None,
             })
             .collect();
         let dimensions = measured.len() == picked.len();
@@ -456,8 +461,13 @@ impl DriftApp {
             let patterns = &self.hatch_patterns;
             crate::app::sheet_draw::region_rows(ui, patterns, draft.scale, &mut rows);
         }
-        // (A line or a fill has no drafting style of its own: what it is drawn in is its.)
-        let drawn = |a: &SheetAnnotation| a.paper_shape().is_some();
+        // (What is drawn on the paper has no drafting style of its own.)
+        let drawn = |a: &SheetAnnotation| {
+            !matches!(
+                a,
+                SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. }
+            )
+        };
         let own: Vec<StyleOverride> = picked
             .iter()
             .filter(|(_, a)| !drawn(a))
@@ -491,7 +501,9 @@ impl DriftApp {
                 match a {
                     SheetAnnotation::Note { look, .. }
                     | SheetAnnotation::Dimension { look, .. } => edit(look),
-                    SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
+                    SheetAnnotation::Line { .. }
+                    | SheetAnnotation::Region { .. }
+                    | SheetAnnotation::Symbol { .. } => {}
                 }
             }
         }
@@ -508,7 +520,7 @@ impl DriftApp {
             self.delete_picked_on_sheet();
         } else {
             if fills {
-                self.update_sheet_regions(sheet, after);
+                self.update_drawn_on_sheet(sheet, after, "Edit sheet fills");
             } else {
                 self.update_sheet_annotations(sheet, after, label, typing);
             }

@@ -5,19 +5,19 @@
 //!
 //! A sheet also holds linework of its own ([`SheetAnnotation::Line`]): lines, polylines,
 //! rectangles, circles and arcs drawn on the paper, tied to nothing in the model; and filled
-//! areas of the paper ([`SheetAnnotation::Region`]).
+//! areas of the paper ([`SheetAnnotation::Region`]) and symbols ([`SheetAnnotation::Symbol`]).
 //!
 //! They are kept in their [`Sheet`](crate::Sheet), not among the model's annotations and
 //! constraints: a sheet dimension is never a constraint, so the solver never sees it.
 
 use glam::DVec2;
 
-use crate::Constraint;
 use crate::document::EntityId;
 use crate::drafting::{
     Anchor, DimNote, FillKind, FillStyle, Leader, LeaderEnd, NoteStyle, StyleOverride,
 };
 use crate::layers::{LineType, LineWeight, Rgb};
+use crate::{BlockId, Constraint};
 
 /// Stable identifier of a sheet annotation (`a3`), unique in the drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,6 +79,8 @@ pub enum Tie<'a> {
     Measure(&'a Constraint),
     /// What a leader through a viewport points at: it must have a place in the model.
     Anchor(&'a Anchor),
+    /// The block a symbol draws: the drawing must have it.
+    Block(BlockId),
 }
 
 /// The furthest from the paper's origin a sheet annotation's paper numbers may be (mm): far
@@ -405,16 +407,60 @@ pub enum SheetAnnotation {
         fill: FillStyle,
         outline: Option<PaperPen>,
     },
+    /// A symbol on the paper at `at`, turned by `angle` degrees anticlockwise: a north
+    /// arrow by its middle, a scale bar by its nought, a break line by its start, a block by
+    /// its base point. Only a scale bar is tied to a view, whose scale it reads.
+    Symbol {
+        what: PaperSymbol,
+        at: DVec2,
+        angle: f64,
+    },
+}
+
+/// A symbol a sheet can have on its paper. Sizes and lengths are paper mm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaperSymbol {
+    NorthArrow {
+        size: f64,
+    },
+    /// A graphic scale for the view of viewport `port`, no longer than `length`: its
+    /// divisions are round lengths of the model, worked out from that view's scale.
+    ScaleBar {
+        port: PortId,
+        length: f64,
+    },
+    BreakLine {
+        length: f64,
+    },
+    /// A block of the drawing, `scale` paper mm to a mm of it: the size it is on the paper
+    /// whatever the views' scales are.
+    Block {
+        block: BlockId,
+        scale: f64,
+    },
 }
 
 impl SheetAnnotation {
+    /// The block it draws, if it is a symbol made of one.
+    pub fn block(&self) -> Option<BlockId> {
+        match self {
+            SheetAnnotation::Symbol {
+                what: PaperSymbol::Block { block, .. },
+                ..
+            } => Some(*block),
+            _ => None,
+        }
+    }
+
     /// The shape of what is drawn on the paper itself: linework's, or a region's.
     pub fn paper_shape(&self) -> Option<&PaperShape> {
         match self {
             SheetAnnotation::Line { shape, .. } | SheetAnnotation::Region { shape, .. } => {
                 Some(shape)
             }
-            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => None,
+            SheetAnnotation::Note { .. }
+            | SheetAnnotation::Dimension { .. }
+            | SheetAnnotation::Symbol { .. } => None,
         }
     }
 
@@ -424,16 +470,18 @@ impl SheetAnnotation {
             SheetAnnotation::Line { shape, .. } | SheetAnnotation::Region { shape, .. } => {
                 *shape = to;
             }
-            SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => {}
+            SheetAnnotation::Note { .. }
+            | SheetAnnotation::Dimension { .. }
+            | SheetAnnotation::Symbol { .. } => {}
         }
     }
 
     /// Where its kind is drawn while a sheet's things have no order of their own: regions
-    /// (0) under linework (1) under everything else (2).
+    /// (0) under linework and symbols (1) under everything else (2).
     pub fn tier(&self) -> u8 {
         match self {
             SheetAnnotation::Region { .. } => 0,
-            SheetAnnotation::Line { .. } => 1,
+            SheetAnnotation::Line { .. } | SheetAnnotation::Symbol { .. } => 1,
             SheetAnnotation::Note { .. } | SheetAnnotation::Dimension { .. } => 2,
         }
     }
@@ -488,6 +536,12 @@ impl SheetAnnotation {
                 FillKind::Hatch(_) => "Sheet hatch",
                 FillKind::Solid | FillKind::Paper => "Sheet fill",
             },
+            SheetAnnotation::Symbol { what, .. } => match what {
+                PaperSymbol::NorthArrow { .. } => "North arrow",
+                PaperSymbol::ScaleBar { .. } => "Scale bar",
+                PaperSymbol::BreakLine { .. } => "Break line",
+                PaperSymbol::Block { .. } => "Sheet block",
+            },
         }
     }
 
@@ -497,7 +551,12 @@ impl SheetAnnotation {
             SheetAnnotation::Note { leaders, .. } => {
                 leaders.iter().filter_map(|l| l.port).collect()
             }
-            SheetAnnotation::Dimension { port, .. } => vec![*port],
+            SheetAnnotation::Dimension { port, .. }
+            | SheetAnnotation::Symbol {
+                what: PaperSymbol::ScaleBar { port, .. },
+                ..
+            } => vec![*port],
+            SheetAnnotation::Symbol { .. } => Vec::new(),
             SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
         }
     }
@@ -511,6 +570,7 @@ impl SheetAnnotation {
                 .filter_map(|l| l.leader.to.entity())
                 .collect(),
             SheetAnnotation::Dimension { measure, .. } => measure.entities().collect(),
+            SheetAnnotation::Symbol { .. } => Vec::new(),
             SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
         }
     }
@@ -519,9 +579,9 @@ impl SheetAnnotation {
     pub fn look(&self) -> StyleOverride {
         match self {
             SheetAnnotation::Note { look, .. } | SheetAnnotation::Dimension { look, .. } => *look,
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {
-                StyleOverride::default()
-            }
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => StyleOverride::default(),
         }
     }
 
@@ -530,7 +590,9 @@ impl SheetAnnotation {
             SheetAnnotation::Note { look, .. } | SheetAnnotation::Dimension { look, .. } => {
                 *look = to;
             }
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => {}
         }
     }
 
@@ -619,6 +681,17 @@ impl SheetAnnotation {
                         }
                     }
             }
+            SheetAnnotation::Symbol { what, at, angle } => {
+                let long = |mm: f64| mm.is_finite() && mm > 0.0 && mm <= PAPER_REACH;
+                paper(*at)
+                    && angle.is_finite()
+                    && match *what {
+                        PaperSymbol::NorthArrow { size } => long(size),
+                        PaperSymbol::ScaleBar { length, .. }
+                        | PaperSymbol::BreakLine { length } => long(length),
+                        PaperSymbol::Block { scale, .. } => (1e-6..=1e6).contains(&scale),
+                    }
+            }
         }
     }
 
@@ -634,6 +707,11 @@ impl SheetAnnotation {
                 None => true,
             }),
             SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => true,
+            SheetAnnotation::Symbol { what, .. } => match what {
+                PaperSymbol::ScaleBar { port: p, .. } => port(*p),
+                PaperSymbol::Block { block, .. } => tie(Tie::Block(*block)),
+                PaperSymbol::NorthArrow { .. } | PaperSymbol::BreakLine { .. } => true,
+            },
         }
     }
 
@@ -641,7 +719,8 @@ impl SheetAnnotation {
     /// and `tie` say what still holds): a dimension goes with its viewport, with any of its
     /// geometry, or when its geometry is no longer of the kind it measures (`None`), as a
     /// model dimension does; a note keeps its text where it is and loses only the leaders
-    /// whose viewport or geometry went, as a model note does.
+    /// whose viewport or geometry went, as a model note does; a scale bar goes with its
+    /// viewport, and a symbol made of a block with the block.
     pub fn surviving(
         &self,
         port: &dyn Fn(PortId) -> bool,
@@ -675,6 +754,7 @@ impl SheetAnnotation {
                 })
             }
             SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Some(self.clone()),
+            SheetAnnotation::Symbol { .. } => self.holds(port, tie).then(|| self.clone()),
         }
     }
 
@@ -691,7 +771,9 @@ impl SheetAnnotation {
                 }
             }
             SheetAnnotation::Dimension { measure, .. } => *measure = measure.map_entities(swap),
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => {}
         }
     }
 }
@@ -1685,5 +1767,94 @@ mod tests {
             fill.opacity = 1.5;
         }
         assert!(!faint.is_valid());
+    }
+
+    fn symbol(what: PaperSymbol) -> SheetAnnotation {
+        SheetAnnotation::Symbol {
+            what,
+            at: V(20.0, 20.0),
+            angle: 30.0,
+        }
+    }
+
+    #[test]
+    fn a_symbol_goes_with_its_view_or_its_block() {
+        let mut f = fixture();
+        let (sheet, port) = (f.sheet, f.port);
+        let (arrow, bar, seat, block) = f.step(|doc| {
+            let block = doc.add_block(crate::Block {
+                name: "Seat".into(),
+                ..Default::default()
+            });
+            let mut add = |what| doc.add_sheet_annotation(sheet, symbol(what)).unwrap();
+            let arrow = add(PaperSymbol::NorthArrow { size: 15.0 });
+            let bar = add(PaperSymbol::ScaleBar { port, length: 60.0 });
+            let seat = add(PaperSymbol::Block { block, scale: 0.5 });
+            (arrow, bar, seat, block)
+        });
+        assert_eq!(f.doc.block_symbols(block), 1);
+        // Its view off the sheet, the bar goes and nothing else.
+        let mut s = f.doc.sheet(sheet).unwrap().clone();
+        s.viewports.clear();
+        f.step(|doc| doc.set_sheet(sheet, s));
+        assert!(f.get(bar).is_none());
+        assert!(f.get(arrow).is_some() && f.get(seat).is_some());
+        assert!(f.history.undo(&mut f.doc));
+        assert!(f.get(bar).is_some());
+        // The block gone, though it had no copies, its symbol goes.
+        f.step(|doc| doc.remove_block(block));
+        assert!(f.get(seat).is_none());
+        assert!(f.get(arrow).is_some() && f.get(bar).is_some());
+        assert!(f.history.undo(&mut f.doc));
+        assert!(f.get(seat).is_some() && f.doc.block(block).is_some());
+        // A copy of the sheet has a bar for its own view.
+        let copy = f.doc.sheet(sheet).unwrap().clone();
+        let new = f.step(|doc| doc.add_sheet(copy));
+        let copy = f.doc.sheet(new).unwrap();
+        let ports: Vec<PortId> = copy.annotations.values().flat_map(|a| a.ports()).collect();
+        assert_eq!(ports, [copy.viewports[0].id.unwrap()]);
+        assert_ne!(ports, [port]);
+    }
+
+    #[test]
+    fn a_symbol_that_cannot_be_drawn_is_refused() {
+        let mut f = fixture();
+        let (sheet, port, other) = (f.sheet, f.port, f.other);
+        let block = f.doc.add_block(crate::Block::default());
+        let arrow = |size| symbol(PaperSymbol::NorthArrow { size });
+        let far = SheetAnnotation::Symbol {
+            what: PaperSymbol::BreakLine { length: 10.0 },
+            at: V(2.0 * PAPER_REACH, 0.0),
+            angle: 0.0,
+        };
+        let turned = SheetAnnotation::Symbol {
+            what: PaperSymbol::BreakLine { length: 10.0 },
+            at: V(0.0, 0.0),
+            angle: f64::NAN,
+        };
+        let scale = f64::INFINITY;
+        let missing = BlockId(9999);
+        for bad in [
+            arrow(0.0),
+            arrow(-1.0),
+            arrow(f64::NAN),
+            far,
+            turned,
+            symbol(PaperSymbol::Block { block, scale }),
+            symbol(PaperSymbol::Block {
+                block: missing,
+                scale: 1.0,
+            }),
+        ] {
+            assert!(
+                f.doc.add_sheet_annotation(sheet, bad.clone()).is_err(),
+                "{bad:?}"
+            );
+        }
+        // A view of another sheet.
+        let bar = symbol(PaperSymbol::ScaleBar { port, length: 60.0 });
+        assert!(f.doc.add_sheet_annotation(other, bar.clone()).is_err());
+        assert!(f.doc.add_sheet_annotation(sheet, bar).is_ok());
+        assert!(f.doc.add_sheet_annotation(sheet, arrow(15.0)).is_ok());
     }
 }

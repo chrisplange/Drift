@@ -690,6 +690,7 @@ impl DriftApp {
                     SheetAnnotation::Dimension { .. } => "Move sheet dimension",
                     SheetAnnotation::Line { .. } => "Move sheet line",
                     SheetAnnotation::Region { .. } => "Move sheet fill",
+                    SheetAnnotation::Symbol { .. } => "Move sheet symbol",
                 };
                 self.drawing.editor.commit(label);
             }
@@ -1219,6 +1220,7 @@ impl DriftApp {
             (SheetAnnotation::Dimension { .. }, false) => "Edit sheet dimension",
             (SheetAnnotation::Line { .. }, _) => "Edit sheet line",
             (SheetAnnotation::Region { .. }, _) => "Edit sheet fill",
+            (SheetAnnotation::Symbol { .. }, _) => "Edit sheet symbol",
         };
         self.drawing.editor.doc.begin();
         if self
@@ -1341,7 +1343,8 @@ impl DriftApp {
             }
             SheetAnnotation::Dimension { .. }
             | SheetAnnotation::Line { .. }
-            | SheetAnnotation::Region { .. } => Vec::new(),
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => Vec::new(),
         };
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let area = self
@@ -1626,6 +1629,13 @@ impl DriftApp {
                     open_settings: false,
                 };
             }
+            SheetAnnotation::Symbol { what, angle, .. } => {
+                symbol_rows(ui, &self.drawing.editor.doc, sheet, (what, angle), imperial);
+                style_change = crate::app::drafting_ui::StyleChange {
+                    edit: None,
+                    open_settings: false,
+                };
+            }
             SheetAnnotation::Region { fill, outline, .. } => {
                 self.sync_patterns();
                 crate::app::sheet_draw::region_rows(
@@ -1650,7 +1660,9 @@ impl DriftApp {
             self.delete_picked_sheet_annotation();
         } else if a != original {
             if matches!(a, SheetAnnotation::Region { .. }) {
-                self.update_sheet_regions(sheet, vec![(id, a)]);
+                self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet fill");
+            } else if matches!(a, SheetAnnotation::Symbol { .. }) {
+                self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet symbol");
             } else {
                 self.update_sheet_annotation(sheet, id, a, typing);
             }
@@ -1673,6 +1685,95 @@ impl DriftApp {
     }
 }
 
+/// The Inspector's rows for a symbol: its size, its angle, and the view a scale bar reads.
+fn symbol_rows(
+    ui: &mut egui::Ui,
+    doc: &drift_core::Document,
+    sheet: SheetId,
+    (what, angle): (&mut drift_core::PaperSymbol, &mut f64),
+    imperial: bool,
+) {
+    use drift_core::PaperSymbol;
+    if let PaperSymbol::Block { block, .. } = what
+        && let Some(b) = doc.block(*block)
+    {
+        theme::row(ui, "Block", |ui| {
+            ui.label(&b.name);
+        });
+    }
+    let side = what_side(doc, what);
+    let (name, tip, mut mm) = match *what {
+        PaperSymbol::NorthArrow { size } => ("Size", "Its height on the paper", size),
+        PaperSymbol::ScaleBar { length, .. } => (
+            "Length",
+            "The longest it may be on the paper: it ends at a round length",
+            length,
+        ),
+        PaperSymbol::BreakLine { length } => ("Length", "Its length on the paper", length),
+        PaperSymbol::Block { scale, .. } => ("Size", "Its larger side on the paper", scale * side),
+    };
+    theme::row(ui, name, |ui| {
+        let w = ui.available_width();
+        if crate::app::sheets_ui::paper_place(ui, w, &mut mm, 0.0, imperial, tip) && mm > 0.0 {
+            match what {
+                PaperSymbol::NorthArrow { size } => *size = mm,
+                PaperSymbol::ScaleBar { length, .. } | PaperSymbol::BreakLine { length } => {
+                    *length = mm;
+                }
+                PaperSymbol::Block { scale, .. } => *scale = mm / side,
+            }
+        }
+    });
+    theme::row(ui, "Angle", |ui| {
+        crate::theme::drag(
+            ui,
+            egui::DragValue::new(angle)
+                .speed(1.0)
+                .max_decimals(3)
+                .suffix("°"),
+        )
+        .on_hover_text("Turned anticlockwise");
+    });
+    if let PaperSymbol::ScaleBar { port, .. } = what
+        && let Some(s) = doc.sheet(sheet)
+    {
+        // (By number and title, as on the sheet. One with no id yet can't be named: it gets
+        // one when a view is next placed or moved.)
+        let views: Vec<(drift_core::PortId, String)> = s
+            .viewports
+            .iter()
+            .filter_map(|p| {
+                let v = doc.port_view(s, p.id?)?;
+                Some((p.id?, format!("{} · {}", v.number, v.title())))
+            })
+            .collect();
+        let shown = views.iter().find(|(p, _)| p == port);
+        theme::row(ui, "View", |ui| {
+            egui::ComboBox::from_id_salt("scale-bar-view")
+                .icon(crate::theme::combo_icon)
+                .selected_text(shown.map_or("", |(_, t)| t))
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (p, title) in &views {
+                        ui.selectable_value(port, *p, title);
+                    }
+                })
+                .response
+                .on_hover_text("The view whose scale it shows");
+        });
+    }
+}
+
+/// The larger side of the block a symbol draws (1 for any other).
+fn what_side(doc: &drift_core::Document, what: &drift_core::PaperSymbol) -> f64 {
+    match what {
+        drift_core::PaperSymbol::Block { block, .. } => {
+            crate::sheet_symbols::block_side(doc, *block).unwrap_or(1.0)
+        }
+        _ => 1.0,
+    }
+}
+
 /// A box on screen as it is on the paper (mm), through the sheet's map.
 pub(crate) fn paper_box(paper: &ScreenMap, r: egui::Rect) -> drift_core::Bounds {
     let mut b = drift_core::Bounds::from_point(paper.to_world(r.min));
@@ -1692,7 +1793,9 @@ pub(crate) fn tied_geometry(
         SheetAnnotation::Dimension { port, measure, .. } => {
             measure.entities().map(|e| (*port, e)).collect()
         }
-        SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => Vec::new(),
+        SheetAnnotation::Line { .. }
+        | SheetAnnotation::Region { .. }
+        | SheetAnnotation::Symbol { .. } => Vec::new(),
     }
 }
 

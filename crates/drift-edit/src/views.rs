@@ -365,8 +365,19 @@ impl Editor {
                         false
                     }
                 }
+                SheetAnnotation::Symbol {
+                    what: drift_core::PaperSymbol::ScaleBar { port: p, .. },
+                    at,
+                    ..
+                } => {
+                    *p = port;
+                    *at += paper;
+                    true
+                }
                 // (A line on the paper is tied to no view, so it is never among these.)
-                SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => false,
+                SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. }
+                | SheetAnnotation::Symbol { .. } => false,
             };
             if kept {
                 let _ = self.doc.add_sheet_annotation(sheet, a);

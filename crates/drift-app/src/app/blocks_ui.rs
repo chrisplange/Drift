@@ -208,8 +208,13 @@ impl DriftApp {
     }
 
     /// Pick a type of a block to place: the Place block tool, with copies that show it.
+    /// On a sheet with no view entered it goes on the paper instead, as a symbol: the block as
+    /// it is drawn, whatever its type.
     pub(crate) fn start_placing_type(&mut self, block: BlockId, set: u32) {
-        if self.model_tool_refused_on_sheet(ToolKind::Block) {
+        if self.drawing.view.sheet_preview {
+            if self.drawing.editor.doc.block(block).is_some() {
+                self.start_symbol(crate::sheet_symbols::SymbolPick::Block(block));
+            }
             return;
         }
         self.drawing.editor.place_block = Some(block);
@@ -271,7 +276,8 @@ impl DriftApp {
         );
     }
 
-    /// Delete a block with its copies, asking first if it has any (#615).
+    /// Delete a block with its copies, in the model and on sheets, asking first if it has any
+    /// (#615).
     pub(crate) fn request_delete_block(&mut self, block: BlockId, now: f64) {
         let copies = self
             .drawing
@@ -280,7 +286,7 @@ impl DriftApp {
             .get(&block)
             .copied()
             .unwrap_or(0);
-        if copies == 0 {
+        if copies == 0 && self.drawing.editor.doc.block_symbols(block) == 0 {
             self.delete_block(block, now);
         } else {
             self.drawing.confirm_delete_block = Some(block);
@@ -310,7 +316,7 @@ impl DriftApp {
     pub(crate) fn purge_blocks(&mut self, now: f64) {
         let n = self.drawing.editor.purge_unused_blocks();
         let said = match n {
-            0 => "Every block in the drawing has copies".to_owned(),
+            0 => "Every block in the drawing is in use".to_owned(),
             1 => "Purged 1 unused block".to_owned(),
             n => format!("Purged {n} unused blocks"),
         };

@@ -1,6 +1,7 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
 //! (format 45; linework on the paper from 52, filled areas from 53).
 
+use drift_core::{BlockId, FillKind, FillStyle, PaperSymbol};
 use drift_core::{
     Bounds, DVec2, DetailShape, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock,
     TitleFields,
@@ -9,7 +10,6 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
-use drift_core::{FillKind, FillStyle};
 use drift_core::{LayerId, NoteFrame, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use serde::{Deserialize, Serialize};
@@ -280,7 +280,7 @@ const MEASURES: [&str; 8] = [
 
 /// An annotation placed on a sheet (v45): a note (text at a paper point, with leaders), a
 /// dimension of model geometry through one of the sheet's viewports, (v52) linework drawn on
-/// the paper, or (v53) a filled area of it.
+/// the paper, or (v53) a filled area of it or a symbol on it.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SheetAnnotationRecord {
@@ -385,6 +385,32 @@ enum SheetAnnotationRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outline: Option<PenRecord>,
     },
+    /// A symbol on the paper (v53). `kind` says which, and which of the others it has:
+    /// `north_arrow` its `size`, `scale_bar` the `port` whose scale it reads and its
+    /// `length`, `break_line` its `length`, `block` the `block` drawn and its `scale` (paper
+    /// mm to a mm of the block).
+    Symbol {
+        id: String,
+        kind: String,
+        at: [f64; 2],
+        /// Degrees anticlockwise.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        angle: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+    },
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// The pen a region's edge is drawn in, as a line's is written.
@@ -597,6 +623,41 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 radius,
                 fill: record,
                 outline: outline.as_ref().map(pen_record),
+            }
+        }
+        SheetAnnotation::Symbol { what, at, angle } => {
+            let (mut size, mut port, mut length, mut block, mut scale) =
+                (None, None, None, None, None);
+            let kind = match *what {
+                PaperSymbol::NorthArrow { size: s } => {
+                    size = Some(s);
+                    "north_arrow"
+                }
+                PaperSymbol::ScaleBar { port: p, length: l } => {
+                    port = Some(p.to_string());
+                    length = Some(l);
+                    "scale_bar"
+                }
+                PaperSymbol::BreakLine { length: l } => {
+                    length = Some(l);
+                    "break_line"
+                }
+                PaperSymbol::Block { block: b, scale: s } => {
+                    block = Some(b.to_string());
+                    scale = Some(s);
+                    "block"
+                }
+            };
+            SheetAnnotationRecord::Symbol {
+                id: id.to_string(),
+                kind: kind.into(),
+                at: at.to_array(),
+                angle: *angle,
+                size,
+                port,
+                length,
+                block,
+                scale,
             }
         }
     }
@@ -826,6 +887,62 @@ fn parse_sheet_annotation(
                 shape,
                 fill: parse_region_fill(&id, fill)?,
                 outline: outline.map(|pen| parse_pen(&id, pen)).transpose()?,
+            };
+            (id, a)
+        }
+        SheetAnnotationRecord::Symbol {
+            id,
+            kind,
+            at,
+            angle,
+            size,
+            port: p,
+            length,
+            block,
+            scale,
+        } => {
+            let bad = |field| LoadError::InvalidField {
+                id: id.clone(),
+                field,
+            };
+            // What each kind has, all of it and nothing of another's.
+            let has: &[&str] = match kind.as_str() {
+                "north_arrow" => &["size"],
+                "scale_bar" => &["port", "length"],
+                "break_line" => &["length"],
+                "block" => &["block", "scale"],
+                _ => return Err(bad("kind")),
+            };
+            for (field, there) in [
+                ("size", size.is_some()),
+                ("port", p.is_some()),
+                ("length", length.is_some()),
+                ("block", block.is_some()),
+                ("scale", scale.is_some()),
+            ] {
+                match (has.contains(&field), there) {
+                    (true, false) => return Err(missing(&id, field)),
+                    (false, true) => return Err(bad(field)),
+                    _ => {}
+                }
+            }
+            let what = match (size, &p, length, &block, scale) {
+                (Some(size), ..) => PaperSymbol::NorthArrow { size },
+                (_, Some(p), Some(length), ..) => PaperSymbol::ScaleBar {
+                    port: port(p)?,
+                    length,
+                },
+                (_, _, Some(length), ..) => PaperSymbol::BreakLine { length },
+                (_, _, _, Some(b), Some(scale)) => PaperSymbol::Block {
+                    block: BlockId(parse_prefixed(b, 'b')?),
+                    scale,
+                },
+                _ => return Err(bad("kind")),
+            };
+            let a = SheetAnnotation::Symbol {
+                what,
+                at: finite(&id, at)?,
+                angle,
             };
             (id, a)
         }

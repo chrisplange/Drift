@@ -577,6 +577,17 @@ pub fn layout_sheet_annotation_as(
             space: paper_space(paper),
             style,
         }),
+        SheetAnnotation::Symbol { what, at, angle } => {
+            let scale = crate::sheet_symbols::view_scale(doc, sheet, what);
+            Some(SheetLayout {
+                id,
+                shape: SheetShape::Line(crate::sheet_symbols::layout(
+                    paper, doc, what, *at, *angle, scale,
+                )),
+                space: paper_space(paper),
+                style,
+            })
+        }
     }
 }
 

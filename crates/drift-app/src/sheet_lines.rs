@@ -301,7 +301,8 @@ pub fn region_of(shape: &PaperShape) -> Option<drift_geom::regions::Region> {
 }
 
 /// A line on a sheet laid out on a map of the paper: its outline as straight pieces, and
-/// its heads' outlines. A filled area of the paper is one too, without heads.
+/// its heads' outlines. A filled area of the paper is one too, without heads; and a symbol,
+/// its strokes as the heads and the box it is picked by, if any, as the outline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineLayout {
     pub outline: Vec<Pos2>,
@@ -383,8 +384,12 @@ impl LineLayout {
             })
     }
 
-    /// The box round it on screen.
+    /// The box round it on screen (round its strokes, for a symbol with no outline).
     pub fn bounds(&self) -> egui::Rect {
+        if self.outline.is_empty() {
+            let heads: Vec<Pos2> = self.heads.iter().flatten().copied().collect();
+            return egui::Rect::from_points(&heads);
+        }
         egui::Rect::from_points(&self.outline)
     }
 

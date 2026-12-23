@@ -3,8 +3,8 @@
 //! with its annotations to another sheet.
 
 use drift_core::{
-    Anchor, Bounds, DVec2, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader,
-    ViewId, Viewport,
+    Anchor, Bounds, DVec2, PaperSymbol, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
+    SheetLeader, ViewId, Viewport,
 };
 
 use crate::editor::{EditError, Editor};
@@ -94,14 +94,20 @@ pub(crate) fn with_ports(mut a: SheetAnnotation, f: &dyn Fn(PortId) -> PortId) -
                 *port = f(*port);
             }
         }
-        SheetAnnotation::Dimension { port, .. } => *port = f(*port),
-        SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
+        SheetAnnotation::Dimension { port, .. }
+        | SheetAnnotation::Symbol {
+            what: PaperSymbol::ScaleBar { port, .. },
+            ..
+        } => *port = f(*port),
+        SheetAnnotation::Line { .. }
+        | SheetAnnotation::Region { .. }
+        | SheetAnnotation::Symbol { .. } => {}
     }
     a
 }
 
 /// The annotations of `sheet` that belong to its viewports `views` (indices): the dimensions
-/// through them, and the notes whose leaders all point through them (a note with no leader,
+/// through them and the scale bars that read them, and the notes whose leaders all point through them (a note with no leader,
 /// or with one to the paper or into another view, is the sheet's).
 pub fn annotations_of_views(sheet: &Sheet, views: &[usize]) -> Vec<SheetAnnotationId> {
     let among = |port| sheet.port(port).is_some_and(|(i, _)| views.contains(&i));
@@ -112,9 +118,15 @@ pub fn annotations_of_views(sheet: &Sheet, views: &[usize]) -> Vec<SheetAnnotati
             SheetAnnotation::Note { leaders, .. } => {
                 !leaders.is_empty() && leaders.iter().all(|l| l.port.is_some_and(among))
             }
-            SheetAnnotation::Dimension { port, .. } => among(*port),
+            SheetAnnotation::Dimension { port, .. }
+            | SheetAnnotation::Symbol {
+                what: PaperSymbol::ScaleBar { port, .. },
+                ..
+            } => among(*port),
             // (Drawn on the paper: the sheet's.)
-            SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => false,
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. } => false,
         })
         .map(|(id, _)| *id)
         .collect()
@@ -155,7 +167,8 @@ impl Editor {
                     .collect(),
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
-                | SheetAnnotation::Region { .. } => Vec::new(),
+                | SheetAnnotation::Region { .. }
+                | SheetAnnotation::Symbol { .. } => Vec::new(),
             })
             .collect();
         let copies = SheetCopies {
@@ -280,9 +293,17 @@ impl Editor {
                     }
                     Some(a)
                 }
-                SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {
-                    Some(moved_whole(a, by, None))
+                // (Its place is on the paper, so it moves as far as its view does.)
+                SheetAnnotation::Symbol {
+                    what: PaperSymbol::ScaleBar { port, .. },
+                    ..
+                } => {
+                    let to = s.viewports.get(place(*port)?)?.id?;
+                    Some(moved_whole(&with_ports(a.clone(), &|_| to), by, None))
                 }
+                SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. }
+                | SheetAnnotation::Symbol { .. } => Some(moved_whole(a, by, None)),
             })
             .collect();
         let left = copies.items.len() - items.len();
@@ -861,5 +882,64 @@ mod tests {
             ]
         );
         assert_eq!(ed.history.undo_depth(), depth + 1);
+    }
+
+    #[test]
+    fn a_scale_bar_comes_with_a_copied_view() {
+        let (mut ed, sheets, _) = setup();
+        let port = ed.doc.sheet(sheets[0]).unwrap().viewports[0].id.unwrap();
+        let bar = SheetAnnotation::Symbol {
+            what: PaperSymbol::ScaleBar { port, length: 60.0 },
+            at: V(30.0, 10.0),
+            angle: 0.0,
+        };
+        let id = ed.doc.add_sheet_annotation(sheets[0], bar.clone()).unwrap();
+        let s = ed.doc.sheet(sheets[0]).unwrap().clone();
+        assert!(annotations_of_views(&s, &[0]).contains(&id));
+        // With its view it reads the copy, as far from it.
+        let by = V(5.0, 7.0);
+        let c = ed.copy_from_sheet(sheets[0], &[0], [bar.clone()]).unwrap();
+        let made = ed
+            .add_sheet_copies(sheets[0], &c, by, 1.0, "Paste")
+            .unwrap();
+        let s = ed.doc.sheet(sheets[0]).unwrap();
+        let new = &s.viewports[made.views[0]];
+        assert_eq!(new.at - s.viewports[0].at, by);
+        let Some(SheetAnnotation::Symbol {
+            what: PaperSymbol::ScaleBar { port: on, .. },
+            at,
+            ..
+        }) = s.annotations.get(&made.annotations[0])
+        else {
+            panic!("the bar's copy");
+        };
+        assert_eq!((Some(*on), *at), (new.id, V(30.0, 10.0) + by));
+        // On a sheet without that view it is left out, and counted.
+        let alone = ed.copy_from_sheet(sheets[0], &[], [bar]).unwrap();
+        let fitted = ed
+            .fit_sheet_copies(&alone, sheets[2], DVec2::ZERO, 1.0)
+            .unwrap();
+        assert_eq!((fitted.items.len(), fitted.left), (0, 1));
+    }
+
+    #[test]
+    fn a_block_used_as_a_symbol_is_not_purged() {
+        let (mut ed, sheets, _) = setup();
+        let block = ed.doc.add_block(drift_core::Block {
+            name: "Seat".into(),
+            ..Default::default()
+        });
+        assert_eq!(ed.unused_blocks(), [block]);
+        let what = PaperSymbol::Block { block, scale: 1.0 };
+        let symbol = SheetAnnotation::Symbol {
+            what,
+            at: V(10.0, 10.0),
+            angle: 0.0,
+        };
+        let id = ed.doc.add_sheet_annotation(sheets[0], symbol).unwrap();
+        assert!(ed.unused_blocks().is_empty());
+        assert_eq!(ed.purge_unused_blocks(), 0);
+        ed.doc.remove_sheet_annotation(sheets[0], id);
+        assert_eq!(ed.unused_blocks(), [block]);
     }
 }

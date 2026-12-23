@@ -38,8 +38,14 @@ impl Document {
                         l.port = l.port.map(|p| ports[&p]);
                     }
                 }
-                SheetAnnotation::Dimension { port, .. } => *port = ports[port],
-                SheetAnnotation::Line { .. } | SheetAnnotation::Region { .. } => {}
+                SheetAnnotation::Dimension { port, .. }
+                | SheetAnnotation::Symbol {
+                    what: crate::PaperSymbol::ScaleBar { port, .. },
+                    ..
+                } => *port = ports[port],
+                SheetAnnotation::Line { .. }
+                | SheetAnnotation::Region { .. }
+                | SheetAnnotation::Symbol { .. } => {}
             }
             let aid = SheetAnnotationId(self.next_drafting());
             sheet.annotations.insert(aid, a);
@@ -77,6 +83,7 @@ impl Document {
                 };
                 own && self.anchor_pos(a).is_some()
             }
+            Tie::Block(b) => self.blocks.contains_key(&b),
         }
     }
 
@@ -276,6 +283,11 @@ impl Document {
                 return Err(DocumentError::Missing(e));
             }
         }
+        if let Some(block) = a.block().filter(|b| !self.blocks.contains_key(b)) {
+            return Err(DocumentError::BadName(format!(
+                "block {block} does not exist"
+            )));
+        }
         if let SheetAnnotation::Dimension { measure, .. } = a {
             // The value is irrelevant: validate the references only.
             self.validate(&measure.with_value(1.0))?;
@@ -302,6 +314,15 @@ impl Document {
             _ => {}
         }
         a
+    }
+
+    /// How many symbols made of block `block` are on the sheets.
+    pub fn block_symbols(&self, block: BlockId) -> usize {
+        self.sheets
+            .values()
+            .flat_map(|s| s.annotations.values())
+            .filter(|a| a.block() == Some(block))
+            .count()
     }
 
     /// Put an annotation on a sheet.

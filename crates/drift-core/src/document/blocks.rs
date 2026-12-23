@@ -43,7 +43,7 @@ impl Document {
         }
     }
 
-    /// Delete a block and every copy of it.
+    /// Delete a block and every copy of it, in the model and on sheets.
     pub fn remove_block(&mut self, id: BlockId) {
         let copies: Vec<InstanceId> = self
             .instances
@@ -57,6 +57,8 @@ impl Document {
         if self.blocks.contains_key(&id) {
             self.touch_key(Key::Block(id));
             self.blocks.remove(&id);
+            // Its symbols on sheets go with it.
+            self.settle_sheets();
         }
     }
 

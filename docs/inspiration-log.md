@@ -1522,7 +1522,7 @@ new feature · small · auto tier · high confidence
 new feature · several small · mixed tier · medium confidence
 
 - **From:** Lapin has sheet scale bars, north arrows and legends; OCD has revision clouds (read in code only).
-- **Drift today:** None in Drift by search, and none in FEATURES.md.
+- **Drift today:** The scale bar and the north arrow are done (#805 W15). Legends and revision clouds aren't.
 - **Change:** Keep as a list.
 - **Why:** Common on issued sheets.
 - **Next step:** None now.

@@ -506,7 +506,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                53.. => 5,
+                53.. => 9,
                 45.. => 2,
                 _ => 0,
             },
@@ -516,6 +516,17 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         if version >= 53 {
             // (53) Heads, frames and leader settings.
             let own = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
+            // Symbols, one of each kind.
+            let symbols: Vec<&str> = own()
+                .filter(|a| matches!(a, drift_core::SheetAnnotation::Symbol { .. }))
+                .map(drift_core::SheetAnnotation::type_name)
+                .collect();
+            assert_eq!(
+                symbols,
+                ["North arrow", "Scale bar", "Break line", "Sheet block"],
+                "{}",
+                at("symbols")
+            );
             // Filled areas, the hatched one drawn over all the rest.
             let kinds: Vec<_> = own()
                 .filter_map(|a| match a {
@@ -1549,6 +1560,8 @@ fn fixture_drawing() -> Document {
     doc.set_sheet(id, sheet);
     // (53, last again) Filled areas of the paper, and an order to draw them in.
     add_sheet_regions(&mut doc);
+    // (53) And symbols.
+    add_sheet_symbols(&mut doc);
     doc
 }
 
@@ -1835,6 +1848,40 @@ fn add_sheet_regions(doc: &mut Document) {
     order.push(circle);
     s.set_drawing_order(order);
     doc.set_sheet(sheet, s);
+}
+
+/// One symbol of each kind on the sheet's paper (53): the scale bar the plan's, the block the
+/// chair.
+fn add_sheet_symbols(doc: &mut Document) {
+    use drift_core::{PaperSymbol, SheetAnnotation};
+    let sheet = doc.sheets().next().expect("the fixture's sheet").0;
+    let port = doc.tie_viewport(sheet, 0).expect("its viewport");
+    let block = doc.block_named("Chair").expect("the chair");
+    for (what, at, angle) in [
+        (
+            PaperSymbol::NorthArrow { size: 15.0 },
+            DVec2::new(395.0, 275.0),
+            30.0,
+        ),
+        (
+            PaperSymbol::ScaleBar { port, length: 60.0 },
+            DVec2::new(150.0, 60.0),
+            0.0,
+        ),
+        (
+            PaperSymbol::BreakLine { length: 42.0 },
+            DVec2::new(20.0, 200.0),
+            90.0,
+        ),
+        (
+            PaperSymbol::Block { block, scale: 0.05 },
+            DVec2::new(360.0, 240.0),
+            0.0,
+        ),
+    ] {
+        doc.add_sheet_annotation(sheet, SheetAnnotation::Symbol { what, at, angle })
+            .unwrap();
+    }
 }
 
 /// Offsets (44.1): a 400 × 300 rectangle offset 50 outward, its distance dimension shown,

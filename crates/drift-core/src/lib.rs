@@ -71,7 +71,7 @@ pub use rules::DrawingRules;
 pub use shape::{CanvasImage, DofState, Emphasis, FillMesh, LineKind, Shape, SketchItem};
 pub use shared::Shared;
 pub use sheet_annotations::{
-    MAX_PAPER_POINTS, PAPER_REACH, PaperPen, PaperShape, PortId, SheetAnnotation,
+    MAX_PAPER_POINTS, PAPER_REACH, PaperPen, PaperShape, PaperSymbol, PortId, SheetAnnotation,
     SheetAnnotationId, SheetLeader, Tie,
 };
 pub use sheets::{

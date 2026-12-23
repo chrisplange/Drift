@@ -805,10 +805,17 @@ fn a_tool_with_no_paper_version_stays_on_the_sheet_and_says_why() {
     h.key_press(Key::S);
     h.run();
 
-    // A tool a panel starts for the model is not started from a sheet either: a block to
-    // place, a block's base point.
-    let block = drift_core::BlockId(1);
-    h.state_mut().status = None;
+    // A block picked in a panel goes on the paper (as a symbol: see `sheet_symbols.rs`), not
+    // into the model.
+    let block = h
+        .state_mut()
+        .drawing
+        .editor
+        .doc
+        .add_block(drift_core::Block {
+            name: "Square".into(),
+            ..Default::default()
+        });
     h.state_mut().start_placing_type(block, 0);
     h.run();
     assert!(
@@ -817,8 +824,10 @@ fn a_tool_with_no_paper_version_stays_on_the_sheet_and_says_why() {
     );
     assert_eq!(h.state().tool.kind(), ToolKind::Select);
     assert_eq!(h.state().drawing.editor.place_block, None);
-    let said = status(&h);
-    assert!(said == "Place block works in the model", "{said}");
+    assert_eq!(h.state().paper_tool().map(PaperTool::label), Some("Block"));
+    h.key_press(Key::Escape);
+    h.run();
+    // A tool a panel starts for the model is not started from a sheet: a block's base point.
     h.state_mut().status = None;
     h.state_mut().start_make_block("Table");
     h.run();

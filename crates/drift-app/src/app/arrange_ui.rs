@@ -25,10 +25,15 @@ impl DriftApp {
         }
     }
 
-    /// The canvas menu's Arrange submenu.
+    /// The canvas menu's Arrange submenu: the steps for fills and shapes (a view on a sheet
+    /// has its own two in its menu there).
     pub(crate) fn arrange_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Arrange", |ui| {
-            self.category_menu(ui, crate::commands::Category::Arrange);
+            for spec in crate::commands::registry().iter() {
+                if matches!(spec.command, app::palette::Command::Arrange(_)) {
+                    self.command_item(ui, spec.command);
+                }
+            }
         });
     }
 

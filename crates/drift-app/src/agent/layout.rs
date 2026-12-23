@@ -89,20 +89,24 @@ fn together(a: Role, b: Role) -> bool {
     a == Above || b == Above || matches!((a, b), (Seat, Top) | (Top, Seat))
 }
 
-/// What each of `copies` clashes with, of the library's pieces, the walls and the doors.
-pub(super) fn clashes(ed: &Editor, copies: &[InstanceId]) -> Vec<(InstanceId, With)> {
+/// A straight stretch of a wall.
+pub(super) struct Stretch {
+    pub wall: WallId,
+    /// Its centreline.
+    pub axis: [DVec2; 2],
+    pub body: [DVec2; 4],
+}
+
+/// The walls' bodies, and the floor doors need: their swings, and the way through them.
+#[derive(Default)]
+pub(super) struct Floor {
+    pub walls: Vec<Stretch>,
+    pub doors: Vec<(With, Vec<DVec2>)>,
+}
+
+pub(super) fn floor(ed: &Editor) -> Floor {
     let doc = &ed.doc;
-    let piece = |id: InstanceId| -> Option<(Role, [DVec2; 4])> {
-        let block = doc.block(doc.instance(id)?.block)?;
-        Some((role(&block.name)?, footprint(doc, id)?))
-    };
-    let all: Vec<_> = doc
-        .instances()
-        .filter_map(|(id, _)| Some((id, piece(id)?)))
-        .collect();
-    // The walls' bodies, and the floor doors need.
-    let mut walls = Vec::new();
-    let mut doors = Vec::new();
+    let mut out = Floor::default();
     for (w, wall) in doc.walls() {
         let Ok((segs, ..)) = centreline(doc, wall) else {
             continue;
@@ -113,7 +117,11 @@ pub(super) fn clashes(ed: &Editor, copies: &[InstanceId]) -> Vec<(InstanceId, Wi
             Seg::Arc { .. } => None,
         };
         for (a, d, len) in segs.iter().filter_map(straight) {
-            walls.push((w, strip(a, d, (0.0, len), (right, left))));
+            out.walls.push(Stretch {
+                wall: w,
+                axis: [a, a + d * len],
+                body: strip(a, d, (0.0, len), (right, left)),
+            });
         }
         for (o, op) in doc.openings().filter(|(_, o)| o.wall == w) {
             if matches!(&op.symbol, Symbol::Library { family, .. } if family.starts_with("window."))
@@ -132,28 +140,46 @@ pub(super) fn clashes(ed: &Editor, copies: &[InstanceId]) -> Vec<(InstanceId, Wi
                     sector.extend((0..=6).map(|k| {
                         center + DVec2::from_angle(start + sweep * f64::from(k) / 6.0) * radius
                     }));
-                    doors.push((With::Swing(o), sector));
+                    out.doors.push((With::Swing(o), sector));
                 }
             }
             if let Some((a, d, _)) = segs.get(usize::from(op.seg)).and_then(straight)
                 && let Some(cut) = ed.opening_span(o)
             {
                 for side in [(left, left + CLEAR), (right - CLEAR, right)] {
-                    doors.push((With::Way(o), strip(a, d, cut, side).to_vec()));
+                    out.doors
+                        .push((With::Way(o), strip(a, d, cut, side).to_vec()));
                 }
             }
         }
     }
+    out
+}
+
+/// What each of `copies` clashes with, of the library's pieces, the walls and the doors.
+pub(super) fn clashes(ed: &Editor, copies: &[InstanceId]) -> Vec<(InstanceId, With)> {
+    let doc = &ed.doc;
+    let piece = |id: InstanceId| -> Option<(Role, [DVec2; 4])> {
+        let block = doc.block(doc.instance(id)?.block)?;
+        Some((role(&block.name)?, footprint(doc, id)?))
+    };
+    let all: Vec<_> = doc
+        .instances()
+        .filter_map(|(id, _)| Some((id, piece(id)?)))
+        .collect();
+    let floor = floor(ed);
+    let doors = &floor.doors;
     let mut out = Vec::new();
     for &id in copies {
         let Some((role, at)) = piece(id) else {
             continue;
         };
         // (What hangs clear of the floor still can't be in a wall.)
-        let mut with: Vec<With> = walls
+        let mut with: Vec<With> = floor
+            .walls
             .iter()
-            .filter(|(_, body)| overlap(&at, body))
-            .map(|(w, _)| With::Wall(*w))
+            .filter(|w| overlap(&at, &w.body))
+            .map(|w| With::Wall(w.wall))
             .take(1)
             .collect();
         if role != Role::Above {

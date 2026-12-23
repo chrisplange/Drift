@@ -388,7 +388,7 @@ impl Editor {
         // (Spaces that are each a number can still add up to none.)
         if [left, right, low, high]
             .iter()
-            .any(|v| !(v.abs() <= drift_core::bounds::FAR_MM))
+            .any(|v| v.is_nan() || v.abs() > drift_core::bounds::FAR_MM)
         {
             return Err(EditError::Invalid("the grid can't be drawn there".into()));
         }
@@ -642,7 +642,7 @@ mod tests {
         let mut ed = Editor::default();
         let id = ed.draw_grid_line(V(0.0, 0.0), V(0.0, 100.0)).unwrap();
         let line = ed.grid_line(id).unwrap();
-        ed.split(line, V(0.0, 40.0)).unwrap();
+        ed.split_at(line, V(0.0, 40.0)).unwrap();
         let grids: Vec<_> = ed
             .doc
             .annotations()
@@ -670,10 +670,10 @@ mod tests {
         ed.selected_annotation = Some(id);
         ed.pick_grid_line(id, true);
         assert!(ed.selection.is_empty(), "it can't be picked");
+        assert!(ed.picked_locked_layer().is_some());
         ed.delete_selection();
         assert!(ed.doc.contains(line) && ed.doc.annotation(id).is_some());
         assert!(ed.out.notice.is_some());
-        assert!(ed.picked_locked_layer().is_some());
     }
 
     #[test]

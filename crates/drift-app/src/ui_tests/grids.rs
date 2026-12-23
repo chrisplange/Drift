@@ -20,7 +20,7 @@ fn grids(h: &Harness<'_, DriftApp>) -> Vec<(AnnotationId, Annotation)> {
 fn names(h: &Harness<'_, DriftApp>) -> Vec<String> {
     let name = |(_, a)| match a {
         Annotation::Grid { name, .. } => name,
-        _ => unreachable!("grid lines alone"),
+        _ => panic!("grid lines alone"),
     };
     grids(h).into_iter().map(name).collect()
 }
@@ -28,7 +28,7 @@ fn names(h: &Harness<'_, DriftApp>) -> Vec<String> {
 fn shift(h: &Harness<'_, DriftApp>, k: usize) -> [f64; 2] {
     match grids(h)[k].1 {
         Annotation::Grid { shift, .. } => shift,
-        _ => unreachable!("grid lines alone"),
+        _ => panic!("grid lines alone"),
     }
 }
 
@@ -81,7 +81,7 @@ fn the_grid_tool_names_the_second_line_b() {
     let ed = &h.state().drawing.editor;
     let (id, second) = grids(&h).remove(1);
     let Annotation::Grid { line, heads, .. } = second else {
-        unreachable!("grid lines alone")
+        panic!("grid lines alone")
     };
     assert_eq!(heads, [false, true], "a bubble where it was clicked last");
     assert_eq!(ed.doc.get(line).unwrap().style, LineKind::Center);
@@ -268,7 +268,7 @@ fn a_grid_line_picked_by_its_bubble_moves_and_deletes_whole() {
     h.run();
     let (id, a) = grids(&h).remove(0);
     let Annotation::Grid { line, .. } = a else {
-        unreachable!("grid lines alone")
+        panic!("grid lines alone")
     };
     let at = bubble(&h, id);
     h.hover_at(at);
@@ -286,4 +286,46 @@ fn a_grid_line_picked_by_its_bubble_moves_and_deletes_whole() {
     h.run();
     assert_eq!(names(&h), ["B"]);
     assert!(!h.state().drawing.editor.doc.contains(line));
+}
+
+/// Pictures of a grid on the canvas, with a bubble set aside and one picked, for review:
+/// `target/tmp/drift_grid_{theme}.png`.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn grids_for_review() {
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        h.ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.draw_grid_system(&drift_edit::grids::GridSystem {
+            at: DVec2::ZERO,
+            across: vec![60.0, 60.0, 8.0, 45.0],
+            up: vec![50.0, 40.0],
+            first: ["1".into(), "A".into()],
+        })
+        .unwrap();
+        let id = grids(&h)[3].0;
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut set_aside = ed.doc.annotation(id).unwrap().clone();
+        if let Annotation::Grid { shift, .. } = &mut set_aside {
+            *shift = [0.0, -8.0];
+        }
+        ed.doc.begin();
+        ed.doc.set_annotation(id, set_aside).unwrap();
+        ed.commit("Aside");
+        let picked = grids(&h)[1].0;
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selected_annotation = Some(picked);
+        ed.pick_grid_line(picked, true);
+        let fit = h.state().fit_bounds();
+        h.state_mut().drawing.view.fit_target = Some(fit);
+        h.run();
+        h.run();
+        let theme = if dark { "dark" } else { "light" };
+        save_png(&format!("drift_grid_{theme}.png"), &mut h);
+    }
 }

@@ -141,7 +141,7 @@ With no key (use the Modify menu or the command palette): **Linear array**, **Ci
 | N | **Note** | Text, with a leader if you start on geometry |
 | Ctrl+D | **Measure** | Distance, angle and area between picks, shown and copied: nothing is added |
 
-With no key (use the Annotate menu or the command palette): **Section mark**, **Elevation mark**, **Grid line**, **Grid system**, **Center mark**, **View**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
+With no key (use the Annotate menu or the command palette): **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
 
 ## Arrange
 

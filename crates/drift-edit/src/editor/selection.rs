@@ -72,8 +72,9 @@ impl Editor {
             self.doc.remove_instance(id);
         }
         // (A grid line picked by its bubble goes whole; one on a locked layer stays.)
-        let grid = |n: &AnnotationId| self.grid_line(*n);
-        let locked = |n: &AnnotationId| grid(n).is_some_and(|line| self.is_locked(line));
+        let grid = |n: &drift_core::AnnotationId| self.grid_line(*n);
+        let locked =
+            |n: &drift_core::AnnotationId| grid(n).is_some_and(|line| self.is_locked(line));
         let (held, notes): (Vec<_>, Vec<_>) = notes.into_iter().partition(locked);
         let grids: Vec<EntityId> = notes.iter().filter_map(grid).collect();
         if !held.is_empty() {

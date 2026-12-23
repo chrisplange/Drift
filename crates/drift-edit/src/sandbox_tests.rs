@@ -468,13 +468,16 @@ fn a_dimension_across_a_closed_gap_reads_nothing_and_stays_a_reference() {
         value,
     };
     let id = ed.add_driven_dimension(level, None).unwrap();
-    ed.doc.begin();
-    ed.doc.set_point(near, v(70.0, 0.0)).unwrap();
-    assert!(ed.commit("Move"));
-    assert_eq!(ed.dimension_value(id), Some(0.0));
-    assert!(ed.set_driven(id, false).is_err());
-    assert!(ed.doc.is_driven(id));
-    assert_eq!(ed.doc.point(near).unwrap(), v(70.0, 0.0));
+    // (Off 0 by rounding is no different.)
+    for off in [0.0, 1e-12] {
+        ed.doc.begin();
+        ed.doc.set_point(near, v(70.0, off)).unwrap();
+        assert!(ed.commit("Move"));
+        assert_eq!(ed.dimension_value(id), Some(off));
+        assert!(ed.set_driven(id, false).is_err());
+        assert!(ed.doc.is_driven(id));
+        assert_eq!(ed.doc.point(near).unwrap(), v(70.0, off));
+    }
 }
 
 /// Opening a drawing whose offset has to be repaired measures the references on it again.

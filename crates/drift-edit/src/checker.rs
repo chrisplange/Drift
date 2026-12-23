@@ -186,8 +186,9 @@ impl Editor {
             }
             used[i] = true;
             used[j] = true;
-            // The end more held by relations and dimensions stays; on a tie, the older.
-            let held = |p: EntityId| doc.constraints_on(p).count();
+            // An offset's own end stays (joined away, the offset would make it again); then
+            // the end more held by relations and dimensions; on a tie, the older.
+            let held = |p: EntityId| (self.offset_of(p).is_some(), doc.constraints_on(p).count());
             let (pi, pj) = (open[i].0, open[j].0);
             let (keep, join) = match held(pi).cmp(&held(pj)) {
                 std::cmp::Ordering::Less => (pj, pi),
@@ -247,8 +248,15 @@ impl Editor {
     pub fn fix_issue(&mut self, issue: &Issue) -> bool {
         let fixed = self.try_fix(issue, false, &mut Vec::new());
         if !fixed {
+            let between_offsets = matches!(*issue, Issue::Gap { keep, join, .. }
+                if self.offset_of(keep).is_some() && self.offset_of(join).is_some());
+            let why = if between_offsets {
+                "both ends belong to offsets, which follow the curves they came from"
+            } else {
+                "it conflicts with the relations or dimensions there"
+            };
             self.out.notice = Some(format!(
-                "Couldn't fix the {}: it conflicts with the relations or dimensions there",
+                "Couldn't fix the {}: {why}",
                 issue.label().to_lowercase()
             ));
         }
@@ -365,6 +373,13 @@ impl Editor {
         }
         self.cut_ties();
         self.follow_offsets();
+        // (An offset makes its own ends again: a gap that opens again that way isn't fixed.)
+        if kept.is_some_and(|p| self.doc.users_of(p).count() < 2) {
+            on_walls.truncate(before);
+            self.doc.rollback();
+            self.sync();
+            return false;
+        }
         // (After the offsets: a reference may measure one.)
         self.refresh_driven();
         self.follow_fills();
@@ -529,6 +544,61 @@ mod tests {
             assert!(ed.redo());
             assert_eq!(read(&ed), after);
         }
+    }
+
+    /// A gap at an offset's own end closes on that end, whichever is older or held by more:
+    /// joined away, the offset would only make it again. Between two offsets' ends it can't
+    /// be closed, and says so.
+    #[test]
+    fn a_gap_at_an_offsets_end_closes_on_it() {
+        for held in [false, true] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let [a, b, c, d] = [v(100.5, 5.0), v(150.0, 40.0), v(0.0, 0.0), v(100.0, 0.0)]
+                .map(|at| ed.doc.add_point(at));
+            ed.doc.add_line(a, b).unwrap();
+            let source = ed.doc.add_line(c, d).unwrap();
+            ed.commit("Setup");
+            ed.offset(source, 5.0, v(50.0, 20.0)).unwrap();
+            if held {
+                let across = Constraint::Distance { a, b, value: 0.0 };
+                ed.add_driven_dimension(across, None).unwrap();
+            }
+            let issues = ed.check_sketch(1.0);
+            assert!(
+                matches!(issues[..], [Issue::Gap { join, .. }] if join == a),
+                "{issues:?}"
+            );
+            assert!(ed.fix_issue(&issues[0]));
+            assert!(ed.check_sketch(1.0).is_empty(), "the gap is gone");
+            assert!(ed.undo());
+            assert_eq!(ed.check_sketch(1.0), issues, "one undo step");
+        }
+
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let [a, b, c, d] = [v(0.0, 0.0), v(100.0, 0.0), v(100.5, 0.0), v(200.0, 0.0)]
+            .map(|at| ed.doc.add_point(at));
+        let one = ed.doc.add_line(a, b).unwrap();
+        let two = ed.doc.add_line(c, d).unwrap();
+        ed.commit("Setup");
+        for source in [one, two] {
+            ed.offset(source, 5.0, v(50.0, 20.0)).unwrap();
+        }
+        let issues = ed.check_sketch(1.0);
+        let between = |i: &&Issue| i.entities().iter().all(|p| ed.offset_of(*p).is_some());
+        let gap = *issues.iter().find(between).unwrap();
+        let points = |ed: &Editor| {
+            gap.entities()
+                .iter()
+                .map(|p| ed.doc.point(*p))
+                .collect::<Vec<_>>()
+        };
+        let before = points(&ed);
+        assert!(!ed.fix_issue(&gap));
+        assert_eq!(points(&ed), before);
+        assert_eq!(ed.check_sketch(1.0), issues, "nothing changed");
+        assert!(ed.out.notice.as_ref().unwrap().contains("offset"));
     }
 
     #[test]

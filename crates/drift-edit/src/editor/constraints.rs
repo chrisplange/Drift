@@ -1063,15 +1063,18 @@ impl Editor {
         }
     }
 
-    /// Refuses a reference dimension that measures 0 now: a length of 0 can't drive, and the
-    /// value it keeps is an older one (see `refresh_driven`), which would move the geometry.
+    /// Refuses a reference dimension that measures 0 now (or is off it only by rounding): a
+    /// length of 0 can't drive, and the value it keeps is an older one (see
+    /// `refresh_driven`), which would move the geometry.
     pub(super) fn can_drive_as_drawn(&self, id: ConstraintId) -> Result<(), EditError> {
         let reads_nothing = self.doc.constraint(id).is_some_and(|c| {
-            drift_solver::measure(&self.doc, c).is_some_and(|v| !c.with_value(v).value_is_valid())
+            let nothing = !c.with_value(0.0).value_is_valid();
+            drift_solver::measure(&self.doc, c)
+                .is_some_and(|v| !c.with_value(v).value_is_valid() || (nothing && v.abs() < 1e-9))
         });
         if reads_nothing {
             return Err(EditError::Invalid(
-                "A dimension that reads 0 can't drive: it stays a reference".into(),
+                "it reads 0, which can't drive, so it stays a reference".into(),
             ));
         }
         Ok(())

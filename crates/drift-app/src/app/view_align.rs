@@ -221,11 +221,15 @@ pub(crate) fn snap_box(
 /// Snap a drag of view `index` of `views` (on `sheet`; as it `was`) by `paper` mm: whichever
 /// of its frame's edges and middle (or, panning, its drawing) comes within `tol` of another
 /// view's, or of the drawing area's, goes to it; moved, it also goes to a spot that evens two
-/// gaps between frames (see [`offer_gaps`]). Returns the drag snapped, and what it snapped
-/// to.
+/// gaps between frames (see [`offer_gaps`]). `traced` are the views of a sheet traced under
+/// this one: its drawings and frame lines count as the other views' do, so a view lands
+/// where its counterpart sits on that sheet (gaps are evened between this sheet's views
+/// alone). Returns the drag snapped, and what it snapped to.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn snap_drag(
     sheet: &Sheet,
     views: &[PlacedView],
+    traced: &[PlacedView],
     index: usize,
     was: &PlacedView,
     grip: ViewGrip,
@@ -242,7 +246,13 @@ pub(crate) fn snap_drag(
         .filter(|(i, _)| *i != index)
         .map(|(_, v)| v)
         .collect();
+    // This sheet's frames, and with them the traced sheet's.
     let frames: Vec<Bounds> = others.iter().map(|o| o.frame.bounds()).collect();
+    let lined: Vec<Bounds> = frames
+        .iter()
+        .copied()
+        .chain(traced.iter().map(|t| t.frame.bounds()))
+        .collect();
     let mut paper = paper;
     let mut guides = Vec::new();
     for k in 0..2 {
@@ -271,7 +281,12 @@ pub(crate) fn snap_drag(
         // Drawings first: where a frame and a drawing would line up alike, the drawing's
         // guide is the one shown.
         if drawing {
-            for o in others.iter().filter(|o| same_scale(o, &moved)) {
+            for o in others
+                .iter()
+                .copied()
+                .chain(traced)
+                .filter(|o| same_scale(o, &moved))
+            {
                 let theirs = offset(o);
                 near.consider(
                     theirs[k] - mine[k],
@@ -285,7 +300,7 @@ pub(crate) fn snap_drag(
                 );
             }
         }
-        offer_lines(&mut near, k, &lines, &frames, area);
+        offer_lines(&mut near, k, &lines, &lined, area);
         if grip == ViewGrip::Move {
             offer_gaps(&mut near, k, frame, &frames);
         }
@@ -415,7 +430,7 @@ mod tests {
         let (sheet, views) = two_elevations();
         let was = views[1].clone();
         let snap = |views: &[PlacedView], was: &PlacedView, grip, d| {
-            snap_drag(&sheet, views, 1, was, grip, d, 1.0)
+            snap_drag(&sheet, views, &[], 1, was, grip, d, 1.0)
         };
         // Moving view 2 down by 2.5: its drawing is then 0.5 off the first's: it snaps level.
         let (snapped, guides) = snap(&views, &was, ViewGrip::Move, v(0.0, -2.5));
@@ -464,40 +479,86 @@ mod tests {
         // The third, 23.7 from the second: 20 from it is what the first two are apart.
         let (sheet, views) = row_of_three(183.7);
         let was = views[2].clone();
-        let (snapped, guides) =
-            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(-3.0, 0.0), 1.0);
+        let (snapped, guides) = snap_drag(
+            &sheet,
+            &views,
+            &[],
+            2,
+            &was,
+            ViewGrip::Move,
+            v(-3.0, 0.0),
+            1.0,
+        );
         let left = 183.7 + snapped.x;
         assert!((left - 180.0).abs() < 1e-9, "{snapped:?}");
         let gaps = guides.iter().find_map(|g| g.gaps).expect("a gap guide");
         assert_eq!(gaps[0], (100.0, 120.0), "the gap it matches");
         assert!((gaps[1].0 - 160.0).abs() < 1e-9 && (gaps[1].1 - 180.0).abs() < 1e-9);
         assert!(guides.iter().any(|g| g.gaps.is_some() && g.vertical));
+        // With the first two on a sheet traced under it, there are no gaps to even: gaps
+        // are between this sheet's views.
+        let (_, guides) = snap_drag(
+            &sheet,
+            &views[2..],
+            &views[..2],
+            0,
+            &was,
+            ViewGrip::Move,
+            v(-3.0, 0.0),
+            1.0,
+        );
+        assert!(guides.iter().all(|g| g.gaps.is_none()), "{guides:?}");
         // Between the other two (the second out of the way, the third at 200): midway
         // leaves 30 either side, and no edge or middle of theirs is near.
         let (sheet, mut views) = row_of_three(200.0);
         views.swap(1, 2);
         let was = views[2].clone();
-        let (snapped, guides) =
-            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(9.4, 0.0), 1.0);
+        let (snapped, guides) = snap_drag(
+            &sheet,
+            &views,
+            &[],
+            2,
+            &was,
+            ViewGrip::Move,
+            v(9.4, 0.0),
+            1.0,
+        );
         let left = 120.0 + snapped.x;
         assert!((left - 130.0).abs() < 1e-9, "{snapped:?}");
         let gaps = guides.iter().find_map(|g| g.gaps).expect("a gap guide");
         assert!((gaps[0].1 - gaps[0].0 - 30.0).abs() < 1e-9, "{gaps:?}");
         assert!((gaps[1].1 - gaps[1].0 - 30.0).abs() < 1e-9, "{gaps:?}");
         // Out of reach: as dragged. Not level with them: they aren't its neighbours.
-        let (snapped, guides) =
-            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(4.3, 0.0), 1.0);
+        let (snapped, guides) = snap_drag(
+            &sheet,
+            &views,
+            &[],
+            2,
+            &was,
+            ViewGrip::Move,
+            v(4.3, 0.0),
+            1.0,
+        );
         assert_eq!(
             (snapped.x, guides.iter().any(|g| g.gaps.is_some())),
             (4.3, false)
         );
-        let (snapped, guides) =
-            snap_drag(&sheet, &views, 2, &was, ViewGrip::Move, v(9.4, -63.3), 1.0);
+        let (snapped, guides) = snap_drag(
+            &sheet,
+            &views,
+            &[],
+            2,
+            &was,
+            ViewGrip::Move,
+            v(9.4, -63.3),
+            1.0,
+        );
         assert_eq!(snapped.x, 9.4, "{guides:?}");
         // Resizing evens nothing: only the edge dragged lines up.
         let (_, guides) = snap_drag(
             &sheet,
             &views,
+            &[],
             2,
             &was,
             ViewGrip::Resize(1, 0),
@@ -577,6 +638,29 @@ mod tests {
         assert!((by.x + 0.5).abs() < 1e-9, "{by:?}");
         let (by, guides) = snap_box(boxed(v(300.3, 30.0), v(320.3, 37.0)), &targets, area, 1.0);
         assert_eq!((by, guides.len()), (DVec2::ZERO, 0));
+    }
+
+    #[test]
+    fn a_traced_sheets_views_are_snapped_to_as_this_sheets_are() {
+        let (sheet, views) = two_elevations();
+        // Alone on its sheet, the second view; the first is on the sheet traced under it.
+        let (alone, traced) = (&views[1..], &views[..1]);
+        let was = alone[0].clone();
+        let snap = |traced: &[PlacedView], grip, d| {
+            snap_drag(&sheet, alone, traced, 0, &was, grip, d, 1.0)
+        };
+        // Nearly on the traced view's middle (150, 200): it goes there, drawings level.
+        let (snapped, guides) = snap(traced, ViewGrip::Move, v(-270.4, -2.5));
+        let moved = dragged_view(&was, ViewGrip::Move, snapped);
+        assert!((moved.frame.at.x - 150.0).abs() < 1e-9, "{snapped:?}");
+        assert!((offset(&moved).y - offset(&traced[0]).y).abs() < 1e-9);
+        assert_eq!(guides.len(), 2);
+        // With nothing traced the same drag is as dragged across, and level with nothing.
+        let (snapped, guides) = snap(&[], ViewGrip::Move, v(-270.4, -2.5));
+        assert_eq!(
+            (snapped.x, guides.iter().any(|g| g.drawings)),
+            (-270.4, false)
+        );
     }
 
     #[test]

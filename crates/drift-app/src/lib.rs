@@ -415,6 +415,9 @@ struct Drawing {
     align_edge: Option<drift_core::FillId>,
     /// The previewed page, as of a document revision.
     preview_cache: Option<(u64, drift_core::SheetId, drift_draft::page::Drawing)>,
+    /// The page of the sheet traced under the one shown (see `ViewState::trace`), in its
+    /// tint.
+    trace_cache: Option<app::sheet_trace::TracedPage>,
     /// The relation symbols as last laid out on the canvas.
     glyph_cache: std::cell::RefCell<annotations::GlyphCache>,
     /// While a block is edited in place, the drawing as if editing had finished, that the
@@ -509,6 +512,11 @@ struct CanvasView {
     screen_rect: egui::Rect,
     /// The sheet shown in the Sheets tab and the preview.
     active_sheet: Option<drift_core::SheetId>,
+    /// The sheet traced under the one shown: its page ghosted on the paper, and its views'
+    /// frames to line views up with. Of this session only: never saved, never printed.
+    trace: Option<drift_core::SheetId>,
+    /// How strongly the traced sheet shows (0–1).
+    trace_strength: f32,
     /// The canvas shows the current sheet as it prints, instead of the model.
     sheet_preview: bool,
     /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
@@ -636,6 +644,8 @@ impl Default for CanvasView {
             fitted: None,
             screen_rect: egui::Rect::NOTHING,
             active_sheet: None,
+            trace: None,
+            trace_strength: app::sheet_trace::STRENGTH,
             sheet_preview: false,
             left_sheet: None,
             preview: Default::default(),

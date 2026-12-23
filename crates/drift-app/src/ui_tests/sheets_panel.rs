@@ -1317,3 +1317,287 @@ fn duplicate_view_with_notes_and_dimensions_copies_the_sheets_note_through_it() 
     let sheet = h.state().drawing.editor.doc.sheet(one).unwrap();
     assert_eq!((sheet.viewports.len(), sheet.annotations.len()), (1, 1));
 }
+
+/// Where a paper point is on screen in the sheet editor.
+fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
+    let app = h.state();
+    let rect = app.drawing.view.canvas_rect;
+    let d = (p - app.drawing.view.preview.center) * f64::from(app.drawing.view.preview.zoom);
+    rect.center() + egui::vec2(d.x as f32, -d.y as f32)
+}
+
+/// Two sheets for tracing: the first with the example's view in a small frame up and left
+/// of the drawing area's middle, the second (shown) with the same view in a frame of the
+/// same size elsewhere. The sheets, and where the first's frame is.
+fn sheets_to_trace(
+    h: &mut Harness<'_, DriftApp>,
+) -> (drift_core::SheetId, drift_core::SheetId, DVec2) {
+    let (one, two, _) = two_sheets(h);
+    let app = h.state_mut();
+    let doc = &app.drawing.editor.doc;
+    let sheet = doc.sheet(one).unwrap().clone();
+    let mut placed = doc.placed_views(&sheet)[0].clone();
+    let view = placed.id;
+    let there = drift_draft::sheet::drawing_area(&sheet).center() + DVec2::new(-43.0, 27.0);
+    placed.frame.at = there;
+    placed.frame.size = DVec2::new(90.0, 60.0);
+    app.drawing.editor.doc.begin();
+    app.drawing.editor.doc.set_placed_view(one, 0, &placed);
+    app.drawing.editor.commit("Resize view");
+    app.place_views(two, &[view], None);
+    let doc = &app.drawing.editor.doc;
+    let mut here = doc.placed_views(doc.sheet(two).unwrap())[0].clone();
+    here.frame.at = there + DVec2::new(61.0, -44.0);
+    here.frame.size = placed.frame.size;
+    app.drawing.editor.doc.begin();
+    app.drawing.editor.doc.set_placed_view(two, 0, &here);
+    app.drawing.editor.commit("Move view on sheet");
+    app.show_sheet(Some(two));
+    app.status = None;
+    h.run();
+    h.run();
+    (one, two, there)
+}
+
+/// Choose `item` on the right-click menu of a sheet's row in the Sheets list.
+fn sheet_row_menu(h: &mut Harness<'_, DriftApp>, sheet: drift_core::SheetId, item: &str) {
+    let row = sheet_row_at(h, sheet);
+    right_click(h, row);
+    let at = menu_item(h, item, row).unwrap_or_else(|| panic!("{item} on the sheet's menu"));
+    click_at(h, at);
+}
+
+/// Drag the one view on the sheet shown by its middle to 2 px right of and below `to` (on
+/// the paper); where its frame then is.
+fn drag_view_near(h: &mut Harness<'_, DriftApp>, sheet: drift_core::SheetId, to: DVec2) -> DVec2 {
+    let at = |h: &Harness<'_, DriftApp>| {
+        h.state().drawing.editor.doc.sheet(sheet).unwrap().viewports[0].at
+    };
+    let from = on_paper(h, at(h));
+    let to = on_paper(h, to) + egui::vec2(2.0, 2.0);
+    h.hover_at(from);
+    h.run();
+    button(h, from, true);
+    h.run();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.run();
+    }
+    button(h, to, false);
+    h.run();
+    at(h)
+}
+
+#[test]
+fn tracing_a_sheet_lets_a_view_snap_to_where_the_other_sheets_view_is() {
+    let Some(mut h) = harness() else { return };
+    let (one, two, there) = sheets_to_trace(&mut h);
+    let page = |h: &Harness<'_, DriftApp>| h.state().drawing.preview_cache.clone().unwrap().2;
+
+    // With nothing traced, a view let go of 2 px from where the other sheet's view sits
+    // stays 2 px from it: nothing is there to line up with.
+    let depth = undo_depth(&h);
+    let loose = drag_view_near(&mut h, two, there);
+    assert_eq!(undo_depth(&h), depth + 1);
+    assert!(loose.distance(there) > 0.1, "not there: {loose:?}");
+    h.state_mut().undo();
+    h.run();
+    let before = page(&h);
+
+    // Tracing is of the session: no undo step, and the drawing is as it was.
+    let revision = h.state().drawing.editor.doc.revision();
+    sheet_row_menu(&mut h, one, "Trace under the current sheet");
+    h.run();
+    assert_eq!(h.state().drawing.view.trace, Some(one));
+    assert_eq!(h.state().traced_sheet(), Some(one));
+    assert_eq!(undo_depth(&h), depth);
+    assert_eq!(h.state().drawing.editor.doc.revision(), revision);
+    assert_eq!(h.state().current_sheet(), Some(two), "still on the second");
+    save_png("drift_ui_sheet_trace.png", &mut h);
+
+    // The traced page is painted from a page of its own: the sheet's page, which is what
+    // prints and exports, has nothing of it.
+    assert_eq!(page(&h), before, "the page as it prints is the same");
+    let ghost = h
+        .state()
+        .drawing
+        .trace_cache
+        .clone()
+        .expect("a traced page");
+    assert_eq!(ghost.sheet, one);
+    assert!(!ghost.page.items.is_empty());
+    // Its view's frame, which doesn't print, is outlined with it: what a view snaps to
+    // is there to see.
+    let frames = h.state().traced_frames();
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].center().distance(there) < 1e-9, "{frames:?}");
+    let painter = h.ctx.layer_painter(egui::LayerId::background());
+    let app = h.state_mut();
+    let sheet = app.drawing.editor.doc.sheet(two).unwrap().clone();
+    let views = app.drawing.editor.doc.placed_views(&sheet);
+    let printed = crate::output::sheet_drawing(
+        &mut app.drawing.editor,
+        &app.hatch_patterns,
+        &painter,
+        &sheet,
+        &views,
+        (2, 2),
+    );
+    assert_eq!(
+        printed, before,
+        "sheet_drawing has nothing of the traced sheet"
+    );
+
+    // The same drag now lands the view where its counterpart sits on the traced sheet.
+    let snapped = drag_view_near(&mut h, two, there);
+    assert!(snapped.distance(there) < 1e-6, "on it: {snapped:?}");
+    assert_eq!(undo_depth(&h), depth + 1, "one step for the move");
+    assert!(h.state().drawing.view.view_guides.is_empty());
+    // The traced sheet's own view hasn't moved.
+    let theirs = h.state().drawing.editor.doc.sheet(one).unwrap().viewports[0].at;
+    assert!(theirs.distance(there) < 1e-9);
+    // The traced page was not built again while the view was dragged over it, though the
+    // document changed on every frame of the drag: nothing of that sheet did.
+    let built = |h: &Harness<'_, DriftApp>| h.state().drawing.trace_cache.as_ref().unwrap().built;
+    assert_eq!((ghost.built, built(&h)), (1, 1));
+    // A change to the traced sheet itself builds it again.
+    let app = h.state_mut();
+    let doc = &app.drawing.editor.doc;
+    let mut placed = doc.placed_views(doc.sheet(one).unwrap())[0].clone();
+    placed.frame.at += DVec2::new(5.0, 0.0);
+    app.drawing.editor.doc.begin();
+    app.drawing.editor.doc.set_placed_view(one, 0, &placed);
+    app.drawing.editor.commit("Move view on sheet");
+    h.run();
+    assert_eq!(built(&h), 2);
+    let frames = h.state().traced_frames();
+    assert!(frames[0].center().distance(placed.frame.at) < 1e-9);
+}
+
+#[test]
+fn a_traced_sheet_stays_traced_through_a_reorder_and_its_undo() {
+    let Some(mut h) = harness() else { return };
+    let (one, two, _) = sheets_to_trace(&mut h);
+    let number = |h: &Harness<'_, DriftApp>, id| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.sheet(id).unwrap().fields.number.clone()
+    };
+    let (first, second) = (number(&h, one), number(&h, two));
+    assert_ne!(first, second);
+    let traced = |h: &Harness<'_, DriftApp>| {
+        let t = h.state().traced_sheet().expect("a sheet traced");
+        (t, number(h, t))
+    };
+    h.state_mut().trace_sheet(one);
+    h.run();
+    assert_eq!(traced(&h), (one, first.clone()));
+    // Moved after the other, the sheets change ids: the same sheet is traced, under the
+    // same sheet.
+    h.state_mut().move_sheet(one, 1);
+    h.run();
+    assert_eq!(traced(&h), (two, first.clone()));
+    assert_eq!(h.state().current_sheet(), Some(one));
+    assert_eq!(number(&h, one), second);
+    // Undone and redone, they change back and again: still that sheet. (The sheet shown is
+    // shown by its place, as before.)
+    h.state_mut().undo();
+    assert_eq!(h.state().drawing.view.trace, Some(one));
+    assert_eq!(number(&h, one), first);
+    h.state_mut().redo();
+    assert_eq!(h.state().drawing.view.trace, Some(two));
+    h.run();
+    assert_eq!(traced(&h), (two, first));
+    // An undo that changes the traced sheet where it is leaves it traced.
+    h.state_mut().undo();
+    h.state_mut().undo();
+    assert_eq!(h.state().drawing.view.trace, Some(one));
+}
+
+#[test]
+fn stop_tracing_clears_it() {
+    let Some(mut h) = harness() else { return };
+    let (one, two, _) = sheets_to_trace(&mut h);
+    let depth = undo_depth(&h);
+    let number = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.sheet(one).unwrap().fields.number.clone()
+    };
+    let tile = format!("Tracing {}", number(&h));
+    assert!(h.query_by_label(&tile).is_none(), "nothing traced yet");
+    assert!(!crate::commands::When::Tracing.holds(h.state_mut()));
+
+    sheet_row_menu(&mut h, one, "Trace under the current sheet");
+    h.run();
+    assert_eq!(h.state().traced_sheet(), Some(one));
+    assert!(h.state().drawing.trace_cache.is_some());
+    assert!(
+        h.query_by_label(&tile).is_some(),
+        "the rail says what is traced"
+    );
+
+    // Esc with nothing picked doesn't end it.
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().traced_sheet(), Some(one));
+
+    // On the traced sheet itself there is nothing under it; back on the other, it is.
+    h.state_mut().show_sheet(Some(one));
+    h.run();
+    assert_eq!(h.state().traced_sheet(), None);
+    assert!(h.state().drawing.trace_cache.is_none());
+    h.state_mut().show_sheet(Some(two));
+    h.run();
+    assert!(h.state().drawing.trace_cache.is_some());
+
+    // The rail's tile opens the strength and a close button, which stops it.
+    let strength = h.state().drawing.view.trace_strength;
+    h.get_by_label(&tile).click();
+    h.run();
+    h.run();
+    save_png("drift_ui_sheet_trace_rail.png", &mut h);
+    assert!(h.query_by_label("Trace strength").is_some());
+    h.get_by_label("Stop tracing").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.view.trace, None);
+    assert!(h.state().drawing.trace_cache.is_none());
+    assert!(h.query_by_label(&tile).is_none());
+    assert_eq!(h.state().drawing.view.trace_strength, strength);
+
+    // Again, stopped from the traced sheet's own menu; and by the command.
+    sheet_row_menu(&mut h, one, "Trace under the current sheet");
+    h.run();
+    assert_eq!(h.state().traced_sheet(), Some(one));
+    h.state_mut().status = None;
+    sheet_row_menu(&mut h, one, "Stop tracing");
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.view.trace, None);
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert_eq!(status.as_deref(), Some("Stopped tracing"));
+    // Started by the command: the sheet before the one shown.
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::TracePreviousSheet);
+    h.run();
+    assert_eq!(h.state().traced_sheet(), Some(one));
+    assert!(crate::commands::When::Tracing.holds(h.state_mut()));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::app::palette::Command::StopTracing);
+    h.run();
+    assert_eq!(h.state().drawing.view.trace, None);
+    assert!(h.state().drawing.trace_cache.is_none());
+
+    // A traced sheet that is deleted is traced no longer.
+    h.state_mut().trace_sheet(one);
+    h.run();
+    h.state_mut().delete_sheet(one);
+    h.run();
+    assert_eq!(h.state().drawing.view.trace, None);
+    assert!(h.state().drawing.trace_cache.is_none());
+    // None of it was an undo step but the delete.
+    assert_eq!(undo_depth(&h), depth + 1);
+}

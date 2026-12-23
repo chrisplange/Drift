@@ -486,6 +486,8 @@ impl DriftApp {
                 self.zoom_to_selection();
             }
             Command::ZoomLifeSize => self.zoom_to_percent(100.0),
+            // (From inside a view, the sheet is its sheet, as Finish shows it.)
+            Command::SheetPreview if self.in_view() => self.leave_view(),
             Command::SheetPreview => {
                 if self.current_sheet().is_none() {
                     self.add_sheet();

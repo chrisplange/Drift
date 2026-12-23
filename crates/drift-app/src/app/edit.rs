@@ -102,7 +102,7 @@ impl DriftApp {
         self.drawing
             .view
             .pointer
-            .map_or(self.drawing.view.camera.center, |p| p.raw)
+            .map_or_else(|| self.view_middle(), |p| p.raw)
     }
 
     /// Paste clipboard text: copied geometry (under the pointer, or where it came from for

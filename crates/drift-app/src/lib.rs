@@ -522,6 +522,9 @@ struct CanvasView {
     sheet_preview: bool,
     /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
     left_sheet: Option<app::sheets_ui::LeftSheet>,
+    /// The view on a sheet that is entered: the model canvas shows in its frame, with the
+    /// sheet dimmed round it (`sheet_preview` is false meanwhile). See `app::enter_view`.
+    entered_view: Option<app::enter_view::EnteredView>,
     preview: app::sheets_ui::PreviewView,
     view_drag: Option<app::sheets_ui::ViewDrag>,
     /// The lines a view being dragged has snapped to.
@@ -652,6 +655,7 @@ impl Default for CanvasView {
             trace_strength: app::sheet_trace::STRENGTH,
             sheet_preview: false,
             left_sheet: None,
+            entered_view: None,
             preview: Default::default(),
             view_drag: None,
             view_guides: Vec::new(),
@@ -1575,6 +1579,8 @@ impl eframe::App for DriftApp {
         self.dock(ui, dock::Side::Right);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            // A view entered on a sheet that can no longer be shown is left first.
+            self.check_entered();
             // Between the model and a sheet a tool starts afresh: a pick made in one means
             // nothing in the other. And nothing made in the model is ever the sheet's.
             let on_sheet = self.drawing.view.sheet_preview;
@@ -1599,6 +1605,8 @@ impl eframe::App for DriftApp {
             self.drawing.editor.on_sheet = None;
             if on_sheet {
                 self.sheet_canvas(ui);
+            } else if self.in_view() {
+                self.entered_canvas(ui);
             } else {
                 self.canvas(ui);
             }

@@ -1276,8 +1276,9 @@ impl DriftApp {
     /// Zoom so that 100% is life size on a 96 dpi screen, about the middle of the canvas.
     pub(crate) fn zoom_to_percent(&mut self, percent: f64) {
         let target = percent / 100.0 * 96.0 / drift_core::units::MM_PER_INCH;
-        // (On a sheet it is the sheet that is zoomed, about the middle of what shows.)
-        if self.drawing.view.sheet_preview {
+        // (On a sheet, or round a view entered on one, it is the sheet that is zoomed,
+        // about the middle of what shows.)
+        if self.paper_shown() {
             self.drawing.view.preview.zoom = (target as f32).clamp(0.05, 200.0);
             return;
         }
@@ -2137,7 +2138,7 @@ impl DriftApp {
 
     /// Zoom by a factor about the middle of the canvas (the sheet's, on a sheet).
     fn zoom_by(&mut self, factor: f64) {
-        if self.drawing.view.sheet_preview {
+        if self.paper_shown() {
             let zoom = &mut self.drawing.view.preview.zoom;
             *zoom = (*zoom * factor as f32).clamp(0.05, 200.0);
         } else {
@@ -2149,11 +2150,9 @@ impl DriftApp {
     /// On a sheet, its paper and scale (`A3 landscape · 1:50`) in the status bar, beside the
     /// zoom: the tab above names the sheet, and nothing sits over the paper.
     fn sheet_readout(&self, ui: &mut egui::Ui) {
-        if !self.drawing.view.sheet_preview {
-            return;
-        }
+        // (Inside a view, the sheet the view is on.)
         let doc = &self.drawing.editor.doc;
-        let Some(sheet) = self.current_sheet().and_then(|id| doc.sheet(id)) else {
+        let Some(sheet) = self.shown_tab().and_then(|id| doc.sheet(id)) else {
             return;
         };
         let info = format!(
@@ -2212,7 +2211,7 @@ impl DriftApp {
                 self.zoom_by(step);
             }
             // Zoom as a percentage of real size on a 96 dpi screen.
-            let scale = if self.drawing.view.sheet_preview {
+            let scale = if self.paper_shown() {
                 f64::from(self.drawing.view.preview.zoom)
             } else {
                 self.drawing.view.camera.scale

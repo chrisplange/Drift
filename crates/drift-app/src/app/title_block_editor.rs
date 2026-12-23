@@ -446,7 +446,10 @@ impl DriftApp {
         // What was typed is a step of its own, before a click does the next thing.
         let focus = ctx.memory(|m| m.focused());
         if focus != e.focus || ctx.input(|i| i.pointer.any_pressed()) {
-            e.settle();
+            // (A drag takes the keyboard as it starts, and is one step, when it ends.)
+            if e.drag.is_none() {
+                e.settle();
+            }
             e.focus = focus;
         }
         if !ctx.text_edit_focused() {
@@ -525,7 +528,9 @@ impl DriftApp {
     /// Put the edited template on its sheet, and show it: one undo step (none, if the sheet
     /// has that title block already, or nothing was changed here or there).
     fn apply_title_block(&mut self, e: TitleBlockEditor) {
-        if self.current_sheet() != Some(e.sheet) {
+        let view = &self.drawing.view;
+        let in_sight = view.sheet_preview && view.entered_view.is_none();
+        if !in_sight || self.current_sheet() != Some(e.sheet) {
             self.show_sheet(Some(e.sheet));
         }
         let doc = &mut self.drawing.editor.doc;
@@ -587,6 +592,8 @@ impl DriftApp {
         sheet: &Sheet,
         room: f32,
     ) -> f32 {
+        // (Asked for once, whether or not there is a block to show it in.)
+        let reveal = std::mem::take(&mut e.reveal);
         let doc = &self.drawing.editor.doc;
         let project = doc.project();
         let mut shown = sheet.clone();
@@ -708,7 +715,7 @@ impl DriftApp {
                     let placed: Vec<Option<TemplateDraw>> = placed.collect();
                     e.drawn = placed.iter().map(Option::is_some).collect();
                     e.paint_picks(ui, &response, &shown, |p| to_screen(block.min + p), px);
-                    if std::mem::take(&mut e.reveal) {
+                    if reveal {
                         response.request_focus();
                         let picked = e.picked.and_then(|i| placed.get(i)?.as_ref());
                         if let Some(b) = picked.map(|draw| shown.bounds(draw)) {

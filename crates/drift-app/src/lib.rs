@@ -660,6 +660,14 @@ impl Drawing {
         self.file.clean_revision != Some(self.editor.doc.revision())
     }
 
+    /// Whether its title block is being edited, with changes not on the sheet yet: they aren't
+    /// the document's, so [`Self::is_dirty`] doesn't know of them.
+    fn has_unapplied(&self) -> bool {
+        self.title_block_editor
+            .as_ref()
+            .is_some_and(|e| e.changed())
+    }
+
     /// Whether closing the window still has to ask about it: unsaved changes that "Don't
     /// save" hasn't been said to.
     fn unanswered(&self) -> bool {

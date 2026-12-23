@@ -730,3 +730,114 @@ fn a_strips_items_drag_true_on_other_paper() {
     assert!(h.query_by_label_contains("Not drawn as shown").is_some());
     save_png("drift_ui_title_block_editor_a4.png", &mut h);
 }
+
+/// A second drawing in front of the one being edited, with nothing in it yet.
+fn another_drawing(h: &mut Harness<'_, DriftApp>) -> u64 {
+    h.state_mut().request(crate::Pending::New);
+    h.run();
+    h.run();
+    h.state().drawing.id
+}
+
+fn saved(h: &mut Harness<'_, DriftApp>) {
+    let revision = h.state().drawing.editor.doc.revision();
+    h.state_mut().drawing.file.clean_revision = Some(revision);
+}
+
+#[test]
+fn quitting_over_another_drawings_question_drops_that_question() {
+    let Some((mut h, _)) = editing(TitleBlock::Iso, 1280.0, 800.0) else {
+        return;
+    };
+    add(&mut h, ItemKind::Line);
+    let edited = template(&h);
+    saved(&mut h);
+    let first = h.state().drawing.id;
+    let second = another_drawing(&mut h);
+    assert_ne!(first, second);
+    h.state_mut().add_sheet();
+    h.state_mut().request(crate::Pending::Close(second));
+    h.run();
+    assert!(h.state().pending.is_some(), "it asks about the second");
+    h.state_mut().request(crate::Pending::Quit);
+    h.run();
+    // The first is in front, its editor asking: not the save question, meant for the second.
+    assert_eq!(h.state().drawing.id, first);
+    assert!(h.state().pending.is_none());
+    assert!(h.query_by_label("Don't save").is_none());
+    assert!(h.query_by_label("Keep editing").is_some());
+    assert_eq!(template(&h), edited);
+    assert!(h.state().tab_of(second).is_some());
+}
+
+#[test]
+fn closing_the_other_drawings_asks_about_unapplied_changes() {
+    let Some((mut h, _)) = editing(TitleBlock::Iso, 1280.0, 800.0) else {
+        return;
+    };
+    add(&mut h, ItemKind::Line);
+    let edited = template(&h);
+    saved(&mut h);
+    let first = h.state().drawing.id;
+    let second = another_drawing(&mut h);
+    h.state_mut().close_others(second);
+    h.run();
+    assert_eq!(h.state().drawing.id, first);
+    assert_eq!(template(&h), edited);
+    assert!(h.query_by_label("Keep editing").is_some());
+    // Let go, there is nothing left to ask about.
+    press(&mut h, "Discard");
+    h.state_mut().close_others(second);
+    assert!(h.state().tab_of(first).is_none());
+}
+
+#[test]
+fn each_drag_is_one_undo_step() {
+    let Some((mut h, _)) = editing(TitleBlock::Iso, 1280.0, 800.0) else {
+        return;
+    };
+    let was = template(&h);
+    let cell = first(&was, ItemKind::Cell);
+    let (min, max) = was.items[cell].draw.corners().unwrap();
+    let mid = min + (max - min) * 0.25;
+    // The first takes the keyboard from nothing, the second has it.
+    for _ in 0..2 {
+        let (from, to) = (at(&h, mid), at(&h, mid + DVec2::new(20.0, 0.0)));
+        drag(&mut h, from, to);
+        assert_ne!(template(&h), was);
+        press(&mut h, "Undo");
+        assert_eq!(template(&h), was);
+    }
+}
+
+#[test]
+fn an_item_picked_with_no_block_to_show_it_leaves_the_keyboard_alone() {
+    let Some((mut h, _)) = editing(TitleBlock::Iso, 1280.0, 800.0) else {
+        return;
+    };
+    type_number(&mut h, "Width", 0, "0");
+    press(&mut h, "Cell · Company");
+    press(&mut h, "Block and border");
+    to_row(&mut h, "Width");
+    let field = on_row(&h, "Width", Role::SpinButton)[0];
+    type_over(&mut h, field, "1");
+    for c in ["8", "0"] {
+        h.event(Event::Text(c.into()));
+        h.run();
+    }
+    assert_eq!(template(&h).size.x, 180.0);
+}
+
+#[test]
+fn applying_from_the_model_shows_the_sheet() {
+    let Some((mut h, id)) = editing(TitleBlock::Iso, 1280.0, 800.0) else {
+        return;
+    };
+    add(&mut h, ItemKind::Line);
+    h.state_mut().show_sheet(None);
+    h.run();
+    assert!(!h.state().drawing.view.sheet_preview);
+    press(&mut h, "Apply");
+    assert!(h.state().drawing.view.sheet_preview);
+    assert_eq!(h.state().current_sheet(), Some(id));
+}

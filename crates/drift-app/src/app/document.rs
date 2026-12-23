@@ -744,7 +744,7 @@ impl DriftApp {
                     Pending::Close(id) => d.id == id,
                     _ => action.closes_window(),
                 };
-                goes && d.title_block_editor.as_ref().is_some_and(|e| e.changed())
+                goes && d.has_unapplied()
             })
         });
         if let Some(index) = edited {
@@ -753,6 +753,8 @@ impl DriftApp {
                 e.ask();
             }
             self.stop_closing();
+            // (A question already up was about the drawing that was in front.)
+            self.pending = None;
             return;
         }
         let ask = match action {

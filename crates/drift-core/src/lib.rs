@@ -61,7 +61,7 @@ pub use drafting::{
     Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
-pub use glam::DVec2;
+pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
 pub use layers::{Appearance, Layer, LayerId, LineType, LineWeight, Rgb};
 pub use offsets::{Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};

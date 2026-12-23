@@ -882,11 +882,14 @@ pub struct DriftApp {
     /// The Export PNG dialog, while open.
     png_dialog: Option<app::sheets_ui::PngPrompt>,
     /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
-    /// and whether it's on white instead of clear.
+    /// and what it's on (clear, white, or clear in white ink).
     png_mode: app::sheets_ui::PngMode,
     png_ppi: f64,
     png_px: u32,
-    png_white: bool,
+    png_ground: agent::raster::Ground,
+    /// Whether it's drawn by hand, and how.
+    png_by_hand: bool,
+    png_sketch_style: agent::sketch::SketchStyle,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
     cad_format: output::CadFormat,
@@ -1138,7 +1141,9 @@ impl DriftApp {
             png_mode: Default::default(),
             png_ppi: 300.0,
             png_px: 4000,
-            png_white: false,
+            png_ground: Default::default(),
+            png_by_hand: false,
+            png_sketch_style: Default::default(),
             cad_dialog: false,
             cad_format: Default::default(),
             pdf_place_dialog: None,

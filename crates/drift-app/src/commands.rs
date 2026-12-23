@@ -2748,6 +2748,10 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
                 "A row of dimensions along that side of the wall, through every jamb",
             ),
             (
+                "Along wall mode: Shift+click more walls in line",
+                "Dimension them together, in rows: every jamb, the walls, the overall",
+            ),
+            (
                 "Shift+click (after a horizontal or vertical dimension)",
                 "Chain dimensions along the row; B switches to baseline",
             ),

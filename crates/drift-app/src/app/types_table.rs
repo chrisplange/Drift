@@ -25,8 +25,6 @@ const NAME: f32 = 170.0;
 const VALUE: f32 = 104.0;
 /// The widths of a row's move buttons and of its count of copies.
 const MOVE: f32 = 64.0;
-/// The width of a row's grip.
-const GRIP: f32 = 14.0;
 const COPIES: f32 = 96.0;
 /// The most of the table that shows before it scrolls (its Min, Max and Step rows and
 /// about ten types).
@@ -714,29 +712,9 @@ impl DriftApp {
             |ui| {
                 ui.set_min_width(MOVE);
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let (grip, drag) = ui
-                    .allocate_exact_size(egui::vec2(GRIP, theme::ROW_HEIGHT), egui::Sense::drag());
-                let drag = drag
-                    .on_hover_cursor(egui::CursorIcon::Grab)
+                let held = t.dragging == Some(row.id);
+                let drag = theme::drag_grip(ui, held, &format!("Drag {} to reorder", row.name))
                     .on_hover_text("Drag to another place in the list of types");
-                drag.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Other,
-                        true,
-                        format!("Drag {} to reorder", row.name),
-                    )
-                });
-                let ink = if drag.hovered() || t.dragging == Some(row.id) {
-                    n.text
-                } else {
-                    n.tertiary
-                };
-                for dx in [-2.5, 2.5] {
-                    for dy in [-5.0, 0.0, 5.0] {
-                        ui.painter()
-                            .circle_filled(grip.center() + egui::vec2(dx, dy), 1.2, ink);
-                    }
-                }
                 if drag.drag_started() {
                     t.dragging = Some(row.id);
                 }

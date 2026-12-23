@@ -1,5 +1,6 @@
 # A two-bedroom cottage: rooms share their walls, doors swing into the rooms.
 scale 1:50
+layers plan
 let T = 150 mm
 room living 5.4 m x 4.8 m at 0,0 walls T fixed
 room kitchen 3.6 m x 4.8 m right of living walls T

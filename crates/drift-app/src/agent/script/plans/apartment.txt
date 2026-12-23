@@ -1,5 +1,6 @@
 # A one-bedroom apartment in feet and inches.
 scale 1/4" = 1'-0"
+layers plan
 let E = 6 1/2"
 let P = 4 1/2"
 room living 16' x 14' at 0,0 walls E fixed

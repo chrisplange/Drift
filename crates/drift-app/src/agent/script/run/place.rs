@@ -382,6 +382,61 @@ impl Runner<'_> {
                 })
             })
             .collect();
+        let hidden = self.hidden_fills();
         self.warnings.extend(found);
+        self.warnings.extend(hidden);
+    }
+
+    /// The fills this script made that lie wholly under a piece on a layer above theirs,
+    /// where a piece drawn solid hides them.
+    fn hidden_fills(&self) -> Vec<Value> {
+        let doc = self.doc();
+        let ranks = doc.layer_ranks();
+        let rank = |l: drift_core::LayerId| ranks.get(&l).copied().unwrap_or(0);
+        let seen = |l| doc.layer(l).is_some_and(|l| l.visible);
+        let mut out = Vec::new();
+        for (line, name, id) in &self.filled {
+            let Some(fill) = doc.fill(*id) else { continue };
+            let b = (fill.boundary.iter())
+                .filter_map(|e| Some(doc.shape(*e)?.bounds()))
+                .reduce(Bounds::union);
+            let Some(b) = b.filter(|b| !b.is_empty()) else {
+                continue;
+            };
+            let corners = [
+                b.min,
+                DVec2::new(b.max.x, b.min.y),
+                b.max,
+                DVec2::new(b.min.x, b.max.y),
+            ];
+            let over = doc.instances().find(|(i, copy)| {
+                let solid =
+                    (doc.block(copy.block)).is_some_and(|b| !b.drawn(copy.set).1.is_empty());
+                solid
+                    && seen(copy.layer)
+                    && rank(copy.layer) > rank(fill.layer)
+                    && layout::footprint(doc, *i).is_some_and(|at| {
+                        corners.iter().all(|c| {
+                            // (Its corners go round one way, or the other when mirrored.)
+                            let side = |k: usize| (at[(k + 1) % 4] - at[k]).perp_dot(*c - at[k]);
+                            (0..4).all(|k| side(k) >= -1e-6) || (0..4).all(|k| side(k) <= 1e-6)
+                        })
+                    })
+            });
+            let Some((over, copy)) = over else { continue };
+            let layer = doc.layer(copy.layer).map_or("", |l| l.name.as_str());
+            let piece = (self.objs.iter())
+                .find(|(_, o)| matches!(o, Obj::Copy(i) if *i == over.to_string()))
+                .map_or_else(|| over.to_string(), |(name, _)| name.clone());
+            out.push(json!({
+                "line": line,
+                "warning": format!(
+                    "the fill of {name} is hidden under {piece}, whose layer {layer} is above its \
+                     own: end the line that fills it with `on {}` to have it on top",
+                    if layer.contains(' ') { format!("\"{layer}\"") } else { layer.to_owned() }
+                ),
+            }));
+        }
+        out
     }
 }

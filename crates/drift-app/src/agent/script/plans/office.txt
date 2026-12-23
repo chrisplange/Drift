@@ -1,6 +1,7 @@
 # Awkward joins: a deeper room beside a shorter one, partitions meeting a wall from both
 # sides at one place, and thin partitions on thick walls.
 scale 1:50
+layers plan
 let T = 250 mm
 let P = 100 mm
 room open 9 m x 5 m at 0,0 walls T fixed

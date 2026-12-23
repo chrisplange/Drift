@@ -90,6 +90,41 @@ on Walls                   # new geometry goes on Walls from here on
 A door or window goes on its wall's layer unless `on` says otherwise. The cut in the wall is
 always on the wall's.
 
+### A plan's layers
+
+```
+layers plan                # or layers plan aia
+```
+
+Makes the layers of a floor plan, and puts what follows on them by what it is. Nothing else changes, and
+no `on` is needed.
+
+| What | `layers plan` | `layers plan aia` | Line weight |
+|---|---|---|---|
+| Walls | Walls | A-WALL | 0.50 mm |
+| Doors | Doors | A-DOOR | 0.25 mm |
+| Windows | Windows | A-GLAZ | 0.25 mm |
+| Kitchen cabinets | Fixtures | A-FLOR-CASE | 0.18 mm |
+| Appliances, water heaters, furnaces | Fixtures | A-FLOR-APPL | 0.18 mm |
+| Plumbing fixtures | Fixtures | P-FIXT | 0.18 mm |
+| Furniture | Furniture | A-FURN | 0.18 mm |
+| Lights | Lighting | E-LITE | 0.18 mm |
+| Labels | Text | A-FLOR-IDEN | 0.25 mm |
+| Text | Text | A-ANNO-NOTE | 0.25 mm |
+| Grids (made with the first) | Grid | S-GRID | 0.18 mm |
+
+- The `aia` names follow the AIA's CAD Layer Guidelines. Editions differ, so check them against your office's own.
+- A layer the drawing already has by that name is used as it is.
+- It sorts what follows in that script only. Write it in each script that adds to the plan.
+- `on` still wins: at the end of a line for that line, or as a line of its own from there on, until
+  `layers plan` is said again (what isn't sorted then goes on the layer that was current before).
+- A wall that joins one already in the drawing goes on that one's layer, since walls on two layers have a line
+  between them. The result notes it, and any wall it is still parted from. Nothing new goes on a locked layer.
+- Lines, shapes, fills and blocks of your own stay on the current layer, which in a new drawing is beneath
+  the plan's. So a fill for a floor is under the furniture, and one to be seen on a table needs `on Furniture`: the result
+  warns about a fill that is hidden under a piece.
+  Dimensions have no layer in Drift.
+
 ### Rooms
 
 ```

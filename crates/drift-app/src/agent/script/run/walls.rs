@@ -227,10 +227,26 @@ impl Runner<'_> {
     }
 
     fn add_wall(&mut self, points: Vec<Value>, closed: bool, t: Value, side: &str) -> R<Value> {
-        let v = self.exec(
-            "add_walls",
-            json!({ "walls": [{ "points": points, "closed": closed, "thickness": t, "side": side }] }),
-        )?;
+        let with = self.walls_to_match(None);
+        let v = self.wall_with(points, closed, t, side, with)?;
+        self.matched(&v);
+        Ok(v)
+    }
+
+    /// Add a wall, on the layer of whichever of `with` it joins.
+    fn wall_with(
+        &mut self,
+        points: Vec<Value>,
+        closed: bool,
+        t: Value,
+        side: &str,
+        with: Option<Vec<String>>,
+    ) -> R<Value> {
+        let mut wall = json!({ "points": points, "closed": closed, "thickness": t, "side": side });
+        if let Some(with) = with {
+            wall["with_layer_of"] = json!(with);
+        }
+        let v = self.exec("add_walls", json!({ "walls": [wall] }))?;
         Ok(v["walls"][0].clone())
     }
 
@@ -435,7 +451,8 @@ impl Runner<'_> {
         } else {
             return Ok(());
         };
-        let v = self.add_wall(points, false, t, side)?;
+        let with = self.walls_to_match(Some(face.wall));
+        let v = self.wall_with(points, false, t, side, with)?;
         extra.push(wid(&v["id"])?);
         Ok(())
     }
@@ -876,7 +893,7 @@ impl Runner<'_> {
         let left = swing_in.unwrap_or(true) == on.left;
         o["swing"] = json!(if left { "left" } else { "right" });
         if self.layer_said {
-            o["layer"] = json!(self.doc().current_layer().to_string());
+            o["layer"] = json!(self.layer_arg(self.doc().current_layer()));
         }
         let v = self
             .exec("add_openings", json!({ "openings": [o] }))

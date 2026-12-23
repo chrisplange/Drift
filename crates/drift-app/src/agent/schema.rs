@@ -366,7 +366,7 @@ Lines within 3 degrees of level or plumb get horizontal/vertical relations (auto
                     "walls": { "type": "array", "items": { "type": "object", "properties": {
                         "points": { "type": "array", "items": point_ref() }, "closed": { "type": "boolean" },
                         "thickness": value(), "side": { "type": "string", "enum": ["centre", "left", "right"] },
-                        "layer": layer, "auto_relations": { "type": "boolean", "description": "Level or plumb relations for lines within 3 degrees (default true)" }
+                        "layer": layer, "with_layer_of": { "type": "array", "items": { "type": "string" }, "description": "Walls (w..): if the new one joins one of these, it goes on that one's layer instead, unless that is locked, so that no line parts them (`on_layer_of` in the result says which; `parted_from` those it joins on other layers)" }, "auto_relations": { "type": "boolean", "description": "Level or plumb relations for lines within 3 degrees (default true)" }
                     }, "required": ["points", "thickness"] } }
                 }),
                 &["walls"],

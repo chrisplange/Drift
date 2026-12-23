@@ -92,6 +92,27 @@ fn node_at(doc: &Document, p: DVec2) -> Option<EntityId> {
     node
 }
 
+/// Whether a wall to go through `at`, along `run`, joins one there is: at a point of either's
+/// centreline, or where the two cross.
+fn meets(doc: &Document, wall: &Wall, at: &[DVec2], run: &[Seg]) -> bool {
+    let Ok((segs, points, _)) = centreline(doc, wall) else {
+        return false;
+    };
+    let its: Vec<DVec2> = points.iter().filter_map(|p| doc.point(*p).ok()).collect();
+    let on = |p: &DVec2| its.iter().any(|q| same(*p, *q)) || segs.iter().any(|s| within(s, *p));
+    let across = |s: &Seg| wall.cross && segs.iter().any(|o| crossing(s, o));
+    at.iter().any(on) || (run.iter()).any(|s| its.iter().any(|q| within(s, *q)) || across(s))
+}
+
+/// Whether two straight segments cross between their ends.
+fn crossing(s: &Seg, o: &Seg) -> bool {
+    let (Seg::Line { a, b }, Seg::Line { a: c, b: d }) = (*s, *o) else {
+        return false;
+    };
+    let side = |p: DVec2, q: DVec2, r: DVec2| (q - p).perp_dot(r - p);
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
 /// Whether `p` is on a straight segment, between its ends.
 fn within(s: &Seg, p: DVec2) -> bool {
     let Seg::Line { a, b } = *s else {
@@ -205,7 +226,7 @@ fn add_wall(s: &mut Session, w: &Value) -> Result<(Value, usize), String> {
     )?;
     let side = justify(args::opt_str(w, "side")?)?;
     let doc = &s.editor.doc;
-    let layer = args::opt_layer(doc, w, "layer")?.unwrap_or(doc.current_layer());
+    let mut layer = args::opt_layer(doc, w, "layer")?.unwrap_or(doc.current_layer());
     // Where each point is: a place, or a point's (whose place it takes).
     let list = args::array(w, "points")?;
     let least = if closed { 3 } else { 2 };
@@ -233,6 +254,28 @@ fn add_wall(s: &mut Session, w: &Value) -> Result<(Value, usize), String> {
     }
     let next = |i: usize| (i + 1) % n;
     let sides = if closed { n } else { n - 1 };
+    // On the layer of a wall it joins, if that is one of those named and not locked.
+    let (mut matched, mut met) = (None, Vec::new());
+    if w.get("with_layer_of").is_some() {
+        let run: Vec<Seg> = (0..sides)
+            .map(|i| Seg::Line {
+                a: at[i],
+                b: at[next(i)],
+            })
+            .collect();
+        for v in args::array(w, "with_layer_of")? {
+            let other = wall_id(doc, v)?;
+            let Some(wall) = doc.wall(other).filter(|wall| meets(doc, wall, &at, &run)) else {
+                continue;
+            };
+            met.push((other, wall.layer));
+            if matched.is_none() && doc.layer(wall.layer).is_some_and(|l| !l.locked) {
+                layer = wall.layer;
+                matched = Some(other);
+            }
+        }
+    }
+    met.retain(|(_, on)| *on != layer);
     if (0..sides).any(|i| same(at[i], at[next(i)])) {
         return Err("two points in a row are in the same place".into());
     }
@@ -307,6 +350,13 @@ fn add_wall(s: &mut Session, w: &Value) -> Result<(Value, usize), String> {
     });
     if !joined.is_empty() {
         v["joined_at"] = json!(joined);
+    }
+    if let Some(other) = matched {
+        v["on_layer_of"] = json!(other.to_string());
+    }
+    if !met.is_empty() {
+        let ids: Vec<String> = met.iter().map(|(w, _)| w.to_string()).collect();
+        v["parted_from"] = json!(ids);
     }
     Ok((v, added))
 }

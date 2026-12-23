@@ -33,7 +33,7 @@ impl Runner<'_> {
             && self.rooms.contains(&of.root)
             && let Target::Area(outline) = self.resolve(of)?
         {
-            let layer = self.doc().current_layer().to_string();
+            let layer = self.layer_arg(self.doc().current_layer());
             self.labels.push(Waiting {
                 line,
                 of: of.clone(),

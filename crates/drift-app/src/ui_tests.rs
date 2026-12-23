@@ -11278,6 +11278,11 @@ fn drawing_rules_are_the_drawings_and_older_files_get_this_computers() {
     h.state_mut().show_drawing_settings = true;
     h.run();
     h.run();
+    // (Below the project and its revisions.)
+    h.get_by_label("Find closed areas on each layer separately")
+        .scroll_to_me();
+    h.run();
+    h.run();
     save_png("drift_ui_drawing_settings_rules.png", &mut h);
     h.get_by_label("Find closed areas on each layer separately")
         .click();

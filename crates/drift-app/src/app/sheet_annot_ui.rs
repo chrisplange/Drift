@@ -1298,7 +1298,7 @@ impl DriftApp {
     /// were last (in the box, or where it was typed on the sheet), in characters, with the
     /// spaces since trimmed off the note's end, which are put back up to the caret. With
     /// none (a note never typed in), the field goes at the end.
-    fn insert_field(
+    pub(crate) fn insert_field(
         ctx: &egui::Context,
         field: egui::Id,
         text: &mut String,

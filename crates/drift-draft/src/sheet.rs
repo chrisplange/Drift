@@ -728,6 +728,11 @@ pub fn sheet_token(
     })
 }
 
+/// Whether token `token` is a field that can be typed on the sheet.
+pub fn can_type_token(token: &str) -> bool {
+    template_field(token).is_some()
+}
+
 /// The field typing token `token` in place sets, if it can be typed.
 fn template_field(token: &str) -> Option<SheetField> {
     use SheetField as F;
@@ -1021,6 +1026,73 @@ fn draw_template_block(
                 }
             }
         }
+    }
+}
+
+/// The box `draw` takes in its block (mm from the block's bottom-left corner), for picking it
+/// in the template editor: a text's is the room it is fitted to, else what it reads with its
+/// tokens filled in by `fill`.
+pub fn template_item_bounds(draw: &TemplateDraw, fill: impl Fn(&str) -> String) -> Bounds {
+    if let Some((a, b)) = draw.corners() {
+        return Bounds {
+            min: a.min(b),
+            max: a.max(b),
+        };
+    }
+    match draw {
+        TemplateDraw::Text {
+            at,
+            height,
+            align,
+            look,
+            width,
+            text,
+        } => {
+            let w = width.filter(|w| *w > 0.0).unwrap_or_else(|| {
+                let mut text = fill(text);
+                if look.caps {
+                    text = text.to_uppercase();
+                }
+                // (An empty one still has somewhere to click.)
+                styled_width(&text, *height, style_of(look)).max(*height)
+            });
+            let x = match align {
+                TextAlign::Left => at.x,
+                TextAlign::Center => at.x - w / 2.0,
+                TextAlign::Right => at.x - w,
+            };
+            Bounds {
+                min: DVec2::new(x, at.y),
+                max: DVec2::new(x + w, at.y + height),
+            }
+        }
+        TemplateDraw::Field {
+            at,
+            label,
+            size,
+            width,
+            ..
+        } => Bounds {
+            min: *at,
+            max: DVec2::new(
+                at.x + width.max(*size),
+                at.y + size
+                    + if label.trim().is_empty() {
+                        0.0
+                    } else {
+                        2.5 + LABEL
+                    },
+            ),
+        },
+        TemplateDraw::Line { a, b, .. } => Bounds {
+            min: a.min(*b),
+            max: a.max(*b),
+        },
+        // (Boxes, above.)
+        _ => Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::ZERO,
+        },
     }
 }
 

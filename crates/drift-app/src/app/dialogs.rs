@@ -5,7 +5,7 @@ use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
 
 /// The windows Esc closes, by their egui ids, frontmost first when egui can't tell.
-const WINDOWS: [&str; 18] = [
+const WINDOWS: [&str; 19] = [
     "unrestored",
     "Licenses",
     "About Drift",
@@ -21,13 +21,14 @@ const WINDOWS: [&str; 18] = [
     "sketch_check",
     "distribute",
     "find_replace",
+    super::title_block_editor::EDITOR,
     "Drawing settings",
     "Sheet setup",
     "Preferences",
 ];
 
 /// Put the window with the title `id` in front of the others (it may be open behind one).
-fn bring_to_front(ctx: &egui::Context, id: &str) {
+pub(crate) fn bring_to_front(ctx: &egui::Context, id: &str) {
     ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new(id)));
 }
 
@@ -109,6 +110,7 @@ impl DriftApp {
             "distribute" => self.drawing.distribute.is_open(),
             "find_replace" => self.drawing.find.is_open(),
             "Drawing settings" => self.show_drawing_settings,
+            super::title_block_editor::EDITOR => self.drawing.title_block_editor.is_some(),
             "Sheet setup" => self.show_sheet_setup,
             "Preferences" => self.show_settings,
             _ => false,
@@ -133,6 +135,10 @@ impl DriftApp {
             "distribute" => self.drawing.distribute.close(),
             "find_replace" => self.drawing.find.close(),
             "Drawing settings" => self.show_drawing_settings = false,
+            super::title_block_editor::EDITOR => {
+                // (With changes made, it asks first.)
+                self.drawing.title_block_editor.take_if(|e| e.may_close());
+            }
             "Sheet setup" => self.show_sheet_setup = false,
             "Preferences" => self.show_settings = false,
             _ => {}
@@ -229,6 +235,7 @@ impl DriftApp {
         self.settings_window(ctx);
         self.drawing_settings_window(ctx);
         self.sheet_setup_window(ctx);
+        self.title_block_editor_window(ctx);
         self.relation_pie(ctx);
         self.selection_filter_pie(ctx);
         self.snap_pie(ctx);

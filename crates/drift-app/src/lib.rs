@@ -466,6 +466,8 @@ struct Drawing {
     pdf_left_out: std::collections::BTreeSet<drift_core::SheetId>,
     /// The output dialog choosing the sheets for a PDF or print, while open.
     output_dialog: Option<app::sheets_ui::Output>,
+    /// The title block template editor, while open.
+    title_block_editor: Option<app::title_block_editor::TitleBlockEditor>,
     /// The model view picked in the Views list or on the canvas (its crop shows grips).
     picked_view: Option<drift_core::ViewId>,
     /// The Sheets panel's Views list: its filter, and the views picked in it.

@@ -9,7 +9,23 @@ use drift_core::{Sheet, TitleBlockTemplate};
 use crate::*;
 
 impl DriftApp {
-    /// The row under the title block menu: Load…, Save…, and On every sheet.
+    /// Save `t` as a `.drifttb` file, with the drawing's logo.
+    pub(crate) fn save_title_block_file(&mut self, t: &TitleBlockTemplate) {
+        let logo = self.drawing.editor.doc.logo();
+        let text = drift_io::title_blocks::save_title_block(t, Some(logo));
+        let stem = match t.name.trim() {
+            "" => "Title block",
+            n => n,
+        };
+        let name = format!("{stem}.{}", drift_io::title_blocks::TITLE_BLOCK_EXTENSION);
+        self.files.export(
+            &name,
+            crate::app::sheets_ui::TITLE_BLOCK_FILE,
+            text.into_bytes(),
+        );
+    }
+
+    /// The row under the title block menu: Edit…, Load…, Save…, and On every sheet.
     pub(crate) fn title_block_template_row(&mut self, ui: &mut egui::Ui, sheet: &mut Sheet) {
         let project = self.drawing.editor.doc.project().clone();
         let savable = drift_draft::sheet::builtin_template(sheet, &project);
@@ -24,8 +40,12 @@ impl DriftApp {
                 .sheets()
                 .any(|(_, s)| s.template() != Some(&**t))
         });
-        let (mut load, mut save, mut every) = (false, false, false);
+        let (mut edit, mut load, mut save, mut every) = (false, false, false, false);
         theme::row(ui, "Template", |ui| {
+            edit = ui
+                .add_enabled(savable.is_some(), egui::Button::new("Edit…"))
+                .on_hover_text("Change this sheet's title block: its border, layout and fields")
+                .clicked();
             load = ui
                 .button("Load…")
                 .on_hover_text(
@@ -46,22 +66,14 @@ impl DriftApp {
                     .on_hover_text("Draw every sheet's title block with this template")
                     .clicked();
         });
+        if let (true, Some(id)) = (edit, self.current_sheet()) {
+            self.edit_title_block(ui.ctx(), id);
+        }
         if load {
             self.pick_file(crate::app::document::Picking::TitleBlock);
         }
         if let (true, Some(t)) = (save, savable) {
-            let logo = self.drawing.editor.doc.logo();
-            let text = drift_io::title_blocks::save_title_block(&t, Some(logo));
-            let stem = match t.name.trim() {
-                "" => "Title block",
-                n => n,
-            };
-            let name = format!("{stem}.{}", drift_io::title_blocks::TITLE_BLOCK_EXTENSION);
-            self.files.export(
-                &name,
-                crate::app::sheets_ui::TITLE_BLOCK_FILE,
-                text.into_bytes(),
-            );
+            self.save_title_block_file(&t);
         }
         if let (true, Some(t)) = (every, template) {
             sheet.set_template(Some(t.clone()));

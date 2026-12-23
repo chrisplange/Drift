@@ -129,6 +129,8 @@ mod solve_motion;
 mod stacking;
 /// Text sizes in in, mm or pt (#645).
 mod text_size_units;
+/// The title block template editor (#846).
+mod title_block_editor;
 /// The types table: a block's types edited, pasted and replaced (#610).
 mod types_table;
 /// The update notice and Preferences → General → Updates.

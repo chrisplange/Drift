@@ -226,8 +226,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.variables().count(), VARIABLES, "{}", at("variables"));
         let plain_fills = doc.fills().filter(|(id, _)| !walls.fills.contains_key(id));
         assert_eq!(plain_fills.count(), FILLS, "{}", at("fills"));
+        // (53) Marks in the model.
+        let marks: Vec<Annotation> = doc
+            .annotations()
+            .skip(ANNOTATIONS)
+            .filter(|(_, a)| matches!(a, Annotation::Grid { .. }))
+            .map(|(_, a)| a.clone())
+            .collect();
+        if version >= 53 {
+            assert_eq!(marks, fixture_marks(&doc), "{}", at("marks"));
+        }
         assert_eq!(
-            doc.annotations().count(),
+            doc.annotations().count() - marks.len(),
             ANNOTATIONS + linked,
             "{}",
             at("annotations")
@@ -977,6 +987,24 @@ fn write_current_fixture() {
     assert_eq!(doc, fixture_drawing());
 }
 
+/// The marks in the model (53): the line of the door's swing as a grid line, one bubble set
+/// aside.
+fn fixture_marks(doc: &Document) -> Vec<Annotation> {
+    let (line, _) = doc
+        .iter()
+        .find(|(_, e)| {
+            matches!(e.kind, drift_core::EntityKind::Line { .. })
+                && e.style == drift_core::LineKind::Construction
+        })
+        .expect("the door's line");
+    vec![Annotation::Grid {
+        line,
+        name: "A".into(),
+        heads: [true, true],
+        shift: [0.0, 6.5],
+    }]
+}
+
 fn fixture_rules() -> DrawingRules {
     DrawingRules {
         regions_by_layer: true,
@@ -1638,6 +1666,10 @@ fn fixture_drawing() -> Document {
     let port = doc.tie_viewport(id, 0);
     for cloud in fixture_clouds(port, first) {
         doc.add_sheet_annotation(id, cloud).unwrap();
+    }
+    // (53, last again) Marks in the model.
+    for mark in fixture_marks(&doc) {
+        doc.add_annotation(mark).unwrap();
     }
     // (54) And a linked view of what is drawn above.
     add_linked_view(&mut doc);

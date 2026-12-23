@@ -187,7 +187,8 @@ pub const EXTENSION: &str = "drift";
 /// line or a block) and tables on it (`"type": "table"`: typed, or a sheet index, a revision
 /// list or a view list, which are worked out from the drawing), a sheet that tables don't
 /// list (`"listed": false`), revision clouds on it (`"type": "cloud"`) with the drawing's
-/// revisions (`issues`) they are for and the `issue` a sheet's row is of, and a sheet's `order` (what it draws over what, once arranged).
+/// revisions (`issues`) they are for and the `issue` a sheet's row is of, and a sheet's `order` (what it draws over what, once arranged);
+/// and marks in the model: grid lines (`"type": "grid"` in `annotations`: a line's name and bubbles).
 /// Breaking: `reader` is 53 too; 54 = linked views: `linked_views` (where a view's source is
 /// looked at from, where it is drawn, and its range) and `links` (a source and the guide that
 /// follows it). Breaking: `reader` is 54 too.

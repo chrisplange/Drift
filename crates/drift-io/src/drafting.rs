@@ -529,6 +529,21 @@ pub(crate) enum AnnotationRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<String>,
     },
+    /// A grid line's name and bubbles (v53).
+    Grid {
+        id: String,
+        line: String,
+        name: String,
+        /// Whether there is a bubble past the line's first end and its second.
+        heads: [bool; 2],
+        /// How far each bubble is set to one side (paper mm).
+        #[serde(default, skip_serializing_if = "no_shift")]
+        shift: [f64; 2],
+    },
+}
+
+fn no_shift(shift: &[f64; 2]) -> bool {
+    *shift == [0.0; 2]
 }
 
 pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationRecord {
@@ -618,6 +633,18 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             label: label.clone(),
             sheet: sheet.clone(),
             view: view.map(|v| v.to_string()),
+        },
+        Annotation::Grid {
+            line,
+            name,
+            heads,
+            shift,
+        } => AnnotationRecord::Grid {
+            id,
+            line: line.to_string(),
+            name: name.clone(),
+            heads: *heads,
+            shift: *shift,
         },
     }
 }
@@ -804,6 +831,28 @@ pub(crate) fn parse_annotation(
                     label,
                     sheet,
                     view,
+                },
+            )
+        }
+        AnnotationRecord::Grid {
+            id,
+            line,
+            name,
+            heads,
+            shift,
+        } => {
+            // (That it is a line is checked as it goes in the drawing.)
+            let line = parse_id(&line)?;
+            if !shift.iter().all(|s| s.abs() <= drift_core::GRID_SHIFT_MAX) {
+                return Err(LoadError::InvalidField { id, field: "shift" });
+            }
+            (
+                id,
+                Annotation::Grid {
+                    line,
+                    name,
+                    heads,
+                    shift,
                 },
             )
         }

@@ -56,9 +56,9 @@ pub use document::{
 };
 pub use drafting::{
     Anchor, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DimNote, DraftStyle, Fill,
-    FillId, FillKind, FillStyle, Hatch, LabelSpot, LastShape, Leader, LeaderEnd, LeaderShape,
-    MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Shown, Standard, StyleOverride,
-    Tolerance,
+    FillId, FillKind, FillStyle, GRID_SHIFT_MAX, Hatch, LabelSpot, LastShape, Leader, LeaderEnd,
+    LeaderShape, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Shown, Standard,
+    StyleOverride, Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::DVec2;

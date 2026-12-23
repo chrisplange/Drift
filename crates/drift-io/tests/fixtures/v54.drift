@@ -212,7 +212,8 @@
   "annotations": [
     {"type":"note","id":"n9","text":"Oak floor","at":[2500.0,3400.0],"leaders":[{"to":{"at":[2100.0,1500.0]}}]},
     {"type":"centre_mark","id":"n10","curve":"e10"},
-    {"type":"elevation","id":"n50","at":[7000.0,-1000.0],"angle":90.0,"label":"1"}
+    {"type":"grid","id":"n50","line":"e15","name":"A","heads":[true,true],"shift":[0.0,6.5]},
+    {"type":"elevation","id":"n51","at":[7000.0,-1000.0],"angle":90.0,"label":"1"}
   ],
   "views": [
     {"id":"w12","name":"Plan","scale":50.0,"center":[2100.0,1500.0],"size":[5200.0,4000.0]},
@@ -280,7 +281,7 @@
     {"id":"x10","source":["e121"],"side":"right","distance":25.0,"curves":{"e121.0":"e130"}}
   ],
   "linked_views": [
-    {"id":"z11","from":{"at":[7000.0,-1000.0],"along":[1.0,0.0]},"to":{"at":[7000.0,-9000.0],"along":[1.0,0.0]},"reach":[-500.0,3000.0],"mark":"n50","near":0.0,"depth":5000.0,"crop":[-500.0,9000.0],"auto":true}
+    {"id":"z11","from":{"at":[7000.0,-1000.0],"along":[1.0,0.0]},"to":{"at":[7000.0,-9000.0],"along":[1.0,0.0]},"reach":[-500.0,3000.0],"mark":"n51","near":0.0,"depth":5000.0,"crop":[-500.0,9000.0],"auto":true}
   ],
   "links": [
     {"id":"y12","view":"z11","source":"point:e1","guide":["e139","e137","e138"]},

@@ -93,6 +93,21 @@ caption** style; see [The drafting style](#the-drafting-style)), and which way i
 (a section's **Direction** has **Flip**, to look the other way, and **Swap ends**; an
 elevation's **Facing** has an angle and →, ↑, ←, ↓ buttons). Drag a mark to move it whole.
 
+### Grid lines
+
+1. Choose **Grid line** (in the **Section mark** flyout, or the **Annotate** menu) and click
+   where the line starts and where it ends. Its bubble goes where you click last.
+2. Draw the next one: it is named on from the last that runs the same way (A, B, C…). The
+   first line across them starts at 1.
+3. Pick a bubble to change its name or to give the other end one in the **Inspector**. Drag a
+   bubble to the side to make room for its neighbor.
+
+A grid line is a center line, so you can snap to it and dimension from it. To name lines you
+already have, pick them and click **Make grid line** in the Inspector.
+
+**Annotate → Grid system…** draws a whole grid at once. Type the spaces between the lines each
+way, with a repeated one as `3 @ 6000`.
+
 ### Marks linked to views
 
 A mark can point at a view of the model, the way a Revit section points at its section

@@ -993,7 +993,7 @@ impl SelectTool {
             || direction.length() <= 1e-9
             || !grab.instances.is_empty()
             || !grab.slides.is_empty()
-            || !grab.riders.is_empty()
+            || !grab.riders.only_names()
         {
             return false;
         }

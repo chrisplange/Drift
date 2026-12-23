@@ -192,7 +192,8 @@
   ],
   "annotations": [
     {"type":"note","id":"n9","text":"Oak floor","at":[2500.0,3400.0],"leaders":[{"to":{"at":[2100.0,1500.0]}}]},
-    {"type":"centre_mark","id":"n10","curve":"e10"}
+    {"type":"centre_mark","id":"n10","curve":"e10"},
+    {"type":"grid","id":"n50","line":"e15","name":"A","heads":[true,true],"shift":[0.0,6.5]}
   ],
   "views": [
     {"id":"w12","name":"Plan","scale":50.0,"center":[2100.0,1500.0],"size":[5200.0,4000.0]},

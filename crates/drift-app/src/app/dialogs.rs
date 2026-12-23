@@ -46,6 +46,7 @@ impl DriftApp {
             || self.drawing.confirm_delete_sheet.is_some()
             || self.drawing.confirm_delete_block.is_some()
             || self.pending_import.is_some()
+            || self.pending_model.is_some()
             || self.dropped.is_some()
             || self.lossy_save_open()
             || self.files.picker_open()
@@ -228,6 +229,7 @@ impl DriftApp {
     pub(crate) fn dialogs(&mut self, ctx: &egui::Context) {
         self.drop_dialog(ctx);
         self.import_dialog(ctx);
+        self.model_dialog(ctx);
         self.start_panel(ctx);
         self.about_window(ctx);
         self.report_window(ctx);

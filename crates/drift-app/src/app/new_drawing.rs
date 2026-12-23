@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use drift_core::{Document, TitleBlockTemplate, Units};
+use drift_io::model::Angle;
 
 /// Which units new drawings start in ("metric" or "imperial").
 const KEY_UNITS: &str = "drift.new_units";
@@ -12,6 +13,8 @@ const KEY_UNITS: &str = "drift.new_units";
 const KEY_LOGO: &str = "drift.default_logo";
 /// The title block template new sheets start with, as a `.drifttb` file ("" for none).
 const KEY_TITLE_BLOCK: &str = "drift.default_title_block";
+/// How views from a 3D model are laid out ("third" or "first" angle).
+const KEY_PROJECTION: &str = "drift.projection";
 
 /// The units a new drawing starts in: millimetres, or architectural feet and inches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,51 +90,20 @@ impl NewUnits {
             .map(|v| Self::from_locale(&v))
     }
 
-    /// Windows: `reg query "HKCU\Control Panel\International"`, for `iMeasure` (0 metric, 1
-    /// US) or else `LocaleName`.
+    /// Windows: the Region setting's `iMeasure` (0 metric, 1 US) or else its `LocaleName`.
     #[cfg(windows)]
     fn by_system() -> Option<Self> {
-        use std::os::windows::process::CommandExt as _;
-        // Without a console window flashing up.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // Windows' own reg.exe, not whichever `reg` comes first on the search path.
-        let reg = std::path::PathBuf::from(
-            std::env::var_os("SystemRoot")
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| r"C:\Windows".into()),
-        )
-        .join("System32")
-        .join("reg.exe");
-        let query = |name: &str| {
-            std::process::Command::new(&reg)
-                .args(["query", r"HKCU\Control Panel\International", "/v", name])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| reg_value(&String::from_utf8_lossy(&o.stdout), name))
-        };
-        query("iMeasure")
+        system_setting("iMeasure")
             .and_then(|v| from_imeasure(&v))
-            .or_else(|| query("LocaleName").map(|v| Self::from_locale(&v)))
+            .or_else(|| system_setting("LocaleName").map(|v| Self::from_locale(&v)))
     }
 
-    /// macOS: `defaults read -g AppleMeasurementUnits` (Inches or Centimeters), or else
-    /// `AppleLocale`.
+    /// macOS: `AppleMeasurementUnits` (Inches or Centimeters), or else `AppleLocale`.
     #[cfg(target_os = "macos")]
     fn by_system() -> Option<Self> {
-        let read = |name: &str| {
-            std::process::Command::new("defaults")
-                .args(["read", "-g", name])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-                .filter(|v| !v.is_empty())
-        };
-        read("AppleMeasurementUnits")
+        system_setting("AppleMeasurementUnits")
             .and_then(|v| from_apple_units(&v))
-            .or_else(|| read("AppleLocale").map(|v| Self::from_locale(&v)))
+            .or_else(|| system_setting("AppleLocale").map(|v| Self::from_locale(&v)))
     }
 
     /// Elsewhere the locale's environment variables say (the browser has none: metric).
@@ -139,6 +111,83 @@ impl NewUnits {
     fn by_system() -> Option<Self> {
         None
     }
+}
+
+/// One of Windows' regional settings: `reg query "HKCU\Control Panel\International"`.
+#[cfg(windows)]
+fn system_setting(name: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt as _;
+    // Without a console window flashing up.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Windows' own reg.exe, not whichever `reg` comes first on the search path.
+    let reg = std::path::PathBuf::from(
+        std::env::var_os("SystemRoot")
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| r"C:\Windows".into()),
+    )
+    .join("System32")
+    .join("reg.exe");
+    std::process::Command::new(&reg)
+        .args(["query", r"HKCU\Control Panel\International", "/v", name])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| reg_value(&String::from_utf8_lossy(&o.stdout), name))
+}
+
+/// One of macOS's global settings: `defaults read -g`.
+#[cfg(target_os = "macos")]
+fn system_setting(name: &str) -> Option<String> {
+    std::process::Command::new("defaults")
+        .args(["read", "-g", name])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// The system's locale (`en-US`, `de_DE.UTF-8`), if it says.
+fn system_locale() -> Option<String> {
+    #[cfg(windows)]
+    let system = system_setting("LocaleName");
+    #[cfg(target_os = "macos")]
+    let system = system_setting("AppleLocale");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let system: Option<String> = None;
+    system.or_else(|| {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .find(|v| !v.trim().is_empty())
+    })
+}
+
+/// The projection angle drawings are made in where `locale` is from: third in North America,
+/// Japan, Australia and the like, first in the rest of the world, third where it names no place.
+fn projection_of(locale: &str) -> Angle {
+    let locale = locale.trim().to_ascii_lowercase().replace('-', "_");
+    let tag = locale.split(['.', '@']).next().unwrap_or_default();
+    // (After the language, and a script if there is one: `zh_hant_tw`.)
+    let place = tag.split('_').skip(1).find(|p| p.len() == 2);
+    match place {
+        None | Some("us" | "ca" | "mx" | "jp" | "kr" | "tw" | "au" | "nz" | "ph") => Angle::Third,
+        Some(_) => Angle::First,
+    }
+}
+
+fn angle_key(angle: Angle) -> &'static str {
+    match angle {
+        Angle::Third => "third",
+        Angle::First => "first",
+    }
+}
+
+fn parse_angle(text: &str) -> Option<Angle> {
+    [Angle::Third, Angle::First]
+        .into_iter()
+        .find(|a| angle_key(*a) == text)
 }
 
 /// The value of `name` in `reg query` output (a line `    name    REG_SZ    value`).
@@ -184,6 +233,8 @@ pub(crate) struct NewDrawing {
     /// The title block template new sheets start with: the last one loaded into a drawing,
     /// or picked in Preferences. `None`: the built-in modern strip.
     pub(crate) title_block: Option<Arc<TitleBlockTemplate>>,
+    /// How views from a 3D model are laid out: as they last were, or as set in Preferences.
+    pub(crate) projection: Angle,
     /// The logos chosen for drawings, newest last, and those whose choice was undone: undo
     /// and redo of the choice take the default back and forth with it.
     chosen: Vec<LogoChoice>,
@@ -213,10 +264,22 @@ impl NewDrawing {
             .get_string(KEY_TITLE_BLOCK)
             .and_then(|text| drift_io::title_blocks::load_title_block(&text).ok())
             .map(|(t, _)| Arc::new(t));
+        // (Tests start in third angle, whatever machine they run on.)
+        let projection = storage
+            .get_string(KEY_PROJECTION)
+            .and_then(|v| parse_angle(&v))
+            .or_else(|| {
+                (!cfg!(test))
+                    .then(system_locale)
+                    .flatten()
+                    .map(|l| projection_of(&l))
+            })
+            .unwrap_or_default();
         Self {
             units,
             logo,
             title_block,
+            projection,
             ..Self::default()
         }
     }
@@ -264,6 +327,7 @@ impl NewDrawing {
     pub(crate) fn save(&self, storage: &mut dyn eframe::Storage) {
         storage.set_string(KEY_UNITS, self.units.key().into());
         storage.set_string(KEY_LOGO, self.logo.clone());
+        storage.set_string(KEY_PROJECTION, angle_key(self.projection).into());
         let title_block = self
             .title_block
             .as_deref()
@@ -335,6 +399,28 @@ impl crate::DriftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_projection_angle_follows_the_region() {
+        for name in [
+            "en_US.UTF-8",
+            "en-CA",
+            "ja_JP",
+            "zh-Hant-TW",
+            "C",
+            "POSIX",
+            "en",
+            "",
+        ] {
+            assert_eq!(projection_of(name), Angle::Third, "{name}");
+        }
+        for name in ["en-GB", "de_DE.UTF-8", "zh-Hans-CN", "fr_FR@euro"] {
+            assert_eq!(projection_of(name), Angle::First, "{name}");
+        }
+        for angle in [Angle::Third, Angle::First] {
+            assert_eq!(parse_angle(angle_key(angle)), Some(angle));
+        }
+    }
 
     #[test]
     fn us_locales_are_imperial() {

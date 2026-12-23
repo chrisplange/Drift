@@ -40,6 +40,7 @@ pub(crate) mod mark_ui;
 pub(crate) mod mark_views;
 pub(crate) mod match_props;
 mod measure_ui;
+pub(crate) mod model_ui;
 pub(crate) mod new_drawing;
 pub(crate) mod note_ui;
 pub(crate) mod nudge;

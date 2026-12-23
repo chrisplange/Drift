@@ -252,11 +252,20 @@ impl DriftApp {
     /// Where dimensions and notes go on the canvas `map`: at print size for the drawing
     /// scale, or at a fixed size (View → Annotations at Print Size).
     pub(crate) fn anno_space(&self, map: &ScreenMap) -> annotations::AnnoSpace {
-        annotations::AnnoSpace::canvas(
+        let mut space = annotations::AnnoSpace::canvas(
             map,
             self.drawing.editor.doc.draft_style().scale,
             self.print_annotations,
-        )
+        );
+        // Inside a view, its crop.
+        let entered = self.drawing.view.entered_view.as_ref();
+        space.window = entered
+            .and_then(|e| self.drawing.editor.doc.view(e.view))
+            .map(|v| annotations::Window {
+                crop: v.crop(),
+                round: v.is_round(),
+            });
+        space
     }
 
     /// Whether the drawing's dimensions and notes, at print size, would be too small to read

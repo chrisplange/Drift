@@ -372,6 +372,61 @@ pub fn centre_segments(doc: &Document, a: &Annotation) -> Vec<(DVec2, DVec2)> {
     }
 }
 
+/// Where a grid line ends as `space` shows it, for its bubbles. Where the view's crop would cut
+/// a bubble off, the line stops short of there, so that the bubble (on its elbow, if it has
+/// one) is just inside the crop; the line runs no further. An end without a bubble is as it
+/// is, and so is one whose bubble has no place on the line inside the crop. `None` for other
+/// annotations.
+pub fn grid_ends(
+    doc: &Document,
+    a: &Annotation,
+    style: &DraftStyle,
+    space: &AnnoSpace,
+) -> Option<[DVec2; 2]> {
+    let Annotation::Grid {
+        line, heads, shift, ..
+    } = a
+    else {
+        return None;
+    };
+    let (p, q) = line_ends(doc, *line)?;
+    let whole = [p, q];
+    let Some(window) = space.window else {
+        return Some(whole);
+    };
+    // World mm to a layout point, and to a paper mm.
+    let point = 1.0 / space.map.camera.scale;
+    let paper = f64::from(PT_PER_MM) * point;
+    let r = f64::from(flag_radius(space.style(style).text)) * point;
+    let along = (q - p).normalize_or_zero();
+    let mut at = [0.0, 1.0];
+    for (k, out) in [(0, -along), (1, along)] {
+        if !heads[k] {
+            continue;
+        }
+        let side = shift[k] * paper;
+        let reach = f64::from(crate::flags::bubble_reach(side.abs() as f32, r as f32));
+        let bubble = out * reach + along.perp() * side;
+        if window.holds(whole[k] + bubble, r) {
+            continue;
+        }
+        if let Some((first, last)) = window.run(p + bubble, q + bubble, r) {
+            at[k] = if k == 0 { first } else { last };
+        }
+    }
+    // (No room for both: neither moves.)
+    if at[0] >= at[1] {
+        return Some(whole);
+    }
+    Some([0, 1].map(|k| {
+        if at[k] == k as f64 {
+            whole[k]
+        } else {
+            p + (q - p) * at[k]
+        }
+    }))
+}
+
 /// GPU items for every centre mark and centre line.
 pub fn centre_items(
     doc: &Document,
@@ -1045,7 +1100,8 @@ pub fn layout_annotations(
                 shift,
             } => {
                 // (With its line hidden, there is nothing to name.)
-                let Some((p, q)) = line_ends(doc, *line).filter(|_| doc.is_visible(*line)) else {
+                let ends = grid_ends(doc, a, &style, space).filter(|_| doc.is_visible(*line));
+                let Some([p, q]) = ends else {
                     continue;
                 };
                 let (sp, sq) = (s(p), s(q));

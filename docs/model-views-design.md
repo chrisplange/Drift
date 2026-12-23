@@ -80,7 +80,8 @@ a part filed askew.
 - Time for one view, release build, 4-core cloud machine: under 10 ms at 3,000 triangles,
   0.05 to 0.12 s at 47,160. Layers cost little: 300 finned plates (1.8 million triangles) take 1 to 5 s a
   view.
-- Finding the faces and where each is seen, once as the pointer first goes over the preview: 8 ms for
+- Finding the faces and where each is seen, as the pointer first goes over the preview (the second
+  half of it again after each change): 8 ms for
   the bracket, 1.3 s for 500,000 triangles in ten views (which take 5 s to draw).
 
 ## What it doesn't do

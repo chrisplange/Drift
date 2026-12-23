@@ -7,8 +7,8 @@
 //!
 //! Check types draws the block, from its sketch, with every one of its types, every set of
 //! values copies have of their own, the block as drawn, and each limited value at its least
-//! and its most (and at every step between, where there are few enough), and both corners of
-//! the range together. It lists what breaks a limit and what can't be drawn: a relation
+//! and its most (and at every step between, where there are few enough), both corners of
+//! the range together, and each yes/no value ticked and not. It lists what breaks a limit and what can't be drawn: a relation
 //! that can't hold, a curve that collapses, or a shape that turns inside out.
 
 use drift_core::{OutOfLimits, ValueLimits};
@@ -193,6 +193,20 @@ fn trials(
         for (x, what) in at {
             out.push((what, None, [(*v, literal(*v, x))].into()));
         }
+    }
+    // Each yes/no value both ways (#820): one a dimension is worked out from can fail too.
+    for (v, _) in plain.iter().filter(|(v, _)| kind_of(**v) == Kind::YesNo) {
+        let name = sketch.variable(*v).map_or("", |x| x.name.as_str());
+        out.push((
+            format!("{name} ticked"),
+            None,
+            [(*v, "1".to_owned())].into(),
+        ));
+        out.push((
+            format!("{name} not ticked"),
+            None,
+            [(*v, "0".to_owned())].into(),
+        ));
     }
     // Every limited value at its least together, and at its most.
     if limited.len() > 1 {

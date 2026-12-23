@@ -56,18 +56,37 @@ pub struct BlockItem {
     /// Drawn beneath the block's fills, which hide it where they cover it (a chair tucked
     /// under a table top). Such a curve bounds none of them.
     pub under: bool,
+    /// Left out of what a copy draws: a yes/no value of the block hides it (#820). It keeps
+    /// its place among the block's curves, and isn't drawn, picked, snapped to, printed or
+    /// exported, and bounds no fill.
+    pub hidden: bool,
+}
+
+/// When a curve or fill of a parametric block is shown: while a yes/no variable of the
+/// block's sketch says yes (`is`), or while it says no (#820).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownWhen {
+    pub variable: VariableId,
+    pub is: bool,
+}
+
+impl ShownWhen {
+    /// Whether it shows what it is on, when its variable's value is `value`.
+    pub fn shows(&self, value: f64) -> bool {
+        crate::units::is_yes(value) == self.is
+    }
 }
 
 impl BlockItem {
     /// The curves as the block's fills find their areas among them, curve for curve: those
     /// drawn [`under`](Self::under) the fills when `under` (where the fills that are
-    /// [under](Fill::under) too find theirs), else the rest. The others are left out (as
-    /// points, which bound nothing).
+    /// [under](Fill::under) too find theirs), else the rest. The others, and the
+    /// [hidden](Self::hidden) ones, are left out (as points, which bound nothing).
     pub fn outlines(items: &[BlockItem], under: bool) -> Vec<Shape> {
         items
             .iter()
             .map(|item| {
-                if item.under == under {
+                if item.under == under && !item.hidden {
                     item.shape
                 } else {
                     Shape::Point(DVec2::ZERO)
@@ -280,7 +299,7 @@ impl Block {
     /// The extent of the block drawn with `set`, in its own coordinates.
     pub fn bounds_of(&self, set: u32) -> crate::Bounds {
         let mut b = crate::Bounds::EMPTY;
-        for item in self.drawn(set).0 {
+        for item in self.drawn(set).0.iter().filter(|i| !i.hidden) {
             let s = item.shape.bounds();
             b.include(s.min);
             b.include(s.max);
@@ -371,7 +390,7 @@ impl Block {
     /// The block's extent in its own coordinates.
     pub fn bounds(&self) -> crate::Bounds {
         let mut b = crate::Bounds::EMPTY;
-        for item in &self.items {
+        for item in self.items.iter().filter(|i| !i.hidden) {
             let s = item.shape.bounds();
             b.include(s.min);
             b.include(s.max);
@@ -823,6 +842,7 @@ mod tests {
             name: "Chair".into(),
             items: vec![BlockItem {
                 under: false,
+                hidden: false,
                 shape: Shape::Line {
                     a: DVec2::new(-200.0, 0.0),
                     b: DVec2::new(200.0, 0.0),

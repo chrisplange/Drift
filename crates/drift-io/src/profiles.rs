@@ -236,7 +236,7 @@ fn loops(block: &Block) -> Vec<Loop> {
     let mut loops: Vec<(usize, Loop)> = Vec::new();
     let mut open: Vec<(usize, Chain)> = Vec::new();
     for (i, item) in block.items.iter().enumerate() {
-        if item.style != LineKind::Solid {
+        if item.style != LineKind::Solid || item.hidden {
             continue;
         }
         let cubics = item.shape.cubics(MAX_STEP);
@@ -385,6 +385,7 @@ mod tests {
 
     fn solid(shape: Shape) -> BlockItem {
         BlockItem {
+            hidden: false,
             under: false,
             shape,
             style: LineKind::Solid,

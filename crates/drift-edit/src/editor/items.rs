@@ -397,7 +397,7 @@ impl Editor {
             Emphasis::Normal
         };
         let mut out = Vec::new();
-        for item in self.doc.instance_items(id) {
+        for item in self.doc.instance_shown(id) {
             if matches!(item.shape, Shape::Point(_)) {
                 continue;
             }

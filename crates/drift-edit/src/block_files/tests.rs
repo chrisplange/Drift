@@ -344,3 +344,63 @@ fn the_library_as_files_is_the_library() {
         }
     }
 }
+
+/// #820: a block's yes/no value, what it shows and a type with it unticked go to a file and
+/// come back: saved and reopened, and inserted into another drawing.
+#[test]
+fn a_yes_no_value_goes_to_a_file_and_back() {
+    let mut from = editor(true);
+    let mut door = rectangle(&mut from, v(0.0, 0.0), 600.0, 400.0);
+    from.doc.begin();
+    let c = from.doc.add_point(v(500.0, 200.0));
+    let knob = from.doc.add_circle(c, 30.0).unwrap();
+    from.commit("Knob");
+    from.selection = [knob].into();
+    from.show_picked_by_new("Knob", true).unwrap();
+    door.push(knob);
+    from.selection = door.into_iter().collect();
+    let copy = from.make_block("Door").unwrap();
+    let block = from.doc.instance(copy).unwrap().block;
+    let value = from.copy_values()[0].variable;
+    from.add_type(block, "Plain", &[(value, "no".into())].into())
+        .unwrap();
+    from.set_copy_value(value, "no").unwrap();
+    let circles = |ed: &Editor, copy: InstanceId| {
+        ed.doc
+            .instance_shown(copy)
+            .iter()
+            .filter(|i| matches!(i.shape, Shape::Circle { .. }))
+            .count()
+    };
+    assert_eq!(circles(&from, copy), 0);
+
+    // Saved and opened again: the drawing is the same, its copy still without its knob.
+    let text = drift_io::save(&from.doc, &Default::default());
+    let (opened, _) = drift_io::load(&text).unwrap();
+    assert_eq!(opened.block(block), from.doc.block(block));
+    assert_eq!(opened.instance_shown(copy).len(), 4);
+
+    // Save block as, then Insert block from file into another drawing.
+    let set = from.doc.instance(copy).unwrap().set;
+    let file = through_a_file(&block_drawing(&from.doc, block, set).unwrap(), "Door");
+    let mut ed = editor(true);
+    let (id, set) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    ed.place_instance(id, v(0.0, 0.0), 0.0, false);
+    let placed = *ed.selected_instances.iter().next().unwrap();
+    let mut i = *ed.doc.instance(placed).unwrap();
+    i.set = set;
+    ed.doc.begin();
+    ed.doc.set_instance(placed, i).unwrap();
+    ed.commit("As the file shows it");
+    assert_eq!(circles(&ed, placed), 0, "as the copy that was saved");
+    let values = ed.copy_values();
+    assert_eq!(
+        (values[0].name.as_str(), values[0].kind),
+        ("Knob", Kind::YesNo)
+    );
+    ed.set_copy_value(values[0].variable, "yes").unwrap();
+    assert_eq!(circles(&ed, placed), 1);
+    let plain = ed.doc.block(id).unwrap().type_named("Plain").unwrap();
+    ed.set_copy_type(Some(plain)).unwrap();
+    assert_eq!(circles(&ed, placed), 0);
+}

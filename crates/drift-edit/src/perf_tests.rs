@@ -868,6 +868,7 @@ fn heavy_document() -> Document {
     for b in 0..20 {
         let items = (0..2_000)
             .map(|k| BlockItem {
+                hidden: false,
                 under: false,
                 shape: Shape::Line {
                     a: v(k as f64, b as f64),
@@ -1652,6 +1653,7 @@ fn perf_items_and_copy_hover() {
         .map(|k| {
             let (x, y) = ((k % 20) as f64 * 50.0, (k / 20) as f64 * 50.0);
             BlockItem {
+                hidden: false,
                 under: false,
                 shape: drift_core::Shape::Line {
                     a: v(x, y),

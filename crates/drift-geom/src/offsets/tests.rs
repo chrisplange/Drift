@@ -557,3 +557,140 @@ fn pieces_are_never_solver_unknowns() {
             .is_ok()
     );
 }
+
+// ----- Source curves with no length -----------------------------------------------------------
+
+fn all_finite(p: &[OffsetPiece]) -> bool {
+    p.iter().all(|piece| {
+        [false, true]
+            .into_iter()
+            .all(|last| piece_end(&piece.shape, piece.forward, last).is_finite())
+            && match piece.shape {
+                Shape::Bezier { p } => p.iter().all(|q| q.is_finite()),
+                _ => true,
+            }
+    })
+}
+
+/// A line squeezed to nothing has no direction to be offset from. It gave NaN, which was saved
+/// as `null` in a file that then wouldn't open.
+#[test]
+fn a_line_with_no_length_is_refused_wherever_it_is_in_the_chain() {
+    let corners = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)];
+    for closed in [false, true] {
+        for onto in 0..3 {
+            let mut doc = Document::default();
+            let ids = polyline(&mut doc, &corners, closed);
+            let Some(EntityKind::Line { b, .. }) = doc.get(ids[onto]).map(|e| e.kind) else {
+                panic!("a line")
+            };
+            // (Exactly, and within rounding: either way it points nowhere in particular.)
+            for miss in [0.0, 1e-300, 1e-11] {
+                doc.set_point(b, corners[onto] + v(0.0, miss)).unwrap();
+                let (chain, is_closed) = chain_through(&doc, ids[0]);
+                assert_eq!((chain.len(), is_closed), (ids.len(), closed));
+                for d in [5.0, -5.0] {
+                    assert_eq!(
+                        pieces(&doc, &chain, closed, d),
+                        Err(OffsetError::Degenerate),
+                        "closed {closed}, line {onto}, {miss} long, offset {d}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A short line is still a line, far from the origin too.
+#[test]
+fn a_line_a_micron_long_still_offsets() {
+    for from in [v(0.0, 0.0), v(1e6, -1e6)] {
+        let mut doc = Document::default();
+        let ids = polyline(&mut doc, &[from, from + v(1e-3, 0.0)], false);
+        let (chain, closed) = chain_through(&doc, ids[0]);
+        let p = pieces(&doc, &chain, closed, 5.0).unwrap();
+        let end = piece_end(&p[0].shape, p[0].forward, false);
+        assert!(end.distance(from + v(0.0, 5.0)) < 1e-6, "{end}");
+    }
+}
+
+#[test]
+fn a_source_line_with_no_length_keeps_what_the_offset_had_and_says_why() {
+    let mut doc = Document::default();
+    let ids = polyline(
+        &mut doc,
+        &[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0)],
+        false,
+    );
+    let x = doc
+        .add_offset(Offset::new(ids.clone(), Side::Left, 5.0))
+        .unwrap();
+    assert!(regenerate(&mut doc).notices.is_empty());
+    let was = offset_of(&doc, x);
+    let Some(EntityKind::Line { b, .. }) = doc.get(ids[1]).map(|e| e.kind) else {
+        panic!("a line")
+    };
+    doc.set_point(b, v(100.0, 0.0)).unwrap();
+    let r = regenerate(&mut doc);
+    assert_eq!(r.notices.len(), 1, "{r:?}");
+    assert!(r.notices[0].contains("too short"), "{r:?}");
+    assert_eq!(offset_of(&doc, x), was);
+    assert_eq!(doc.first_non_finite(), None);
+    // Given its length back, it follows again.
+    doc.set_point(b, v(100.0, 80.0)).unwrap();
+    assert!(regenerate(&mut doc).notices.is_empty());
+    let (_, end) = line_ends(
+        &doc,
+        offset_of(&doc, x).made.curves[&PieceKey::Of { of: ids[1], n: 0 }],
+    );
+    assert!(close(end, v(95.0, 80.0)), "{end}");
+}
+
+/// The other kinds, squeezed to nothing in a chain between two lines: refused or made, never
+/// with a point that isn't a number.
+#[test]
+fn no_curve_with_no_length_gives_a_point_that_is_not_a_number() {
+    // Which of the curve's points are put on its start, and what is made.
+    for squeezed in 0..8u32 {
+        for kind in 0..3 {
+            for d in [5.0, -5.0] {
+                let mut doc = Document::default();
+                let p = [v(0.0, 0.0), v(100.0, 0.0), v(120.0, 20.0), v(120.0, 90.0)]
+                    .map(|p| doc.add_point(p));
+                let first = doc.add_line(p[0], p[1]).unwrap();
+                let others: Vec<EntityId> = match kind {
+                    0 => {
+                        let c = doc.add_point(v(100.0, 20.0));
+                        doc.add_arc(c, p[1], p[2]).unwrap();
+                        vec![c]
+                    }
+                    1 => {
+                        let c = [v(110.0, 0.0), v(120.0, 10.0)].map(|p| doc.add_point(p));
+                        doc.add_bezier(p[1], c[0], c[1], p[2]).unwrap();
+                        c.to_vec()
+                    }
+                    _ => {
+                        let c = [v(100.0, 20.0), v(120.0, 20.0), v(100.0, 40.0)]
+                            .map(|p| doc.add_point(p));
+                        doc.add_ellipse_arc(c[0], c[1], c[2], p[1], p[2]).unwrap();
+                        c.to_vec()
+                    }
+                };
+                doc.add_line(p[2], p[3]).unwrap();
+                for (k, q) in std::iter::once(p[2]).chain(others).enumerate() {
+                    if squeezed & (1 << k) != 0 {
+                        doc.set_point(q, v(100.0, 0.0)).unwrap();
+                    }
+                }
+                let (chain, closed) = chain_through(&doc, first);
+                assert_eq!(chain.len(), 3);
+                if let Ok(p) = pieces(&doc, &chain, closed, d) {
+                    assert!(
+                        all_finite(&p),
+                        "kind {kind}, squeezed {squeezed:b}, {d}: {p:?}"
+                    );
+                }
+            }
+        }
+    }
+}

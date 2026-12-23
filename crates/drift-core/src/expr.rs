@@ -995,7 +995,7 @@ pub fn to_kind(q: Quantity, kind: Kind, default: LengthFormat) -> Result<f64, Ex
         (Kind::Length, d) if d.is_none() => Ok(q.value * default.mm_per_unit()),
         (Kind::Angle, d) if d == Dim::ANGLE => Ok(q.value),
         (Kind::Angle, d) if d.is_none() => Ok(q.value),
-        (Kind::Number, d) if d.is_none() => Ok(q.value),
+        (Kind::Number | Kind::YesNo, d) if d.is_none() => Ok(q.value),
         (kind, d) => err(format!("expected {}, got {}", kind.dim().name(), d.name())),
     }
 }
@@ -1005,7 +1005,7 @@ pub fn from_kind(value: f64, kind: Kind) -> Quantity {
     match kind {
         Kind::Length => Quantity::length(value),
         Kind::Angle => Quantity::angle(value),
-        Kind::Number => Quantity::number(value),
+        Kind::Number | Kind::YesNo => Quantity::number(value),
     }
 }
 
@@ -1029,6 +1029,17 @@ pub fn evaluate_input(
     vars: &Lookup<'_>,
 ) -> Result<Evaluated, ExprError> {
     let text = text.trim();
+    // A yes/no value typed as a word is kept as 1 or 0.
+    let text = match crate::units::yes_no_word(text) {
+        Some(yes) if kind == Kind::YesNo => {
+            if yes {
+                "1"
+            } else {
+                "0"
+            }
+        }
+        _ => text,
+    };
     let expr = parse(text)?;
     let (q, coerced) = expr.eval_recording(vars, default)?;
     let value = to_kind(q, kind, default)?;
@@ -1036,7 +1047,7 @@ pub fn evaluate_input(
     let unit = match kind {
         Kind::Length => default.symbol(),
         Kind::Angle => "deg",
-        Kind::Number => "",
+        Kind::Number | Kind::YesNo => "",
     };
     let text = if q.dim.is_none() && !unit.is_empty() {
         if expr.is_bare_number() {

@@ -754,6 +754,48 @@ fn dragging_an_end_point_onto_another_joins_them() {
     assert_eq!(points(&ed.doc), 4);
 }
 
+/// A line's end dropped on its other end, a corner of an offset chain: the offset had a point
+/// that wasn't a number, and the drawing couldn't be saved.
+#[test]
+fn an_end_dropped_on_the_corner_of_an_offset_chain_leaves_only_numbers() {
+    for merge in [true, false] {
+        let mut ed = Editor::default();
+        let mut line = LineTool::default();
+        for at in [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 50.0)] {
+            click(&mut ed, &mut line, at);
+        }
+        line.handle(Input::Finish, &mut ed);
+        let first = ed
+            .doc
+            .iter()
+            .find(|(_, e)| matches!(e.kind, EntityKind::Line { .. }))
+            .map(|(id, _)| id)
+            .unwrap();
+        ed.offset(first, 5.0, v(50.0, 5.0)).unwrap();
+
+        let mut sel = SelectTool::default();
+        let m = Modifiers::default();
+        let at = |ed: &Editor, sel: &SelectTool, y: f64| {
+            let mut p = ptr(ed, sel, v(100.0, y));
+            p.merge = merge;
+            p
+        };
+        let grab = at(&ed, &sel, 50.0);
+        sel.handle(Input::DragStart(grab, m), &mut ed);
+        for y in [30.0, 10.0, 0.0] {
+            let to = at(&ed, &sel, y);
+            sel.handle(Input::Drag(to), &mut ed);
+        }
+        let drop = at(&ed, &sel, 0.0);
+        sel.handle(Input::DragEnd(drop, m), &mut ed);
+        let squeezed = ed.doc.iter().any(
+            |(id, _)| matches!(ed.doc.shape(id), Some(drift_core::Shape::Line { a, b }) if a == b),
+        );
+        assert!(squeezed, "merge {merge}: the end went onto the corner");
+        assert_eq!(ed.doc.first_non_finite(), None, "merge {merge}");
+    }
+}
+
 /// A guide's end dropped on another line's end stays where it is, joined to nothing, and the
 /// other line's end dropped on it joins it (PR #725's review: the drop's merge, outside any
 /// solve, put the guide's end at the other line's).
@@ -6296,6 +6338,7 @@ fn copies_of_blocks_offer_snap_points() {
     let mut ed = Editor::default();
     // A table: a 20 × 10 top with a round sink, placed at (100, 50) turned a quarter turn.
     let line = |a: DVec2, b: DVec2| BlockItem {
+        hidden: false,
         under: false,
         shape: Shape::Line { a, b },
         style: drift_core::LineKind::Solid,
@@ -6312,6 +6355,7 @@ fn copies_of_blocks_offer_snap_points() {
             line(v(20.0, 10.0), v(0.0, 10.0)),
             line(v(0.0, 10.0), v(0.0, 0.0)),
             BlockItem {
+                hidden: false,
                 under: false,
                 shape: Shape::Circle {
                     center: v(14.0, 5.0),

@@ -24,6 +24,7 @@ type PickKey = (SheetPick, usize, Option<SheetAnnotationId>, Views);
 /// Paste for an empty one). They mean something only on a sheet: the model's Paste leaves
 /// them be.
 pub(crate) const COPIED_DIMENSION: &str = "Drift sheet dimension";
+pub(crate) const COPIED_LINE: &str = "Drift sheet line";
 pub(crate) const COPIED_VIEW: &str = "Drift sheet view";
 
 /// Annotations picked besides the one thing the Inspector shows, with what that was when
@@ -100,7 +101,7 @@ pub(crate) fn label_now(
             SheetShape::Dimension(d) => {
                 Some(l.space.default_offset(doc, &d.constraint) / l.space.world_per_paper)
             }
-            SheetShape::Note(_) => None,
+            SheetShape::Note(_) | SheetShape::Line(_) => None,
         },
         _ => None,
     }
@@ -243,7 +244,7 @@ impl DriftApp {
                 SheetAnnotation::Note { .. } => note_views(sheet, a)
                     .is_some_and(|through| through.iter().all(|i| views.contains(i)))
                     .then_some(*id),
-                SheetAnnotation::Dimension { .. } => None,
+                SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => None,
             }
         }));
         ids.into_iter()
@@ -400,7 +401,7 @@ impl DriftApp {
         let now = ctx.input(|i| i.time);
         let Some((copies, (id, views, ids))) = self.sheet_copies(ctx).zip(self.copied_from_sheet())
         else {
-            let text = "Pick views, notes or dimensions on the sheet to copy";
+            let text = "Pick views, notes, dimensions or lines on the sheet to copy";
             self.set_status(text.into(), false, now);
             return;
         };
@@ -415,8 +416,17 @@ impl DriftApp {
                 },
             )
             .collect();
+        let lines_only = !ids.is_empty()
+            && ids.iter().all(|a| {
+                matches!(
+                    self.drawing.editor.doc.sheet_annotation(id, *a),
+                    Some(SheetAnnotation::Line { .. })
+                )
+            });
         let text = if !words.is_empty() {
             words.join("\n")
+        } else if lines_only && copies.views() == 0 {
+            COPIED_LINE.to_owned()
         } else if copies.annotations() > 0 {
             COPIED_DIMENSION.to_owned()
         } else {
@@ -465,7 +475,7 @@ impl DriftApp {
     pub(crate) fn duplicate_on_sheet(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let Some(copies) = self.sheet_copies(ctx) else {
-            let text = "Pick views, notes or dimensions on the sheet to duplicate";
+            let text = "Pick views, notes, dimensions or lines on the sheet to duplicate";
             self.set_status(text.into(), false, now);
             return;
         };
@@ -522,7 +532,7 @@ impl DriftApp {
                 .iter()
                 .filter_map(|a| {
                     let id = SheetAnnotationId(0);
-                    sheet_notes::layout_sheet_annotation(&painter, &on, &map, id, a)?.text_rect()
+                    sheet_notes::layout_sheet_annotation(&painter, &on, &map, id, a)?.pick_rect()
                 })
                 .map(|r| {
                     let at = map.to_world(r.center());

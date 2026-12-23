@@ -72,8 +72,8 @@ pub struct FittedCopies {
 }
 
 /// `a` moved whole by `by` (paper mm), as part of a group: a note with its leaders' paper
-/// tips (one through a view stays on what it points at), or a dimension's label (from
-/// `label_now` if it hasn't been placed).
+/// tips (one through a view stays on what it points at), a dimension's label (from
+/// `label_now` if it hasn't been placed), or a line drawn on the paper.
 pub fn moved_whole(a: &SheetAnnotation, by: DVec2, label_now: Option<DVec2>) -> SheetAnnotation {
     let mut a = crate::sheet_annotations::moved(a, by, label_now);
     if let SheetAnnotation::Note { leaders, .. } = &mut a {
@@ -95,6 +95,7 @@ pub(crate) fn with_ports(mut a: SheetAnnotation, f: &dyn Fn(PortId) -> PortId) -
             }
         }
         SheetAnnotation::Dimension { port, .. } => *port = f(*port),
+        SheetAnnotation::Line { .. } => {}
     }
     a
 }
@@ -112,6 +113,8 @@ pub fn annotations_of_views(sheet: &Sheet, views: &[usize]) -> Vec<SheetAnnotati
                 !leaders.is_empty() && leaders.iter().all(|l| l.port.is_some_and(among))
             }
             SheetAnnotation::Dimension { port, .. } => among(*port),
+            // (Drawn on the paper: the sheet's.)
+            SheetAnnotation::Line { .. } => false,
         })
         .map(|(id, _)| *id)
         .collect()
@@ -150,7 +153,7 @@ impl Editor {
                     .iter()
                     .map(|l| self.doc.sheet_leader_tip(s, l))
                     .collect(),
-                SheetAnnotation::Dimension { .. } => Vec::new(),
+                SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => Vec::new(),
             })
             .collect();
         let copies = SheetCopies {
@@ -275,6 +278,7 @@ impl Editor {
                     }
                     Some(a)
                 }
+                SheetAnnotation::Line { .. } => Some(moved_whole(a, by, None)),
             })
             .collect();
         let left = copies.items.len() - items.len();

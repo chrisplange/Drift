@@ -175,9 +175,15 @@ fn kind_name(picked: &[(SheetAnnotationId, SheetAnnotation)]) -> &'static str {
         .iter()
         .filter(|(_, a)| matches!(a, SheetAnnotation::Note { .. }))
         .count();
+    let lines = picked
+        .iter()
+        .filter(|(_, a)| matches!(a, SheetAnnotation::Line { .. }))
+        .count();
     if notes == picked.len() {
         "sheet notes"
-    } else if notes == 0 {
+    } else if lines == picked.len() {
+        "sheet lines"
+    } else if notes + lines == 0 {
         "sheet dimensions"
     } else {
         "sheet annotations"
@@ -268,7 +274,7 @@ impl DriftApp {
             .iter()
             .filter_map(|(_, a)| match a {
                 SheetAnnotation::Note { style, .. } => Some(*style),
-                SheetAnnotation::Dimension { .. } => None,
+                SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => None,
             })
             .collect();
         let notes = styles.len() == picked.len();
@@ -279,7 +285,7 @@ impl DriftApp {
                 .iter()
                 .flat_map(|(_, a)| match a {
                     SheetAnnotation::Note { leaders, .. } => leaders.as_slice(),
-                    SheetAnnotation::Dimension { .. } => &[],
+                    SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => &[],
                 })
                 .map(|l| l.leader.end)
                 .collect();
@@ -311,7 +317,7 @@ impl DriftApp {
                     matches!(measure, drift_core::Constraint::Angle { .. }),
                     &note.tolerance,
                 )),
-                SheetAnnotation::Note { .. } => None,
+                SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
             })
             .collect();
         let dimensions = measured.len() == picked.len();
@@ -340,24 +346,56 @@ impl DriftApp {
                 label = TYPED_TOLERANCES;
             }
         }
-        let own: Vec<StyleOverride> = picked.iter().map(|(_, a)| a.look()).collect();
-        let change = style_rows(
-            ui,
-            &StyleRows {
-                drawing: draft,
-                own: &own,
-                text_height: dimensions,
-                arrows: !notes,
-                numbers: dimensions,
-                extension: dimensions,
-                unit: units.text_size_unit(),
-            },
-        );
+        // Lines: their pen and heads, while every one picked is a line.
+        let lines = picked
+            .iter()
+            .all(|(_, a)| matches!(a, SheetAnnotation::Line { .. }));
+        if lines {
+            label = "Edit sheet lines";
+            let open = picked
+                .iter()
+                .any(|(_, a)| matches!(a, SheetAnnotation::Line { shape, .. } if shape.is_open()));
+            let mut rows: Vec<_> = after
+                .iter_mut()
+                .filter_map(|(_, a)| match a {
+                    SheetAnnotation::Line { pen, ends, .. } => Some((pen, ends)),
+                    _ => None,
+                })
+                .collect();
+            let dark = ui.visuals().dark_mode;
+            crate::app::sheet_draw::line_rows(ui, open, &mut rows, dark);
+        }
+        // (A line has no drafting style of its own: its pen is all it has.)
+        let own: Vec<StyleOverride> = picked
+            .iter()
+            .filter(|(_, a)| !matches!(a, SheetAnnotation::Line { .. }))
+            .map(|(_, a)| a.look())
+            .collect();
+        let change = if lines {
+            crate::app::drafting_ui::StyleChange {
+                edit: None,
+                open_settings: false,
+            }
+        } else {
+            style_rows(
+                ui,
+                &StyleRows {
+                    drawing: draft,
+                    own: &own,
+                    text_height: dimensions,
+                    arrows: !notes,
+                    numbers: dimensions,
+                    extension: dimensions,
+                    unit: units.text_size_unit(),
+                },
+            )
+        };
         if let Some(edit) = &change.edit {
             for (_, a) in &mut after {
                 match a {
                     SheetAnnotation::Note { look, .. }
                     | SheetAnnotation::Dimension { look, .. } => edit(look),
+                    SheetAnnotation::Line { .. } => {}
                 }
             }
         }

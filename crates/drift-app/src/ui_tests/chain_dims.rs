@@ -400,7 +400,7 @@ fn links(h: &Harness<'_, DriftApp>, p: &Plan) -> Vec<(f64, f64, drift_core::DimN
                 let value = drift_solver::measure(doc, measure)?;
                 Some((at.x, value, at.y, note.clone()))
             }
-            SheetAnnotation::Note { .. } => None,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
         })
         .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -709,7 +709,7 @@ fn a_sheet_radius_switches_to_a_diameter() {
         let layouts = h.state().sheet_layouts(&h.ctx, doc.sheet(p.sheet).unwrap());
         let text = match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
             crate::sheet_notes::SheetShape::Dimension(d) => d.label.plain(),
-            crate::sheet_notes::SheetShape::Note(_) => panic!("a dimension"),
+            _ => panic!("a dimension"),
         };
         (*measure, *label, text)
     };
@@ -1085,7 +1085,7 @@ fn a_sheet_diameter_of_a_circle_the_model_drives_by_its_radius_still_opens_its_v
         let layouts = h.state().sheet_layouts(&h.ctx, doc.sheet(p.sheet).unwrap());
         match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
             crate::sheet_notes::SheetShape::Dimension(d) => d.text_rect.center(),
-            crate::sheet_notes::SheetShape::Note(_) => panic!("a dimension"),
+            _ => panic!("a dimension"),
         }
     };
     h.ctx
@@ -1104,4 +1104,54 @@ fn a_sheet_diameter_of_a_circle_the_model_drives_by_its_radius_still_opens_its_v
     h.run();
     let open = h.state().drawing.dimension_edit.as_ref().map(|e| e.id);
     assert_eq!(open, Some(driving));
+}
+
+/// A chain taking clicks says so in the status bar for as long as it does (the message at
+/// the foot of the sheet goes after a moment), and nothing is painted over the paper for it.
+#[test]
+fn the_status_bar_says_a_chain_is_taking_clicks() {
+    use crate::app::dim_chain::{ADD_HINT, REMOVE_HINT};
+    let Some((mut h, _, _, ids)) = sheet_chain(&[400.0, 700.0]) else {
+        return;
+    };
+    let resting = "Drag a view to move it";
+    h.state_mut().pick_sheet_annotation(Some(ids[0]));
+    h.run();
+    assert!(h.query_by_label_contains(resting).is_some());
+    for (command, step) in [
+        (Command::AddChainPoint, ADD_HINT),
+        (Command::RemoveChainPoint, REMOVE_HINT),
+    ] {
+        run_command(&mut h, command);
+        // With the message of the moment gone, the status bar still says it.
+        h.state_mut().status = None;
+        h.run();
+        h.run();
+        assert!(h.state().drawing.view.sheet_chain_aim.is_some());
+        assert_eq!(h.state().sheet_step_hint().as_deref(), Some(step));
+        assert!(h.query_by_label_contains(step).is_some(), "{step}");
+        assert!(h.query_by_label_contains(resting).is_none());
+        h.key_press(Key::Escape);
+        h.run();
+        h.run();
+        assert!(h.state().drawing.view.sheet_chain_aim.is_none());
+        assert!(h.query_by_label_contains(step).is_none(), "{step}");
+        assert!(h.query_by_label_contains(resting).is_some());
+    }
+    assert!(ADD_HINT.starts_with("Click a point in the view to add it to the chain"));
+    // A tool taken up meanwhile gets the clicks, so its step is the one said.
+    run_command(&mut h, Command::AddChainPoint);
+    h.state_mut().status = None;
+    h.run();
+    assert!(h.query_by_label_contains(ADD_HINT).is_some());
+    let sheet = h.state().current_sheet().expect("the sheet");
+    h.state_mut()
+        .start_paper_draw(sheet, crate::app::sheet_draw::PaperTool::Line);
+    h.run();
+    h.run();
+    assert!(
+        h.query_by_label_contains("Line: click where it starts")
+            .is_some()
+    );
+    assert!(h.query_by_label_contains(ADD_HINT).is_none());
 }

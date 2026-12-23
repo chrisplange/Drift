@@ -461,8 +461,50 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         }
         // (From 45 the sheet has a dimension and a note of its own, and its viewport an id.)
         let own: usize = doc.sheets().map(|(_, s)| s.annotations.len()).sum();
+        // (From 52 linework drawn on the paper too: a matchline, a circle and an arc.)
+        let lines: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| s.annotations.values())
+            .filter_map(|a| match a {
+                drift_core::SheetAnnotation::Line { shape, pen, ends } => Some((shape, pen, ends)),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            own,
+            lines.len(),
+            if version >= 52 { 3 } else { 0 },
+            "{}",
+            at("lines on the sheet")
+        );
+        if let Some((shape, pen, ends)) = lines.first() {
+            assert_eq!(
+                **shape,
+                drift_core::PaperShape::Polyline {
+                    points: vec![
+                        DVec2::new(40.0, 60.0),
+                        DVec2::new(40.0, 250.0),
+                        DVec2::new(60.0, 250.0)
+                    ],
+                    closed: false,
+                },
+                "{}",
+                at("matchline")
+            );
+            assert_eq!(
+                (pen.weight, pen.line_type, pen.color),
+                (LineWeight(70), drift_core::LineType::Phantom, None),
+                "{}",
+                at("matchline's pen")
+            );
+            assert_eq!(
+                **ends,
+                [drift_core::LeaderEnd::None, drift_core::LeaderEnd::Arrow],
+                "{}",
+                at("matchline's heads")
+            );
+        }
+        assert_eq!(
+            own - lines.len(),
             if version >= 45 { 2 } else { 0 },
             "{}",
             at("sheet annotations")
@@ -1604,6 +1646,52 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
         },
     )
     .unwrap();
+    // (52) Linework on the paper: a heavy phantom matchline with an arrowhead at its far
+    // end, a dashed red circle, and a quarter arc with a dot at its start.
+    use drift_core::{LineType, PaperPen, PaperShape};
+    for (shape, pen, ends) in [
+        (
+            PaperShape::Polyline {
+                points: vec![
+                    DVec2::new(40.0, 60.0),
+                    DVec2::new(40.0, 250.0),
+                    DVec2::new(60.0, 250.0),
+                ],
+                closed: false,
+            },
+            PaperPen {
+                weight: LineWeight(70),
+                line_type: LineType::Phantom,
+                color: None,
+            },
+            [LeaderEnd::None, LeaderEnd::Arrow],
+        ),
+        (
+            PaperShape::Circle {
+                center: DVec2::new(320.0, 90.0),
+                radius: 12.5,
+            },
+            PaperPen {
+                line_type: LineType::Dashed,
+                color: Some(Rgb([0xc0, 0x20, 0x20])),
+                ..PaperPen::default()
+            },
+            [LeaderEnd::None; 2],
+        ),
+        (
+            PaperShape::Arc {
+                center: DVec2::new(100.0, 40.0),
+                radius: 20.0,
+                from: 0.0,
+                to: 1.5,
+            },
+            PaperPen::default(),
+            [LeaderEnd::Dot, LeaderEnd::None],
+        ),
+    ] {
+        doc.add_sheet_annotation(sheet, SheetAnnotation::Line { shape, pen, ends })
+            .unwrap();
+    }
 }
 
 /// Offsets (44.1): a 400 × 300 rectangle offset 50 outward, its distance dimension shown,

@@ -115,6 +115,7 @@ pub(super) fn text_of(h: &Harness<'_, DriftApp>, sheet: SheetId, id: SheetAnnota
     match &l.shape {
         crate::sheet_notes::SheetShape::Dimension(d) => d.text_rect.center(),
         crate::sheet_notes::SheetShape::Note(n) => n.text.as_ref().expect("text").rect.center(),
+        crate::sheet_notes::SheetShape::Line(l) => l.bounds().center(),
     }
 }
 
@@ -344,15 +345,20 @@ fn a_sheet_note_is_picked_dragged_and_deleted_and_an_empty_one_is_not_left_behin
 }
 
 #[test]
-fn in_the_model_the_tools_are_the_models_and_a_drawing_tool_leaves_the_sheet() {
+fn in_the_model_the_tools_are_the_models_and_a_drawing_tool_stays_on_the_sheet() {
     let Some((mut h, p)) = on_sheet() else { return };
-    // A drawing tool goes back to the model, as it always did.
-    h.state_mut().set_tool(ToolKind::Line);
-    h.run();
-    assert!(!h.state().drawing.view.sheet_preview);
+    // A drawing tool picked on a sheet never leaves it: Line draws on the paper, and one
+    // with nothing to draw there (Polygon) is not taken.
+    let ctx = h.ctx.clone();
+    for kind in [ToolKind::Line, ToolKind::Polygon] {
+        h.state_mut()
+            .run_command(&ctx, crate::commands::Command::Tool(kind));
+        h.run();
+        assert!(h.state().drawing.view.sheet_preview, "{kind:?}");
+        assert_eq!(h.state().tool.kind(), ToolKind::Select, "{kind:?}");
+    }
+    assert!(status(&h).contains("works in the model"), "{}", status(&h));
     // The Note tool picked on the sheet, then the Model tab: it is the model's tool there.
-    h.state_mut().show_sheet(Some(p.sheet));
-    h.run();
     h.state_mut().set_tool(ToolKind::Note);
     h.run();
     assert!(h.state().drawing.view.sheet_preview);
@@ -388,7 +394,7 @@ fn tied(h: &Harness<'_, DriftApp>, sheet: SheetId) -> (usize, usize) {
         .iter()
         .map(|(_, a)| match a {
             SheetAnnotation::Note { leaders, .. } => leaders.len(),
-            SheetAnnotation::Dimension { .. } => 0,
+            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => 0,
         })
         .sum();
     (dimensions, leaders)
@@ -822,7 +828,7 @@ fn two_notes_placed_without_typing_leave_no_empty_note_for_undo() {
         .iter()
         .map(|(_, a)| match a {
             SheetAnnotation::Note { text, .. } => text.clone(),
-            SheetAnnotation::Dimension { .. } => String::new(),
+            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => String::new(),
         })
         .collect();
     assert_eq!(
@@ -2423,7 +2429,7 @@ fn dimensions_on(
         .into_iter()
         .filter_map(|(_, a)| match a {
             SheetAnnotation::Dimension { port, label, .. } => Some((port, label)),
-            SheetAnnotation::Note { .. } => None,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
         })
         .collect()
 }

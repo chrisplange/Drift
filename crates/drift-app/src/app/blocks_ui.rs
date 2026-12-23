@@ -209,6 +209,9 @@ impl DriftApp {
 
     /// Pick a type of a block to place: the Place block tool, with copies that show it.
     pub(crate) fn start_placing_type(&mut self, block: BlockId, set: u32) {
+        if self.model_tool_refused_on_sheet(ToolKind::Block) {
+            return;
+        }
         self.drawing.editor.place_block = Some(block);
         self.drawing.editor.place_set = set;
         self.set_tool(ToolKind::Block);
@@ -241,6 +244,9 @@ impl DriftApp {
 
     /// Make a block of the selection: first pick its base point (Enter keeps the centre).
     pub(crate) fn start_make_block(&mut self, name: &str) {
+        if self.model_tool_refused_on_sheet(ToolKind::BasePoint) {
+            return;
+        }
         match self.drawing.editor.check_make_block(name) {
             Ok(()) => {
                 self.set_tool(ToolKind::BasePoint);
@@ -255,6 +261,9 @@ impl DriftApp {
 
     /// Set the base point of `copy`'s block: pick it on that copy (Enter: the centre).
     pub(crate) fn start_set_base_point(&mut self, copy: drift_core::InstanceId) {
+        if self.model_tool_refused_on_sheet(ToolKind::BasePoint) {
+            return;
+        }
         self.set_tool(ToolKind::BasePoint);
         self.drawing.editor.base_point_pick = Some(drift_edit::blocks::BasePointPick::Block(copy));
         self.status_next = Some(

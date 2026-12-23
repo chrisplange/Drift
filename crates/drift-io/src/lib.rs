@@ -6,8 +6,8 @@
 //! ```json
 //! {
 //!   "format": "drift",
-//!   "version": 51,
-//!   "reader": 50,
+//!   "version": 52,
+//!   "reader": 52,
 //!   "meta": {"title":"Bracket","units":"mm","generator":"Drift 0.1.0"},
 //!   "display": {"length":"architectural","fraction":16},
 //!   "variables": [
@@ -173,7 +173,10 @@ pub const EXTENSION: &str = "drift";
 /// show or hide part of a parametric block (#820): a variable's `kind` can be `yes_no`,
 /// `shown_when` says which curves a yes/no variable shows in a block made of them (a block's
 /// sketch has it; a block's fill has its own `shown_when`), and a block's curve or fill that
-/// a set of values hides is `hidden`. Breaking: `reader` is 52 too.
+/// a set of values hides is `hidden`; and a sheet's `annotations` can be linework drawn on
+/// the paper (`"type": "line"`: a polyline, a circle or an arc in paper mm, with a weight, a
+/// line type, a colour and a head at each end). Breaking: `reader` is 52 too (see
+/// [`READER_VERSION`]).
 pub const FORMAT_VERSION: u32 = 52;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
@@ -197,11 +200,12 @@ pub const FORMAT_VERSION: u32 = 52;
 /// copies (#485): a 48 reader refuses a dimension on an id that is no entity; 50 = dimensions
 /// on a block copy's box points and insertion point (#485): a 49 reader refuses a
 /// `block_points` record with a `spot` it doesn't know, or with no `curve`; 52 = yes/no
-/// values that show or hide part of a block (#820). A 51 reader would draw, pick and export
-/// every `hidden` curve, read a `yes_no` variable as a length, and write a block's sketch
-/// again without its `shown_when` when the block is edited: the block would then show
-/// everything in every copy, with nothing to tell. An addition that can't survive an older
-/// build's edits is breaking, so a 51 reader refuses the file.
+/// values that show or hide part of a block (#820), and linework on a sheet. A 51 reader
+/// would draw, pick and export every `hidden` curve, read a `yes_no` variable as a length,
+/// and write a block's sketch again without its `shown_when` when the block is edited: the
+/// block would then show everything in every copy, with nothing to tell. An addition that
+/// can't survive an older build's edits is breaking, so a 51 reader refuses the file. It
+/// also refuses a kind of sheet annotation it doesn't know (`"type": "line"`).
 pub const READER_VERSION: u32 = 52;
 const FORMAT_TAG: &str = "drift";
 
@@ -2864,8 +2868,9 @@ pub fn migrate(value: serde_json::Value) -> Result<serde_json::Value, LoadError>
     // v2 → v26 only added optional fields, sections and constraint types: nothing to convert
     // here (a sheet's own views, from before v27, are made model views as the file is read).
     // v42 → v43 added the `fix_x` and `fix_y` relation types: nothing to convert (nor
-    // v45 → v46, which added `radial_gap`; nor v51 → v52, yes/no values: a block from
-    // before has none, and hides nothing).
+    // v45 → v46, which added `radial_gap`; nor v51 → v52, yes/no values and linework among a
+    // sheet's annotations: a block from before has no such values and hides nothing, and no
+    // older file has a `"type": "line"`).
     value["version"] = FORMAT_VERSION.into();
     Ok(value)
 }
@@ -3598,9 +3603,9 @@ mod tests {
         // file; and a 47 build would edit a parametric block's curves without its sketch
         // (#607), and a 48 build refuses a dimension on an id that is no entity (#485), and a
         // 49 build refuses a dimension on a copy's box point (#485), and a 51 build would
-        // show what a block's yes/no values hide (#820). Every file this build writes says
-        // so: its `reader` is 52, and by the rule every build reads by, a build at 51
-        // refuses that.
+        // show what a block's yes/no values hide (#820) and refuses linework among a sheet's
+        // annotations. Every file this build writes says so: its `reader` is 52, and by the
+        // rule every build reads by, a build at 51 refuses that.
         let mut doc = Document::new();
         let a = doc.add_point(DVec2::ZERO);
         let b = doc.add_point(DVec2::new(100.0, 0.0));

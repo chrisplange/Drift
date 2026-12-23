@@ -27,7 +27,7 @@ const EQ: &str = "EQ";
 /// How near (screen points, along the chain) a click is to a chain's point to take it out.
 const POINT_REACH: f64 = 12.0;
 
-/// What is said while a chain takes clicks: in the status line and across the sheet.
+/// What is said while a chain takes clicks: as it starts, and in the status bar after.
 pub(crate) const ADD_HINT: &str =
     "Click a point in the view to add it to the chain · Esc or right-click to stop";
 pub(crate) const REMOVE_HINT: &str =
@@ -54,7 +54,7 @@ fn overall_of(
         SheetAnnotation::Dimension { port, measure, .. } => {
             Some((*port, measure_dir(doc, measure)?, span(doc, measure)?))
         }
-        SheetAnnotation::Note { .. } => None,
+        SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
     };
     let parts: Vec<_> = chain.iter().filter_map(part).collect();
     let (port, u, _) = *parts.first()?;
@@ -90,7 +90,7 @@ pub(crate) fn sheet_chain_of(
 ) -> Vec<SheetAnnotationId> {
     let part = |id: &SheetAnnotationId| match sheet.annotations.get(id)? {
         SheetAnnotation::Dimension { port, measure, .. } => Some((*port, *measure)),
-        SheetAnnotation::Note { .. } => None,
+        SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
     };
     let Some((port, first)) = part(&id) else {
         return vec![id];
@@ -386,7 +386,7 @@ impl DriftApp {
             .collect();
         let text = |a: &SheetAnnotation| match a {
             SheetAnnotation::Dimension { note, .. } => note.text.clone(),
-            SheetAnnotation::Note { .. } => String::new(),
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => String::new(),
         };
         let own = |a: &SheetAnnotation| !text(a).is_empty() && text(a) != EQ;
         let kept = linear.iter().filter(|(_, a, _)| own(a)).count();
@@ -550,7 +550,7 @@ impl DriftApp {
         // The point's extension line runs across the chain: a click anywhere along it.
         let through = ed.doc.sheet(aim.sheet).and_then(|s| match was {
             SheetAnnotation::Dimension { port, .. } => ed.doc.port_view(s, *port),
-            SheetAnnotation::Note { .. } => None,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
         });
         let Some(view) = through else {
             return;

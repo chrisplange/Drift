@@ -1,5 +1,5 @@
 //! A sheet's own annotations (#432) laid out and drawn: notes and leaders in paper space,
-//! dimensions through the viewport they measure in. The layout and paint code is the model's
+//! dimensions through the viewport they measure in, lines on the paper where they are. The layout and paint code is the model's
 //! ([`crate::annotations::layout_dimension_own`], [`crate::notes::layout_note`]); what is
 //! new here is where the points come from.
 
@@ -24,6 +24,9 @@ use crate::overlay::ScreenMap;
 pub enum SheetShape {
     Note(NoteLayout),
     Dimension(DimLayout),
+    /// A line drawn on the paper. The page draws it (in its own pen); this is its outline,
+    /// for picking it and showing it picked.
+    Line(crate::sheet_lines::LineLayout),
 }
 
 /// A sheet annotation laid out where it is drawn, with what painting it needs.
@@ -43,6 +46,7 @@ impl SheetLayout {
         match &self.shape {
             SheetShape::Note(n) => n.hit_on_sheet(p),
             SheetShape::Dimension(d) => dimension_hit(d, p),
+            SheetShape::Line(l) => l.hit(p, crate::PICK_RADIUS as f32),
         }
     }
 
@@ -51,6 +55,16 @@ impl SheetLayout {
         match &self.shape {
             SheetShape::Note(n) => n.text.as_ref().map(|t| t.rect),
             SheetShape::Dimension(d) => Some(d.text_rect),
+            SheetShape::Line(_) => None,
+        }
+    }
+
+    /// The box a box drawn on the sheet picks it by, and what a copy of it is held by: its
+    /// text's, or a line's own.
+    pub fn pick_rect(&self) -> Option<egui::Rect> {
+        match &self.shape {
+            SheetShape::Line(l) => Some(l.bounds()),
+            _ => self.text_rect(),
         }
     }
 
@@ -62,6 +76,7 @@ impl SheetLayout {
                     .paint_annotation(pen, n, state, colors, &self.style);
             }
             SheetShape::Dimension(d) => self.space.paint_dimension(pen, d, state, colors),
+            SheetShape::Line(l) => l.paint(pen, state, colors),
         }
     }
 }
@@ -526,6 +541,18 @@ pub fn layout_sheet_annotation_as(
                 style,
             })
         }
+        SheetAnnotation::Line { shape, pen, ends } => Some(SheetLayout {
+            id,
+            shape: SheetShape::Line(crate::sheet_lines::LineLayout::of(
+                paper,
+                shape,
+                pen,
+                *ends,
+                style.arrow_size,
+            )),
+            space: paper_space(paper),
+            style,
+        }),
     }
 }
 
@@ -566,7 +593,7 @@ fn merge_sheet_chains(out: &mut [SheetLayout]) {
         .iter()
         .filter_map(|l| match &l.shape {
             SheetShape::Dimension(d) => Some(d.clone()),
-            SheetShape::Note(_) => None,
+            SheetShape::Note(_) | SheetShape::Line(_) => None,
         })
         .collect();
     // The colour each is drawn in (its layout has none of its own).
@@ -594,7 +621,7 @@ pub fn chain_of(layouts: &[SheetLayout], id: SheetAnnotationId) -> Vec<SheetAnno
         .iter()
         .filter_map(|l| match &l.shape {
             SheetShape::Dimension(d) => Some(((l.id, l.style.color), d.clone())),
-            SheetShape::Note(_) => None,
+            SheetShape::Note(_) | SheetShape::Line(_) => None,
         })
         .unzip();
     let Some(at) = keys.iter().position(|k| k.0 == id) else {
@@ -1028,7 +1055,7 @@ pub(crate) mod tests {
             .find(|l| l.id == id)
             .and_then(|l| match l.shape {
                 SheetShape::Note(n) => n.text.map(|t| t.text),
-                SheetShape::Dimension(_) => None,
+                SheetShape::Dimension(_) | SheetShape::Line(_) => None,
             })
             .unwrap()
         };

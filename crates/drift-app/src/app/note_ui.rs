@@ -941,7 +941,8 @@ impl DriftApp {
             .find(|l| l.id == id)
             .and_then(|l| match &l.shape {
                 crate::sheet_notes::SheetShape::Note(n) => n.text.clone(),
-                crate::sheet_notes::SheetShape::Dimension(_) => None,
+                crate::sheet_notes::SheetShape::Dimension(_)
+                | crate::sheet_notes::SheetShape::Line(_) => None,
             });
         let Some(text) = text else {
             self.finish_note_edit();

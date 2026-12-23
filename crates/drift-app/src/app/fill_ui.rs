@@ -317,7 +317,9 @@ impl DriftApp {
                 .color(crate::theme::error_color(ui.visuals().dark_mode))
                 .small(),
             );
-            if ui.button("Re-pick boundary").clicked() {
+            if ui.button("Re-pick boundary").clicked()
+                && !self.model_tool_refused_on_sheet(ToolKind::Fill)
+            {
                 self.drawing.editor.repick_fill = Some(first);
                 self.set_tool(ToolKind::Fill);
             }

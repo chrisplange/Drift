@@ -19,6 +19,9 @@ use crate::*;
 
 /// The width of a leader's own end menu in its row of the Inspector.
 const LEADER_END_WIDTH: f32 = 84.0;
+/// How near the standing message at the foot of a sheet the pointer comes before the
+/// message steps aside.
+const TOAST_ASIDE: f32 = 12.0;
 
 /// A sheet annotation being dragged: a note's text, or a dimension's label.
 #[derive(Clone, Debug)]
@@ -458,6 +461,7 @@ impl DriftApp {
             || self.drawing.view.sheet_chain_aim.take().is_some()
             || self.cancel_sheet_leader()
             || self.cancel_detail()
+            || self.cancel_paper_points()
         {
             return true;
         }
@@ -684,6 +688,7 @@ impl DriftApp {
                     _ if drag.annos.len() > 1 => "Move sheet annotations",
                     SheetAnnotation::Note { .. } => "Move sheet note",
                     SheetAnnotation::Dimension { .. } => "Move sheet dimension",
+                    SheetAnnotation::Line { .. } => "Move sheet line",
                 };
                 self.drawing.editor.commit(label);
             }
@@ -1057,62 +1062,129 @@ impl DriftApp {
         }
     }
 
-    /// What the tool in hand does on the sheet, at the top of the canvas.
-    pub(crate) fn paint_sheet_tool_hint(&self, painter: &egui::Painter, rect: egui::Rect) {
+    /// What to do next on the sheet shown, for the status bar: the step of whatever is in
+    /// hand there, in the order the sheet gives them the pointer (a detail being drawn, a
+    /// paper drawing tool, Note, Dimension or Measure, then a chain taking clicks), so the
+    /// bar never names a step the next click is not for. `None` with nothing in hand, and
+    /// off a sheet (in the model, and inside an entered view).
+    pub(crate) fn sheet_step_hint(&self) -> Option<String> {
+        if !self.drawing.view.sheet_preview {
+            return None;
+        }
+        if let Some(step) = self.detail_step_hint().or_else(|| self.paper_draw_hint()) {
+            return Some(step.to_owned());
+        }
+        if let Some(step) = self.sheet_tool_hint() {
+            return Some(step);
+        }
+        let aim = self.drawing.view.sheet_chain_aim?;
+        let step = if aim.remove {
+            crate::app::dim_chain::REMOVE_HINT
+        } else {
+            crate::app::dim_chain::ADD_HINT
+        };
+        Some(step.to_owned())
+    }
+
+    /// What Note, Dimension or Measure in hand does on a sheet.
+    fn sheet_tool_hint(&self) -> Option<String> {
         if !self.sheet_tool() {
-            return;
+            return None;
         }
         let busy = self.tool.is_busy();
-        let hint;
         let text = match self.tool.kind() {
-            ToolKind::Measure => {
-                hint = format!("Measure · {} · Esc for Select", self.tool.hint());
-                &hint
-            }
+            ToolKind::Measure => format!("Measure · {} · Esc for Select", self.tool.hint()),
             ToolKind::Dimension if busy => {
-                "Click where the dimension goes, or another point or line · Esc cancels"
+                "Click where the dimension goes, or another point or line · Esc cancels".to_owned()
             }
             // A chain or baseline row going on.
-            ToolKind::Dimension if self.tool.holds_viewport() => {
-                hint = self.tool.hint();
-                &hint
-            }
+            ToolKind::Dimension if self.tool.holds_viewport() => self.tool.hint(),
             ToolKind::Dimension => {
                 "Sheet dimension: click a line, circle or arc inside a view, or two points · \
                  Esc for Select"
+                    .to_owned()
             }
-            _ if busy => {
-                "Click where the text goes · Shift+click more geometry for more leaders · \
-                 Esc cancels"
-            }
-            _ => {
-                "Sheet note: click the paper, or geometry inside a view first for a leader \
-                 (Alt+click: to that spot) · Esc for Select"
-            }
+            _ if busy => "Click where the text goes · Shift+click more geometry for more \
+                          leaders · Esc cancels"
+                .to_owned(),
+            _ => "Sheet note: click the paper, or geometry inside a view first for a leader \
+                  (Alt+click: to that spot) · Esc for Select"
+                .to_owned(),
         };
-        Self::paint_sheet_hint(painter, rect, text);
+        Some(text)
     }
 
-    /// What to do next, at the top of the sheet.
-    pub(crate) fn paint_sheet_hint(painter: &egui::Painter, rect: egui::Rect, text: &str) {
-        let dark = painter.ctx().theme() == egui::Theme::Dark;
-        let n = theme::neutrals(dark);
-        let galley = painter.layout_no_wrap(
-            text.to_owned(),
-            egui::FontId::proportional(theme::size::BODY),
-            n.text,
+    /// The message at the foot of the sheet, as at the foot of the model: the status while
+    /// it lasts, else, while a line is being drawn on the paper, that it is the sheet's and
+    /// not the model's (which stays for as long as the tool is in hand, and steps aside
+    /// while the pointer is where it would be, so the paper under it can be drawn on).
+    pub(crate) fn paint_sheet_toast(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+    ) {
+        let toast_id = crate::overlay::toast_rect_id();
+        let aside_id = toast_id.with("stepped_aside");
+        ui.ctx().data_mut(|d| d.remove::<egui::Rect>(toast_id));
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.remove::<String>(crate::overlay::toast_text_id()));
+        let aside: Option<egui::Rect> = ui.ctx().data_mut(|d| {
+            let was = d.get_temp(aside_id);
+            d.remove::<egui::Rect>(aside_id);
+            was
+        });
+        let now = ui.input(|i| i.time);
+        let status = self.status.as_ref().filter(|s| now < s.until);
+        let (text, error, fade) = match status {
+            Some(s) => {
+                let left = s.until - now;
+                // Sleep until the fade starts, then animate it.
+                let wait = if left > 0.4 { left - 0.4 } else { 0.016 };
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                (
+                    s.text.as_str(),
+                    s.error,
+                    (left / 0.4).clamp(0.0, 1.0) as f32,
+                )
+            }
+            None => match self.paper_draw_notice() {
+                Some(text) => (text, false, 1.0),
+                None => return,
+            },
+        };
+        // The standing message is where the pointer is working: not painted until the
+        // pointer has left the place it had (or would have).
+        if status.is_none()
+            && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let place = aside.unwrap_or_else(|| {
+                crate::overlay::toast_place(painter, rect, text).expand(TOAST_ASIDE)
+            });
+            if place.contains(pointer) {
+                ui.ctx().data_mut(|d| d.insert_temp(aside_id, place));
+                return;
+            }
+        }
+        let shown = crate::overlay::toast(
+            painter,
+            rect,
+            None,
+            text,
+            if status.is_none() {
+                crate::overlay::ToastKind::Standing
+            } else {
+                crate::overlay::ToastKind::of(text, error)
+            },
+            ui.visuals().dark_mode,
+            fade,
         );
-        // (Under the paper's own label at the canvas's top left.)
-        let at = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 44.0);
-        let back = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(12.0, 6.0));
-        painter.rect_filled(back, theme::radius::MENU, n.raised);
-        painter.rect_stroke(
-            back,
-            theme::radius::MENU,
-            egui::Stroke::new(1.0, theme::accent(dark)),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(at, galley, n.text);
+        ui.ctx().data_mut(|d| d.insert_temp(toast_id, shown));
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(crate::overlay::toast_text_id(), text.to_owned()));
     }
 
     /// Write a changed annotation back: one undo step, or (typing) merged into the step the
@@ -1133,6 +1205,7 @@ impl DriftApp {
             (SheetAnnotation::Note { .. }, false) => "Edit sheet note",
             (SheetAnnotation::Dimension { .. }, true) => "Edit sheet dimension text",
             (SheetAnnotation::Dimension { .. }, false) => "Edit sheet dimension",
+            (SheetAnnotation::Line { .. }, _) => "Edit sheet line",
         };
         self.drawing.editor.doc.begin();
         if self
@@ -1253,7 +1326,7 @@ impl DriftApp {
             SheetAnnotation::Note { leaders, .. } => {
                 leaders.iter().map(|l| self.leader_goes(sheet, l)).collect()
             }
-            SheetAnnotation::Dimension { .. } => Vec::new(),
+            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => Vec::new(),
         };
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let area = self
@@ -1515,6 +1588,14 @@ impl DriftApp {
                     edit(look);
                 }
             }
+            SheetAnnotation::Line { shape, pen, ends } => {
+                let dark = ui.visuals().dark_mode;
+                crate::app::sheet_draw::line_rows(ui, shape.is_open(), &mut [(pen, ends)], dark);
+                style_change = crate::app::drafting_ui::StyleChange {
+                    edit: None,
+                    open_settings: false,
+                };
+            }
         }
         ui.add_space(16.0);
         let delete = theme::danger_button(ui, "Delete")
@@ -1558,6 +1639,7 @@ pub(crate) fn tied_geometry(
         SheetAnnotation::Dimension { port, measure, .. } => {
             measure.entities().map(|e| (*port, e)).collect()
         }
+        SheetAnnotation::Line { .. } => Vec::new(),
     }
 }
 

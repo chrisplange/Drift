@@ -50,6 +50,7 @@ mod perf_big;
 #[cfg(test)]
 mod perf_tests;
 mod picks;
+mod sheet_lines;
 mod sheet_notes;
 mod soak;
 #[cfg(test)]
@@ -595,6 +596,9 @@ struct CanvasView {
     /// The shape the next detail is drawn as.
     detail_shape: drift_core::DetailShape,
     callout_drag: Option<app::detail_ui::CalloutDrag>,
+    /// Linework being drawn on the sheet's paper, and a picked line's grip being dragged.
+    paper_draw: Option<app::sheet_draw::PaperDraw>,
+    paper_grip: Option<app::sheet_draw::PaperGripDrag>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
     /// see [`drift_edit::sheet_annotations::SheetPort`]).
@@ -710,6 +714,8 @@ impl Default for CanvasView {
             detail_draft: None,
             detail_shape: Default::default(),
             callout_drag: None,
+            paper_draw: None,
+            paper_grip: None,
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,

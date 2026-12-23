@@ -2654,6 +2654,9 @@ impl DriftApp {
                 .to_owned()
         } else if self.drawing.add_view_on.is_some() && !self.tool.is_busy() {
             "Drag a rectangle round what the new view shows · Esc cancels".to_owned()
+        } else if let Some(step) = self.sheet_step_hint() {
+            // Whatever is in hand on the sheet says its own step.
+            step
         } else if self.drawing.view.sheet_preview {
             "Drag a view to move it · Alt-drag the drawing inside it · its handles crop it · the \
              Model tab returns to the model"

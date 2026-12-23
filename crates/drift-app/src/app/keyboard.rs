@@ -285,7 +285,7 @@ impl DriftApp {
         );
     }
 
-    /// The keys of a sheet on the canvas: all of them, as no drawing key acts there.
+    /// The keys of a sheet on the canvas: all of them, as no key draws in the model there.
     fn sheet_keys(&mut self, ctx: &egui::Context) {
         // The pies work on the model: one left open when the sheet came up goes.
         self.close_pies();
@@ -319,6 +319,12 @@ impl DriftApp {
             self.start_add_view(id);
             return;
         }
+        // A line being drawn on the paper: Enter finishes it with the points it has.
+        if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter))
+            && self.finish_paper_line()
+        {
+            return;
+        }
         // A chain or baseline row of sheet dimensions: Enter ends it, B switches between
         // chain and baseline, as in the model.
         if self.tool.kind() == ToolKind::Dimension && self.tool.holds_viewport() {
@@ -332,14 +338,39 @@ impl DriftApp {
                 return;
             }
         }
-        // S, N and D: the tools that work on paper, by the keys they have in the model.
+        // A view being dragged, or a box being dragged round views, holds the pointer (and
+        // a drag holds a step open): no tool is taken until it is let go of.
+        let view = &self.drawing.view;
+        let dragging = view.view_drag.is_some() || view.view_box.is_some();
+        // S, N, D and Measure: the tools that work on paper, by the keys they have in the
+        // model.
         for (id, tool) in [
             ("edit.select", ToolKind::Select),
             ("annotate.note", ToolKind::Note),
             ("annotate.dimension", ToolKind::Dimension),
+            ("annotate.measure", ToolKind::Measure),
         ] {
-            if ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
+            if !dragging && ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
                 self.set_tool(tool);
+                return;
+            }
+        }
+        // Every other tool's key: Line, Rectangle, Circle and Arc draw on the paper, and
+        // the rest say they work in the model. None leaves the sheet.
+        for &(key, spec) in commands::dispatched().iter() {
+            if let Command::Tool(kind) = spec.command
+                && !matches!(
+                    kind,
+                    ToolKind::Select
+                        | ToolKind::Note
+                        | ToolKind::Dimension
+                        | ToolKind::Measure
+                        | ToolKind::View
+                )
+                && !dragging
+                && Self::key_down(ctx, key, spec)
+            {
+                self.switch_tool(kind);
                 return;
             }
         }
@@ -349,6 +380,8 @@ impl DriftApp {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.cancel_sheet_annotation_drag() {
                 // (A note or label being dragged went back to where it was.)
+            } else if self.end_paper_draw() {
+                // (A sheet line, rectangle, circle or arc being drawn was put down.)
             } else if self.sheet_tool() {
                 // (A Dimension tool's chain or baseline row is ended, and the tool kept.)
                 if self.tool.holds_viewport() {
@@ -649,6 +682,11 @@ impl DriftApp {
 
     /// Change tool, continuing a polyline / tangent-arc chain across the switch.
     pub(crate) fn switch_tool(&mut self, kind: ToolKind) {
+        // On a sheet a tool never leaves for the model: it draws on the paper, or says it
+        // can't.
+        if self.tool_on_sheet(kind) {
+            return;
+        }
         let chain = self.tool.chain_end();
         self.set_tool(kind);
         if let Some(point) = chain

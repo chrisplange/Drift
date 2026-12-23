@@ -127,6 +127,7 @@ fn alike(doc: &Document, of: Annotated) -> Option<Alike> {
         Annotated::Sheet(sheet, id) => match doc.sheet_annotation(sheet, id)? {
             SheetAnnotation::Note { style, look, .. } => Some(note_alike(doc, style, *look)),
             SheetAnnotation::Dimension { look, .. } => Some(dimension_alike(doc, *look)),
+            SheetAnnotation::Line { .. } => None,
         },
     }
 }
@@ -174,6 +175,7 @@ pub fn look_of(doc: &Document, of: Annotated) -> Option<Look> {
                 note: None,
                 leader: None,
             }),
+            SheetAnnotation::Line { .. } => None,
         },
     }
 }

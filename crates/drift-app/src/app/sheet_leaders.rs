@@ -41,7 +41,7 @@ struct Regripped {
 fn note_layout(layouts: &[SheetLayout], id: SheetAnnotationId) -> Option<&NoteLayout> {
     match &layouts.iter().find(|l| l.id == id)?.shape {
         SheetShape::Note(n) => Some(n),
-        SheetShape::Dimension(_) => None,
+        SheetShape::Dimension(_) | SheetShape::Line(_) => None,
     }
 }
 

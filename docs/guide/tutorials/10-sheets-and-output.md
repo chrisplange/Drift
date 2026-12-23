@@ -35,10 +35,16 @@ and so on.
 
 The tabs over the canvas are the model and each sheet: click one to show it. On a sheet,
 scroll to zoom, drag with the middle button to pan, and press Shift+F to fit the
-sheet. The rail holds what you can do on paper: **Select**, **Add view** and **Back to
-model**. The **Model** tab or **Back to model** returns to the model, and Ctrl+PgDn and
-Ctrl+PgUp step through the tabs (Esc never leaves a sheet); picking a drawing tool (from the
-**Draw**, **Build**, **Modify** or **Annotate** menu, or the command palette) takes you back to the model with it.
+sheet. The rail holds what you can do on paper: **Select**, **Note**, **Dimension**,
+**Line**, **Rectangle**, **Circle**, **Arc**, **Add view**,
+**Detail view** and **Back to model**. The **Model** tab or **Back to model** returns to the model, and Ctrl+PgDn and
+Ctrl+PgUp step through the tabs (Esc never leaves a sheet). Picking a drawing tool never takes you
+from a sheet to the model either: **Line**, **Rectangle**, **Circle** and **Arc** (by their keys, the
+rail, a menu or the command palette) draw on the paper there, **Measure** measures through the views,
+and a tool that only works in the model (from a menu, a key or a panel, such as a block to place) says
+so and is not taken. To draw in the model from a sheet, double-click a view to enter it; with
+**Line**, **Rectangle**, **Circle** or **Arc** in hand and nothing begun, the double-click enters
+the view with that tool, as the message at the foot of the sheet says.
 
 Sheets are in the order of their tabs, which is the order they print in. To change it,
 drag a tab (or a row of the **Sheets** list) to where it should go. Right-click a tab or
@@ -467,6 +473,40 @@ Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
 
+#### Lines on the paper
+
+While a sheet is shown, **Line** (L), **Rectangle** (R), **Circle** (C) and **Arc** (A), by
+their keys, the sheet's rail, the **Draw** menu or the command palette, draw on the paper itself, in paper millimetres. A message at the foot of the sheet says so for as long as the tool is in
+hand: *Drawing on sheet*, beside an amber dot. The status bar says what the next click does, as
+it does on a sheet for **Note**, **Dimension**, **Measure**, a chain taking clicks and a detail
+view being drawn. What they make belongs to the sheet and is tied to nothing in
+the model, so it stays where you put it whatever the views do: a matchline, a border round
+a group of views, a triangle round a revision.
+
+- **Line:** click its points, then press Enter or right-click (or click the last point
+  again). More than two clicks make a polyline; click the start to close it. Hold Shift to
+  keep to 45° steps.
+- **Rectangle:** click two opposite corners. Hold Shift for a square.
+- **Circle:** click its centre, then a point on it.
+- **Arc:** click its centre, where it starts, then where it ends. It goes the way you move
+  the pointer from its start. (The paper has this one arc, whichever of the model's arcs you pick.)
+
+A point snaps to the corners and middles of the views' frames and the drawing area, to
+notes and to other lines (hold Alt to put it exactly where the pointer is). Esc lets go of
+the points clicked so far, then puts the tool down.
+
+Pick a line and the Inspector sets its **Weight**, **Line type** and **Color**, and for a
+shape with two ends the head at its **Start** and **End** (arrow, open arrow, dot or none).
+Drag a line to move it, or one of its square grips to move a corner, an end or a centre, or
+to change a radius. Lines are picked, boxed, copied, pasted, duplicated and deleted along
+with the sheet's notes and dimensions, and print as drawn, under them.
+
+The same four tools draw in the model once you are inside a view: double-click a view on
+the sheet to enter it, and every tool and key is the model's there until Esc or **Finish**
+takes you back to the sheet. The model's other tools (**Pen**, **Polygon**, **Wall**,
+**Offset**, **Trim** and the rest) have nothing to draw on paper: picked on a sheet, they
+are not taken, the sheet stays, and a message says the tool works in the model.
+
 #### Bringing the model's notes and dimensions onto a sheet
 
 A drawing annotated in the model can hand those notes and dimensions to a sheet, so each
@@ -655,6 +695,10 @@ drawing's layouts come in as sheets, and each of their viewports as a view.
 - **Note** and **Dimension** on a sheet's tab make notes and reference dimensions that
   belong to that sheet: paper-size text, true model sizes, tied to the model through a
   view.
+- **Line**, **Rectangle**, **Circle** and **Arc** on a sheet draw on the paper itself, each
+  with its own weight, line type, color and arrowheads; inside a view (double-click it)
+  they draw in the model. Picking a drawing tool never takes you from the sheet to the
+  model.
 
 ## Next
 

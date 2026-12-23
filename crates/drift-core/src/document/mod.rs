@@ -36,6 +36,7 @@ mod entity;
 mod figures;
 mod geometry;
 mod grouping;
+mod issues;
 mod journal;
 mod layers;
 mod offsets;
@@ -102,6 +103,8 @@ pub struct Document {
     rules: crate::DrawingRules,
     /// The project every sheet's title block shares.
     project: crate::Project,
+    /// The drawing's revisions, first to last (ids aren't in order: entries can be moved).
+    issues: Shared<Vec<(crate::IssueId, crate::Issue)>>,
     /// Fonts kept in the drawing, and the one its annotations are set in.
     fonts: Shared<crate::fonts::FontSet>,
     sheets: Shared<BTreeMap<SheetId, Sheet>>,
@@ -342,6 +345,7 @@ impl PartialEq for Document {
             && self.patterns == other.patterns
             && self.logo == other.logo
             && self.fonts == other.fonts
+            && self.issues == other.issues
             && self.sheets == other.sheets
             && self.views == other.views
             && self.groups == other.groups
@@ -385,6 +389,7 @@ impl Default for Document {
             logo: String::new().into(),
             rules: crate::DrawingRules::default(),
             project: crate::Project::default(),
+            issues: Shared::default(),
             fonts: Shared::default(),
             sheets: BTreeMap::new().into(),
             views: BTreeMap::new().into(),
@@ -488,8 +493,8 @@ impl Document {
                 'v' | 'k' | 'm' | 'l' => self.next_param_id = self.next_param_id.max(next),
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
-                // and views (`w`, like walls).
-                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' => {
+                // revisions (`j`), and views (`w`, like walls).
+                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
                 'w' => {
@@ -527,6 +532,7 @@ impl Document {
             'g' => self.group(GroupId(n)).is_some(),
             'p' => self.path(PathId(n)).is_some(),
             's' => self.sheet(SheetId(n)).is_some(),
+            'j' => self.issue(crate::IssueId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),
             'u' => self.underlay(UnderlayId(n)).is_some(),
             'w' => self.view(ViewId(n)).is_some() || self.wall(WallId(n)).is_some(),

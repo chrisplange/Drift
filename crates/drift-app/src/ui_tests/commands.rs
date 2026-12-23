@@ -264,3 +264,35 @@ fn enter_or_space_repeats_the_last_command() {
     press(&mut h, Key::Enter);
     assert!(!h.state().tool.is_modal());
 }
+
+#[test]
+fn collect_revisions_runs_from_the_palette() {
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    for name in ["A-101", "A-102"] {
+        let mut s = drift_core::Sheet::new(name);
+        s.revisions.push(drift_core::Revision {
+            rev: "A".into(),
+            description: "First issue".into(),
+            ..Default::default()
+        });
+        ed.doc.add_sheet(s);
+    }
+    ed.commit("Sheets");
+    h.run();
+    let ctx = h.ctx.clone();
+    let depth = h.state().drawing.editor.history.undo_depth();
+    let said = |h: &Harness<'_, DriftApp>| h.state().status.as_ref().map(|s| s.text.clone());
+    h.state_mut().run_command(&ctx, Command::CollectRevisions);
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.issues().len(), 1);
+    assert_eq!(doc.sheets_with_issue(doc.issues()[0].0).count(), 2);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    assert_eq!(said(&h).as_deref(), Some("Collected 2 revisions"));
+    h.state_mut().run_command(&ctx, Command::CollectRevisions);
+    h.run();
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    assert_eq!(said(&h).as_deref(), Some("Nothing to collect"));
+}

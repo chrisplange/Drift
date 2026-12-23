@@ -3,8 +3,8 @@
 
 use drift_core::{BlockId, FillKind, FillStyle, PaperSymbol};
 use drift_core::{
-    Bounds, DVec2, DetailShape, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock,
-    TitleFields,
+    Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
+    TitleBlock, TitleFields,
 };
 use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
@@ -97,6 +97,51 @@ pub(crate) struct RevisionRecord {
     description: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     by: String,
+    /// The entry of the drawing's list it is, whose text this then is (53.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issue: Option<String>,
+}
+
+/// One of the drawing's revisions (53.1).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct IssueRecord {
+    id: String,
+    rev: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    date: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    to: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    issued: bool,
+}
+
+pub(crate) fn issue_record((id, i): &(IssueId, Issue)) -> IssueRecord {
+    IssueRecord {
+        id: id.to_string(),
+        rev: i.rev.clone(),
+        date: i.date.clone(),
+        description: i.description.clone(),
+        by: i.by.clone(),
+        to: i.to.clone(),
+        issued: i.issued,
+    }
+}
+
+pub(crate) fn parse_issue(r: IssueRecord) -> Result<(IssueId, Issue), LoadError> {
+    let id = parse_prefixed(&r.id, 'j').map(IssueId)?;
+    let issue = Issue {
+        rev: r.rev,
+        date: r.date,
+        description: r.description,
+        by: r.by,
+        to: r.to,
+        issued: r.issued,
+    };
+    Ok((id, issue))
 }
 
 /// A view of the model: a named crop at a scale.
@@ -1157,6 +1202,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
                 date: r.date.clone(),
                 description: r.description.clone(),
                 by: r.by.clone(),
+                issue: r.issue.map(|i| i.to_string()),
             })
             .collect(),
         colours: (s.colours != SheetColours::Colour).then(|| s.colours.key().into()),
@@ -1351,13 +1397,17 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
         revisions: r
             .revisions
             .into_iter()
-            .map(|r| Revision {
-                rev: r.rev,
-                date: r.date,
-                description: r.description,
-                by: r.by,
+            .map(|r| {
+                let issue = r.issue.map(|i| parse_prefixed(&i, 'j').map(IssueId));
+                Ok(Revision {
+                    rev: r.rev,
+                    date: r.date,
+                    description: r.description,
+                    by: r.by,
+                    issue: issue.transpose()?,
+                })
             })
-            .collect(),
+            .collect::<Result<_, LoadError>>()?,
         colours,
         annotations,
         // (One that isn't on the sheet, or is there twice, is let go when it is settled.)

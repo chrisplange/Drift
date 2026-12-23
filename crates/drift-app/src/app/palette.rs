@@ -507,6 +507,7 @@ impl DriftApp {
             Command::Shortcuts => self.show_shortcuts = true,
             Command::Preferences => self.show_settings = true,
             Command::DrawingSettings => self.open_drawing_settings(ctx),
+            Command::CollectRevisions => self.collect_revisions(ctx.input(|i| i.time)),
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
             Command::TracePreviousSheet => self.trace_previous_sheet(),
             Command::SheetSymbol(pick) => self.start_symbol(pick),

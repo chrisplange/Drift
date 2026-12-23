@@ -489,3 +489,52 @@ fn a_line_being_drawn_shows_while_the_pointer_is_on_the_bar() {
     assert!(h.state().drawing.view.pointer.is_none());
     assert!(drawn(&mut h) > 10, "still shown");
 }
+
+#[test]
+fn a_linked_revision_typed_on_the_sheet_changes_the_drawings() {
+    let Some((mut h, id)) = app() else { return };
+    let (issue, other) = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let other = ed.doc.add_sheet(drift_core::Sheet::new("Other"));
+        let issue = ed.doc.add_issue(drift_core::Issue {
+            rev: "A".into(),
+            description: "First".into(),
+            ..Default::default()
+        });
+        let mut s = ed.doc.sheet(id).unwrap().clone();
+        s.revisions = vec![drift_core::Revision {
+            rev: "0".into(),
+            description: "Own".into(),
+            ..Default::default()
+        }];
+        ed.doc.set_sheet(id, s);
+        for s in [id, other] {
+            ed.doc.put_issue_on(issue, s, true);
+        }
+        ed.commit("Revisions");
+        (issue, other)
+    };
+    h.run();
+    let rows = |h: &Harness<'_, DriftApp>, s| -> Vec<String> {
+        let s = h.state().drawing.editor.doc.sheet(s).unwrap();
+        let text = |r: &drift_core::Revision| format!("{} {}", r.rev, r.description);
+        s.revisions.iter().map(text).collect()
+    };
+    let depth = h.state().drawing.editor.history.undo_depth();
+    type_in(&mut h, SheetField::Revision(1, 1), "Issued");
+    h.event(Event::Text(" now".into()));
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(rows(&h, id), ["0 Own", "A Issued now"]);
+    assert_eq!(rows(&h, other), ["A Issued now"]);
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.issue(issue).unwrap().description, "Issued now");
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    // The sheet's own row is its own.
+    type_in(&mut h, SheetField::Revision(0, 1), "Mine");
+    key(&mut h, Key::Enter);
+    assert_eq!(rows(&h, id), ["0 Mine", "A Issued now"]);
+    assert_eq!(rows(&h, other), ["A Issued now"]);
+    assert_eq!(h.state().drawing.editor.doc.issues().len(), 1);
+}

@@ -4820,6 +4820,7 @@ fn sheets_preview_and_export() {
             date: "2026-10-08".into(),
             description: what.into(),
             by: "CP".into(),
+            issue: None,
         });
     }
     h.state_mut().drawing.editor.doc.set_sheet(id, ansi);
@@ -5913,6 +5914,7 @@ fn modern_sheet_layout() {
             date: "2026-10-11".into(),
             description: text.into(),
             by: "CL".into(),
+            issue: None,
         });
     }
     h.state_mut().update_sheet(id, sheet, None, false);
@@ -9915,6 +9917,7 @@ fn sheets_reorder_duplicate_and_choose_for_pdf() {
             date: String::new(),
             description: "Issued".into(),
             by: String::new(),
+            issue: None,
         });
         doc.begin();
         doc.set_sheet(first, s);

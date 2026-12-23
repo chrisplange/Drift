@@ -2,7 +2,7 @@
 //! table or a view's title types there. What is clicked is what changes: a title or company
 //! the project gives changes for every sheet, unless the sheet has its own.
 
-use drift_core::{DVec2, PlacedView, Revision, Sheet, SheetAnnotation, SheetId};
+use drift_core::{DVec2, IssueId, PlacedView, Revision, Sheet, SheetAnnotation, SheetId};
 use drift_draft::sheet::{FieldSpot, SheetField, field_spots};
 
 use crate::*;
@@ -14,6 +14,8 @@ enum Kept {
     Project,
     /// A title that is the sheet's name.
     SheetName,
+    /// A revision of the drawing's list, on every sheet that has it.
+    Issue(IssueId),
 }
 
 /// A sheet's field being typed.
@@ -142,7 +144,26 @@ impl DriftApp {
                 Kept::Project
             }
             SheetField::Client | SheetField::ProjectNumber | SheetField::Address => Kept::Project,
+            SheetField::Rev | SheetField::Revision(..) => {
+                let row = match field {
+                    SheetField::Revision(k, _) => sheet.revisions.get(k),
+                    _ => sheet.revisions.last(),
+                };
+                let issue = row.and_then(|r| r.issue);
+                issue.map_or(Kept::Sheet, Kept::Issue)
+            }
             _ => Kept::Sheet,
+        }
+    }
+
+    /// Whether a field is an issued revision's, which isn't typed in.
+    fn field_locked(&self, sheet: &Sheet, field: SheetField) -> bool {
+        match self.field_kept(sheet, field) {
+            Kept::Issue(id) => {
+                let issue = self.drawing.editor.doc.issue(id);
+                issue.is_some_and(|i| i.issued)
+            }
+            _ => false,
         }
     }
 
@@ -162,7 +183,7 @@ impl DriftApp {
         };
         match field {
             SheetField::Title => match kept {
-                Kept::Sheet => f.title.clone(),
+                Kept::Sheet | Kept::Issue(_) => f.title.clone(),
                 Kept::Project => p.name.clone(),
                 Kept::SheetName => sheet.name.clone(),
             },
@@ -212,6 +233,11 @@ impl DriftApp {
             return Ok(());
         };
         let mut project = doc.project().clone();
+        // The drawing's revision it is, if it is one's.
+        let mut issue = match edit.kept {
+            Kept::Issue(id) => doc.issue(id).map(|i| (id, i.clone())),
+            _ => None,
+        };
         let mut views = doc.placed_views(&sheet);
         let text = edit.text.clone();
         let rescale = |views: &mut [PlacedView], only: Option<usize>| -> Result<(), String> {
@@ -228,7 +254,7 @@ impl DriftApp {
         let f = &mut sheet.fields;
         match edit.field {
             SheetField::Title => match edit.kept {
-                Kept::Sheet => f.title = text,
+                Kept::Sheet | Kept::Issue(_) => f.title = text,
                 Kept::Project => project.name = text,
                 Kept::SheetName => sheet.name = text,
             },
@@ -244,6 +270,15 @@ impl DriftApp {
             SheetField::Client => project.client = text,
             SheetField::ProjectNumber => project.number = text,
             SheetField::Address => project.address = text,
+            SheetField::Rev | SheetField::Revision(..) if issue.is_some() => {
+                let cell = match edit.field {
+                    SheetField::Revision(_, i) => i,
+                    _ => 0,
+                };
+                if let Some((_, r)) = &mut issue {
+                    *[&mut r.rev, &mut r.description, &mut r.date, &mut r.by][cell.min(3)] = text;
+                }
+            }
             SheetField::Rev => match sheet.revisions.last_mut() {
                 // Emptied again, the revision the typing made goes.
                 Some(_) if edit.made_revision && text.trim().is_empty() => {
@@ -259,6 +294,7 @@ impl DriftApp {
                         date: crate::app::sheets_ui::today(),
                         description: "First issue".into(),
                         by: sheet.fields.author.clone(),
+                        issue: None,
                     });
                 }
             },
@@ -312,7 +348,13 @@ impl DriftApp {
         let changed: Vec<usize> = (0..views.len())
             .filter(|i| before.get(*i) != views.get(*i))
             .collect();
-        if doc.sheet(edit.sheet) == Some(&sheet) && *doc.project() == project && changed.is_empty()
+        let same_issue = issue
+            .as_ref()
+            .is_none_or(|(id, i)| doc.issue(*id) == Some(i));
+        if doc.sheet(edit.sheet) == Some(&sheet)
+            && *doc.project() == project
+            && changed.is_empty()
+            && same_issue
         {
             return Ok(());
         }
@@ -322,6 +364,7 @@ impl DriftApp {
             match edit.field {
                 SheetField::Scale | SheetField::ViewScale(_) => "View scale",
                 SheetField::Paper => "Edit sheet",
+                _ if issue.is_some() => "Edit revision",
                 SheetField::ViewName(_) => "Rename view",
                 SheetField::ViewNumber(_) => "View number",
                 f if crate::sheet_tables::part_of(f).is_some() => "Edit table text",
@@ -331,6 +374,9 @@ impl DriftApp {
         doc.begin();
         doc.set_sheet(edit.sheet, sheet);
         doc.set_project(project);
+        if let Some((id, i)) = issue {
+            doc.set_issue(id, i);
+        }
         for i in changed {
             doc.set_placed_view(edit.sheet, i, &views[i]);
         }
@@ -423,6 +469,10 @@ impl DriftApp {
             return false;
         };
         self.drawing.view.field_hover = Some(spot);
+        // (An issued revision only says so: a click there is the paper's.)
+        if self.field_locked(sheet, spot.field) {
+            return false;
+        }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         if response.clicked_by(PointerButton::Primary) {
             self.start_field(id, sheet, views, spot.field);
@@ -452,17 +502,24 @@ impl DriftApp {
         if let Some(spot) = self.drawing.view.field_hover
             && typing != Some(spot.field)
         {
-            let r = on_screen(spot.area);
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(r, 2.0, accent.gamma_multiply(0.08));
-            painter.rect_stroke(
-                r,
-                2.0,
-                egui::Stroke::new(1.0, accent.gamma_multiply(0.8)),
-                egui::StrokeKind::Inside,
-            );
+            let locked = self.field_locked(&sheet, spot.field);
+            if !locked {
+                let r = on_screen(spot.area);
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(r, 2.0, accent.gamma_multiply(0.08));
+                painter.rect_stroke(
+                    r,
+                    2.0,
+                    egui::Stroke::new(1.0, accent.gamma_multiply(0.8)),
+                    egui::StrokeKind::Inside,
+                );
+            }
             let tip = match self.field_kept(&sheet, spot.field) {
                 Kept::Project => format!("{} · shared by every sheet", name(spot.field)),
+                Kept::Issue(_) if locked => format!("{} · issued", name(spot.field)),
+                Kept::Issue(_) => {
+                    format!("{} · from the drawing's revisions", name(spot.field))
+                }
                 _ => name(spot.field).to_owned(),
             };
             response.clone().on_hover_text_at_pointer(tip);
@@ -643,7 +700,12 @@ impl DriftApp {
         }
         if tab || back {
             // To the next field on the sheet, round again at the end.
-            let order: Vec<SheetField> = spots.iter().map(|s| s.field).collect();
+            // (Past an issued revision, which isn't typed in.)
+            let order: Vec<SheetField> = spots
+                .iter()
+                .map(|s| s.field)
+                .filter(|f| *f == edit.field || !self.field_locked(&sheet, *f))
+                .collect();
             let at = order.iter().position(|f| *f == edit.field).unwrap_or(0);
             let n = order.len();
             let next = order[if tab { at + 1 } else { at + n - 1 } % n];

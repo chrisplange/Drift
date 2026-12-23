@@ -85,6 +85,8 @@ with the dialog open. Esc or **×** closes the dialog.
   the title block's text on the sheet and type there.
 - **Revisions:** **Add revision** adds a row with the next letter, today's date and the
   author. The latest revision shows in the title block.
+  For a revision that goes on several sheets, use the drawing's own list instead: see
+  [One list of revisions](#one-list-of-revisions).
 - **Project settings…:** what every sheet shares, the logo included (see below).
 
 ### The project
@@ -442,7 +444,7 @@ over after the field). You can also type one yourself, in the Inspector or on th
 
 - The fields are the ones a title block template has: `{title}`, `{name}`, `{number}`,
   `{company}`, `{author}`, `{checked}`, `{date}`, `{material}`, `{status}`, `{project}`,
-  `{project_number}`, `{client}`, `{address}`, `{rev}`, `{scale}`, `{sheet}` (this sheet's
+  `{project_number}`, `{client}`, `{address}`, `{rev}`, `{rev_date}`, `{rev_description}`, `{scale}`, `{sheet}` (this sheet's
   place, as `2 / 5`), `{sheet_no}`, `{sheets}`, `{size}` and `{paper}`.
   `{client|TBC}` reads `TBC` while the client is empty.
 - A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`
@@ -543,6 +545,22 @@ one, and the tool stays in hand until Esc.
 Pick a symbol to move it, or drag its grip to turn and size it; the Inspector has its size and
 angle. A scale bar goes along when its view is moved, copied or taken off the sheet.
 
+#### One list of revisions
+
+**Drawing settings → Revisions** has the drawing's revisions, first to last. **Add revision** adds
+one; open it with the arrow at its right for who it is **By**, who it was **Issued to**, and
+**Sheets**, where you tick the sheets that have it, or pick **On every sheet**. Change it there, in
+**Sheet setup** or on a sheet, and it changes on every sheet that has it.
+
+- **Issued** locks a revision's text until you untick it.
+- In **Sheet setup**, **Add from drawing** puts one on that sheet, and × takes it off that sheet
+  only. × in Drawing settings takes it off them all.
+- **Collect from sheets** (or **Collect revisions** in the command palette) makes the list from
+  revisions typed on single sheets. No sheet's table changes.
+
+A sheet can still have revisions of its own. Notes and title blocks can show the latest one's
+`{rev}`, `{rev_date}` and `{rev_description}`.
+
 #### Tables on the paper
 
 **Table** on the sheet's rail opens a menu of four. One click puts the table's top left corner,
@@ -550,8 +568,8 @@ and the tool is put down.
 
 - **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
   latest revision and its date.
-- **Revision list:** the revisions of every sheet. One that several sheets share is one row naming
-  them all.
+- **Revision list:** the drawing's revisions, with the sheets each is on, then those that only a
+  sheet has.
 - **View list:** each view placed on a sheet, by its number.
 - **Typed table:** rows and columns of your own.
 

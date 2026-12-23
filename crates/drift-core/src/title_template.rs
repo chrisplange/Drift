@@ -20,7 +20,7 @@ use crate::sheets::TitleBlock;
 use crate::texts::TextAlign;
 
 /// The fields a template's texts can name, as `{token}`, and what each is.
-pub const TOKENS: [(&str, &str); 20] = [
+pub const TOKENS: [(&str, &str); 22] = [
     (
         "title",
         "The sheet's title (the project's name, else the sheet's)",
@@ -41,6 +41,8 @@ pub const TOKENS: [(&str, &str); 20] = [
     ("client", "The client"),
     ("address", "The project's address"),
     ("rev", "The latest revision (- with none)"),
+    ("rev_date", "The latest revision's date"),
+    ("rev_description", "The latest revision's description"),
     ("scale", "The views' scale"),
     ("sheet", "This sheet's place: 2 / 5"),
     ("sheet_no", "This sheet's number, two digits: 02"),

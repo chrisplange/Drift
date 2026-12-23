@@ -930,6 +930,7 @@ pub(crate) mod tests {
             date: String::new(),
             description: String::new(),
             by: String::new(),
+            issue: None,
         });
         p.ed.doc.set_sheet(p.sheet, s);
         let id = worded(&mut p, "x");

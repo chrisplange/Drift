@@ -73,6 +73,8 @@ mod link;
 /// Section and elevation mark styles: chosen, undone, picked, and rendered for review.
 mod mark_styles;
 mod measure;
+/// Views drawn from a 3D model (drift-releases#35).
+mod model_views;
 /// Several texts and notes at once; typing as one undo step (#643, #604).
 mod multi_text;
 /// Kept corners and fillet centres drawn as muted crosses (#501).

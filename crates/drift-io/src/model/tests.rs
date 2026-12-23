@@ -1,0 +1,479 @@
+//! Views of models whose drawings are known, and of heaps of boxes against rays cast one by one.
+
+use std::f64::consts::TAU;
+
+use super::*;
+
+/// A closed prism: `outer` round a hole `inner` (as many points, facing), from z 0 to `t`.
+fn holed(outer: &[DVec2], inner: &[DVec2], t: f64) -> Mesh {
+    let n = outer.len() as u32;
+    let mut mesh = Mesh::default();
+    for z in [0.0, t] {
+        for ring in [outer, inner] {
+            mesh.vertices.extend(ring.iter().map(|p| p.extend(z)));
+        }
+    }
+    let mut quad = |a: u32, b: u32, c: u32, d: u32| {
+        mesh.triangles.extend([[a, b, c], [a, c, d]]);
+    };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (o, h, up) = (0, n, 2 * n);
+        quad(o + i, h + i, h + j, o + j);
+        quad(up + o + i, up + o + j, up + h + j, up + h + i);
+        quad(o + i, o + j, up + o + j, up + o + i);
+        quad(h + j, h + i, up + h + i, up + h + j);
+    }
+    mesh
+}
+
+/// A 100 × 60 × 20 plate with a hole of radius 15 through its middle.
+fn plate() -> Mesh {
+    let n = 64;
+    let turn = |i: usize| DVec2::from_angle(TAU * i as f64 / n as f64);
+    let mut outer: Vec<DVec2> = (0..n)
+        .map(|i| {
+            let d = turn(i);
+            d * (50.0 / d.x.abs().max(1e-9)).min(30.0 / d.y.abs().max(1e-9))
+        })
+        .collect();
+    for corner in [(1, 1), (-1, 1), (-1, -1), (1, -1)] {
+        let c = DVec2::new(50.0 * f64::from(corner.0), 30.0 * f64::from(corner.1));
+        let near = (0..n)
+            .min_by(|a, b| outer[*a].distance(c).total_cmp(&outer[*b].distance(c)))
+            .unwrap();
+        outer[near] = c;
+    }
+    let inner: Vec<DVec2> = (0..n).map(|i| turn(i) * 15.0).collect();
+    holed(&outer, &inner, 20.0)
+}
+
+fn boxed(lo: DVec3, hi: DVec3) -> Mesh {
+    let mut m = Mesh::default();
+    for i in 0..8 {
+        let pick = |bit: i32, a: f64, b: f64| if i & bit == 0 { a } else { b };
+        m.vertices.push(DVec3::new(
+            pick(1, lo.x, hi.x),
+            pick(2, lo.y, hi.y),
+            pick(4, lo.z, hi.z),
+        ));
+    }
+    for [a, b, c, d] in [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ] {
+        m.triangles.extend([[a, b, c], [a, c, d]]);
+    }
+    m
+}
+
+fn only(mesh: &Mesh, side: Side) -> Placed {
+    let mut o = Options::new("m.stl");
+    o.sides = BTreeSet::from([side]);
+    let set = views(mesh, &o).unwrap();
+    let mut v = set.views.into_iter().next().unwrap();
+    // (Alone, a view is at its own cell: back to its middle.)
+    let c = v.bounds.center();
+    for (s, _) in &mut v.shapes {
+        *s = shifted(s, -c);
+    }
+    v
+}
+
+fn of(v: &Placed, ink: Ink) -> Vec<Shape> {
+    let of = |(s, i): &(Shape, Ink)| (*i == ink).then_some(*s);
+    v.shapes.iter().filter_map(of).collect()
+}
+
+fn total(shapes: &[Shape]) -> f64 {
+    shapes
+        .iter()
+        .map(|s| match s {
+            Shape::Line { a, b } => a.distance(*b),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+#[test]
+fn a_box_is_four_lines_from_each_side_and_nine_in_isometric() {
+    let m = boxed(DVec3::ZERO, DVec3::new(30.0, 20.0, 10.0));
+    for (side, w, h) in [
+        (Side::Front, 30.0, 10.0),
+        (Side::Back, 30.0, 10.0),
+        (Side::Left, 20.0, 10.0),
+        (Side::Right, 20.0, 10.0),
+        (Side::Top, 30.0, 20.0),
+        (Side::Bottom, 30.0, 20.0),
+    ] {
+        let v = only(&m, side);
+        assert_eq!(v.shapes.len(), 4, "{side:?}: {:?}", v.shapes);
+        assert!((total(&of(&v, Ink::Visible)) - 2.0 * (w + h)).abs() < 1e-9);
+    }
+    assert_eq!(only(&m, Side::Isometric).shapes.len(), 9);
+}
+
+#[test]
+fn a_hole_is_one_circle_from_above_and_hidden_lines_from_the_front() {
+    let m = plate();
+    let top = only(&m, Side::Top);
+    let circles: Vec<_> = top
+        .shapes
+        .iter()
+        .filter(|(s, _)| matches!(s, Shape::Circle { .. }))
+        .collect();
+    // Its far rim is under the near one: drawn once.
+    assert_eq!(
+        (top.shapes.len(), circles.len()),
+        (5, 1),
+        "{:?}",
+        top.shapes
+    );
+    let (Shape::Circle { center, radius }, Ink::Visible) = circles[0] else {
+        panic!("{circles:?}");
+    };
+    assert!(center.length() < 1e-9 && (radius - 15.0).abs() < 1e-9);
+
+    let front = only(&m, Side::Front);
+    assert!((total(&of(&front, Ink::Visible)) - 240.0).abs() < 1e-6);
+    let hidden = of(&front, Ink::Hidden);
+    assert_eq!(hidden.len(), 2, "{hidden:?}");
+    for s in hidden {
+        let Shape::Line { a, b } = s else { panic!() };
+        assert!((a.x.abs() - 15.0).abs() < 1e-6 && (a.x - b.x).abs() < 1e-9);
+        assert!((a.distance(b) - 20.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn an_isometric_hole_is_a_whole_ellipse_and_the_far_rim_seen_through_it() {
+    let v = only(&plate(), Side::Isometric);
+    let mut sweeps: Vec<f64> = v
+        .shapes
+        .iter()
+        .filter_map(|(s, _)| match s {
+            Shape::Ellipse {
+                major,
+                minor,
+                sweep,
+                ..
+            } => {
+                assert!((major.length() - 15.0).abs() < 1e-6);
+                assert!((minor - 15.0 / 3f64.sqrt()).abs() < 1e-6);
+                Some(*sweep)
+            }
+            _ => None,
+        })
+        .collect();
+    sweeps.sort_by(f64::total_cmp);
+    assert_eq!(sweeps.len(), 2, "{:?}", v.shapes);
+    assert!(sweeps[1] == TAU && sweeps[0] < TAU * 0.5, "{sweeps:?}");
+}
+
+#[test]
+fn a_section_cuts_two_hatched_pieces_with_the_hole_open_between() {
+    let v = only(&plate(), Side::SectionFront);
+    assert_eq!(v.cut.len(), 2);
+    let cut = of(&v, Ink::Cut);
+    assert_eq!(cut.len(), 8, "{cut:?}");
+    assert!((total(&cut) - 2.0 * 2.0 * (35.0 + 20.0)).abs() < 1e-6);
+    // The back of the hole's rims, between the pieces.
+    assert!((total(&of(&v, Ink::Visible)) - 60.0).abs() < 1e-3);
+    // Cut level, the hole is a hole in the hatch.
+    let v = only(&plate(), Side::SectionPlan);
+    assert_eq!(v.cut.len(), 1);
+    assert_eq!(v.cut[0].len(), 2);
+    assert!(
+        matches!(v.cut[0][1][..], [Shape::Circle { radius, .. }] if (radius - 15.0).abs() < 1e-6)
+    );
+}
+
+#[test]
+fn views_line_up_and_change_sides_with_the_projection_angle() {
+    let mut o = Options::new("m.stl");
+    let at = |o: &Options, side: Side| {
+        let set = views(&plate(), o).unwrap();
+        let v = set.views.iter().find(|v| v.side == side).unwrap();
+        v.bounds.center()
+    };
+    assert_eq!(at(&o, Side::Front), DVec2::ZERO);
+    let (top, right) = (at(&o, Side::Top), at(&o, Side::Right));
+    assert!(top.x == 0.0 && top.y > 0.0 && right.y == 0.0 && right.x > 0.0);
+    o.angle = Angle::First;
+    let (top, right) = (at(&o, Side::Top), at(&o, Side::Right));
+    assert!(top.x == 0.0 && top.y < 0.0 && right.y == 0.0 && right.x < 0.0);
+    // No two views overlap, whichever are asked for.
+    o.sides = Side::ALL.into();
+    for angle in [Angle::First, Angle::Third] {
+        o.angle = angle;
+        let set = views(&plate(), &o).unwrap();
+        for (i, a) in set.views.iter().enumerate() {
+            for b in &set.views[..i] {
+                let apart = a.bounds.min.x > b.bounds.max.x
+                    || b.bounds.min.x > a.bounds.max.x
+                    || a.bounds.min.y > b.bounds.max.y
+                    || b.bounds.min.y > a.bounds.max.y;
+                assert!(apart, "{angle:?}: {:?} over {:?}", a.side, b.side);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_straight_side_between_fine_fillets_stays_straight() {
+    // 100 × 60, its corners rounded at 5 in steps of a third of a degree.
+    let mut outer = Vec::new();
+    for (k, c) in [(45, 25), (-45, 25), (-45, -25), (45, -25)]
+        .iter()
+        .enumerate()
+    {
+        let c = DVec2::new(f64::from(c.0), f64::from(c.1));
+        for i in 0..=256 {
+            let t = (k as f64 + f64::from(i) / 256.0) * TAU / 4.0;
+            outer.push(c + DVec2::from_angle(t) * 5.0);
+        }
+    }
+    let n = outer.len();
+    let inner: Vec<DVec2> = (0..n)
+        .map(|i| DVec2::from_angle(outer[i].to_angle()) * 10.0)
+        .collect();
+    let v = only(&holed(&outer, &inner, 8.0), Side::Top);
+    let around: Vec<_> = v
+        .shapes
+        .iter()
+        .filter(|(s, _)| s.bounds().max.length().max(s.bounds().min.length()) > 20.0)
+        .collect();
+    let arcs = around.iter().filter(|(s, _)| {
+        matches!(s, Shape::Arc { radius, sweep, .. }
+            if (radius - 5.0).abs() < 1e-3 && (sweep - TAU / 4.0).abs() < 1e-2)
+    });
+    assert_eq!((arcs.count(), around.len()), (4, 8), "{around:?}");
+}
+
+#[test]
+fn stl_text_and_binary_and_obj_read_the_same() {
+    let m = plate();
+    let mut binary = vec![0; 80];
+    binary.extend((m.triangles.len() as u32).to_le_bytes());
+    let mut text = String::from("solid plate\n");
+    for t in &m.triangles {
+        binary.extend([0; 12]);
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for i in t {
+            let v = m.vertices[*i as usize];
+            text.push_str(&format!("vertex {} {} {}\n", v.x, v.y, v.z));
+            for x in v.to_array() {
+                binary.extend((x as f32).to_le_bytes());
+            }
+        }
+        binary.extend([0; 2]);
+        text.push_str("endloop\nendfacet\n");
+    }
+    let mut obj = String::new();
+    for v in &m.vertices {
+        obj.push_str(&format!("v {} {} {}\n", v.x, v.y, v.z));
+    }
+    for [a, b, c] in &m.triangles {
+        obj.push_str(&format!("f {}/1/1 {}//2 {}\n", a + 1, b + 1, c + 1));
+    }
+    for (name, bytes) in [
+        ("a.stl", binary),
+        ("a.STL", text.into_bytes()),
+        ("a.obj", obj.into_bytes()),
+    ] {
+        let read = Mesh::read(name, &bytes).unwrap();
+        assert_eq!(read.vertices.len(), m.vertices.len(), "{name}");
+        assert_eq!(read.triangles.len(), m.triangles.len(), "{name}");
+        assert_eq!(only(&read, Side::Top).shapes.len(), 5, "{name}");
+    }
+}
+
+#[test]
+fn a_hollow_obj_face_is_covered_no_further_than_it_goes() {
+    // An L, its faces one polygon each, as modellers write them.
+    let l = [(0, 0), (40, 0), (40, 10), (10, 10), (10, 30), (0, 30)];
+    let mut obj = String::new();
+    for z in [0, 5] {
+        for (x, y) in l {
+            obj.push_str(&format!("v {x} {y} {z}\n"));
+        }
+    }
+    obj.push_str("f 6 5 4 3 2 1\nf 7 8 9 10 11 12\n");
+    for i in 0..6 {
+        let j = (i + 1) % 6;
+        obj.push_str(&format!("f {} {} {} {}\n", i + 1, j + 1, j + 7, i + 7));
+    }
+    let m = Mesh::read("l.obj", obj.as_bytes()).unwrap();
+    assert_eq!(m.triangles.len(), 4 + 4 + 12);
+    let v = only(&m, Side::Top);
+    assert_eq!(v.shapes.len(), 6, "{:?}", v.shapes);
+    assert!((total(&of(&v, Ink::Visible)) - 140.0).abs() < 1e-9);
+}
+
+#[test]
+fn files_that_are_not_models_are_refused() {
+    for (name, bytes) in [
+        ("a.stl", &b""[..]),
+        ("a.stl", b"not a model"),
+        ("a.stl", b"solid x\nfacet\nvertex 1 2\nendfacet\n"),
+        ("a.stl", &[0xff; 90]),
+        ("a.obj", b"v 0 0 0\nf 1 2 3\n"),
+        ("a.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf -9 1 2\n"),
+        ("a.obj", b"v nan 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"),
+        ("a.obj", b"v 0 0\n"),
+        ("a.obj", b""),
+    ] {
+        assert!(Mesh::read(name, bytes).is_err(), "{name} {bytes:?}");
+    }
+}
+
+/// Whether a box is before `p` for a looker along `toward` (the ray from it, by slabs).
+fn covered(p: DVec3, toward: DVec3, boxes: &[(DVec3, DVec3)]) -> bool {
+    boxes.iter().any(|(lo, hi)| {
+        let (mut s, mut t) = (1e-6, f64::MAX);
+        for k in 0..3 {
+            if toward[k].abs() < 1e-12 {
+                if p[k] <= lo[k] || p[k] >= hi[k] {
+                    return false;
+                }
+                continue;
+            }
+            let (a, b) = ((lo[k] - p[k]) / toward[k], (hi[k] - p[k]) / toward[k]);
+            s = f64::max(s, a.min(b));
+            t = f64::min(t, a.max(b));
+        }
+        t - s > 1e-6
+    })
+}
+
+/// Every edge of random heaps of boxes, point by point: drawn solid where a ray from it to the
+/// looker is clear, and not where one isn't.
+#[test]
+fn heaps_of_boxes_are_seen_as_rays_see_them() {
+    let mut seed = 7u64;
+    let mut random = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as f64 / f64::from(u32::MAX >> 1)
+    };
+    let mut checked = [0; 2];
+    for _ in 0..40 {
+        // One in each slot of a grid, so none meet.
+        let mut boxes = Vec::new();
+        for i in 0..8 {
+            let slot = DVec3::new(f64::from(i % 2), f64::from(i / 2 % 2), f64::from(i / 4)) * 10.0;
+            let mut corner = || DVec3::new(random(), random(), random()) * 4.0;
+            boxes.push((slot + corner(), slot + DVec3::splat(5.0) + corner()));
+        }
+        let mut heap = Mesh::default();
+        for (lo, hi) in &boxes {
+            let b = boxed(*lo, *hi);
+            let first = heap.vertices.len() as u32;
+            heap.vertices.extend(b.vertices);
+            heap.triangles
+                .extend(b.triangles.iter().map(|t| t.map(|i| i + first)));
+        }
+        for side in [Side::Front, Side::Top, Side::Left, Side::Isometric] {
+            let camera = side.camera();
+            let drawn = project::draw(&heap, &camera, None, true);
+            let on = |p: DVec2, ink: Ink| {
+                drawn.shapes.iter().any(|(s, i)| {
+                    let Shape::Line { a, b } = s else {
+                        panic!("a box has no curves");
+                    };
+                    let along = ((p - *a).dot(*b - *a) / a.distance_squared(*b)).clamp(0.0, 1.0);
+                    *i == ink && a.lerp(*b, along).distance(p) < 1e-3
+                })
+            };
+            for (lo, hi) in &boxes {
+                let b = boxed(*lo, *hi);
+                for (i, j) in (0..8usize).flat_map(|i| [1, 2, 4].map(|bit| (i, i | bit))) {
+                    if i == j {
+                        continue;
+                    }
+                    for k in 0..7 {
+                        let x = (f64::from(k) + 0.37) / 7.0;
+                        let p = b.vertices[i].lerp(b.vertices[j], x);
+                        let flat = camera.flat(p);
+                        let middle = (*lo + *hi) * 0.5;
+                        let hid = covered(p, camera.toward, &boxes);
+                        // Straight behind an edge of its own box: that one is drawn.
+                        let over = [DVec3::X, DVec3::Y, DVec3::Z].iter().any(|axis| {
+                            camera.toward.dot(*axis).abs() > 0.99
+                                && (p - middle).dot(camera.toward) < 0.0
+                        });
+                        if hid {
+                            assert!(on(flat, Ink::Hidden) || on(flat, Ink::Visible));
+                            if side == Side::Isometric {
+                                assert!(
+                                    !on(flat, Ink::Visible) || near_visible(p, &camera, &boxes)
+                                );
+                            }
+                        } else if !over {
+                            assert!(on(flat, Ink::Visible), "{side:?} {p}");
+                        }
+                        checked[usize::from(hid)] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked.iter().all(|n| *n > 1000), "{checked:?}");
+}
+
+/// Whether the place `p` is seen at is on another box's edge that shows (lines cross).
+fn near_visible(p: DVec3, camera: &Camera, boxes: &[(DVec3, DVec3)]) -> bool {
+    let flat = camera.flat(p);
+    boxes.iter().any(|(lo, hi)| {
+        let b = boxed(*lo, *hi);
+        (0..8usize)
+            .flat_map(|i| [1, 2, 4].map(|bit| (i, i | bit)))
+            .filter(|(i, j)| i != j)
+            .any(|(i, j)| {
+                let (u, v) = (b.vertices[i], b.vertices[j]);
+                let (s, t) = (camera.flat(u), camera.flat(v));
+                let x = ((flat - s).dot(t - s) / s.distance_squared(t)).clamp(0.0, 1.0);
+                s.lerp(t, x).distance(flat) < 2e-3 && {
+                    let q = u.lerp(v, x);
+                    !covered(q, camera.toward, boxes)
+                }
+            })
+    })
+}
+
+#[test]
+fn what_comes_in_is_curves_on_their_layers_hatched_with_a_view_each() {
+    let mut o = Options::new("m.stl");
+    o.sides.insert(Side::SectionFront);
+    let set = views(&plate(), &o).unwrap();
+    let mut doc = Document::new();
+    doc.begin();
+    let added = add_to_document(&mut doc, &set, DVec2::new(500.0, 0.0), 2.0);
+    doc.commit("Import");
+    assert!(added.report.notes.is_empty(), "{:?}", added.report.notes);
+    assert_eq!(added.report.curves, set.curve_count());
+    assert_eq!(added.views.len(), 5);
+    let on = |name: &str| {
+        let (id, layer) = doc.layers().find(|(_, l)| l.name == name).unwrap();
+        let count = doc
+            .iter()
+            .filter(|(_, e)| e.layer == id && !e.kind.is_point())
+            .count();
+        (count, layer.line_type)
+    };
+    assert_eq!(on(CUT_LAYER), (8, LineType::Continuous));
+    assert_eq!(on(HIDDEN_LAYER), (4, LineType::Hidden));
+    assert_eq!(doc.fills().count(), 2);
+    assert!(
+        doc.fills()
+            .all(|(_, f)| matches!(&f.kind, FillKind::Hatch(h) if h.pattern == "ANSI31"))
+    );
+    let front = doc.view(added.views[0]).unwrap();
+    assert_eq!((front.title(), front.scale), ("Front", 2.0));
+    assert_eq!(front.center, DVec2::new(500.0, 0.0));
+}

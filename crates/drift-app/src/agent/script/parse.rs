@@ -155,6 +155,10 @@ pub(super) enum VarKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Stmt {
+    /// `layers plan [aia]`: a floor plan's layers, and things sorted onto them.
+    PlanLayers {
+        aia: bool,
+    },
     /// `scale 1:50`: the drawing's scale, for the size of dimensions and text.
     Scale {
         n: f64,
@@ -441,6 +445,7 @@ pub(super) fn is_keyword(w: &str) -> bool {
 pub(super) const STATEMENTS: &[&str] = &[
     "let",
     "scale",
+    "layers",
     "layer",
     "on",
     "point",
@@ -983,6 +988,25 @@ fn statement(line: &Line) -> R<Statement> {
             };
             p.done("write it as: let W = 3.6 m (add `number` or `angle` for other kinds)")?;
             Stmt::Let { name, value, kind }
+        }
+        "layers" => {
+            let takes = "write it as: layers plan, or layers plan aia for names like A-WALL (one layer of your own: layer Walls)";
+            if !p.eat("plan") {
+                return Err(p.expected("`plan`").hint(takes));
+            }
+            let aia = p.eat_any(&["aia", "AIA"]);
+            p.done(takes)?;
+            if layer.is_some() {
+                return Err(p
+                    .err("`layers plan` sets up layers: it goes on none")
+                    .hint(takes));
+            }
+            Stmt::PlanLayers { aia }
+        }
+        "layer" if p.word_at(0) == Some("plan") && p.toks.len() <= 3 => {
+            return Err(p
+                .err("a floor plan's layers are `layers plan`")
+                .hint("for a layer called plan, write its name in quotes: layer \"plan\""));
         }
         "layer" => {
             let name = p.name_or_text("a layer name")?;

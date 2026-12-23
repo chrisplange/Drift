@@ -18,6 +18,7 @@ type R<T> = Result<T, String>;
 
 mod label;
 mod place;
+mod plan_layers;
 mod walls;
 use place::Look;
 use walls::{Ring, WallFace};
@@ -126,6 +127,14 @@ pub(super) struct Runner<'s> {
     exploded: BTreeSet<String>,
     /// A layer was said for what is made now (`on`), so openings go on it, not their wall's.
     layer_said: bool,
+    /// The plan's layers, once `layers plan` has been said.
+    plan: Option<plan_layers::PlanLayers>,
+    /// The statement being run goes on one of them.
+    sorting: bool,
+    /// What it filled or hatched: the line, the shape's name and the fill.
+    filled: Vec<(usize, String, drift_core::FillId)>,
+    /// Its line.
+    line: usize,
 }
 
 fn eid(v: &Value) -> R<EntityId> {
@@ -224,6 +233,7 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
         Stmt::Let { .. }
         | Stmt::Scale { .. }
         | Stmt::Layer { .. }
+        | Stmt::PlanLayers { .. }
         | Stmt::On(_)
         | Stmt::Insert { .. } => {}
     }
@@ -264,6 +274,7 @@ pub(super) fn meant(st: &Stmt) -> String {
         Stmt::Let { name, value, .. } => format!("set the variable {name} to {}", value.text),
         Stmt::Scale { text, .. } => format!("draw for a scale of {text}"),
         Stmt::Layer { name, .. } => format!("make or change the layer {name}"),
+        Stmt::PlanLayers { .. } => "sort what follows onto a floor plan's layers".to_owned(),
         Stmt::On(l) => format!("put new geometry on the layer {l}"),
         Stmt::Point { name, at, fixed } => format!(
             "a point {name} at {}{}",
@@ -639,6 +650,10 @@ impl<'s> Runner<'s> {
             trimmed_into: HashMap::new(),
             exploded: BTreeSet::new(),
             layer_said: false,
+            plan: None,
+            sorting: false,
+            filled: Vec::new(),
+            line: 0,
         }
     }
 
@@ -1180,7 +1195,19 @@ impl<'s> Runner<'s> {
 
     /// Run a statement. Errors are plain messages; the caller adds the line.
     pub fn statement(&mut self, st: &Statement) -> R<()> {
-        let previous = if let Some(l) = &st.layer {
+        self.line = st.line;
+        if matches!(st.stmt, Stmt::Grid { .. }) && st.layer.is_none() && !self.layer_said {
+            self.plan_grid(st.line)?;
+        }
+        let sorted = (st.layer.is_none() && !self.layer_said)
+            .then(|| self.plan_layer(&st.stmt))
+            .flatten();
+        self.sorting = sorted.is_some();
+        if let Some(on) = sorted {
+            self.plan_refuses(&st.stmt, on)?;
+        }
+        let layer = st.layer.clone().or(sorted.map(|l| self.layer_arg(l)));
+        let previous = if let Some(l) = &layer {
             let current = self.doc().current_layer();
             self.exec("layers", json!({ "current": l }))?;
             Some(current)
@@ -1194,7 +1221,7 @@ impl<'s> Runner<'s> {
             self.layer_said = said;
         }
         if let Some(prev) = previous {
-            self.exec("layers", json!({ "current": prev.to_string() }))?;
+            self.exec("layers", json!({ "current": self.layer_arg(prev) }))?;
         }
         Ok(())
     }
@@ -1267,6 +1294,7 @@ impl<'s> Runner<'s> {
                 }
             }
             Stmt::Scale { n, text } => self.scale(ln, *n, text)?,
+            Stmt::PlanLayers { aia } => self.plan_layers(ln, *aia)?,
             Stmt::On(l) => {
                 self.layer_said = true;
                 self.exec("layers", json!({ "current": l }))?;
@@ -2346,7 +2374,14 @@ impl<'s> Runner<'s> {
             return Ok(());
         }
         base["at"] = xy(self.centre_of(of)?);
-        self.exec("add_fill", base)?;
+        let v = self.exec("add_fill", base)?;
+        let id = v["id"]
+            .as_str()
+            .and_then(|v| v.strip_prefix('f')?.parse().ok());
+        if let Some(id) = id {
+            self.filled
+                .push((self.line, of.to_string(), drift_core::FillId(id)));
+        }
         Ok(())
     }
 

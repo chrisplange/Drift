@@ -3219,3 +3219,457 @@ fn a_label_finds_a_narrow_band_in_a_large_room() {
     let at = text_extent(&s, "HALL");
     assert_eq!((at.min.y / 1000.0).floor(), (at.max.y / 1000.0).floor());
 }
+
+fn layer_name(s: &Session, l: drift_core::LayerId) -> String {
+    s.editor.doc.layer(l).unwrap().name.clone()
+}
+
+/// `layers plan` makes a plan's layers and puts each thing on its own.
+#[test]
+fn a_plans_things_go_on_its_layers() {
+    let plan = "room den 6 m x 5 m at 0,0 walls 200 fixed";
+    let script = |aia: &str| {
+        format!(
+            "scale 1:50\nlayers plan{aia}\n{plan}\ndoor d 900 in den.south centred\n\
+             window w 1200 in den.north centred\nopening o 1 m in den.east centred\n\
+             label den \"DEN\"\ntext \"NOTE\" at 0,-2 m\nline l from 9 m,0 to 9 m,5 m\n\
+             place wc \"Toilet\" against den.west offset 300 from den.sw\n\
+             place base \"Base cabinet single door\" at 9 m,9 m\nplace oven \"Range 4 burners\" at 11 m,9 m\n\
+             place bed \"Bed 160 x 200 cm\" at 13 m,9 m\nplace lamp \"Pendant\" at 15 m,9 m\n\
+             place dry \"Dryer\" at 17 m,9 m\nplace basin \"Utility sink\" at 19 m,9 m"
+        )
+    };
+    for (aia, names) in [
+        (
+            "",
+            [
+                "Walls",
+                "Doors",
+                "Windows",
+                "Text",
+                "Text",
+                "Fixtures",
+                "Fixtures",
+                "Fixtures",
+                "Furniture",
+                "Lighting",
+                "Fixtures",
+                "Fixtures",
+            ],
+        ),
+        (
+            " aia",
+            [
+                "A-WALL",
+                "A-DOOR",
+                "A-GLAZ",
+                "A-FLOR-IDEN",
+                "A-ANNO-NOTE",
+                "P-FIXT",
+                "A-FLOR-CASE",
+                "A-FLOR-APPL",
+                "A-FURN",
+                "E-LITE",
+                "A-FLOR-APPL",
+                "P-FIXT",
+            ],
+        ),
+    ] {
+        let mut s = Session::new();
+        let first = layer_name(&s, s.editor.doc.current_layer());
+        let v = run(&mut s, &script(aia));
+        let doc = &s.editor.doc;
+        let text = |t: &str| doc.texts().find(|(_, x)| x.text == t).unwrap().1.layer;
+        let got = [
+            doc.wall(wall(&s, &v, "den.walls")).unwrap().layer,
+            opening(&s, &v, "d").layer.unwrap(),
+            opening(&s, &v, "w").layer.unwrap(),
+            text("DEN"),
+            text("NOTE"),
+            copy(&s, &v, "wc").layer,
+            copy(&s, &v, "base").layer,
+            copy(&s, &v, "oven").layer,
+            copy(&s, &v, "bed").layer,
+            copy(&s, &v, "lamp").layer,
+            copy(&s, &v, "dry").layer,
+            copy(&s, &v, "basin").layer,
+        ];
+        assert_eq!(got.map(|l| layer_name(&s, l)), names);
+        // Other things, and what is current, are where they were.
+        assert_eq!(opening(&s, &v, "o").layer, None);
+        assert_eq!(layer_name(&s, doc.current_layer()), first);
+        let line = drift_core::EntityId(id(&v, "l")[1..].parse().unwrap());
+        assert_eq!(doc.layer_of(line).name, first);
+        // Walls are heaviest.
+        let weight = |l| doc.layer(l).unwrap().weight;
+        assert_eq!(weight(got[0]), drift_core::LineWeight(50));
+        assert!(got[1..].iter().all(|l| weight(*l) < weight(got[0])));
+        assert_eq!(s.editor.history.undo_depth(), 1);
+        // Said again, it makes nothing.
+        let layers = doc.layers().count();
+        run(&mut s, &format!("layers plan{aia}"));
+        assert_eq!(s.editor.doc.layers().count(), layers);
+    }
+}
+
+/// `on` still says where things go, for a line or from there on, until `layers plan` again.
+#[test]
+fn on_wins_over_a_plans_layers() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "layer Mine\nlayers plan\nroom den 6 m x 5 m at 0,0 walls 200 fixed\n\
+         door a 900 in den.south centred on Mine\ndoor b 900 in den.north centred\non Mine\n\
+         window c 900 in den.west centred\nplace t \"Stool\" at 1 m,1 m\nlayers plan\n\
+         place u \"Stool\" at 3 m,3 m",
+    );
+    let on = |l: drift_core::LayerId| layer_name(&s, l);
+    assert_eq!(on(opening(&s, &v, "a").layer.unwrap()), "Mine");
+    assert_eq!(on(opening(&s, &v, "b").layer.unwrap()), "Doors");
+    assert_eq!(on(opening(&s, &v, "c").layer.unwrap()), "Mine");
+    assert_eq!(on(copy(&s, &v, "t").layer), "Mine");
+    assert_eq!(on(copy(&s, &v, "u").layer), "Furniture");
+}
+
+/// Layers the drawing has are left as they are, and used.
+#[test]
+fn a_plans_layers_leave_the_drawings_own_alone() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "layer walls color #aa0000 weight 0.13\nlayer Furniture hidden\nlayer Doors locked",
+    );
+    let had: Vec<_> = (s.editor.doc.layers())
+        .map(|(id, l)| (id, l.clone()))
+        .collect();
+    let v = run(
+        &mut s,
+        "layers plan\nroom den 6 m x 5 m at 0,0 walls 200 fixed\nplace t \"Stool\" at 1 m,1 m",
+    );
+    for (id, l) in &had {
+        assert_eq!(s.editor.doc.layer(*id), Some(l));
+    }
+    assert_eq!(s.editor.doc.layers().count(), had.len() + 4);
+    let w = s.editor.doc.wall(wall(&s, &v, "den.walls")).unwrap();
+    assert_eq!(layer_name(&s, w.layer), "walls");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("Furniture is hidden") && notes.contains("Doors is locked"),
+        "{notes}"
+    );
+}
+
+/// A plan's wall that joins one on another layer goes on that one's, so the two are one
+/// outline; one that doesn't is on the plan's.
+#[test]
+fn a_plans_wall_goes_with_the_one_it_joins() {
+    let mut s = Session::new();
+    let old = run(
+        &mut s,
+        "scale 1:50\nroom old 4 m x 4 m at 0,0 walls 200 fixed",
+    );
+    let base = s
+        .editor
+        .doc
+        .wall(wall(&s, &old, "old.walls"))
+        .unwrap()
+        .layer;
+    let fills = s.editor.doc.fills().count();
+    let v = run(
+        &mut s,
+        "layers plan\nwall p from 2 m,0 to 2 m,4 m thick 100\nwall q from 2 m,2 m to 4 m,2 m thick 100\n\
+         room far 3 m x 3 m at 9 m,0 walls 200 fixed",
+    );
+    let doc = &s.editor.doc;
+    let on = |name: &str| doc.wall(wall(&s, &v, name)).unwrap().layer;
+    assert_eq!((on("p"), on("q")), (base, base));
+    assert_eq!(layer_name(&s, on("far.walls")), "Walls");
+    // (One area of wall with the old ones, and one for the room apart.)
+    assert_eq!(doc.fills().count(), fills + 1);
+    assert_eq!(v["notes"].as_array().unwrap().len(), 2, "{v}");
+    assert!(
+        v["notes"][0]["note"]
+            .to_string()
+            .contains("no line parts the two")
+    );
+}
+
+/// How `layers plan` is written, and that it replays.
+#[test]
+fn layers_plan_says_how_it_is_written() {
+    for (script, why) in [
+        ("layers", "expected `plan`"),
+        ("layers Walls", "expected `plan`"),
+        ("layers plan metric", "unexpected"),
+        ("layer plan", "`layers plan`"),
+        ("layers plan on Walls", "goes on none"),
+    ] {
+        let mut s = Session::new();
+        let e = run_err(&mut s, script);
+        assert!(e["error"].to_string().contains(why), "{script}: {e}");
+    }
+    let mut s = Session::new();
+    run(&mut s, "layer \"plan\"");
+    assert!(s.editor.doc.layers().any(|(_, l)| l.name == "plan"));
+    let script = include_str!("plans/cottage.txt");
+    assert!(script.contains("layers plan"));
+    let mut s = Session::new();
+    let v = ok(
+        &mut s,
+        "run_script",
+        json!({ "script": script, "explain": true }),
+    );
+    let mut twin = Session::new();
+    ok(&mut twin, "batch", json!({ "calls": v["calls"] }));
+    let on = |s: &Session| -> Vec<_> {
+        let doc = &s.editor.doc;
+        doc.layers()
+            .map(|(id, l)| {
+                (
+                    id,
+                    l.clone(),
+                    (
+                        doc.instances().filter(|(_, i)| i.layer == id).count(),
+                        doc.walls().filter(|(_, w)| w.layer == id).count(),
+                    ),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(on(&s), on(&twin));
+}
+
+/// Layers called what ids look like aren't taken for the layers with those ids.
+#[test]
+fn a_plans_layers_are_told_from_ones_named_like_ids() {
+    let mut s = Session::new();
+    run(&mut s, "layer L0\nlayer L2\nlayer L4\nlayer L6");
+    let first = s.editor.doc.current_layer();
+    let v = run(
+        &mut s,
+        "layers plan\nroom a 4 m x 4 m at 0,0 walls 200 fixed\ndoor d 900 in a.south centred\n\
+         label a \"A\"\nline l from 9 m,0 to 9 m,5 m",
+    );
+    let doc = &s.editor.doc;
+    let on = |l: drift_core::LayerId| layer_name(&s, l);
+    assert_eq!(
+        on(doc.wall(wall(&s, &v, "a.walls")).unwrap().layer),
+        "Walls"
+    );
+    assert_eq!(on(opening(&s, &v, "d").layer.unwrap()), "Doors");
+    assert_eq!(on(doc.texts().next().unwrap().1.layer), "Text");
+    assert_eq!(doc.current_layer(), first);
+    let line = drift_core::EntityId(id(&v, "l")[1..].parse().unwrap());
+    assert_eq!(doc.get(line).unwrap().layer, first);
+}
+
+/// Walls that cross, meet part way or pass over an old wall's end are one with it.
+#[test]
+fn a_plans_wall_goes_with_one_it_crosses() {
+    for new in [
+        "wall p from -2 m,2 m to 6 m,2 m thick 100",
+        "room p 4 m x 4 m at 2 m,2 m walls 200",
+        "wall p from 4 m,1 m to 8 m,1 m thick 100",
+    ] {
+        let mut s = Session::new();
+        let old = run(
+            &mut s,
+            "scale 1:50\nroom old 4 m x 4 m at 0,0 walls 200 fixed",
+        );
+        let base = s
+            .editor
+            .doc
+            .wall(wall(&s, &old, "old.walls"))
+            .unwrap()
+            .layer;
+        let v = run(&mut s, &format!("layers plan\n{new}"));
+        let doc = &s.editor.doc;
+        assert!(doc.walls().all(|(_, w)| w.layer == base), "{new}: {v}");
+        assert_eq!(doc.fills().count(), 1, "{new}");
+        assert!(v["notes"].to_string().contains("no line"), "{new}: {v}");
+    }
+    // Over an old wall's free end.
+    let mut s = Session::new();
+    run(&mut s, "scale 1:50\nwall old from 0,0 to 0,3 m thick 100");
+    let v = run(
+        &mut s,
+        "layers plan\nwall p from -2 m,3 m to 2 m,3 m thick 100",
+    );
+    let layers: std::collections::BTreeSet<_> =
+        s.editor.doc.walls().map(|(_, w)| w.layer).collect();
+    assert_eq!(layers.len(), 1, "{v}");
+    // One that touches nothing is on the plan's, with nothing said.
+    let v = run(
+        &mut s,
+        "layers plan\nwall p from 9 m,0 to 9 m,3 m thick 100",
+    );
+    let on = s.editor.doc.wall(wall(&s, &v, "p")).unwrap().layer;
+    assert_eq!(layer_name(&s, on), "Walls");
+    assert!(v.get("notes").is_none(), "{v}");
+}
+
+/// Nothing new goes on a locked layer, and the result says what that parts or stops.
+#[test]
+fn a_plans_walls_and_locked_layers() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nlayer Ex\non Ex\nroom old 4 m x 4 m at 0,0 walls 200 fixed\nlayer Ex locked",
+    );
+    let v = run(
+        &mut s,
+        "layers plan\nwall q from 4 m,1 m to 8 m,1 m thick 100 length 5 m",
+    );
+    let on = s.editor.doc.wall(wall(&s, &v, "q")).unwrap().layer;
+    assert_eq!(layer_name(&s, on), "Walls");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("a line parts it from w1, on the layer Ex (locked)"),
+        "{notes}"
+    );
+
+    let mut s = Session::new();
+    run(&mut s, "layer Walls locked");
+    let e = run_err(
+        &mut s,
+        "layers plan\nroom a 4 m x 4 m at 0,0 walls 200 fixed",
+    );
+    let text = e["error"].as_str().unwrap();
+    assert!(text.contains("the layer Walls is locked"), "{text}");
+    assert_eq!(e["line"], 2);
+
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nlayer Ex\non Ex\nroom old 4 m x 4 m at 0,0 walls 200 fixed\nlayer Ex hidden",
+    );
+    let v = run(
+        &mut s,
+        "layers plan\nwall q from 4 m,1 m to 8 m,1 m thick 100",
+    );
+    assert!(v["notes"].to_string().contains("Ex (hidden)"), "{v}");
+}
+
+/// A wall joining two on different layers goes with one, and the result says which it is
+/// parted from; a wall carried on for a room stays on its own layer.
+#[test]
+fn a_plans_walls_between_layers_say_what_is_parted() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nlayer A\nlayer B\nwall a from 0,0 to 0,4 m thick 100 on A\n\
+         wall b from 5 m,0 to 5 m,4 m thick 100 on B",
+    );
+    let v = run(
+        &mut s,
+        "layers plan\nwall c from 0,2 m to 5 m,2 m thick 100",
+    );
+    let on = s.editor.doc.wall(wall(&s, &v, "c")).unwrap().layer;
+    assert_eq!(layer_name(&s, on), "A");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("a line parts it from w2, on the layer B"),
+        "{notes}"
+    );
+
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nlayer Mine\nlayers plan\nroom a 4 m x 3 m at 0,0 walls 200 fixed on Mine\n\
+         room b 3 m x 6 m right of a walls 200",
+    );
+    let doc = &s.editor.doc;
+    // a's own ring, and its east wall carried on past it, which runs up x = 4 m to 4.2 m.
+    let carried = doc.walls().find(|(_, w)| {
+        let (path, up) = (doc.path(w.centre).unwrap(), drift_core::DVec2::Y);
+        path.curves.len() == 1 && {
+            let [p, q] = doc.get(path.curves[0]).unwrap().kind.ends().unwrap();
+            let d = doc.point(q).unwrap() - doc.point(p).unwrap();
+            d.normalize().dot(up).abs() > 0.99
+        }
+    });
+    let (_, carried) = carried.expect("a wall carried on");
+    assert_eq!(layer_name(&s, carried.layer), "Mine");
+    let on: Vec<String> = doc.walls().map(|(_, w)| layer_name(&s, w.layer)).collect();
+    assert!(on.iter().any(|l| l == "Walls"), "{on:?}");
+}
+
+/// `layers plan` again goes back to the layer that was current at the first.
+#[test]
+fn layers_plan_again_goes_back_to_the_layer_before() {
+    let mut s = Session::new();
+    let first = s.editor.doc.current_layer();
+    let v = run(
+        &mut s,
+        "layer Mine\nlayers plan\non Mine\nline a from 0,0 to 1 m,0\nlayers plan\nline b from 0,1 m to 1 m,1 m",
+    );
+    let on = |n: &str| {
+        let e = drift_core::EntityId(id(&v, n)[1..].parse().unwrap());
+        s.editor.doc.get(e).unwrap().layer
+    };
+    assert_eq!(layer_name(&s, on("a")), "Mine");
+    assert_eq!((on("b"), s.editor.doc.current_layer()), (first, first));
+}
+
+/// A plan's grids have a layer of their own, made with the first.
+#[test]
+fn a_plans_grid_has_its_own_layer() {
+    for (aia, name) in [("", "Grid"), (" aia", "S-GRID")] {
+        let mut s = Session::new();
+        run(&mut s, &format!("layers plan{aia}"));
+        assert!(!s.editor.doc.layers().any(|(_, l)| l.name == name));
+        let v = run(
+            &mut s,
+            &format!(
+                "scale 1:100\nlayer Mine\nlayers plan{aia}\ngrid cols A..C every 6 m length 12 m at 0,0 fixed\n\
+                 grid rows 1..3 every 6 m length 12 m at 0,0\ngrid cols X..Y every 1 m length 2 m at 30 m,0 on Mine"
+            ),
+        );
+        let doc = &s.editor.doc;
+        let on = |n: &str| {
+            let e = drift_core::EntityId(id(&v, n)[1..].parse().unwrap());
+            doc.layer_of(e).name.clone()
+        };
+        assert_eq!((on("grid.A"), on("grid.2")), (name.into(), name.into()));
+        let labels = doc
+            .texts()
+            .filter(|(_, t)| layer_name(&s, t.layer) == name)
+            .count();
+        assert_eq!(labels, 6);
+        assert_eq!(doc.layers().filter(|(_, l)| l.name == name).count(), 1);
+        assert_ne!(on("grid.X"), name);
+    }
+}
+
+/// A fill that ends up under a piece on a layer above is warned of, with what puts it right.
+#[test]
+fn a_fill_hidden_under_a_piece_is_warned_of() {
+    let plan = "scale 1:50\nlayers plan\nroom a 6 m x 5 m at 0,0 walls 200 fixed\n\
+                place t \"Desk 160\" at 3 m,3 m\nrect mat 400 x 300 centred at 3 m,2.6 m\n";
+    let said = |script: &str| {
+        let mut s = Session::new();
+        let v = run(&mut s, script);
+        v["warnings"].as_array().cloned().unwrap_or_default()
+    };
+    let w = said(&format!("{plan}fill mat #ff0000"));
+    assert_eq!(w.len(), 1, "{w:?}");
+    let text = w[0]["warning"].as_str().unwrap();
+    assert!(
+        text.contains("fill of mat is hidden under t") && text.contains("`on Furniture`"),
+        "{text}"
+    );
+    assert_eq!(w[0]["line"], 6);
+    // As it says; a floor's, which is meant to be beneath; and one beside the piece.
+    assert!(said(&format!("{plan}fill mat #ff0000 on Furniture")).is_empty());
+    let floor = plan.replace(
+        "rect mat 400 x 300 centred at 3 m,2.6 m\n",
+        "fill a #eeeeee",
+    );
+    assert!(said(&floor).is_empty());
+    assert!(
+        said(&format!(
+            "{plan}rect rug 400 x 300 at 500,500\nfill rug #ff0000"
+        ))
+        .is_empty()
+    );
+}

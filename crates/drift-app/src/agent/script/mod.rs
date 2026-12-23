@@ -31,6 +31,9 @@ unit, as when typed into Drift: mm in a metric drawing, inches in a feet-and-inc
 write units when in doubt. Dimensions keep the text, so they follow variables. \
 Positions are rough (`0,0` or `(W, 0)`) or a named point (`bed.ne`); the solver makes them exact.
   scale 1:50   |   scale 1/4\" = 1'-0\"    (first, in a plan: what text and dimensions are sized for. Without it a new drawing gets one that suits)
+  layers plan   |   layers plan aia    (in a floor plan, next: makes its layers, Walls, Doors, Windows, Fixtures, Furniture, Lighting and Text, and Grid for grids (or A-WALL, A-DOOR …), and puts \
+what follows in this script on them by what it is, so no `on` is needed: say it in every script that adds to the plan. Lines, shapes, fills and blocks of yours aren't sorted: they stay on the current layer, beneath these, so a fill to be seen on furniture needs `on Furniture`. \
+`on X` still says otherwise, from there on, until `layers plan` again)
   let W = 3.6 m                               variable (add `number` or `angle` for other kinds)
   layer Walls color #333333 weight 0.5 line center   |   on Walls   |   any statement ending `on Walls`
   point p at 0,0 [fixed]
@@ -192,11 +195,17 @@ fn wants_scale(
 /// `scale` comes before anything is drawn: text is sized for it as it is made, and
 /// dimensions' labels are set out by it.
 fn scale_first(statements: &[parse::Statement]) -> Result<(), errors::ScriptError> {
-    use parse::Stmt::{Insert, Layer, Let, On, Scale, Use};
+    use parse::Stmt::{Insert, Layer, Let, On, PlanLayers, Scale, Use};
     let draws = |st: &parse::Statement| {
         !matches!(
             st.stmt,
-            Scale { .. } | Let { .. } | Layer { .. } | On(_) | Use { .. } | Insert { .. }
+            Scale { .. }
+                | Let { .. }
+                | Layer { .. }
+                | PlanLayers { .. }
+                | On(_)
+                | Use { .. }
+                | Insert { .. }
         )
     };
     let Some(first) = statements.iter().position(draws) else {

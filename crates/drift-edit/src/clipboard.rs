@@ -449,7 +449,7 @@ pub fn copy_into(
         }
         let mut copy = on.mapped(&|p| p + offset);
         // A copy of a section or elevation mark is a mark of its own, not the view's.
-        copy.set_view(None);
+        copy.unlink(&|_| true);
         let Ok(made) = dst.add_annotation(copy) else {
             continue;
         };

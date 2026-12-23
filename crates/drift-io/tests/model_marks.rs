@@ -1,8 +1,9 @@
 //! Marks in the model that came with format 53 (#805): grid lines, levels,
-//! coordinates and slopes.
+//! coordinates and slopes, jogged sections and elevations that look several ways.
 
 use drift_core::{
-    Anchor, Annotation, AnnotationId, DVec2, Document, LineKind, SlopeFormat, SpotKind,
+    Anchor, Annotation, AnnotationId, Arm, Bounds, DVec2, Document, LineKind, SlopeFormat,
+    SpotKind, View,
 };
 use drift_io::{LoadError, Metadata, READER_VERSION, load, load_with_notes, save};
 
@@ -205,4 +206,119 @@ fn a_spot_marker_that_cant_be_read_is_refused() {
     ] {
         assert!(load(&changed(&text, from, to)).is_err(), "{to}");
     }
+}
+
+/// A section jogged once and an elevation that looks three ways, two of them linked to views.
+fn jogged_and_many_ways() -> Document {
+    let mut doc = Document::new();
+    let crop = Bounds {
+        min: V(0.0, 0.0),
+        max: V(100.0, 100.0),
+    };
+    let views = ["North", "East"].map(|n| doc.add_view(View::new(n, crop, 10.0)));
+    doc.add_annotation(Annotation::Section {
+        a: V(0.0, 0.0),
+        b: V(100.0, 25.5),
+        via: vec![V(50.0, 0.0), V(50.0, 25.5)],
+        label: "A".into(),
+        sheet: String::new(),
+        flip: true,
+        view: None,
+    })
+    .unwrap();
+    let arm = |angle, label: &str, sheet: &str, view| Arm {
+        angle,
+        label: label.into(),
+        sheet: sheet.into(),
+        view,
+    };
+    doc.add_annotation(Annotation::Elevation {
+        at: V(10.0, 10.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: Some(views[0]),
+        more: vec![
+            arm(180.0, "2", "A-201", None),
+            arm(0.0, "3", "", Some(views[1])),
+        ],
+    })
+    .unwrap();
+    doc
+}
+
+#[test]
+fn jogged_sections_and_many_way_elevations_round_trip() {
+    let doc = jogged_and_many_ways();
+    let text = save(&doc, &Metadata::default());
+    assert!(
+        text.contains(r#""flip":true,"via":[[50.0,0.0],[50.0,25.5]]}"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""more":[{"angle":180.0,"label":"2","sheet":"A-201"},{"angle":0.0,"label":"3","view":"w"#),
+        "{text}"
+    );
+    let (back, _, notes) = load_with_notes(&text).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), text);
+}
+
+#[test]
+fn a_link_to_no_view_is_let_go_and_too_many_ways_are_refused() {
+    let doc = jogged_and_many_ways();
+    let text = save(&doc, &Metadata::default());
+    let east = doc.views().last().unwrap().0;
+    let link = format!(r#""label":"3","view":"{east}""#);
+    let (back, _) = load(&changed(&text, &link, r#""label":"3","view":"w99""#)).unwrap();
+    let mark = back.annotations().last().unwrap().1.arms();
+    let linked: Vec<bool> = mark.iter().map(|arm| arm.view.is_some()).collect();
+    assert_eq!(linked, [true, false, false]);
+    // Five ways, a corner that is nowhere, and more corners than a line has.
+    let way = r#"{"angle":0.0,"label":"9"}"#;
+    let ways = changed(&text, r#""more":["#, &format!(r#""more":[{way},{way},"#));
+    assert!(load(&ways).is_err());
+    let nowhere = changed(&text, "[[50.0,0.0],", "[[50.0,1e999],");
+    assert!(load(&nowhere).is_err());
+    let many = format!("[[50.0,0.0],{}", "[1.0,2.0],".repeat(60));
+    assert!(load(&changed(&text, "[[50.0,0.0],", &many)).is_err());
+}
+
+/// Marks written before either (52) are straight and look one way, and save as they were.
+#[test]
+fn an_older_mark_is_straight_and_looks_one_way() {
+    let mut doc = Document::new();
+    doc.add_annotation(Annotation::Section {
+        a: V(0.0, 0.0),
+        b: V(100.0, 0.0),
+        via: Vec::new(),
+        label: "A".into(),
+        sheet: String::new(),
+        flip: false,
+        view: None,
+    })
+    .unwrap();
+    doc.add_annotation(Annotation::Elevation {
+        at: V(10.0, 10.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: None,
+        more: Vec::new(),
+    })
+    .unwrap();
+    let text = save(&doc, &Metadata::default());
+    assert!(
+        !text.contains("\"via\"") && !text.contains("\"more\""),
+        "{text}"
+    );
+    let old = text
+        .replace("\"version\": 53", "\"version\": 52")
+        .replace("\"reader\": 53", "\"reader\": 52");
+    assert_ne!(old, text);
+    let (back, _, notes) = load_with_notes(&old).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), text);
 }

@@ -965,7 +965,8 @@ fn write_current_fixture() {
 
 /// The marks in the model (53): the line of the door's swing as a grid line, one bubble set
 /// aside; a level on the room's corner above another, the coordinates of a loose spot, and the
-/// slope of the door's line.
+/// slope of the door's line; a jogged section, and an elevation that looks three ways, one of
+/// them at the plan.
 fn fixture_marks(doc: &Document) -> Vec<Annotation> {
     let (line, _) = doc
         .iter()
@@ -1020,6 +1021,36 @@ fn fixture_marks(doc: &Document) -> Vec<Annotation> {
             (0.0, 5.0),
             ["", "", ""],
         ),
+        Annotation::Section {
+            a: DVec2::new(-300.0, 1500.0),
+            b: DVec2::new(4500.0, 1800.0),
+            via: vec![DVec2::new(2000.0, 1500.0), DVec2::new(2000.0, 1800.0)],
+            label: "A".into(),
+            sheet: String::new(),
+            flip: false,
+            view: None,
+        },
+        Annotation::Elevation {
+            at: DVec2::new(2000.0, 1000.0),
+            angle: 90.0,
+            label: "1".into(),
+            sheet: "A-201".into(),
+            view: None,
+            more: vec![
+                drift_core::Arm {
+                    angle: 180.0,
+                    label: "2".into(),
+                    sheet: "A-202".into(),
+                    view: None,
+                },
+                drift_core::Arm {
+                    angle: 0.0,
+                    label: "3".into(),
+                    sheet: String::new(),
+                    view: doc.views().next().map(|(id, _)| id),
+                },
+            ],
+        },
     ]
 }
 

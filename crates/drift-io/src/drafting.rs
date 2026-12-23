@@ -534,6 +534,9 @@ pub(crate) enum AnnotationRecord {
         sheet: String,
         #[serde(default, skip_serializing_if = "is_false")]
         flip: bool,
+        /// The corners the cutting line is jogged through (v53).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        via: Vec<[f64; 2]>,
         /// The view the mark points at (`w3`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<String>,
@@ -547,6 +550,9 @@ pub(crate) enum AnnotationRecord {
         sheet: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<String>,
+        /// The other ways it looks (v53).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<ArmRecord>,
     },
     /// A grid line's name and bubbles (v53).
     Grid {
@@ -583,6 +589,17 @@ pub(crate) enum AnnotationRecord {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         text: String,
     },
+}
+
+/// One of the other ways an elevation mark looks.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ArmRecord {
+    angle: f64,
+    label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    sheet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view: Option<String>,
 }
 
 fn no_offset(v: &[f64; 2]) -> bool {
@@ -658,6 +675,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             sheet,
             flip,
             view,
+            via,
         } => AnnotationRecord::Section {
             id,
             a: a.to_array(),
@@ -665,6 +683,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             label: label.clone(),
             sheet: sheet.clone(),
             flip: *flip,
+            via: via.iter().map(DVec2::to_array).collect(),
             view: view.map(|v| v.to_string()),
         },
         Annotation::Elevation {
@@ -673,6 +692,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             label,
             sheet,
             view,
+            more,
         } => AnnotationRecord::Elevation {
             id,
             at: at.to_array(),
@@ -680,6 +700,15 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             label: label.clone(),
             sheet: sheet.clone(),
             view: view.map(|v| v.to_string()),
+            more: more
+                .iter()
+                .map(|arm| ArmRecord {
+                    angle: arm.angle,
+                    label: arm.label.clone(),
+                    sheet: arm.sheet.clone(),
+                    view: arm.view.map(|v| v.to_string()),
+                })
+                .collect(),
         },
         Annotation::Grid {
             line,
@@ -869,15 +898,24 @@ pub(crate) fn parse_annotation(
             label,
             sheet,
             flip,
+            via,
             view,
         } => {
             let (a, b) = (finite(&id, a)?, finite(&id, b)?);
+            if via.len() > drift_core::MOST_CORNERS {
+                return Err(LoadError::InvalidField { id, field: "via" });
+            }
+            let via = via
+                .into_iter()
+                .map(|p| finite(&id, p))
+                .collect::<Result<Vec<_>, _>>()?;
             let view = parse_view_link(view.as_deref())?;
             (
                 id,
                 Annotation::Section {
                     a,
                     b,
+                    via,
                     label,
                     sheet,
                     flip,
@@ -892,12 +930,27 @@ pub(crate) fn parse_annotation(
             label,
             sheet,
             view,
+            more,
         } => {
             let view = parse_view_link(view.as_deref())?;
             let at = finite(&id, at)?;
-            if !angle.is_finite() {
+            if !angle.is_finite() || more.iter().any(|arm| !arm.angle.is_finite()) {
                 return Err(LoadError::NonFinite(id));
             }
+            if more.len() > drift_core::MOST_ARMS {
+                return Err(LoadError::InvalidField { id, field: "more" });
+            }
+            let more = more
+                .into_iter()
+                .map(|arm| {
+                    Ok(drift_core::Arm {
+                        angle: arm.angle,
+                        label: arm.label,
+                        sheet: arm.sheet,
+                        view: parse_view_link(arm.view.as_deref())?,
+                    })
+                })
+                .collect::<Result<Vec<_>, LoadError>>()?;
             (
                 id,
                 Annotation::Elevation {
@@ -906,6 +959,7 @@ pub(crate) fn parse_annotation(
                     label,
                     sheet,
                     view,
+                    more,
                 },
             )
         }

@@ -1,0 +1,65 @@
+# Drawing views from 3D models: prototype note
+
+*For [drift-releases#35](https://github.com/chrisplange/drift-releases/issues/35). A prototype on
+its own branch, not for merge as it stands.*
+
+**What it does.** File → Import takes an OBJ or STL file, asks which views to draw, and brings them
+in as ordinary Drift curves, laid out in first or third angle, with a view of each on a new sheet.
+Sheets, dimensions, notes and every export then work on them as on anything drawn by hand.
+Drift keeps nothing of the model.
+
+## How
+
+`crates/drift-io/src/model/`, with no new dependencies:
+
+1. **Mesh** (`mesh.rs`): read, join vertices at the same place, cut many-sided faces into triangles.
+2. **Edges** (`project.rs`): faces meeting at over 30°, open borders, and silhouettes. Everything
+   else is how the mesh was cut, and isn't drawn.
+3. **Circles** (`arcs.rs`): runs of short edges on one circle in space are recognised there, before
+   projection, so a hole is a true circle from above, a true ellipse in isometric, and a line
+   edge-on.
+4. **Hidden lines** (`project.rs`): each edge is cut exactly against each triangle in front of it
+   (no pixel grid).
+5. **Sections**: the mesh is cut by the plane; the outline is chained into loops, which hide what is
+   behind them and carry the hatch.
+6. **Linework** (`lines.rs`): pieces on one line or ellipse are joined, and what coincides is drawn
+   once: cut over visible over hidden.
+
+Try it without a window:
+`cargo run --release -p drift-io --example model_views -- part.stl out.svg`
+
+## What was checked
+
+- Hidden lines against brute-force rays, on 40 random heaps of boxes from four sides.
+- A bracket made by another program (Manifold), at 64 and at 1,024 steps to a circle: the same
+  number of curves in every view (45 in isometric, for 3,000 and for 47,160 triangles).
+- Time for one view, release build, 4-core cloud machine: under 10 ms at 3,000 triangles,
+  0.13 to 0.34 s at 47,160.
+
+## What it doesn't do
+
+- **STEP, glTF.** STEP needs a solid-modelling kernel. glTF is a reader away.
+- **Follow the model.** A changed file is imported again, and dimensions on the old views don't
+  move over. This is the biggest open question: see below.
+- **Free-form outlines as smooth curves.** The outline of a sphere or a sculpted surface comes in as
+  short lines. Only circles are recognised.
+- **True widths of round shapes seen from the side.** A cylinder's outline is where the mesh's
+  corners are, so it can be narrower than the real one by up to r·(1 − cos(π/n)): 0.06 mm for
+  r = 50 at 64 steps. The circle seen end-on is right.
+- **Lines where parts pass through each other** without being joined in the modeller.
+- **Section marks, center lines and center marks**, or sections that jog.
+- **Keep the drawing true.** The curves are free: a driving dimension put on one would change it.
+  Dimensions on the sheet only measure.
+- **Work in the background.** Views are drawn on the UI thread, so a mesh of several hundred
+  thousand triangles will hold the window up at each change in the dialog.
+
+## Questions for the owner
+
+1. **Updating.** To keep dimensions when the model changes, each curve needs an identity that lasts
+   from one import to the next. A mesh has none, so it would be matching by position (works for
+   small changes, and has to say what it lost). Is import-again enough for a first release?
+2. **Lock the layers?** That would keep the views true to the model, at the cost of not being able to
+   tidy a line without unlocking.
+3. **Is 30° the right crease?** It could be a setting in the dialog, for low-poly models.
+4. **Plasticity.** Not checked yet: what it exports now, which way up and in what unit, and whether
+   it has added drawings of its own. The issue asks for this before starting for real.

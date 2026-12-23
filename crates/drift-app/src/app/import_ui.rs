@@ -22,15 +22,24 @@ pub(crate) enum ImportSource {
 
 /// What File → Import takes: CAD drawings, and artwork from Illustrator and the like.
 pub(crate) const IMPORT_FILE: FileType = FileType {
-    name: "DWG, DXF, SVG, PDF or Illustrator",
-    extensions: &["dwg", "dxf", "svg", "pdf", "ai"],
+    name: "DWG, DXF, SVG, PDF, Illustrator or 3D model",
+    extensions: &["dwg", "dxf", "svg", "pdf", "ai", "obj", "stl"],
 };
 
 /// What File → Open takes: sketches, and every drawing Import takes (each opens as a new
 /// drawing, through the import dialog).
 pub(crate) const OPEN_FILE: FileType = FileType {
-    name: "Drift sketch, DWG, DXF, SVG, PDF or Illustrator",
-    extensions: &[drift_io::EXTENSION, "dwg", "dxf", "svg", "pdf", "ai"],
+    name: "Drift sketch, DWG, DXF, SVG, PDF, Illustrator or 3D model",
+    extensions: &[
+        drift_io::EXTENSION,
+        "dwg",
+        "dxf",
+        "svg",
+        "pdf",
+        "ai",
+        "obj",
+        "stl",
+    ],
 };
 
 /// Scales this close (as a fraction) are the same scale.
@@ -247,6 +256,11 @@ impl DriftApp {
 
     /// [`DriftApp::begin_import`], unguarded.
     fn read_import(&mut self, name: &str, bytes: Vec<u8>, as_: Option<ImportAs>, now: f64) {
+        if drift_io::model::is_model(name) {
+            // A 3D model has views to choose: a dialog of its own.
+            self.begin_model(name, &bytes, as_, now);
+            return;
+        }
         let lower = name.to_ascii_lowercase();
         let illustrator = lower.ends_with(".ai");
         if illustrator && !bytes.starts_with(b"%PDF") {

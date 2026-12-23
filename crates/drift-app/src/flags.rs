@@ -386,6 +386,111 @@ pub fn flag(
     )));
 }
 
+/// Lay out a section's cutting line through `points` (none in the same place as the next): a
+/// thin line, with a short heavy stroke in from each end and both ways from each corner. `r`
+/// is the radius of its flags. Gives each end, and the way out of the line there.
+pub fn cutting_line(points: &[Pos2], r: f32, marks: &mut Vec<Mark>) -> [(Pos2, Vec2); 2] {
+    let way = |a: Pos2, b: Pos2| {
+        let d = (b - a).normalized();
+        if d.is_finite() { d } else { vec2(1.0, 0.0) }
+    };
+    let (first, last) = match points {
+        [] => (Pos2::ZERO, Pos2::ZERO),
+        [one] => (*one, *one),
+        [first, .., last] => (*first, *last),
+    };
+    marks.push(Mark::Stroke(if points.len() < 2 {
+        vec![first, last]
+    } else {
+        points.to_vec()
+    }));
+    // A stroke of `len` from `at` towards `to`, no more than a third of the way there.
+    let mut heavy = |at: Pos2, to: Pos2, len: f32| {
+        let d = way(at, to);
+        let len = len.min((to - at).length() * 0.3);
+        let w = d.rot90() * 1.1;
+        marks.push(Mark::Solid(vec![
+            at + w,
+            at + d * len + w,
+            at + d * len - w,
+            at - w,
+        ]));
+    };
+    for (k, w) in points.windows(2).enumerate() {
+        let at_end = |end: bool| r * if end { 1.4 } else { 0.7 };
+        heavy(w[0], w[1], at_end(k == 0));
+        heavy(w[1], w[0], at_end(k + 2 == points.len()));
+    }
+    let n = points.len();
+    let (out_first, out_last) = if n < 2 {
+        (vec2(-1.0, 0.0), vec2(1.0, 0.0))
+    } else {
+        (way(points[1], points[0]), way(points[n - 2], points[n - 1]))
+    };
+    [(first, out_first), (last, out_last)]
+}
+
+/// Lay out an elevation mark at `c` that looks several ways, each a direction on screen (a unit
+/// vector), a number and a sheet: one ring with a wedge for each way, its number just past the
+/// wedge's tip. The sheet is in the ring when they are all on one, else after each number.
+pub fn arms(
+    painter: &egui::Painter,
+    style: MarkStyle,
+    c: Pos2,
+    ways: &[(Vec2, String, String)],
+    font: f32,
+    marks: &mut Vec<Mark>,
+) {
+    let r = flag_radius(font);
+    let solid = style == MarkStyle::Solid;
+    let inner = if solid { r } else { r - ring_width(r) };
+    for (look, ..) in ways {
+        let outline = teardrop(c, r, *look);
+        // (Each with the whole ring, so together they are one shape round one hole.)
+        marks.push(if solid {
+            Mark::Solid(outline)
+        } else {
+            let mut hole = circle(c, inner);
+            hole.pop();
+            Mark::Band {
+                outer: outline,
+                hole,
+            }
+        });
+    }
+    let shared = ways.first().map(|w| w.2.trim()).filter(|sheet| {
+        let same = |w: &(Vec2, String, String)| w.2.trim() == *sheet;
+        ways.iter().all(same)
+    });
+    if let Some(sheet) = shared.filter(|s| !s.is_empty()) {
+        let size = fit_in(painter, sheet, 0.7 * r, true, 0.0, inner, r);
+        let t = caps_at(painter, sheet, c, Anchor::Middle, size, true);
+        marks.push(if solid {
+            Mark::PaperText(t, size)
+        } else {
+            Mark::Text(t, size)
+        });
+    }
+    let size = 0.7 * r;
+    for (look, label, sheet) in ways {
+        let said = match (label.trim(), sheet.trim()) {
+            (label, _) if shared.is_some() => label.to_owned(),
+            (label, "") => label.to_owned(),
+            ("", sheet) => sheet.to_owned(),
+            (label, sheet) => format!("{label} / {sheet}"),
+        };
+        if said.is_empty() {
+            continue;
+        }
+        // Its box just clears the tip, whichever way that is.
+        let half = set(painter, &said, size, true).size() / 2.0;
+        let clear = look.x.abs() * half.x + look.y.abs() * half.y;
+        let at = tip(c, r, *look) + *look * (clear + 0.15 * r);
+        let t = caps_at(painter, &said, at, Anchor::Middle, size, true);
+        marks.push(Mark::Text(t, size));
+    }
+}
+
 /// Lay out a grid line's bubble: a ring just past `end`, `out` the way the line runs there (a
 /// unit vector), holding `name` as large as it fits. `side` sets it to one side, the line going
 /// on to it by an elbow.
@@ -829,5 +934,177 @@ mod tests {
                 assert!((mid.to_pos2() - c).length() >= r - ring_width(r) - 1e-3);
             }
         }
+    }
+
+    /// The one mark of a drawing, laid out on a 1:1 sheet, with the drawing it is in.
+    fn laid_out(mark: drift_core::Annotation, style: MarkStyle) -> (crate::notes::NoteLayout, f32) {
+        let mut doc = drift_core::Document::new();
+        doc.set_draft_style(drift_core::DraftStyle {
+            mark: style,
+            ..doc.draft_style()
+        });
+        doc.add_annotation(mark).unwrap();
+        let map = crate::overlay::ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)),
+            camera: drift_render::Camera {
+                center: drift_core::DVec2::ZERO,
+                scale: f64::from(crate::annotations::PT_PER_MM),
+            },
+        };
+        let space = crate::annotations::AnnoSpace::sheet(&map, 1.0);
+        let font = space.style(&doc.draft_style()).text;
+        let layout = crate::notes::layout_annotations(&painter(), &doc, &space).remove(0);
+        (layout, flag_radius(font))
+    }
+
+    fn section(via: Vec<drift_core::DVec2>, b: drift_core::DVec2) -> drift_core::Annotation {
+        drift_core::Annotation::Section {
+            a: drift_core::DVec2::ZERO,
+            b,
+            via,
+            label: "A".into(),
+            sheet: String::new(),
+            flip: false,
+            view: None,
+        }
+    }
+
+    /// The middle of a teardrop's circle and the way it points.
+    fn flag_of(outline: &[Pos2]) -> (Pos2, Vec2) {
+        // (Its first point is its tip; the far side of the circle is across from it.)
+        let tip = outline[0];
+        let far = outline
+            .iter()
+            .max_by(|a, b| a.distance(tip).total_cmp(&b.distance(tip)))
+            .unwrap();
+        let look = (tip - *far).normalized();
+        (tip - look * (tip.distance(*far) * TIP / (TIP + 1.0)), look)
+    }
+
+    #[test]
+    fn a_jogged_section_draws_its_corners_and_keeps_its_end_flags() {
+        let v = drift_core::DVec2::new;
+        let flags = |l: &crate::notes::NoteLayout| -> Vec<(Pos2, Vec2)> {
+            let teardrops = l.marks.iter().filter_map(|m| match m {
+                Mark::Solid(p) if p.len() > 10 => Some(flag_of(p)),
+                _ => None,
+            });
+            teardrops.collect()
+        };
+        let strokes = |l: &crate::notes::NoteLayout| -> Vec<Vec<Pos2>> {
+            let heavy = l.marks.iter().filter_map(|m| match m {
+                Mark::Solid(p) if p.len() == 4 => Some(p.clone()),
+                _ => None,
+            });
+            heavy.collect()
+        };
+        let (straight, r) = laid_out(section(Vec::new(), v(100.0, 0.0)), MarkStyle::Solid);
+        let via = vec![v(50.0, 0.0), v(50.0, 20.0)];
+        let (jogged, _) = laid_out(section(via, v(100.0, 20.0)), MarkStyle::Solid);
+        // The line runs through its corners.
+        let Mark::Stroke(line) = &jogged.marks[0] else {
+            panic!("the cutting line first");
+        };
+        assert_eq!(line.len(), 4);
+        // A heavy stroke at each end, and two at each corner, each starting on it.
+        assert_eq!((strokes(&straight).len(), strokes(&jogged).len()), (2, 6));
+        for corner in &line[1..3] {
+            let on = strokes(&jogged)
+                .iter()
+                .filter(|s| (s[0] + (s[3] - s[0]) * 0.5).distance(*corner) < 0.01)
+                .count();
+            assert_eq!(on, 2, "both ways from {corner:?}");
+        }
+        // The flags are the straight one's: the same way round, clear of the line's ends, the
+        // far one stepped over with its end.
+        let (was, now) = (flags(&straight), flags(&jogged));
+        assert_eq!((was.len(), now.len()), (2, 2));
+        let reach = r + line_gap(r);
+        for (k, end) in [line[0], line[3]].into_iter().enumerate() {
+            let out = if k == 0 { -reach } else { reach };
+            assert!(
+                now[k].0.distance(end + vec2(out, 0.0)) < 0.5,
+                "{:?}",
+                now[k]
+            );
+            assert!((now[k].1 - vec2(0.0, -1.0)).length() < 0.05, "{:?}", now[k]);
+            assert!((now[k].1 - was[k].1).length() < 0.01);
+        }
+        assert!(
+            now[0].0.distance(was[0].0) < 0.01,
+            "the first one hasn't moved"
+        );
+    }
+
+    #[test]
+    fn a_four_way_mark_draws_four_wedges_each_with_its_number() {
+        let arm = |angle: f64, label: &str, sheet: &str| drift_core::Arm {
+            angle,
+            label: label.into(),
+            sheet: sheet.into(),
+            view: None,
+        };
+        let mark = |sheets: [&str; 4]| drift_core::Annotation::Elevation {
+            at: drift_core::DVec2::ZERO,
+            angle: 90.0,
+            label: "1".into(),
+            sheet: sheets[0].into(),
+            view: None,
+            more: vec![
+                arm(180.0, "2", sheets[1]),
+                arm(270.0, "3", sheets[2]),
+                arm(0.0, "4", sheets[3]),
+            ],
+        };
+        let ways = [
+            vec2(0.0, -1.0),
+            vec2(-1.0, 0.0),
+            vec2(0.0, 1.0),
+            vec2(1.0, 0.0),
+        ];
+        for style in MarkStyle::ALL {
+            let (l, r) = laid_out(mark(["A-201"; 4]), style);
+            let c = egui::pos2(600.0, 400.0);
+            let wedges: Vec<&Vec<Pos2>> = l
+                .marks
+                .iter()
+                .filter_map(|m| match m {
+                    Mark::Solid(p) | Mark::Band { outer: p, .. } => Some(p),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(wedges.len(), 4, "{style:?}");
+            for (wedge, way) in wedges.iter().zip(ways) {
+                assert!(wedge[0].distance(tip(c, r, way)) < 0.01, "{style:?}");
+            }
+            // The sheet they share in the ring, then each number past its own tip.
+            let texts: Vec<&NoteText> = l
+                .marks
+                .iter()
+                .filter_map(|m| match m {
+                    Mark::Text(t, _) | Mark::PaperText(t, _) => Some(t),
+                    _ => None,
+                })
+                .collect();
+            let said: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(said, ["A-201", "1", "2", "3", "4"], "{style:?}");
+            assert!(texts[0].rect.contains(c));
+            for (t, way) in texts[1..].iter().zip(ways) {
+                let off = t.rect.center() - c;
+                assert!(off.dot(way) > TIP * r, "{} is past its wedge", t.text);
+                assert!(off.dot(way.rot90()).abs() < 0.3 * r, "and beside no other");
+            }
+        }
+        // On sheets of their own, each says which.
+        let (l, _) = laid_out(mark(["A-201", "A-201", "A-202", ""]), MarkStyle::Ring);
+        let said: Vec<&str> = l
+            .marks
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Text(t, _) => Some(t.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, ["1 / A-201", "2 / A-201", "3 / A-202", "4"]);
     }
 }

@@ -964,7 +964,9 @@ fn write_current_fixture() {
 }
 
 /// The marks in the model (53): the line of the door's swing as a grid line, one bubble set
-/// aside.
+/// aside; a level on the room's corner above another, the coordinates of a loose spot, and the
+/// slope of the door's line; a jogged section, and an elevation that looks three ways, one of
+/// them at the plan.
 fn fixture_marks(doc: &Document) -> Vec<Annotation> {
     let (line, _) = doc
         .iter()
@@ -973,12 +975,83 @@ fn fixture_marks(doc: &Document) -> Vec<Annotation> {
                 && e.style == drift_core::LineKind::Construction
         })
         .expect("the door's line");
-    vec![Annotation::Grid {
-        line,
-        name: "A".into(),
-        heads: [true, true],
-        shift: [0.0, 6.5],
-    }]
+    let points: Vec<EntityId> = doc
+        .iter()
+        .filter(|(_, e)| e.kind.is_point())
+        .map(|(id, _)| id)
+        .take(3)
+        .collect();
+    let spot = |at, what, label: (f64, f64), words: [&str; 3]| Annotation::Spot {
+        at,
+        what,
+        label: label.into(),
+        prefix: words[0].into(),
+        suffix: words[1].into(),
+        text: words[2].into(),
+    };
+    vec![
+        Annotation::Grid {
+            line,
+            name: "A".into(),
+            heads: [true, true],
+            shift: [0.0, 6.5],
+        },
+        spot(
+            drift_core::Anchor::Point(points[2]),
+            drift_core::SpotKind::Level {
+                datum: Some(points[0]),
+            },
+            (-22.5, 0.0),
+            ["FFL", "TYP", ""],
+        ),
+        spot(
+            drift_core::Anchor::Free(DVec2::new(1000.0, 2000.0)),
+            drift_core::SpotKind::Coordinates { base: None },
+            (12.0, 9.0),
+            ["", "", "SETTING OUT"],
+        ),
+        spot(
+            drift_core::Anchor::Curve {
+                curve: line,
+                t: 0.25,
+            },
+            drift_core::SpotKind::Slope {
+                show: drift_core::SlopeFormat::Percent,
+            },
+            (0.0, 5.0),
+            ["", "", ""],
+        ),
+        Annotation::Section {
+            a: DVec2::new(-300.0, 1500.0),
+            b: DVec2::new(4500.0, 1800.0),
+            via: vec![DVec2::new(2000.0, 1500.0), DVec2::new(2000.0, 1800.0)],
+            label: "A".into(),
+            sheet: String::new(),
+            flip: false,
+            view: None,
+        },
+        Annotation::Elevation {
+            at: DVec2::new(2000.0, 1000.0),
+            angle: 90.0,
+            label: "1".into(),
+            sheet: "A-201".into(),
+            view: None,
+            more: vec![
+                drift_core::Arm {
+                    angle: 180.0,
+                    label: "2".into(),
+                    sheet: "A-202".into(),
+                    view: None,
+                },
+                drift_core::Arm {
+                    angle: 0.0,
+                    label: "3".into(),
+                    sheet: String::new(),
+                    view: doc.views().next().map(|(id, _)| id),
+                },
+            ],
+        },
+    ]
 }
 
 fn fixture_rules() -> DrawingRules {

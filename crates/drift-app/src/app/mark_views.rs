@@ -15,7 +15,7 @@ const ROOM: DVec2 = DVec2::new(180.0, 120.0);
 /// (between a fifth of the cut's length and its whole length; half of it with no model
 /// there). An elevation's is the model in front of the mark, or a square of `fallback` with
 /// nothing there. A crop that isn't square to the axes takes the box round it.
-pub(crate) fn mark_crop(a: &Annotation, model: Bounds, fallback: f64) -> Option<Bounds> {
+pub(crate) fn mark_crop(section: &Annotation, model: Bounds, fallback: f64) -> Option<Bounds> {
     let corners = (!model.is_empty()).then(|| {
         [
             model.min,
@@ -34,16 +34,28 @@ pub(crate) fn mark_crop(a: &Annotation, model: Bounds, fallback: f64) -> Option<
             )
         })
     };
-    let (origin, along, look, across, depth) = match a {
-        Annotation::Section { a, b, flip, .. } => {
-            let len = a.distance(*b);
+    let (origin, along, look, across, depth) = match section {
+        Annotation::Section { a, flip, .. } => {
+            let points = section.cutting_line();
+            let along = (*points.get(1)? - *a).normalize_or_zero();
+            let look = along.perp() * if *flip { -1.0 } else { 1.0 };
+            // How far the line runs each way from `a`, along its first stretch and square to
+            // it (a jogged one steps to the side).
+            let span = |dir: DVec2| {
+                let d = points.iter().map(|p| (*p - *a).dot(dir));
+                d.fold((0.0_f64, 0.0_f64), |(lo, hi), v| (lo.min(v), hi.max(v)))
+            };
+            let (across, steps) = (span(along), span(look));
+            let len = across.1 - across.0;
             if len < 1e-9 {
                 return None;
             }
-            let along = (*b - *a) / len;
-            let look = along.perp() * if *flip { -1.0 } else { 1.0 };
-            let depth = reach(*a, look).map_or(len * 0.5, |(_, far)| far.clamp(len * 0.2, len));
-            (*a, along, look, (0.0, len), depth)
+            // (From its nearest stretch, and past its furthest.)
+            let from = *a + look * steps.0;
+            let depth = reach(from, look)
+                .map_or(len * 0.5, |(_, far)| far.clamp(len * 0.2, len))
+                .max(steps.1 - steps.0 + len * 0.2);
+            (from, along, look, across, depth)
         }
         Annotation::Elevation { at, angle, .. } => {
             let look = DVec2::from_angle(angle.to_radians());
@@ -69,12 +81,18 @@ pub(crate) fn mark_crop(a: &Annotation, model: Bounds, fallback: f64) -> Option<
     Some(crop)
 }
 
-/// The name of a view made from a mark: `Section A`, `Elevation 1`.
-fn mark_view_name(a: &Annotation) -> String {
+/// The name of a view made from a mark (from way `k` of an elevation's): `Section A`,
+/// `Elevation 1`.
+fn mark_view_name(a: &Annotation, k: usize) -> String {
     let (kind, label) = match a {
-        Annotation::Section { label, .. } => ("Section", label),
-        Annotation::Elevation { label, .. } => ("Elevation", label),
-        _ => ("View", &String::new()),
+        Annotation::Section { label, .. } => ("Section", label.clone()),
+        Annotation::Elevation { .. } => (
+            "Elevation",
+            a.arms()
+                .get(k)
+                .map_or(String::new(), |arm| arm.label.clone()),
+        ),
+        _ => ("View", String::new()),
     };
     match label.trim() {
         "" => kind.to_owned(),
@@ -84,28 +102,76 @@ fn mark_view_name(a: &Annotation) -> String {
 
 impl DriftApp {
     /// Make a model view from a section or elevation mark and link the mark to it, in one
-    /// undo step. The view is picked in the Views list (not placed on a sheet).
+    /// undo step; from an elevation that looks several ways, one for each way that has none.
+    /// The last is picked in the Views list (not placed on a sheet), and returned.
     pub(crate) fn make_view_from_mark(&mut self, id: AnnotationId) -> Option<ViewId> {
         let a = self.drawing.editor.doc.annotation(id)?.clone();
         let fallback = self.fit_bounds().size().max_element().max(1.0);
-        let crop = mark_crop(&a, self.drawing.editor.bounds(), fallback)?;
+        let model = self.drawing.editor.bounds();
+        // Which ways, each as a mark of its own.
+        let ways: Vec<(usize, Annotation)> = match &a {
+            Annotation::Elevation { at, more, .. } if !more.is_empty() => a
+                .arms()
+                .into_iter()
+                .enumerate()
+                .filter(|(_, arm)| arm.view.is_none())
+                .map(|(k, arm)| {
+                    let mark = Annotation::Elevation {
+                        at: *at,
+                        angle: arm.angle,
+                        label: arm.label,
+                        sheet: arm.sheet,
+                        view: None,
+                        more: Vec::new(),
+                    };
+                    (k, mark)
+                })
+                .collect(),
+            _ => vec![(0, a.clone())],
+        };
+        if ways.is_empty() {
+            self.status_next = Some("Each way it looks has a view".into());
+            return None;
+        }
         // At the drawing scale when it fits, so the view prints what the canvas shows.
         let drawing_scale = self.drawing.editor.doc.draft_style().scale;
-        let scale =
-            drift_core::sheets::new_view_scale(crop.size(), ROOM, self.imperial(), drawing_scale);
-        let mut linked = a.clone();
+        let views = ways
+            .iter()
+            .map(|(k, mark)| {
+                let crop = mark_crop(mark, model, fallback)?;
+                let scale = drift_core::sheets::new_view_scale(
+                    crop.size(),
+                    ROOM,
+                    self.imperial(),
+                    drawing_scale,
+                );
+                let view = View::new(mark_view_name(mark, 0), crop, scale);
+                Some((*k, view.annotated_for(drawing_scale)))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut linked = a;
+        let mut last = None;
         self.drawing.editor.doc.begin();
-        let view = self
-            .drawing
-            .editor
-            .doc
-            .add_view(View::new(mark_view_name(&a), crop, scale).annotated_for(drawing_scale));
-        linked.set_view(Some(view));
+        for (k, view) in views {
+            let made = self.drawing.editor.doc.add_view(view);
+            last = Some(made);
+            match &mut linked {
+                Annotation::Elevation { more, .. } if k > 0 => {
+                    if let Some(arm) = more.get_mut(k - 1) {
+                        arm.view = last;
+                    }
+                }
+                Annotation::Section { view, .. } | Annotation::Elevation { view, .. } => {
+                    *view = last;
+                }
+                _ => {}
+            }
+        }
         let _ = self.drawing.editor.doc.set_annotation(id, linked);
         self.drawing.editor.commit("Make view");
-        self.pick_view_alone(view);
+        self.pick_view_alone(last?);
         self.show_panel(crate::dock::Panel::Sheets);
-        Some(view)
+        last
     }
 
     /// Pick a mark in the model (from a view's Referenced by list).
@@ -130,7 +196,9 @@ impl DriftApp {
             .into_iter()
             .filter_map(|id| {
                 let a = doc.annotation(id)?;
-                Some((id, format!("{} mark", mark_view_name(a))))
+                // (Of an elevation that looks several ways, the way that points at it.)
+                let way = a.arms().iter().position(|arm| arm.view == Some(view));
+                Some((id, format!("{} mark", mark_view_name(a, way.unwrap_or(0)))))
             })
             .collect();
         // (Shown only when something points at it: an empty row says nothing.)
@@ -166,6 +234,7 @@ mod tests {
 
     fn section(a: [f64; 2], b: [f64; 2], flip: bool) -> Annotation {
         Annotation::Section {
+            via: Vec::new(),
             a: DVec2::from_array(a),
             b: DVec2::from_array(b),
             label: "A".into(),
@@ -201,6 +270,7 @@ mod tests {
     fn an_elevation_crops_the_model_in_front_of_it() {
         let model = bounds([0.0, 0.0], [1000.0, 600.0]);
         let mark = |at: [f64; 2], angle: f64| Annotation::Elevation {
+            more: Vec::new(),
             at: DVec2::from_array(at),
             angle,
             label: "1".into(),
@@ -224,6 +294,30 @@ mod tests {
             mark_crop(&mark([500.0, -200.0], 270.0), model, 100.0),
             bounds([450.0, -300.0], [550.0, -200.0]),
         );
-        assert_eq!(mark_view_name(&mark([0.0, 0.0], 0.0)), "Elevation 1");
+        assert_eq!(mark_view_name(&mark([0.0, 0.0], 0.0), 0), "Elevation 1");
+    }
+
+    #[test]
+    fn a_jogged_sections_view_takes_all_of_its_line() {
+        let model = bounds([0.0, 0.0], [100.0, 80.0]);
+        for flip in [false, true] {
+            let mark = Annotation::Section {
+                a: DVec2::new(-10.0, 30.0),
+                b: DVec2::new(110.0, 50.0),
+                via: vec![DVec2::new(50.0, 30.0), DVec2::new(50.0, 50.0)],
+                label: "A".into(),
+                sheet: String::new(),
+                flip,
+                view: None,
+            };
+            let crop = mark_crop(&mark, model, 10.0).expect("a crop");
+            assert_eq!((crop.min.x, crop.max.x), (-10.0, 110.0));
+            // Both stretches, and the model the way it looks.
+            let want = if flip { (0.0, 50.0) } else { (30.0, 80.0) };
+            assert!(
+                (crop.min.y - want.0).abs() < 1e-9 && (crop.max.y - want.1).abs() < 1e-9,
+                "{crop:?}"
+            );
+        }
     }
 }

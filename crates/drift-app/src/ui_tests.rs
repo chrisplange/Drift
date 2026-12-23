@@ -74,6 +74,8 @@ mod library_types;
 mod link;
 /// Section and elevation mark styles: chosen, undone, picked, and rendered for review.
 mod mark_styles;
+/// Jogged sections and elevations that look several ways (#805).
+mod mark_ways;
 mod measure;
 /// Views drawn from a 3D model (drift-releases#35).
 mod model_views;
@@ -130,6 +132,8 @@ mod shell;
 mod smoke;
 /// Solves that ease into place, and the preference that turns it off (#514).
 mod solve_motion;
+/// Levels, coordinates and slopes (#805).
+mod spots;
 /// Print matches the screen: one stacking order for the canvas and the exports.
 mod stacking;
 /// Text sizes in in, mm or pt (#645).
@@ -6688,6 +6692,7 @@ fn section_and_elevation_marks() {
                 sheet,
                 flip,
                 view: None,
+                ..
             },
         ] => {
             assert!(

@@ -133,6 +133,7 @@ impl DriftApp {
         self.drawing.selected_leader = None;
         self.drawing.why_held = None;
         self.drawing.adding_leader = None;
+        self.drawing.picking_from = None;
         self.drawing.align_edge = None;
         self.drawing.picked_view = None;
         self.drawing.view.view_set = None;

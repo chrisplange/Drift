@@ -1312,12 +1312,8 @@ impl DriftApp {
             bounds.include(o.bounds.max);
         }
         for (_, a, label) in ed.riders().notes {
-            // A section mark's far end too.
-            let far = match a {
-                drift_core::Annotation::Section { b, .. } => Some(b),
-                _ => None,
-            };
-            for p in label.into_iter().chain(far) {
+            // A section mark's corners and far end too.
+            for p in label.into_iter().chain(a.cutting_line()) {
                 bounds.include(p);
             }
         }

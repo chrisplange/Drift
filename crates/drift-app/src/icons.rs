@@ -341,6 +341,12 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             }
             p.line((3.5, 3.0), (3.5, 6.0));
         }
+        ToolKind::Spot => {
+            // A level: a triangle standing on its line, a shelf from its top.
+            p.line((2.5, 15.0), (17.5, 15.0));
+            p.poly(&[(3.0, 7.5), (11.0, 7.5), (7.0, 15.0)], true);
+            p.line((11.0, 7.5), (17.5, 7.5));
+        }
         ToolKind::Note => {
             p.line((8.0, 5.0), (17.0, 5.0));
             p.line((8.0, 9.0), (17.0, 9.0));

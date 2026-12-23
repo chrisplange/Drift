@@ -227,7 +227,9 @@ impl DriftApp {
                     None
                 };
             }
-            TextSpot::Note(id) | TextSpot::HoleSuffix(id) => AnnotationRef::Annotation(id),
+            TextSpot::Note(id) | TextSpot::HoleSuffix(id) | TextSpot::Spot(id, _) => {
+                AnnotationRef::Annotation(id)
+            }
             TextSpot::Dimension(id, _) => AnnotationRef::Dimension(id),
             TextSpot::SheetNote(..) | TextSpot::SheetDimension(..) | TextSpot::SheetTable(..) => {
                 return None;
@@ -277,7 +279,9 @@ impl DriftApp {
             TextSpot::Text(id) => {
                 ed.selected_texts.insert(id);
             }
-            TextSpot::Note(id) | TextSpot::HoleSuffix(id) => ed.selected_annotation = Some(id),
+            TextSpot::Note(id) | TextSpot::HoleSuffix(id) | TextSpot::Spot(id, _) => {
+                ed.selected_annotation = Some(id)
+            }
             TextSpot::Dimension(id, _) => {
                 self.drawing.selected_constraint = Some(id);
                 // (What it measures, brought into view: its label is beside that.)

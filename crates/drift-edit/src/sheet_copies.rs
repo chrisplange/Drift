@@ -205,6 +205,7 @@ impl Editor {
             let port = Viewport {
                 at: was.at + by,
                 id: None,
+                number: None,
                 ..was.clone()
             };
             map.extend(was.id.map(|id| (id, with.viewports.len())));
@@ -317,7 +318,7 @@ impl Editor {
         if let Some(mut s) = self.doc.sheet(sheet).cloned()
             && !fitted.views.is_empty()
         {
-            // (One gets an id of its own once an annotation is tied to it, below.)
+            // (Each gets an id and a number of its own as the sheet is put back.)
             for port in fitted
                 .views
                 .iter()
@@ -325,6 +326,7 @@ impl Editor {
             {
                 let mut port = port.clone();
                 port.id = None;
+                port.number = None;
                 made.views.push(s.viewports.len());
                 s.viewports.push(port);
             }
@@ -567,6 +569,7 @@ mod tests {
         // On a sheet that shows the view already: a second placement, and the dimension is
         // through that one, not the one that was there.
         let depth = ed.history.undo_depth();
+        let before_paste = ed.doc.sheet(sheets[1]).unwrap().viewports[0].clone();
         let made = ed
             .add_sheet_copies(sheets[1], &c, V(0.0, -60.0), 1.0, "Paste")
             .unwrap();
@@ -574,8 +577,14 @@ mod tests {
         assert_eq!((made.views.clone(), made.annotations.len()), (vec![1], 1));
         let s = ed.doc.sheet(sheets[1]).unwrap();
         assert_eq!(s.viewports.len(), 2);
-        assert_eq!(s.viewports[0].id, None, "the one there is left alone");
+        let there = s.viewports[0].id;
+        assert_eq!(
+            (there, s.viewports[0].number.as_deref()),
+            (before_paste.id, Some("1")),
+            "the one there is left alone"
+        );
         let copy = &s.viewports[1];
+        assert_eq!(copy.number.as_deref(), Some("2"), "the next free number");
         assert_eq!(copy.at, V(200.0, 90.0));
         let id = copy.id.expect("tied");
         assert!(id.0 < u32::MAX - 100, "a real id, not the stand-in");
@@ -610,15 +619,19 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_view_alone_is_placed_without_an_id_and_a_note_into_it_follows() {
+    fn a_copied_view_alone_is_placed_with_its_own_id_and_a_note_into_it_follows() {
         let (mut ed, sheets, ids) = setup();
         let c = ed.copy_from_sheet(sheets[0], &[0], []).unwrap();
         let made = ed
             .add_sheet_copies(sheets[2], &c, V(10.0, 0.0), 1.0, "Paste")
             .unwrap();
         assert_eq!((made.views.len(), made.annotations.len()), (1, 0));
+        // (An id of its own, not the one it was copied with, and the first number there.)
+        let from = ed.doc.sheet(sheets[0]).unwrap().viewports[0].id;
         let port = &ed.doc.sheet(sheets[2]).unwrap().viewports[0];
-        assert_eq!((port.at, port.id), (V(210.0, 150.0), None));
+        assert_eq!(port.at, V(210.0, 150.0));
+        assert!(port.id.is_some() && port.id != from);
+        assert_eq!(port.number.as_deref(), Some("1"));
         // The note, copied with its view: its tied leader is through the copy, on the same
         // point, and its paper leader moved with it.
         let s = ed.doc.sheet(sheets[0]).unwrap();
@@ -750,9 +763,9 @@ mod tests {
         assert_eq!((upper.at, lower.at), (V(210.0, 155.0), V(210.0, 65.0)));
         assert_eq!((upper.title, upper.border), (false, false));
         assert_eq!((lower.title, lower.border), (true, true));
-        // Only the one with a dimension on it needed an id.
+        // Each has an id of its own; the dimension is through the upper one's.
         let id = upper.id.expect("tied");
-        assert_eq!(lower.id, None);
+        assert!(lower.id.is_some_and(|other| other != id));
         assert_eq!(placed.annotations[&made.annotations[0]].ports(), vec![id]);
         // Undo takes all of it away, and redo brings back the same: the id and its dimension.
         ed.undo();

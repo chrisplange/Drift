@@ -472,7 +472,7 @@ impl Checker<'_> {
                 }
                 self.vars.push(name.clone());
             }
-            Stmt::Layer { .. } | Stmt::On(_) | Stmt::Scale { .. } => {}
+            Stmt::Layer { .. } | Stmt::On(_) | Stmt::Scale { .. } | Stmt::PlanLayers { .. } => {}
             Stmt::Point { name, at, .. } => {
                 self.pos(st, at)?;
                 self.define(st, name, Kind::Point)?;

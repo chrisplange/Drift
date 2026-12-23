@@ -54,7 +54,7 @@ fn overall_of(
         SheetAnnotation::Dimension { port, measure, .. } => {
             Some((*port, measure_dir(doc, measure)?, span(doc, measure)?))
         }
-        SheetAnnotation::Note { .. } => None,
+        SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
     };
     let parts: Vec<_> = chain.iter().filter_map(part).collect();
     let (port, u, _) = *parts.first()?;
@@ -90,7 +90,7 @@ pub(crate) fn sheet_chain_of(
 ) -> Vec<SheetAnnotationId> {
     let part = |id: &SheetAnnotationId| match sheet.annotations.get(id)? {
         SheetAnnotation::Dimension { port, measure, .. } => Some((*port, *measure)),
-        SheetAnnotation::Note { .. } => None,
+        SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
     };
     let Some((port, first)) = part(&id) else {
         return vec![id];
@@ -386,7 +386,7 @@ impl DriftApp {
             .collect();
         let text = |a: &SheetAnnotation| match a {
             SheetAnnotation::Dimension { note, .. } => note.text.clone(),
-            SheetAnnotation::Note { .. } => String::new(),
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => String::new(),
         };
         let own = |a: &SheetAnnotation| !text(a).is_empty() && text(a) != EQ;
         let kept = linear.iter().filter(|(_, a, _)| own(a)).count();
@@ -550,7 +550,7 @@ impl DriftApp {
         // The point's extension line runs across the chain: a click anywhere along it.
         let through = ed.doc.sheet(aim.sheet).and_then(|s| match was {
             SheetAnnotation::Dimension { port, .. } => ed.doc.port_view(s, *port),
-            SheetAnnotation::Note { .. } => None,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
         });
         let Some(view) = through else {
             return;

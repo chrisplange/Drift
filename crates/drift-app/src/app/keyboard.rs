@@ -293,6 +293,12 @@ impl DriftApp {
             self.start_add_view(id);
             return;
         }
+        // A line being drawn on the paper: Enter finishes it with the points it has.
+        if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter))
+            && self.finish_paper_line()
+        {
+            return;
+        }
         // A chain or baseline row of sheet dimensions: Enter ends it, B switches between
         // chain and baseline, as in the model.
         if self.tool.kind() == ToolKind::Dimension && self.tool.holds_viewport() {

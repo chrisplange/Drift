@@ -115,6 +115,7 @@ fn text_of(h: &Harness<'_, DriftApp>, sheet: SheetId, id: SheetAnnotationId) -> 
     match &l.shape {
         crate::sheet_notes::SheetShape::Dimension(d) => d.text_rect.center(),
         crate::sheet_notes::SheetShape::Note(n) => n.text.as_ref().expect("text").rect.center(),
+        crate::sheet_notes::SheetShape::Line(l) => l.bounds().center(),
     }
 }
 
@@ -388,7 +389,7 @@ fn tied(h: &Harness<'_, DriftApp>, sheet: SheetId) -> (usize, usize) {
         .iter()
         .map(|(_, a)| match a {
             SheetAnnotation::Note { leaders, .. } => leaders.len(),
-            SheetAnnotation::Dimension { .. } => 0,
+            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => 0,
         })
         .sum();
     (dimensions, leaders)
@@ -822,7 +823,7 @@ fn two_notes_placed_without_typing_leave_no_empty_note_for_undo() {
         .iter()
         .map(|(_, a)| match a {
             SheetAnnotation::Note { text, .. } => text.clone(),
-            SheetAnnotation::Dimension { .. } => String::new(),
+            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => String::new(),
         })
         .collect();
     assert_eq!(
@@ -2423,7 +2424,7 @@ fn dimensions_on(
         .into_iter()
         .filter_map(|(_, a)| match a {
             SheetAnnotation::Dimension { port, label, .. } => Some((port, label)),
-            SheetAnnotation::Note { .. } => None,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
         })
         .collect()
 }

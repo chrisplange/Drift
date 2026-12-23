@@ -400,7 +400,7 @@ fn links(h: &Harness<'_, DriftApp>, p: &Plan) -> Vec<(f64, f64, drift_core::DimN
                 let value = drift_solver::measure(doc, measure)?;
                 Some((at.x, value, at.y, note.clone()))
             }
-            SheetAnnotation::Note { .. } => None,
+            SheetAnnotation::Note { .. } | SheetAnnotation::Line { .. } => None,
         })
         .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -709,7 +709,7 @@ fn a_sheet_radius_switches_to_a_diameter() {
         let layouts = h.state().sheet_layouts(&h.ctx, doc.sheet(p.sheet).unwrap());
         let text = match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
             crate::sheet_notes::SheetShape::Dimension(d) => d.label.plain(),
-            crate::sheet_notes::SheetShape::Note(_) => panic!("a dimension"),
+            _ => panic!("a dimension"),
         };
         (*measure, *label, text)
     };
@@ -1085,7 +1085,7 @@ fn a_sheet_diameter_of_a_circle_the_model_drives_by_its_radius_still_opens_its_v
         let layouts = h.state().sheet_layouts(&h.ctx, doc.sheet(p.sheet).unwrap());
         match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
             crate::sheet_notes::SheetShape::Dimension(d) => d.text_rect.center(),
-            crate::sheet_notes::SheetShape::Note(_) => panic!("a dimension"),
+            _ => panic!("a dimension"),
         }
     };
     h.ctx

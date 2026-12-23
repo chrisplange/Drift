@@ -1,0 +1,456 @@
+//! Lines drawn on a sheet's own paper: the sheet rail's Line, Rectangle, Circle and Arc, what
+//! they print, and picking, moving, copying, editing and deleting what they made, with the
+//! sheet's notes.
+
+use drift_core::{
+    LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, SheetAnnotation, SheetAnnotationId,
+    SheetId,
+};
+use drift_draft::page::Prim;
+use egui::accesskit::Role;
+
+use super::*;
+use crate::app::sheet_draw::PaperTool;
+use crate::sheet_notes::tests::{Plan, plan};
+
+const V: fn(f64, f64) -> DVec2 = DVec2::new;
+
+/// The app showing the plan's sheet: a 1:10 view whose frame is from (100, 100) to
+/// (300, 200) on the paper.
+fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
+    let mut h = harness()?;
+    let p = plan();
+    h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
+    h.state_mut().show_sheet(Some(p.sheet));
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    assert!(h.state().drawing.view.sheet_preview);
+    Some((h, p))
+}
+
+fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
+    let app = h.state();
+    let rect = app.drawing.view.canvas_rect;
+    let d = (p - app.drawing.view.preview.center) * f64::from(app.drawing.view.preview.zoom);
+    rect.center() + egui::vec2(d.x as f32, -d.y as f32)
+}
+
+fn click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        button(h, at, pressed);
+        h.run();
+    }
+}
+
+fn click_paper(h: &mut Harness<'_, DriftApp>, p: DVec2) {
+    let at = on_paper(h, p);
+    click(h, at);
+}
+
+fn drag(h: &mut Harness<'_, DriftApp>, from: Pos2, to: Pos2) {
+    h.hover_at(from);
+    h.run();
+    button(h, from, true);
+    h.run();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.run();
+    }
+    button(h, to, false);
+    h.run();
+}
+
+fn annotations(
+    h: &Harness<'_, DriftApp>,
+    sheet: SheetId,
+) -> Vec<(SheetAnnotationId, SheetAnnotation)> {
+    let doc = &h.state().drawing.editor.doc;
+    let sheet = doc.sheet(sheet).expect("the sheet");
+    sheet
+        .annotations
+        .iter()
+        .map(|(id, a)| (*id, a.clone()))
+        .collect()
+}
+
+/// The lines on the sheet: each one's shape, pen and heads.
+fn lines(h: &Harness<'_, DriftApp>, sheet: SheetId) -> Vec<(PaperShape, PaperPen, [LeaderEnd; 2])> {
+    annotations(h, sheet)
+        .into_iter()
+        .filter_map(|(_, a)| match a {
+            SheetAnnotation::Line { shape, pen, ends } => Some((shape, pen, ends)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn depth(h: &Harness<'_, DriftApp>) -> usize {
+    h.state().drawing.editor.history.undo_depth()
+}
+
+fn near(a: DVec2, b: DVec2) -> bool {
+    a.distance(b) < 0.05
+}
+
+/// A polyline's corners (panics for a circle or an arc).
+fn corners(shape: &PaperShape) -> (Vec<DVec2>, bool) {
+    match shape {
+        PaperShape::Polyline { points, closed } => (points.clone(), *closed),
+        other => panic!("not a polyline: {other:?}"),
+    }
+}
+
+/// The menu on the Inspector row labelled `row`.
+fn menu_on(h: &Harness<'_, DriftApp>, row: &str) -> egui::Rect {
+    let label = h
+        .query_all_by_label(row)
+        .map(|n| n.rect())
+        .find(|r| r.left() > h.state().drawing.view.canvas_rect.right())
+        .unwrap_or_else(|| panic!("the {row} row"));
+    h.query_all(egui_kittest::kittest::by().role(Role::ComboBox))
+        .map(|n| n.rect())
+        .find(|r| (r.center().y - label.center().y).abs() < 8.0 && r.left() > label.left())
+        .unwrap_or_else(|| panic!("the {row} menu"))
+}
+
+/// Open the menu on row `row` and choose `item` from it.
+fn choose(h: &mut Harness<'_, DriftApp>, row: &str, item: &str) {
+    let menu = menu_on(h, row);
+    click(h, menu.center());
+    let at = h
+        .query_all_by_label(item)
+        .map(|n| n.rect())
+        .filter(|r| !menu.contains(r.center()))
+        .map(|r| r.center())
+        .min_by(|a, b| {
+            a.distance(menu.center())
+                .total_cmp(&b.distance(menu.center()))
+        })
+        .unwrap_or_else(|| panic!("{item} in the menu"));
+    click(h, at);
+}
+
+/// The page the sheet's preview shows: what prints.
+fn page(h: &mut Harness<'_, DriftApp>) -> drift_draft::page::Drawing {
+    h.run();
+    let (_, _, d) = h.state().drawing.preview_cache.as_ref().expect("a page");
+    d.clone()
+}
+
+#[test]
+fn a_line_drawn_on_a_sheet_prints_with_its_weight_and_arrowhead() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let before = depth(&h);
+    // Line, from the sheet's rail: two clicks on the paper and Enter.
+    h.get_by_label("Line").click();
+    h.run();
+    assert!(h.state().drawing.view.sheet_preview, "still on the sheet");
+    click_paper(&mut h, V(40.0, 60.0));
+    click_paper(&mut h, V(90.0, 60.0));
+    // (Nothing is in the drawing until it is finished.)
+    assert!(annotations(&h, p.sheet).is_empty());
+    assert_eq!(depth(&h), before);
+    h.key_press(Key::Enter);
+    h.run();
+    let all = lines(&h, p.sheet);
+    let [(shape, pen, ends)] = &all[..] else {
+        panic!("one line: {all:?}");
+    };
+    let (points, closed) = corners(shape);
+    assert!(!closed && points.len() == 2, "{points:?}");
+    assert!(
+        near(points[0], V(40.0, 60.0)) && near(points[1], V(90.0, 60.0)),
+        "{points:?}"
+    );
+    assert_eq!((*pen, *ends), (PaperPen::default(), [LeaderEnd::None; 2]));
+    assert_eq!(depth(&h), before + 1, "one step");
+    // It is the sheet's alone: nothing was made in the model.
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.iter().count(), plan().ed.doc.iter().count());
+    assert!(doc.sheet(p.other).unwrap().annotations.is_empty());
+    // It is picked, with the tool still in hand for the next; Esc puts the tool down.
+    let id = h.state().picked_sheet_annotation().expect("picked").1;
+    assert_eq!(h.state().paper_tool(), Some(PaperTool::Line));
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().paper_tool(), None);
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, id)));
+
+    // The Inspector: a heavy line with an arrowhead at its end, one step each.
+    choose(&mut h, "Weight", "0.70 mm");
+    choose(&mut h, "End", "Arrow");
+    let all = lines(&h, p.sheet);
+    assert_eq!(all[0].1.weight, LineWeight(70));
+    assert_eq!(all[0].2, [LeaderEnd::None, LeaderEnd::Arrow]);
+    assert_eq!(depth(&h), before + 3);
+
+    // The page: the line in its weight, stopping inside its head, and the head solid with
+    // its tip where the line ends.
+    let d = page(&mut h);
+    let heavy: Vec<_> = d
+        .items
+        .iter()
+        .filter(|i| (i.pen.width - 0.7).abs() < 1e-9)
+        .collect();
+    let stroke = heavy
+        .iter()
+        .find_map(|i| match i.prim {
+            Prim::Line(a, b) => Some((a, b, i.pen)),
+            _ => None,
+        })
+        .expect("the line on the page");
+    assert!(near(stroke.0, V(40.0, 60.0)), "{stroke:?}");
+    assert!((stroke.1.y - 60.0).abs() < 0.05 && stroke.1.x < 89.9 && stroke.1.x > 85.0);
+    assert_eq!(stroke.2.line_type, LineType::Continuous);
+    let head = heavy
+        .iter()
+        .find_map(|i| match &i.prim {
+            Prim::Fill {
+                rings, mask: false, ..
+            } => Some(rings[0].clone()),
+            _ => None,
+        })
+        .expect("its arrowhead on the page");
+    assert_eq!(head.len(), 3);
+    assert!(near(head[1], V(90.0, 60.0)), "{head:?}");
+    assert!(head[0].x < 88.0 && head[2].x < 88.0, "{head:?}");
+
+    // A line type and it prints dashed.
+    choose(&mut h, "Line type", "Phantom");
+    let d = page(&mut h);
+    assert!(d.items.iter().any(|i| matches!(i.prim, Prim::Line(..))
+        && i.pen.line_type == LineType::Phantom
+        && (i.pen.width - 0.7).abs() < 1e-9));
+
+    // Undo takes each step back, the line last.
+    for _ in 0..3 {
+        h.state_mut().undo();
+        h.run();
+    }
+    assert_eq!(lines(&h, p.sheet)[0].1, PaperPen::default());
+    h.state_mut().undo();
+    h.run();
+    assert!(annotations(&h, p.sheet).is_empty());
+    assert_eq!(depth(&h), before);
+}
+
+#[test]
+fn rectangles_circles_arcs_and_polylines_are_drawn_on_the_paper() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let before = depth(&h);
+    // The rail has the four of them, and each stays on the sheet.
+    for tool in PaperTool::ALL {
+        assert!(
+            h.query_all_by_label(tool.label()).next().is_some(),
+            "{tool:?} on the rail"
+        );
+    }
+    // A rectangle: two corners.
+    h.state_mut()
+        .start_paper_draw(p.sheet, PaperTool::Rectangle);
+    h.run();
+    click_paper(&mut h, V(30.0, 30.0));
+    assert!(annotations(&h, p.sheet).is_empty());
+    click_paper(&mut h, V(70.0, 55.0));
+    let (points, closed) = corners(&lines(&h, p.sheet)[0].0);
+    assert!(closed && points.len() == 4);
+    for (got, want) in points
+        .iter()
+        .zip([(30.0, 30.0), (70.0, 30.0), (70.0, 55.0), (30.0, 55.0)])
+    {
+        assert!(near(*got, V(want.0, want.1)), "{points:?}");
+    }
+    assert_eq!(depth(&h), before + 1);
+    // A circle: its centre, then a point on it.
+    h.state_mut().start_paper_draw(p.sheet, PaperTool::Circle);
+    h.run();
+    click_paper(&mut h, V(340.0, 60.0));
+    click_paper(&mut h, V(340.0, 75.0));
+    let PaperShape::Circle { center, radius } = lines(&h, p.sheet)[1].0.clone() else {
+        panic!("a circle");
+    };
+    assert!(near(center, V(340.0, 60.0)) && (radius - 15.0).abs() < 0.05);
+    // An arc: centre, start, and its end the way the pointer went (clockwise here).
+    h.state_mut().start_paper_draw(p.sheet, PaperTool::Arc);
+    h.run();
+    click_paper(&mut h, V(60.0, 230.0));
+    click_paper(&mut h, V(80.0, 230.0));
+    for y in [228.0, 224.0, 218.0] {
+        let at = on_paper(&h, V(79.0, y));
+        h.hover_at(at);
+        h.run();
+    }
+    click_paper(&mut h, V(60.0, 210.0));
+    let PaperShape::Arc {
+        center,
+        radius,
+        from,
+        to,
+    } = lines(&h, p.sheet)[2].0.clone()
+    else {
+        panic!("an arc");
+    };
+    assert!(near(center, V(60.0, 230.0)) && (radius - 20.0).abs() < 0.05);
+    // Clockwise from 0° to −90° is anticlockwise from −90° to 0°.
+    assert!(
+        (from + std::f64::consts::FRAC_PI_2).abs() < 0.01 && to.abs() < 0.01,
+        "{from} {to}"
+    );
+    assert_eq!(depth(&h), before + 3);
+    // A polyline closed on its start; a right-click then puts the tool down.
+    h.state_mut().start_paper_draw(p.sheet, PaperTool::Line);
+    h.run();
+    for at in [
+        V(330.0, 220.0),
+        V(370.0, 220.0),
+        V(350.0, 250.0),
+        V(330.2, 220.2),
+    ] {
+        click_paper(&mut h, at);
+    }
+    let (points, closed) = corners(&lines(&h, p.sheet)[3].0);
+    assert!(closed && points.len() == 3, "{points:?}");
+    assert_eq!(depth(&h), before + 4);
+    // Esc with a point clicked lets go of the point, not the tool, and makes nothing.
+    click_paper(&mut h, V(380.0, 100.0));
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().paper_tool(), Some(PaperTool::Line));
+    assert!(
+        h.state()
+            .drawing
+            .view
+            .paper_draw
+            .as_ref()
+            .unwrap()
+            .points
+            .is_empty()
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().paper_tool(), None);
+    assert_eq!(lines(&h, p.sheet).len(), 4);
+    assert_eq!(depth(&h), before + 4);
+    // Each prints as what it is.
+    let d = page(&mut h);
+    let has = |f: &dyn Fn(&Prim) -> bool| d.items.iter().any(|i| f(&i.prim));
+    assert!(has(
+        &|p| matches!(p, Prim::Polyline { points, closed: true } if points.len() == 4)
+    ));
+    assert!(has(
+        &|p| matches!(p, Prim::Circle { radius, .. } if (radius - 15.0).abs() < 0.05)
+    ));
+    assert!(has(
+        &|p| matches!(p, Prim::Arc { radius, .. } if (radius - 20.0).abs() < 0.05)
+    ));
+    // A model drawing tool still goes back to the model, and draws nothing on the sheet.
+    h.state_mut().set_tool(ToolKind::Line);
+    h.run();
+    assert!(!h.state().drawing.view.sheet_preview);
+}
+
+/// A line from (40, 60) to (90, 60) and a note at (60, 40) on the plan's sheet.
+fn with_line_and_note(
+    h: &mut Harness<'_, DriftApp>,
+    p: &Plan,
+) -> (SheetAnnotationId, SheetAnnotationId) {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let line = ed
+        .doc
+        .add_sheet_annotation(
+            p.sheet,
+            SheetAnnotation::line(
+                PaperShape::line(V(40.0, 60.0), V(90.0, 60.0)),
+                PaperPen::default(),
+            ),
+        )
+        .unwrap();
+    let note = ed
+        .doc
+        .add_sheet_annotation(p.sheet, SheetAnnotation::note("KEEP", V(60.0, 40.0)))
+        .unwrap();
+    ed.commit("Set up");
+    h.run();
+    h.run();
+    (line, note)
+}
+
+fn line_points(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> Vec<DVec2> {
+    match h.state().drawing.editor.doc.sheet_annotation(p.sheet, id) {
+        Some(SheetAnnotation::Line { shape, .. }) => corners(shape).0,
+        other => panic!("not a line: {other:?}"),
+    }
+}
+
+#[test]
+fn a_sheet_line_is_picked_moved_copied_and_deleted_with_notes() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let (line, note) = with_line_and_note(&mut h, &p);
+    let before = depth(&h);
+    // A click on the line picks it; one beside it doesn't.
+    click_paper(&mut h, V(65.0, 60.0));
+    assert_eq!(h.state().picked_sheet_annotation(), Some((p.sheet, line)));
+    assert!(
+        h.query_all_by_label("Sheet line").next().is_some(),
+        "named in the Inspector"
+    );
+    click_paper(&mut h, V(65.0, 80.0));
+    assert_eq!(h.state().picked_sheet_annotation(), None);
+    // Dragged by its middle it moves whole, in one step.
+    let (a, b) = (on_paper(&h, V(65.0, 60.0)), on_paper(&h, V(75.0, 80.0)));
+    drag(&mut h, a, b);
+    let moved = line_points(&h, &p, line);
+    assert!(
+        near(moved[0], V(50.0, 80.0)) && near(moved[1], V(100.0, 80.0)),
+        "{moved:?}"
+    );
+    assert_eq!(depth(&h), before + 1);
+    // Dragged by an end's grip, that end alone moves.
+    let (a, b) = (on_paper(&h, V(100.0, 80.0)), on_paper(&h, V(95.0, 70.0)));
+    drag(&mut h, a, b);
+    let edited = line_points(&h, &p, line);
+    assert!(
+        near(edited[0], V(50.0, 80.0)) && near(edited[1], V(95.0, 70.0)),
+        "{edited:?}"
+    );
+    assert_eq!(depth(&h), before + 2);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(line_points(&h, &p, line), moved);
+    // A box round the line and the note picks both.
+    let (a, b) = (on_paper(&h, V(20.0, 95.0)), on_paper(&h, V(110.0, 25.0)));
+    drag(&mut h, a, b);
+    assert_eq!(h.state().picked_sheet_annotations(), [line, note].into());
+    // Shift+D holds copies of both; a click puts them down as one step.
+    let at_depth = depth(&h);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::D);
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_some());
+    let to = on_paper(&h, V(200.0, 250.0));
+    click(&mut h, to);
+    let all = annotations(&h, p.sheet);
+    assert_eq!(all.len(), 4);
+    assert_eq!(lines(&h, p.sheet).len(), 2);
+    assert_eq!(depth(&h), at_depth + 1);
+    // The copy is the same line, elsewhere: its pen and its length kept.
+    let copy = lines(&h, p.sheet)
+        .into_iter()
+        .map(|(shape, ..)| corners(&shape).0)
+        .find(|c| !near(c[0], moved[0]))
+        .expect("the copy");
+    assert!(near(copy[1] - copy[0], moved[1] - moved[0]), "{copy:?}");
+    // Delete takes the picked copies away together, in one step.
+    assert_eq!(h.state().picked_sheet_annotations().len(), 2);
+    h.key_press(Key::Delete);
+    h.run();
+    let left: Vec<_> = annotations(&h, p.sheet)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(left, [line, note]);
+    assert_eq!(depth(&h), at_depth + 2);
+}

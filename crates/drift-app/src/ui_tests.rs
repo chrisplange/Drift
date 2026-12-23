@@ -107,6 +107,8 @@ mod sheet_fields;
 /// The sheet Inspector's rows for notes and dimensions: style, wrap, leader ends, tolerance,
 /// and several edited at once.
 mod sheet_inspector;
+/// Lines drawn on a sheet's paper: drawn, printed, picked, moved, copied and deleted.
+mod sheet_lines;
 /// Sheet setup: the dialog, and what opens it (#662).
 mod sheet_setup;
 mod sheets_panel;

@@ -986,6 +986,10 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
 /// A sheet's own annotations (#432), on the page: laid out on the paper at full size (each
 /// dimension through its viewport, each note in paper space) by the code that lays them out
 /// on screen, and never clipped to a view's frame. They are above everything else.
+///
+/// Lines drawn on the paper go first, under the notes and dimensions (a note's mask hides
+/// one behind its text), each in its own weight, dashes and colour; what a recorder drew
+/// is thin and solid.
 fn sheet_annotations(
     doc: &drift_core::Document,
     painter: &egui::Painter,
@@ -994,6 +998,11 @@ fn sheet_annotations(
 ) {
     if sheet.annotations.is_empty() {
         return;
+    }
+    for (pen, prim) in crate::sheet_lines::sheet_line_prims(doc, sheet) {
+        if prim_is_finite(&prim) {
+            d.items.push(item(ANNOTATION_LAYER, pen, prim, None));
+        }
     }
     // The paper as a screen: a point per paper mm at 96 dpi, the origin at its middle.
     let pt = f64::from(PT_PER_MM);

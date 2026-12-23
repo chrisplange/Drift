@@ -1,0 +1,454 @@
+//! Linework drawn on a sheet's paper ([`SheetAnnotation::Line`]): what it puts on the page
+//! (its strokes in its own pen, and the heads at its ends), and its outline on a map of the
+//! paper, for picking it and showing it picked.
+
+use drift_core::{
+    DVec2, Document, LeaderEnd, LineType, PaperPen, PaperShape, Sheet, SheetAnnotation,
+};
+use drift_draft::page::{Pen, Prim};
+use eframe::egui::{self, Pos2};
+
+use crate::annotations::{AnnotationColors, AnnotationState, Pen as Painter};
+use crate::overlay::ScreenMap;
+
+/// The included angle of a line's arrowhead: slim, as a leader's.
+const HEAD_HALF_ANGLE_DEG: f64 = 10.0;
+/// A head is at least this many times as long as its line is wide, so a heavy line's
+/// arrowhead still reads as one.
+const HEAD_PER_WEIGHT: f64 = 4.0;
+/// How many sides a dot is drawn with.
+const DOT_SIDES: usize = 16;
+
+/// How long a head of a line in `pen` is (paper mm), in a drawing whose arrows are
+/// `arrow_size` long.
+pub fn head_length(pen: &PaperPen, arrow_size: f64) -> f64 {
+    arrow_size.max(pen.weight.mm() * HEAD_PER_WEIGHT)
+}
+
+/// A line's end: where it is, and the way the line runs into it (a unit vector).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct End {
+    tip: DVec2,
+    toward: DVec2,
+}
+
+/// The two ends of an open `shape`, and the way it runs into each: along its last piece for
+/// a polyline; for an arc, along the chord of its last `back` mm, so a head of that length
+/// sits on the curve.
+fn ends_of(shape: &PaperShape, back: f64) -> Option<[End; 2]> {
+    let toward = |tip: DVec2, from: DVec2| {
+        let d = (tip - from).normalize_or_zero();
+        (d != DVec2::ZERO).then_some(End { tip, toward: d })
+    };
+    match shape {
+        PaperShape::Polyline {
+            points,
+            closed: false,
+        } => {
+            let n = points.len();
+            // (The nearest corner that isn't the end itself.)
+            let first = points.iter().find(|p| **p != points[0])?;
+            let last = points.iter().rev().find(|p| **p != points[n - 1])?;
+            Some([toward(points[0], *first)?, toward(points[n - 1], *last)?])
+        }
+        PaperShape::Polyline { .. } | PaperShape::Circle { .. } => None,
+        PaperShape::Arc {
+            center,
+            radius,
+            from,
+            to,
+        } => {
+            let sweep = PaperShape::arc_sweep(*from, *to);
+            // No further back than half the arc: a short arc's two heads don't cross.
+            let turn = (back / radius).min(sweep / 2.0).max(1e-6);
+            let at = |a: f64| *center + DVec2::from_angle(a) * *radius;
+            Some([
+                toward(at(*from), at(*from + turn))?,
+                toward(at(*to), at(*to - turn))?,
+            ])
+        }
+    }
+}
+
+/// `shape` with each end that has a closed arrowhead pulled back into the head by `by` mm
+/// (`pull[k]`: whether end `k` is), so a heavy line's square end doesn't show past the tip.
+/// An end whose last piece is too short for that is left.
+fn pulled_back(shape: &PaperShape, pull: [bool; 2], by: f64) -> PaperShape {
+    let mut s = shape.clone();
+    match &mut s {
+        PaperShape::Polyline { points, .. } => {
+            let n = points.len();
+            if pull[0] && n >= 2 {
+                let d = points[1] - points[0];
+                if d.length() > by * 1.5 {
+                    points[0] += d.normalize() * by;
+                }
+            }
+            if pull[1] && n >= 2 {
+                let d = points[n - 2] - points[n - 1];
+                if d.length() > by * 1.5 {
+                    points[n - 1] += d.normalize() * by;
+                }
+            }
+        }
+        PaperShape::Circle { .. } => {}
+        PaperShape::Arc {
+            radius, from, to, ..
+        } => {
+            let sweep = PaperShape::arc_sweep(*from, *to);
+            let turn = by / *radius;
+            let pulls = f64::from(u8::from(pull[0]) + u8::from(pull[1]));
+            if turn * pulls * 1.5 < sweep {
+                // (Kept as the same arc: its end stays the angle it was, less the pull.)
+                let end = *from + sweep;
+                if pull[0] {
+                    *from += turn;
+                }
+                if pull[1] {
+                    *to = end - turn;
+                } else {
+                    *to = end;
+                }
+            }
+        }
+    }
+    s
+}
+
+/// A head's outline at `end`, `len` mm long: an arrowhead's three corners (tip in the
+/// middle), or a dot's ring.
+fn head_points(kind: LeaderEnd, end: End, len: f64) -> Vec<DVec2> {
+    let base = end.tip - end.toward * len;
+    let n = end.toward.perp() * len * HEAD_HALF_ANGLE_DEG.to_radians().tan();
+    match kind {
+        LeaderEnd::Arrow | LeaderEnd::OpenArrow => vec![base + n, end.tip, base - n],
+        LeaderEnd::Dot => (0..DOT_SIDES)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / DOT_SIDES as f64;
+                end.tip + DVec2::from_angle(a) * len / 3.5
+            })
+            .collect(),
+        LeaderEnd::None => Vec::new(),
+    }
+}
+
+/// What line `shape` in `pen` with heads `ends` puts on the page, in paper mm: its stroke
+/// in its weight, dashes and colour, then its heads (filled ones as fills, an open
+/// arrowhead as a solid stroke of the line's weight). `arrow_size` is the drawing's.
+pub fn page_prims(
+    shape: &PaperShape,
+    pen: &PaperPen,
+    ends: [LeaderEnd; 2],
+    arrow_size: f64,
+) -> Vec<(Pen, Prim)> {
+    let stroke = Pen {
+        color: pen.color.unwrap_or(Pen::BLACK),
+        line_type: pen.line_type,
+        ..Pen::new(pen.weight.mm())
+    };
+    let solid = Pen {
+        line_type: LineType::Continuous,
+        ..stroke
+    };
+    let len = head_length(pen, arrow_size);
+    let at = ends_of(shape, len);
+    let has = |k: usize| at.is_some() && ends[k] != LeaderEnd::None;
+    // A closed arrowhead covers the line's end: the line stops inside it.
+    let pull = [0, 1].map(|k| has(k) && ends[k] == LeaderEnd::Arrow);
+    let body = pulled_back(shape, pull, len * 0.5);
+    let prim = match body {
+        PaperShape::Polyline { points, closed } => match points[..] {
+            [a, b] if !closed => Prim::Line(a, b),
+            _ => Prim::Polyline { points, closed },
+        },
+        PaperShape::Circle { center, radius } => Prim::Circle { center, radius },
+        PaperShape::Arc {
+            center,
+            radius,
+            from,
+            to,
+        } => Prim::Arc {
+            center,
+            radius,
+            start: from,
+            sweep: PaperShape::arc_sweep(from, to),
+        },
+    };
+    let mut out = vec![(stroke, prim)];
+    for (k, end) in at.into_iter().flatten().enumerate() {
+        let points = head_points(ends[k], end, len);
+        match ends[k] {
+            LeaderEnd::None => {}
+            LeaderEnd::OpenArrow => out.push((
+                solid,
+                Prim::Polyline {
+                    points,
+                    closed: false,
+                },
+            )),
+            LeaderEnd::Arrow | LeaderEnd::Dot => {
+                let triangles = (1..points.len() - 1)
+                    .map(|i| [points[0], points[i], points[i + 1]])
+                    .collect();
+                out.push((
+                    solid,
+                    Prim::Fill {
+                        rings: vec![points],
+                        triangles,
+                        mask: false,
+                    },
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Every line drawn on `sheet`, as [`page_prims`] gives it, in drawing order.
+pub fn sheet_line_prims(doc: &Document, sheet: &Sheet) -> Vec<(Pen, Prim)> {
+    let arrow_size = doc.draft_style().arrow_size;
+    sheet
+        .annotations
+        .values()
+        .filter_map(|a| match a {
+            SheetAnnotation::Line { shape, pen, ends } => {
+                Some(page_prims(shape, pen, *ends, arrow_size))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// A line on a sheet laid out on a map of the paper: its outline as straight pieces, and
+/// its heads' outlines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineLayout {
+    pub outline: Vec<Pos2>,
+    pub heads: Vec<Vec<Pos2>>,
+}
+
+impl LineLayout {
+    pub fn of(
+        paper: &ScreenMap,
+        shape: &PaperShape,
+        pen: &PaperPen,
+        ends: [LeaderEnd; 2],
+        arrow_size: f64,
+    ) -> Self {
+        // Chords within half a point of the curve on screen.
+        let tolerance = 0.5 / paper.camera.scale.max(1e-9);
+        let len = head_length(pen, arrow_size);
+        let heads = ends_of(shape, len)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(k, _)| ends[*k] != LeaderEnd::None)
+            .map(|(k, end)| {
+                head_points(ends[k], end, len)
+                    .into_iter()
+                    .map(|p| paper.to_screen(p))
+                    .collect()
+            })
+            .collect();
+        Self {
+            outline: shape
+                .outline(tolerance)
+                .into_iter()
+                .map(|p| paper.to_screen(p))
+                .collect(),
+            heads,
+        }
+    }
+
+    /// Whether `p` is on the line: within `reach` of one of its pieces (a closed shape is
+    /// picked by its edge, not its inside, so what is under it can still be).
+    pub fn hit(&self, p: Pos2, reach: f32) -> bool {
+        self.outline
+            .windows(2)
+            .any(|w| distance_to_segment(p, w[0], w[1]) <= reach)
+            || self.heads.iter().any(|h| {
+                h.windows(2)
+                    .any(|w| distance_to_segment(p, w[0], w[1]) <= reach)
+            })
+    }
+
+    /// The box round it on screen.
+    pub fn bounds(&self) -> egui::Rect {
+        egui::Rect::from_points(&self.outline)
+    }
+
+    /// Paint it picked, hovered or held by the pointer as a copy, over the page (which draws
+    /// the line itself): its outline and heads in that state's colour. Nothing as it is.
+    pub fn paint(&self, pen: &dyn Painter, state: AnnotationState, colors: &AnnotationColors) {
+        let color = match state {
+            AnnotationState::Selected => colors.selected,
+            AnnotationState::Hovered => colors.hovered,
+            AnnotationState::Preview => colors.preview,
+            AnnotationState::Normal | AnnotationState::Conflict => return,
+        };
+        let stroke = egui::Stroke::new(1.5, color);
+        pen.line(&self.outline, stroke);
+        for h in &self.heads {
+            pen.line(h, stroke);
+        }
+    }
+}
+
+/// How far `p` is from the piece `a`–`b`.
+pub fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 {
+        ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + ab * t - p).length()
+}
+
+#[cfg(test)]
+mod tests {
+    use drift_core::{LineWeight, Rgb};
+
+    use super::*;
+
+    const V: fn(f64, f64) -> DVec2 = DVec2::new;
+
+    fn pen(weight: u16) -> PaperPen {
+        PaperPen {
+            weight: LineWeight(weight),
+            ..PaperPen::default()
+        }
+    }
+
+    #[test]
+    fn a_line_goes_on_the_page_in_its_own_pen() {
+        let own = PaperPen {
+            weight: LineWeight(70),
+            line_type: LineType::Phantom,
+            color: Some(Rgb([200, 0, 0])),
+        };
+        let prims = page_prims(
+            &PaperShape::line(V(10.0, 10.0), V(60.0, 10.0)),
+            &own,
+            [LeaderEnd::None; 2],
+            2.5,
+        );
+        let [(p, Prim::Line(a, b))] = &prims[..] else {
+            panic!("{prims:?}");
+        };
+        assert_eq!((*a, *b), (V(10.0, 10.0), V(60.0, 10.0)));
+        assert_eq!(
+            (p.width, p.line_type, p.color),
+            (0.7, LineType::Phantom, Rgb([200, 0, 0]))
+        );
+        // Without a colour of its own it is the ink's.
+        let prims = page_prims(
+            &PaperShape::Circle {
+                center: V(0.0, 0.0),
+                radius: 5.0,
+            },
+            &pen(25),
+            [LeaderEnd::Arrow; 2],
+            2.5,
+        );
+        // (A circle has no ends: its heads are nothing.)
+        let [(p, Prim::Circle { radius, .. })] = &prims[..] else {
+            panic!("{prims:?}");
+        };
+        assert_eq!((p.color, *radius), (Pen::BLACK, 5.0));
+    }
+
+    #[test]
+    fn an_arrowhead_points_along_the_line_and_the_line_stops_inside_it() {
+        let prims = page_prims(
+            &PaperShape::line(V(10.0, 10.0), V(60.0, 10.0)),
+            &pen(25),
+            [LeaderEnd::None, LeaderEnd::Arrow],
+            3.0,
+        );
+        let [
+            (_, Prim::Line(a, b)),
+            (
+                head,
+                Prim::Fill {
+                    rings, triangles, ..
+                },
+            ),
+        ] = &prims[..]
+        else {
+            panic!("{prims:?}");
+        };
+        // The line stops half a head short of its end, inside the head; its start stays.
+        assert_eq!((*a, *b), (V(10.0, 10.0), V(58.5, 10.0)));
+        // The head: its tip at the line's end, its base a head's length back, solid.
+        let ring = &rings[0];
+        assert_eq!(ring[1], V(60.0, 10.0));
+        assert!((ring[0].x - 57.0).abs() < 1e-9 && (ring[2].x - 57.0).abs() < 1e-9);
+        assert!((ring[0].y - 10.0 + ring[2].y - 10.0).abs() < 1e-9 && ring[0].y != 10.0);
+        assert_eq!(triangles.len(), 1);
+        assert_eq!(head.line_type, LineType::Continuous);
+        // A heavy line's head grows with it.
+        assert_eq!(head_length(&pen(200), 3.0), 8.0);
+        // An open arrowhead is two strokes, and the line runs to its tip.
+        let prims = page_prims(
+            &PaperShape::line(V(10.0, 10.0), V(60.0, 10.0)),
+            &pen(25),
+            [LeaderEnd::OpenArrow, LeaderEnd::Dot],
+            3.0,
+        );
+        assert!(matches!(prims[0].1, Prim::Line(a, b) if a == V(10.0, 10.0) && b == V(60.0, 10.0)));
+        assert!(
+            matches!(&prims[1].1, Prim::Polyline { points, closed: false } if points[1] == V(10.0, 10.0))
+        );
+        assert!(matches!(&prims[2].1, Prim::Fill { rings, .. } if rings[0].len() == DOT_SIDES));
+    }
+
+    #[test]
+    fn an_arcs_heads_sit_on_the_arc() {
+        let arc = PaperShape::Arc {
+            center: V(0.0, 0.0),
+            radius: 50.0,
+            from: 0.0,
+            to: std::f64::consts::FRAC_PI_2,
+        };
+        let [start, end] = ends_of(&arc, 3.0).unwrap();
+        assert!(start.tip.distance(V(50.0, 0.0)) < 1e-9 && end.tip.distance(V(0.0, 50.0)) < 1e-9);
+        // Into its start the arc runs clockwise (down), into its end anticlockwise (left).
+        assert!(start.toward.y < -0.99 && end.toward.x < -0.99);
+        let prims = page_prims(&arc, &pen(25), [LeaderEnd::Arrow; 2], 3.0);
+        let (_, Prim::Arc { start, sweep, .. }) = &prims[0] else {
+            panic!("{prims:?}");
+        };
+        // Pulled back into each head by half its length along the arc.
+        assert!((*start - 1.5 / 50.0).abs() < 1e-12);
+        assert!((*sweep - (std::f64::consts::FRAC_PI_2 - 3.0 / 50.0)).abs() < 1e-12);
+        assert_eq!(prims.len(), 3);
+    }
+
+    #[test]
+    fn a_line_is_picked_by_its_edge() {
+        let paper = ScreenMap {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0)),
+            camera: drift_render::Camera {
+                center: V(100.0, 75.0),
+                scale: 2.0,
+            },
+        };
+        let rect = PaperShape::rectangle(V(50.0, 50.0), V(150.0, 100.0));
+        let l = LineLayout::of(&paper, &rect, &pen(25), [LeaderEnd::None; 2], 2.5);
+        // (A closed outline comes back to where it began.)
+        assert_eq!(l.outline.len(), 5);
+        let on_edge = paper.to_screen(V(100.0, 50.0));
+        let inside = paper.to_screen(V(100.0, 75.0));
+        assert!(l.hit(on_edge + egui::vec2(0.0, 3.0), 8.0));
+        assert!(!l.hit(inside, 8.0));
+        let circle = PaperShape::Circle {
+            center: V(100.0, 75.0),
+            radius: 20.0,
+        };
+        let l = LineLayout::of(&paper, &circle, &pen(25), [LeaderEnd::None; 2], 2.5);
+        assert!(l.hit(paper.to_screen(V(120.0, 75.0)), 8.0));
+        assert!(!l.hit(paper.to_screen(V(100.0, 75.0)), 8.0));
+    }
+}

@@ -231,6 +231,7 @@ impl DriftApp {
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
         self.drawing.add_view_on = None;
         self.drawing.view.detail_draft = None;
+        self.drawing.view.paper_draw = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
         if self.drawing.view.sheet_preview
             && id != self.drawing.view.active_sheet
@@ -740,13 +741,14 @@ impl DriftApp {
         let kind = self.tool.kind();
         let on_tool = self.sheet_tool();
         let calling_out = self.drawing.view.detail_draft.is_some();
+        let drawing = self.paper_tool();
         if place(
             ui,
-            !on_tool && !calling_out,
+            !on_tool && !calling_out && drawing.is_none(),
             "Select",
             "S",
-            "Pick a view, a note, a dimension or the paper; drag a view, a note's text or a \
-             dimension's label to move it",
+            "Pick a view, a note, a dimension, a line or the paper; drag a view, a note's text, \
+             a dimension's label or a line to move it",
             Err(ToolKind::Select),
         ) {
             self.set_tool(ToolKind::Select);
@@ -771,6 +773,15 @@ impl DriftApp {
         ] {
             if place(ui, kind == tool, name, key, hint, Err(tool)) {
                 self.set_tool(tool);
+            }
+        }
+        // Linework on the paper itself: this sheet's own, tied to nothing in the model.
+        for tool in crate::app::sheet_draw::PaperTool::ALL {
+            let on = drawing == Some(tool);
+            if place(ui, on, tool.label(), "", tool.tip(), Err(tool.icon()))
+                && let Some(id) = self.current_sheet()
+            {
+                self.start_paper_draw(id, tool);
             }
         }
         if place(

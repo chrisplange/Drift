@@ -133,7 +133,9 @@ impl DriftApp {
                         SheetAnnotation::Note { at, .. } => {
                             note_box(*at, layouts.iter().find(|l| l.id == a), &paper)
                         }
-                        SheetAnnotation::Dimension { .. } => return None,
+                        SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => {
+                            return None;
+                        }
                     },
                 };
                 Some((item, b))

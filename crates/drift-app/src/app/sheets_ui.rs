@@ -2832,8 +2832,12 @@ impl DriftApp {
         // its own: a right-click that stops it opens no menu, and two quick clicks on one
         // of its extension lines are two points, not a double-click on the dimension.
         let chain_aiming = self.drawing.view.sheet_chain_aim.is_some();
+        // As are those of a line being drawn on the paper: its right-click finishes it, and
+        // two quick clicks end it where they are.
+        let drawing = self.drawing.view.paper_draw.is_some();
         if self.sheet_grab_input(ui, &response, rect, id)
             || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
+            || self.paper_draw_input(ui, &response, rect, id, &sheet, &views)
             || (self.drawing.view.callout_drag.is_some()
                 && self.callout_input(ui, &response, rect, id, &sheet, &views))
         {
@@ -2857,6 +2861,7 @@ impl DriftApp {
             self.sheet_tool_input(ui, &response, rect, id, &sheet);
         } else if self.sheet_chain_input(ui, &response, rect, id, &layouts)
             || self.sheet_leader_input(ui, &response, rect, id, &layouts)
+            || self.paper_grip_input(ui, &response, rect, &sheet, &views)
         {
             self.drawing.view.sheet_anno_hover = None;
         } else if !self.sheet_annotation_input(ui, &response, id, &layouts)
@@ -2870,6 +2875,7 @@ impl DriftApp {
         // (Where the button came up, as the canvas takes it.)
         if !self.sheet_tool()
             && !chain_aiming
+            && !drawing
             && self.double_clicked(&response)
             && let Some(pos) = crate::release_pos(ui, egui::PointerButton::Primary)
                 .or_else(|| response.interact_pointer_pos())
@@ -2877,7 +2883,7 @@ impl DriftApp {
             self.sheet_double_click(&painter, rect, &sheet, &layouts, pos);
         }
         self.view_drop(ui, &response, rect, id);
-        if !chain_aiming {
+        if !chain_aiming && !drawing {
             self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
         }
 
@@ -2897,6 +2903,7 @@ impl DriftApp {
             self.paint_sheet_annotations(&painter, rect, &now, &layouts, ui.visuals().dark_mode);
         }
         self.paint_sheet_tool_hint(&painter, rect);
+        self.paint_paper_draw(&painter, rect, ui.visuals().dark_mode);
         if let Some(aim) = self.drawing.view.sheet_chain_aim {
             let text = if aim.remove {
                 crate::app::dim_chain::REMOVE_HINT
@@ -3514,7 +3521,7 @@ impl DriftApp {
         } else {
             Default::default()
         };
-        let boxed = layouts.iter().filter(|l| l.text_rect().is_some_and(boxes));
+        let boxed = layouts.iter().filter(|l| l.pick_rect().is_some_and(boxes));
         for l in boxed {
             box_pick(&mut notes, l.id, mods.command);
         }

@@ -455,6 +455,7 @@ impl DriftApp {
             || self.drawing.view.sheet_chain_aim.take().is_some()
             || self.cancel_sheet_leader()
             || self.cancel_detail()
+            || self.cancel_paper_draw()
         {
             return true;
         }
@@ -681,6 +682,7 @@ impl DriftApp {
                     _ if drag.annos.len() > 1 => "Move sheet annotations",
                     SheetAnnotation::Note { .. } => "Move sheet note",
                     SheetAnnotation::Dimension { .. } => "Move sheet dimension",
+                    SheetAnnotation::Line { .. } => "Move sheet line",
                 };
                 self.drawing.editor.commit(label);
             }
@@ -1130,6 +1132,7 @@ impl DriftApp {
             (SheetAnnotation::Note { .. }, false) => "Edit sheet note",
             (SheetAnnotation::Dimension { .. }, true) => "Edit sheet dimension text",
             (SheetAnnotation::Dimension { .. }, false) => "Edit sheet dimension",
+            (SheetAnnotation::Line { .. }, _) => "Edit sheet line",
         };
         self.drawing.editor.doc.begin();
         if self
@@ -1250,7 +1253,7 @@ impl DriftApp {
             SheetAnnotation::Note { leaders, .. } => {
                 leaders.iter().map(|l| self.leader_goes(sheet, l)).collect()
             }
-            SheetAnnotation::Dimension { .. } => Vec::new(),
+            SheetAnnotation::Dimension { .. } | SheetAnnotation::Line { .. } => Vec::new(),
         };
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let area = self
@@ -1512,6 +1515,14 @@ impl DriftApp {
                     edit(look);
                 }
             }
+            SheetAnnotation::Line { shape, pen, ends } => {
+                let dark = ui.visuals().dark_mode;
+                crate::app::sheet_draw::line_rows(ui, shape.is_open(), &mut [(pen, ends)], dark);
+                style_change = crate::app::drafting_ui::StyleChange {
+                    edit: None,
+                    open_settings: false,
+                };
+            }
         }
         ui.add_space(16.0);
         let delete = theme::danger_button(ui, "Delete")
@@ -1555,6 +1566,7 @@ pub(crate) fn tied_geometry(
         SheetAnnotation::Dimension { port, measure, .. } => {
             measure.entities().map(|e| (*port, e)).collect()
         }
+        SheetAnnotation::Line { .. } => Vec::new(),
     }
 }
 

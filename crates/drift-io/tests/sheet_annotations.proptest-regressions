@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc f094fbc59ab51fcb1bea342a4c786917dd8df2a012983094534a65f1b29e112d # shrinks to all = [Note { text: "", at: DVec2(0.0, 0.0), leaders: [(None, 0, 0, DVec2(123456.789, 0.0), 0.0, 0, 0, false)], bold: false, frame: 0, height: None }], edits = [(Index(0), 0, 0)]
 cc 04911d519b83da2d3c0f1b3582cd97527429b5b60ea1aee17506d0fc8499024f # shrinks to all = [Note { text: "", at: DVec2(0.0, 0.0), leaders: [(None, 0, 0, DVec2(0.0, 123456.789), 0.0, 0, 0, false)], bold: false, frame: 0, height: None }]
+cc b46a1da68a1fa847ade4a4948263f4cbb1b8f50f17ef8d68ebcfb06ec8b76c72 # shrinks to numbers = [None, Some(" 1"), None], order = [0, 1, 2], reorder = false

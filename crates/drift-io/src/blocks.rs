@@ -63,6 +63,9 @@ pub(crate) struct ItemRecord {
     /// Drawn beneath the block's fills (an addition at 48: fixture v48.1).
     #[serde(default, skip_serializing_if = "is_false")]
     under: bool,
+    /// Left out of what a copy draws: a yes/no value hides it (v52).
+    #[serde(default, skip_serializing_if = "is_false")]
+    hidden: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -274,6 +277,7 @@ fn item_records(items: &[BlockItem]) -> Vec<ItemRecord> {
                 weight: a.weight.map(LineWeight::mm),
                 linetype: a.line_type.map(|t| t.name().to_owned()),
                 under: item.under,
+                hidden: item.hidden,
             }
         })
         .collect()
@@ -402,6 +406,7 @@ fn parse_items(records: &[ItemRecord], id: &str) -> Result<Vec<BlockItem>, LoadE
             style: LineKind::from(item.style),
             appearance,
             under: item.under,
+            hidden: item.hidden,
         });
     }
     Ok(items)
@@ -415,8 +420,8 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
             .map(|f| crate::drafting::parse_block_fill(f, &r.id))
             .collect::<Result<Vec<_>, _>>()
     };
-    let items = parse_items(&r.items, &r.id)?;
-    let fills = parse_fills(r.fills)?;
+    let mut items = parse_items(&r.items, &r.id)?;
+    let mut fills = parse_fills(r.fills)?;
     let mut notes = Vec::new();
     let mut sketch = None;
     if let Some(value) = r.sketch {
@@ -472,6 +477,23 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
     let distinct: std::collections::BTreeSet<u32> = curve_ids.iter().copied().collect();
     if curve_ids.len() != items.len() || distinct.len() != items.len() {
         curve_ids.clear();
+    }
+    // (Only a sketch's yes/no values hide anything: without one, or without the variable,
+    // nothing is hidden or shown by it.)
+    let known = |s: &drift_core::ShownWhen| {
+        sketch
+            .as_ref()
+            .is_some_and(|k| k.variable(s.variable).is_some())
+    };
+    let all = fills
+        .iter_mut()
+        .chain(sets.values_mut().flat_map(|s| s.fills.iter_mut()));
+    for fill in all {
+        fill.shown = fill.shown.filter(known);
+        fill.hidden &= sketch.is_some();
+    }
+    if sketch.is_none() {
+        items.iter_mut().for_each(|i| i.hidden = false);
     }
     // (Limits are of a sketch's variables: without one there are none.)
     let limits = match &sketch {

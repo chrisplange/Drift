@@ -157,10 +157,19 @@ impl Editor {
             .instances()
             .map(|(i, _)| {
                 let mut b = Bounds::EMPTY;
-                for item in self.doc.instance_items(i) {
+                for item in self.doc.instance_shown(i) {
                     let s = item.shape.bounds();
                     b.include(s.min);
                     b.include(s.max);
+                }
+                // (A copy whose values hide all of it keeps the box of what it hides, so
+                // it can still be picked and its values changed.)
+                if b.is_empty() {
+                    for item in self.doc.instance_items(i) {
+                        let s = item.shape.bounds();
+                        b.include(s.min);
+                        b.include(s.max);
+                    }
                 }
                 (i, b)
             })
@@ -238,7 +247,7 @@ impl Editor {
             offer(c, SnapKind::Center);
             offer(copy.at, SnapKind::Point);
             // Its own geometry.
-            for item in self.doc.instance_items(id) {
+            for item in self.doc.instance_shown(id) {
                 match item.shape {
                     Shape::Line { a, b } => {
                         offer(a, SnapKind::Endpoint);
@@ -309,7 +318,7 @@ impl Editor {
             near_box(*id)
                 && self
                     .doc
-                    .instance_items(*id)
+                    .instance_shown(*id)
                     .iter()
                     .any(|item| drift_geom::distance(&item.shape, p) <= tol)
         });
@@ -443,6 +452,7 @@ impl Editor {
                 let e = self.doc.get(*id)?;
                 let shape = self.doc.shape(*id)?;
                 Some(BlockItem {
+                    hidden: false,
                     shape: place.invert_shape(&shape),
                     style: e.style,
                     appearance: e.appearance,
@@ -452,11 +462,12 @@ impl Editor {
             .collect();
         // The relations and dimensions among the curves go into the block with them, and the
         // variables those use (#607): the block can then be drawn with other values.
-        let (items, sketch, variables) = match self.sketch_of(&curves, base, None) {
+        let (items, sketch, variables) = match self.sketch_of(&curves, base, None, &mut fills) {
             Some((sketch, used, moved)) => {
                 // (Curve for curve with the picked ones.)
                 let under = under.iter().filter_map(|id| moved.get(id).copied());
-                let drawn = crate::parametric::sketch_items_over(&sketch, &under.collect());
+                let mut drawn = crate::parametric::sketch_items_over(&sketch, &under.collect());
+                crate::parametric::hide(&sketch, &mut drawn, &mut fills);
                 (drawn, Some(sketch.into()), used.into_iter().collect())
             }
             None => (items, None, Vec::new()),
@@ -719,7 +730,8 @@ impl Editor {
         };
         let items = self.doc.instance_items(id);
         let mut made_from = vec![None; items.len()];
-        for (k, item) in items.iter().enumerate() {
+        // (What the copy's values hide isn't drawn, so it makes nothing.)
+        for (k, item) in items.iter().enumerate().filter(|(_, i)| !i.hidden) {
             let made = match item.shape {
                 Shape::Point(p) => Some(point(&mut self.doc, p)),
                 Shape::Line { a, b } => {
@@ -790,11 +802,15 @@ impl Editor {
         let Some(copy) = self.doc.instance(id).copied() else {
             return;
         };
-        let fills = self
+        // (Plain geometry: nothing shows or hides it.)
+        let fills: Vec<Fill> = self
             .doc
             .drawn_block(&copy)
             .map(|(_, fills)| fills.to_vec())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| Fill { shown: None, ..f })
+            .collect();
         self.add_fills_of(&copy, &fills, items, made_from, levels);
     }
 
@@ -834,7 +850,7 @@ impl Editor {
                 let _ = self.doc.set_order(id, Some(at));
             }
         }
-        for f in fills {
+        for f in fills.iter().filter(|f| !f.hidden) {
             let mut fill = copy.apply_fill(f);
             let Some(region) = areas.at(&fill) else {
                 continue;
@@ -1040,12 +1056,23 @@ impl Editor {
                 vars = brought;
                 vars.curves = self.curve_ids_of(block, members.iter().copied().map(Some));
                 if let Some(b) = self.doc.block(block) {
-                    let fills = b.fills.clone();
+                    // (All of it, whatever its values hide; a fill's condition names the
+                    // drawing's variable while the block is edited.)
+                    let fills: Vec<Fill> = b
+                        .fills
+                        .iter()
+                        .map(|f| Fill {
+                            shown: vars.here(f.shown),
+                            hidden: false,
+                            ..f.clone()
+                        })
+                        .collect();
                     let items: Vec<BlockItem> = b
                         .items
                         .iter()
                         .map(|item| BlockItem {
                             shape: frame.apply_shape(&item.shape),
+                            hidden: false,
                             ..*item
                         })
                         .collect();
@@ -1179,6 +1206,7 @@ impl Editor {
                     let e = self.doc.get(*id)?;
                     let shape = self.doc.shape(*id)?;
                     let item = BlockItem {
+                        hidden: false,
                         shape: copy.invert_shape(&shape),
                         style: e.style,
                         appearance: e.appearance,
@@ -1232,8 +1260,13 @@ impl Editor {
         let vars = self.block_edit_vars.get(&edit.group);
         let sketch = edit
             .upright
-            .then(|| self.sketch_of(&curves, copy.at, vars))
+            .then(|| self.sketch_of(&curves, copy.at, vars, &mut block.fills))
             .flatten();
+        if sketch.is_none() {
+            for fill in &mut block.fills {
+                fill.shown = None;
+            }
+        }
         let mut variables: Vec<drift_core::VariableId>;
         let mut failed = 0;
         match sketch {
@@ -1241,6 +1274,7 @@ impl Editor {
                 // (Curve for curve with the sketch, as each set of values is drawn.)
                 let under = under.iter().filter_map(|id| moved.get(id).copied());
                 block.items = crate::parametric::sketch_items_over(&sketch, &under.collect());
+                crate::parametric::hide(&sketch, &mut block.items, &mut block.fills);
                 // (A sketch numbers its points before its curves.)
                 edited.sort_by_key(|id| {
                     let point = self.doc.get(*id).is_some_and(|e| e.kind.is_point());

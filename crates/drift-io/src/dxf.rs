@@ -1070,7 +1070,7 @@ mod tests {
         let (id, copy) = doc.instances().next().unwrap();
         assert!(copy.mirror);
         // The copy's line lands where the exploded drawing puts it.
-        let world = doc.instance_items(id);
+        let world = doc.instance_shown(id);
         let exploded = d.exploded();
         let Prim::Line(a, b) = exploded.items[0].prim else {
             panic!()

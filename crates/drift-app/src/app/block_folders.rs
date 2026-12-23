@@ -178,7 +178,7 @@ fn list(folder: &Path) -> Listing {
 fn thumbnail(items: &[BlockItem]) -> Vec<BlockItem> {
     let mut items: Vec<BlockItem> = items
         .iter()
-        .filter(|i| !matches!(i.shape, drift_core::Shape::Point(_)))
+        .filter(|i| !i.hidden && !matches!(i.shape, drift_core::Shape::Point(_)))
         .cloned()
         .collect();
     if items.len() > MOST_CURVES {

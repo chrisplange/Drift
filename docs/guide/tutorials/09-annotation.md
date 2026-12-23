@@ -89,8 +89,8 @@ elevation's **Facing** has an angle and →, ↑, ←, ↓ buttons). Drag a mark
 
 A mark can point at a view of the model, the way a Revit section points at its section
 view. Its flag then reads the view's number over the number of the sheet it's on, such as
-`2 / A-501`, and keeps up by itself: renumber the sheet or move the view and the flag
-follows.
+`2 / A-501`, and keeps up by itself: renumber the sheet or the view (see
+[Sheets and output](10-sheets-and-output.md)), or move the view, and the flag follows.
 
 - **Right-click a mark → Make view** makes a view of what it looks at, named after the
   mark (**Section A**, **Elevation 1**) and linked to it. A section's view runs along its

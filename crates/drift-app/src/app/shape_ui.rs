@@ -82,6 +82,7 @@ impl DriftApp {
             return true;
         }
 
+        self.shown_when_section(ui);
         theme::section(ui, "Arrange");
         self.arrange_icons(ui);
         if let ([_], Some(shape)) = (

@@ -42,7 +42,8 @@ pub mod walls;
 
 pub use affine::Affine2;
 pub use blocks::{
-    Block, BlockId, BlockItem, Instance, InstanceId, OutOfLimits, Placement, ValueLimits, ValueSet,
+    Block, BlockId, BlockItem, Instance, InstanceId, OutOfLimits, Placement, ShownWhen,
+    ValueLimits, ValueSet,
 };
 pub use bounds::{Bounds, FAR_MM};
 pub use constraint::{Constraint, ConstraintId, Slot};
@@ -71,7 +72,8 @@ pub use shared::Shared;
 pub use sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, Tie};
 pub use sheets::{
     Detail, DetailCallout, DetailShape, FieldSet, PaperSize, PlacedView, Project, Revision, Sheet,
-    SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, Viewport,
+    SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError,
+    Viewport,
 };
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use title_template::{

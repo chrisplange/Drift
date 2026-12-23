@@ -495,6 +495,7 @@ mod tests {
         let block = doc.add_block(Block {
             name: "Desk".into(),
             items: vec![BlockItem {
+                hidden: false,
                 under: false,
                 shape: Shape::Line {
                     a: DVec2::ZERO,

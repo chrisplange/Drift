@@ -60,6 +60,7 @@ does the last command or tool again, as in AutoCAD.
 | Shift+Alt+T | **Edit types…** | The types of the picked copies' block, as a table |
 | Shift+B | **Set as coordinate base** | Moves follow the picked line or block copy until this is cleared: X goes along it, Y square to it. |
 | Ctrl+A | **Select all** | Pick everything the Selection filter lets through |
+| Ctrl+F | **Find and replace…** | Find words in texts, notes and the text around dimensions' values, in the model and on every sheet, and replace them in one step. Also lists the dimensions whose value is replaced by text. |
 | Q | **Relations pie** | Relate what is picked: hold the key and flick towards a relation, or tap it and click |
 | Shift+Q | **Selection filter pie** | Choose what Select picks: hold the key and flick towards a kind to pick only it, or tap it and click kinds on and off |
 | Shift+S | **Snap pie** | Turn kinds of snap on and off: hold the key and flick towards one, or tap it and click |

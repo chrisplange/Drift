@@ -1048,6 +1048,10 @@ impl DriftApp {
                     Some(C::Delete),
                     None,
                     Some(C::SelectAll),
+                    Some(C::SelectSimilar),
+                    None,
+                    Some(C::FindReplace),
+                    Some(C::MatchProperties),
                     None,
                     Some(C::Preferences),
                 ],
@@ -1233,15 +1237,8 @@ impl DriftApp {
             .flat_map(|c| c.entities())
             .collect();
         self.ensure_select_tool();
-        let ed = &mut self.drawing.editor;
-        ed.selection = geometry;
-        ed.selected_instances.clear();
-        ed.selected_midpoints.clear();
-        ed.selected_texts.clear();
-        ed.selected_fills.clear();
-        ed.annotation_picks.clear();
-        ed.selected_annotation = None;
-        self.drawing.selected_constraint = None;
+        self.clear_model_picks();
+        self.drawing.editor.selection = geometry;
         // (Inside a block or group being edited, only its own.)
         self.drawing.editor.retain_in_scope();
         if self.drawing.editor.selection.is_empty() {
@@ -2392,6 +2389,16 @@ impl DriftApp {
                                      it with Y. Click to go back to global coordinates";
                         if pill_button(ui, "coordinate_base", &text, color, hover) {
                             self.drawing.coordinate_base = None;
+                        }
+                    }
+                    // Match properties in hand until this is clicked (or Esc).
+                    if self.matching_properties() {
+                        let text = "Matching properties · End";
+                        let color = theme::accent(ui.visuals().dark_mode);
+                        let hover = "Each note or dimension you click is given the look of \
+                                     the one that was picked. Click here (or press Esc) to end";
+                        if pill_button(ui, "match_properties", text, color, hover) {
+                            self.end_match_properties(_now);
                         }
                     }
                     // Dimensions or relations switched off for now: say so, and show them

@@ -277,7 +277,8 @@ the file tables in `drift_io::links` (format 54, reader 54; `docs/file-format.md
 the app makes a view yet, and **no edit makes guides follow yet**: that is slice 3. Until then
 only opening a drawing brings them up to date.
 
-Where it differs from the sections above, which are the plan it was built from:
+Where it differs from the sections above, which are the plan it was built from (the owner agreed
+to the view's frame, the first layer and the hedges on 2026-12-23):
 
 - **A link has no frame of its own;** it takes its view's. Every link is in a view, a two-point
   view too, so moving a view's end is one change, and no link can disagree with its view. A
@@ -505,7 +506,7 @@ Slices 4-6 fix those comments.
 15. **Mark and view.** *Open.* Should moving or turning a mark move its view (§7)? Recommended:
     yes, as Revit does: the mark and its view are one thing; the guides follow the new frame in
     the same step, and tied guides that can't follow break with a reason.
-16. **The §10 hedges.** *Built in slice 2, to confirm:* the first only. The recommendation was 1
+16. **The §10 hedges.** *Decided 2026-12-23:* the first only, built in slice 2. The recommendation was 1
     and 2, and 3 at the cost of a float per link; building it showed that 2 and 3 cost no less
     now than later (§5.7).
 

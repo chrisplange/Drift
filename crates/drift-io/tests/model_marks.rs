@@ -314,7 +314,7 @@ fn an_older_mark_is_straight_and_looks_one_way() {
         "{text}"
     );
     let old = text
-        .replace("\"version\": {FORMAT_VERSION}", "\"version\": 52")
+        .replace(&format!("\"version\": {FORMAT_VERSION}"), "\"version\": 52")
         .replace(&format!("\"reader\": {READER_VERSION}"), "\"reader\": 52");
     assert_ne!(old, text);
     let (back, _, notes) = load_with_notes(&old).unwrap();

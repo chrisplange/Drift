@@ -1,0 +1,404 @@
+//! Views drawn from a 3D model (drift-releases#35): the dialog File → Import shows for one, the
+//! sheet it makes, and one undo taking it all back.
+
+use super::import::drop_file;
+use super::{harness as plain_harness, harness_sized as plain_harness_sized, *};
+use crate::app::import_ui::ImportAs;
+
+/// A bearing bracket, 120 × 80 × 103: a base with four counterbored holes, an upright with a
+/// bored head, and a rib.
+const BRACKET: &[u8] = include_bytes!("../../../drift-io/src/testdata/bracket.stl");
+
+/// A window with views from 3D models turned on.
+fn harness_sized(w: f32, tall: f32) -> Option<Harness<'static, DriftApp>> {
+    let mut h = plain_harness_sized(w, tall)?;
+    h.state_mut().model_views = true;
+    Some(h)
+}
+
+fn harness() -> Option<Harness<'static, DriftApp>> {
+    harness_sized(1280.0, 800.0)
+}
+
+fn file(test: &str, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("drift-ui-model-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn curves(h: &Harness<'_, DriftApp>) -> usize {
+    let doc = &h.state().drawing.editor.doc;
+    doc.iter().filter(|(_, e)| !e.kind.is_point()).count()
+}
+
+#[test]
+fn a_model_becomes_a_sheet_of_views_in_one_undo_step() {
+    let Some(mut h) = harness() else { return };
+    let path = file("sheet", "bracket.stl", BRACKET);
+    drop_file(&mut h, &path);
+    h.get_by_label("Import into this drawing…").click();
+    // (The first dialog fades while this one opens.)
+    h.run_steps(8);
+    assert!(h.state().pending_model.is_some(), "the model's own dialog");
+    assert!(h.state().pending_import.is_none());
+    h.get_by_label("From the right").click();
+    h.run();
+    save_png("drift_ui_model_dialog.png", &mut h);
+    h.get_by_label("Draw views").click();
+    h.run_steps(5);
+    let app = h.state();
+    assert!(app.pending_model.is_none());
+    // It lands on the sheet it made, and says so in a drafter's words.
+    assert!(app.drawing.view.sheet_preview, "the sheet is shown");
+    let (made, _) = app.drawing.editor.doc.sheets().next().unwrap();
+    assert_eq!(app.drawing.view.active_sheet, Some(made));
+    let said = app.status.as_ref().map(|s| s.text.clone());
+    assert_eq!(said.as_deref(), Some("Drew 5 views of bracket at 1:2"));
+    let doc = &app.drawing.editor.doc;
+    let (_, sheet) = doc.sheets().next().expect("a sheet");
+    assert_eq!(sheet.viewports.len(), 5);
+    let area = drift_draft::sheet::view_area(sheet);
+    let at = |name: &str| {
+        let port = sheet
+            .viewports
+            .iter()
+            .find(|p| doc.view(p.view).is_some_and(|v| v.title() == name));
+        port.expect(name)
+    };
+    for port in &sheet.viewports {
+        let half = doc.view(port.view).unwrap().paper_size() * 0.5;
+        assert!((port.at - half).cmpge(area.min - 1e-6).all());
+        assert!((port.at + half).cmple(area.max + 1e-6).all());
+    }
+    // Third angle: the top above the front, the right side beside it, lined up.
+    let (front, top, right) = (at("Front").at, at("Top").at, at("Right").at);
+    assert!((top.x - front.x).abs() < 1e-9 && top.y > front.y);
+    assert!((right.y - front.y).abs() < 1e-9 && right.x > front.x);
+    assert!(doc.fills().count() > 0, "the section is hatched");
+    save_png("drift_ui_model_sheet.png", &mut h);
+    let painter = h.ctx.debug_painter();
+    let pdf = h.state_mut().pdf_bytes(&painter);
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    std::fs::write(out.join("drift_model_sheet.pdf"), &pdf).unwrap();
+    assert!(pdf_words(&pdf).contains("Isometric"));
+
+    h.state_mut().show_sheet(None);
+    h.run_steps(3);
+    save_png("drift_ui_model_canvas.png", &mut h);
+    h.state_mut().drawing.editor.undo();
+    h.run_steps(2);
+    assert_eq!(curves(&h), 0);
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!((doc.sheets().count(), doc.views().count()), (0, 0));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_file_that_is_no_model_says_so_and_no_views_draws_nothing() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut()
+        .begin_model("part.stl", b"nonsense", None, 0.0);
+    assert!(h.state().pending_model.is_none());
+    h.state_mut().begin_model("part.stl", BRACKET, None, 0.0);
+    let pending = h.state_mut().pending_model.as_mut().unwrap();
+    pending.options.sides.clear();
+    h.run();
+    // The button is off.
+    h.get_by_label("Draw views").click();
+    h.run_steps(3);
+    assert!(h.state().pending_model.is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().pending_model.is_none());
+    assert_eq!(curves(&h), 0);
+}
+
+/// Open the dialog on the bracket, `scale` times its size.
+fn dialog(h: &mut Harness<'_, DriftApp>, scale: f32) {
+    let mut stl = BRACKET.to_vec();
+    for facet in stl[84..].as_chunks_mut::<50>().0 {
+        for b in facet[12..48].as_chunks_mut().0 {
+            let v = f32::from_le_bytes(*b) * scale;
+            *b = v.to_le_bytes();
+        }
+    }
+    h.state_mut().begin_model("bracket.stl", &stl, None, 0.0);
+    h.run();
+}
+
+#[test]
+fn the_buttons_are_in_reach_in_small_windows() {
+    for (w, tall) in [
+        (1280.0, 800.0),
+        (1024.0, 600.0),
+        (800.0, 480.0),
+        (480.0, 360.0),
+    ] {
+        let Some(mut h) = harness_sized(w, tall) else {
+            return;
+        };
+        dialog(&mut h, 1.0);
+        h.state_mut().pending_model.as_mut().unwrap().options.sides =
+            drift_io::model::Side::ALL.into();
+        h.run();
+        save_png(&format!("drift_ui_model_dialog_{w}x{tall}.png"), &mut h);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, tall));
+        for label in ["Drawing views from bracket.stl", "Draw views", "Cancel"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(window.contains_rect(rect), "{label} {rect:?} in {w}x{tall}");
+        }
+        h.get_by_label("Draw views").click();
+        h.run();
+        assert_eq!(h.state().drawing.editor.doc.views().count(), 10);
+    }
+}
+
+#[test]
+fn a_model_in_meters_is_asked_about_and_put_right() {
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    assert!(h.query_by_label_contains("Is the file in").is_none());
+    dialog(&mut h, 0.001);
+    assert!(
+        h.query_by_label_contains("0.12 mm across. Is the file in meters or inches?")
+            .is_some()
+    );
+    save_png("drift_ui_model_meters.png", &mut h);
+    h.get_by_label("Use meters (120 mm)").click();
+    h.run();
+    assert!(h.query_by_label_contains("Is the file in").is_none());
+    assert!(
+        h.query_by_label_contains("120 × 80 × 103 mm (wide × deep × high)")
+            .is_some()
+    );
+}
+
+#[test]
+fn the_projection_angle_is_kept_for_the_next_model() {
+    use drift_io::model::Angle;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    h.get_by_label("Use first angle").click();
+    h.run();
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert_eq!(h.state().new_drawing.projection, Angle::Third, "cancelled");
+    dialog(&mut h, 1.0);
+    h.get_by_label("Use first angle").click();
+    h.run();
+    h.get_by_label("Draw views").click();
+    h.run();
+    assert_eq!(h.state().new_drawing.projection, Angle::First);
+    dialog(&mut h, 1.0);
+    assert!(h.query_by_label("Use third angle").is_some());
+    let mut storage = MemoryStorage::default();
+    h.state().new_drawing.save(&mut storage);
+    let kept = crate::app::new_drawing::NewDrawing::load(&storage);
+    assert_eq!(kept.projection, Angle::First);
+}
+
+/// The preview is the sheet: the page it shows is the page that is made.
+#[test]
+fn the_preview_is_the_page_that_is_made() {
+    for (new_drawing, section) in [(false, true), (true, false)] {
+        let Some(mut h) = harness() else { return };
+        let as_ = if new_drawing {
+            ImportAs::NewDrawing
+        } else {
+            ImportAs::Geometry
+        };
+        h.state_mut()
+            .begin_model("bracket.stl", BRACKET, Some(as_), 0.0);
+        let pending = h.state_mut().pending_model.as_mut().unwrap();
+        if section {
+            pending
+                .options
+                .sides
+                .insert(drift_io::model::Side::SectionSide);
+        }
+        h.run();
+        let shown = h.state().pending_model.as_ref().unwrap().page_shown();
+        let shown = shown.expect("a page").clone();
+        h.get_by_label("Draw views").click();
+        h.run();
+        let (id, sheet) = h.state().drawing.editor.doc.sheets().next().unwrap();
+        let sheet = sheet.clone();
+        let painter = h.ctx.debug_painter();
+        let made = h.state_mut().sheet_page(&painter, id, &sheet);
+        assert_eq!(shown.size, made.size);
+        assert_eq!(shown.items.len(), made.items.len());
+        for (a, b) in shown.items.iter().zip(&made.items) {
+            assert_eq!(a, b);
+        }
+    }
+}
+
+/// A drawing with only an underlay, a text or a block copy in it isn't an empty one: the views
+/// go beside what is there, and leave its scale alone.
+#[test]
+fn the_views_go_beside_what_is_there_whatever_it_is() {
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut style = ed.doc.draft_style();
+    style.scale = 50.0;
+    ed.doc.begin();
+    ed.doc.set_draft_style(style);
+    ed.doc
+        .add_text(drift_core::SketchText::new("Existing", DVec2::ZERO, 20.0));
+    ed.commit("Text");
+    let before = h.state().fit_bounds();
+    dialog(&mut h, 1.0);
+    h.get_by_label("Draw views").click();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.draft_style().scale, 50.0);
+    assert_eq!(doc.views().count(), 4);
+    for (_, v) in doc.views() {
+        assert!(
+            v.crop().min.x > before.min.x + 20.0,
+            "{} clear of it",
+            v.name
+        );
+    }
+}
+
+#[test]
+fn the_preview_has_the_drawings_own_layers_and_project() {
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    h.get_by_label("Draw views").click();
+    h.run();
+    // The hidden lines switched off for one model are off for the next, and it says so.
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    let (id, mut layer) = doc
+        .layers()
+        .find(|(_, l)| l.name == drift_io::model::HIDDEN_LAYER)
+        .map(|(id, l)| (id, l.clone()))
+        .unwrap();
+    layer.visible = false;
+    doc.begin();
+    doc.set_layer(id, layer);
+    h.state_mut().drawing.editor.commit("Hide");
+    dialog(&mut h, 1.0);
+    assert!(
+        h.query_by_label_contains("The layer Model hidden is off")
+            .is_some()
+    );
+    let shown = h.state().pending_model.as_ref().unwrap().page_shown();
+    let shown = shown.expect("a page").clone();
+    h.get_by_label("Draw views").click();
+    h.run();
+    let (id, sheet) = h.state().drawing.editor.doc.sheets().last().unwrap();
+    let sheet = sheet.clone();
+    let painter = h.ctx.debug_painter();
+    let made = h.state_mut().sheet_page(&painter, id, &sheet);
+    assert_eq!(shown.items.len(), made.items.len());
+}
+
+#[test]
+fn without_a_sheet_it_lands_on_the_model() {
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        let sheet = h.state_mut().add_sheet();
+        h.state_mut().show_sheet(Some(sheet));
+        dialog(&mut h, 1.0);
+        h.get_by_label("Put the views on a new sheet").click();
+        h.run();
+        save_png(&format!("drift_ui_model_no_sheet_{dark}.png"), &mut h);
+        h.get_by_label("Draw views").click();
+        h.run();
+        assert!(!h.state().drawing.view.sheet_preview, "on the model");
+        assert_eq!(h.state().drawing.editor.doc.sheets().count(), 1);
+    }
+}
+
+#[test]
+fn enter_draws_the_views_and_an_underlay_is_refused() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut()
+        .begin_model("part.stl", BRACKET, Some(ImportAs::Underlay), 0.0);
+    assert!(h.state().pending_model.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|s| s.error));
+    dialog(&mut h, 1.0);
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().pending_model.is_none());
+    assert_eq!(h.state().drawing.editor.doc.views().count(), 4);
+}
+
+/// Off, as it is until ticked in Preferences → Experimental, Drift is as it was without it.
+#[test]
+fn models_are_off_until_ticked_in_preferences() {
+    use crate::app::import_ui::{IMPORT_FILE, OPEN_FILE, import_file, open_file};
+    let Some(mut h) = plain_harness() else { return };
+    assert!(!h.state().model_views);
+    assert_eq!(import_file(false).extensions, IMPORT_FILE.extensions);
+    assert_eq!(open_file(false).extensions, OPEN_FILE.extensions);
+    for (file, off) in [
+        (import_file(true), IMPORT_FILE),
+        (open_file(true), OPEN_FILE),
+    ] {
+        for ext in drift_io::model::EXTENSIONS {
+            assert!(file.extensions.contains(&ext) && !off.extensions.contains(&ext));
+        }
+        assert!(off.extensions.iter().all(|e| file.extensions.contains(e)));
+    }
+    let finds = |h: &mut Harness<'_, DriftApp>| {
+        let found = h.state_mut().palette_matches("stl");
+        found.iter().any(|e| e.title.starts_with("Import"))
+    };
+    assert!(!finds(&mut h));
+    // Dropped or opened anyway, one says where to turn them on.
+    let path = file("off", "bracket.stl", BRACKET);
+    drop_file(&mut h, &path);
+    assert!(h.state().dropped.is_none() && h.state().pending_model.is_none());
+    assert!(
+        h.state()
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("Experimental"))
+    );
+    h.state_mut().status = None;
+    h.state().files.open_path(&path);
+    h.run_steps(3);
+    assert!(h.state().pending_model.is_none());
+    assert!(
+        h.state()
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("Experimental"))
+    );
+    let kept = h.state().view_prefs();
+    assert!(kept.contains("models=0"));
+
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .show_preferences(&ctx, crate::app::start_ui::PrefsPage::Experimental);
+    h.run_steps(3);
+    assert!(h.query_by_label("Third angle (ASME)").is_none());
+    h.get_by_label("Draw views from 3D models").click();
+    h.run_steps(4);
+    assert!(h.state().model_views);
+    assert!(h.query_by_label("Third angle (ASME)").is_some());
+    save_png("drift_ui_model_prefs.png", &mut h);
+    assert!(finds(&mut h));
+    // Kept for the next start.
+    let kept = h.state().view_prefs();
+    let Some(mut next) = plain_harness() else {
+        return;
+    };
+    next.state_mut().apply_view_prefs(&kept);
+    assert!(next.state().model_views);
+    next.state_mut()
+        .begin_model("bracket.stl", BRACKET, None, 0.0);
+    assert!(next.state().pending_model.is_some());
+    let _ = std::fs::remove_file(path);
+}

@@ -736,8 +736,11 @@ impl DriftApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Blocks => self.block_prefs(ui),
-            #[cfg(not(target_arch = "wasm32"))]
-            PrefsPage::Experimental => self.link_prefs(ui),
+            PrefsPage::Experimental => {
+                self.model_prefs(ui);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.link_prefs(ui);
+            }
         }
         ui.add_space(4.0);
     }
@@ -1171,7 +1174,6 @@ pub(crate) enum PrefsPage {
     /// The block library's folders.
     #[cfg(not(target_arch = "wasm32"))]
     Blocks,
-    #[cfg(not(target_arch = "wasm32"))]
     Experimental,
 }
 
@@ -1190,6 +1192,7 @@ impl PrefsPage {
         &[PrefsPage::General],
         &[PrefsPage::Interface, PrefsPage::Editing],
         &[PrefsPage::Input],
+        &[PrefsPage::Experimental],
     ];
 
     fn label(self) -> &'static str {
@@ -1200,7 +1203,6 @@ impl PrefsPage {
             PrefsPage::Input => "Input",
             #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Blocks => "Blocks",
-            #[cfg(not(target_arch = "wasm32"))]
             PrefsPage::Experimental => "Experimental",
         }
     }

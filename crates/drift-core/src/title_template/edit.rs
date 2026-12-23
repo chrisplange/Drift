@@ -310,10 +310,17 @@ impl TemplateItem {
 }
 
 /// The shift nearest `shift` (within `within`) that puts one of `edges` on one of `targets`;
-/// with none that near, `shift` in whole `step`s. One under half a step is none at all, so a
-/// drag along one axis leaves the other alone, wherever the item lies.
-pub fn snap_shift(edges: &[f64], shift: f64, targets: &[f64], within: f64, step: f64) -> f64 {
-    if shift.abs() < step / 2.0 {
+/// with none that near, `shift` in whole `step`s. One under `still` is none at all, so a drag
+/// along one axis leaves the other alone, wherever the item lies.
+pub fn snap_shift(
+    edges: &[f64],
+    shift: f64,
+    targets: &[f64],
+    within: f64,
+    step: f64,
+    still: f64,
+) -> f64 {
+    if shift.abs() < still {
         return 0.0;
     }
     let best = edges
@@ -400,11 +407,14 @@ mod tests {
     #[test]
     fn a_shift_snaps_to_an_edge_then_to_the_step() {
         // The right edge (20) comes to 30.
-        assert_eq!(snap_shift(&[10.0, 20.0], 9.6, &[0.0, 30.0], 1.0, 0.5), 10.0);
+        assert_eq!(
+            snap_shift(&[10.0, 20.0], 9.6, &[0.0, 30.0], 1.0, 0.5, 0.25),
+            10.0
+        );
         // Nothing near: by half millimetres, from where it was.
-        assert_eq!(snap_shift(&[10.2], 3.1, &[0.0], 1.0, 0.5), 3.0);
+        assert_eq!(snap_shift(&[10.2], 3.1, &[0.0], 1.0, 0.5, 0.25), 3.0);
         // Not dragged this way: it stays, off the grid and beside an edge.
-        assert_eq!(snap_shift(&[14.4], 0.0, &[14.6], 1.0, 0.5), 0.0);
-        assert_eq!(snap_shift(&[14.4], -0.2, &[14.6], 1.0, 0.5), 0.0);
+        assert_eq!(snap_shift(&[14.4], 0.0, &[14.6], 1.0, 0.5, 0.25), 0.0);
+        assert_eq!(snap_shift(&[14.4], -0.2, &[14.6], 1.0, 0.5, 0.25), 0.0);
     }
 }

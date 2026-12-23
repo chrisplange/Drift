@@ -629,7 +629,8 @@ mod tests {
         let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
         assert_eq!(sheet.annotations.len(), before.annotations.len());
         assert_eq!(sheet.viewports[1].at, V(320.0, 150.0));
-        assert_eq!(sheet.viewports[1].id, None);
+        assert_ne!(sheet.viewports[1].id, sheet.viewports[0].id);
+        assert_eq!(sheet.view_numbers(), ["1", "2"]);
         assert!(!p.ed.doc.in_view(r, plain.view));
         assert!(p.ed.undo());
 

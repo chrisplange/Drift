@@ -503,7 +503,28 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .flat_map(|(_, s)| s.viewports.iter())
             .filter(|p| p.id.is_some())
             .count();
-        assert_eq!(named, usize::from(version >= 45), "{}", at("viewport ids"));
+        // (51.2) Every viewport has an id and keeps its number: the plan 1, and the detail
+        // the 5 typed for it. Before, only a viewport an annotation is tied to has an id,
+        // and both are numbered by their place.
+        let numbered = (version, addition) >= (51, 2);
+        let want = match (numbered, has_detail) {
+            (true, _) => 2,
+            (false, _) => usize::from(version >= 45),
+        };
+        assert_eq!(named, want, "{}", at("viewport ids"));
+        let sheet = doc.sheets().next().unwrap().1;
+        let kept: Vec<Option<&str>> = sheet
+            .viewports
+            .iter()
+            .map(|p| p.number.as_deref())
+            .collect();
+        let (want, shown): (&[Option<&str>], &[&str]) = match (numbered, has_detail) {
+            (true, _) => (&[Some("1"), Some("5")], &["1", "5"]),
+            (false, true) => (&[None, None], &["1", "2"]),
+            (false, false) => (&[None], &["1"]),
+        };
+        assert_eq!(kept, want, "{}", at("view numbers kept"));
+        assert_eq!(sheet.view_numbers(), shown, "{}", at("view numbers"));
         assert_eq!(doc.underlays().count(), UNDERLAYS, "{}", at("underlays"));
         assert_eq!(
             doc.measurements().count(),
@@ -1387,6 +1408,11 @@ fn fixture_drawing() -> Document {
     // (50.5, last again) The sheet drawn with a title block template of its own (#445).
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.set_template(Some(std::sync::Arc::new(fixture_template())));
+    doc.set_sheet(id, sheet);
+    // (51.2, last again) The detail's number on its sheet, typed: 5. The plan keeps its 1,
+    // and each viewport has had an id since it was placed.
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    sheet.set_view_number(1, "5").unwrap();
     doc.set_sheet(id, sheet);
     doc
 }

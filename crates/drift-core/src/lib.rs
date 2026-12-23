@@ -74,7 +74,8 @@ pub use sheet_annotations::{
 };
 pub use sheets::{
     Detail, DetailCallout, DetailShape, FieldSet, PaperSize, PlacedView, Project, Revision, Sheet,
-    SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, Viewport,
+    SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError,
+    Viewport,
 };
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use title_template::{

@@ -314,7 +314,8 @@ fn every_kind_of_sheet_annotation_round_trips() {
 
 #[test]
 fn a_drawing_without_sheet_annotations_writes_what_it_always_wrote() {
-    // No viewport has an id until something is tied to it, so nothing new is written.
+    // A sheet as a file from before sheets had annotations has it: its viewport has no id
+    // and keeps no number (51.2) until the sheet's views change, so nothing new is written.
     let mut doc = Document::new();
     let view = doc.add_view(View::new(
         "Plan",
@@ -326,11 +327,134 @@ fn a_drawing_without_sheet_annotations_writes_what_it_always_wrote() {
     ));
     let mut s = Sheet::new("A-101");
     s.viewports.push(Viewport::new(view, V(200.0, 150.0)));
-    doc.add_sheet(s);
+    doc.insert_sheet(SheetId(2), s.clone());
     let text = round_trip(&doc);
     let line = text.lines().find(|l| l.contains("\"viewports\"")).unwrap();
     assert!(!line.contains("\"annotations\""), "{line}");
     assert!(!line.contains("\"id\":\"r"), "{line}");
+    assert!(!line.contains("\"number\""), "{line}");
+    // A view placed now has both from the start.
+    doc.add_sheet(s);
+    let text = round_trip(&doc);
+    let line = text.lines().filter(|l| l.contains("\"viewports\"")).nth(1);
+    let line = line.unwrap();
+    assert!(!line.contains("\"annotations\""), "{line}");
+    assert!(
+        line.contains("\"id\":\"r") && line.contains("\"number\":\"1\""),
+        "{line}"
+    );
+}
+
+/// A viewport's number (51.2) round-trips, typed or kept from its place, with its id. What an
+/// older build can leave (rule 3) is repaired on reading: a number on two views of a sheet is
+/// the first one's and the other is numbered by its place again, as is one that is blank; a
+/// view placed there without a number takes the lowest that is free.
+#[test]
+fn a_viewport_number_round_trips_and_a_duplicate_is_let_go() {
+    let mut d = drawing();
+    // (A dimension through the second view and one through the third.)
+    for port in [d.ports[1], d.ports[2]] {
+        let measure = Constraint::Distance {
+            a: d.points[0],
+            b: d.points[1],
+            value: 0.0,
+        };
+        d.add(SheetAnnotation::dimension(port, measure, None));
+    }
+    let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+    assert_eq!(s.view_numbers(), ["1", "2", "3"]);
+    s.set_view_number(1, "A2").unwrap();
+    s.reorder_views(&[2, 0, 1]);
+    d.doc.set_sheet(d.sheet, s);
+    let text = round_trip(&d.doc);
+    let line = text.lines().find(|l| l.contains("\"viewports\"")).unwrap();
+    for n in ["\"number\":\"3\"", "\"number\":\"1\"", "\"number\":\"A2\""] {
+        assert!(line.contains(n), "{n} in {line}");
+    }
+    let (back, _) = load(&text).unwrap();
+    let read = back.sheet(d.sheet).unwrap();
+    assert_eq!(read.view_numbers(), ["3", "1", "A2"]);
+    assert_eq!(read.viewports, d.doc.sheet(d.sheet).unwrap().viewports);
+
+    // An older build's edits: the second view given the first one's number, the third's
+    // blanked, and a fourth placed with none.
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let ports = json["sheets"][0]["viewports"].as_array_mut().unwrap();
+    ports[1]["number"] = "3".into();
+    ports[2]["number"] = "  ".into();
+    let mut fourth = ports[0].clone();
+    let fourth_fields = fourth.as_object_mut().unwrap();
+    fourth_fields.remove("id");
+    fourth_fields.remove("number");
+    ports.push(fourth);
+    let (repaired, _, notes) = load_with_notes(&json.to_string()).unwrap();
+    assert!(notes.is_empty(), "nothing is lost: {notes:?}");
+    let read = repaired.sheet(d.sheet).unwrap();
+    let kept: Vec<Option<&str>> = read.viewports.iter().map(|p| p.number.as_deref()).collect();
+    assert_eq!(kept, [Some("3"), None, None, None]);
+    assert_eq!(read.view_numbers(), ["3", "1", "2", "4"], "no two alike");
+    // It saves and opens again the same, and the annotations through the views are all
+    // still there.
+    let again = round_trip(&repaired);
+    assert_eq!(load(&again).unwrap().0, repaired);
+    assert_eq!(read.annotations.len(), 2);
+    assert_eq!(read.annotations, d.doc.sheet(d.sheet).unwrap().annotations);
+}
+
+/// A viewport's number no build writes (rule 3: a file made elsewhere, or edited by hand) is
+/// let go on reading, with nothing refused: one longer than a ring holds, or with a control
+/// character in it. That view is numbered by its place again, and the file saves and opens
+/// the same from then.
+#[test]
+fn a_viewport_number_too_long_or_not_text_is_let_go() {
+    let d = drawing();
+    let text = round_trip(&d.doc);
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let ports = json["sheets"][0]["viewports"].as_array_mut().unwrap();
+    ports[0]["number"] = "SECTION-THROUGH-STAIR".into();
+    ports[1]["number"] = "A\n2".into();
+    ports[2]["number"] = " C-3 ".into();
+    let (repaired, _, notes) = load_with_notes(&json.to_string()).unwrap();
+    assert!(notes.is_empty(), "nothing is lost: {notes:?}");
+    let read = repaired.sheet(d.sheet).unwrap();
+    let kept: Vec<Option<&str>> = read.viewports.iter().map(|p| p.number.as_deref()).collect();
+    assert_eq!(kept, [None, None, Some("C-3")]);
+    assert_eq!(read.view_numbers(), ["1", "2", "C-3"]);
+    let again = round_trip(&repaired);
+    assert_eq!(load(&again).unwrap().0, repaired);
+}
+
+/// A number typed on a sheet read from a file older than 51.2 (no ids, no numbers) is
+/// written with every other view's number, and every viewport of the sheet with an id.
+#[test]
+fn a_number_typed_on_an_older_files_sheet_writes_every_id() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v44.2.drift");
+    let old = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let (mut doc, _) = load(&old).unwrap();
+    let (id, mut sheet) = doc
+        .sheets()
+        .find(|(_, s)| !s.viewports.is_empty())
+        .map(|(id, s)| (id, s.clone()))
+        .expect("a sheet with a view");
+    assert!(
+        sheet
+            .viewports
+            .iter()
+            .all(|p| p.id.is_none() && p.number.is_none())
+    );
+    sheet.set_view_number(0, "7").unwrap();
+    doc.set_sheet(id, sheet);
+    let kept = doc.sheet(id).unwrap();
+    assert!(
+        kept.viewports
+            .iter()
+            .all(|p| p.id.is_some() && p.number.is_some()),
+        "{:?}",
+        kept.viewports
+    );
+    let text = round_trip(&doc);
+    let (back, _) = load(&text).unwrap();
+    assert_eq!(back.sheet(id).unwrap().viewports, kept.viewports);
 }
 
 #[test]
@@ -1033,6 +1157,34 @@ proptest! {
         }
         round_trip(&d.doc);
         settled(&d.doc);
+    }
+
+    /// Whatever numbers a sheet's views are given (some alike, some blank, some none) and
+    /// whatever order they are put in, the sheet a document keeps shows no number twice,
+    /// and saves and reloads exactly.
+    #[test]
+    fn whatever_numbers_views_have_round_trip(
+        numbers in prop::collection::vec(prop::option::of("[A-C1-3 ]{0,3}"), 3),
+        order in Just(vec![0usize, 1, 2]).prop_shuffle(),
+        reorder in any::<bool>(),
+    ) {
+        let mut d = drawing();
+        let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+        for (p, n) in s.viewports.iter_mut().zip(&numbers) {
+            p.number.clone_from(n);
+        }
+        if reorder {
+            s.reorder_views(&order);
+        }
+        d.doc.set_sheet(d.sheet, s);
+        let kept = d.doc.sheet(d.sheet).unwrap();
+        let shown = kept.view_numbers();
+        let alike: std::collections::BTreeSet<&String> = shown.iter().collect();
+        prop_assert_eq!(alike.len(), 3, "{:?} from {:?}", shown, numbers);
+        prop_assert!(shown.iter().all(|n| !n.trim().is_empty()));
+        round_trip(&d.doc);
+        let (back, _) = load(&save(&d.doc, &Metadata::default())).unwrap();
+        prop_assert_eq!(back.sheet(d.sheet).unwrap().view_numbers(), shown);
     }
 
     /// A file with its sheets' records damaged never panics the reader: it is refused, or

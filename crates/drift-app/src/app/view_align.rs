@@ -414,6 +414,7 @@ mod tests {
             title: false,
             border: false,
             port: None,
+            number: String::new(),
             detail: None,
         }
     }

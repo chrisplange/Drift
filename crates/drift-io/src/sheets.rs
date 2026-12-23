@@ -228,9 +228,13 @@ struct ViewportRecord {
     title: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     border: bool,
-    /// What the sheet's annotations name it by (`r5`), once one is tied to it (v45).
+    /// What the sheet's annotations name it by (`r5`), once one is tied to it (v45); every
+    /// viewport placed since 51.2 has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// Its number on the sheet, kept (51.2). Absent: by its place among the sheet's views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<String>,
 }
 
 /// A leader of a sheet note (v45): the leader as a model note's is written, and the
@@ -777,6 +781,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
                 title: p.title,
                 border: p.border,
                 id: p.id.map(|id| id.to_string()),
+                number: p.number.clone(),
             })
             .collect(),
         title_block: s.title_block.key().into(),
@@ -854,6 +859,7 @@ impl OldView {
             title: self.title,
             border: self.border,
             id: None,
+            number: None,
         };
         (view, port)
     }
@@ -907,6 +913,9 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                     Some(id) => Some(PortId(parse_prefixed(id, 'r')?)),
                     None => None,
                 },
+                // (One that is blank, or that an older Drift left on two views, is let go
+                // when the sheet is settled: that view is numbered by its place again.)
+                number: p.number.clone(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

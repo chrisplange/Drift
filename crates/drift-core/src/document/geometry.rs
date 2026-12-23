@@ -751,6 +751,7 @@ impl Document {
         self.prune_paths();
         self.prune_walls();
         self.prune_offsets();
+        self.prune_links();
     }
 
     /// Walls whose centreline is gone go, with what they made (and come back with it on
@@ -942,6 +943,7 @@ impl Document {
                 }
                 _ => {
                     self.annotations.remove(&id);
+                    self.unmark_linked_views(id);
                 }
             }
         }
@@ -1054,6 +1056,7 @@ impl Document {
             }
         }
         self.retie_sheets(from, into);
+        self.relink(from, into);
         self.touch(from);
         self.entities.remove(&from);
         self.normalize_arcs_using(&BTreeSet::from([into]));

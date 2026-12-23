@@ -122,6 +122,7 @@ impl Document {
         if self.annotations.get(&id).is_some_and(|x| *x != a) {
             self.touch_key(Key::Annotation(id));
             self.annotations.insert(id, a);
+            self.unmark_linked_views(id);
         }
         Ok(())
     }
@@ -130,6 +131,7 @@ impl Document {
         if self.annotations.contains_key(&id) {
             self.touch_key(Key::Annotation(id));
             self.annotations.remove(&id);
+            self.unmark_linked_views(id);
         }
     }
 

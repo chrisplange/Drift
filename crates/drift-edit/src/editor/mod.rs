@@ -47,6 +47,8 @@ mod items;
 #[cfg(test)]
 mod kept_shapes_tests;
 mod layers;
+#[cfg(test)]
+mod links_tests;
 mod muted_points;
 pub(crate) mod ways;
 pub use muted_points::MutedKind;
@@ -500,6 +502,8 @@ impl Editor {
         }
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
+        // (After what they follow.)
+        let guides = drift_geom::links::regenerate(&mut editor.doc);
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
         editor.doc.commit("Load");
@@ -519,6 +523,20 @@ impl Editor {
             notices.push(format!(
                 "Offsets were repaired: {offsets_repaired} curves edited outside the offset \
                  were rebuilt"
+            ));
+        }
+        let guides_moved = guides.moved + guides.created;
+        if guides_moved > 0 {
+            notices.push(format!(
+                "Linked views were brought up to date: {guides_moved} {}",
+                if guides_moved == 1 { "guide" } else { "guides" }
+            ));
+        }
+        if !guides.broken.is_empty() {
+            let n = guides.broken.len();
+            notices.push(format!(
+                "{n} {} of linked views can't follow their sources and stay where they were",
+                if n == 1 { "guide" } else { "guides" }
             ));
         }
         if !notices.is_empty() {

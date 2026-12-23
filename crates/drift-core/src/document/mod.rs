@@ -17,6 +17,7 @@ use crate::drafting::{
 };
 use crate::groups::{Group, GroupId};
 use crate::layers::{Appearance, Layer, LayerId};
+use crate::links::{LinkId, LinkedView, LinkedViewId};
 use crate::offsets::{Offset, OffsetId};
 use crate::openings::{Opening, OpeningId};
 use crate::paths::{Path, PathId};
@@ -39,6 +40,9 @@ mod grouping;
 mod issues;
 mod journal;
 mod layers;
+mod links;
+#[cfg(test)]
+mod links_tests;
 mod offsets;
 mod settings;
 mod sheets;
@@ -127,8 +131,11 @@ pub struct Document {
     openings: Shared<BTreeMap<OpeningId, Opening>>,
     /// Offsets of chains of curves, and the pieces they made (#247).
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
-    /// The curves that, with their points, relations read as a constant (not part of the
-    /// content: see [`constants`](Self::constants)).
+    linked_views: Shared<BTreeMap<LinkedViewId, LinkedView>>,
+    /// Linked views' links, and the guides they made.
+    links: Shared<links::Links>,
+    /// Curves that, with their points, relations read as a constant besides the links' guides
+    /// (not part of the content: see [`set_constants`](Self::set_constants)).
     constants: Shared<BTreeSet<EntityId>>,
     next_id: u32,
     next_constraint_id: u32,
@@ -142,8 +149,8 @@ pub struct Document {
     next_param_id: u32,
     /// Next id for fills and annotations (one counter, ids never reused).
     next_drafting_id: u32,
-    /// Next id for walls, property dimensions, openings and offsets (one counter, ids never
-    /// reused).
+    /// Next id for walls, property dimensions, openings, offsets, linked views and links (one
+    /// counter, ids never reused).
     next_wall_id: u32,
     /// Incremented on every change, so caches (spatial index, autosave) can tell when to refresh.
     revision: u64,
@@ -358,6 +365,8 @@ impl PartialEq for Document {
             && self.property_dims == other.property_dims
             && self.openings == other.openings
             && self.offsets == other.offsets
+            && self.linked_views == other.linked_views
+            && self.links == other.links
     }
 }
 
@@ -404,6 +413,8 @@ impl Default for Document {
             property_dims: BTreeMap::new().into(),
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),
+            linked_views: BTreeMap::new().into(),
+            links: Shared::default(),
             constants: BTreeSet::new().into(),
             // Ids start at 1; `e0` and `c0` are not valid ids in `.drift` files.
             next_id: 1,
@@ -501,8 +512,8 @@ impl Document {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                     self.next_wall_id = self.next_wall_id.max(next);
                 }
-                // Openings, property dimensions and offsets.
-                'o' | 'q' | 'x' => self.next_wall_id = self.next_wall_id.max(next),
+                // Openings, property dimensions, offsets, links and linked views.
+                'o' | 'q' | 'x' | 'y' | 'z' => self.next_wall_id = self.next_wall_id.max(next),
                 _ => {}
             }
         }
@@ -539,6 +550,8 @@ impl Document {
             'o' => self.opening(OpeningId(n)).is_some(),
             'q' => self.property_dim(PropertyDimId(n)).is_some(),
             'x' => self.offset(OffsetId(n)).is_some(),
+            'y' => self.link(LinkId(n)).is_some(),
+            'z' => self.linked_view(LinkedViewId(n)).is_some(),
             'a' => self
                 .sheets
                 .values()

@@ -23,6 +23,98 @@ pub struct Piece {
 /// Where a stop along a face is (mm along its segment), and the corner there.
 type Stop = (f64, EntityId);
 
+/// Wall segments within this (the sine of the angle between them) run the same way, and a
+/// row within it of level or upright is that: as loose as [`SAME`], for walls that are so
+/// only as nearly as they were solved or brought in.
+const PARALLEL: f64 = 1e-6;
+
+/// Which rows of dimensions go along walls, besides the overall (which chains share).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallRows {
+    /// Through every jamb, and all the rest.
+    pub openings: bool,
+    /// Through the walls' corners and the walls that meet them only.
+    pub faces: bool,
+}
+
+impl Default for WallRows {
+    fn default() -> Self {
+        Self {
+            openings: true,
+            faces: false,
+        }
+    }
+}
+
+/// Rows of dimensions along walls ([`Editor::wall_rows`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WallRowSet {
+    /// Every row's dimensions, row by row from the walls out, each with its label's offset.
+    pub dims: Vec<(Constraint, DVec2)>,
+    /// How many rows they are in.
+    pub rows: usize,
+    /// The segments asked for that are in none.
+    pub left_out: LeftOut,
+}
+
+/// How many wall segments are in no row along the first of them, by why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Curved.
+    pub curved: usize,
+    /// Not parallel to the first.
+    pub across: usize,
+    /// On a slant, with a face that is not in line with the first's.
+    pub off_line: usize,
+    /// Alongside a wall of the row, off its line: the other side of a room, say.
+    pub beside: usize,
+}
+
+impl LeftOut {
+    /// How many in all.
+    pub fn total(&self) -> usize {
+        self.curved + self.across + self.off_line + self.beside
+    }
+
+    /// What to tell the user: how many, and why. None with none left out.
+    pub fn describe(&self) -> Option<String> {
+        let why = [
+            (self.curved, "curved"),
+            (self.across, "not parallel to the first"),
+            (self.off_line, "with a face out of line on a slanted row"),
+            (self.beside, "alongside another, off its line"),
+        ];
+        let why: Vec<String> = (why.iter().filter(|(n, _)| *n > 0))
+            .map(|(n, why)| format!("{n} {why}"))
+            .collect();
+        let segments = match self.total() {
+            0 => return None,
+            1 => "1 wall segment".to_owned(),
+            n => format!("{n} wall segments"),
+        };
+        Some(format!("left out {segments}: {}", why.join(", ")))
+    }
+}
+
+/// Why a wall segment has no stations along a row.
+enum NoStations {
+    /// It is no longer there.
+    Gone,
+    Curved,
+    Across,
+}
+
+/// A stop of a row along walls.
+#[derive(Clone, Copy, Debug)]
+struct Station {
+    /// Along the row, and out from the first wall's centreline start (mm).
+    u: f64,
+    v: f64,
+    point: EntityId,
+    /// The jamb of an opening, and nothing else.
+    jamb: bool,
+}
+
 impl Editor {
     /// Whether a wall's segment has an opening in it.
     pub(super) fn has_openings(&self, wall: WallId, seg: u16) -> bool {
@@ -179,6 +271,12 @@ impl Editor {
 
     // ----- A row of dimensions ----------------------------------------------------------------
 
+    /// Whether a wall's segment is straight: one a row of dimensions goes along.
+    pub fn is_straight_seg(&self, wall: WallId, seg: u16) -> bool {
+        let s = self.wall_seg(wall, seg);
+        s.is_some_and(|s| matches!(s, Seg::Line { .. }))
+    }
+
     /// The straight wall segment at `p`, inside it or within `tol` of it.
     pub fn wall_seg_at(&self, p: DVec2, tol: f64) -> Option<(WallId, u16)> {
         let mut best: Option<(f64, (WallId, u16))> = None;
@@ -227,51 +325,185 @@ impl Editor {
         stops
     }
 
-    /// A row of dimensions along the face of a wall segment on the side of `at`, through
-    /// every jamb, their labels in line with `at`; and, `overall` further out, one of its
-    /// whole length. Each with its label's offset. Empty for a curved segment.
-    pub fn wall_row(
+    /// Where the face of a straight wall segment on the side of `at` stops, along `dir` from
+    /// `origin` and `out` from it; or why it has none.
+    fn stations(
         &self,
-        wall: WallId,
-        seg: u16,
+        (wall, seg): (WallId, u16),
         at: DVec2,
-        overall: Option<f64>,
-    ) -> Vec<(Constraint, DVec2)> {
-        let Some((s, w)) = self.wall_seg(wall, seg).zip(self.doc.wall(wall)) else {
-            return Vec::new();
-        };
-        let left = s.tangent(0.0).perp();
-        let (l, r) = w.offsets();
-        let off = left.dot(at - s.start());
-        let (part, out, face) = if off >= (l + r) / 2.0 {
-            (Part::Left, left, l)
-        } else {
-            (Part::Right, -left, -r)
-        };
-        let row = off * out.dot(left) - face;
-        let dim = |a: Stop, b: Stop, out_by: f64| {
-            let c = Constraint::Distance {
-                a: a.1,
-                b: b.1,
-                value: b.0 - a.0,
-            };
-            let middle = (self.doc.point(a.1).ok()? + self.doc.point(b.1).ok()?) * 0.5;
-            let anchor = crate::labels::dimension_anchor(&self.doc, &c)?;
-            let offset = middle + out * out_by - anchor;
-            Some((c, crate::labels::centred_offset(&self.doc, &c, offset)))
-        };
-        let stops = self.face_stops(wall, seg, part);
-        let mut dims: Vec<_> = stops
-            .windows(2)
-            .filter_map(|p| dim(p[0], p[1], row))
-            .collect();
-        if let (Some(step), [first, _, .., last]) = (overall, &stops[..]) {
-            dims.extend(dim(*first, *last, row + step.copysign(row)));
+        [origin, dir, out]: [DVec2; 3],
+    ) -> Result<Vec<Station>, NoStations> {
+        let s = self.wall_seg(wall, seg).ok_or(NoStations::Gone)?;
+        if !matches!(s, Seg::Line { .. }) {
+            return Err(NoStations::Curved);
         }
-        dims
+        let along = s.tangent(0.0);
+        if along.perp_dot(dir).abs() > PARALLEL {
+            return Err(NoStations::Across);
+        }
+        let (l, r) = self.doc.wall(wall).ok_or(NoStations::Gone)?.offsets();
+        let off = along.perp().dot(at - s.start());
+        let part = if off >= (l + r) / 2.0 {
+            Part::Left
+        } else {
+            Part::Right
+        };
+        let jambs: Vec<f64> = (self.doc.openings())
+            .filter(|(_, o)| (o.wall, o.seg) == (wall, seg))
+            .filter_map(|(id, _)| self.opening_span(id))
+            .flat_map(|(a, b)| [a, b])
+            .collect();
+        let stops = self.face_stops(wall, seg, part);
+        let last = stops.len().saturating_sub(1);
+        let station = |(k, (u, point)): (usize, &Stop)| {
+            let p = self.doc.point(*point).ok()? - origin;
+            // (The face's own ends are the wall's corners, whatever stops there.)
+            let jamb = k != 0 && k != last && jambs.iter().any(|j| (j - u).abs() <= SAME);
+            Some(Station {
+                u: p.dot(dir),
+                v: p.dot(out),
+                point: *point,
+                jamb,
+            })
+        };
+        let stations: Option<Vec<Station>> = stops.iter().enumerate().map(station).collect();
+        stations.ok_or(NoStations::Gone)
     }
 
-    /// Add a row of dimensions (from [`wall_row`](Self::wall_row)) as references, one undo
+    /// Rows of dimensions along the faces of straight wall segments on the side of `at`,
+    /// measured along the first of them: through every jamb, then through the walls' corners
+    /// and the walls that meet them only, then the `overall`, each `step` further out than
+    /// the one before, the first in line with `at`. A row that would repeat the one before
+    /// is left out, as is a segment that is curved or not parallel to the first. One whose
+    /// face is not in line with the first's is in a horizontal or vertical row only, since
+    /// only those measure between points that are not in line, and only where it goes on
+    /// from the walls of the row: alongside one of them (across a room from it, say) it is
+    /// another row's, and left out. [`WallRowSet::left_out`] counts each.
+    pub fn wall_rows(
+        &self,
+        segs: &[(WallId, u16)],
+        at: DVec2,
+        which: WallRows,
+        overall: bool,
+        step: f64,
+    ) -> WallRowSet {
+        let mut set = WallRowSet::default();
+        let straight = |&(wall, seg): &(WallId, u16)| {
+            let s = self.wall_seg(wall, seg)?;
+            matches!(s, Seg::Line { .. }).then_some((s, self.doc.wall(wall)?))
+        };
+        let Some((s, w)) = segs.iter().find_map(straight) else {
+            set.left_out.curved = (segs.iter())
+                .filter(|(wall, seg)| self.wall_seg(*wall, *seg).is_some())
+                .count();
+            return set;
+        };
+        let dir = s.tangent(0.0);
+        let (l, r) = w.offsets();
+        let off = dir.perp().dot(at - s.start());
+        let (out, face) = if off >= (l + r) / 2.0 {
+            (dir.perp(), l)
+        } else {
+            (-dir.perp(), -r)
+        };
+        let frame = [s.start(), dir, out];
+        // Horizontal and vertical dimensions measure between points that are not in line.
+        let level = dir.y.abs() <= PARALLEL;
+        let upright = dir.x.abs() <= PARALLEL;
+        let in_line = |a: f64, b: f64| (a - b).abs() <= SAME * (1.0 + a.abs().max(b.abs()));
+        let mut stations: Vec<Station> = Vec::new();
+        // How far along the row each wall in it reaches, and how thick it is.
+        let mut spans: Vec<[f64; 3]> = Vec::new();
+        for (k, at_seg) in segs.iter().enumerate() {
+            // (Picked twice, a segment is still one.)
+            if segs[..k].contains(at_seg) {
+                continue;
+            }
+            let stops = match self.stations(*at_seg, at, frame) {
+                Ok(stops) => stops,
+                Err(NoStations::Gone) => continue,
+                Err(NoStations::Curved) => {
+                    set.left_out.curved += 1;
+                    continue;
+                }
+                Err(NoStations::Across) => {
+                    set.left_out.across += 1;
+                    continue;
+                }
+            };
+            let from = stops.iter().map(|s| s.u).fold(f64::INFINITY, f64::min);
+            let to = stops.iter().map(|s| s.u).fold(f64::NEG_INFINITY, f64::max);
+            let thick = (self.doc.wall(at_seg.0)).map_or(0.0, |w| {
+                let (l, r) = w.offsets();
+                (l - r).abs()
+            });
+            if !stops.iter().all(|s| in_line(s.v, face)) {
+                if !(level || upright) {
+                    set.left_out.off_line += 1;
+                    continue;
+                }
+                // (Walls that go on from each other past a step lap by a thickness at most.)
+                let laps = |[a, b, t]: &[f64; 3]| to.min(*b) - from.max(*a) > thick.max(*t) + SAME;
+                if spans.iter().any(laps) {
+                    set.left_out.beside += 1;
+                    continue;
+                }
+            }
+            spans.push([from, to, thick]);
+            stations.extend(stops);
+        }
+        stations.sort_by(|a, b| a.u.total_cmp(&b.u));
+        // (Two walls end to end share the station between them: a corner if either's is.)
+        let mut stops: Vec<Station> = Vec::new();
+        for s in stations {
+            match stops.last_mut() {
+                Some(last) if (s.u - last.u).abs() <= SAME => last.jamb &= s.jamb,
+                _ => stops.push(s),
+            }
+        }
+        let corners: Vec<Station> = stops.iter().filter(|s| !s.jamb).copied().collect();
+        let ends: Vec<Station> = match &stops[..] {
+            [first, .., last] => vec![*first, *last],
+            _ => Vec::new(),
+        };
+        let rows = [
+            (which.openings, &stops),
+            (which.faces, &corners),
+            (overall, &ends),
+        ];
+        let first = out.dot(at - s.start()) - face;
+        let mut made: Vec<Vec<EntityId>> = Vec::new();
+        for (_, row) in rows.into_iter().filter(|(on, row)| *on && row.len() >= 2) {
+            let points: Vec<EntityId> = row.iter().map(|s| s.point).collect();
+            if made.contains(&points) {
+                continue;
+            }
+            let line = face + first + (made.len() as f64 * step).copysign(first);
+            for pair in row.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let value = b.u - a.u;
+                let (a, b, mid) = (a.point, b.point, (a.u + b.u) * 0.5);
+                let c = if in_line(pair[0].v, pair[1].v) {
+                    Constraint::Distance { a, b, value }
+                } else if level {
+                    Constraint::HorizontalDistance { a, b, value }
+                } else {
+                    Constraint::VerticalDistance { a, b, value }
+                };
+                let Some(anchor) = crate::labels::dimension_anchor(&self.doc, &c) else {
+                    continue;
+                };
+                let offset = s.start() + dir * mid + out * line - anchor;
+                let offset = crate::labels::centred_offset(&self.doc, &c, offset);
+                set.dims.push((c, offset));
+            }
+            made.push(points);
+        }
+        set.rows = made.len();
+        set
+    }
+
+    /// Add a row of dimensions (from [`wall_rows`](Self::wall_rows)) as references, one undo
     /// step: a wall's corners and jambs only measure.
     pub fn add_wall_row(
         &mut self,

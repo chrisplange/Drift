@@ -60,6 +60,7 @@ does the last command or tool again, as in AutoCAD.
 | Shift+Alt+T | **Edit types…** | The types of the picked copies' block, as a table |
 | Shift+B | **Set as coordinate base** | Moves follow the picked line or block copy until this is cleared: X goes along it, Y square to it. |
 | Ctrl+A | **Select all** | Pick everything the Selection filter lets through |
+| Ctrl+F | **Find and replace…** | Find words in texts, notes and the text around dimensions' values, in the model and on every sheet, and replace them in one step. Also lists the dimensions whose value is replaced by text. |
 | Q | **Relations pie** | Relate what is picked: hold the key and flick towards a relation, or tap it and click |
 | Shift+Q | **Selection filter pie** | Choose what Select picks: hold the key and flick towards a kind to pick only it, or tap it and click kinds on and off |
 | Shift+S | **Snap pie** | Turn kinds of snap on and off: hold the key and flick towards one, or tap it and click |
@@ -197,6 +198,7 @@ With no key (use the Annotate menu or the command palette): **Section mark**, **
 |---|---|
 | Chain mode: click entities in a row | Each click dimensions from the one before, all on one line; Esc, Enter or right-click ends; Ctrl+Z takes back the last |
 | Along wall mode: click a wall, then beside it | A row of dimensions along that side of the wall, through every jamb |
+| Along wall mode: Shift+click more walls in line | Dimension them together, in rows: every jamb, the walls, the overall |
 | Shift+click (after a horizontal or vertical dimension) | Chain dimensions along the row; B switches to baseline |
 | Double-click a dimension | Edit its value |
 | Drag a dimension | Move its label |

@@ -376,6 +376,10 @@ struct Drawing {
     combine_memo: app::combine_ui::CombineMemo,
     /// Whether the picks can be distributed, and the Distribute window.
     distribute: app::distribute_ui::DistributeUi,
+    /// The Find and replace window.
+    find: app::find_replace::FindUi,
+    /// Match properties in hand: the look the notes and dimensions clicked next are given.
+    matching: Option<app::match_props::Matching>,
     /// A layer row being dragged to a new place in the order.
     layer_drag: Option<drift_core::LayerId>,
     /// The layer whose name is being edited.
@@ -507,6 +511,8 @@ struct CanvasView {
     active_sheet: Option<drift_core::SheetId>,
     /// The canvas shows the current sheet as it prints, instead of the model.
     sheet_preview: bool,
+    /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
+    left_sheet: Option<app::sheets_ui::LeftSheet>,
     preview: app::sheets_ui::PreviewView,
     view_drag: Option<app::sheets_ui::ViewDrag>,
     /// The lines a view being dragged has snapped to.
@@ -631,6 +637,7 @@ impl Default for CanvasView {
             screen_rect: egui::Rect::NOTHING,
             active_sheet: None,
             sheet_preview: false,
+            left_sheet: None,
             preview: Default::default(),
             view_drag: None,
             view_guides: Vec::new(),
@@ -1493,6 +1500,7 @@ impl eframe::App for DriftApp {
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();
         self.drawing.editor.drop_empty_texts(keep);
+        self.match_properties_tick(&ctx, now);
         // Esc closes the frontmost window; while a dialog is open the canvas takes no keys
         // (but undo and redo, beside Sheet setup).
         self.close_top_dialog(&ctx);
@@ -1554,6 +1562,10 @@ impl eframe::App for DriftApp {
             // Between the model and a sheet a tool starts afresh: a pick made in one means
             // nothing in the other. And nothing made in the model is ever the sheet's.
             let on_sheet = self.drawing.view.sheet_preview;
+            // (A sheet shown, however it was got to, is nothing to go back to.)
+            if on_sheet {
+                self.drawing.view.left_sheet = None;
+            }
             // (Another sheet counts as much as the model: what was picked through a view of
             // one sheet is not finished on another.)
             let shown = self.current_sheet().filter(|_| on_sheet);

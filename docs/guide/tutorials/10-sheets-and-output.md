@@ -153,6 +153,9 @@ views on it, under its name.
   on** the open sheet, **New sheet for each view** and **Delete views**; the Delete key
   deletes them all too, asking first if any is on a sheet.
 - **Double-click** it, or right-click it for **Zoom to view**, to see its crop in the model.
+  Chosen while a sheet is shown, **Back to sheet** then appears at the bottom of the rail
+  (and in the command palette): it returns to that sheet as you left it, with its zoom and
+  what was picked.
 - **Right-click** it for its actions. In the Views list: **Place on** the open sheet (the
   item names it; **Place again on** if it's there already), **Zoom to view** and **Delete
   view**. Under its sheet, the same list as everywhere else a view is on a sheet: **Fit

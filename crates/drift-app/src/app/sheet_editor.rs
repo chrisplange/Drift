@@ -634,6 +634,9 @@ impl DriftApp {
         let follow = |s: SheetId| went.get(&s).copied().unwrap_or(s);
         self.drawing.view.active_sheet = self.drawing.view.active_sheet.map(follow);
         self.drawing.add_view_on = self.drawing.add_view_on.map(follow);
+        if let Some(left) = &mut self.drawing.view.left_sheet {
+            left.sheet = follow(left.sheet);
+        }
         self.drawing.pdf_left_out = self
             .drawing
             .pdf_left_out
@@ -732,26 +735,7 @@ impl DriftApp {
                      key: &str,
                      hint: &str,
                      icon: Result<Glyph, ToolKind>| {
-            let draw = |p: &egui::Painter, r: egui::Rect, c: egui::Color32| match icon {
-                Ok(g) => icons::glyph(p, r.shrink(1.0), g, c),
-                Err(tool) => icons::tool(p, r, tool, c),
-            };
-            let response = if names {
-                icons::tool_row(
-                    ui,
-                    selected,
-                    label,
-                    Some(key).filter(|k| !k.is_empty()),
-                    draw,
-                )
-            } else {
-                let size = egui::vec2(rail::TILE_WIDTH, rail::TILE);
-                icons::tool_tile(ui, size, selected, label, draw)
-            };
-            rail::tip_beside(&response, edge, |ui| {
-                theme::command_tip(ui, label, key, hint);
-            });
-            response.clicked()
+            rail::own_button(ui, names, edge, selected, label, key, hint, icon)
         };
         let kind = self.tool.kind();
         let on_tool = self.sheet_tool();
@@ -813,14 +797,7 @@ impl DriftApp {
         {
             self.start_detail(id);
         }
-        if names {
-            ui.add_space(7.0);
-            let color = theme::neutrals(ui.visuals().dark_mode).secondary;
-            theme::caps_header_in(ui, "Model", color);
-            ui.add_space(2.0);
-        } else {
-            rail::group_line(ui);
-        }
+        rail::back_group(ui, names, "Model");
         if place(
             ui,
             false,

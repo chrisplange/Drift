@@ -551,3 +551,26 @@ fn a_duplicated_sheet_has_no_clouds() {
         .collect();
     assert_eq!(kinds, ["Sheet note"]);
 }
+
+#[test]
+fn the_title_block_editor_shows_a_clouds_revision() {
+    let Some((mut h, p, _)) = on_sheet(|p, [_, b]| {
+        put(p, paper_cloud(Some(b)));
+    }) else {
+        return;
+    };
+    h.state_mut().edit_title_block(p.sheet);
+    h.run();
+    let shown = |h: &Harness<'_, DriftApp>| {
+        let app = h.state();
+        let e = app.drawing.title_block_editor.as_ref().unwrap();
+        let sheet = app.drawing.editor.doc.sheet(p.sheet).unwrap();
+        let shown = app.previewed_sheet(e, sheet);
+        (shown.revisions.len(), shown.revision().map(str::to_owned))
+    };
+    // As the sheet prints, the whole of it too: not the sample a sheet with none is given.
+    assert_eq!(shown(&h), (1, Some("B".into())));
+    h.get_by_label("Sheet").click();
+    h.run();
+    assert_eq!(shown(&h), (1, Some("B".into())));
+}

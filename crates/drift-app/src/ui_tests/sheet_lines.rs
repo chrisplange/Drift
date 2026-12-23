@@ -1103,3 +1103,84 @@ fn the_status_bar_gives_the_step_of_the_sheets_note_dimension_and_measure_tools(
     assert!(h.query_by_label_contains("Measure · ").is_some());
     assert!(h.query_by_label_contains(resting).is_none());
 }
+
+/// The step changes with the tool's: once a note has its leader, or a dimension what it
+/// measures, the status bar says where the next click goes. Neither tool gets a message at
+/// the foot of the sheet.
+#[test]
+fn the_status_bar_follows_a_sheet_note_and_dimension_through_their_steps() {
+    let Some((mut h, _)) = on_sheet() else { return };
+    for (key, first, second) in [
+        (
+            Key::N,
+            "Sheet note: click the paper",
+            "Click where the text goes · Shift+click more geometry for more leaders",
+        ),
+        (
+            Key::D,
+            "Sheet dimension: click a line, circle or arc inside a view",
+            "Click where the dimension goes, or another point or line · Esc cancels",
+        ),
+    ] {
+        h.key_press(key);
+        h.run();
+        h.state_mut().status = None;
+        h.run();
+        assert!(h.query_by_label_contains(first).is_some(), "{first}");
+        assert_eq!(toast_text(&h), None, "no message at the foot for {first}");
+        // The plan's line inside the view.
+        click_paper(&mut h, V(170.0, 150.0));
+        h.run();
+        assert!(h.state().tool.is_busy());
+        assert!(h.query_by_label_contains(second).is_some(), "{second}");
+        assert!(h.query_by_label_contains(first).is_none(), "{first}");
+        assert!(
+            h.query_by_label_contains("Drag a view to move it")
+                .is_none()
+        );
+        // Esc lets go of what was clicked, and the first step is back.
+        h.key_press(Key::Escape);
+        h.run();
+        h.run();
+        assert!(!h.state().tool.is_busy());
+        assert!(h.query_by_label_contains(first).is_some(), "{first}");
+        h.key_press(Key::Escape);
+        h.run();
+        h.run();
+        assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    }
+}
+
+/// The sheet's steps are the sheet's alone: inside an entered view and in the model the
+/// status bar gives the model's tools their own hints.
+#[test]
+fn the_sheets_steps_are_not_said_inside_a_view_or_in_the_model() {
+    let Some((mut h, _)) = on_sheet() else { return };
+    enter(&mut h);
+    assert!(h.state().in_view());
+    for model in [false, true] {
+        if model {
+            h.state_mut().show_sheet(None);
+            h.run();
+            assert!(!h.state().paper_shown());
+        }
+        for (kind, step) in [
+            (ToolKind::Note, "Sheet note:"),
+            (ToolKind::Dimension, "Sheet dimension:"),
+            (ToolKind::Line, "Line: click where it starts"),
+        ] {
+            h.state_mut().set_tool(kind);
+            h.run();
+            h.run();
+            assert_eq!(h.state().tool.kind(), kind);
+            assert_eq!(h.state().sheet_step_hint(), None, "{kind:?}");
+            assert!(h.query_by_label_contains(step).is_none(), "{step}");
+            assert!(
+                h.query_by_label_contains("Drag a view to move it")
+                    .is_none()
+            );
+            let own = h.state().tool.hint();
+            assert!(h.query_by_label_contains(&own).is_some(), "{own}");
+        }
+    }
+}

@@ -1139,4 +1139,19 @@ fn the_status_bar_says_a_chain_is_taking_clicks() {
         assert!(h.query_by_label_contains(resting).is_some());
     }
     assert!(ADD_HINT.starts_with("Click a point in the view to add it to the chain"));
+    // A tool taken up meanwhile gets the clicks, so its step is the one said.
+    run_command(&mut h, Command::AddChainPoint);
+    h.state_mut().status = None;
+    h.run();
+    assert!(h.query_by_label_contains(ADD_HINT).is_some());
+    let sheet = h.state().current_sheet().expect("the sheet");
+    h.state_mut()
+        .start_paper_draw(sheet, crate::app::sheet_draw::PaperTool::Line);
+    h.run();
+    h.run();
+    assert!(
+        h.query_by_label_contains("Line: click where it starts")
+            .is_some()
+    );
+    assert!(h.query_by_label_contains(ADD_HINT).is_none());
 }

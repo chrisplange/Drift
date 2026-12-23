@@ -1063,28 +1063,27 @@ impl DriftApp {
     }
 
     /// What to do next on the sheet shown, for the status bar: the step of whatever is in
-    /// hand there (a detail being drawn, a chain taking clicks, a paper drawing tool, or
-    /// Note, Dimension or Measure), the first of them that is. `None` with nothing in hand,
-    /// and off a sheet.
+    /// hand there, in the order the sheet gives them the pointer (a detail being drawn, a
+    /// paper drawing tool, Note, Dimension or Measure, then a chain taking clicks), so the
+    /// bar never names a step the next click is not for. `None` with nothing in hand, and
+    /// off a sheet (in the model, and inside an entered view).
     pub(crate) fn sheet_step_hint(&self) -> Option<String> {
         if !self.drawing.view.sheet_preview {
             return None;
         }
-        if let Some(step) = self.detail_step_hint() {
+        if let Some(step) = self.detail_step_hint().or_else(|| self.paper_draw_hint()) {
             return Some(step.to_owned());
         }
-        if let Some(aim) = self.drawing.view.sheet_chain_aim {
-            let step = if aim.remove {
-                crate::app::dim_chain::REMOVE_HINT
-            } else {
-                crate::app::dim_chain::ADD_HINT
-            };
-            return Some(step.to_owned());
+        if let Some(step) = self.sheet_tool_hint() {
+            return Some(step);
         }
-        if let Some(step) = self.paper_draw_hint() {
-            return Some(step.to_owned());
-        }
-        self.sheet_tool_hint()
+        let aim = self.drawing.view.sheet_chain_aim?;
+        let step = if aim.remove {
+            crate::app::dim_chain::REMOVE_HINT
+        } else {
+            crate::app::dim_chain::ADD_HINT
+        };
+        Some(step.to_owned())
     }
 
     /// What Note, Dimension or Measure in hand does on a sheet.

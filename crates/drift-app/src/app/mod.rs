@@ -75,6 +75,7 @@ pub(crate) mod sheet_trace;
 pub(crate) mod sheets_ui;
 pub(crate) mod smart_guides;
 pub(crate) mod snap_pie;
+pub(crate) mod spot_ui;
 pub(crate) mod start_ui;
 pub(crate) mod temp_dims_ui;
 pub(crate) mod text_ui;

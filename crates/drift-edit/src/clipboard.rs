@@ -7,9 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
-    AnnotationId, AnnotationRef, BlockId, Bounds, Constraint, ConstraintId, DVec2, Document,
-    EntityId, EntityKind, FillId, Group, GroupId, InstanceId, LayerId, OffsetId, OpeningId, TextId,
-    WallId,
+    Annotation, AnnotationId, AnnotationRef, BlockId, Bounds, Constraint, ConstraintId, DVec2,
+    Document, EntityId, EntityKind, FillId, Group, GroupId, InstanceId, LayerId, OffsetId,
+    OpeningId, TextId, WallId,
 };
 
 use crate::editor::Editor;
@@ -440,6 +440,13 @@ pub fn copy_into(
         else {
             continue;
         };
+        // (In another drawing, a datum left behind is some other thing's id, or none.)
+        if !same
+            && let Annotation::Spot { what, .. } = a
+            && what.from().is_some_and(|p| !map.contains_key(&p))
+        {
+            continue;
+        }
         let mut copy = on.mapped(&|p| p + offset);
         // A copy of a section or elevation mark is a mark of its own, not the view's.
         copy.set_view(None);
@@ -561,7 +568,24 @@ impl Editor {
     /// walls and openings make copies only with them, so a door picked without its wall
     /// copies nothing; see [`openings_picked_alone`](Self::openings_picked_alone)).
     pub fn copy_fragment(&self) -> Option<Document> {
-        let picked = self.picked();
+        let mut picked = self.picked();
+        // What levels and coordinates are measured from goes with them, so they read the same.
+        // (Not one whose own point or line stays behind: it isn't copied.)
+        let copied: BTreeSet<EntityId> = picked
+            .curves
+            .iter()
+            .copied()
+            .chain(self.doc.defining_points(picked.curves.iter().copied()))
+            .collect();
+        for n in &picked.annotations {
+            if let Some(Annotation::Spot { at, what, .. }) = self.doc.annotation(*n)
+                && at.entity().is_none_or(|e| copied.contains(&e))
+                && let Some(from) = what.from()
+                && !picked.curves.contains(&from)
+            {
+                picked.curves.push(from);
+            }
+        }
         if picked.curves.is_empty()
             && picked.instances.is_empty()
             && picked.texts.is_empty()
@@ -1018,5 +1042,53 @@ mod tests {
         ed.duplicate_selection();
         assert_eq!(ed.doc.groups().count(), 2);
         assert_eq!(ed.doc.group_of(*ed.selection.first().unwrap()), None);
+    }
+
+    #[test]
+    fn a_level_is_copied_with_what_it_is_on_and_measured_from() {
+        use drift_core::{Anchor, SpotKind};
+        let v = DVec2::new;
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let ground = ed.doc.add_point(v(0.0, 100.0));
+        let (p, q) = (
+            ed.doc.add_point(v(0.0, 340.0)),
+            ed.doc.add_point(v(50.0, 340.0)),
+        );
+        let floor = ed.doc.add_line(p, q).unwrap();
+        let level = ed
+            .doc
+            .add_annotation(Annotation::Spot {
+                at: Anchor::Curve {
+                    curve: floor,
+                    t: 0.5,
+                },
+                what: SpotKind::Level {
+                    datum: Some(ground),
+                },
+                label: v(10.0, 0.0),
+                prefix: String::new(),
+                suffix: String::new(),
+                text: String::new(),
+            })
+            .unwrap();
+        ed.commit("Level");
+        // Alone it has nothing to stand on: nothing is copied, and a cut takes nothing.
+        ed.selected_annotation = Some(level);
+        assert!(ed.cut_fragment().is_none());
+        assert!(ed.doc.annotation(level).is_some());
+        // With its line it reads the same in another drawing.
+        ed.selection = [floor].into();
+        let text = ed.copy_selection().unwrap();
+        let mut other = Editor::default();
+        other.paste(&text, Some(v(5000.0, -900.0))).unwrap();
+        let (_, copy) = other.doc.annotations().next().expect("the level");
+        let Annotation::Spot { at, what, .. } = copy else {
+            panic!("a level");
+        };
+        let Some(drift_core::SpotValue::Level(height)) = other.doc.spot_value(at, *what) else {
+            panic!("a height");
+        };
+        assert!((height - 240.0).abs() < 1e-9, "{height}");
     }
 }

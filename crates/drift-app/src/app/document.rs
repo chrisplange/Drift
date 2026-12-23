@@ -1320,6 +1320,7 @@ impl DriftApp {
         // an undo, a redo or a change of tool inside it would end up in that step.
         self.cancel_sheet_annotation_drag();
         self.cancel_note_drag();
+        self.drawing.picking_from = None;
         if self.tool.is_busy() {
             self.tool_cancel();
         }
@@ -1333,6 +1334,7 @@ impl DriftApp {
         // As any tool does a detail being called out, or a line being drawn on the paper.
         self.drawing.view.detail_draft = None;
         self.drawing.view.paper_draw = None;
+        self.drawing.picking_from = None;
         // On a sheet the Note, Dimension and Measure tools work on the paper (#432, #694).
         // A tool picked there by its key, the rail, a menu or the palette never gets here
         // unless it does (`tool_on_sheet`), nor does one a panel starts for the model

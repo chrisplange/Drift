@@ -20,6 +20,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 | Dimension text: below, prefix / suffix, replace with text (EQ) | **Under line**, **Prefix** / **Suffix**, **Show instead**, and chips for TYP, EQ, VIF and others. |
 | Section and elevation marks | **Section mark** and **Elevation mark**, with the sheet number in the flag. Right-click a mark → **Make view** makes a view of what it looks at, linked to the mark. Drift is 2D, so the view is a crop of the plan, not a cut. |
 | Grids | **Grid line**, or **Annotate → Grid system…** for a whole grid. A grid line is a center line with a name: snap to it and dimension it as any line. |
+| Spot elevations, coordinates and slopes | **Level or spot**; Space switches between them. Drift is 2D, so a level is a height in a drawn section or elevation. For a height on a plan, type it under **Instead** in the Inspector. |
 | Constraints (padlocks, EQ) | Full sketch relations and driving dimensions, as in SolidWorks (below). |
 
 What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, doors and windows

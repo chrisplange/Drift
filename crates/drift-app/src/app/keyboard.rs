@@ -250,6 +250,7 @@ impl DriftApp {
             if self.cancel_note_drag()
                 || self.drawing.why_held.take().is_some()
                 || self.drawing.adding_leader.take().is_some()
+                || self.drawing.picking_from.take().is_some()
                 || self.drawing.align_edge.take().is_some()
                 || self.drawing.selected_leader.take().is_some()
                 || self.drawing.selected_constraint.take().is_some()

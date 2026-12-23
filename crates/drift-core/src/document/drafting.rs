@@ -101,6 +101,44 @@ impl Document {
                 expected: "a line",
             });
         }
+        // (Not a NaN either: nothing a file is refused for gets into one.)
+        let within = |v: &f64, most: f64| v.abs() <= most;
+        match a {
+            Annotation::Grid { shift, .. }
+                if !shift.iter().all(|v| within(v, crate::GRID_SHIFT_MAX)) =>
+            {
+                return Err(DocumentError::InvalidValue);
+            }
+            Annotation::Spot { label, .. }
+                if !label
+                    .to_array()
+                    .iter()
+                    .all(|v| within(v, crate::SPOT_REACH)) =>
+            {
+                return Err(DocumentError::InvalidValue);
+            }
+            _ => {}
+        }
+        if let Annotation::Spot { at, what, .. } = a {
+            if let Some(from) = what.from()
+                && !self.entities[&from].kind.is_point()
+            {
+                return Err(DocumentError::NotAPoint(from));
+            }
+            if let SpotKind::Slope { .. } = what {
+                match at {
+                    Anchor::Curve { curve, .. }
+                        if matches!(self.entities[curve].kind, EntityKind::Line { .. }) => {}
+                    Anchor::Curve { curve: id, .. } | Anchor::Point(id) => {
+                        return Err(DocumentError::WrongKind {
+                            id: *id,
+                            expected: "a line",
+                        });
+                    }
+                    Anchor::Free(_) => return Err(DocumentError::InvalidValue),
+                }
+            }
+        }
         Ok(())
     }
 
@@ -115,6 +153,29 @@ impl Document {
         for a in unfit {
             self.remove_annotation(a);
         }
+    }
+
+    /// What a spot marker at `at` reads now; `None` where what it is on isn't there, or is a
+    /// line with no length.
+    pub fn spot_value(&self, at: &Anchor, what: SpotKind) -> Option<SpotValue> {
+        let from = || match what.from() {
+            Some(p) => self.ref_point(p),
+            None => Some(DVec2::ZERO),
+        };
+        Some(match what {
+            SpotKind::Level { .. } => SpotValue::Level(self.anchor_pos(at)?.y - from()?.y),
+            SpotKind::Coordinates { .. } => SpotValue::Coordinates(self.anchor_pos(at)? - from()?),
+            SpotKind::Slope { show } => {
+                let Some(Shape::Line { a, b }) = self.shape(at.entity()?) else {
+                    return None;
+                };
+                let d = b - a;
+                if d == DVec2::ZERO {
+                    return None;
+                }
+                SpotValue::Slope(if d.y > 0.0 { -d } else { d }, show)
+            }
+        })
     }
 
     /// The grid line that `line` is, if it is one.

@@ -107,8 +107,12 @@ fn crop_colour(dark: bool) -> egui::Color32 {
 
 impl DriftApp {
     /// Whether a view's crop is on the canvas: shown, or picked (from the Views list, say).
+    /// (Not the view that is entered on a sheet: its frame is the canvas there, and dragging
+    /// its crop would move the model under the pointer.)
     pub(crate) fn crop_shown(&self, id: ViewId, view: &View) -> bool {
-        self.drawing.picked_view == Some(id) || (self.show_view_crops && view.crop_visible)
+        let entered = self.drawing.view.entered_view.as_ref();
+        entered.is_none_or(|e| e.view != id)
+            && (self.drawing.picked_view == Some(id) || (self.show_view_crops && view.crop_visible))
     }
 
     /// A view's crop on screen.

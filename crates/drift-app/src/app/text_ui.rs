@@ -259,7 +259,7 @@ impl DriftApp {
 
     /// Stop typing into the text on the canvas, keeping it: spaces and empty lines left at
     /// its end go (in the typing's step).
-    fn finish_text(&mut self) {
+    pub(crate) fn finish_text(&mut self) {
         if let Some(id) = self.drawing.editor.editing_text
             && self.drawing.text_typing == Some(id)
             && let Some(t) = self.drawing.editor.doc.text(id)

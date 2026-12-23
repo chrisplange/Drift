@@ -26,18 +26,11 @@ const GRIP_REACH: f32 = 7.0;
 /// The steps Shift holds a line's direction to.
 const ANGLE_STEP: f64 = std::f64::consts::FRAC_PI_4;
 
-/// Said at the foot of a sheet while a paper tool is in hand with nothing begun: a
-/// double-click on a view then enters it with the model's tool for the same shape.
-pub(crate) const ON_THE_SHEET: &str =
-    "Drawing on the sheet, not in the model · double-click a view to draw in the model";
-/// Said there once a shape is begun (a double-click is then the shape's).
-pub(crate) const ON_THE_SHEET_BEGUN: &str = "Drawing on the sheet, not in the model";
+/// Said at the foot of a sheet for as long as a paper tool is in hand, beside a dot in the
+/// warning colour: short, since it stays up while the tool is worked with.
+pub(crate) const ON_THE_SHEET: &str = "Drawing on sheet";
 /// Said, after its name, of a tool picked on a sheet that has nothing to do on paper.
-pub(crate) const IN_THE_MODEL: &str = "works in the model, not on a sheet";
-/// How to get to the model from there, with nothing in hand; and with a tool in hand, whose
-/// clicks a double-click would be.
-pub(crate) const ENTER_A_VIEW: &str = "double-click a view to enter it";
-pub(crate) const ESC_THEN_ENTER: &str = "Esc, then double-click a view to enter it";
+pub(crate) const IN_THE_MODEL: &str = "works in the model";
 
 /// What is drawn on the paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,16 +328,9 @@ impl DriftApp {
             )
     }
 
-    /// Say that `kind` works in the model and how to get there. With a tool in hand on the
-    /// sheet, whose clicks a double-click would be, that is after an Esc.
+    /// Say that `kind` works in the model: it is not taken on a sheet.
     fn say_in_the_model(&mut self, kind: ToolKind) {
-        let begun = (self.drawing.view.paper_draw.as_ref()).is_some_and(|d| !d.points.is_empty());
-        let how = if self.sheet_tool() || begun || self.drawing.view.detail_draft.is_some() {
-            ESC_THEN_ENTER
-        } else {
-            ENTER_A_VIEW
-        };
-        self.status_next = Some(format!("{} {IN_THE_MODEL} · {how}", kind.label()));
+        self.status_next = Some(format!("{} {IN_THE_MODEL}", kind.label()));
     }
 
     /// A tool a panel starts for the model (a block to place, a picture to calibrate),
@@ -360,12 +346,7 @@ impl DriftApp {
 
     /// What the foot of a sheet says while a line is being drawn on its paper.
     pub(crate) fn paper_draw_notice(&self) -> Option<&'static str> {
-        let draft = self.drawing.view.paper_draw.as_ref()?;
-        Some(if draft.points.is_empty() {
-            ON_THE_SHEET
-        } else {
-            ON_THE_SHEET_BEGUN
-        })
+        self.drawing.view.paper_draw.as_ref().map(|_| ON_THE_SHEET)
     }
 
     /// What to do next with the tool in hand on the paper, if one is.

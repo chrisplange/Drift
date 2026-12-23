@@ -981,6 +981,9 @@ pub enum ToastKind {
     Success,
     /// Something went wrong or can't be done.
     Error,
+    /// A state that holds for as long as the message is up (drawing on a sheet's paper):
+    /// worth a glance, not a fault.
+    Standing,
 }
 
 impl ToastKind {
@@ -1020,6 +1023,7 @@ impl ToastKind {
             Self::Info => crate::theme::neutrals(dark).secondary,
             Self::Success => crate::theme::ok_color(dark),
             Self::Error => crate::theme::error_color(dark),
+            Self::Standing => crate::theme::warning_color(dark),
         }
     }
 }

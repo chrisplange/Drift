@@ -1157,7 +1157,11 @@ impl DriftApp {
             rect,
             None,
             text,
-            crate::overlay::ToastKind::of(text, error),
+            if status.is_none() {
+                crate::overlay::ToastKind::Standing
+            } else {
+                crate::overlay::ToastKind::of(text, error)
+            },
             ui.visuals().dark_mode,
             fade,
         );

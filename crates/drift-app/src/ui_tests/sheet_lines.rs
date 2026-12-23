@@ -627,7 +627,7 @@ fn l_on_a_sheet_draws_a_line_on_the_paper_and_stays_on_the_sheet() {
 
 #[test]
 fn the_hint_says_a_line_is_drawn_on_the_sheet() {
-    use crate::app::sheet_draw::{ON_THE_SHEET, ON_THE_SHEET_BEGUN};
+    use crate::app::sheet_draw::ON_THE_SHEET;
     let Some((mut h, _)) = on_sheet() else { return };
     h.state_mut().status = None;
     h.run();
@@ -637,8 +637,7 @@ fn the_hint_says_a_line_is_drawn_on_the_sheet() {
     h.run();
     // At the foot of the canvas, for as long as the tool is in hand.
     assert_eq!(h.state().paper_draw_notice(), Some(ON_THE_SHEET));
-    assert!(ON_THE_SHEET.contains("on the sheet, not in the model"));
-    assert!(ON_THE_SHEET.contains("double-click a view"));
+    assert_eq!(ON_THE_SHEET, "Drawing on sheet", "a few words: it stays up");
     assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET), "as painted");
     // The status bar gives the tool's step, not the Select tool's.
     assert!(
@@ -680,13 +679,11 @@ fn the_hint_says_a_line_is_drawn_on_the_sheet() {
     h.hover_at(canvas.center());
     h.run();
     assert_eq!(toast(&h), Some(shown));
-    // Once a line is begun a double-click is the line's, and the message says no more
-    // than that the line is the sheet's.
+    // Once a line is begun the message is the same.
     click_paper(&mut h, V(40.0, 60.0));
     h.hover_at(canvas.center());
     h.run();
-    assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET_BEGUN));
-    assert!(!ON_THE_SHEET_BEGUN.contains("double-click"));
+    assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET));
     h.key_press(Key::Escape);
     h.run();
     assert_eq!(toast_text(&h).as_deref(), Some(ON_THE_SHEET));
@@ -754,9 +751,7 @@ fn a_tool_with_no_paper_version_stays_on_the_sheet_and_says_why() {
         assert_eq!(h.state().paper_tool(), None);
         let said = status(&h);
         assert!(
-            said.starts_with(name)
-                && said.contains("works in the model")
-                && said.contains("double-click a view to enter it"),
+            said == format!("{name} works in the model"),
             "{name}: {said}"
         );
         // It is shown, at the foot of the sheet.
@@ -787,11 +782,7 @@ fn a_tool_with_no_paper_version_stays_on_the_sheet_and_says_why() {
     h.run();
     assert_eq!(h.state().tool.kind(), ToolKind::Note, "still the Note tool");
     let said = status(&h);
-    assert!(
-        said.starts_with("Offset works in the model")
-            && said.contains("Esc, then double-click a view to enter it"),
-        "{said}"
-    );
+    assert!(said == "Offset works in the model", "{said}");
     h.key_press(Key::S);
     h.run();
 
@@ -827,11 +818,7 @@ fn a_tool_with_no_paper_version_stays_on_the_sheet_and_says_why() {
     assert_eq!(h.state().tool.kind(), ToolKind::Select);
     assert_eq!(h.state().drawing.editor.place_block, None);
     let said = status(&h);
-    assert!(
-        said.starts_with("Place block works in the model")
-            && said.contains("double-click a view to enter it"),
-        "{said}"
-    );
+    assert!(said == "Place block works in the model", "{said}");
     h.state_mut().status = None;
     h.state_mut().start_make_block("Table");
     h.run();

@@ -1193,10 +1193,10 @@ fn table() -> Vec<Spec> {
             K::Import,
             "Import…",
             "Bring in a DWG, DXF, SVG, PDF or Illustrator drawing: as curves, fills and text to \
-             edit, or as an underlay to trace over",
+             edit, or as an underlay to trace over. Or draw views of a 3D model (OBJ, STL)",
         )
         .aliases(&["IMPORT", "XREF", "ATTACH"])
-        .words("underlay trace dwg dxf svg pdf illustrator ai drawing"),
+        .words("underlay trace dwg dxf svg pdf illustrator ai drawing 3d model obj stl mesh views section"),
         Spec::new(
             "file.export_pdf",
             C::File,

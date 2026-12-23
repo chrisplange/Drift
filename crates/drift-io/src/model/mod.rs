@@ -362,6 +362,7 @@ pub const VISIBLE_LAYER: &str = "Model edges";
 pub const HIDDEN_LAYER: &str = "Model hidden";
 pub const CUT_LAYER: &str = "Model cut";
 pub const HATCH_LAYER: &str = "Model hatch";
+pub const LAYERS: [&str; 4] = [VISIBLE_LAYER, HIDDEN_LAYER, CUT_LAYER, HATCH_LAYER];
 
 /// What [`add_to_document`] added.
 #[derive(Clone, Debug, Default, PartialEq)]

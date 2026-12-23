@@ -13,13 +13,13 @@ Drift keeps nothing of the model.
 `crates/drift-io/src/model/`, with no new dependencies:
 
 1. **Mesh** (`mesh.rs`): read, join vertices at the same place, cut many-sided faces into triangles.
-2. **Edges** (`project.rs`): faces meeting at over 30°, open borders, and silhouettes. Everything
+2. **Edges** (`project.rs`): faces meeting at over 31°, open borders, and silhouettes. Everything
    else is how the mesh was cut, and isn't drawn.
 3. **Circles** (`arcs.rs`): runs of short edges on one circle in space are recognised there, before
    projection, so a hole is a true circle from above, a true ellipse in isometric, and a line
    edge-on.
 4. **Hidden lines** (`project.rs`): each edge is cut exactly against each triangle in front of it
-   (no pixel grid).
+   (no pixel grid), nearest first, stopping once it is all hidden.
 5. **Sections**: the mesh is cut by the plane; the outline is chained into loops, which hide what is
    behind them and carry the hatch.
 6. **Linework** (`lines.rs`): pieces on one line or ellipse are joined, and what coincides is drawn
@@ -37,8 +37,12 @@ same, item by item. (Over 5,000 curves it shows only the lines.)
 - Hidden lines against brute-force rays, on 40 random heaps of boxes from four sides.
 - A bracket made by another program (Manifold), at 64 and at 1,024 steps to a circle: the same
   number of curves in every view (45 in isometric, for 3,000 and for 47,160 triangles).
+- 46 more solids (nuts, cones, shells, a spring, crossing and slanted holes, 28 random ones) against a
+  separate ray-casting checker in Python: no lines missing or false in 45; in the last, one hidden
+  outline the checker didn't expect and a millimeter it wanted in a section.
 - Time for one view, release build, 4-core cloud machine: under 10 ms at 3,000 triangles,
-  0.13 to 0.34 s at 47,160.
+  0.05 to 0.12 s at 47,160. Layers cost little: 300 finned plates (1.8 million triangles) take 1 to 5 s a
+  view.
 
 ## What it doesn't do
 
@@ -66,6 +70,6 @@ same, item by item. (Over 5,000 curves it shows only the lines.)
    small changes, and has to say what it lost). Is import-again enough for a first release?
 2. **Lock the layers?** That would keep the views true to the model, at the cost of not being able to
    tidy a line without unlocking.
-3. **Is 30° the right crease?** It could be a setting in the dialog, for low-poly models.
+3. **Is 31° the right crease?** It could be a setting in the dialog, for low-poly models.
 4. **Plasticity.** Not checked yet: what it exports now, which way up and in what unit, and whether
    it has added drawings of its own. The issue asks for this before starting for real.

@@ -477,3 +477,215 @@ fn what_comes_in_is_curves_on_their_layers_hatched_with_a_view_each() {
     assert_eq!((front.title(), front.scale), ("Front", 2.0));
     assert_eq!(front.center, DVec2::new(500.0, 0.0));
 }
+
+fn part(bytes: &[u8]) -> Mesh {
+    Mesh::read("part.stl", bytes).unwrap()
+}
+
+/// A turned shaft: each radius from its height up to the next one's, the last to the top.
+fn shaft(steps: &[(f64, f64)], top: f64, n: u32) -> Mesh {
+    let mut rings = vec![(0.0, steps[0].1)];
+    for (i, (from, r)) in steps.iter().enumerate() {
+        rings.push((*from, *r));
+        rings.push((steps.get(i + 1).map_or(top, |s| s.0), *r));
+    }
+    rings.push((0.0, top));
+    let mut m = Mesh::default();
+    for (i, ring) in rings.iter().enumerate() {
+        let (z, r) = match i {
+            0 => (steps[0].0, 0.0),
+            _ if i + 1 == rings.len() => (top, 0.0),
+            _ => *ring,
+        };
+        for k in 0..n {
+            let p = DVec2::from_angle(TAU * f64::from(k) / f64::from(n)) * r;
+            m.vertices.push(p.extend(z));
+        }
+    }
+    for i in 0..rings.len() as u32 - 1 {
+        for k in 0..n {
+            let j = (k + 1) % n;
+            let (a, b, c, d) = (i * n + k, i * n + j, i * n + n + j, i * n + n + k);
+            m.triangles.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    m.welded()
+}
+
+/// A bore breaking out through the top of a block at 15 degrees: its buried wall is nearly level
+/// with the top, which hides it all the same.
+#[test]
+fn a_slanted_bores_buried_wall_stays_behind_the_face_it_breaks_through() {
+    let v = only(
+        &part(include_bytes!("../testdata/slanted_bore.stl")),
+        Side::Isometric,
+    );
+    let stray = of(&v, Ink::Visible).into_iter().find(|s| {
+        let near = |p: DVec2| p.distance(DVec2::new(-31.01, 10.32)) < 1.0;
+        matches!(s, Shape::Line { a, b } if a.distance(*b) > 5.0 && (near(*a) || near(*b)))
+    });
+    assert!(stray.is_none(), "{stray:?}");
+}
+
+/// The edge two bores cross in is on no circle, but end-on it is under the bore's rim.
+#[test]
+fn crossed_bores_are_one_circle_seen_end_on() {
+    let m = part(include_bytes!("../testdata/crossed_bores.stl"));
+    for (side, radius) in [(Side::Front, 4.0), (Side::Top, 5.0)] {
+        let v = only(&m, side);
+        // The block, the rim, and the other bore's two hidden sides on either side of it.
+        assert!(v.shapes.len() <= 11, "{side:?}: {:?}", v.shapes);
+        let rim = v.shapes.iter().filter(|(s, ink)| {
+            *ink == Ink::Visible
+                && matches!(s, Shape::Circle { radius: r, .. } if (r - radius).abs() < 1e-3)
+        });
+        assert_eq!(rim.count(), 1, "{side:?}");
+    }
+}
+
+#[test]
+fn a_cut_level_with_a_shoulder_draws_its_circle_once() {
+    let m = shaft(&[(0.0, 10.0), (20.0, 6.0)], 40.0, 96);
+    let v = only(&m, Side::SectionPlan);
+    let radii: Vec<(f64, Ink)> = v
+        .shapes
+        .iter()
+        .map(|(s, ink)| match s {
+            Shape::Circle { radius, .. } => ((radius * 1e6).round() / 1e6, *ink),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(radii.len(), 2, "{radii:?}");
+    assert!(radii.contains(&(6.0, Ink::Cut)) && radii.contains(&(10.0, Ink::Visible)));
+    assert_eq!(v.cut.len(), 1);
+}
+
+#[test]
+fn a_prism_is_round_or_sided_the_same_in_every_view() {
+    for (n, round) in [(6, false), (8, false), (11, false), (12, true), (16, true)] {
+        // (Through a file, for its rounding.)
+        let m = shaft(&[(0.0, 10.0)], 20.0, n);
+        let mut stl = vec![0; 80];
+        stl.extend((m.triangles.len() as u32).to_le_bytes());
+        for t in &m.triangles {
+            stl.extend([0; 12]);
+            for x in t.iter().flat_map(|i| m.vertices[*i as usize].to_array()) {
+                stl.extend((x as f32).to_le_bytes());
+            }
+            stl.extend([0; 2]);
+        }
+        let m = part(&stl);
+        let count = if round { 1 } else { n as usize };
+        for side in [Side::Top, Side::SectionPlan] {
+            assert_eq!(only(&m, side).shapes.len(), count, "{n} sides, {side:?}");
+        }
+        if round {
+            assert_eq!(only(&m, Side::Front).shapes.len(), 4, "{n} sides");
+        }
+    }
+}
+
+/// Layers one behind another cost little more than one: each stops at the first that hides it,
+/// and they aren't each in every cell of the grid (which took 31 s and then all the memory).
+#[test]
+fn a_stack_of_plates_is_one_plate_from_above() {
+    let mut m = Mesh::default();
+    for i in 0..3000 {
+        let z = f64::from(i) * 0.4;
+        let first = m.vertices.len() as u32;
+        let plate = boxed(DVec3::new(0.0, 0.0, z), DVec3::new(100.0, 100.0, z + 0.2));
+        m.vertices.extend(plate.vertices);
+        m.triangles
+            .extend(plate.triangles.iter().map(|t| t.map(|i| i + first)));
+    }
+    assert_eq!(only(&m, Side::Top).shapes.len(), 4);
+}
+
+#[test]
+fn stl_and_obj_read_whatever_their_writers_habits() {
+    let text = "solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\n\
+                vertex 0 1e1 0\nendloop\nendfacet\nendsolid x\n";
+    let count = |name: &str, bytes: &[u8]| Mesh::read(name, bytes).map(|m| m.triangles.len());
+    for t in [
+        text.to_owned(),
+        text.to_uppercase(),
+        text.replace("solid x", "Solid x"),
+        format!("\u{feff}{text}"),
+        text.replace('\n', "\r\n"),
+    ] {
+        assert_eq!(count("a.stl", t.as_bytes()), Ok(1), "{t:?}");
+    }
+    // Cut off partway through a facet.
+    let two = text.replace("endsolid x\n", "facet normal 0 0 1\nouter loop\nvertex 5 5");
+    assert!(
+        count("a.stl", two.as_bytes())
+            .unwrap_err()
+            .contains("cut short")
+    );
+    // Binary: with more after its triangles, whatever its header says; and cut short.
+    let mut binary = b"solid made by a program".to_vec();
+    binary.resize(80, b' ');
+    binary.extend(1u32.to_le_bytes());
+    binary.extend([0; 12]);
+    for x in [0.0f32, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0] {
+        binary.extend(x.to_le_bytes());
+    }
+    binary.extend([0; 2]);
+    assert_eq!(count("a.stl", &binary), Ok(1));
+    assert!(
+        count("a.stl", &binary[..120])
+            .unwrap_err()
+            .contains("cut short")
+    );
+    binary.extend([0; 10]);
+    assert_eq!(count("a.stl", &binary), Ok(1));
+    let obj = "\u{feff}v 0 0 0\nv 10 0 0 # a corner\nv 0 10 0\nf 1 2 3 # the side\n";
+    assert_eq!(count("a.obj", obj.as_bytes()), Ok(1));
+}
+
+#[test]
+fn faces_of_many_sides_are_covered_exactly() {
+    let area = |face: &[DVec2]| {
+        let mut obj = String::new();
+        let mut line = String::from("f");
+        for (i, p) in face.iter().enumerate() {
+            obj.push_str(&format!("v {} {} 0\n", p.x, p.y));
+            line.push_str(&format!(" {}", i + 1));
+        }
+        let m = Mesh::read("a.obj", (obj + &line).as_bytes()).unwrap();
+        let area = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize].truncate());
+            (b - a).perp_dot(c - a) * 0.5
+        };
+        assert!(m.triangles.iter().all(|t| area(t) > -1e-9));
+        m.triangles.iter().map(area).sum::<f64>()
+    };
+    for n in [4, 5, 7, 64, 255, 1000] {
+        let ring =
+            |r: f64| (0..n).map(move |i| DVec2::from_angle(TAU * f64::from(i) / f64::from(n)) * r);
+        let whole = 50.0 * f64::from(n) * (TAU / f64::from(n)).sin();
+        assert!(
+            (area(&ring(10.0).collect::<Vec<_>>()) - whole).abs() < 1e-6,
+            "{n}"
+        );
+    }
+    // Points along straight sides, and a star.
+    let mut square = Vec::new();
+    for (a, b) in [
+        ((0, 0), (9, 0)),
+        ((9, 0), (9, 9)),
+        ((9, 9), (0, 9)),
+        ((0, 9), (0, 0)),
+    ] {
+        let at = |p: (i32, i32)| DVec2::new(p.0.into(), p.1.into());
+        square.extend((0..9).map(|i| at(a).lerp(at(b), f64::from(i) / 9.0)));
+    }
+    assert!((area(&square) - 81.0).abs() < 1e-6);
+    let star: Vec<DVec2> = (0..100)
+        .map(|i| {
+            DVec2::from_angle(TAU * f64::from(i) / 100.0) * if i % 2 == 0 { 10.0 } else { 6.0 }
+        })
+        .collect();
+    let whole = 50.0 * 60.0 * (TAU / 100.0).sin();
+    assert!((area(&star) - whole).abs() < 1e-6);
+}

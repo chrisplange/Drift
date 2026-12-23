@@ -145,21 +145,21 @@ fn the_buttons_are_in_reach_in_small_windows() {
 }
 
 #[test]
-fn a_model_in_metres_is_asked_about_and_put_right() {
+fn a_model_in_meters_is_asked_about_and_put_right() {
     let Some(mut h) = harness() else { return };
     dialog(&mut h, 1.0);
     assert!(h.query_by_label_contains("Is the file in").is_none());
     dialog(&mut h, 0.001);
     assert!(
-        h.query_by_label_contains("0.12 mm across. Is the file in metres?")
+        h.query_by_label_contains("0.12 mm across. Is the file in meters or inches?")
             .is_some()
     );
-    save_png("drift_ui_model_metres.png", &mut h);
-    h.get_by_label("Use metres").click();
+    save_png("drift_ui_model_meters.png", &mut h);
+    h.get_by_label("Use meters (120 mm)").click();
     h.run();
     assert!(h.query_by_label_contains("Is the file in").is_none());
     assert!(
-        h.query_by_label_contains("120 wide × 80 deep × 103 high mm")
+        h.query_by_label_contains("120 × 80 × 103 mm (wide × deep × high)")
             .is_some()
     );
 }
@@ -222,4 +222,103 @@ fn the_preview_is_the_page_that_is_made() {
             assert_eq!(a, b);
         }
     }
+}
+
+/// A drawing with only an underlay, a text or a block copy in it isn't an empty one: the views
+/// go beside what is there, and leave its scale alone.
+#[test]
+fn the_views_go_beside_what_is_there_whatever_it_is() {
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut style = ed.doc.draft_style();
+    style.scale = 50.0;
+    ed.doc.begin();
+    ed.doc.set_draft_style(style);
+    ed.doc
+        .add_text(drift_core::SketchText::new("Existing", DVec2::ZERO, 20.0));
+    ed.commit("Text");
+    let before = h.state().fit_bounds();
+    dialog(&mut h, 1.0);
+    h.get_by_label("Draw views").click();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.draft_style().scale, 50.0);
+    assert_eq!(doc.views().count(), 4);
+    for (_, v) in doc.views() {
+        assert!(
+            v.crop().min.x > before.min.x + 20.0,
+            "{} clear of it",
+            v.name
+        );
+    }
+}
+
+#[test]
+fn the_preview_has_the_drawings_own_layers_and_project() {
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    h.get_by_label("Draw views").click();
+    h.run();
+    // The hidden lines switched off for one model are off for the next, and it says so.
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    let (id, mut layer) = doc
+        .layers()
+        .find(|(_, l)| l.name == drift_io::model::HIDDEN_LAYER)
+        .map(|(id, l)| (id, l.clone()))
+        .unwrap();
+    layer.visible = false;
+    doc.begin();
+    doc.set_layer(id, layer);
+    h.state_mut().drawing.editor.commit("Hide");
+    dialog(&mut h, 1.0);
+    assert!(
+        h.query_by_label_contains("The layer Model hidden is off")
+            .is_some()
+    );
+    let shown = h.state().pending_model.as_ref().unwrap().page_shown();
+    let shown = shown.expect("a page").clone();
+    h.get_by_label("Draw views").click();
+    h.run();
+    let (id, sheet) = h.state().drawing.editor.doc.sheets().last().unwrap();
+    let sheet = sheet.clone();
+    let painter = h.ctx.debug_painter();
+    let made = h.state_mut().sheet_page(&painter, id, &sheet);
+    assert_eq!(shown.items.len(), made.items.len());
+}
+
+#[test]
+fn without_a_sheet_it_lands_on_the_model() {
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        let sheet = h.state_mut().add_sheet();
+        h.state_mut().show_sheet(Some(sheet));
+        dialog(&mut h, 1.0);
+        h.get_by_label("Put the views on a new sheet").click();
+        h.run();
+        save_png(&format!("drift_ui_model_no_sheet_{dark}.png"), &mut h);
+        h.get_by_label("Draw views").click();
+        h.run();
+        assert!(!h.state().drawing.view.sheet_preview, "on the model");
+        assert_eq!(h.state().drawing.editor.doc.sheets().count(), 1);
+    }
+}
+
+#[test]
+fn enter_draws_the_views_and_an_underlay_is_refused() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut()
+        .begin_model("part.stl", BRACKET, Some(ImportAs::Underlay), 0.0);
+    assert!(h.state().pending_model.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|s| s.error));
+    dialog(&mut h, 1.0);
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().pending_model.is_none());
+    assert_eq!(h.state().drawing.editor.doc.views().count(), 4);
 }

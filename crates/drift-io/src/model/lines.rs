@@ -114,6 +114,24 @@ struct OnLine {
 struct OnEllipse {
     ellipse: Ellipse,
     spans: [Spans; 3],
+    /// The widest angle one of the straight edges it was made from spans.
+    step: f64,
+}
+
+impl OnEllipse {
+    /// Whether `p` is where the straight edges of it are: on it, or inside by no more than they
+    /// are.
+    fn has(&self, p: DVec2) -> bool {
+        let e = &self.ellipse;
+        let d = p - e.center;
+        let r = e.major.length();
+        if d.x.abs().max(d.y.abs()) > r * 1.001 {
+            return false;
+        }
+        let m = e.major / r;
+        let out = DVec2::new(d.dot(m) / r, d.dot(m.perp()) / e.minor).length();
+        ((self.step * 0.5).cos() - 1e-4..=1.0 + 1e-4).contains(&out)
+    }
 }
 
 pub(super) struct Linework {
@@ -198,6 +216,7 @@ impl Linework {
                 self.ellipses.push(OnEllipse {
                     ellipse,
                     spans: Default::default(),
+                    step: 0.0,
                 });
                 self.ellipses.len() - 1
             })
@@ -208,6 +227,7 @@ impl Linework {
         let e = &mut self.ellipses[k];
         let (a, b) = (e.ellipse.angle(a), e.ellipse.angle(b));
         let turn = (b - a + PI).rem_euclid(TAU) - PI;
+        e.step = e.step.max(turn.abs().min(super::arcs::WIDEST));
         let from = if turn < 0.0 { b } else { a }.rem_euclid(TAU);
         let to = from + turn.abs();
         let spans = &mut e.spans[ink as usize];
@@ -230,8 +250,38 @@ impl Linework {
         }
     }
 
+    /// Straight pieces that run along an ellipse are taken as parts of it, so they count as in the
+    /// same place. (Where two bores cross, their edge is on no circle, but seen along either
+    /// bore it is on that bore's own.)
+    fn gather_chords(&mut self) {
+        if self.ellipses.is_empty() {
+            return;
+        }
+        let mut chords = Vec::new();
+        for l in &mut self.lines {
+            for ink in [Ink::Visible, Ink::Hidden] {
+                l.spans[ink as usize].retain(|(s, t)| {
+                    let at = |t: f64| l.origin + l.dir * t;
+                    let (a, b, middle) = (at(*s), at(*t), at((s + t) * 0.5));
+                    let on = self
+                        .ellipses
+                        .iter()
+                        .position(|e| e.has(a) && e.has(b) && e.has(middle));
+                    if let Some(k) = on {
+                        chords.push((k, a, b, ink));
+                    }
+                    on.is_none()
+                });
+            }
+        }
+        for (k, a, b, ink) in chords {
+            self.arc(k, a, b, ink);
+        }
+    }
+
     /// What there is to draw, each place once.
-    pub fn shapes(self) -> Vec<(Shape, Ink)> {
+    pub fn shapes(mut self) -> Vec<(Shape, Ink)> {
+        self.gather_chords();
         let mut out = Vec::new();
         for l in self.lines {
             for (ink, spans) in INKS.into_iter().zip(settled(l.spans, self.tol, self.tol)) {

@@ -5685,7 +5685,7 @@ fn start_panel_recent_files_and_the_quit_prompt() {
     save_png("drift_ui_quit_prompt.png", &mut h);
     h.get_by_label("Don't save").click();
     h.run();
-    assert!(h.state().quit_confirmed && h.state().discard_session);
+    assert!(h.state().quit_confirmed && h.state().drawing.discard_at.is_some());
     let mut storage = MemoryStorage::default();
     eframe::App::save(h.state_mut(), &mut storage);
     assert_eq!(storage.get_string(crate::KEY_DOCUMENT).as_deref(), Some(""));

@@ -364,6 +364,8 @@ impl Editor {
             return false;
         }
         self.cut_ties();
+        self.follow_offsets();
+        // (After the offsets: a reference may measure one.)
         self.refresh_driven();
         self.follow_fills();
         let tx = self.doc.commit("Fix sketch");
@@ -482,6 +484,50 @@ mod tests {
                 assert!(ed.undo());
             }
             assert_eq!(read(&ed), before, "all: {all}");
+        }
+    }
+
+    /// An offset follows a source that a fix moves, and a reference dimension on it reads where
+    /// it is then; undo and redo take both along.
+    #[test]
+    fn an_offset_follows_a_fix() {
+        for all in [false, true] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let [a, b, c, d] = [v(0.0, 0.0), v(100.0, 0.0), v(100.4, 0.6), v(100.0, 80.0)]
+                .map(|at| ed.doc.add_point(at));
+            ed.doc.add_line(a, b).unwrap();
+            let source = ed.doc.add_line(c, d).unwrap();
+            ed.commit("Setup");
+            let x = ed.offset(source, 5.0, v(120.0, 40.0)).unwrap();
+            let piece = ed.offset_curves(x)[0];
+            let [low, _] = ends(&ed.doc.get(piece).unwrap().kind).unwrap();
+            let across = |b| Constraint::Distance { a, b, value: 0.0 };
+            let id = ed.add_driven_dimension(across(low), None).unwrap();
+            // (Held by more, so the corner is `b` and the source's end moves.)
+            ed.add_driven_dimension(across(b), None).unwrap();
+            let read = |ed: &Editor| {
+                let value = ed.doc.constraint(id).unwrap().value().unwrap();
+                (ed.doc.point(low).unwrap(), value)
+            };
+            let before = read(&ed);
+            let issues = ed.check_sketch(1.0);
+            assert!(
+                matches!(issues[..], [Issue::Gap { keep, .. }] if keep == b),
+                "{issues:?}"
+            );
+            if all {
+                assert_eq!(ed.fix_issues(&issues), (1, 0));
+            } else {
+                assert!(ed.fix_issue(&issues[0]));
+            }
+            let after = read(&ed);
+            assert!(after.0.distance(v(105.0, 0.0)) < 1e-6, "{after:?}");
+            assert!((after.1 - 105.0).abs() < 1e-6, "{after:?}");
+            assert!(ed.undo());
+            assert_eq!(read(&ed), before);
+            assert!(ed.redo());
+            assert_eq!(read(&ed), after);
         }
     }
 

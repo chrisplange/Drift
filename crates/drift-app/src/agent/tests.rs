@@ -2680,3 +2680,26 @@ fn the_render_tool_goes_by_the_drawings_scale() {
     let hidden = picture(100, true, Value::Null).0;
     assert_ne!(shown["region"], hidden["region"], "{shown} {hidden}");
 }
+
+/// A reference dimension that has come to measure 0 says so, not the last length it kept.
+#[test]
+fn a_reference_reads_what_it_measures() {
+    use drift_core::{Constraint, DVec2};
+    let mut s = Session::new();
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(DVec2::ZERO);
+    let b = ed.doc.add_point(DVec2::new(100.0, 30.0));
+    ed.doc.add_line(a, b).unwrap();
+    assert!(ed.commit("Line"));
+    let value = 0.0;
+    let c = Constraint::VerticalDistance { a, b, value };
+    ed.add_driven_dimension(c, None).unwrap();
+    ed.doc.begin();
+    ed.doc.set_point(b, DVec2::new(100.0, 0.0)).unwrap();
+    assert!(ed.commit("Move"));
+    let v = ok(&mut s, "list_constraints", json!({}));
+    let dimension = &v["constraints"][0];
+    assert_eq!(dimension["driven"], true, "{v}");
+    assert_eq!(dimension["value"].as_f64(), Some(0.0), "{v}");
+}

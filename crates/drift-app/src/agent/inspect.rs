@@ -159,7 +159,9 @@ pub(super) fn describe_constraint(doc: &Document, id: ConstraintId) -> Value {
     for (k, v) in refs {
         o.insert(k.into(), v);
     }
-    if let Some(v) = c.value() {
+    // (A driven one's kept value can be behind what it measures: it can't be 0.)
+    let measured = doc.is_driven(id).then(|| drift_solver::measure(doc, c));
+    if let Some(v) = measured.flatten().or(c.value()) {
         o.insert("value".into(), num(v));
         o.insert(
             "shown".into(),

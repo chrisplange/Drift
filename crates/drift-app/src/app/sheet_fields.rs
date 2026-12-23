@@ -535,6 +535,15 @@ impl DriftApp {
             self.finish_field(edit, true, now);
             return;
         };
+        // A revision's row that an undo made another's, or one that is issued by now: the typing
+        // ends, and changes nothing.
+        if matches!(edit.field, SheetField::Rev | SheetField::Revision(..))
+            && !edit.starting
+            && (self.field_kept(&sheet, edit.field) != edit.kept
+                || self.field_locked(&sheet, edit.field))
+        {
+            return;
+        }
         // Undone or changed elsewhere while typing: shown as it is.
         if !waits(edit.field) && !edit.starting {
             let text = self.field_text(&sheet, &views, edit.field, edit.kept);

@@ -538,3 +538,56 @@ fn a_linked_revision_typed_on_the_sheet_changes_the_drawings() {
     assert_eq!(rows(&h, other), ["A Issued now"]);
     assert_eq!(h.state().drawing.editor.doc.issues().len(), 1);
 }
+
+#[test]
+fn a_revision_changed_under_the_typing_is_left_alone() {
+    let Some((mut h, id)) = app() else { return };
+    let issue = |rev: &str| drift_core::Issue {
+        rev: rev.into(),
+        description: format!("Issue {rev}"),
+        ..Default::default()
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let [a, b] = ["A", "B"].map(|r| ed.doc.add_issue(issue(r)));
+    for i in [a, b] {
+        ed.doc.put_issue_on(i, id, true);
+    }
+    ed.commit("Revisions");
+    ed.doc.begin();
+    ed.doc.move_issue(a, 1);
+    ed.commit("Reorder revisions");
+    h.run();
+    // Typing in B's row, which an undo makes A's again.
+    let pos = at(&h, SheetField::Revision(0, 1));
+    click(&mut h, pos);
+    assert!(h.state().drawing.view.field_edit.is_some());
+    h.state_mut().undo();
+    h.run();
+    h.event(Event::Text("X".into()));
+    h.run();
+    assert!(h.state().drawing.view.field_edit.is_none());
+    let read = |h: &Harness<'_, DriftApp>, i| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.issue(i).unwrap().description.clone()
+    };
+    assert_eq!(
+        (read(&h, a), read(&h, b)),
+        ("Issue A".into(), "Issue B".into())
+    );
+    // And one issued while it is open.
+    let pos = at(&h, SheetField::Revision(0, 1));
+    click(&mut h, pos);
+    let ed = &mut h.state_mut().drawing.editor;
+    let issued = drift_core::Issue {
+        issued: true,
+        ..issue("A")
+    };
+    ed.doc.begin();
+    ed.doc.set_issue(a, issued);
+    ed.commit("Mark issued");
+    h.run();
+    h.event(Event::Text("X".into()));
+    h.run();
+    assert_eq!(read(&h, a), "Issue A");
+}

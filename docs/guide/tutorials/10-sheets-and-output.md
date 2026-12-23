@@ -568,8 +568,7 @@ and the tool is put down.
 
 - **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
   latest revision and its date.
-- **Revision list:** the drawing's revisions, with the sheets each is on, then those that only a
-  sheet has.
+- **Revision list:** the revisions on the drawing's sheets, each with the sheets that have it.
 - **View list:** each view placed on a sheet, by its number.
 - **Typed table:** rows and columns of your own.
 

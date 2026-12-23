@@ -382,7 +382,7 @@ impl PaperTable {
 }
 
 /// Whether `s` is a date as Drift writes one, `2026-12-23`: these sort as text.
-fn is_iso_date(s: &str) -> bool {
+pub(crate) fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 10
         && b.iter().enumerate().all(|(i, c)| match i {
@@ -479,62 +479,57 @@ impl Document {
     }
 
     /// The revisions the listed sheets have, one of a kind (the same name, date and
-    /// description), each with the numbers of the sheets that have it. First the drawing's
-    /// own list in its order, those on no sheet too; then what only sheets have, by date if
-    /// every date of theirs is one Drift writes, else in the order they are met.
+    /// description), each with the numbers of the sheets that have it. Those of the drawing's
+    /// list are in its order. If every date is one Drift writes, what only sheets have goes
+    /// among them by date; else after them, in the order they are met.
     fn listed_revisions(&self) -> Vec<(crate::Revision, Vec<&str>)> {
+        /// One, the sheets that have it, and its place in the drawing's list.
+        type Met<'a> = (crate::Revision, Vec<&'a str>, Option<usize>);
         // (It is asked for every frame, so nothing here is looked for one by one.)
-        let mut on_listed = std::collections::BTreeSet::new();
-        let mut on_any = std::collections::BTreeSet::new();
-        for (_, s) in self.sheets() {
-            for id in s.revisions.iter().filter_map(|r| r.issue) {
-                on_any.insert(id);
-                if s.listed {
-                    on_listed.insert(id);
-                }
-            }
-        }
-        let mut out: Vec<(crate::Revision, Vec<&str>)> = Vec::new();
-        let mut entries = std::collections::HashMap::new();
+        let places: std::collections::HashMap<crate::IssueId, usize> =
+            self.issues().iter().map(|(id, _)| *id).zip(0..).collect();
+        let mut met: Vec<Met> = Vec::new();
         let mut seen = std::collections::HashMap::new();
-        for (id, i) in self.issues() {
-            let row = i.row(*id);
-            // (One only on sheets that aren't listed isn't either.)
-            if row.is_blank() || on_any.contains(id) && !on_listed.contains(id) {
-                continue;
-            }
-            entries.insert(*id, out.len());
-            seen.entry((&*i.rev, &*i.date, &*i.description))
-                .or_insert(out.len());
-            out.push((row, Vec::new()));
-        }
-        let from_list = out.len();
         for s in self.listed_sheets() {
             let number = s.fields.number.as_str();
             for r in s.revisions.iter().filter(|r| !r.is_blank()) {
-                // (Its own entry, or else one that reads the same.)
-                let at = match r.issue.and_then(|id| entries.get(&id)) {
-                    Some(at) => *at,
-                    None => *seen
-                        .entry((&*r.rev, &*r.date, &*r.description))
-                        .or_insert(out.len()),
-                };
-                match out.get_mut(at) {
-                    // (A sheet's rows are met together.)
-                    Some((_, on)) if on.last() == Some(&number) => {}
-                    Some((_, on)) => on.push(number),
-                    None => out.push((r.clone(), vec![number])),
+                let place = r.issue.and_then(|id| places.get(&id)).copied();
+                let at = *seen
+                    .entry((&r.rev, &r.date, &r.description))
+                    .or_insert(met.len());
+                match met.get_mut(at) {
+                    Some((_, on, first)) => {
+                        *first = match (*first, place) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        };
+                        // (A sheet's rows are met together.)
+                        if on.last() != Some(&number) {
+                            on.push(number);
+                        }
+                    }
+                    None => met.push((r.clone(), vec![number], place)),
                 }
             }
         }
-        let own = out.get_mut(from_list..).unwrap_or_default();
-        if own.iter().all(|(r, _)| is_iso_date(&r.date)) {
+        let dated = met.iter().all(|(r, ..)| is_iso_date(&r.date));
+        let (mut out, mut own): (Vec<Met>, Vec<Met>) =
+            met.into_iter().partition(|(_, _, place)| place.is_some());
+        out.sort_by_key(|(_, _, place)| *place);
+        if dated {
             own.sort_by(|a, b| a.0.date.cmp(&b.0.date));
         }
-        for (_, on) in &mut out {
-            on.retain(|n| !n.trim().is_empty());
+        for r in own {
+            let later = |(o, ..): &Met| dated && o.date > r.0.date;
+            let at = out.iter().position(later).unwrap_or(out.len());
+            out.insert(at, r);
         }
-        out
+        out.into_iter()
+            .map(|(r, mut on, _)| {
+                on.retain(|n| !n.trim().is_empty());
+                (r, on)
+            })
+            .collect()
     }
 }
 
@@ -671,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn a_revision_list_goes_by_the_drawings_list_first() {
+    fn a_revision_list_goes_by_the_drawings_list() {
         use crate::Issue;
         let mut doc = Document::new();
         let own = revision("0", "2025-01-01", "For comment");
@@ -691,14 +686,10 @@ mod tests {
         add("H", "2026-03-01", &[hidden]);
         add("N", "2026-04-01", &[]);
         let rows = doc.table_rows(TableSource::Revisions, &["rev", "sheets"]);
-        let want = [
-            ["B", "A-101, A-102"],
-            ["A", "A-102"],
-            ["N", ""],
-            ["0", "A-101"],
-        ];
+        // (The one on no sheet, and the one only on a sheet that isn't listed, aren't there.)
+        let want = [["0", "A-101"], ["B", "A-101, A-102"], ["A", "A-102"]];
         assert_eq!(rows, want);
-        assert_eq!(doc.table_row_count(TableSource::Revisions), 4);
+        assert_eq!(doc.table_row_count(TableSource::Revisions), 3);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! list.
 
 use super::*;
+use crate::tables::is_iso_date;
 use crate::{Issue, IssueId, Revision};
 
 impl Document {
@@ -113,7 +114,7 @@ impl Document {
     }
 
     /// Make the sheets' own revisions the drawing's: rows that read the same on several
-    /// sheets become one entry. What every sheet prints stays as it is, so a row whose entry
+    /// sheets become one entry. Every sheet's revision table stays as it is, so a row whose entry
     /// would have to stand elsewhere in the table is left the sheet's own. Returns how many
     /// rows were linked.
     pub fn collect_revisions(&mut self) -> usize {
@@ -146,11 +147,19 @@ impl Document {
                 } else if self.issues.iter().any(same) {
                     continue;
                 } else {
+                    // Anywhere in between keeps this sheet's order: by its date where every date
+                    // there says, else last.
                     let entry = Issue::of(row);
+                    let dated = between.iter().all(|(_, x)| is_iso_date(&x.date));
+                    let later = |(_, x): &(IssueId, Issue)| x.date > entry.date;
+                    let at = match between.iter().position(later) {
+                        Some(k) if dated && is_iso_date(&entry.date) => cursor + k,
+                        _ => cursor + between.len(),
+                    };
                     let issue = IssueId(self.next_drafting());
                     self.touch_key(Key::Issues);
-                    self.issues.insert(cursor, (issue, entry));
-                    (cursor, issue)
+                    self.issues.insert(at, (issue, entry));
+                    (at, issue)
                 };
                 cursor = at + 1;
                 sheet.revisions[k].issue = Some(issue);
@@ -390,6 +399,25 @@ mod tests {
         assert!(last[0].is_some() && last[1].is_none(), "{last:?}");
         assert_eq!(linked, 7);
         assert_eq!(doc.collect_revisions(), 0, "nothing more to collect");
+        // The list goes by date where a sheet's order leaves it open.
+        let mut dated = Document::new();
+        let on = sheets(&mut dated, 3);
+        let row = |rev: &str, month: u32| Revision {
+            date: format!("2026-{month:02}-01"),
+            ..own(rev, "x")
+        };
+        give(&mut dated, on[0], vec![row("A", 1), row("B", 2)]);
+        give(&mut dated, on[1], vec![row("A", 1), row("D", 4)]);
+        give(&mut dated, on[2], vec![row("C", 3)]);
+        let printed = |doc: &Document| {
+            let keys = ["rev", "date", "description", "by", "sheets"];
+            doc.table_rows(crate::TableSource::Revisions, &keys)
+        };
+        let was = printed(&dated);
+        dated.collect_revisions();
+        let list: String = dated.issues().iter().map(|(_, i)| i.rev.as_str()).collect();
+        assert_eq!(list, "ABCD");
+        assert_eq!(printed(&dated), was);
         // A row above one linked to the list's first entry can't be a later entry's.
         let second = doc.issues()[1].1.clone();
         let first_row = doc.issues()[0].1.row(doc.issues()[0].0);

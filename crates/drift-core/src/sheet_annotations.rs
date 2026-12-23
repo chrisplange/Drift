@@ -1569,8 +1569,16 @@ mod tests {
                 .unwrap()
         });
         assert_eq!(order(&f), [second, line, fill, note, top]);
-        // A note at the back: a new fill goes under it.
+        // A note at the back: a new fill goes under it, and stays under the rest when that
+        // note goes.
         set(&mut f, vec![note, second, line, fill, top]);
+        let under = f.step(|doc| {
+            doc.add_sheet_annotation(sheet, region(V(60.0, 0.0)))
+                .unwrap()
+        });
+        f.step(|doc| doc.remove_sheet_annotation(sheet, note));
+        assert_eq!(order(&f), [under, second, line, fill, top]);
+        assert!(f.history.undo(&mut f.doc) && f.history.undo(&mut f.doc));
         let third = f.step(|doc| {
             doc.add_sheet_annotation(sheet, region(V(40.0, 0.0)))
                 .unwrap()

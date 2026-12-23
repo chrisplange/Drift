@@ -2863,6 +2863,7 @@ impl DriftApp {
         let drawing = self.drawing.view.paper_draw.is_some();
         // Whether the pointer was the views' this frame: nothing ahead of them took it.
         let mut on_views = false;
+        let mut on_item = false;
         if self.sheet_grab_input(ui, &response, rect, id)
             || self.detail_draft_input(ui, &response, rect, id, &sheet, &views)
             || self.paper_draw_input(ui, &response, rect, id, &sheet, &views)
@@ -2892,8 +2893,10 @@ impl DriftApp {
             || self.paper_grip_input(ui, &response, rect, &sheet, &views)
         {
             self.drawing.view.sheet_anno_hover = None;
-        } else if !self.sheet_annotation_input(ui, &response, id, &layouts)
-            && !self.callout_input(ui, &response, rect, id, &sheet, &views)
+        } else if !{
+            on_item = self.sheet_annotation_input(ui, &response, id, &layouts);
+            on_item
+        } && !self.callout_input(ui, &response, rect, id, &sheet, &views)
             && !self.sheet_field_input(ui, &response, rect, id, &sheet, &views)
         {
             on_views = true;
@@ -2916,6 +2919,7 @@ impl DriftApp {
             let view = &self.drawing.view;
             // (A fill is picked all over: what is under it can still be entered.)
             let on_fill = Self::sheet_annotation_at(&layouts, pos)
+                .filter(|_| on_item)
                 .and_then(|a| sheet.annotations.get(&a))
                 .is_some_and(|a| matches!(a, drift_core::SheetAnnotation::Region { .. }));
             if !taken

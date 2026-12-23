@@ -22,6 +22,8 @@ use crate::*;
 
 /// How near the pointer (screen points) a point on the paper takes it.
 const SNAP_REACH: f32 = 10.0;
+/// How far (screen points) the pointer may stray in a click.
+const CLICK_REACH: f32 = 6.0;
 /// How near the pointer a picked line's grip is taken hold of.
 const GRIP_REACH: f32 = 7.0;
 /// The steps Shift holds a line's direction to.
@@ -150,8 +152,9 @@ pub(crate) struct PaperDraw {
     /// The last click was the first on the tool with nothing begun: a second right after
     /// it, on a view, is a double-click that enters the view.
     pub fresh: bool,
-    /// A fill's rectangle is being dragged out from its one point.
-    pub boxed: bool,
+    /// A fill's rectangle is being dragged out from its one point: where on screen the
+    /// button went down.
+    pub boxed: Option<egui::Pos2>,
 }
 
 impl PaperDraw {
@@ -164,7 +167,7 @@ impl PaperDraw {
     fn can_finish(&self) -> bool {
         match self.kind {
             PaperTool::Line => self.points.len() >= 2,
-            PaperTool::Fill => !self.boxed && self.points.len() >= 3,
+            PaperTool::Fill => self.boxed.is_none() && self.points.len() >= 3,
             PaperTool::Rectangle | PaperTool::Circle | PaperTool::Arc => false,
         }
     }
@@ -178,7 +181,7 @@ impl PaperDraw {
             hover: None,
             anticlockwise: None,
             fresh: false,
-            boxed: false,
+            boxed: None,
         }
     }
 
@@ -199,7 +202,7 @@ impl PaperDraw {
             (PaperTool::Rectangle, [a]) if a.x != at.x && a.y != at.y => {
                 PaperShape::rectangle(*a, at)
             }
-            (PaperTool::Fill, [a]) if self.boxed && a.x != at.x && a.y != at.y => {
+            (PaperTool::Fill, [a]) if self.boxed.is_some() && a.x != at.x && a.y != at.y => {
                 PaperShape::rectangle(*a, at)
             }
             (PaperTool::Fill, [_, _, ..]) => {
@@ -249,7 +252,7 @@ impl PaperDraw {
             (PaperTool::Fill, 0) => {
                 "Fill: drag a rectangle, or click corners · H: hatch · Esc for Select"
             }
-            (PaperTool::Fill, _) if self.boxed => {
+            (PaperTool::Fill, _) if self.boxed.is_some() => {
                 "Let go at the opposite corner · Shift: a square · Esc cancels"
             }
             (PaperTool::Fill, _) => "Click the next corner, or the start to close · Esc cancels",
@@ -466,7 +469,7 @@ impl DriftApp {
             hover: None,
             anticlockwise: None,
             fresh: false,
-            boxed: false,
+            boxed: None,
         });
     }
 
@@ -488,7 +491,7 @@ impl DriftApp {
             Some(d) if !d.points.is_empty() => {
                 d.points.clear();
                 d.anticlockwise = None;
-                d.boxed = false;
+                d.boxed = None;
                 true
             }
             _ => false,
@@ -594,21 +597,23 @@ impl DriftApp {
         if draft.kind == PaperTool::Fill
             && draft.points.is_empty()
             && response.drag_started_by(PointerButton::Primary)
-            && let Some(from) = ui.input(|i| i.pointer.press_origin())
+            && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
-            let from = map.to_world(from);
+            let from = map.to_world(press);
             let corner = if alt {
                 from
             } else {
                 snapped(&snap_points(sheet, views, None), from, reach).0
             };
             draft.points.push(corner);
-            draft.boxed = true;
+            draft.boxed = Some(press);
         }
         // Shift holds a line to 45° steps and a rectangle square; else the point snaps to
         // what is on the paper (Alt: exactly where the pointer is).
         let held = match (draft.kind, &draft.points[..]) {
-            (PaperTool::Fill, [corner]) if shift && draft.boxed => Some(square_from(*corner, raw)),
+            (PaperTool::Fill, [corner]) if shift && draft.boxed.is_some() => {
+                Some(square_from(*corner, raw))
+            }
             (PaperTool::Line | PaperTool::Fill, [.., last]) if shift => Some(on_step(*last, raw)),
             (PaperTool::Rectangle, [corner]) if shift => Some(square_from(*corner, raw)),
             _ => None,
@@ -642,7 +647,13 @@ impl DriftApp {
             return true;
         }
         if draft.kind == PaperTool::Fill && response.drag_stopped_by(PointerButton::Primary) {
-            if draft.boxed {
+            if let Some(press) = draft.boxed {
+                // A slow click, let go where it went down: its first corner.
+                if press.distance(pos) <= CLICK_REACH {
+                    draft.boxed = None;
+                    self.drawing.view.paper_draw = Some(draft);
+                    return true;
+                }
                 // (One with no size is let go of.)
                 match draft.shape_with(at) {
                     Some(shape) => self.add_paper_line(&draft, shape),
@@ -1039,7 +1050,7 @@ mod tests {
             hover: None,
             anticlockwise: None,
             fresh: false,
-            boxed: false,
+            boxed: None,
         }
     }
 

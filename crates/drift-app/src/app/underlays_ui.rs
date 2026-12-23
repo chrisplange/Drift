@@ -234,7 +234,9 @@ impl DriftApp {
             });
             if u.layer.is_some() {
                 theme::row(ui, "Order", |ui| {
-                    self.arrange_icons(ui);
+                    // (With a sheet shown Arrange is for what is on it.)
+                    let model = !self.drawing.view.sheet_preview;
+                    ui.add_enabled_ui(model, |ui| self.arrange_icons(ui));
                 });
             }
         }

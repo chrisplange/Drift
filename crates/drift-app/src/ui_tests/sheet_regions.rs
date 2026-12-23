@@ -524,6 +524,21 @@ fn a_picked_region_is_styled_in_the_inspector() {
             |i| matches!(&i.prim, Prim::Polyline { points, closed: true } if points.len() == 4)
         )
     );
+    // Its weight, too: the page has it.
+    let label = control(&h, "Weight");
+    let weights: Vec<egui::Rect> = h
+        .query_all_by_role(Role::ComboBox)
+        .map(|n| n.rect())
+        .filter(|r| r.top() > tick.bottom() && r.left() > label.left())
+        .collect();
+    click(&mut h, weights[0].center());
+    h.get_by_label("0.70 mm").click();
+    h.run();
+    h.run();
+    assert_eq!(depth(&h), before + 5);
+    let d = page(&mut h);
+    assert!(d.items.iter().any(|i| (i.pen.width - 0.7).abs() < 1e-9
+        && matches!(&i.prim, Prim::Polyline { closed: true, .. })));
     // Both: they change together, and each hatch starts where it did.
     pick(&mut h, &ids[..2]);
     let before = depth(&h);
@@ -639,4 +654,95 @@ fn a_real_size_pattern_reads_at_the_drawing_scale() {
     assert!((scale(&with("BRICK-RUNNING", &lines)) - 0.02).abs() < 1e-12);
     // One at paper size is as it is.
     assert_eq!(scale(&style_on_paper(&FillStyle::default(), 50.0)), 1.0);
+}
+
+#[test]
+fn a_slow_click_with_fill_is_its_first_corner() {
+    let Some((mut h, p)) = on_sheet(|_| {}) else {
+        return;
+    };
+    // (egui takes a press held this long for a drag, though it hasn't moved.)
+    h.ctx
+        .options_mut(|o| o.input_options.max_click_duration = 0.1);
+    h.key_press(Key::H);
+    h.run();
+    let at = on_paper(&h, V(20.0, 20.0));
+    h.hover_at(at);
+    h.run();
+    button(&h, at, true);
+    for _ in 0..4 {
+        h.run();
+    }
+    h.hover_at(at + egui::vec2(1.0, 1.0));
+    h.run();
+    button(&h, at + egui::vec2(1.0, 1.0), false);
+    h.run();
+    assert!(regions(&h, &p).is_empty(), "no sliver");
+    let draft = h.state().drawing.view.paper_draw.clone().unwrap();
+    assert_eq!((draft.points.len(), draft.boxed), (1, None));
+}
+
+#[test]
+fn a_fill_is_squared_finished_and_reshaped_as_a_line_is() {
+    let Some((mut h, p)) = on_sheet(|_| {}) else {
+        return;
+    };
+    h.key_press(Key::H);
+    h.run();
+    for c in [V(20.0, 20.0), V(60.0, 20.0), V(60.0, 50.0)] {
+        click_paper(&mut h, c);
+    }
+    // A right-click finishes it.
+    let at = on_paper(&h, V(40.0, 70.0));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: EguiModifiers::NONE,
+        });
+        h.run();
+    }
+    let all = regions(&h, &p);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0.grips().len(), 3);
+    // Its corner dragged by the grip, one step.
+    h.key_press(Key::Escape);
+    h.run();
+    let before = depth(&h);
+    drag_paper(&mut h, V(60.0, 50.0), V(60.0, 80.0), false);
+    let corners = regions(&h, &p)[0].0.grips();
+    assert!(corners[2].distance(V(60.0, 80.0)) < 0.5, "{corners:?}");
+    assert_eq!(depth(&h), before + 1);
+    let label = h.state().drawing.editor.history.undo_label();
+    assert_eq!(label, Some("Edit sheet fill"));
+}
+
+#[test]
+fn arrange_waits_while_a_sheet_note_is_typed() {
+    let mut line = None;
+    let Some((mut h, p)) = on_sheet(|p| {
+        let shape = PaperShape::line(V(20.0, 20.0), V(60.0, 20.0));
+        line = Some(put(p, SheetAnnotation::line(shape, PaperPen::default())));
+    }) else {
+        return;
+    };
+    let before = depth(&h);
+    h.key_press(Key::N);
+    h.run();
+    click_paper(&mut h, V(40.0, 40.0));
+    h.run();
+    assert!(h.state().typing_sheet_note());
+    arrange_key(&mut h, Key::OpenBracket, false);
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    // Left empty, the note is gone with its step, and nothing was arranged.
+    let sheet = h.state().drawing.editor.doc.sheet(p.sheet).unwrap();
+    assert_eq!(
+        sheet.annotations.keys().copied().collect::<Vec<_>>(),
+        [line.unwrap()]
+    );
+    assert!(sheet.order.is_empty());
+    assert_eq!(depth(&h), before);
 }

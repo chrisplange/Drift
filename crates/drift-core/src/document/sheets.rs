@@ -316,6 +316,11 @@ impl Document {
         self.validate_sheet_annotation(&s, &a)?;
         let id = SheetAnnotationId(self.next_drafting());
         s.annotations.insert(id, Self::kept(a));
+        // (Arranged already: it is given its place among them now, so taking another away
+        // later moves nothing.)
+        if !s.order.is_empty() {
+            s.order = s.drawing_order();
+        }
         self.set_sheet(sheet, s);
         Ok(id)
     }

@@ -293,7 +293,11 @@ pub fn region_of(shape: &PaperShape) -> Option<drift_geom::regions::Region> {
         PaperShape::Arc { .. } => return None,
     };
     let sources = (0..edges.len()).collect();
-    Some(Region::from_loops(Loop { edges, sources }, Vec::new()))
+    let mut region = Region::from_loops(Loop { edges, sources }, Vec::new());
+    // (One that crosses itself can come to no area at all, and its centroid to anywhere:
+    // it is filled about its middle.)
+    region.centroid = region.bounds.center();
+    Some(region)
 }
 
 /// A line on a sheet laid out on a map of the paper: its outline as straight pieces, and

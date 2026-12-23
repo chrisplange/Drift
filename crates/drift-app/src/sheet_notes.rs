@@ -1136,6 +1136,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_bow_tie_with_no_net_area_is_filled() {
+        use drift_core::{FillStyle, PaperShape};
+        let mut p = plan();
+        // Two triangles wound opposite ways: their areas cancel to rounding noise.
+        let (a, b) = (V(20.1, 30.7), V(71.3, 62.9));
+        let points = vec![a, b, V(b.x, a.y), V(a.x, b.y)];
+        let shape = PaperShape::Polyline {
+            points,
+            closed: true,
+        };
+        let tie = SheetAnnotation::Region {
+            shape,
+            fill: FillStyle::solid(),
+            outline: None,
+        };
+        p.ed.doc.add_sheet_annotation(p.sheet, tie).unwrap();
+        let d = p.page(p.sheet);
+        let area: f64 = d
+            .items
+            .iter()
+            .filter(|i| i.layer == "ANNOTATIONS")
+            .filter_map(|i| match &i.prim {
+                Prim::Fill { triangles, .. } => Some(triangles),
+                _ => None,
+            })
+            .flatten()
+            .map(|[a, b, c]| (*b - *a).perp_dot(*c - *a).abs() / 2.0)
+            .sum();
+        let want = (b.x - a.x) * (b.y - a.y) / 2.0;
+        assert!((area - want).abs() < 0.01, "{area} of {want}");
+    }
+
+    #[test]
     fn a_sheet_without_regions_prints_as_before() {
         // Lines first whatever their ids, then notes and dimensions in the order they were
         // made.

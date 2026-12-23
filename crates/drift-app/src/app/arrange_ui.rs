@@ -30,10 +30,12 @@ impl DriftApp {
         }
     }
 
-    /// Whether something on the sheet shown is held by the pointer: a step may be open.
+    /// Whether something on the sheet shown is held by the pointer, or a note there is being
+    /// typed: a step may be open, or be one that the end of the typing takes back.
     fn held_on_sheet(&self) -> bool {
         let v = &self.drawing.view;
-        v.sheet_anno_drag.is_some()
+        self.typing_sheet_note()
+            || v.sheet_anno_drag.is_some()
             || v.view_drag.is_some()
             || v.view_box.is_some()
             || v.sheet_leader_drag.is_some()

@@ -2,15 +2,15 @@
 //! laundry and utility items in US sizes.
 //!
 //! Every block is generated from its dimensions: one function per family takes that
-//! family's sizes (`swing_door(width, wall, swing)`, `dishwasher(width, depth)`, …) and
+//! family's sizes (`swing_door(width, wall, swing)`, `toilet(width, depth)`, …) and
 //! each category lists its standard types as a table of those sizes. Nothing is entered per
-//! size. Names are "Family – Type" (`Door – Single Swing – 36"`, `Range – 30"`);
+//! size. Names are "Family – Type" (`Door – Single Swing – 36"`, `Washer – 27"`);
 //! every type of a family shares its base point, so swapping one type for another keeps the
 //! placement.
 //!
 //! Furniture and lighting families are parametric blocks (#610, [`par`]): one block for a
 //! family, its sizes the block's types, and any other size a value typed on a copy. The
-//! other categories are still one plain block for each size, but for the cabinets:
+//! other categories are still one plain block for each size, but for the kitchen's:
 //! parametric blocks with doors, drawn in Drift ([`cabinets`]).
 //!
 //! Conventions (block coordinates, in inches here, millimetres in the block):
@@ -623,7 +623,7 @@ mod tests {
             // Every fill finds its area among the block's curves.
             if !fills.is_empty() {
                 let areas = crate::blocks::ItemAreas::of(items);
-                for f in fills {
+                for f in fills.iter().filter(|f| !f.hidden) {
                     assert!(
                         areas.at(f).is_some(),
                         "{name}: fill at {:?} finds no area",
@@ -810,7 +810,7 @@ mod tests {
                 .1
                 .push((shape, pen.to_owned()));
         }
-        assert_eq!(before.len(), 25);
+        assert_eq!(before.len(), 23);
         let pen = |i: &drift_core::BlockItem| format!("{:?}|{:?}", i.style, i.appearance);
         // Every point of `from` lies on some curve of `onto` with its pen.
         let covered = |from: &[(Shape, String)], onto: &[(Shape, String)]| -> Option<String> {
@@ -964,17 +964,14 @@ mod tests {
             }
         }
         // Furniture and lighting are all parametric, but for the dining and task chairs,
-        // real chairs of one size; so are cabinets with doors, and nothing else is yet.
+        // real chairs of one size; so are kitchen cabinets and appliances, and nothing else is yet.
         for e in all() {
             assert_eq!(
                 e.block.is_parametric(),
                 matches!(e.category, Category::Furniture | Category::Lighting)
                     && e.name != "Chair – Dining"
                     && e.name != "Chair – Task"
-                    || matches!(
-                        e.family,
-                        "Base Cabinet" | "Wall Cabinet" | "Tall Cabinet" | "Sink Base"
-                    ),
+                    || (e.category == Category::Kitchen && e.family != "Island"),
                 "{}",
                 e.name
             );

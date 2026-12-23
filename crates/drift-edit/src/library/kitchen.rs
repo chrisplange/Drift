@@ -1,20 +1,7 @@
-//! Kitchen cabinets and appliances in plan. Each is based at its back-left corner on the
-//! wall and reaches down into the room; islands are based at their centre. Cabinets
-//! with doors are in [`super::cabinets`].
+//! Kitchen islands in plan, based at their centre. Cabinets and appliances are in
+//! [`super::cabinets`].
 
 use super::{Category, Entry, Pen, Sketch, inches};
-
-/// How far a countertop runs past the cabinet fronts.
-const OVERHANG: f64 = 1.5;
-/// The standard depth.
-const BASE_DEPTH: f64 = 24.0;
-
-/// A countertop `width` × `depth` (front edge included) with its light fill, at `x0`.
-fn counter(s: &mut Sketch, x0: f64, width: f64, depth: f64) {
-    s.pen(Pen::Normal);
-    s.rect(x0, -depth, x0 + width, 0.0);
-    s.fill((x0 + 0.5, -depth + 0.5));
-}
 
 /// A sink in a counter: its rim, one or two bowls, and the faucet behind. `cx` is the
 /// middle of the sink, `back` how far its rim sits from the counter's back edge.
@@ -33,47 +20,6 @@ fn sink(s: &mut Sketch, cx: f64, back: f64, width: f64, depth: f64, bowls: usize
         s.circle((bx + bowl / 2.0, (y0 + y1) / 2.0), 1.0);
     }
     s.circle((cx, y1 + back / 2.0), 0.75);
-}
-
-/// A dishwasher under the counter: the counter, and the machine below it hidden.
-pub fn dishwasher(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
-    counter(&mut s, 0.0, width, depth + OVERHANG);
-    s.pen(Pen::Hidden);
-    s.rect(1.0, -depth + 1.0, width - 1.0, -1.0);
-    s.fill((width / 2.0, -depth / 2.0));
-    s
-}
-
-/// A free-standing or slide-in range: the backguard and four or six burners.
-pub fn range(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
-    s.rect(0.0, -depth, width, 0.0);
-    s.line((0.0, -3.0), (width, -3.0));
-    s.pen(Pen::Thin);
-    let cols = if width >= 36.0 { 3 } else { 2 };
-    let pitch = width / cols as f64;
-    for c in 0..cols {
-        let x = pitch * (c as f64 + 0.5);
-        for (row, y) in [-9.0, -19.5].into_iter().enumerate() {
-            let r: f64 = if (c + row) % 2 == 0 { 4.5 } else { 3.5 };
-            s.circle((x, y), r.min(pitch / 2.0 - 1.0));
-        }
-    }
-    s
-}
-
-/// A refrigerator: the cabinet, and its doors (French doors from 36") 2" in front.
-pub fn refrigerator(width: f64, depth: f64) -> Sketch {
-    let mut s = Sketch::new();
-    let body = depth - 2.0;
-    s.rect(0.0, -body, width, 0.0);
-    // The doors, open at the back: the cabinet's front is their edge there (#354).
-    s.polyline(&[(0.0, -body), (0.0, -depth), (width, -depth), (width, -body)]);
-    if width >= 36.0 {
-        s.line((width / 2.0, -depth), (width / 2.0, -body));
-    }
-    s
 }
 
 /// An island `width` × `depth`, centred: cabinets along the back, and the seating
@@ -98,25 +44,6 @@ pub fn island(width: f64, depth: f64, overhang: f64, bowls: usize) -> Sketch {
 pub fn entries() -> Vec<Entry> {
     let c = Category::Kitchen;
     let mut v = super::cabinets::entries();
-    v.push(Entry::new(
-        c,
-        "Dishwasher",
-        inches(24.0),
-        (24.0, BASE_DEPTH),
-        dishwasher(24.0, BASE_DEPTH),
-    ));
-    for w in [30.0, 36.0] {
-        v.push(Entry::new(c, "Range", inches(w), (w, 26.0), range(w, 26.0)));
-    }
-    for w in [30.0, 36.0] {
-        v.push(Entry::new(
-            c,
-            "Refrigerator",
-            inches(w),
-            (w, 30.0),
-            refrigerator(w, 30.0),
-        ));
-    }
     for (w, d, over, bowls) in [
         (48.0, 36.0, 12.0, 0),
         (72.0, 36.0, 12.0, 0),

@@ -40,8 +40,8 @@ place coffee "Coffee table" at 1.7 m,2.4 m angle 90
 place sink "Sink base double door" against kitchen.south centred
 place dw "Dishwasher" right of sink
 place base1 "Base cabinet single door" left of sink with Width = 24 in
-place stove "Range 30" against kitchen.north offset 1690 mm from kitchen.nw
+place stove "Range 4 burners" against kitchen.north offset 1690 mm from kitchen.nw
 place base2 "Base cabinet single door" left of stove with Width = 18 in
 place base3 "Base cabinet single door" right of stove with Width = 15 in
-place fridge "Refrigerator 30" right of base3
+place fridge "Refrigerator" right of base3
 place dine "Dining table 4 seats 48 x 30" at 7.1 m,2.5 m

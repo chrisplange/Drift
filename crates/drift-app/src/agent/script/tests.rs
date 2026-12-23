@@ -2107,6 +2107,15 @@ fn library_names_find_what_they_say() {
         ("Bed – Queen", false, "Bed – Queen"),
         ("Sink base double door", false, "Sink Base – Double Door"),
         ("sink base", false, "Sink Base – Single Door"),
+        ("range", false, "Range – 4 Burners"),
+        ("Range 6 burners", true, "Range – 6 Burners"),
+        ("refrigerator", true, "Refrigerator – Single Door"),
+        (
+            "French door refrigerator",
+            false,
+            "Refrigerator – French Door",
+        ),
+        ("dishwasher", false, "Dishwasher – Built-In"),
         ("Base cabinets", false, "Base Cabinet – Single Door"),
         (
             "double door wall cabinet",
@@ -2197,8 +2206,8 @@ fn a_piece_against_a_wall_faces_the_room() {
             &format!(
                 "room r 5 m x 4 m at 0,0{walls} fixed\nplace n \"Sofa 210\" against r.north centred\n\
                  place e \"Vanity 24\" against r.east offset 300 from r.se\n\
-                 place w \"Range 30\" against r.west offset 400 from r.nw\n\
-                 place o \"Refrigerator 30\" against r.south offset 500 from r.sw"
+                 place w \"Range\" against r.west offset 400 from r.nw\n\
+                 place o \"Refrigerator\" against r.south offset 500 from r.sw with Open = no"
             ),
         );
         assert_eq!(warnings(&v), Vec::<String>::new(), "{walls}");
@@ -2253,7 +2262,7 @@ fn pieces_go_beside_one_another() {
             &format!(
                 "room k 5 m x 5 m at 0,0 walls 200 fixed\nplace sink \"Sink base double door\" against k.{wall} with Open = no\n\
                  place dw \"Dishwasher\" right of sink\nplace b \"Base cabinet\" left of sink mirror with Width = 24 in, Open = no\n\
-                 place f \"Refrigerator 30\" right of dw gap 50"
+                 place f \"Refrigerator\" right of dw gap 50 with Open = no"
             ),
         );
         assert_eq!(warnings(&v), Vec::<String>::new(), "{wall}");

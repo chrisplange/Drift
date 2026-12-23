@@ -33,7 +33,8 @@ Open the **Blocks** panel (the cube icon, at the end of the panel tabs). Under *
 pick a category: **Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**, or **Laundry
 and utility**. Each family (**Door – Single Swing**, **Base Cabinet**, **Bed**…) shows its
 standard US sizes as tiles. A **Base Cabinet**, **Wall Cabinet**, **Tall Cabinet** or **Sink Base** is a **Single Door** or a
-**Double Door** instead, and takes any size. The search field at the top searches every category: try `queen` or
+**Double Door** instead, and takes any size. So do a **Dishwasher**, a **Range** (4 or 6
+burners) and a **Refrigerator** (one door, or French doors). The search field at the top searches every category: try `queen` or
 `36 door`.
 
 Nothing is added to the drawing until you use it. **Add all** adds every block shown without placing them.
@@ -42,14 +43,15 @@ The blocks are drawn to real sizes and clearances in plan, legible at 1/4" = 1'-
 Swings, glass and bedding are thin lines; wall cabinets and door heads are hidden lines;
 countertops and vanity tops have a light fill.
 
-A cabinet or sink base has its own values in the **Inspector**, under **Values**:
+A cabinet or appliance has its own values in the **Inspector**, under **Values**:
 
 | Value | What it does |
 |---|---|
 | **Width**, **Depth** | The cabinet's size: up to 48" wide with one door, 72" with two |
-| **Swing** | How far the doors open, 0° to 170° |
+| **Swing** | How far the doors open, 0° to 170° (a dishwasher's and a range's drop down instead) |
 | **Open** | Ticked, the doors stand open; unticked, they are shut |
 | **Knob** | Ticked, the doors have knobs |
+| **Handle** | The same, for a refrigerator, dishwasher or range |
 | **TwoBowls** | A sink base only: ticked, two bowls; unticked, one |
 
 ## 3. Place copies

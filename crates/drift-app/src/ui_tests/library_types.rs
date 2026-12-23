@@ -474,3 +474,46 @@ fn a_sink_base_has_one_bowl_or_two() {
     assert_eq!(circles(&h), 3);
     save_png("drift_sink_base.png", &mut h);
 }
+
+/// An appliance is placed from its tile: a dishwasher shut, with a box to drop its door; a
+/// refrigerator with its doors open.
+#[test]
+fn an_appliances_door_opens_by_its_box() {
+    for (tile, open, shown) in [
+        ("Dishwasher – Built-In", "drift_dishwasher.png", [16, 19]),
+        ("Range – 4 Burners", "drift_range.png", [17, 20]),
+        (
+            "Refrigerator – French Door",
+            "drift_refrigerator.png",
+            [30, 28],
+        ),
+    ] {
+        let Some(mut h) = harness() else { return };
+        h.state_mut().show_panel(Panel::Blocks);
+        h.state_mut().library_category = Some(Category::Kitchen);
+        h.run();
+        h.get_by_label(tile).scroll_to_me();
+        h.run();
+        h.run();
+        h.get_by_label(tile).click();
+        h.run();
+        click_world(&mut h, DVec2::ZERO);
+        h.key_press(Key::Escape);
+        h.run();
+        let copy = h.state().drawing.editor.doc.instances().next().unwrap().0;
+        h.state_mut().drawing.editor.selected_instances = [copy].into();
+        h.state_mut().show_panel(Panel::Inspector);
+        h.run();
+        let shows = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.doc.instance_shown(copy);
+        assert_eq!(shows(&h).len(), shown[0], "{tile}");
+        h.get_by_role_and_label(Role::CheckBox, "Open").click();
+        h.run();
+        h.run();
+        assert_eq!(shows(&h).len(), shown[1], "{tile}");
+        let bounds = h.state().fit_bounds();
+        h.state_mut().drawing.view.fit_target = Some(bounds);
+        h.run();
+        h.run();
+        save_png(open, &mut h);
+    }
+}

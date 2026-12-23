@@ -1005,6 +1005,7 @@ impl DriftApp {
                     None,
                     Some(C::Save),
                     Some(C::SaveAs),
+                    Some(C::CloseDrawing),
                     None,
                     Some(C::DrawingSettings),
                     Some(C::SheetSetup),

@@ -6,8 +6,10 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Files
 - New / Open / Save / Save as for `.drift` drawings. `crates/drift-app/src/commands.rs`
+- Several drawings open at once, as tabs over the canvas (shown once more than one is open). New and Open make a tab; a new drawing nothing has been done to gives its place instead. Each drawing keeps its own undo history, picks and view. Click a tab or press Ctrl+Tab / Ctrl+Shift+Tab to switch (a switch cancels the tool in hand), drag to reorder, + for a new drawing. Close with the tab's ×, a middle click or Ctrl+W (Close drawing); right-click for Close the others. Closing a drawing with unsaved changes asks first, and closing the window asks about each such drawing in turn. A file that is already open comes to the front instead of opening twice. `crates/drift-app/src/app/drawings.rs`
 - Versioned `.drift` format with test fixtures. `crates/drift-core/src/document/mod.rs`
 - Crash recovery of unsaved work. `crates/drift-app/src/app/recovery.rs`
+- Every open drawing is autosaved to a session file of its own, written only when that drawing changed. The next start brings back the drawing that was in front and every drawing with unsaved changes, each in its tab; saved drawings in other tabs are not reopened, and their files are in Open recent. Drawings with unsaved changes left by another Drift window are offered, to open as tabs or delete. `crates/drift-app/src/app/session.rs`
 - Start panel with an example drawing. `crates/drift-app/src/app/start_ui.rs`
 - Import DXF. `crates/drift-io/src/dxf_import.rs`
 - Import DWG (read via acadrust). `crates/drift-io/src/dwg_import.rs`

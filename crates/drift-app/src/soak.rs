@@ -141,7 +141,9 @@ impl DriftApp {
             return;
         }
         if entities > MAX_ENTITIES {
-            self.perform(crate::Pending::New);
+            // (Closed without asking: the only drawing leaves a new, empty one. New would
+            // open a tab beside it, and the scribbles would pile up.)
+            self.perform(crate::Pending::Close(self.drawing.id));
         }
         if soak.minimised > 0 {
             soak.minimised -= 1;

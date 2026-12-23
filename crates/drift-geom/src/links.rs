@@ -77,6 +77,12 @@ pub fn in_place(doc: &Document, made: GuideMade, ends: [DVec2; 2], exact: bool) 
     })
 }
 
+/// Whether an end of the guide `made` is held by geometry on a locked layer that shares it.
+pub fn is_blocked(doc: &Document, made: GuideMade) -> bool {
+    let locked = locked_points(doc);
+    locked.contains(&made.a) || locked.contains(&made.b)
+}
+
 fn same_bits(a: DVec2, b: DVec2) -> bool {
     [a.x.to_bits(), a.y.to_bits()] == [b.x.to_bits(), b.y.to_bits()]
 }

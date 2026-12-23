@@ -1319,13 +1319,21 @@ pub fn parts_cut_at(
         }
     }
     for part in &mut parts {
-        let points_of = |id: &EntityId| doc.get(*id).into_iter().flat_map(|e| e.kind.points());
-        let mut all: std::collections::BTreeSet<EntityId> = part.touched.iter().copied().collect();
-        all.extend(part.touched.iter().flat_map(points_of));
-        let holding = all.iter().filter_map(|p| held_by.get(p)).flatten();
-        let holding: Vec<EntityId> = holding.copied().collect();
-        all.extend(holding.iter().flat_map(points_of));
-        all.extend(holding);
+        // (Cut points alone: an offset's arc has its source's own centre, which is another
+        // part's.)
+        let points_of = |id: &EntityId| {
+            let points = doc.get(*id).into_iter().flat_map(|e| e.kind.points());
+            points.filter(|p| cut.contains(p))
+        };
+        // (Whatever holds a cut point holds it wherever it is reached from.)
+        let mut all: std::collections::BTreeSet<EntityId> = Default::default();
+        let mut ask = std::mem::take(&mut part.touched);
+        while let Some(id) = ask.pop() {
+            if all.insert(id) {
+                ask.extend(points_of(&id));
+                ask.extend(held_by.get(&id).into_iter().flatten());
+            }
+        }
         part.touched = all.into_iter().collect();
     }
     parts

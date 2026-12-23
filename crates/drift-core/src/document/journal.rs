@@ -524,10 +524,31 @@ impl Document {
         Some(out)
     }
 
+    /// The relations and dimensions the open transaction added or changed (sorted).
+    pub fn constraints_touched_in_transaction(&self) -> Vec<ConstraintId> {
+        let keys = self.journal.iter().flat_map(|j| j.keys());
+        let mut ids: Vec<ConstraintId> = keys
+            .filter_map(|key| match key {
+                Key::Constraint(id) | Key::Driven(id) => Some(*id),
+                _ => None,
+            })
+            .filter(|id| self.constraints.contains_key(id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// Whether the open transaction restored a saved state of the drawing (a whole-sketch
     /// option).
     pub fn restored_in_transaction(&self) -> bool {
         self.restored
+    }
+
+    /// The open transaction [replays](Self::replay) one that
+    /// [restored](Self::restored_in_transaction) a saved state.
+    pub fn replays_a_restore(&mut self) {
+        self.restored = self.journal.is_some();
     }
 
     /// The entities the open transaction touched (sorted).

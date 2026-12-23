@@ -272,6 +272,9 @@ pub struct Editor {
     /// What the edit in hand changed that is drawn on guides about to move: not solved yet
     /// (see [`follow_links`](Self::follow_links)).
     links_waiting: std::collections::HashSet<EntityId>,
+    /// The edit in hand changed a size or relation of what couldn't follow its guides, and it
+    /// can't be met.
+    links_refused: bool,
     /// Entities to emphasise because a related constraint is hovered or selected.
     pub highlight: BTreeSet<EntityId>,
     /// Entities the tool's preview stands in for this frame (a wall's pieces the Wall
@@ -570,6 +573,8 @@ impl Editor {
             self.analyzed = Some(self.doc.revision());
         }
         if !self.doc.in_transaction() {
+            self.links_waiting.clear();
+            self.links_refused = false;
             self.refresh_link_state();
         }
         if self.evaluated != Some(self.doc.revision()) {

@@ -63,8 +63,7 @@ impl Editor {
             Ok(()) => {
                 // (What is drawn on a linked view's guides may be solved only now.)
                 if !self.commit(label) && self.doc.has_links() {
-                    self.out.notice = None;
-                    return Err(EditError::Conflict);
+                    return Err(self.why_undone());
                 }
                 Ok(())
             }
@@ -73,6 +72,17 @@ impl Editor {
                 self.sync();
                 Err(e)
             }
+        }
+    }
+
+    /// Why the commit just refused was undone, from what it said, for an edit that says so
+    /// itself.
+    pub(super) fn why_undone(&mut self) -> EditError {
+        match self.out.notice.take() {
+            Some(said) if !said.ends_with(&EditError::Conflict.to_string()) => {
+                EditError::Invalid(said)
+            }
+            _ => EditError::Conflict,
         }
     }
 

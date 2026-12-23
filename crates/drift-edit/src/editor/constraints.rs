@@ -424,7 +424,9 @@ impl Editor {
             self.sync();
             return Err(error);
         }
-        self.commit(label);
+        if !self.commit(label) && self.doc.has_links() {
+            return Err(self.why_undone());
+        }
         Ok(())
     }
 

@@ -726,19 +726,27 @@ impl Document {
                 return false;
             };
             let crop = view.crop();
+            // (A round view shows what is in its circle, not all of the square round it.)
+            let shown_at = |a: DVec2, b: DVec2| {
+                let along = b - a;
+                let t = (view.center - a).dot(along) / along.length_squared();
+                let near = a + along
+                    * if t.is_finite() {
+                        t.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                crop.clip_segment(a, b).is_some()
+                    && (!view.is_round() || near.distance(view.center) < view.size.x * 0.5)
+            };
             let seen = |mark: &AnnotationId| {
                 let r = crate::AnnotationRef::Annotation(*mark);
                 view.notes
                     && self.shown(r).sheets
                     && self.in_view(r, p.view)
                     && self.annotations.get(mark).is_some_and(|a| match a {
-                        crate::Annotation::Elevation { at, .. } => {
-                            crop.clip_segment(*at, *at).is_some()
-                        }
-                        a => a
-                            .cutting_line()
-                            .windows(2)
-                            .any(|w| crop.clip_segment(w[0], w[1]).is_some()),
+                        crate::Annotation::Elevation { at, .. } => shown_at(*at, *at),
+                        a => a.cutting_line().windows(2).any(|w| shown_at(w[0], w[1])),
                     })
             };
             let called_out = detail

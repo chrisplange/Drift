@@ -4,6 +4,7 @@ use drift_core::sheets::MOST_RULE;
 use drift_core::{DVec2, PlacedView, Sheet, SheetId};
 use eframe::egui::{self, PointerButton};
 
+use crate::app::sheets_ui::ViewGrip;
 use crate::*;
 
 /// Nearer its usual spot than this, across or down (paper mm), a dragged title goes back in
@@ -96,12 +97,10 @@ impl DriftApp {
             && !ui.input(|i| i.modifiers.alt || i.modifiers.shift)
             && let Some(from) = ui.input(|i| i.pointer.press_origin())
             && Self::sheet_annotation_at(layouts, from).is_none()
-            // (A handle of the picked view's frame comes first.)
-            && !matches!(
-                self.view_grip_at(rect, sheet, views, from, false),
-                Some((_, crate::app::sheets_ui::ViewGrip::Resize(..)))
-            )
+            // (A detail's outline comes first, as it does under the pointer.)
+            && self.callout_at(rect, sheet, views, from).is_none()
             && let Some(index) = title_at(sheet, views, map.to_world(from))
+            && !gives_way(views, index, self.view_grip_at(rect, sheet, views, from, false))
         {
             self.pick_views(id, views, [index].into(), index);
             self.drawing.view.title_drag = Some(TitleDrag {
@@ -162,6 +161,24 @@ impl DriftApp {
         self.drawing.editor.doc.rollback();
         self.drawing.editor.sync();
         true
+    }
+}
+
+/// Whether a press on view `index`'s title is for what `grip` holds there: a handle of the
+/// picked view's frame, or another view, over a title in its usual place. (A title moved onto
+/// a view was put there: it is taken hold of, and typed in, where it is.)
+pub(crate) fn gives_way(
+    views: &[PlacedView],
+    index: usize,
+    grip: Option<(usize, ViewGrip)>,
+) -> bool {
+    match grip {
+        Some((_, ViewGrip::Resize(..))) => true,
+        Some((on, ViewGrip::Move)) => {
+            let usual = |v: &PlacedView| v.caption.offset == DVec2::ZERO;
+            on != index && views.get(index).is_none_or(usual)
+        }
+        _ => false,
     }
 }
 

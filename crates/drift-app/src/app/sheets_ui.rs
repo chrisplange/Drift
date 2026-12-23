@@ -2530,9 +2530,11 @@ impl DriftApp {
         }
         let size = doc.view(view)?.paper_size();
         let placed = doc.placed_views(sheet);
-        let at =
-            crate::app::sheet_editor::free_spot_on_sheet(sheet, &placed, self.fit_bounds(), size)
-                .unwrap_or_else(|| crate::output::place_frame(sheet, &placed, size));
+        // (Its title is set up as this one's is.)
+        let title = crate::app::sheet_editor::copied_title(sheet, &placed, index);
+        let model = self.fit_bounds();
+        let at = crate::app::sheet_editor::free_spot_on_sheet(sheet, &placed, model, size, title)
+            .unwrap_or_else(|| crate::output::place_frame(sheet, &placed, size));
         Some((id, index, at))
     }
 
@@ -4317,7 +4319,7 @@ impl DriftApp {
             // (With the ones placed so far in this loop: they take up paper too.)
             let placed = doc.placed_views(&sheet);
             let free = at.take().or_else(|| {
-                crate::app::sheet_editor::free_spot_on_sheet(&sheet, &placed, model, size)
+                crate::app::sheet_editor::free_spot_on_sheet(&sheet, &placed, model, size, None)
             });
             let spot = match free {
                 Some(spot) => spot,

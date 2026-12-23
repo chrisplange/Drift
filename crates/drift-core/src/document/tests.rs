@@ -1723,6 +1723,24 @@ fn a_views_references_are_the_sheets_that_show_its_marks() {
     doc.set_sheet(ids[3], twin);
     assert_eq!(doc.view_referenced_on(section), ["A-101"]);
     doc.set_sheet(ids[3], spare);
+    // A round view hides a mark in the corners of the square round it.
+    let was = doc.view(far).unwrap().clone();
+    let mut round = was.clone();
+    round.detail = Some(Detail::new(plan, "2"));
+    round.size = DVec2::splat(100.0);
+    round.center = DVec2::new(165.0, 95.0);
+    doc.set_view(far, round.clone());
+    assert!(
+        !doc.view_referenced_on(section)
+            .contains(&"A-102".to_owned())
+    );
+    round.center = DVec2::new(150.0, 60.0);
+    doc.set_view(far, round);
+    assert!(
+        doc.view_referenced_on(section)
+            .contains(&"A-102".to_owned())
+    );
+    doc.set_view(far, was);
     // Renumbered, it follows; with the mark off sheets, or notes off in the view, it goes.
     let mut s = doc.sheet(ids[0]).unwrap().clone();
     s.fields.number = "A-111".into();

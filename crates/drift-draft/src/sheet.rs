@@ -225,6 +225,11 @@ fn reference_lines(sheets: &[String], room: f64) -> Vec<String> {
     lines
 }
 
+/// The line of a title that gives the view's scale.
+fn scale_line(view: &PlacedView, imperial: bool) -> String {
+    format!("Scale {}", scale_label(view.scale, imperial))
+}
+
 impl TitleLayout {
     fn of(sheet: &Sheet, view: &PlacedView, several: bool) -> Option<Self> {
         if !view.title {
@@ -236,7 +241,15 @@ impl TitleLayout {
             depth += BAR_DEPTH;
         }
         let frame = view.frame.bounds();
-        let wide = set.rule.unwrap_or(0.0).max(frame.max.x - frame.min.x);
+        // Inside the drawing area's corner for a view that fills it.
+        let fills = fills_drawing_area(sheet, frame);
+        let x = frame.min.x + if fills { 6.0 } else { 0.0 };
+        let ring = if several {
+            2.0 * NUMBER_RING + 2.0
+        } else {
+            0.0
+        };
+        let wide = set.rule.unwrap_or(0.0).max(frame.max.x - x - ring);
         let references = reference_lines(&view.referenced_on, wide.max(REFERENCES_WIDTH));
         depth += REFERENCES_DEPTH * references.len() as f64;
         let bar = if set.bar {
@@ -244,20 +257,17 @@ impl TitleLayout {
         } else {
             0.0
         };
+        // (The scale as it is written in mm or in feet and inches, whichever is longer.)
+        let scales = [false, true].map(|imperial| scale_line(view, imperial));
         let under = references
             .iter()
+            .chain(&scales)
             .map(|l| label_width(l))
             .fold(bar, f64::max);
-        // Inside the drawing area's corner for a view that fills it.
-        let (x, top) = if fills_drawing_area(sheet, frame) {
-            (frame.min.x + 6.0, frame.min.y + 6.0 + depth)
+        let top = if fills {
+            frame.min.y + 6.0 + depth
         } else {
-            (frame.min.x, frame.min.y - 2.0)
-        };
-        let ring = if several {
-            2.0 * NUMBER_RING + 2.0
-        } else {
-            0.0
+            frame.min.y - 2.0
         };
         let room = (frame.max.x - x - ring).max(30.0);
         let room = set.rule.map_or(room, |r| room.max(r));
@@ -391,7 +401,7 @@ fn views_and_spots(
         label(
             d,
             DVec2::new(left, top - 8.4),
-            &format!("Scale {}", scale_label(view.scale, imperial)),
+            &scale_line(view, imperial),
             MUTED,
         );
         let mut foot = top - 8.4;
@@ -2862,6 +2872,19 @@ mod tests {
         }
         let all: Vec<String> = lines.into_iter().map(|(_, t)| t).collect();
         assert_eq!(all.join(" ").matches("A-0").count(), 20);
+        // In a view that fills the sheet, beside another, they stop short of its edge.
+        let (sheet, mut views) = two_titled(Default::default(), &[]);
+        views[0].frame.at = area.center();
+        views[0].frame.size = area.size();
+        views[0].referenced_on = (101..=160).map(|n| format!("A-{n}")).collect();
+        let b = view_title_bounds(&sheet, &views, 0).unwrap();
+        assert!(b.max.x <= area.max.x && b.min.y >= area.min.y, "{b:?}");
+        // A rule shorter than the scale leaves the scale in the box.
+        views[1].name = "A".into();
+        views[1].caption.rule = Some(5.0);
+        let b = view_title_bounds(&sheet, &views, 1).unwrap();
+        let scale = text_at(&views_drawn(&sheet, &views[1..]), "SCALE 1:50").unwrap();
+        assert!(b.max.x >= scale.x + label_width("Scale 1:50"), "{b:?}");
         // One without a title has no box.
         views[0].title = false;
         assert_eq!(view_title_bounds(&sheet, &views, 0), None);

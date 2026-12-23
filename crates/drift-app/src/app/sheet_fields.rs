@@ -122,18 +122,14 @@ impl DriftApp {
             .into_iter()
             .rev()
             .find(|s| at.cmpge(s.area.min).all() && at.cmple(s.area.max).all())?;
-        match self.view_grip_at(rect, sheet, views, pos, false) {
-            Some((_, crate::app::sheets_ui::ViewGrip::Resize(..))) => None,
-            Some((_, crate::app::sheets_ui::ViewGrip::Move))
-                if matches!(
-                    spot.field,
-                    SheetField::ViewName(_) | SheetField::ViewScale(_) | SheetField::ViewNumber(_)
-                ) =>
-            {
-                None
+        let grip = self.view_grip_at(rect, sheet, views, pos, false);
+        let taken = match spot.field {
+            SheetField::ViewName(i) | SheetField::ViewScale(i) | SheetField::ViewNumber(i) => {
+                crate::app::title_ui::gives_way(views, i, grip)
             }
-            _ => Some(spot),
-        }
+            _ => matches!(grip, Some((_, crate::app::sheets_ui::ViewGrip::Resize(..)))),
+        };
+        (!taken).then_some(spot)
     }
 
     /// Where a field's text is kept.

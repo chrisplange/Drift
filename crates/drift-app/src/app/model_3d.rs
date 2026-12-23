@@ -75,6 +75,8 @@ pub(super) struct Model3d {
     zoomed: (f64, egui::Vec2),
     /// The swing under way: how it was seen as that began, and when.
     from: Option<(DQuat, (f64, egui::Vec2), f64)>,
+    /// It swings to a new front, not only back to how it is looked at from at first.
+    fresh: bool,
     lit: BTreeSet<u32>,
     dragged: bool,
     drawn: Option<Drawn>,
@@ -91,6 +93,7 @@ impl Model3d {
             seen: DQuat::IDENTITY,
             zoomed: (1.0, egui::Vec2::ZERO),
             from: None,
+            fresh: false,
             lit: BTreeSet::new(),
             dragged: false,
             drawn: None,
@@ -132,9 +135,15 @@ impl Model3d {
         t * t * (3.0 - 2.0 * t)
     }
 
+    /// How far a swing to a new front has got, 0 to 1: how much of the new sheet shows.
+    pub(super) fn unveiled(&self, now: f64) -> f64 {
+        if self.fresh { self.swung(now) } else { 1.0 }
+    }
+
     /// Back to where it is looked at from at first.
     pub(super) fn go_home(&mut self, now: f64, animate: bool) {
         self.look = Look::HOME;
+        self.fresh = false;
         self.from = animate.then_some((self.seen, self.zoomed, now));
     }
 
@@ -152,6 +161,7 @@ impl Model3d {
         if self.turn != Some(of.turn) {
             if self.turn.is_some() {
                 self.go_home(now, of.animate);
+                self.fresh = true;
             }
             self.turn = Some(of.turn);
         }
@@ -208,7 +218,7 @@ impl Model3d {
             _ => Some(Shot::new(of.mesh, of.faces, solid, &lens)),
         };
         let seen = shot.as_ref().or(self.drawn.as_ref().map(|d| &d.shot));
-        let over = response.hover_pos().filter(|_| still).and_then(|p| {
+        let over = pointed_at(&response).filter(|_| still).and_then(|p| {
             let p = (p - corner.to_pos2()) * ppp as f32;
             seen?.at(DVec2::new(f64::from(p.x), f64::from(p.y)))
         });
@@ -399,6 +409,12 @@ impl Model3d {
             color,
         );
     }
+}
+
+/// Where the pointer is over a pane, or was as it clicked there: a finger is gone by then.
+pub(super) fn pointed_at(response: &egui::Response) -> Option<egui::Pos2> {
+    let clicked = response.clicked().then(|| response.interact_pointer_pos());
+    clicked.flatten().or(response.hover_pos())
 }
 
 /// A picture's colors: a light gray thing, on either theme, with the faces that are `lit` in the

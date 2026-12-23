@@ -40,7 +40,7 @@ pinch, or Ctrl and the wheel, to go nearer). Turning it is only for looking: the
 
 Point at a face, there or in any view on the sheet: it lights up, a line under the two says what a click
 does ("Click to make the right side the front"), and a click makes it the front. Beside that line
-are quarter turns either way, for a front that isn't upright, and **Undo** (also Ctrl+Z) and
+are quarter turns either way, for a front that isn't upright, and **Undo** (also Ctrl+Z, and Ctrl+Shift+Z to redo) and
 **Reset**. **Make front: Top, Right, Left, Bottom, Back** does the same by keyboard, and for sides
 no view shows. The choice of Z or Y as up is gone: the file's type still sets how a model starts
 (OBJ Y up, STL Z up), and one press puts a wrong guess right.
@@ -50,7 +50,8 @@ no view shows. The choice of Z or Y as up is gone: the file's type still sets ho
 - **Quarter turns are exact** (`turn.rs`): coordinates change places and signs, and nothing is
   rounded, so the linework is the same all 24 ways round. A test holds that.
 - **Slanted faces work.** The face comes square to the front, then the model is rolled so the flat
-  faces beside it are level, if hardly any are. So a part filed askew comes square in one click.
+  faces beside it are level, if hardly any are. So a part filed askew comes square in one click. A part
+  that stands square already keeps its up instead: some small thing askew on it mustn't tip it over.
 - **Round faces** (`faces.rs`) have no one direction. Clicked in a flat view they stand for that view's
   side; in the isometric view, for the side each part of them is nearest. They light up whole,
   not facet by facet.

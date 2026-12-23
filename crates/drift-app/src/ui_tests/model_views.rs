@@ -783,3 +783,100 @@ fn the_arrow_keys_turn_the_model_about() {
     h.run();
     assert!(!h.get_by_label(model).is_focused());
 }
+
+/// A finger is gone from the screen in the frame it lets go in: what it tapped still counts.
+#[test]
+fn a_face_is_tapped_on_a_touchscreen() {
+    let Some(mut h) = harness() else { return };
+    for on_sheet in [false, true] {
+        dialog(&mut h, 1.0);
+        let p = if on_sheet {
+            on_view(&h, drift_io::model::Side::Right, egui::vec2(0.2, 0.47))
+        } else {
+            on_model(&mut h, "Click to make the right side the front")
+        };
+        h.event(Event::PointerGone);
+        h.run();
+        h.hover_at(p);
+        button(&h, p, true);
+        h.run_steps(1);
+        // (Both in one frame, as a touchscreen sends them.)
+        h.input_mut().events.extend([
+            Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: EguiModifiers::NONE,
+            },
+            Event::PointerGone,
+        ]);
+        h.run();
+        assert!(size_said(&h, "80 × 120 × 103"), "on the sheet: {on_sheet}");
+    }
+}
+
+#[test]
+fn turns_are_redone_as_they_are_undone() {
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    let turn = |h: &Harness<'_, DriftApp>| h.state().pending_model.as_ref().unwrap().options.turn;
+    let mut were = vec![turn(&h)];
+    for label in ["Make the right side the front", "Turn clockwise"] {
+        h.get_by_label(label).click();
+        h.run();
+        were.push(turn(&h));
+    }
+    let redo = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    for (keys, now) in [
+        (egui::Modifiers::COMMAND, 1),
+        (redo, 2),
+        (redo, 2),
+        (egui::Modifiers::COMMAND, 1),
+        (egui::Modifiers::COMMAND, 0),
+        (redo, 1),
+    ] {
+        h.key_press_modifiers(keys, Key::Z);
+        h.run();
+        assert_eq!(turn(&h), were[now]);
+    }
+    // Another turn leaves nothing to redo.
+    h.get_by_label("Turn counterclockwise").click();
+    h.run();
+    let now = turn(&h);
+    h.key_press_modifiers(redo, Key::Z);
+    h.run();
+    assert_eq!(turn(&h), now);
+}
+
+/// Looking at the model from the front again leaves the sheet alone: it hasn't changed.
+#[test]
+fn resetting_the_look_does_not_blank_the_sheet() {
+    if !crate::test_gpu::available() {
+        return;
+    }
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_step_dt(0.05)
+        .with_max_steps(200)
+        .wgpu_setup(crate::test_gpu::setup())
+        .build_eframe(|cc| DriftApp::new(cc));
+    h.state_mut().model_views = true;
+    dialog(&mut h, 1.0);
+    drag_model(&mut h, egui::vec2(90.0, 0.0));
+    let front = on_view(&h, drift_io::model::Side::Front, egui::Vec2::ZERO);
+    let dark = |h: &mut Harness<'_, DriftApp>| {
+        let image = h.render().unwrap();
+        let (across, raw) = (image.width() as usize, image.as_raw());
+        let at = |x: usize, y: usize| raw[(y * across + x) * 4] < 120;
+        let (x, y) = (front.x as usize, front.y as usize);
+        (y - 30..y + 30)
+            .flat_map(|y| (x - 30..x + 30).map(move |x| (x, y)))
+            .filter(|(x, y)| at(*x, *y))
+            .count()
+    };
+    let before = dark(&mut h);
+    assert!(before > 50, "{before}");
+    h.get_by_label("Reset").click();
+    h.run_steps(3);
+    assert_eq!(dark(&mut h), before);
+}

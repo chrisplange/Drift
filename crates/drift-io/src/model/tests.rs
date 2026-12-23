@@ -1053,3 +1053,39 @@ fn a_round_wall_in_3d_is_smooth_with_an_outline_and_lights_up_by_sides() {
     let lit = faces.lit(&at(80.0), &Turn::NONE);
     assert!(lit.len() > 6 && lit.len() < 32, "{}", lit.len());
 }
+
+/// Nor does some small thing askew on it tip a part that stands square.
+#[test]
+fn a_detail_does_not_tip_a_part_over() {
+    let mut m = boxed(DVec3::ZERO, DVec3::new(30.0, 20.0, 20.0));
+    for v in &mut m.vertices {
+        if v.z > 0.0 {
+            v.z -= v.x * 0.3 + v.y * 0.4;
+        }
+    }
+    let n = DVec3::new(0.3, 0.4, 1.0).normalize();
+    let across = DVec3::new(0.8, -0.5, -0.04).normalize();
+    let across = (across - n * across.dot(n)).normalize();
+    for size in [0.0, 0.05, 2.0] {
+        let mut m = m.clone();
+        if size > 0.0 {
+            let first = m.vertices.len() as u32;
+            let on = DVec3::new(15.0, 10.0, 11.5);
+            let b = boxed(DVec3::ZERO, DVec3::splat(size));
+            let place = |v: &DVec3| on + across * v.x + n.cross(across) * v.y + n * v.z;
+            m.vertices.extend(b.vertices.iter().map(place));
+            m.triangles
+                .extend(b.triangles.iter().map(|t| t.map(|i| i + first)));
+        }
+        let faces = Faces::new(&m);
+        let set = views(&m, &all_square()).unwrap();
+        let seen = Seen::new(&m, &faces, &set, 0.25);
+        let top = set.views.iter().find(|v| v.side == Side::Top).unwrap();
+        let t = seen
+            .at(top.bounds.center() + DVec2::new(-9.0, 0.0))
+            .unwrap();
+        assert_eq!(t.side, None);
+        let up = t.faced(&faces, &Turn::NONE).apply(DVec3::Z);
+        assert!(up.x.abs() < 1e-9 && up.z > 0.0, "{size}: {up}");
+    }
+}

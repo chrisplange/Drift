@@ -194,9 +194,25 @@ impl Faces {
             .collect()
     }
 
+    /// Whether the part stands square as `turn` has it: a fair share of its flat faces is along
+    /// each of two axes or more.
+    fn is_upright(&self, turn: &Turn) -> bool {
+        let mut along = DVec3::ZERO;
+        let mut whole = 0.0;
+        for f in self.faces.iter().filter(|f| f.round.is_none()) {
+            whole += f.area;
+            if let Some(axis) = square(turn.apply(f.normal)) {
+                along += axis.abs() * f.area;
+            }
+        }
+        let fair = |area: &&f64| **area > whole * 0.05;
+        along.to_array().iter().filter(fair).count() >= 2
+    }
+
     /// How far the flat faces square to the front of `turn` are off level and upright (under 45°
-    /// either way): 0 if some are neither, or there are none to speak of.
-    fn off_level(&self, turn: &Turn) -> f64 {
+    /// either way): 0 if some are neither, or there are none to speak of beside `face`, which
+    /// is the front.
+    fn off_level(&self, face: u32, turn: &Turn) -> f64 {
         // The area there is at each tenth of a degree of a quarter turn.
         let mut at = [(0.0, 0.0); 900];
         let mut whole = 0.0;
@@ -216,7 +232,8 @@ impl Faces {
             let near = &at[k.saturating_sub(1)..(k + 2).min(900)];
             near.iter().fold((0.0, 0.0), |s, b| (s.0 + b.0, s.1 + b.1))
         };
-        let enough = |area: f64| area > 0.0 && area >= whole * 0.2;
+        let least = (whole * 0.2).max(self.faces[face as usize].area * 1e-3);
+        let enough = |area: f64| area > 0.0 && area >= least;
         if enough(near(450).0.max(near(449).0)) {
             return 0.0;
         }
@@ -417,12 +434,13 @@ fn nearest_side(n: DVec3) -> Side {
 
 impl Target {
     /// The model turned so this is the front, from how it is turned `now`. A slanted face
-    /// brings the faces beside it level, so a part put in its file askew comes square at once.
+    /// brings the faces beside it level, so a part put in its file askew comes square at once;
+    /// one that stands square already keeps its up.
     pub fn faced(&self, faces: &Faces, now: &Turn) -> Turn {
         let turn = now.facing(self.toward);
-        if self.side.is_some() {
+        if self.side.is_some() || faces.is_upright(now) {
             return turn;
         }
-        turn.rolled_by(faces.off_level(&turn))
+        turn.rolled_by(faces.off_level(self.face, &turn))
     }
 }

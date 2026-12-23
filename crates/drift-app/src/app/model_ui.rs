@@ -14,7 +14,7 @@ use drift_io::model::{
 use eframe::egui::Color32;
 
 use crate::app::import_ui::{ImportAs, reading};
-use crate::app::model_3d::{Model3d, Subject};
+use crate::app::model_3d::{Model3d, Subject, pointed_at};
 use crate::app::sheets_ui::ImportSummary;
 use crate::icons::Glyph;
 use crate::*;
@@ -38,6 +38,8 @@ pub(crate) struct PendingModel {
     seen: Option<(Options, f64, Seen)>,
     /// How the model was turned before each change to that, the latest last.
     turns: Vec<Turn>,
+    /// And before each of those was undone, for redoing.
+    undone: Vec<Turn>,
     /// The model in 3D.
     solid: Model3d,
     /// What the pointer was over in the sheet, for the model to light up too.
@@ -94,12 +96,21 @@ impl PendingModel {
     fn turn_to(&mut self, turn: Turn) {
         if turn != self.options.turn {
             self.turns.push(self.options.turn);
+            self.undone.clear();
             self.options.turn = turn;
         }
     }
 
     fn undo_turn(&mut self) {
         if let Some(turn) = self.turns.pop() {
+            self.undone.push(self.options.turn);
+            self.options.turn = turn;
+        }
+    }
+
+    fn redo_turn(&mut self) {
+        if let Some(turn) = self.undone.pop() {
+            self.turns.push(self.options.turn);
             self.options.turn = turn;
         }
     }
@@ -356,6 +367,7 @@ impl DriftApp {
                     faces,
                     seen: None,
                     turns: Vec::new(),
+                    undone: Vec::new(),
                     solid: Model3d::new(solid),
                     over: None,
                     #[cfg(test)]
@@ -542,10 +554,18 @@ impl DriftApp {
                 });
             });
         // (Not while a number is being typed: that has an undo of its own.)
-        if !ctx.text_edit_focused()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
-        {
-            pending.undo_turn();
+        if !ctx.text_edit_focused() {
+            use egui::{Key, Modifiers};
+            // (Redo first: undo's keys are also in it.)
+            let redo = ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y)
+            });
+            if redo {
+                pending.redo_turn();
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                pending.undo_turn();
+            }
         }
         // It takes a few frames to find its height: drawn until it has, or its buttons would
         // move from under the first click.
@@ -907,7 +927,7 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool,
         {
             pending.shown = Some(shown);
         }
-        if let Some(p) = response.hover_pos().filter(|_| clickable) {
+        if let Some(p) = pointed_at(&response).filter(|_| clickable) {
             let step = 1.0 / (shown.px * f64::from(ui.ctx().pixels_per_point()));
             over = pending.pointed(shown.found(p), step);
         }
@@ -926,8 +946,8 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool,
         }
     }
     // A new drawing comes up out of the paper as the model swings round to it.
-    let swung = pending.solid.swung(ui.input(|i| i.time)) as f32;
-    if swung < 1.0 {
+    let shows = pending.solid.unveiled(ui.input(|i| i.time)) as f32;
+    if shows < 1.0 {
         let paper = matches!(&pending.page, Some((.., Some(page))) if page.paper);
         let color = if paper { Color32::WHITE } else { back };
         let page = if paper {
@@ -935,7 +955,7 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool,
         } else {
             rect
         };
-        painter.rect_filled(page, 0.0, color.gamma_multiply(1.0 - swung));
+        painter.rect_filled(page, 0.0, color.gamma_multiply(1.0 - shows));
     }
     (ready, over.map(|(target, _)| target))
 }

@@ -5,7 +5,7 @@
 //! As in Drawing settings, a change shows on the sheet as it is made: each is one undo step,
 //! and so is each visit to a text field.
 
-use drift_core::{PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock};
+use drift_core::{Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock};
 
 use crate::app::sheets_ui::{next_revision, today};
 use crate::*;
@@ -95,6 +95,7 @@ impl DriftApp {
         let mut open = true;
         let mut close = false;
         let mut typing = false;
+        let mut typed = None;
         theme::dialog(ctx, "Sheet setup")
             .open(&mut open)
             .show(ctx, |ui| {
@@ -120,10 +121,16 @@ impl DriftApp {
                             typing |= sheet_section(ui, &mut sheet);
                             paper_section(ui, &mut sheet);
                             typing |= self.title_block_section(ui, &mut sheet);
-                            typing |= revisions_section(ui, &mut sheet);
+                            let issues = self.drawing.editor.doc.issues();
+                            typing |= revisions_section(ui, &mut sheet, issues, &mut typed);
                         });
                     });
             });
+        // (A revision of the drawing's first: the sheet, which reads the same by then, makes no
+        // step of its own, and a run of typing stays one.)
+        if let Some((issue, to)) = typed {
+            self.type_issue(issue, to);
+        }
         self.update_sheet(id, sheet, None, typing);
         self.show_sheet_setup = open && !close;
     }
@@ -288,9 +295,15 @@ fn paper_section(ui: &mut egui::Ui, sheet: &mut Sheet) {
     });
 }
 
-/// The revision table, a row each, and a button for the next. Returns whether one was typed
-/// in.
-fn revisions_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
+/// The revision table, a row each, and a button for the next. Returns whether one of the
+/// sheet's own was typed in; `typed` is an entry of the drawing's list (`issues`) that was, by
+/// its row here.
+fn revisions_section(
+    ui: &mut egui::Ui,
+    sheet: &mut Sheet,
+    issues: &[(IssueId, Issue)],
+    typed: &mut Option<(IssueId, Issue)>,
+) -> bool {
     /// The widths of the columns either side of the description, which has the rest.
     const REV: f32 = 40.0;
     const DATE: f32 = 88.0;
@@ -321,6 +334,8 @@ fn revisions_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
         });
     }
     for (k, r) in sheet.revisions.iter_mut().enumerate() {
+        let entry = r.issue.and_then(|id| issues.iter().find(|(i, _)| *i == id));
+        let issued = entry.is_some_and(|(_, i)| i.issued);
         ui.horizontal(|ui| {
             for (value, width) in [
                 (&mut r.rev, REV),
@@ -328,18 +343,57 @@ fn revisions_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
                 (&mut r.description, description),
                 (&mut r.by, BY),
             ] {
-                typing |= theme::field(ui, egui::TextEdit::singleline(value).desired_width(width))
-                    .changed();
+                let field = egui::TextEdit::singleline(value).desired_width(width);
+                let mut field = ui
+                    .add_enabled_ui(!issued, |ui| theme::field(ui, field))
+                    .inner;
+                if entry.is_some() {
+                    field = field.on_hover_text("From the drawing's revisions");
+                }
+                let field = field.on_disabled_hover_text(crate::app::revisions_ui::ISSUED);
+                typing |= entry.is_none() && field.changed();
             }
-            if theme::delete_button(ui, "×", "Remove this revision").clicked() {
+            // (One of the drawing's goes off this sheet only, issued or not.)
+            if theme::delete_button(ui, "×", "Remove from this sheet").clicked() {
                 remove = Some(k);
             }
         });
+        if let Some((id, was)) = entry.filter(|(_, i)| !i.reads_as(r)) {
+            let to = Issue {
+                to: was.to.clone(),
+                issued: was.issued,
+                ..Issue::of(r)
+            };
+            *typed = Some((*id, to));
+        }
     }
     if let Some(k) = remove {
         sheet.revisions.remove(k);
     }
-    if ui.button("Add revision").clicked() {
+    let (mut add, mut from_list) = (false, None);
+    ui.horizontal(|ui| {
+        add = ui.button("Add revision").clicked();
+        let there = |id: IssueId| sheet.revisions.iter().any(|r| r.issue == Some(id));
+        let lacks: Vec<_> = issues.iter().filter(|(id, _)| !there(*id)).collect();
+        if lacks.is_empty() {
+            return;
+        }
+        ui.menu_button("Add from drawing", |ui| {
+            for (id, issue) in lacks {
+                let what = [issue.rev.trim(), issue.description.trim()];
+                let what: Vec<&str> = what.into_iter().filter(|t| !t.is_empty()).collect();
+                if ui.button(what.join(" · ")).clicked() {
+                    from_list = Some(issue.row(*id));
+                    ui.close();
+                }
+            }
+        });
+    });
+    if let Some(row) = from_list {
+        // (Put in the list's order as the sheet is written.)
+        sheet.revisions.push(row);
+    }
+    if add {
         let rev = next_revision(sheet.revisions.last().map(|r| r.rev.as_str()));
         let first = sheet.revisions.is_empty();
         sheet.revisions.push(Revision {
@@ -351,6 +405,7 @@ fn revisions_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
                 String::new()
             },
             by: sheet.fields.author.clone(),
+            issue: None,
         });
     }
     typing

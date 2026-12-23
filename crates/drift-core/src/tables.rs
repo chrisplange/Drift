@@ -382,7 +382,7 @@ impl PaperTable {
 }
 
 /// Whether `s` is a date as Drift writes one, `2026-12-23`: these sort as text.
-fn is_iso_date(s: &str) -> bool {
+pub(crate) fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 10
         && b.iter().enumerate().all(|(i, c)| match i {
@@ -478,38 +478,58 @@ impl Document {
         self.sheets().map(|(_, s)| s).filter(|s| s.listed)
     }
 
-    /// The listed sheets' revisions, one of a kind (the same name, date and description), each
-    /// with the numbers of the sheets that have it: by date if every date is one Drift writes,
-    /// else in the order they are met.
-    fn listed_revisions(&self) -> Vec<(&crate::Revision, Vec<&str>)> {
-        let mut out: Vec<(&crate::Revision, Vec<&str>)> = Vec::new();
-        // (It is asked for every frame, so not looked for one by one.)
+    /// The revisions the listed sheets have, one of a kind (the same name, date and
+    /// description), each with the numbers of the sheets that have it. Those of the drawing's
+    /// list are in its order. If every date is one Drift writes, what only sheets have goes
+    /// among them by date; else after them, in the order they are met.
+    fn listed_revisions(&self) -> Vec<(crate::Revision, Vec<&str>)> {
+        /// One, the sheets that have it, and its place in the drawing's list.
+        type Met<'a> = (crate::Revision, Vec<&'a str>, Option<usize>);
+        // (It is asked for every frame, so nothing here is looked for one by one.)
+        let places: std::collections::HashMap<crate::IssueId, usize> =
+            self.issues().iter().map(|(id, _)| *id).zip(0..).collect();
+        let mut met: Vec<Met> = Vec::new();
         let mut seen = std::collections::HashMap::new();
         for s in self.listed_sheets() {
             let number = s.fields.number.as_str();
-            for r in &s.revisions {
-                let blank = [&r.rev, &r.date, &r.description, &r.by];
-                if blank.iter().all(|t| t.trim().is_empty()) {
-                    continue;
-                }
+            for r in s.revisions.iter().filter(|r| !r.is_blank()) {
+                let place = r.issue.and_then(|id| places.get(&id)).copied();
                 let at = *seen
                     .entry((&r.rev, &r.date, &r.description))
-                    .or_insert(out.len());
-                match out.get_mut(at) {
-                    // (A sheet's rows are met together.)
-                    Some((_, on)) if on.last() == Some(&number) => {}
-                    Some((_, on)) => on.push(number),
-                    None => out.push((r, vec![number])),
+                    .or_insert(met.len());
+                match met.get_mut(at) {
+                    Some((_, on, first)) => {
+                        *first = match (*first, place) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        };
+                        // (A sheet's rows are met together.)
+                        if on.last() != Some(&number) {
+                            on.push(number);
+                        }
+                    }
+                    None => met.push((r.clone(), vec![number], place)),
                 }
             }
         }
-        if out.iter().all(|(r, _)| is_iso_date(&r.date)) {
-            out.sort_by(|a, b| a.0.date.cmp(&b.0.date));
+        let dated = met.iter().all(|(r, ..)| is_iso_date(&r.date));
+        let (mut out, mut own): (Vec<Met>, Vec<Met>) =
+            met.into_iter().partition(|(_, _, place)| place.is_some());
+        out.sort_by_key(|(_, _, place)| *place);
+        if dated {
+            own.sort_by(|a, b| a.0.date.cmp(&b.0.date));
         }
-        for (_, on) in &mut out {
-            on.retain(|n| !n.trim().is_empty());
+        for r in own {
+            let later = |(o, ..): &Met| dated && o.date > r.0.date;
+            let at = out.iter().position(later).unwrap_or(out.len());
+            out.insert(at, r);
         }
-        out
+        out.into_iter()
+            .map(|(r, mut on, _)| {
+                on.retain(|n| !n.trim().is_empty());
+                (r, on)
+            })
+            .collect()
     }
 }
 
@@ -526,6 +546,7 @@ mod tests {
             date: date.into(),
             description: description.into(),
             by: "CL".into(),
+            issue: None,
         }
     }
 
@@ -642,6 +663,33 @@ mod tests {
         doc.set_sheet(second, s);
         let order: Vec<String> = rows(&doc).into_iter().map(|r| r[0].clone()).collect();
         assert_eq!(order, ["A", "B", "0"]);
+    }
+
+    #[test]
+    fn a_revision_list_goes_by_the_drawings_list() {
+        use crate::Issue;
+        let mut doc = Document::new();
+        let own = revision("0", "2025-01-01", "For comment");
+        let first = doc.add_sheet(sheet("A-101", "Plan", vec![own]));
+        let second = doc.add_sheet(sheet("A-102", "Section", Vec::new()));
+        let mut hidden = sheet("X-1", "Draft", Vec::new());
+        hidden.listed = false;
+        let hidden = doc.add_sheet(hidden);
+        let mut add = |rev: &str, date: &str, on: &[crate::SheetId]| {
+            let id = doc.add_issue(Issue::of(&revision(rev, date, "x")));
+            for s in on {
+                doc.put_issue_on(id, *s, true);
+            }
+        };
+        add("B", "2026-02-01", &[first, second]);
+        add("A", "2026-01-01", &[second, hidden]);
+        add("H", "2026-03-01", &[hidden]);
+        add("N", "2026-04-01", &[]);
+        let rows = doc.table_rows(TableSource::Revisions, &["rev", "sheets"]);
+        // (The one on no sheet, and the one only on a sheet that isn't listed, aren't there.)
+        let want = [["0", "A-101"], ["B", "A-101, A-102"], ["A", "A-102"]];
+        assert_eq!(rows, want);
+        assert_eq!(doc.table_row_count(TableSource::Revisions), 3);
     }
 
     #[test]

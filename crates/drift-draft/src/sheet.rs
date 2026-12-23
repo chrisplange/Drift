@@ -699,6 +699,7 @@ pub fn sheet_token(
     scale: &str,
     sheet_no: (usize, usize),
 ) -> Option<String> {
+    let latest = sheet.revisions.last();
     Some(match token {
         "title" if f.title.is_empty() => sheet.name.clone(),
         "title" => f.title.clone(),
@@ -715,6 +716,8 @@ pub fn sheet_token(
         "client" => project.client.clone(),
         "address" => project.address.clone(),
         "rev" => sheet.revision().unwrap_or("-").to_owned(),
+        "rev_date" => latest.map_or_else(String::new, |r| r.date.clone()),
+        "rev_description" => latest.map_or_else(String::new, |r| r.description.clone()),
         "scale" => scale.to_owned(),
         "sheet" => format!("{} / {}", sheet_no.0, sheet_no.1),
         "sheet_no" => format!("{:02}", sheet_no.0),
@@ -2039,6 +2042,7 @@ mod tests {
             date: "2026-10-08".into(),
             description: "First issue".into(),
             by: "CP".into(),
+            issue: None,
         });
         let mut d = Drawing::new(sheet.size());
         draw_frame(&sheet, &Project::default(), "1:2", (1, 2), None, &mut d);
@@ -2064,6 +2068,7 @@ mod tests {
             date: "2026-10-20".into(),
             description: "First issue".into(),
             by: "CL".into(),
+            issue: None,
         });
         let frame = |sheet: &Sheet| {
             let mut d = Drawing::new(sheet.size());
@@ -2129,6 +2134,7 @@ mod tests {
                 date: "2026-10-11".into(),
                 description: "First issue".into(),
                 by: "CL".into(),
+                issue: None,
             });
             let mut d = Drawing::new(sheet.size());
             draw_frame(&sheet, &Project::default(), "1:1", (3, 12), None, &mut d);
@@ -2240,6 +2246,7 @@ mod tests {
                             date: "2026-12-19".into(),
                             description: "Issued".into(),
                             by: "CP".into(),
+                            issue: None,
                         });
                         let project = Project {
                             name: "Mill".into(),
@@ -2268,6 +2275,27 @@ mod tests {
             }
         }
         assert_eq!(checked, 32);
+    }
+
+    #[test]
+    fn the_latest_revisions_date_and_description_fill_their_tokens() {
+        let project = Project::default();
+        let mut sheet = Sheet::new("Plan");
+        let read = |sheet: &Sheet, text: &str| {
+            let value = |k: &str| sheet_token(k, sheet, &sheet.fields, &project, "1:1", (1, 1));
+            drift_core::title_template::fill_tokens(text, value)
+        };
+        let text = "{rev} {rev_date|-} {rev_description|none}";
+        assert_eq!(read(&sheet, text), "- - none");
+        for (rev, date) in [("A", "2026-01-05"), ("B", "2026-02-01")] {
+            sheet.revisions.push(Revision {
+                rev: rev.into(),
+                date: date.into(),
+                description: format!("Issue {rev}"),
+                ..Revision::default()
+            });
+        }
+        assert_eq!(read(&sheet, text), "B 2026-02-01 Issue B");
     }
 
     #[test]

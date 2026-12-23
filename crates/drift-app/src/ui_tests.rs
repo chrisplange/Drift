@@ -4820,6 +4820,7 @@ fn sheets_preview_and_export() {
             date: "2026-10-08".into(),
             description: what.into(),
             by: "CP".into(),
+            issue: None,
         });
     }
     h.state_mut().drawing.editor.doc.set_sheet(id, ansi);
@@ -5913,6 +5914,7 @@ fn modern_sheet_layout() {
             date: "2026-10-11".into(),
             description: text.into(),
             by: "CL".into(),
+            issue: None,
         });
     }
     h.state_mut().update_sheet(id, sheet, None, false);
@@ -9915,6 +9917,7 @@ fn sheets_reorder_duplicate_and_choose_for_pdf() {
             date: String::new(),
             description: "Issued".into(),
             by: String::new(),
+            issue: None,
         });
         doc.begin();
         doc.set_sheet(first, s);
@@ -11272,6 +11275,11 @@ fn drawing_rules_are_the_drawings_and_older_files_get_this_computers() {
 
     // Drawing settings changes them as an undo step, and saves them with the drawing.
     h.state_mut().show_drawing_settings = true;
+    h.run();
+    h.run();
+    // (Below the project and its revisions.)
+    h.get_by_label("Find closed areas on each layer separately")
+        .scroll_to_me();
     h.run();
     h.run();
     save_png("drift_ui_drawing_settings_rules.png", &mut h);

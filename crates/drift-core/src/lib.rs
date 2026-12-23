@@ -76,9 +76,9 @@ pub use sheet_annotations::{
     SheetAnnotationId, SheetLeader, Tie,
 };
 pub use sheets::{
-    Detail, DetailCallout, DetailShape, FieldSet, PaperSize, PlacedView, Project, Revision, Sheet,
-    SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError,
-    Viewport,
+    Detail, DetailCallout, DetailShape, FieldSet, Issue, IssueId, PaperSize, PlacedView, Project,
+    Revision, Sheet, SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame, ViewId,
+    ViewNumberError, Viewport,
 };
 pub use tables::{PaperTable, TableColumn, TableSource};
 pub use texts::{SketchText, TextAlign, TextFont, TextId};

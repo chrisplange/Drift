@@ -238,6 +238,72 @@ pub struct Revision {
     pub date: String,
     pub description: String,
     pub by: String,
+    /// The entry of the drawing's list it is ([`Issue`]), whose text it then holds; `None`:
+    /// the sheet's own.
+    pub issue: Option<IssueId>,
+}
+
+impl Revision {
+    /// Whether nothing is written in it.
+    pub fn is_blank(&self) -> bool {
+        let all = [&self.rev, &self.date, &self.description, &self.by];
+        all.iter().all(|t| t.trim().is_empty())
+    }
+}
+
+/// Stable identifier of one of the drawing's revisions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IssueId(pub u32);
+
+impl std::fmt::Display for IssueId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "j{}", self.0)
+    }
+}
+
+/// One of the drawing's revisions, which any of its sheets can have a row of
+/// ([`Document::issues`](crate::Document::issues)).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Issue {
+    pub rev: String,
+    pub date: String,
+    pub description: String,
+    pub by: String,
+    /// Who it was issued to.
+    pub to: String,
+    /// It has gone out: its text isn't changed any more, until this is taken off.
+    pub issued: bool,
+}
+
+impl Issue {
+    /// The row a sheet has for it, `id` being its own.
+    pub fn row(&self, id: IssueId) -> Revision {
+        Revision {
+            rev: self.rev.clone(),
+            date: self.date.clone(),
+            description: self.description.clone(),
+            by: self.by.clone(),
+            issue: Some(id),
+        }
+    }
+
+    /// An entry that reads as `row` does.
+    pub fn of(row: &Revision) -> Self {
+        Self {
+            rev: row.rev.clone(),
+            date: row.date.clone(),
+            description: row.description.clone(),
+            by: row.by.clone(),
+            to: String::new(),
+            issued: false,
+        }
+    }
+
+    /// Whether `row` reads just as its row would.
+    pub fn reads_as(&self, row: &Revision) -> bool {
+        (&self.rev, &self.date, &self.description, &self.by)
+            == (&row.rev, &row.date, &row.description, &row.by)
+    }
 }
 
 /// A sheet's own title block fields. Scale, sheet number and revision are filled in

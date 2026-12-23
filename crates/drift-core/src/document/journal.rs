@@ -34,6 +34,7 @@ pub(super) enum Key {
     Logo,
     Rules,
     Project,
+    Issues,
     Fonts,
     Sheet(SheetId),
     View(ViewId),
@@ -76,6 +77,7 @@ pub(super) enum Record {
     Logo(Shared<String>),
     Rules(crate::DrawingRules),
     Project(Box<crate::Project>),
+    Issues(Shared<Vec<(crate::IssueId, crate::Issue)>>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
     View(Box<View>),
@@ -128,6 +130,15 @@ impl Record {
             Record::View(v) => v.name.len() + set(&v.hidden_layers),
             Record::Variable(v) => v.name.len() + v.expr.len(),
             Record::Expression(e) => e.len(),
+            // (A copy of the whole list is made by a change of one.)
+            Record::Issues(list) => list
+                .iter()
+                .map(|(_, i)| {
+                    let text = [&i.rev, &i.date, &i.description, &i.by, &i.to];
+                    size_of::<(crate::IssueId, crate::Issue)>()
+                        + text.iter().map(|t| t.len()).sum::<usize>()
+                })
+                .sum(),
             Record::Annotation(a) => match &**a {
                 Annotation::Note { text, leaders, .. } => {
                     text.len() + std::mem::size_of_val(leaders.as_slice())
@@ -796,6 +807,7 @@ impl Document {
             Key::Logo => Some(Record::Logo(self.logo.clone())),
             Key::Rules => Some(Record::Rules(self.rules)),
             Key::Project => Some(Record::Project(Box::new(self.project.clone()))),
+            Key::Issues => Some(Record::Issues(self.issues.clone())),
             Key::Fonts => Some(Record::Fonts(self.fonts.clone())),
             Key::Sheet(id) => self
                 .sheets
@@ -1029,6 +1041,8 @@ impl Document {
             (Key::Rules, _) => {}
             (Key::Project, Some(Record::Project(p))) => self.project = *p,
             (Key::Project, _) => {}
+            (Key::Issues, Some(Record::Issues(i))) => self.issues = i,
+            (Key::Issues, _) => {}
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
             (Key::Text(id), Some(Record::Text(t))) => {
@@ -1160,6 +1174,7 @@ impl Document {
         keys.push(Key::Logo);
         keys.push(Key::Rules);
         keys.push(Key::Project);
+        keys.push(Key::Issues);
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));

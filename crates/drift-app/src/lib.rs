@@ -352,6 +352,8 @@ struct Drawing {
     /// [`DriftApp::scale_too_small`]'s answer and what it was for (the drawing's make-up,
     /// its scale, the View switches and the canvas size): it walks the whole drawing.
     scale_hint_seen: Option<([u64; 5], bool)>,
+    /// The revision open in Drawing settings.
+    open_issue: Option<drift_core::IssueId>,
     /// Text being typed into dimension value fields.
     dimension_text: std::collections::HashMap<ConstraintId, String>,
     /// A dimension field to focus next frame (e.g. right after creating the dimension).

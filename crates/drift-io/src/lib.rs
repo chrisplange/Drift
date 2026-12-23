@@ -187,6 +187,8 @@ pub const EXTENSION: &str = "drift";
 /// list or a view list, which are worked out from the drawing), a sheet that tables don't
 /// list (`"listed": false`), and a sheet's `order` (what it draws over what, once arranged).
 /// Breaking: `reader` is 53 too.
+/// An addition at 53 (fixture v53.1): the drawing's revisions, `issues`, and the `issue` a
+/// sheet's row is of.
 pub const FORMAT_VERSION: u32 = 53;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
@@ -1118,6 +1120,9 @@ struct FileRecord {
     /// The project the sheets share.
     #[serde(default)]
     project: Option<sheets::ProjectRecord>,
+    /// The drawing's revisions, first to last (53.1).
+    #[serde(default)]
+    issues: Vec<sheets::IssueRecord>,
     /// The fonts the drawing carries, and the one its annotations are set in.
     #[serde(default)]
     fonts: Option<fonts::FontsRecord>,
@@ -1476,6 +1481,8 @@ struct FileOut<'a> {
     rules: Option<RulesRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     project: Option<sheets::ProjectRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    issues: Vec<sheets::IssueRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fonts: Option<fonts::FontsRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1668,6 +1675,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
         logo: Some(doc.logo()).filter(|l| !l.is_empty()),
         rules: (rules != RulesRecord::default()).then_some(rules),
         project: sheets::project_record(doc.project()),
+        issues: doc.issues().iter().map(sheets::issue_record).collect(),
         fonts: fonts::fonts_record(doc.fonts(), &doc.fonts_in_use()),
         drafting: drafting::draft_record(&doc.draft_style()),
         layers,
@@ -1957,6 +1965,14 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
     read_views(&mut doc, file.views, only_in)?;
+    // (Before the sheets, whose rows are checked against it.)
+    for r in file.issues {
+        let (id, issue) = sheets::parse_issue(r)?;
+        if doc.issue(id).is_some() {
+            return Err(LoadError::DuplicateId(id.to_string()));
+        }
+        doc.insert_issue(id, issue);
+    }
     let sheets = read_sheets(&mut doc, &mut said, file.sheets)?;
     unpoint_marks(&mut doc)?;
     if let Some(d) = file.drafting {
@@ -2631,13 +2647,21 @@ fn read_sheets(
         // refuse the file: a drawing that held one must still open.
         let mut sheet = sheet;
         let before = sheet.clone();
-        if doc.settle_sheet(&mut sheet) {
+        // A row from the drawing's list whose text isn't its entry's was changed by a build
+        // that doesn't know the list: it is the sheet's own now, as it reads.
+        for r in &mut sheet.revisions {
+            let entry = r.issue.and_then(|i| doc.issue(i));
+            if !entry.is_some_and(|e| e.reads_as(r)) {
+                r.issue = None;
+            }
+        }
+        let repaired = doc.settle_sheet(&mut sheet) || sheet.revisions != before.revisions;
+        if repaired {
             let changed = before
                 .annotations
                 .iter()
                 .filter(|(a, was)| sheet.annotations.get(a) != Some(was))
                 .count();
-            sheets_as_read.push((id, before));
             if changed > 0 {
                 said.push(format!(
                     "Sheet {}: {changed} annotation{} tied to a view, geometry or a block that \
@@ -2645,6 +2669,21 @@ fn read_sheets(
                     sheet.name,
                     if changed == 1 { "" } else { "s" },
                     if changed == 1 { "was" } else { "were" },
+                ));
+            }
+            let links = |s: &drift_core::Sheet| {
+                let linked = s.revisions.iter().filter(|r| r.issue.is_some());
+                linked.count()
+            };
+            let own = links(&before).saturating_sub(links(&sheet));
+            sheets_as_read.push((id, before));
+            if own > 0 {
+                said.push(format!(
+                    "Sheet {}: {own} revision{} no longer matched the drawing's list and {} the \
+                     sheet's own now",
+                    sheet.name,
+                    if own == 1 { "" } else { "s" },
+                    if own == 1 { "is" } else { "are" },
                 ));
             }
         }
@@ -3879,6 +3918,120 @@ mod tests {
         assert!(load(&bad).is_err());
     }
 
+    /// Two sheets with the first of two revisions of the drawing's, the first sheet with a row
+    /// of its own over it.
+    fn with_issues() -> (Document, [drift_core::SheetId; 2], drift_core::IssueId) {
+        let mut doc = Document::new();
+        let issue = |rev: &str, what: &str| drift_core::Issue {
+            rev: rev.into(),
+            date: "2026-12-23".into(),
+            description: what.into(),
+            by: "CL".into(),
+            ..Default::default()
+        };
+        let mut first = drift_core::Sheet::new("Plan");
+        first.revisions.push(drift_core::Revision {
+            rev: "0".into(),
+            ..Default::default()
+        });
+        let on = [first, drift_core::Sheet::new("Section")].map(|s| doc.add_sheet(s));
+        let a = doc.add_issue(issue("A", "First issue"));
+        doc.add_issue(issue("B", "Doors"));
+        for s in on {
+            doc.put_issue_on(a, s, true);
+        }
+        (doc, on, a)
+    }
+
+    #[test]
+    fn a_linked_revision_row_is_written_with_its_text() {
+        let (doc, on, a) = with_issues();
+        let text = save(&doc, &Metadata::default());
+        let rest = r#""rev":"A","date":"2026-12-23","description":"First issue","by":"CL""#;
+        let row = format!(r#"{{{rest},"issue":"{a}"}}"#);
+        assert_eq!(text.matches(&row).count(), 2, "{text}");
+        assert!(
+            text.contains(&format!(r#"{{"id":"{a}",{rest}}}"#)),
+            "{text}"
+        );
+        let (back, _) = load(&text).unwrap();
+        assert!(back == doc);
+        // A build without the list draws the same table from the row.
+        let bare = text
+            .replace(&format!(r#","issue":"{a}""#), "")
+            .replace("\"issues\": [", "\"something_else\": [");
+        let (old, _) = load(&bare).unwrap();
+        assert!(old.issues().is_empty());
+        for s in on {
+            let read = |d: &Document| -> Vec<drift_core::Revision> {
+                let rows = d.sheet(s).unwrap().revisions.clone();
+                rows.into_iter()
+                    .map(|r| drift_core::Revision { issue: None, ..r })
+                    .collect()
+            };
+            assert_eq!(read(&old), read(&doc));
+        }
+        let text = save(&old, &Metadata::default());
+        assert!(!text.contains("\"issues\"") && !text.contains("\"issue\""));
+    }
+
+    #[test]
+    fn a_row_an_older_build_changed_is_unlinked() {
+        let (doc, on, a) = with_issues();
+        let text = save(&doc, &Metadata::default());
+        let link = format!(r#","issue":"{a}""#);
+        let row = format!(r#""description":"First issue","by":"CL"{link}"#);
+        let changed = text.replacen(&row, &row.replace("First issue", "Changed"), 1);
+        assert_ne!(changed, text);
+        let (back, meta, notes) = load_with_notes(&changed).unwrap();
+        let rows = |s| &back.sheet(s).unwrap().revisions;
+        assert_eq!(
+            (rows(on[0])[1].description.as_str(), rows(on[0])[1].issue),
+            ("Changed", None)
+        );
+        assert_eq!(rows(on[1])[0].issue, Some(a));
+        assert_eq!(back.issues(), doc.issues());
+        assert_eq!(
+            notes,
+            [
+                "Sheet Plan: 1 revision no longer matched the drawing's list and is the sheet's own \
+              now"
+            ]
+        );
+        // Nothing of the link is kept as something a newer Drift wrote.
+        assert!(meta.carried.0.is_none());
+        let again = save(&back, &meta);
+        assert_eq!(again.matches(&link).count(), 1);
+    }
+
+    #[test]
+    fn a_revision_row_naming_a_missing_issue_keeps_its_text() {
+        let (doc, on, a) = with_issues();
+        let text = save(&doc, &Metadata::default());
+        let gone = text.replace(&format!(r#","issue":"{a}""#), r#","issue":"j999""#);
+        let (back, _, notes) = load_with_notes(&gone).unwrap();
+        let row = &back.sheet(on[1]).unwrap().revisions[0];
+        assert_eq!((row.rev.as_str(), row.issue), ("A", None));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        let bad = text.replace(&format!(r#","issue":"{a}""#), r#","issue":"e1""#);
+        assert!(matches!(load(&bad), Err(LoadError::BadId(_))));
+    }
+
+    #[test]
+    fn the_drawings_revisions_keep_their_order_and_ids() {
+        let (mut doc, _, a) = with_issues();
+        doc.move_issue(a, 1);
+        let text = save(&doc, &Metadata::default());
+        let (mut back, _) = load(&text).unwrap();
+        assert_eq!(back.issues(), doc.issues());
+        assert_eq!(back.issues()[1].0, a);
+        let new = back.add_issue(drift_core::Issue::default());
+        assert!(doc.issues().iter().all(|(id, _)| *id != new));
+        let b = doc.issues()[0].0;
+        let twice = text.replacen(&format!(r#"{{"id":"{b}""#), &format!(r#"{{"id":"{a}""#), 1);
+        assert!(matches!(load(&twice), Err(LoadError::DuplicateId(_))));
+    }
+
     #[test]
     fn the_project_is_saved_and_older_sheets_share_theirs() {
         use drift_core::{FieldSet, Project, Sheet};
@@ -4246,6 +4399,7 @@ mod tests {
             date: "2026-10-08".into(),
             description: "First issue".into(),
             by: "CP".into(),
+            issue: None,
         });
         doc.add_sheet(sheet);
         let mut detail = drift_core::Sheet::new("Detail");

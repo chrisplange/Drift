@@ -617,6 +617,20 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .flat_map(|(_, s)| s.viewports.iter())
             .filter(|p| p.id.is_some())
             .count();
+        // (53.1) The drawing's revisions, one on the sheet under a row of its own.
+        let issues: Vec<_> = doc.issues().iter().map(|(_, i)| i.clone()).collect();
+        let rows: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| &s.revisions)
+            .map(|r| (r.rev.as_str(), r.issue.is_some()))
+            .collect();
+        if (version, addition) >= (53, 1) {
+            assert_eq!(issues, fixture_issues(), "{}", at("revisions"));
+            assert_eq!(rows, [("0", false), ("A", true)], "{}", at("rows"));
+        } else {
+            assert!(issues.is_empty(), "{}", at("revisions"));
+            assert!(rows.iter().all(|r| !r.1), "{}", at("rows"));
+        }
         // (51.2) Every viewport has an id and keeps its number: the plan 1, and the detail
         // the 5 typed for it. Before, only a viewport an annotation is tied to has an id,
         // and both are numbered by their place.
@@ -1576,7 +1590,39 @@ fn fixture_drawing() -> Document {
     doc.set_sheet(id, sheet);
     let table = drift_core::SheetAnnotation::Table(fixture_table());
     doc.add_sheet_annotation(id, table).unwrap();
+    // (53.1, last again) The drawing's revisions: one that was issued, on the sheet under a
+    // row of the sheet's own, and one on no sheet.
+    let [first, second] = fixture_issues();
+    let first = doc.add_issue(first);
+    doc.add_issue(second);
+    let mut sheet = doc.sheet(id).unwrap().clone();
+    sheet.revisions = vec![drift_core::Revision {
+        rev: "0".into(),
+        description: "For comment".into(),
+        ..Default::default()
+    }];
+    doc.set_sheet(id, sheet);
+    doc.put_issue_on(first, id, true);
     doc
+}
+
+fn fixture_issues() -> [drift_core::Issue; 2] {
+    [
+        drift_core::Issue {
+            rev: "A".into(),
+            date: "2026-12-01".into(),
+            description: "First issue".into(),
+            by: "CL".into(),
+            to: "Client".into(),
+            issued: true,
+        },
+        drift_core::Issue {
+            rev: "B".into(),
+            date: "2026-12-23".into(),
+            description: "For permit".into(),
+            ..Default::default()
+        },
+    ]
 }
 
 /// A sheet index (53) with a heading, a title and a text height of its own, and a

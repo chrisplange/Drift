@@ -438,3 +438,249 @@ fn sheet_setup_fits_the_window() {
         assert!(h.state().show_drawing_settings && !h.state().show_sheet_setup);
     }
 }
+
+// ----- The drawing's revisions (#805) -----------------------------------------------------
+
+/// A revision of the drawing's, on the sheets `on`.
+fn give_issue(h: &mut Harness<'_, DriftApp>, on: &[SheetId]) -> drift_core::IssueId {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let id = ed.doc.add_issue(drift_core::Issue {
+        rev: "A".into(),
+        date: "2026-12-23".into(),
+        description: "First issue".into(),
+        by: "CL".into(),
+        ..Default::default()
+    });
+    for s in on {
+        ed.doc.put_issue_on(id, *s, true);
+    }
+    ed.commit("Revision");
+    h.run();
+    id
+}
+
+/// Click at the end of the text field reading `text`.
+fn focus_text(h: &mut Harness<'_, DriftApp>, text: &str) {
+    let r = h
+        .query_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.value().as_deref() == Some(text))
+        .unwrap_or_else(|| panic!("a field reading {text}"))
+        .rect();
+    let at = r.right_center() - egui::vec2(6.0, 0.0);
+    // (Stepped: a tip fading in over a locked field asks for more frames than a run has.)
+    let steps = |h: &mut Harness<'_, DriftApp>| (0..4).for_each(|_| h.step());
+    h.hover_at(at);
+    steps(h);
+    button(h, at, true);
+    steps(h);
+    button(h, at, false);
+    steps(h);
+}
+
+fn descriptions(h: &Harness<'_, DriftApp>, id: SheetId) -> Vec<String> {
+    let rows = sheet(h, id).revisions;
+    rows.into_iter().map(|r| r.description).collect()
+}
+
+fn drawing_settings(h: &mut Harness<'_, DriftApp>) {
+    h.state_mut().show_drawing_settings = true;
+    h.run();
+    h.run();
+}
+
+#[test]
+fn adding_a_drawing_revision_to_two_sheets_is_one_undo_step() {
+    let Some((mut h, [a, b])) = on_a_sheet(1920.0, 1080.0) else {
+        return;
+    };
+    drawing_settings(&mut h);
+    h.get_by_label("Add revision").click();
+    h.run();
+    h.run();
+    let issues = h.state().drawing.editor.doc.issues().to_vec();
+    let [(id, issue)] = &issues[..] else {
+        panic!("{issues:?}");
+    };
+    assert_eq!(
+        (issue.rev.as_str(), issue.description.as_str()),
+        ("A", "First issue")
+    );
+    // It opens as it is added: its sheets are in a menu.
+    let before = depth(&h);
+    h.get_by_label("0 of 2").click();
+    h.run();
+    h.get_by_label("On every sheet").click();
+    h.run();
+    h.run();
+    for s in [a, b] {
+        assert_eq!(sheet(&h, s).revisions[0].issue, Some(*id));
+    }
+    assert_eq!(depth(&h), before + 1);
+    h.get_by_label("2 of 2");
+    h.state_mut().undo();
+    h.run();
+    for s in [a, b] {
+        assert!(sheet(&h, s).revisions.is_empty());
+    }
+}
+
+#[test]
+fn typing_in_a_linked_row_changes_every_sheet_that_has_it() {
+    let Some((mut h, [a, b])) = on_a_sheet(1920.0, 1080.0) else {
+        return;
+    };
+    let id = give_issue(&mut h, &[a, b]);
+    open(&mut h, a);
+    h.run();
+    h.run();
+    let before = depth(&h);
+    focus_text(&mut h, "First issue");
+    for c in [" ", "t", "w", "o"] {
+        type_text(&mut h, c);
+    }
+    for s in [a, b] {
+        assert_eq!(descriptions(&h, s), ["First issue two"]);
+    }
+    assert_eq!(depth(&h), before + 1, "one step, not one a letter");
+    // × takes it off this sheet only.
+    h.get_by_label("×").click();
+    h.run();
+    h.run();
+    assert!(descriptions(&h, a).is_empty());
+    assert_eq!(descriptions(&h, b), ["First issue two"]);
+    assert!(h.state().drawing.editor.doc.issue(id).is_some());
+    assert_eq!(depth(&h), before + 2);
+    // And it can be put back from the drawing's list.
+    h.get_by_label("Add from drawing").click();
+    h.run();
+    h.get_by_label("A · First issue two").click();
+    h.run();
+    h.run();
+    assert_eq!(sheet(&h, a).revisions[0].issue, Some(id));
+}
+
+#[test]
+fn an_issued_revision_cant_be_typed_in() {
+    use drift_draft::sheet::{SheetField, field_spots};
+    let Some((mut h, [a, _])) = on_a_sheet(1920.0, 1080.0) else {
+        return;
+    };
+    let id = give_issue(&mut h, &[a]);
+    h.state_mut().drawing.open_issue = Some(id);
+    drawing_settings(&mut h);
+    h.get_by_label("Issued").click();
+    h.run();
+    h.run();
+    let issued = |h: &Harness<'_, DriftApp>| {
+        let issue = h.state().drawing.editor.doc.issue(id).cloned();
+        issue.expect("the revision").issued
+    };
+    assert!(issued(&h));
+    let before = depth(&h);
+    focus_text(&mut h, "First issue");
+    type_text(&mut h, "X");
+    assert_eq!(descriptions(&h, a), ["First issue"]);
+    h.state_mut().show_drawing_settings = false;
+    open(&mut h, a);
+    h.run();
+    h.run();
+    focus_text(&mut h, "First issue");
+    type_text(&mut h, "X");
+    assert_eq!(descriptions(&h, a), ["First issue"]);
+    h.state_mut().show_sheet_setup = false;
+    h.run();
+    h.run();
+    // On the sheet: neither a click nor Tab opens it.
+    let spots = |h: &Harness<'_, DriftApp>| {
+        let app = h.state();
+        let (doc, s) = (&app.drawing.editor.doc, sheet(h, a));
+        field_spots(
+            &s,
+            doc.project(),
+            &doc.placed_views(&s),
+            app.imperial(),
+            None,
+        )
+    };
+    let all = spots(&h);
+    let locked = |f: SheetField| matches!(f, SheetField::Rev | SheetField::Revision(..));
+    let click_field = |h: &mut Harness<'_, DriftApp>, f: SheetField| {
+        let spot = *spots(h).iter().find(|s| s.field == f).unwrap();
+        let v = &h.state().drawing.view;
+        let d = (spot.area.center() - v.preview.center) * f64::from(v.preview.zoom);
+        let at = v.canvas_rect.center() + egui::vec2(d.x as f32, -d.y as f32);
+        h.hover_at(at);
+        h.run();
+        button(h, at, true);
+        h.run();
+        button(h, at, false);
+        for _ in 0..4 {
+            h.run();
+        }
+    };
+    let typing =
+        |h: &Harness<'_, DriftApp>| h.state().drawing.view.field_edit.as_ref().map(|e| e.field);
+    let cell = all.iter().find(|s| locked(s.field)).expect("a cell").field;
+    click_field(&mut h, cell);
+    assert_eq!(typing(&h), None);
+    let k = all.iter().position(|s| locked(s.field)).unwrap();
+    let ahead = (0..k)
+        .rev()
+        .map(|i| all[i].field)
+        .chain(all.iter().rev().map(|s| s.field));
+    let ahead = ahead.into_iter().find(|f| !locked(*f)).unwrap();
+    click_field(&mut h, ahead);
+    assert_eq!(typing(&h), Some(ahead));
+    h.key_press(Key::Tab);
+    h.run();
+    h.run();
+    let next = typing(&h).expect("the next one");
+    assert!(!locked(next) && next != ahead, "{next:?}");
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(depth(&h), before);
+    // Unticked, it can be typed again.
+    drawing_settings(&mut h);
+    h.get_by_label("Issued").click();
+    h.run();
+    h.run();
+    assert!(!issued(&h));
+    focus_text(&mut h, "First issue");
+    type_text(&mut h, "X");
+    assert_eq!(descriptions(&h, a), ["First issueX"]);
+}
+
+#[test]
+fn drawing_settings_shows_the_revisions_at_the_review_sizes() {
+    for (w, tall) in [(1920.0, 1080.0), (2560.0, 1440.0)] {
+        let Some((mut h, [a, b])) = on_a_sheet(w, tall) else {
+            return;
+        };
+        let id = give_issue(&mut h, &[a, b]);
+        give_issue(&mut h, &[a]);
+        h.state_mut().drawing.open_issue = Some(id);
+        for (dark, look) in [(true, "dark"), (false, "light")] {
+            h.ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            drawing_settings(&mut h);
+            h.get_by_label("Add revision").scroll_to_me();
+            for _ in 0..4 {
+                h.run();
+            }
+            let add = h.get_by_label("Add revision").rect();
+            let dialog = h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::new("Drawing settings")))
+                .expect("the dialog");
+            assert!(dialog.contains_rect(add), "{add:?} in {dialog:?}");
+            for x in h.get_all_by_label("×") {
+                assert!(dialog.contains(x.rect().right_center()), "{:?}", x.rect());
+            }
+            save_png(&format!("drift_ui_revisions_{w}_{look}.png"), &mut h);
+        }
+    }
+}

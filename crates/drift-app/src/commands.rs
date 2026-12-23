@@ -186,6 +186,8 @@ pub(crate) enum Command {
     Shortcuts,
     Preferences,
     DrawingSettings,
+    /// Make the sheets' own revisions the drawing's.
+    CollectRevisions,
     SheetSetup,
     TracePreviousSheet,
     StopTracing,
@@ -1158,9 +1160,20 @@ fn table() -> Vec<Spec> {
             C::File,
             K::DrawingSettings,
             "Drawing settings…",
-            "Units, how areas and fills behave, and drafting style: saved with this drawing",
+            "Units, how areas and fills behave, drafting style, and the project and its \
+             revisions: saved with this drawing",
         )
-        .aliases(&["UNITS", "UN"]),
+        .aliases(&["UNITS", "UN"])
+        .words("revisions issue"),
+        Spec::new(
+            "file.collect_revisions",
+            C::File,
+            K::CollectRevisions,
+            "Collect revisions",
+            "Put the revisions typed on single sheets in the drawing's one list (Drawing \
+             settings). No sheet's table changes",
+        )
+        .words("issues sheets"),
         Spec::new(
             "file.sheet_setup",
             C::File,

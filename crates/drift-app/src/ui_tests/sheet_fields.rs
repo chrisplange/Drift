@@ -489,3 +489,105 @@ fn a_line_being_drawn_shows_while_the_pointer_is_on_the_bar() {
     assert!(h.state().drawing.view.pointer.is_none());
     assert!(drawn(&mut h) > 10, "still shown");
 }
+
+#[test]
+fn a_linked_revision_typed_on_the_sheet_changes_the_drawings() {
+    let Some((mut h, id)) = app() else { return };
+    let (issue, other) = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let other = ed.doc.add_sheet(drift_core::Sheet::new("Other"));
+        let issue = ed.doc.add_issue(drift_core::Issue {
+            rev: "A".into(),
+            description: "First".into(),
+            ..Default::default()
+        });
+        let mut s = ed.doc.sheet(id).unwrap().clone();
+        s.revisions = vec![drift_core::Revision {
+            rev: "0".into(),
+            description: "Own".into(),
+            ..Default::default()
+        }];
+        ed.doc.set_sheet(id, s);
+        for s in [id, other] {
+            ed.doc.put_issue_on(issue, s, true);
+        }
+        ed.commit("Revisions");
+        (issue, other)
+    };
+    h.run();
+    let rows = |h: &Harness<'_, DriftApp>, s| -> Vec<String> {
+        let s = h.state().drawing.editor.doc.sheet(s).unwrap();
+        let text = |r: &drift_core::Revision| format!("{} {}", r.rev, r.description);
+        s.revisions.iter().map(text).collect()
+    };
+    let depth = h.state().drawing.editor.history.undo_depth();
+    type_in(&mut h, SheetField::Revision(1, 1), "Issued");
+    h.event(Event::Text(" now".into()));
+    h.run();
+    key(&mut h, Key::Enter);
+    assert_eq!(rows(&h, id), ["0 Own", "A Issued now"]);
+    assert_eq!(rows(&h, other), ["A Issued now"]);
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.issue(issue).unwrap().description, "Issued now");
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    // The sheet's own row is its own.
+    type_in(&mut h, SheetField::Revision(0, 1), "Mine");
+    key(&mut h, Key::Enter);
+    assert_eq!(rows(&h, id), ["0 Mine", "A Issued now"]);
+    assert_eq!(rows(&h, other), ["A Issued now"]);
+    assert_eq!(h.state().drawing.editor.doc.issues().len(), 1);
+}
+
+#[test]
+fn a_revision_changed_under_the_typing_is_left_alone() {
+    let Some((mut h, id)) = app() else { return };
+    let issue = |rev: &str| drift_core::Issue {
+        rev: rev.into(),
+        description: format!("Issue {rev}"),
+        ..Default::default()
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let [a, b] = ["A", "B"].map(|r| ed.doc.add_issue(issue(r)));
+    for i in [a, b] {
+        ed.doc.put_issue_on(i, id, true);
+    }
+    ed.commit("Revisions");
+    ed.doc.begin();
+    ed.doc.move_issue(a, 1);
+    ed.commit("Reorder revisions");
+    h.run();
+    // Typing in B's row, which an undo makes A's again.
+    let pos = at(&h, SheetField::Revision(0, 1));
+    click(&mut h, pos);
+    assert!(h.state().drawing.view.field_edit.is_some());
+    h.state_mut().undo();
+    h.run();
+    h.event(Event::Text("X".into()));
+    h.run();
+    assert!(h.state().drawing.view.field_edit.is_none());
+    let read = |h: &Harness<'_, DriftApp>, i| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.issue(i).unwrap().description.clone()
+    };
+    assert_eq!(
+        (read(&h, a), read(&h, b)),
+        ("Issue A".into(), "Issue B".into())
+    );
+    // And one issued while it is open.
+    let pos = at(&h, SheetField::Revision(0, 1));
+    click(&mut h, pos);
+    let ed = &mut h.state_mut().drawing.editor;
+    let issued = drift_core::Issue {
+        issued: true,
+        ..issue("A")
+    };
+    ed.doc.begin();
+    ed.doc.set_issue(a, issued);
+    ed.commit("Mark issued");
+    h.run();
+    h.event(Event::Text("X".into()));
+    h.run();
+    assert_eq!(read(&h, a), "Issue A");
+}

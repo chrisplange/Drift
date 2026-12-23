@@ -90,9 +90,11 @@ impl Document {
 
     /// `sheet` as this drawing keeps it (see [`Sheet::settle_annotations`]): what is tied to
     /// a viewport it lacks, to geometry that isn't there, or to geometry of a kind it can't
-    /// measure, goes or lets go. Returns whether anything changed.
+    /// measure, goes or lets go, and its rows from the drawing's list of revisions hold what
+    /// the list says. Returns whether anything changed.
     pub fn settle_sheet(&self, sheet: &mut Sheet) -> bool {
-        sheet.settle_annotations(&|tie| self.tie_holds(tie))
+        let revisions = self.settle_revisions(sheet);
+        sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions
     }
 
     /// Insert a sheet with a known id (loading a file). An annotation of it tied to a

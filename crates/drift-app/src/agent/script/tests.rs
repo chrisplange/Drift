@@ -2860,3 +2860,315 @@ fn openings_go_on_the_layer_said() {
     );
     assert_eq!(opening(&s, &v, "a").layer, None);
 }
+
+/// The extent of the text that says `text`.
+fn text_extent(s: &Session, text: &str) -> drift_core::Bounds {
+    let (id, _) = s.editor.doc.texts().find(|(_, t)| t.text == text).unwrap();
+    crate::agent::clear_spot::text_bounds(&s.editor, id).unwrap()
+}
+
+fn apart(a: &drift_core::Bounds, b: &drift_core::Bounds) -> bool {
+    a.max.x < b.min.x || b.max.x < a.min.x || a.max.y < b.min.y || b.max.y < a.min.y
+}
+
+/// The sample plans' labels are each on nothing.
+#[test]
+fn the_sample_plans_labels_cover_nothing() {
+    for (units, script) in [
+        ("mm", include_str!("plans/cottage.txt")),
+        ("mm", include_str!("plans/office.txt")),
+        ("ft-in", include_str!("plans/apartment.txt")),
+    ] {
+        let mut s = Session::new();
+        ok(&mut s, "new_drawing", json!({ "units": units }));
+        let v = run(&mut s, script);
+        assert_eq!(warnings(&v), Vec::<String>::new());
+        let doc = &s.editor.doc;
+        let labels: Vec<_> = doc
+            .texts()
+            .map(|(_, t)| (&t.text, text_extent(&s, &t.text)))
+            .collect();
+        assert!(labels.len() >= 4);
+        for (i, (name, at)) in labels.iter().enumerate() {
+            for (id, _) in doc.instances() {
+                assert!(apart(at, &s.editor.instance_bounds(id)), "{name} on {id}");
+            }
+            for (_, o) in doc.openings() {
+                for c in o.made.curves.values() {
+                    let b = doc.shape(*c).unwrap().bounds();
+                    assert!(apart(at, &b), "{name} in a door");
+                }
+            }
+            for (other, b) in &labels[i + 1..] {
+                assert!(apart(at, b), "{name} on {other}");
+            }
+        }
+    }
+}
+
+/// A label keeps clear of what is drawn after it, and is in the middle where it can be.
+#[test]
+fn a_room_label_finds_a_clear_spot() {
+    let v2 = drift_core::DVec2::new;
+    let room = "scale 1:50\nroom den 5 m x 4 m at 0,0 walls 200 fixed\n";
+    let bed = "place b \"Bed 160 x 200 cm\" at 2.5 m,3 m\n";
+    let label = "label den \"DEN\"\n";
+    let at = |script: String| {
+        let mut s = Session::new();
+        let v = run(&mut s, &script);
+        assert_eq!(warnings(&v), Vec::<String>::new());
+        text_extent(&s, "DEN")
+    };
+    let alone = at(format!("{room}{label}"));
+    assert!(
+        alone.center().distance(v2(2500.0, 2000.0)) < 1e-6,
+        "{alone:?}"
+    );
+    let first = at(format!("{room}{label}{bed}"));
+    assert_eq!(
+        first,
+        at(format!("{room}{bed}{label}")),
+        "wherever its line is"
+    );
+    let on_bed = drift_core::Bounds {
+        min: v2(1700.0, 950.0),
+        max: v2(3300.0, 3000.0),
+    };
+    assert!(apart(&first, &on_bed), "{first:?}");
+    assert!(first.min.x > 0.0 && first.max.x < 5000.0);
+    let told = at(format!("{room}{bed}label den \"DEN\" centred"));
+    assert_eq!(told, alone);
+    // Of a line, another text, and a shape that is no room.
+    let line = at(format!("{room}{label}line l from 0,2 m to 5 m,2 m"));
+    assert!(line.min.y > 2000.0 || line.max.y < 2000.0, "{line:?}");
+    let mut s = Session::new();
+    run(
+        &mut s,
+        &format!(
+            "{room}{label}label den \"SNUG\"\nrect r 2 m x 1 m at 9 m,0\n\
+             circle c r 200 at 10 m,500\nlabel r \"R\""
+        ),
+    );
+    assert!(apart(&text_extent(&s, "DEN"), &text_extent(&s, "SNUG")));
+    let r = text_extent(&s, "R").center();
+    assert!(r.distance(v2(10000.0, 500.0)) < 1e-6, "{r}");
+}
+
+/// In a room walls divide, its label is in the larger part, though the room's middle isn't.
+#[test]
+fn a_room_label_is_in_the_largest_part() {
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "scale 1:50\nroom den 8 m x 3 m at 0,0 walls 200 fixed\nlabel den \"DEN\"\n\
+         wall p from 4.3 m,-100 to 4.3 m,3.1 m thick 100\ndoor d 900 in p.left centred",
+    );
+    let at = text_extent(&s, "DEN");
+    assert!(at.max.x < 4250.0 && at.center().x > 1500.0, "{at:?}");
+}
+
+/// Where nowhere is clear, a label is where it covers least, and the result says so.
+#[test]
+fn a_room_label_with_no_clear_spot_is_warned_of() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "scale 1:50\nroom wc 1.6 m x 2.1 m at 0,0 walls 200 fixed\nlabel wc \"WC\"\n\
+         place b \"Bed 140 x 200 cm\" at 800,2050",
+    );
+    let list = v["warnings"].as_array().unwrap();
+    let w = list
+        .iter()
+        .find(|w| w["warning"].to_string().contains("no clear spot in wc"))
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(w["line"], 3);
+    let at = text_extent(&s, "WC").center();
+    assert!(
+        at.x > 0.0 && at.x < 1600.0 && at.y > 0.0 && at.y < 2100.0,
+        "{at}"
+    );
+}
+
+/// Labels go on the layer their own line says, are one undo step with the rest, and replay.
+#[test]
+fn room_labels_keep_their_layer_and_replay() {
+    let script = "scale 1:50\nlayer Names\nlayer Things\nroom a 4 m x 4 m at 0,0 walls 200 fixed\n\
+                  on Names\nlabel a \"A\"\non Things\nroom b 3 m x 4 m right of a walls 200\n\
+                  label b \"B\" on Names\nplace t \"Table lamp\" in a";
+    let mut s = Session::new();
+    let v = ok(
+        &mut s,
+        "run_script",
+        json!({ "script": script, "explain": true }),
+    );
+    let doc = &s.editor.doc;
+    let names = doc.layers().find(|(_, l)| l.name == "Names").unwrap().0;
+    assert_eq!(doc.texts().filter(|(_, t)| t.layer == names).count(), 2);
+    assert_eq!(doc.layer(doc.current_layer()).unwrap().name, "Things");
+    let mut twin = Session::new();
+    ok(&mut twin, "batch", json!({ "calls": v["calls"] }));
+    let texts = |s: &Session| -> Vec<_> { s.editor.doc.texts().map(|(_, t)| t.clone()).collect() };
+    assert_eq!(texts(&s), texts(&twin));
+    s.editor.undo();
+    assert!(s.editor.doc.is_empty() && s.editor.doc.texts().next().is_none());
+}
+
+/// A room full of lines still gets its label.
+#[test]
+fn a_room_full_of_lines_has_a_label() {
+    let mut script =
+        String::from("scale 1:50\nroom den 8 m x 6 m at 0,0 walls 200 fixed\nlabel den \"DEN\"\n");
+    for i in 1..150 {
+        let x = i * 53;
+        script += &format!("line line{i} from {x},10 to {x},5990\n");
+    }
+    let mut s = Session::new();
+    let v = run(&mut s, &script);
+    assert!(warnings(&v)[0].contains("no clear spot"), "{v}");
+}
+
+/// Where the label `DEN` goes in a script, and its warnings.
+fn den(script: &str) -> (Session, drift_core::Bounds, Vec<String>) {
+    let mut s = Session::new();
+    let v = run(&mut s, &format!("scale 1:50\n{script}"));
+    let at = text_extent(&s, "DEN");
+    (s, at, warnings(&v))
+}
+
+/// A trimmed room's label is in what is left of it.
+#[test]
+fn a_trimmed_rooms_label_is_in_what_is_left() {
+    let room = "room k 5 m x 4 m at 20 m,10 m\nrect r 3 m x 3 m at 23 m,12 m\n";
+    for (lines, min, max) in [
+        // Left: the corner both share.
+        (
+            "label k \"DEN\"\ntrim k outside r",
+            [23e3, 12e3],
+            [25e3, 14e3],
+        ),
+        (
+            "trim k outside r\nlabel k \"DEN\"",
+            [23e3, 12e3],
+            [25e3, 14e3],
+        ),
+        // Left: all but it.
+        (
+            "label k \"DEN\"\ntrim k inside r",
+            [20e3, 10e3],
+            [23e3, 14e3],
+        ),
+    ] {
+        let (_, at, said) = den(&format!("{room}{lines}"));
+        assert!(
+            at.min.x > min[0] && at.min.y > min[1] && at.max.x < max[0] && at.max.y < max[1],
+            "{lines}: {at:?}"
+        );
+        assert!(said.is_empty(), "{said:?}");
+    }
+}
+
+/// A room made into a block still has its label in its middle, and no warning.
+#[test]
+fn a_room_made_a_block_keeps_its_label_in_its_middle() {
+    let (_, at, said) = den("room k 5 m x 4 m at 0,0\nlabel k \"DEN\"\nblock b of k");
+    let middle = drift_core::DVec2::new(2500.0, 2000.0);
+    assert!(at.center().distance(middle) < 1e-6, "{at:?}");
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// What is drawn by hand and closed is as solid as furniture; a line round the room isn't.
+#[test]
+fn a_room_label_is_not_in_a_shape_drawn_by_hand() {
+    for shape in [
+        "rect island 2 m x 1 m at 1.5 m,1.5 m",
+        "circle island r 800 at 2.5 m,2 m",
+        "polyline island (1.5 m,1.2 m) (3.5 m,1.2 m) (2.5 m,3 m) closed",
+    ] {
+        let (s, at, said) = den(&format!(
+            "room k 5 m x 4 m at 0,0 walls 200 fixed\nlabel k \"DEN\"\n{shape}"
+        ));
+        let made = s.editor.doc.generated_entities();
+        let island: drift_core::Bounds = (s.editor.doc.iter())
+            .filter(|(id, e)| !e.kind.is_point() && !made.contains(id))
+            .filter(|(_, e)| e.style == drift_core::LineKind::Solid)
+            .filter_map(|(id, _)| Some(s.editor.doc.shape(id)?.bounds()))
+            .reduce(drift_core::Bounds::union)
+            .unwrap();
+        assert!(!at.center().cmpeq(island.center()).all());
+        // (A triangle leaves room beside it inside its box.)
+        if !shape.starts_with("polyline") {
+            assert!(apart(&at, &island), "{shape}: {at:?}");
+        }
+        assert!(said.is_empty(), "{shape}: {said:?}");
+    }
+    let (_, at, _) =
+        den("room k 5 m x 4 m at 0,0\nlabel k \"DEN\"\nrect round 7 m x 6 m at -1 m,-1 m");
+    assert!((at.center().x - 2500.0).abs() < 1e-6, "{at:?}");
+}
+
+/// Walls divide a room wherever they are, but for those that aren't shown.
+#[test]
+fn a_partition_divides_a_room_wherever_it_is() {
+    for (wide, x) in [(3200, 1250), (3200, 1260), (8000, 4125), (8000, 4300)] {
+        let (_, at, _) = den(&format!(
+            "room k {wide} x 3 m at 0,0 walls 200 fixed\nlabel k \"DEN\"\n\
+             wall p from {x},-100 to {x},3.1 m thick 100"
+        ));
+        let (wide, x) = (f64::from(wide), f64::from(x));
+        let middle = if x > wide / 2.0 {
+            (x - 50.0) / 2.0
+        } else {
+            (x + 50.0 + wide) / 2.0
+        };
+        assert!(
+            (at.center().x - middle).abs() < wide / 32.0,
+            "{x} of {wide}: {at:?}"
+        );
+    }
+    let (_, at, _) = den(
+        "layer Old hidden\nroom k 5 m x 3 m at 0,0 walls 200 fixed\nlabel k \"DEN\"\n\
+         wall p from 2.5 m,1 m to 2.5 m,2 m thick 100 on Old",
+    );
+    assert!((at.center().x - 2500.0).abs() < 1e-6, "{at:?}");
+}
+
+/// A name too long for its room is set on more lines, and where that won't do either it is
+/// in the middle, with a warning.
+#[test]
+fn a_long_name_is_set_on_more_lines() {
+    let script = |name: &str| {
+        let mut s = Session::new();
+        let v = run(
+            &mut s,
+            &format!("scale 1:50\nroom k 1.2 m x 1.6 m at 0,0 walls 100 fixed\nlabel k \"{name}\""),
+        );
+        let (id, t) = s.editor.doc.texts().next().unwrap();
+        let at = crate::agent::clear_spot::text_bounds(&s.editor, id).unwrap();
+        (t.text.clone(), at, warnings(&v))
+    };
+    let (text, at, said) = script("POWDER ROOM");
+    assert_eq!(text, "POWDER\nROOM");
+    assert!(
+        at.min.x > 0.0 && at.max.x < 1200.0 && said.is_empty(),
+        "{at:?} {said:?}"
+    );
+    let (text, at, said) = script("CONSERVATORY");
+    assert_eq!(text, "CONSERVATORY");
+    assert!((at.center().x - 600.0).abs() < 1.0, "{at:?}");
+    assert!(said[0].contains("a shorter name"), "{said:?}");
+}
+
+/// A clear band narrower than the first places tried are apart is still found.
+#[test]
+fn a_label_finds_a_narrow_band_in_a_large_room() {
+    let mut script =
+        String::from("scale 1:100\nroom k 40 m x 20 m at 0,0 walls 200 fixed\nlabel k \"HALL\"\n");
+    for y in 1..20 {
+        script += &format!("line line{y} from 100,{y} m to 39.9 m,{y} m\n");
+    }
+    let mut s = Session::new();
+    let v = run(&mut s, &script);
+    assert_eq!(warnings(&v), Vec::<String>::new());
+    let at = text_extent(&s, "HALL");
+    assert_eq!((at.min.y / 1000.0).floor(), (at.max.y / 1000.0).floor());
+}

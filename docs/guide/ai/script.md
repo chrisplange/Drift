@@ -221,12 +221,19 @@ dim bed.north ref                          # shows the size; doesn't drive it
 ### Text, fills and hatches
 
 ```
-label bed "BEDROOM 1"              # in the middle of the room
+label bed "BEDROOM 1"              # near the middle of the room, clear of what is in it
+label hall "HALL" centred          # in the middle, whatever is there
 text "N" at 0,12 m align centre angle 90
 text "PLAN" at 0,-2 m height 400   # a size of its own, full size
 hatch bed.walls ANSI31 scale 2 angle 45   # what the room's own walls are filled with
 fill bed #f0f0f0 opacity 0.5
 ```
+
+A room's label goes as near the middle of the room as it can without covering furniture, door swings,
+walls, lines, closed shapes or other text. Labels go in after the rest of the script, so a `label` line can be
+anywhere in it. In a room that walls divide, it goes in the largest part. If nowhere is clear, it goes
+where it covers least, and the result warns. A name too long for one line is set on two, or a word to a line. Dimensions aren't kept clear of, and the label stays where
+it is if the room or its furniture changes later. A `label` on any other shape is in its middle.
 
 ### Trimming one shape by another
 

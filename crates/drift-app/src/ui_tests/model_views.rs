@@ -402,3 +402,208 @@ fn models_are_off_until_ticked_in_preferences() {
     assert!(next.state().pending_model.is_some());
     let _ = std::fs::remove_file(path);
 }
+
+/// Where the middle of a view is on the screen, moved by `by` of its width and height.
+fn on_view(h: &Harness<'_, DriftApp>, side: drift_io::model::Side, by: egui::Vec2) -> egui::Pos2 {
+    let pending = h.state().pending_model.as_ref().unwrap();
+    let rect = pending.view_shown(side).expect("a view");
+    rect.center() + by * rect.size()
+}
+
+fn size_said(h: &Harness<'_, DriftApp>, size: &str) -> bool {
+    h.query_by_label_contains(&format!("{size} mm (wide × deep × high)"))
+        .is_some()
+}
+
+#[test]
+fn a_face_clicked_in_the_preview_becomes_the_front() {
+    use drift_io::model::{Side, Turn};
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        dialog(&mut h, 1.0);
+        assert!(size_said(&h, "120 × 80 × 103"));
+        assert!(
+            h.query_by_label("Click a face to make it the front")
+                .is_some()
+        );
+        // The front says it is that, and clicking it does nothing.
+        let p = on_view(&h, Side::Front, egui::vec2(-0.4, 0.48));
+        h.hover_at(p);
+        h.run();
+        assert!(h.query_by_label("This is the front").is_some());
+        // The top of the base, seen in isometric.
+        let p = on_view(&h, Side::Isometric, egui::vec2(-0.2, 0.14));
+        h.hover_at(p);
+        h.run();
+        save_png(&format!("drift_ui_model_face_{dark}.png"), &mut h);
+        assert!(
+            h.query_by_label("Click to make the top the front")
+                .is_some()
+        );
+        // Then the right side's own view.
+        let p = on_view(&h, Side::Right, egui::vec2(0.2, 0.47));
+        h.hover_at(p);
+        h.run();
+        assert!(
+            h.query_by_label("Click to make the right side the front")
+                .is_some()
+        );
+        h.drag_at(p);
+        h.drop_at(p);
+        h.run();
+        assert!(size_said(&h, "80 × 120 × 103"));
+        save_png(&format!("drift_ui_model_turned_{dark}.png"), &mut h);
+        h.get_by_label("Turn clockwise").click();
+        h.run();
+        assert!(size_said(&h, "103 × 120 × 80"));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert!(size_said(&h, "80 × 120 × 103"));
+        h.get_by_label("Reset").click();
+        h.run();
+        assert!(size_said(&h, "120 × 80 × 103"));
+        // (A reset can be taken back too.)
+        h.get_by_label("Undo turn").click();
+        h.run();
+        assert!(size_said(&h, "80 × 120 × 103"));
+        // What is drawn is what was shown.
+        let shown = h.state().pending_model.as_ref().unwrap().page_shown();
+        let shown = shown.expect("a page").clone();
+        h.get_by_label("Draw views").click();
+        h.run();
+        let (id, sheet) = h.state().drawing.editor.doc.sheets().next().unwrap();
+        let sheet = sheet.clone();
+        let painter = h.ctx.debug_painter();
+        let made = h.state_mut().sheet_page(&painter, id, &sheet);
+        assert_eq!(shown.items, made.items);
+        // The next model is as its own file has it.
+        dialog(&mut h, 1.0);
+        let next = h.state().pending_model.as_ref().unwrap();
+        assert_eq!(next.options.turn, Turn::NONE);
+    }
+}
+
+/// Tab, Space and Ctrl+Z do all of it, and Enter still draws the views after.
+#[test]
+fn the_front_is_chosen_by_keyboard() {
+    let Some(mut h) = harness_sized(480.0, 360.0) else {
+        return;
+    };
+    dialog(&mut h, 1.0);
+    let tab_to = |h: &mut Harness<'_, DriftApp>, label: &str| {
+        for _ in 0..40 {
+            if h.get_by_label(label).is_focused() {
+                return;
+            }
+            h.key_press(Key::Tab);
+            h.run();
+        }
+        panic!("Tab doesn't get to {label}");
+    };
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 360.0));
+    for (label, size) in [
+        ("Make the bottom the front", "120 × 103 × 80"),
+        ("Turn counterclockwise", "80 × 103 × 120"),
+        ("Make the left side the front", "103 × 80 × 120"),
+        ("Reset", "120 × 80 × 103"),
+    ] {
+        tab_to(&mut h, label);
+        // (The dialog scrolls to it.)
+        h.run();
+        assert!(window.contains_rect(h.get_by_label(label).rect()));
+        h.key_press(Key::Space);
+        h.run();
+        assert!(size_said(&h, size), "{label}");
+    }
+    save_png("drift_ui_model_keyboard.png", &mut h);
+    for _ in 0..4 {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+    }
+    assert!(size_said(&h, "120 × 80 × 103"));
+    assert!(h.state().pending_model.as_ref().unwrap().options.turn == drift_io::model::Turn::NONE);
+}
+
+#[test]
+fn a_slanted_face_is_offered_and_sections_are_not() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    let options = &mut h.state_mut().pending_model.as_mut().unwrap().options;
+    options.sides = [Side::SectionFront].into();
+    h.run();
+    assert!(h.query_by_label_contains("Click a face").is_none());
+    let p = on_view(&h, Side::SectionFront, egui::vec2(-0.4, 0.48));
+    h.hover_at(p);
+    h.run();
+    assert!(h.query_by_label_contains("Click to make").is_none());
+    let options = &mut h.state_mut().pending_model.as_mut().unwrap().options;
+    options.sides = [Side::Top].into();
+    h.run();
+    let slopes = |h: &mut Harness<'_, DriftApp>| {
+        for i in 0..20 {
+            for j in 0..20 {
+                let by = egui::vec2(i as f32 / 20.0 - 0.475, j as f32 / 20.0 - 0.475);
+                let p = on_view(h, Side::Top, by);
+                h.hover_at(p);
+                h.run();
+                if h.query_by_label("Click to make this slanted face the front")
+                    .is_some()
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    };
+    let p = slopes(&mut h).expect("the rib's slope");
+    h.drag_at(p);
+    h.drop_at(p);
+    h.run();
+    assert!(
+        h.state()
+            .pending_model
+            .as_ref()
+            .unwrap()
+            .page_shown()
+            .is_some()
+    );
+    save_png("drift_ui_model_slanted.png", &mut h);
+    h.get_by_label("Reset").click();
+    h.run();
+    assert!(size_said(&h, "120 × 80 × 103"));
+}
+
+#[test]
+fn the_files_unit_is_chosen_from_a_menu() {
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    let open = |h: &mut Harness<'_, DriftApp>| {
+        let menu = |n: &egui_kittest::Node<'_>| n.value().as_deref() == Some("Millimeters");
+        let role = egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox);
+        let at = h.query_all(role).find(menu).expect("the unit").rect();
+        h.hover_at(at.center());
+        h.run();
+        h.drag_at(at.center());
+        h.drop_at(at.center());
+        h.run();
+        assert!(h.query_by_label("Inches (in)").is_some());
+    };
+    // Esc closes the menu, not the dialog.
+    open(&mut h);
+    save_png("drift_ui_model_unit.png", &mut h);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Inches (in)").is_none());
+    assert!(h.state().pending_model.is_some());
+    open(&mut h);
+    h.get_by_label("Inches (in)").click();
+    h.run();
+    assert!(size_said(&h, "3048 × 2032 × 2616.2"));
+}

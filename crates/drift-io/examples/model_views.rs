@@ -1,7 +1,7 @@
 //! Draw a 3D model's views without a window: `cargo run --release -p drift-io --example
 //! model_views -- part.stl out.svg` (or `out.drift`), with every side. Prints what each took.
 
-use drift_io::model::{Ink, Mesh, Options, Side, views};
+use drift_io::model::{Faces, Ink, Mesh, Options, Seen, Side, views};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -28,6 +28,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     options.sides = Side::ALL.into();
     let set = views(&mesh, &options)?;
+    // What the dialog does as the pointer first goes over its preview, and at each change after.
+    let started = std::time::Instant::now();
+    let faces = Faces::new(&mesh);
+    let found = started.elapsed();
+    let seen = Seen::new(&mesh, &faces, &set, set.bounds().size().x / 1200.0);
+    let looked = started.elapsed() - found;
+    let count = seen.targets().count();
+    eprintln!("faces: {found:?}, seen in the views: {looked:?} ({count} to click)");
     for note in &set.notes {
         eprintln!("{note}");
     }

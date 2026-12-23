@@ -858,7 +858,7 @@ impl DriftApp {
         // A double-click on a grip starts its extension line automatically again; a click on
         // one keeps the dimension picked.
         if idle && let Some((id, end, ..)) = at.and_then(grip_at) {
-            if response.double_clicked_by(PointerButton::Primary) {
+            if self.canvas_double_clicked(response) {
                 self.guarded("while resetting the extension line", |app| {
                     let ed = &mut app.drawing.editor;
                     ed.doc.begin();
@@ -871,14 +871,14 @@ impl DriftApp {
                 return true;
             }
         }
-        if response.double_clicked_by(PointerButton::Primary)
+        if self.canvas_double_clicked(response)
             && let Some(id) = at.and_then(|p| dim_at(p).and_then(|d| d.id))
         {
             self.open_dimension_edit(id);
             return true;
         }
         // A wall's thickness dimension, an offset's distance: typing into it sets that.
-        if response.double_clicked_by(PointerButton::Primary)
+        if self.canvas_double_clicked(response)
             && let Some(q) = at.and_then(|p| dim_at(p).and_then(|d| d.property))
         {
             self.open_property_edit(q);
@@ -1213,6 +1213,21 @@ impl DriftApp {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         self.set_canvas_rect(rect, ui.ctx().content_rect());
+        self.canvas_body(ui, None, rect, &response, false);
+    }
+
+    /// The model canvas in `rect`, taking its input from `response`. `entered`: it is seen
+    /// through a view on a sheet (see `enter_view`), where the camera is the view's and is
+    /// not panned, zoomed or fitted here; `hud` is then the Ui of the whole canvas, which
+    /// the status message is shown in (`ui` is clipped to the view's frame).
+    pub(crate) fn canvas_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        hud: Option<&egui::Ui>,
+        rect: egui::Rect,
+        response: &egui::Response,
+        entered: bool,
+    ) {
         self.drawing.editor.drawing_curves = self.tool.kind().draws_curves();
         // The Wall and Dimension tools snap to walls' centrelines: they show (faintly).
         self.drawing.editor.show_centrelines = self.show_wall_centrelines
@@ -1223,14 +1238,16 @@ impl DriftApp {
         self.drawing.editor.snapped_point =
             self.drawing.view.pointer.and_then(|p| p.snapped_point());
 
-        if response.double_clicked_by(PointerButton::Middle) {
-            self.drawing.view.fit_target = Some(self.fit_bounds());
+        if !entered {
+            if response.double_clicked_by(PointerButton::Middle) {
+                self.drawing.view.fit_target = Some(self.fit_bounds());
+            }
+            self.pan_and_zoom(ui, response, rect);
+            if let Some(bounds) = self.drawing.view.fit_target {
+                self.drawing.view.camera.fit(bounds, view_size, FIT_MARGIN);
+            }
+            self.drawing.view.fitted = self.drawing.view.fit_target;
         }
-        self.pan_and_zoom(ui, &response, rect);
-        if let Some(bounds) = self.drawing.view.fit_target {
-            self.drawing.view.camera.fit(bounds, view_size, FIT_MARGIN);
-        }
-        self.drawing.view.fitted = self.drawing.view.fit_target;
 
         let map = ScreenMap {
             rect,
@@ -1245,8 +1262,8 @@ impl DriftApp {
 
         // Annotations are laid out first so they can take pointer input before the tool.
         let annotation_painter = ui.painter_at(rect);
-        let laid = self.lay_out_annotations(ui, &response, &annotation_painter, &map);
-        let pos = self.pointer_input(ui, &response, &map, mods, &laid);
+        let laid = self.lay_out_annotations(ui, response, &annotation_painter, &map);
+        let pos = self.pointer_input(ui, response, &map, mods, &laid);
         let CanvasAnnotations {
             dims,
             glyphs,
@@ -1255,12 +1272,12 @@ impl DriftApp {
             notes,
             temps,
         } = laid;
-        self.canvas_right_click(&response);
-        let crosshair_at = self.settle_input(ui, &response);
+        self.canvas_right_click(response);
+        let crosshair_at = self.settle_input(ui, response);
 
         // A solve just landed eases into place (#514): what this frame draws while it does.
         // (Everything above, which picks and snaps, has used the solved geometry.)
-        let motion = self.solve_frame(ui.ctx(), &response, rect);
+        let motion = self.solve_frame(ui.ctx(), response, rect);
 
         // Fills and hatches under the geometry (GPU).
         self.hatch_patterns
@@ -1634,7 +1651,15 @@ impl DriftApp {
             .chain(shown_glyphs.iter().map(|g| g.rect))
             .chain(temps.iter().flat_map(|t| t.keep_clear()))
             .collect();
-        let quick_bar = self.toast_and_quick_bar(ui, &response, &map, &painter, &clicked_on);
+        // (Seen through a view, the message is the whole canvas's: not clipped to the frame.)
+        let hud_painter = hud.map(|h| h.painter_at(rect));
+        let quick_bar = self.toast_and_quick_bar(
+            hud.unwrap_or(&*ui),
+            response,
+            &map,
+            hud_painter.as_ref().unwrap_or(&painter),
+            &clicked_on,
+        );
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.dimension_editor(&ctx, &dims, now);
@@ -1647,7 +1672,7 @@ impl DriftApp {
         if let Some(bar) = quick_bar {
             self.quick_bar(&ctx, rect, bar);
         }
-        self.type_chip(&ctx, &response, &map);
+        self.type_chip(&ctx, response, &map);
         self.text_editor(ui, &map, &painter);
         self.paint_add_view_prompt(&painter, &map);
         self.paint_cursor_hud(&painter, &map, &colors, pos);
@@ -1930,8 +1955,7 @@ impl DriftApp {
             if response.clicked_by(PointerButton::Primary) && !self.refuse_on_closed_layer() {
                 self.tool_input(Input::Click(released, mods));
             }
-            if response.double_clicked_by(PointerButton::Primary) && !self.refuse_on_closed_layer()
-            {
+            if self.canvas_double_clicked(response) && !self.refuse_on_closed_layer() {
                 self.tool_input(Input::DoubleClick(p));
             }
         } else {

@@ -20,6 +20,7 @@ pub(crate) mod dock_ui;
 pub(crate) mod document;
 pub(crate) mod drafting_ui;
 mod edit;
+pub(crate) mod enter_view;
 mod fill_ui;
 pub(crate) mod find_replace;
 mod groups_ui;

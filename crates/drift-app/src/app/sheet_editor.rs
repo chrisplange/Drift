@@ -249,6 +249,16 @@ pub(crate) fn free_spot_on_sheet(
 impl DriftApp {
     /// Show a sheet (or the model, with `None`) on the canvas.
     pub(crate) fn show_sheet(&mut self, id: Option<SheetId>) {
+        // From inside a view: its own sheet is that sheet as it was (Finish); the model or
+        // another sheet is left for.
+        if let Some(entered) = &self.drawing.view.entered_view {
+            let to = if id == Some(entered.sheet) {
+                crate::app::enter_view::End::ToSheet
+            } else {
+                crate::app::enter_view::End::ToModel
+            };
+            self.end_entered(to);
+        }
         self.drawing.add_view_on = None;
         self.drawing.view.detail_draft = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
@@ -332,8 +342,9 @@ impl DriftApp {
                 (id, label, number)
             })
             .collect();
-        let on_sheet = self.drawing.view.sheet_preview;
-        let current = self.current_sheet();
+        // (Inside a view the tab is still its sheet's.)
+        let current = self.shown_tab();
+        let on_sheet = current.is_some();
         let mut numbers = vec![0];
         let mut tabs: Vec<(Option<SheetId>, String)> = vec![(None, "Model".to_owned())];
         for (id, label, number) in sheets {
@@ -666,6 +677,7 @@ impl DriftApp {
         self.drawing.view.active_sheet = self.drawing.view.active_sheet.map(follow);
         self.drawing.view.trace = self.drawing.view.trace.map(follow);
         self.drawing.add_view_on = self.drawing.add_view_on.map(follow);
+        self.follow_entered(follow);
         if let Some(left) = &mut self.drawing.view.left_sheet {
             left.sheet = follow(left.sheet);
         }
@@ -877,6 +889,8 @@ impl DriftApp {
     /// [`Self::view_drawn`]). The canvas ends where it started: on that sheet if it was
     /// showing, else on the model.
     pub(crate) fn start_add_view(&mut self, id: SheetId) {
+        // (From inside a view, the view is left for the model first.)
+        self.end_entered(crate::app::enter_view::End::ToModel);
         self.drawing.add_view_back_to_sheet =
             self.drawing.view.sheet_preview && self.drawing.view.active_sheet == Some(id);
         self.drawing.view.sheet_preview = false;

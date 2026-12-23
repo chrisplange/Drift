@@ -547,3 +547,72 @@ fn a_double_click_places_a_table_and_types_nothing() {
     let doc = &h.state().drawing.editor.doc;
     assert_eq!(doc.sheet(p.sheet).unwrap().annotations.len(), 1);
 }
+
+#[test]
+fn a_column_is_dragged_by_its_grip_to_another_place() {
+    let mut id = None;
+    let Some((mut h, p)) = on_sheet(|p| {
+        id = Some(put(p, PaperTable::new(TableSource::Sheets, V(30.0, 280.0))));
+    }) else {
+        return;
+    };
+    let id = id.unwrap();
+    let keys = |h: &Harness<'_, DriftApp>| -> Vec<String> {
+        let t = table(h, &p, id);
+        t.columns.iter().map(|c| c.key.clone()).collect()
+    };
+    let inside = cell(&h, &p, id, (0, 1));
+    click_paper(&mut h, inside);
+    assert_eq!(keys(&h), ["number", "name", "rev", "rev_date"]);
+    assert!(h.query_by_label("↑").is_none() && h.query_by_label("↓").is_none());
+    let before = depth(&h);
+    let grip = |h: &Harness<'_, DriftApp>, name: &str| {
+        let label = format!("Drag {name} to reorder");
+        h.get_by_label(&label).rect().center()
+    };
+    // The first under the third.
+    let hold = |h: &mut Harness<'_, DriftApp>, from: Pos2, to: Pos2| {
+        h.hover_at(from);
+        h.run();
+        button(h, from, true);
+        h.run();
+        for k in 1..=4 {
+            h.hover_at(from + (to - from) * (k as f32 / 4.0));
+            h.run();
+        }
+    };
+    let (from, to) = (grip(&h, "No."), grip(&h, "Rev") + egui::vec2(0.0, 6.0));
+    hold(&mut h, from, to);
+    save_png("drift_ui_sheet_table_column_drag.png", &mut h);
+    assert_eq!(depth(&h), before, "nothing until it is let go of");
+    button(&h, to, false);
+    h.run();
+    h.run();
+    assert_eq!(keys(&h), ["name", "rev", "number", "rev_date"]);
+    assert_eq!(depth(&h), before + 1);
+    // Upward, to the top.
+    let (from, to) = (grip(&h, "Date"), grip(&h, "Sheet") - egui::vec2(0.0, 6.0));
+    hold(&mut h, from, to);
+    button(&h, to, false);
+    h.run();
+    h.run();
+    assert_eq!(keys(&h), ["rev_date", "name", "rev", "number"]);
+    assert_eq!(depth(&h), before + 2);
+    // Given up with Esc, and let go of where it was: nothing.
+    let (from, to) = (grip(&h, "Date"), grip(&h, "Rev"));
+    hold(&mut h, from, to);
+    h.key_press(Key::Escape);
+    h.run();
+    button(&h, to, false);
+    h.run();
+    assert_eq!(keys(&h), ["rev_date", "name", "rev", "number"]);
+    // (Esc lets go of the table too, as it does of anything picked.)
+    let inside = cell(&h, &p, id, (0, 1));
+    click_paper(&mut h, inside);
+    let from = grip(&h, "Rev");
+    hold(&mut h, from, from + egui::vec2(8.0, 2.0));
+    button(&h, from, false);
+    h.run();
+    assert_eq!(keys(&h), ["rev_date", "name", "rev", "number"]);
+    assert_eq!(depth(&h), before + 2);
+}

@@ -1284,6 +1284,28 @@ pub fn menu_chevron<R>(
     response
 }
 
+/// How wide a [`drag_grip`] is.
+const GRIP: f32 = 14.0;
+
+/// The six dots a row of a list is dragged to another place by, called `label` to a screen
+/// reader. `held`: it is being dragged.
+pub fn drag_grip(ui: &mut egui::Ui, held: bool, label: &str) -> egui::Response {
+    let size = vec2(GRIP, ROW_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::Grab);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, label));
+    let n = neutrals(ui.visuals().dark_mode);
+    let held = held || response.dragged() || response.hovered();
+    let ink = if held { n.text } else { n.tertiary };
+    for dx in [-2.5, 2.5] {
+        for dy in [-5.0, 0.0, 5.0] {
+            let dot = rect.center() + vec2(dx, dy);
+            ui.painter().circle_filled(dot, 1.2, ink);
+        }
+    }
+    response
+}
+
 /// A line of explanation under a title or a control: small, in the secondary tone, wrapped.
 pub fn hint(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.label(

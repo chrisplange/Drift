@@ -472,6 +472,8 @@ struct Drawing {
     pdf_left_out: std::collections::BTreeSet<drift_core::SheetId>,
     /// The output dialog choosing the sheets for a PDF or print, while open.
     output_dialog: Option<app::sheets_ui::Output>,
+    /// The title block template editor, while open.
+    title_block_editor: Option<app::title_block_editor::TitleBlockEditor>,
     /// The model view picked in the Views list or on the canvas (its crop shows grips).
     picked_view: Option<drift_core::ViewId>,
     /// The Sheets panel's Views list: its filter, and the views picked in it.
@@ -661,6 +663,14 @@ impl Drawing {
     /// Whether it has unsaved changes.
     fn is_dirty(&self) -> bool {
         self.file.clean_revision != Some(self.editor.doc.revision())
+    }
+
+    /// Whether its title block is being edited, with changes not on the sheet yet: they aren't
+    /// the document's, so [`Self::is_dirty`] doesn't know of them.
+    fn has_unapplied(&self) -> bool {
+        self.title_block_editor
+            .as_ref()
+            .is_some_and(|e| e.changed())
     }
 
     /// Whether closing the window still has to ask about it: unsaved changes that "Don't
@@ -887,11 +897,14 @@ pub struct DriftApp {
     /// The Export PNG dialog, while open.
     png_dialog: Option<app::sheets_ui::PngPrompt>,
     /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
-    /// and whether it's on white instead of clear.
+    /// and what it's on (clear, white, or clear in white ink).
     png_mode: app::sheets_ui::PngMode,
     png_ppi: f64,
     png_px: u32,
-    png_white: bool,
+    png_ground: agent::raster::Ground,
+    /// Whether it's drawn by hand, and how.
+    png_by_hand: bool,
+    png_sketch_style: agent::sketch::SketchStyle,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
     cad_format: output::CadFormat,
@@ -1143,7 +1156,9 @@ impl DriftApp {
             png_mode: Default::default(),
             png_ppi: 300.0,
             png_px: 4000,
-            png_white: false,
+            png_ground: Default::default(),
+            png_by_hand: false,
+            png_sketch_style: Default::default(),
             cad_dialog: false,
             cad_format: Default::default(),
             pdf_place_dialog: None,

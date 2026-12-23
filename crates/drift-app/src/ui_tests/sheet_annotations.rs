@@ -7,11 +7,11 @@ use super::*;
 use crate::app::sheet_editor::SheetPick;
 use crate::sheet_notes::tests::{Plan, plan};
 
-const V: fn(f64, f64) -> DVec2 = DVec2::new;
+pub(super) const V: fn(f64, f64) -> DVec2 = DVec2::new;
 
 /// The app showing the plan's sheet: a 1000 mm line in a 1:10 view, the line from (150, 150)
 /// to (250, 150) on the paper.
-fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
+pub(super) fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
     let mut h = harness()?;
     let p = plan();
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
@@ -24,14 +24,14 @@ fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
 }
 
 /// Where a paper point is on screen in the sheet editor.
-fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
+pub(super) fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
     let app = h.state();
     let rect = app.drawing.view.canvas_rect;
     let d = (p - app.drawing.view.preview.center) * f64::from(app.drawing.view.preview.zoom);
     rect.center() + egui::vec2(d.x as f32, -d.y as f32)
 }
 
-fn click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+pub(super) fn click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     h.hover_at(at);
     h.run();
     button(h, at, true);
@@ -62,7 +62,7 @@ fn click_paper(h: &mut Harness<'_, DriftApp>, p: DVec2) {
     click(h, at);
 }
 
-fn drag(h: &mut Harness<'_, DriftApp>, from: Pos2, to: Pos2) {
+pub(super) fn drag(h: &mut Harness<'_, DriftApp>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run();
     button(h, from, true);
@@ -91,12 +91,12 @@ fn annotations(
         .collect()
 }
 
-fn depth(h: &Harness<'_, DriftApp>) -> usize {
+pub(super) fn depth(h: &Harness<'_, DriftApp>) -> usize {
     h.state().drawing.editor.history.undo_depth()
 }
 
 /// Where annotation `id` is on screen: the middle of its text.
-fn text_of(h: &Harness<'_, DriftApp>, sheet: SheetId, id: SheetAnnotationId) -> Pos2 {
+pub(super) fn text_of(h: &Harness<'_, DriftApp>, sheet: SheetId, id: SheetAnnotationId) -> Pos2 {
     let app = h.state();
     let painter = egui::Painter::new(
         h.ctx.clone(),
@@ -1408,7 +1408,7 @@ fn a_sheet_dimension_stops_at_its_views_border_with_a_break_mark() {
 
 // ----- The annotation scale on sheets (#426) ---------------------------------------------
 
-fn double_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+pub(super) fn double_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     // (The two clicks land three of the harness's quarter-second frames apart here.)
     h.ctx
         .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
@@ -1435,7 +1435,7 @@ fn line_length(h: &Harness<'_, DriftApp>, p: &Plan) -> f64 {
 }
 
 /// The plan's view with its Dimensions and Notes switches set to `on`.
-fn view_switches(h: &mut Harness<'_, DriftApp>, p: &Plan, on: bool) {
+pub(super) fn view_switches(h: &mut Harness<'_, DriftApp>, p: &Plan, on: bool) {
     let ed = &mut h.state_mut().drawing.editor;
     let mut v = ed.doc.view(p.view).unwrap().clone();
     v.dimensions = on;

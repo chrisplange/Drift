@@ -429,7 +429,9 @@ impl DriftApp {
                 self.drawing.swap_prompt.as_ref().map(|p| p.pick),
             ),
             self.drawing.editor.doc.constraint_count(),
-            self.drawing.selected_constraint,
+            // (Entering or leaving a view on a sheet changes the rail, the tabs and the
+            // Inspector, all drawn before the canvas where it happens.)
+            (self.drawing.selected_constraint, self.in_view()),
             self.drawing.hovered_constraint,
             self.drawing.editor.hovered_midpoint,
             self.drawing.editor.selected_midpoints.len(),

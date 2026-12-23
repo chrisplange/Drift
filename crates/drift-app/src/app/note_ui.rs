@@ -333,7 +333,7 @@ impl DriftApp {
             return false;
         }
         let at = release_pos(ui, PointerButton::Primary).or(pos);
-        if response.double_clicked_by(PointerButton::Primary)
+        if self.canvas_double_clicked(response)
             && let Some(id) = at.and_then(note_at)
         {
             self.open_note_edit_at(id, false, at);

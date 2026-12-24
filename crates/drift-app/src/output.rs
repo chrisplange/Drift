@@ -79,6 +79,8 @@ struct Space<'a> {
     /// Whether fills and hatches, and the model's text, are drawn.
     fills: bool,
     texts: bool,
+    /// Whether the marks of doors, windows and openings are.
+    opening_marks: bool,
 }
 
 /// The layers a view has look otherwise than they do, as they look in it.
@@ -1072,6 +1074,46 @@ fn cut_grids(doc: &drift_core::Document, s: &Space) -> BTreeMap<EntityId, Shape>
         .collect()
 }
 
+/// The marks of the openings the view draws: each in a ring on the side of its wall away from
+/// the way it swings, upright and as big as a section mark's on the paper.
+fn opening_marks(
+    ed: &Editor,
+    painter: &egui::Painter,
+    s: &Space,
+    space: &annotations::AnnoSpace,
+) -> Vec<notes::Mark> {
+    let doc = &ed.doc;
+    let font = space.style(&doc.draft_style()).text;
+    let r = crate::flags::flag_radius(font);
+    let window = s.world_window();
+    let mut marks = Vec::new();
+    for (id, o) in doc.openings() {
+        let (Some(mark), Some(frame)) = (&o.mark, ed.opening_frame(id)) else {
+            continue;
+        };
+        // (On the layer it is drawn on: its own, or its wall's.)
+        let on = o.layer.or_else(|| Some(doc.wall(o.wall)?.layer));
+        let drawn = on.and_then(|l| Some((l, doc.layer(l)?)));
+        if !drawn.is_some_and(|(id, layer)| s.draws(id, layer)) {
+            continue;
+        }
+        let across = |t: f64| frame.point(DVec2::new(frame.width * 0.5, t));
+        let middle = across(frame.thickness * 0.5);
+        let seen = window.is_none_or(|w| {
+            let half = w.size().x * 0.5;
+            let inside = middle.cmpge(w.min).all() && middle.cmple(w.max).all();
+            inside && !(s.round && middle.distance(w.center()) > half)
+        });
+        if !seen {
+            continue;
+        }
+        let edge = space.map.to_screen(across(frame.thickness));
+        let out = (edge - space.map.to_screen(across(0.0))).normalized();
+        crate::flags::ring(painter, edge + out * (1.4 * r), mark, font, &mut marks);
+    }
+    marks
+}
+
 /// Dimensions and notes, drawn through a recorder at the drawing scale and mapped onto the
 /// page.
 fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing) {
@@ -1185,6 +1227,10 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             continue;
         }
         notes::paint_annotation(&recorder, &layout, AnnotationState::Normal, &colors, &style);
+    }
+    if s.opening_marks {
+        let marks = opening_marks(ed, painter, s, &space);
+        notes::paint_marks(&recorder, &marks, colors.normal, colors.text_background);
     }
     let to_page = |p: Pos2| s.at(map.to_world(p));
     let len = |v: f32| f64::from(v) / pt_per_world * s.k;
@@ -1314,6 +1360,7 @@ fn paper_space(hidden: &BTreeSet<LayerId>, k: f64) -> Space<'_> {
         looks: None,
         fills: true,
         texts: true,
+        opening_marks: false,
     }
 }
 
@@ -1575,6 +1622,7 @@ pub(crate) fn uncropped_sheet(
             looks: looks.as_ref(),
             fills: v.fills,
             texts: v.texts,
+            opening_marks: v.opening_marks,
         };
         let cut = cut_grids(&ed.doc, &space);
         let space = Space {
@@ -1667,6 +1715,7 @@ fn full_size(
         looks: None,
         fills: true,
         texts: true,
+        opening_marks: false,
     };
     view(ed, patterns, painter, &space, &mut d);
     let b = d.bounds();
@@ -1803,6 +1852,7 @@ fn model_page_for(
         looks: None,
         fills: true,
         texts: true,
+        opening_marks: false,
     };
     view(ed, patterns, painter, &space, &mut d);
     // Only the layers drawn on, in their order, each a group of its own.
@@ -1849,6 +1899,7 @@ pub fn view_drawing(
         looks: None,
         fills: true,
         texts: true,
+        opening_marks: false,
     };
     view(ed, patterns, painter, &space, &mut d);
     d
@@ -3833,6 +3884,107 @@ mod tests {
                 seen(&d, "Walls", frames[1]),
                 seen(&plain, "Walls", frames[1])
             );
+        }
+    }
+
+    /// A 1:`n` view of a wall along x with a door in it, opening down (or `up`), on a sheet.
+    fn door_page(n: f64, set: impl Fn(&mut Document, &mut View)) -> Drawing {
+        let mut doc = Document::new();
+        let layer = doc.add_layer(Layer::new("Walls"));
+        let wall_line = line(&mut doc, [0.0, 0.0], [6000.0, 0.0], layer);
+        let path = drift_core::Path {
+            curves: vec![wall_line],
+            closed: false,
+        };
+        let path = doc.add_path(path).unwrap();
+        let wall = doc
+            .add_wall(drift_core::Wall::new(path, 200.0, layer))
+            .unwrap();
+        let mut o = drift_core::Opening::new(wall, 0, 1000.0);
+        o.facing = drift_core::WallFace::Right;
+        o.symbol = drift_core::Symbol::Library {
+            family: "door.single".into(),
+            type_name: String::new(),
+        };
+        doc.add_opening(o).unwrap();
+        let mut view = View::new(
+            "Plan",
+            Bounds {
+                min: DVec2::new(-500.0, -2000.0),
+                max: DVec2::new(6500.0, 2000.0),
+            },
+            n,
+        );
+        view.opening_marks = true;
+        set(&mut doc, &mut view);
+        let id = doc.add_view(view);
+        let mut sheet = Sheet::new("A-101");
+        let port = Viewport::new(id, DVec2::new(200.0, 150.0));
+        sheet.viewports.push(port);
+        doc.add_sheet(sheet.clone());
+        drift_geom::walls::regenerate(&mut doc);
+        let views = doc.placed_views(&sheet);
+        let mut ed = Editor::new(doc);
+        let patterns = PatternLibrary::default();
+        sheet_drawing(&mut ed, &patterns, &painter(), &sheet, &views, (1, 1))
+    }
+
+    /// Where "D01" is written on `d`, and how high.
+    fn marked(d: &Drawing) -> Vec<(DVec2, f64)> {
+        let texts = d.items.iter().filter_map(|i| match &i.prim {
+            Prim::Text {
+                text, at, height, ..
+            } if text == "D01" => Some((*at, *height)),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    #[test]
+    fn a_view_with_opening_marks_on_draws_d01_at_the_door() {
+        let d = door_page(50.0, |_, _| {});
+        let at = marked(&d);
+        assert_eq!(at.len(), 1, "{at:?}");
+        // The door is in the middle of the wall, which is at the view's middle: its mark is
+        // above, as it opens down, clear of the wall and near it.
+        let (at, height) = at[0];
+        assert!((at.x - 200.0).abs() < 6.0, "{at:?}");
+        assert!(at.y > 150.0 + 2.0 && at.y < 150.0 + 20.0, "{at:?}");
+        // The same size on paper at another scale.
+        let (_, other) = marked(&door_page(100.0, |_, _| {}))[0];
+        assert!((height - other).abs() < 1e-3, "{height} {other}");
+        // On the other side when it opens the other way.
+        let up = door_page(50.0, |doc, _| {
+            let (id, mut o) = doc.openings().next().map(|(i, o)| (i, o.clone())).unwrap();
+            o.facing = o.facing.flipped();
+            doc.set_opening(id, o).unwrap();
+        });
+        assert!(marked(&up)[0].0.y < 148.0);
+        // Not with the switch off, out of the crop, or on a layer the view or the drawing
+        // leaves out.
+        let layer = |doc: &Document| doc.walls().next().unwrap().1.layer;
+        let none: [(&str, &dyn Fn(&mut Document, &mut View)); 5] = [
+            ("off", &|_, v| v.opening_marks = false),
+            ("out of the crop", &|_, v| v.size.x = 100.0),
+            ("elsewhere", &|_, v| v.center.x = 9000.0),
+            ("hidden in the view", &|doc, v| {
+                v.hidden_layers.insert(layer(doc));
+            }),
+            ("not printed", &|doc, _| {
+                let id = layer(doc);
+                let mut l = doc.layer(id).unwrap().clone();
+                l.printable = false;
+                doc.set_layer(id, l);
+            }),
+        ];
+        for (what, set) in none {
+            let d = door_page(50.0, |doc, v| {
+                if what == "out of the crop" {
+                    v.center.x = 1000.0;
+                }
+                set(doc, v);
+            });
+            assert!(marked(&d).is_empty(), "{what}");
         }
     }
 }

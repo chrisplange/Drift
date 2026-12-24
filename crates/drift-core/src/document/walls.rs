@@ -184,13 +184,56 @@ impl Document {
         Ok(())
     }
 
-    /// Add an opening to a wall. Its cut and symbol are made by the walls' regeneration.
-    pub fn add_opening(&mut self, o: Opening) -> Result<OpeningId, DocumentError> {
+    /// Add an opening to a wall. Its cut and symbol are made by the walls' regeneration. It
+    /// has the mark it says if no other opening has it (one cut and pasted), else the next of
+    /// its kind.
+    pub fn add_opening(&mut self, mut o: Opening) -> Result<OpeningId, DocumentError> {
         self.check_opening(&o)?;
+        let free = |m: &str| !self.openings.values().any(|x| x.mark.as_deref() == Some(m));
+        if !o.mark.as_deref().is_some_and(free) {
+            o.mark = Some(self.next_mark(o.kind()));
+        }
         let id = OpeningId(self.next_wall());
         self.touch_key(Key::Opening(id));
         self.openings.insert(id, o);
         Ok(id)
+    }
+
+    /// The mark a new opening of `kind` gets: one on from the highest there is, `D01` first.
+    pub fn next_mark(&self, kind: crate::openings::FamilyKind) -> String {
+        let letter = kind.letter();
+        let number = |m: &str| -> Option<u64> {
+            let digits = m.strip_prefix(letter)?;
+            let all = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+            // (Not one typed with a number no count comes to.)
+            digits.parse().ok().filter(|n| all && *n < 1_000_000)
+        };
+        let marks = self.openings.values().filter_map(|o| o.mark.as_deref());
+        let highest = marks.filter_map(number).max().unwrap_or(0);
+        format!("{letter}{:02}", highest + 1)
+    }
+
+    /// How many openings have no mark.
+    pub fn unmarked_openings(&self) -> usize {
+        self.openings.values().filter(|o| o.mark.is_none()).count()
+    }
+
+    /// Give every opening without a mark the next of its kind, the oldest first: what a
+    /// drawing from before there were marks needs once they are shown.
+    pub fn mark_openings(&mut self) {
+        let without: Vec<OpeningId> = self
+            .openings
+            .iter()
+            .filter(|(_, o)| o.mark.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in without {
+            let Some(mut o) = self.openings.get(&id).cloned() else {
+                continue;
+            };
+            o.mark = Some(self.next_mark(o.kind()));
+            let _ = self.set_opening(id, o);
+        }
     }
 
     /// Insert an opening with a known id (loading a file).

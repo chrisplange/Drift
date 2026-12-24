@@ -71,6 +71,9 @@ pub(crate) struct OpeningRecord {
     jamb_depth: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) layer: Option<String>,
+    /// What it is called on the drawings (an addition, #805): `D01`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     curves: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -117,6 +120,7 @@ pub(crate) fn opening_record(doc: &Document, id: OpeningId, o: &Opening) -> Open
         jamb_width: o.jamb_width,
         jamb_depth: o.jamb_depth,
         layer: o.layer.map(|l| l.to_string()),
+        mark: o.mark.clone(),
         curves: o
             .made
             .curves
@@ -239,6 +243,14 @@ pub(crate) fn insert_all(
             notes.push(format!("opening {id} (its wall is gone)"));
             continue;
         }
+        // (One no mark can be is let go of: the opening is what matters.)
+        let mark = r
+            .mark
+            .as_deref()
+            .and_then(drift_core::openings::checked_mark);
+        if r.mark.is_some() && mark.is_none() {
+            notes.push(format!("opening {id}'s mark (blank or too long)"));
+        }
         let opening = Opening {
             wall,
             seg: r.seg,
@@ -259,6 +271,7 @@ pub(crate) fn insert_all(
             jamb_width: r.jamb_width,
             jamb_depth: r.jamb_depth,
             layer,
+            mark,
             made,
         };
         doc.insert_opening(id, opening)

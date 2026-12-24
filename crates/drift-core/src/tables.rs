@@ -4,8 +4,11 @@
 //! What a table holds is where it is, what fills it, and its columns; the rows the drawing
 //! gives are worked out each time it is drawn ([`Document::table_rows`]) and never kept.
 
+use std::collections::BTreeMap;
+
 use glam::DVec2;
 
+use crate::openings::{FamilyKind, OpeningId, mark_order, marks_text};
 use crate::sheet_annotations::PAPER_REACH;
 use crate::{Document, Sheet};
 
@@ -59,10 +62,12 @@ impl TableSource {
         TableSource::BlockTypes,
     ];
     /// The ones this build fills, in the order they are offered.
-    pub const DRAWN: [TableSource; 4] = [
+    pub const DRAWN: [TableSource; 6] = [
         TableSource::Sheets,
         TableSource::Revisions,
         TableSource::Views,
+        TableSource::Openings,
+        TableSource::Blocks,
         TableSource::Typed,
     ];
 
@@ -139,6 +144,20 @@ impl TableSource {
                 ("scale", "Scale", 25.0),
                 ("sheet", "Sheet", 20.0),
             ],
+            TableSource::Openings => &[
+                ("mark", "Mark", 35.0),
+                ("type", "Type", 65.0),
+                ("leaf", "Leaf", 22.0),
+                ("width", "Cut width", 27.0),
+                ("height", "Cut height", 28.0),
+                ("count", "Count", 18.0),
+                ("kind", "Kind", 22.0),
+            ],
+            TableSource::Blocks => &[
+                ("block", "Block", 60.0),
+                ("type", "Type", 50.0),
+                ("count", "Count", 18.0),
+            ],
             _ => &[],
         }
     }
@@ -148,6 +167,7 @@ impl TableSource {
         let all = self.columns();
         match self {
             TableSource::Sheets => all.get(..4).unwrap_or(all),
+            TableSource::Openings => all.get(..6).unwrap_or(all),
             _ => all,
         }
     }
@@ -162,6 +182,51 @@ pub struct TableColumn {
     pub title: String,
     /// Its width (paper mm).
     pub width: f64,
+}
+
+/// Which openings an opening schedule lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OpeningsShown {
+    #[default]
+    All,
+    Doors,
+    Windows,
+}
+
+impl OpeningsShown {
+    pub const ALL: [OpeningsShown; 3] = [
+        OpeningsShown::All,
+        OpeningsShown::Doors,
+        OpeningsShown::Windows,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            OpeningsShown::All => "all",
+            OpeningsShown::Doors => "doors",
+            OpeningsShown::Windows => "windows",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OpeningsShown::All => "All openings",
+            OpeningsShown::Doors => "Doors",
+            OpeningsShown::Windows => "Windows",
+        }
+    }
+
+    fn has(self, o: &crate::Opening) -> bool {
+        match self {
+            OpeningsShown::All => true,
+            OpeningsShown::Doors => o.kind() == FamilyKind::Door,
+            OpeningsShown::Windows => o.kind() == FamilyKind::Window,
+        }
+    }
 }
 
 /// A table on a sheet's paper.
@@ -179,6 +244,9 @@ pub struct PaperTable {
     pub title: String,
     /// The height of its text (paper mm); `None` is the drafting style's.
     pub text_height: Option<f64>,
+    /// An opening schedule's: which it lists, and whether each has a row of its own.
+    pub openings: OpeningsShown,
+    pub each: bool,
 }
 
 /// `text` as a table keeps it: no longer than [`MAX_TEXT`].
@@ -198,21 +266,41 @@ impl PaperTable {
             header: true,
             title: String::new(),
             text_height: None,
+            openings: OpeningsShown::All,
+            each: false,
         };
         t.set_source(source);
         t
     }
 
+    /// The title it has until it is given one: what it is.
+    fn usual_title(&self) -> &'static str {
+        match (self.source, self.openings) {
+            (TableSource::Typed, _) => "",
+            (TableSource::Openings, OpeningsShown::Doors) => "Door schedule",
+            (TableSource::Openings, OpeningsShown::Windows) => "Window schedule",
+            (live, _) => live.label(),
+        }
+    }
+
+    /// List `shown` in an opening schedule; a title that only said what it was follows.
+    pub fn show_openings(&mut self, shown: OpeningsShown) {
+        let untitled = self.title == self.usual_title();
+        self.openings = shown;
+        if untitled {
+            self.title = self.usual_title().to_owned();
+        }
+    }
+
     /// Fill it from `source` instead: its columns, its typed rows and a title that was only
     /// the old source's name start afresh.
     pub fn set_source(&mut self, source: TableSource) {
-        if self.title.is_empty() || self.title == self.source.label() {
-            self.title = match source {
-                TableSource::Typed => String::new(),
-                live => live.label().to_owned(),
-            };
-        }
+        let untitled = self.title.is_empty() || self.title == self.usual_title();
         self.source = source;
+        (self.openings, self.each) = (OpeningsShown::All, false);
+        if untitled {
+            self.title = self.usual_title().to_owned();
+        }
         if source.is_live() {
             let columns = source.first_columns().iter();
             self.columns = columns
@@ -399,7 +487,148 @@ fn number_order(n: &str) -> (bool, u64, String) {
     }
 }
 
+/// What openings on one row of a schedule share: their kind, family, type and sizes, these to a
+/// hundredth of a millimetre (a dimension holds a width to less than that, and they read alike).
+type OpeningRow<'a> = (FamilyKind, &'a str, &'a str, [i64; 3], Option<OpeningId>);
+
 impl Document {
+    /// The rows the drawing gives table `t`, a cell for each of its columns (see
+    /// [`Self::table_rows`]).
+    pub fn rows_of(&self, t: &PaperTable) -> Vec<Vec<String>> {
+        let keys: Vec<&str> = t.columns.iter().map(|c| c.key.as_str()).collect();
+        match t.source {
+            TableSource::Openings => self.opening_rows(t.openings, t.each, &keys),
+            source => self.table_rows(source, &keys),
+        }
+    }
+
+    /// How many rows [`Self::rows_of`] gives, without making them.
+    pub fn row_count_of(&self, t: &PaperTable) -> usize {
+        match t.source {
+            TableSource::Openings => self.opening_groups(t.openings, t.each).len(),
+            source => self.table_row_count(source),
+        }
+    }
+
+    /// The openings of a schedule, those on one row together: doors, then windows, then the
+    /// rest, by their marks.
+    fn opening_groups(&self, shown: OpeningsShown, each: bool) -> Vec<Vec<&crate::Opening>> {
+        let size = |v: f64| (v * 100.0).round() as i64;
+        let mut rows: BTreeMap<OpeningRow, Vec<&crate::Opening>> = BTreeMap::new();
+        for (id, o) in self.openings().filter(|(_, o)| shown.has(o)) {
+            let (family, type_name) = match &o.symbol {
+                crate::Symbol::Library { family, type_name } => {
+                    (family.as_str(), type_name.as_str())
+                }
+                crate::Symbol::Void => ("", ""),
+            };
+            let sizes = [size(o.leaf), size(o.width), size(o.height)];
+            let row = (o.kind(), family, type_name, sizes, each.then_some(id));
+            rows.entry(row).or_default().push(o);
+        }
+        let mut rows: Vec<Vec<&crate::Opening>> = rows.into_values().collect();
+        let mark = |o: &crate::Opening| {
+            let m = o.mark.as_deref();
+            (
+                m.is_none(),
+                m.map(|m| mark_order(m))
+                    .map(|(a, n, m)| (a, n, m.to_owned())),
+            )
+        };
+        // (What has no mark goes after what has, in the order of its type.)
+        rows.sort_by_cached_key(|row| {
+            let first = row.iter().map(|o| mark(o)).min();
+            (row.first().map(|o| o.kind()), first)
+        });
+        rows
+    }
+
+    fn opening_rows(&self, shown: OpeningsShown, each: bool, keys: &[&str]) -> Vec<Vec<String>> {
+        let units = self.units();
+        let size = |v: f64| {
+            if v > 0.0 {
+                units.format_length(v)
+            } else {
+                String::new()
+            }
+        };
+        let cell = |row: &[&crate::Opening], key: &str| {
+            let Some(o) = row.first() else {
+                return String::new();
+            };
+            match key {
+                "mark" => marks_text(row.iter().filter_map(|o| o.mark.as_deref())),
+                "type" => o.type_text(),
+                // (Only a door or a window has something in it.)
+                "leaf" if o.kind() == FamilyKind::Opening => String::new(),
+                "leaf" => size(o.leaf),
+                "width" => size(o.width),
+                "height" => size(o.height),
+                "count" => row.len().to_string(),
+                "kind" => o.kind().label().to_owned(),
+                _ => String::new(),
+            }
+        };
+        self.opening_groups(shown, each)
+            .iter()
+            .map(|row| keys.iter().map(|k| cell(row, k)).collect())
+            .collect()
+    }
+
+    /// The copies of each block, those of one type together, and those of them with values of
+    /// their own apart: (the block, its type, whether changed) and how many.
+    fn block_groups(&self) -> BTreeMap<(crate::BlockId, Option<u32>, bool), usize> {
+        let mut out = BTreeMap::new();
+        for (_, i) in self.instances() {
+            if let Some(b) = self.block(i.block) {
+                let row = (i.block, b.type_of(i.set), b.has_own_values(i.set));
+                *out.entry(row).or_insert(0) += 1;
+            }
+        }
+        out
+    }
+
+    fn block_rows(&self, keys: &[&str]) -> Vec<Vec<String>> {
+        let mut rows: Vec<_> = self
+            .block_groups()
+            .into_iter()
+            .filter_map(|((id, of, own), n)| {
+                let b = self.block(id)?;
+                let of = of.and_then(|t| b.sets.get(&t));
+                // (By name, then as its types are listed, copies of none of them last.)
+                let order = (
+                    b.name.to_lowercase(),
+                    of.is_none(),
+                    of.map(|t| t.order),
+                    own,
+                );
+                let name = match of {
+                    Some(t) => t.name.as_str(),
+                    None if b.types().is_empty() => "",
+                    None => "No type",
+                };
+                let name = match (own, name) {
+                    (false, name) => name.to_owned(),
+                    (true, "") => "Changed".to_owned(),
+                    (true, name) => format!("{name} \u{b7} changed"),
+                };
+                Some((order, b.name.as_str(), name, n))
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows.iter()
+            .map(|(_, block, name, n)| {
+                let cell = |key: &&str| match *key {
+                    "block" => (*block).to_owned(),
+                    "type" => name.clone(),
+                    "count" => n.to_string(),
+                    _ => String::new(),
+                };
+                keys.iter().map(cell).collect()
+            })
+            .collect()
+    }
+
     /// The rows the drawing gives a table of `source`, a cell for each of `keys` (empty for a
     /// key it doesn't know). None for a typed table, or a source this build doesn't fill.
     pub fn table_rows(&self, source: TableSource, keys: &[&str]) -> Vec<Vec<String>> {
@@ -454,6 +683,8 @@ impl Document {
                 }
                 out
             }
+            TableSource::Openings => self.opening_rows(OpeningsShown::All, false, keys),
+            TableSource::Blocks => self.block_rows(keys),
             _ => Vec::new(),
         }
     }
@@ -470,6 +701,8 @@ impl Document {
                     s.viewports.iter().filter(there).count()
                 })
                 .sum(),
+            TableSource::Openings => self.opening_groups(OpeningsShown::All, false).len(),
+            TableSource::Blocks => self.block_groups().len(),
             _ => 0,
         }
     }
@@ -592,7 +825,7 @@ mod tests {
         doc.move_sheet(plan, 0);
         assert_eq!(rows(&doc)[0][0], "A-101");
         assert!(doc.table_rows(TableSource::Typed, &keys).is_empty());
-        assert!(doc.table_rows(TableSource::Openings, &keys).is_empty());
+        assert!(doc.table_rows(TableSource::Areas, &keys).is_empty());
     }
 
     #[test]
@@ -739,5 +972,203 @@ mod tests {
         assert!(t.is_valid());
         t.rows[0].pop();
         assert_eq!(t.fault(), Some("rows"));
+    }
+
+    /// A straight wall 20 m long.
+    fn wall(doc: &mut Document) -> crate::WallId {
+        let (a, b) = (doc.add_point(V(0.0, 0.0)), doc.add_point(V(20_000.0, 0.0)));
+        let line = doc.add_line(a, b).unwrap();
+        let path = crate::Path {
+            curves: vec![line],
+            closed: false,
+        };
+        let path = doc.add_path(path).unwrap();
+        doc.add_wall(crate::Wall::new(path, 150.0, crate::LayerId::DEFAULT))
+            .unwrap()
+    }
+
+    fn opening(wall: crate::WallId, family: &str, of: &str, leaf: f64) -> crate::Opening {
+        let mut o = crate::Opening::new(wall, 0, leaf + 50.0);
+        (o.leaf, o.height) = (leaf, 2075.0);
+        o.symbol = crate::Symbol::Library {
+            family: family.into(),
+            type_name: of.into(),
+        };
+        o
+    }
+
+    const OPENING_KEYS: [&str; 4] = ["mark", "type", "width", "count"];
+
+    #[test]
+    fn the_door_schedule_counts_openings_by_type() {
+        let mut doc = Document::new();
+        let w = wall(&mut doc);
+        assert_eq!(
+            doc.row_count_of(&PaperTable::new(TableSource::Openings, V(0.0, 0.0))),
+            0
+        );
+        let single = |leaf: f64| opening(w, "door.single", "900 × 2040", leaf);
+        let mut ids = Vec::new();
+        for o in [
+            single(900.0),
+            opening(w, "window.casement", "", 600.0),
+            single(900.0),
+            // (Held to a width by a dimension, near enough: it reads the same.)
+            single(900.0 + 1e-9),
+            // One made wider since keeps its type's name, and has a row of its own.
+            single(1000.0),
+            single(900.0),
+            crate::Opening::new(w, 0, 1200.0),
+        ] {
+            ids.push(doc.add_opening(o).unwrap());
+        }
+        let marks: Vec<&str> = doc
+            .openings()
+            .map(|(_, o)| o.mark.as_deref().unwrap())
+            .collect();
+        assert_eq!(marks, ["D01", "W01", "D02", "D03", "D04", "D05", "O01"]);
+        let mut t = PaperTable::new(TableSource::Openings, V(0.0, 0.0));
+        let rows = |doc: &Document, t: &PaperTable| {
+            let rows = doc.opening_rows(t.openings, t.each, &OPENING_KEYS);
+            assert_eq!(rows.len(), doc.row_count_of(t));
+            assert_eq!(rows.len(), doc.rows_of(t).len());
+            rows
+        };
+        assert_eq!(
+            rows(&doc, &t),
+            [
+                ["D01–D03, D05", "Single Swing – 900 × 2040", "950", "4"],
+                ["D04", "Single Swing – 900 × 2040", "1050", "1"],
+                ["W01", "Casement", "650", "1"],
+                ["O01", "Opening", "1200", "1"],
+            ]
+        );
+        // Doors alone, or windows; and a title nobody typed says which.
+        assert_eq!(t.title, "Opening schedule");
+        t.show_openings(OpeningsShown::Doors);
+        assert_eq!(
+            (t.title.as_str(), rows(&doc, &t).len()),
+            ("Door schedule", 2)
+        );
+        t.each = true;
+        let each: Vec<String> = rows(&doc, &t).into_iter().map(|r| r[0].clone()).collect();
+        assert_eq!(each, ["D01", "D02", "D03", "D04", "D05"]);
+        t.set_title("Doors, level 1");
+        t.show_openings(OpeningsShown::Windows);
+        assert_eq!(
+            (t.title.as_str(), rows(&doc, &t).len()),
+            ("Doors, level 1", 1)
+        );
+        // Marks sort by their number, and one two openings share is listed once.
+        for (id, m) in [(ids[0], "D100"), (ids[2], "D9"), (ids[3], "D9")] {
+            let mut o = doc.opening(id).unwrap().clone();
+            o.mark = Some(m.into());
+            doc.set_opening(id, o).unwrap();
+        }
+        t = PaperTable::new(TableSource::Openings, V(0.0, 0.0));
+        assert_eq!(rows(&doc, &t)[1][0], "D05, D9, D100");
+        assert_eq!(rows(&doc, &t)[1][3], "4");
+        assert_eq!(doc.next_mark(FamilyKind::Door), "D101");
+    }
+
+    #[test]
+    fn marks_are_given_kept_and_written_in_runs() {
+        let mut doc = Document::new();
+        let w = wall(&mut doc);
+        let door = || opening(w, "door.single", "", 900.0);
+        let first = doc.add_opening(door()).unwrap();
+        // A copy has the next; one cut and pasted has its own back.
+        let was = doc.opening(first).unwrap().clone();
+        let copy = doc.add_opening(was.clone()).unwrap();
+        assert_eq!(doc.opening(copy).unwrap().mark.as_deref(), Some("D02"));
+        doc.remove_opening(first);
+        let back = doc.add_opening(was).unwrap();
+        assert_eq!(doc.opening(back).unwrap().mark.as_deref(), Some("D01"));
+        // From before there were marks: none until they are asked for, then the oldest first.
+        for id in [copy, back] {
+            let mut o = doc.opening(id).unwrap().clone();
+            o.mark = None;
+            doc.set_opening(id, o).unwrap();
+        }
+        assert_eq!(doc.unmarked_openings(), 2);
+        let t = PaperTable::new(TableSource::Openings, V(0.0, 0.0));
+        assert_eq!(doc.rows_of(&t)[0][0], "");
+        let sheet = doc.add_sheet(Sheet::new("A-101"));
+        let t = crate::SheetAnnotation::Table(t);
+        doc.add_sheet_annotation(sheet, t).unwrap();
+        assert_eq!(doc.unmarked_openings(), 0);
+        assert_eq!(doc.opening(copy).unwrap().mark.as_deref(), Some("D01"));
+        for (marks, text) in [
+            (vec!["D02", "D01"], "D01, D02"),
+            (vec!["D03", "D01", "D02", "W01"], "D01–D03, W01"),
+            (vec!["A", "B", "", "2", "3", "4"], ", 2–4, A, B"),
+            (vec!["D99", "D100", "D98"], "D98–D100"),
+        ] {
+            assert_eq!(marks_text(marks), text);
+        }
+        let long = "x".repeat(crate::openings::MARK_LENGTH + 1);
+        for bad in ["", "  ", "\n", &long] {
+            assert_eq!(crate::openings::checked_mark(bad), None);
+        }
+        assert_eq!(
+            crate::openings::checked_mark(" D-1\t").as_deref(),
+            Some("D-1")
+        );
+    }
+
+    #[test]
+    fn the_block_schedule_counts_copies_by_type() {
+        let mut doc = Document::new();
+        let set = |name: &str, order: u32, base: Option<u32>| crate::ValueSet {
+            name: name.into(),
+            order,
+            base,
+            values: [(crate::VariableId(1), "5".to_owned())].into(),
+            ..Default::default()
+        };
+        let bed = doc.add_block(crate::Block {
+            name: "bed".into(),
+            sets: [
+                (1, set("Twin", 1, None)),
+                (2, set("Queen", 0, None)),
+                (3, set("", 0, Some(2))),
+                (4, set("", 0, Some(2))),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let sofa = doc.add_block(crate::Block {
+            name: "Armchair".into(),
+            ..Default::default()
+        });
+        doc.add_block(crate::Block {
+            name: "Unused".into(),
+            ..Default::default()
+        });
+        for (block, set) in [
+            (bed, 1),
+            (bed, 2),
+            (sofa, 0),
+            (bed, 2),
+            (bed, 3),
+            (bed, 4),
+            (bed, 0),
+        ] {
+            let mut i = crate::Instance::new(block, V(0.0, 0.0));
+            i.set = set;
+            doc.add_instance(i).unwrap();
+        }
+        let t = PaperTable::new(TableSource::Blocks, V(0.0, 0.0));
+        assert_eq!(
+            doc.rows_of(&t),
+            [
+                ["Armchair", "", "1"],
+                ["bed", "Queen", "2"],
+                ["bed", "Queen · changed", "2"],
+                ["bed", "Twin", "1"],
+                ["bed", "No type", "1"],
+            ]
+        );
+        assert_eq!(doc.row_count_of(&t), 5);
     }
 }

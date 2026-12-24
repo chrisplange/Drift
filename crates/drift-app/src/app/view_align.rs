@@ -414,6 +414,7 @@ mod tests {
             layer_looks: Default::default(),
             fills: true,
             texts: true,
+            opening_marks: false,
             title: false,
             border: false,
             port: None,

@@ -574,6 +574,8 @@ pub struct View {
     pub fills: bool,
     /// Show the model's text (the Text tool's) in this view on sheets.
     pub texts: bool,
+    /// Show the marks of the doors, windows and openings in this view on sheets.
+    pub opening_marks: bool,
     /// Set for a detail view.
     pub detail: Option<Detail>,
 }
@@ -593,6 +595,7 @@ impl View {
             layer_looks: BTreeMap::new(),
             fills: true,
             texts: true,
+            opening_marks: false,
             detail: None,
         }
     }
@@ -850,6 +853,7 @@ pub struct PlacedView {
     pub layer_looks: BTreeMap<LayerId, LayerLook>,
     pub fills: bool,
     pub texts: bool,
+    pub opening_marks: bool,
     pub title: bool,
     pub border: bool,
     /// The viewport's id, if the sheet's annotations name it (not changed by [`Self::apply`]).
@@ -889,6 +893,7 @@ impl PlacedView {
             layer_looks: view.layer_looks.clone(),
             fills: view.fills,
             texts: view.texts,
+            opening_marks: view.opening_marks,
             title: port.title,
             border: port.border,
             port: port.id,
@@ -953,6 +958,7 @@ impl PlacedView {
         view.layer_looks.retain(|_, look| !look.is_empty());
         view.fills = self.fills;
         view.texts = self.texts;
+        view.opening_marks = self.opening_marks;
         view.detail.clone_from(&self.detail);
         port.at = self.frame.at;
         port.title = self.title;

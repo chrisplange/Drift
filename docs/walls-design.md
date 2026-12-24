@@ -85,7 +85,7 @@ An architect drawing a 2D plan should be able to:
   opening, as AutoCAD drawings have them). This is batch W1.5, right after v1.
 
 **Non-goals.** 3D, wall heights, BIM data (materials as data, fire ratings, schedules beyond a
-room list) and IFC are out of scope. So are multi-layer compound walls (finish, insulation and
+room list; since #805 a sheet can also have an opening and a block schedule) and IFC are out of scope. So are multi-layer compound walls (finish, insulation and
 structure as separate bands), stairs and columns as a type. **Curtain walls:** v1's answer is
 a thin wall (say 50 mm) with a hatch of a mullion pattern. **Columns:** draw them as shapes.
 Where a column sits in a wall, give its sides inside the wall Stroke: none by hand, or wall a

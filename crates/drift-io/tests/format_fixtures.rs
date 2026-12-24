@@ -237,8 +237,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             };
             assert_eq!(looks, want, "{}", at("a view's layer looks"));
             assert_eq!(
-                (v.fills, v.texts),
-                (true, !set),
+                (v.fills, v.texts, v.opening_marks),
+                (true, !set, set),
                 "{}",
                 at("a view's switches")
             );
@@ -594,7 +594,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                53.. => 12,
+                54.. => 13,
+                53 => 12,
                 45.. => 2,
                 _ => 0,
             },
@@ -610,6 +611,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 _ => None,
             });
             assert_eq!(table, Some(&fixture_table()), "{}", at("the table"));
+            // (54) And a schedule of the doors, one by one.
+            let schedule = own().filter_map(|a| match a {
+                drift_core::SheetAnnotation::Table(t) => Some(t),
+                _ => None,
+            });
+            let schedule: Vec<_> = schedule.skip(1).cloned().collect();
+            let want = if version >= 54 {
+                vec![fixture_schedule()]
+            } else {
+                vec![]
+            };
+            assert_eq!(schedule, want, "{}", at("the schedule"));
             let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
             assert!(!listed[0], "{}", at("listed"));
             // Revision clouds, one through the plan for the first revision, one on the paper.
@@ -869,6 +882,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("openings")
         );
+        // (54) Their marks; before, none has one.
+        let marks: Vec<_> = doc.openings().map(|(_, o)| o.mark.as_deref()).collect();
+        if version >= 54 {
+            assert_eq!(marks, [Some("D01"), Some("O01")], "{}", at("marks"));
+        } else {
+            assert!(marks.iter().all(Option::is_none), "{}", at("marks"));
+        }
         if has_openings {
             let door = doc.openings().next().unwrap().1;
             assert!(!door.made.is_empty(), "{}", at("the door's symbol"));
@@ -1906,6 +1926,7 @@ fn fixture_drawing() -> Document {
     let layer = doc.layers().next().unwrap().0;
     view.layer_looks.insert(layer, fixture_layer_look());
     view.texts = false;
+    view.opening_marks = true;
     doc.set_view(id, view);
     // (54) The plan's title moved and set up.
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
@@ -1946,6 +1967,9 @@ fn fixture_drawing() -> Document {
     for mark in fixture_marks(&doc) {
         doc.add_annotation(mark).unwrap();
     }
+    // (54) A schedule of the doors, one by one.
+    let schedule = drift_core::SheetAnnotation::Table(fixture_schedule());
+    doc.add_sheet_annotation(id, schedule).unwrap();
     // (54) And a linked view of what is drawn above.
     add_linked_view(&mut doc);
     doc
@@ -2087,6 +2111,14 @@ fn fixture_issues() -> [drift_core::Issue; 2] {
 
 /// A sheet index (53) with a heading, a title and a text height of its own, and a
 /// consultant's sheet typed after the drawing's.
+fn fixture_schedule() -> drift_core::PaperTable {
+    let source = drift_core::TableSource::Openings;
+    let mut t = drift_core::PaperTable::new(source, DVec2::new(300.0, 60.0));
+    t.show_openings(drift_core::OpeningsShown::Doors);
+    t.each = true;
+    t
+}
+
 fn fixture_table() -> drift_core::PaperTable {
     let source = drift_core::TableSource::Sheets;
     let mut t = drift_core::PaperTable::new(source, DVec2::new(300.0, 90.0));

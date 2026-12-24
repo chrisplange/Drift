@@ -1113,6 +1113,7 @@ impl DriftApp {
             true => view.as_ref().and_then(placed).unwrap_or("Edit sheet text"),
             false => view.as_ref().and_then(numbered).unwrap_or("Edit sheet"),
         };
+        let unmarked = self.drawing.editor.doc.unmarked_openings();
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
         if let Some((i, v)) = view {
@@ -1120,6 +1121,7 @@ impl DriftApp {
         }
         let key = format!("sheet {}", id.0);
         self.commit_typing(label, typing.then_some(key.as_str()));
+        self.say_marked(unmarked);
     }
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
@@ -4964,6 +4966,8 @@ impl DriftApp {
                         ui.end_row();
                         crate::theme::checkbox(ui, &mut view.texts, "Text")
                             .on_hover_text("The model's text (the Text tool's), in this view");
+                        crate::theme::checkbox(ui, &mut view.opening_marks, "Opening marks")
+                            .on_hover_text("Each door's, window's and opening's mark, beside it");
                         ui.end_row();
                     });
             });

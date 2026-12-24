@@ -283,7 +283,7 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Width** and **Height:** the size of its crop in the model, in the drawing's units. Type
   one and the frame grows or shrinks about its middle, as far as the edge of the drawing
   area (a round detail has a **Diameter**).
-- **Shows:** **Dimensions**, **Notes**, **Construction**, **Fills** (with hatches) and **Text**. **Construction** puts the view's construction geometry on the sheet as thin, light grey
+- **Shows:** **Dimensions**, **Notes**, **Construction**, **Fills** (with hatches), **Text** and **Opening marks** (each door's, window's and opening's mark in a ring beside it; off to start with). **Construction** puts the view's construction geometry on the sheet as thin, light grey
   dashed lines (off to start with). It prints and exports to PDF and SVG as the preview
   shows it, in the sheet's **Colours**. Points and an import's fill edges stay out.
 - **Layers:** reads **All layers** (**All visible layers** when some are hidden in the
@@ -614,18 +614,22 @@ you untick it.
 
 #### Tables on the paper
 
-**Table** on the sheet's rail opens a menu of four. One click puts the table's top left corner,
+**Table** on the sheet's rail opens a menu of six. One click puts the table's top left corner,
 and the tool is put down.
 
 - **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
   latest revision and its date.
 - **Revision list:** the revisions on the drawing's sheets, each with the sheets that have it.
 - **View list:** each view placed on a sheet, by its number.
+- **Opening schedule:** the doors, windows and openings, a row for each type and size, with their
+  marks, sizes and how many there are. **Shows** in the Inspector lists doors or windows alone,
+  and **A row for each** gives every opening its own.
+- **Block schedule:** how many copies there are of each block and type.
 - **Typed table:** rows and columns of your own.
 
-The first three follow the drawing: rename a sheet and its row changes. **Add row** in the
+All but the last follow the drawing: rename a sheet, or place a door, and its row changes. **Add row** in the
 Inspector adds a row you type after them, for a sheet someone else draws. To leave a sheet out of
-all three, untick **In sheet index** in its **Sheet setup**.
+the index and lists, untick **In sheet index** in its **Sheet setup**.
 
 Double-click a cell, a heading or the title to type in it. **Tab** goes to the next, and `{number}`
 and the other fields work as they do in notes. Right-click for rows and columns, and drag a

@@ -2388,6 +2388,26 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .words("table drawings register"),
         Spec::new(
+            "sheet.opening_schedule",
+            C::Draw,
+            K::SheetTable(TableSource::Openings),
+            "Opening schedule",
+            "The drawing's doors, windows and openings by type, with their marks, on this \
+             sheet's paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table door window schedule marks"),
+        Spec::new(
+            "sheet.block_schedule",
+            C::Draw,
+            K::SheetTable(TableSource::Blocks),
+            "Block schedule",
+            "How many copies there are of each block and type, on this sheet's paper, kept up \
+             to date",
+        )
+        .when(When::Sheet)
+        .words("table count quantities furniture schedule"),
+        Spec::new(
             "sheet.table",
             C::Draw,
             K::SheetTable(TableSource::Typed),

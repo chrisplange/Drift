@@ -616,3 +616,171 @@ fn a_column_is_dragged_by_its_grip_to_another_place() {
     assert_eq!(keys(&h), ["rev_date", "name", "rev", "number"]);
     assert_eq!(depth(&h), before + 2);
 }
+
+/// Put a wall 3 m long along the view's middle in the plan's model.
+fn add_wall(p: &mut Plan) {
+    let doc = &mut p.ed.doc;
+    let ends = [V(-400.0, 200.0), V(1400.0, 200.0)].map(|at| doc.add_point(at));
+    let line = doc.add_line(ends[0], ends[1]).unwrap();
+    let path = drift_core::Path {
+        curves: vec![line],
+        closed: false,
+    };
+    let path = doc.add_path(path).unwrap();
+    let wall = drift_core::Wall::new(path, 50.0, drift_core::LayerId::DEFAULT);
+    doc.add_wall(wall).unwrap();
+}
+
+fn on_page(h: &Harness<'_, DriftApp>) -> Vec<String> {
+    let page = &h
+        .state()
+        .drawing
+        .preview_cache
+        .as_ref()
+        .expect("the page")
+        .2;
+    crate::sheet_notes::tests::texts(page)
+        .into_iter()
+        .map(|t| t.0)
+        .collect()
+}
+
+fn said(h: &Harness<'_, DriftApp>) -> String {
+    let status = h.state().status.as_ref();
+    status.map(|s| s.text.clone()).unwrap_or_default()
+}
+
+fn place_door(h: &mut Harness<'_, DriftApp>, at: f64) -> drift_core::OpeningId {
+    let ed = &mut h.state_mut().drawing.editor;
+    let wall = ed.doc.walls().next().unwrap().0;
+    ed.prefs.opening.family = "door.single".into();
+    ed.prefs.opening.type_name = "Small".into();
+    (ed.prefs.opening.width, ed.prefs.opening.leaf) = (300.0, 280.0);
+    let id = ed.place_opening(wall, 0, at).expect("a door");
+    h.run();
+    h.run();
+    id
+}
+
+#[test]
+fn placing_a_door_adds_a_row_to_the_schedule_on_the_sheet() {
+    let schedule = PaperTable::new(TableSource::Openings, V(30.0, 280.0));
+    let mut id = None;
+    let Some((mut h, p)) = on_sheet(|p| {
+        add_wall(p);
+        id = Some(put(p, schedule));
+    }) else {
+        return;
+    };
+    let id = id.unwrap();
+    assert!(!on_page(&h).iter().any(|w| w == "D01"));
+    let rows = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let Some(SheetAnnotation::Table(t)) = doc.sheet_annotation(p.sheet, id) else {
+            panic!("the schedule");
+        };
+        doc.rows_of(t).len()
+    };
+    assert_eq!(rows(&h), 0);
+    let door = place_door(&mut h, 100.0);
+    assert_eq!(rows(&h), 1);
+    assert!(on_page(&h).iter().any(|w| w == "D01"), "{:?}", on_page(&h));
+    let other = place_door(&mut h, 1000.0);
+    assert_eq!(rows(&h), 1, "of one type");
+    assert!(
+        on_page(&h).iter().any(|w| w == "D01, D02"),
+        "{:?}",
+        on_page(&h)
+    );
+    // Shown in the view too, in one step.
+    let steps = h.state().drawing.editor.history.undo_depth();
+    let app = h.state_mut();
+    let sheet = app.drawing.editor.doc.sheet(p.sheet).unwrap().clone();
+    let mut view = app.drawing.editor.doc.placed_views(&sheet).remove(0);
+    view.opening_marks = true;
+    app.update_sheet(p.sheet, sheet, Some((0, view)), false);
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), steps + 1);
+    assert_eq!(on_page(&h).iter().filter(|w| *w == "D02").count(), 1);
+    save_png("drift_ui_opening_marks.png", &mut h);
+    // A mark typed in the Inspector, one another has: kept, and said.
+    h.state_mut().show_sheet(None);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.selection = ed.opening_pick_set(other);
+    h.run();
+    h.run();
+    let label = h.get_by_label("Mark").rect();
+    let field = h
+        .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput))
+        .find(|n| (n.rect().center().y - label.center().y).abs() < 8.0)
+        .expect("the field");
+    field.focus();
+    h.run();
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text("D01".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let mark = |h: &Harness<'_, DriftApp>, id| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.opening(id).unwrap().mark.clone().unwrap()
+    };
+    assert_eq!(
+        (mark(&h, door), mark(&h, other)),
+        ("D01".into(), "D01".into())
+    );
+    save_png("drift_ui_opening_mark_field.png", &mut h);
+    assert!(said(&h).contains("D01 is used twice"));
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(mark(&h, other), "D02");
+}
+
+/// Openings from before there were marks get them with the switch or the schedule, in that
+/// step, and nothing moves.
+#[test]
+fn an_older_drawings_openings_are_marked_when_marks_are_first_shown() {
+    let Some((mut h, p)) = on_sheet(add_wall) else {
+        return;
+    };
+    let ids = [100.0, 1000.0].map(|at| place_door(&mut h, at));
+    let unmark = |h: &mut Harness<'_, DriftApp>| {
+        let ed = &mut h.state_mut().drawing.editor;
+        assert!(ed.edit_openings(&ids, "Unmark", |o| o.mark = None));
+        h.run();
+    };
+    let marks = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        ids.map(|id| doc.opening(id).unwrap().mark.clone())
+    };
+    let both = [Some("D01".to_owned()), Some("D02".to_owned())];
+    let places = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.iter()
+            .filter_map(|(id, _)| doc.shape(id))
+            .collect::<Vec<_>>()
+    };
+    unmark(&mut h);
+    let was = places(&h);
+    let steps = h.state().drawing.editor.history.undo_depth();
+    let app = h.state_mut();
+    let sheet = app.drawing.editor.doc.sheet(p.sheet).unwrap().clone();
+    let mut view = app.drawing.editor.doc.placed_views(&sheet).remove(0);
+    view.opening_marks = true;
+    app.update_sheet(p.sheet, sheet, Some((0, view)), false);
+    h.run();
+    assert_eq!((marks(&h), places(&h)), (both.clone(), was.clone()));
+    assert!(said(&h).contains("Marked 2 openings"));
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), steps + 1);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(marks(&h), [None, None]);
+    // By a schedule put on the sheet from the rail.
+    h.state_mut().start_table(TableSource::Openings);
+    h.run();
+    click_paper(&mut h, V(30.0, 280.0));
+    h.run();
+    assert_eq!((marks(&h), places(&h)), (both, was));
+}

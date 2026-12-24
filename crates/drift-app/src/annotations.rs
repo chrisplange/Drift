@@ -211,10 +211,23 @@ pub fn default_offset(doc: &Document, c: &Constraint, scale: f64) -> DVec2 {
             let r = drift_solver::radius_of(doc, curve).unwrap_or(0.0);
             diagonal * (r + d)
         }
-        // Across the ring to the right, the number midway between the two circles.
+        // Across the ring, the number midway between the two circles: to the right, or on arcs
+        // through the middle of the one that turns less (so it sits on both where they run
+        // side by side, #523).
         Constraint::RadialGap { a, b, .. } => {
             let r = |id| drift_solver::radius_of(doc, id).unwrap_or(0.0);
-            DVec2::X * (r(a) + r(b)) * 0.5
+            let arc = |id| match doc.shape(id) {
+                Some(drift_core::Shape::Arc { start, sweep, .. }) => Some((start, sweep)),
+                _ => None,
+            };
+            let toward = [a, b]
+                .into_iter()
+                .filter_map(arc)
+                .min_by(|p, q| p.1.abs().total_cmp(&q.1.abs()))
+                .map_or(DVec2::X, |(start, sweep)| {
+                    DVec2::from_angle(start + sweep / 2.0)
+                });
+            toward * (r(a) + r(b)) * 0.5
         }
         Constraint::Angle { a, b, degrees } => {
             // Inside the dimensioned angle, between the lines themselves where it can be.
@@ -3997,6 +4010,29 @@ pub fn paint_auto_relation(
 
 #[cfg(test)]
 mod tests {
+    /// A new gap's label sits on the arcs it measures, midway between them, not off to the
+    /// right of their centre (#523): in the middle of the arc that turns less; round full
+    /// circles still to the right.
+    #[test]
+    fn a_gap_between_arcs_is_labelled_on_the_shorter_arc() {
+        let mut doc = Document::new();
+        let c = doc.add_point(DVec2::new(10.0, 20.0));
+        let mut arc = |r: f64, from: f64, to: f64| {
+            let at = |deg: f64| DVec2::new(10.0, 20.0) + DVec2::from_angle(deg.to_radians()) * r;
+            let (s, e) = (doc.add_point(at(from)), doc.add_point(at(to)));
+            doc.add_arc(c, s, e).unwrap()
+        };
+        let (a, b) = (arc(40.0, 90.0, 180.0), arc(60.0, 80.0, 270.0));
+        let gap = |a, b| Constraint::RadialGap { a, b, value: 20.0 };
+        let want = DVec2::from_angle(135f64.to_radians()) * 50.0;
+        for g in [gap(a, b), gap(b, a)] {
+            assert!(default_offset(&doc, &g, 1.0).distance(want) < 1e-9);
+        }
+        let ring = [40.0, 60.0].map(|r| doc.add_circle(c, r).unwrap());
+        let right = default_offset(&doc, &gap(ring[0], ring[1]), 1.0);
+        assert!(right.distance(DVec2::new(50.0, 0.0)) < 1e-9);
+    }
+
     #[test]
     fn dimensions_take_the_drawings_colour_or_the_canvas_default() {
         use drift_core::Rgb;

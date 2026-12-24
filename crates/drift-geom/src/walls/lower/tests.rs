@@ -488,3 +488,102 @@ fn a_teed_end_of_a_held_wall_stays_on_its_host() {
         "the branch's end is on the host's centreline"
     );
 }
+
+/// A curved wall round (0, 0), a quarter turn from +x to +y, its centreline at radius `r`
+/// and `t` thick; its centreline.
+fn curved(doc: &mut Document, r: f64, t: f64) -> (WallId, EntityId) {
+    let c = doc.add_point(v(0.0, 0.0));
+    let s = doc.add_point(v(r, 0.0));
+    let e = doc.add_point(v(0.0, r));
+    let arc = doc.add_arc(c, s, e).unwrap();
+    let path = doc
+        .add_path(Path {
+            curves: vec![arc],
+            closed: false,
+        })
+        .unwrap();
+    fix(doc, c);
+    (
+        doc.add_wall(Wall::new(path, t, LayerId::DEFAULT)).unwrap(),
+        arc,
+    )
+}
+
+/// #523: the clear gap between two curved walls' facing faces, held through their
+/// centrelines; a face to a centreline too.
+#[test]
+fn a_gap_between_curved_faces_is_the_centrelines_less_the_offsets() {
+    let mut doc = Document::new();
+    let (a, arc_a) = curved(&mut doc, 1000.0, 100.0);
+    let (b, arc_b) = curved(&mut doc, 2000.0, 200.0);
+    regenerate(&mut doc);
+    doc.add_constraint(Constraint::Radius {
+        curve: arc_a,
+        value: 1000.0,
+    })
+    .unwrap();
+    // Counter-clockwise: the right face is the outer one. 1050 to 1900: 850 clear.
+    let gap = Constraint::RadialGap {
+        a: face(&doc, a, 0, false),
+        b: face(&doc, b, 0, true),
+        value: 1200.0,
+    };
+    assert!((measure(&doc, &gap).unwrap() - 850.0).abs() < 1e-6);
+    let id = doc.add_constraint(gap).unwrap();
+    assert!(solve(&mut doc).converged);
+    let r = |doc: &Document, id| drift_solver::radius_of(doc, id).unwrap();
+    assert!((r(&doc, arc_a) - 1000.0).abs() < 1e-6);
+    assert!((r(&doc, arc_b) - 2350.0).abs() < 1e-6, "{}", r(&doc, arc_b));
+    let faces = Constraint::RadialGap {
+        a: face(&doc, a, 0, false),
+        b: face(&doc, b, 0, true),
+        value: 1.0,
+    };
+    assert!((measure(&doc, &faces).unwrap() - 1200.0).abs() < 1e-6);
+    doc.remove_constraint(id);
+    // The inner wall's centreline to the outer wall's near face.
+    doc.add_constraint(Constraint::RadialGap {
+        a: arc_a,
+        b: face(&doc, b, 0, true),
+        value: 900.0,
+    })
+    .unwrap();
+    assert!(solve(&mut doc).converged);
+    assert!((r(&doc, arc_b) - 2000.0).abs() < 1e-6);
+    // Across one wall it is the thickness, set elsewhere.
+    let own = Constraint::RadialGap {
+        a: face(&doc, a, 0, true),
+        b: face(&doc, a, 0, false),
+        value: 100.0,
+    };
+    assert_eq!(lower_constraint(&doc, &own), Some(Err(ACROSS.to_owned())));
+}
+
+/// Faces of overlapping walls: the outer face can be the wall's whose centreline is the
+/// inner one, or both centrelines can be the same size.
+#[test]
+fn a_gap_between_faces_of_overlapping_curved_walls_keeps_its_sign() {
+    for (ra, want) in [(1100.0, 1000.0), (1150.0, 1050.0)] {
+        for gap in [100.0, 200.0, 250.0] {
+            let mut doc = Document::new();
+            let (a, arc_a) = curved(&mut doc, ra, 200.0);
+            let (b, arc_b) = curved(&mut doc, want, 200.0);
+            regenerate(&mut doc);
+            doc.add_constraint(Constraint::Radius {
+                curve: arc_a,
+                value: ra,
+            })
+            .unwrap();
+            // a's inner face (ra - 100) inside b's outer one (rb + 100).
+            doc.add_constraint(Constraint::RadialGap {
+                a: face(&doc, a, 0, true),
+                b: face(&doc, b, 0, false),
+                value: gap,
+            })
+            .unwrap();
+            assert!(solve(&mut doc).converged, "{ra} {gap}");
+            let rb = drift_solver::radius_of(&doc, arc_b).unwrap();
+            assert!((rb - (ra - 200.0 + gap)).abs() < 1e-6, "{ra} {gap}: {rb}");
+        }
+    }
+}

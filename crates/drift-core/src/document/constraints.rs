@@ -246,11 +246,14 @@ impl Document {
         self.driven.contains(&id)
     }
 
-    /// Make a dimension driven or driving. Only dimensions can be driven.
+    /// Make a dimension driven or driving. Only dimensions can be driven. A gap between circles
+    /// made driving again is put inner first as drawn now: driven, it held neither inside the
+    /// other, and they may have passed each other since (#523).
     pub fn set_driven(&mut self, id: ConstraintId, driven: bool) -> Result<(), DocumentError> {
         let constraint = self
             .constraints
             .get(&id)
+            .copied()
             .ok_or(DocumentError::MissingConstraint(id))?;
         if driven && !constraint.is_dimension() {
             return Err(DocumentError::InvalidValue);
@@ -264,6 +267,11 @@ impl Document {
                 self.driven.insert(id);
             } else {
                 self.driven.remove(&id);
+                let ordered = self.inner_first(constraint);
+                if ordered != constraint {
+                    self.touch_constraint(id);
+                    self.constraints.insert(id, ordered);
+                }
             }
         }
         Ok(())

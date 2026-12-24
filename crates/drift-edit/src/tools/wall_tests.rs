@@ -1621,3 +1621,90 @@ fn a_join_leaves_an_arc_at_the_end() {
     assert_eq!(ed.doc.point(own).unwrap(), v(4000.0, 0.0));
     assert_next_solve_moves_nothing(&mut ed, fix);
 }
+
+/// A T, its branch mirrored about its main wall: the main wall, the two others, and the
+/// point they share on it.
+fn mirrored_t(ed: &mut Editor) -> (WallId, [WallId; 2], EntityId) {
+    let host = draw(ed, &[v(0.0, 0.0), v(200.0, 0.0)]);
+    let up = draw(ed, &[v(100.0, 0.0), v(100.0, 80.0)]);
+    let curves = |w| {
+        let centre = ed.doc.wall(w).unwrap().centre;
+        ed.doc.path(centre).unwrap().curves.clone()
+    };
+    let (branch, axis) = (curves(up), curves(host)[0]);
+    ed.mirror(&branch, axis).unwrap();
+    let down = ed
+        .doc
+        .walls()
+        .map(|(w, _)| w)
+        .find(|w| ![host, up].contains(w))
+        .unwrap();
+    let foot = run_ids(ed, up)[0];
+    assert!(run_ids(ed, down).contains(&foot), "they share the point");
+    (host, [up, down], foot)
+}
+
+/// The main wall is open on both sides at `foot`, a four-way junction: one outline, both
+/// others teed into it, and the same on a full rebuild.
+fn assert_open(ed: &mut Editor, host: WallId, others: [WallId; 2], foot: EntityId) {
+    assert_eq!(loops(ed), (1, 0));
+    for w in others {
+        let i = run_ids(ed, w).iter().position(|p| *p == foot).unwrap();
+        let end = &ed.doc.wall(w).unwrap().ends[usize::from(i > 0)];
+        assert_eq!(end.tee, Some((host, 0)), "{w}");
+    }
+    let made = &ed.doc.wall(host).unwrap().made.curves;
+    for part in [drift_core::Part::Left, drift_core::Part::Right] {
+        assert_eq!(made.keys().filter(|k| k.part == part).count(), 2);
+    }
+    assert_rebuilt(ed);
+}
+
+/// #799: a T mirrored about its main wall opens it on both sides, and undo closes it again.
+#[test]
+fn a_t_mirrored_about_its_main_wall_opens_both_sides() {
+    let mut ed = editor();
+    let (host, others, foot) = mirrored_t(&mut ed);
+    assert_open(&mut ed, host, others, foot);
+    assert!((poche_area(&mut ed) - (200.0 * 10.0 + 2.0 * 75.0 * 10.0)).abs() < 1e-6);
+    ed.undo();
+    assert_eq!(ed.doc.walls().count(), 2);
+    assert_eq!(ed.doc.wall(host).unwrap().made.curves.len(), 5, "a T");
+    ed.redo();
+    assert_open(&mut ed, host, others, foot);
+}
+
+/// #799: the point two walls share on a third, dragged along it, a little off it, clear of
+/// it and back, and the third moved: the junction follows, and undo takes each back.
+#[test]
+fn a_shared_point_on_a_wall_dragged_keeps_the_junction() {
+    let mut ed = editor();
+    let (host, others, foot) = mirrored_t(&mut ed);
+    // Along it, and a little off: it goes back onto the centreline.
+    ed.doc.begin();
+    for step in [v(-10.0, 0.0), v(-10.0, 2.0), v(0.0, 1.0)] {
+        assert!(ed.drag(&[foot], step, &[]));
+        assert_eq!(loops(&ed), (1, 0), "open while dragging");
+    }
+    ed.commit("Drag");
+    let at = ed.doc.point(foot).unwrap();
+    assert!((at.x - 80.0).abs() < 1.0 && at.y.abs() < 1e-9, "{at:?}");
+    assert_open(&mut ed, host, others, foot);
+    ed.undo();
+    assert_eq!(ed.doc.point(foot).unwrap(), v(100.0, 0.0));
+    assert_open(&mut ed, host, others, foot);
+    // Past its end: the main wall closes. Back on it, it opens.
+    move_point(&mut ed, foot, v(300.0, 0.0));
+    assert_eq!(loops(&ed), (2, 0));
+    move_point(&mut ed, foot, v(100.0, 0.0));
+    assert_open(&mut ed, host, others, foot);
+    // The main wall moved: the point goes with it.
+    ed.doc.begin();
+    for p in run_ids(&ed, host) {
+        let at = ed.doc.point(p).unwrap();
+        let _ = ed.doc.set_point(p, at + v(0.0, 12.0));
+    }
+    assert!(ed.commit("Move"));
+    assert_eq!(ed.doc.point(foot).unwrap(), v(100.0, 12.0));
+    assert_open(&mut ed, host, others, foot);
+}

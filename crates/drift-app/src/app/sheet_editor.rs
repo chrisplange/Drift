@@ -73,17 +73,20 @@ pub(crate) enum SheetMenu {
     StopTrace,
     /// Export just it as a PDF, or print just it.
     Output(crate::app::sheets_ui::Output),
+    /// Put it in a group.
+    Group(crate::app::sheet_set_ui::GroupChoice),
 }
 
 /// The right-click menu of a sheet (a canvas tab or a row in the Sheets list), at position
 /// `at` of `count` sheets. `views`: views are on it (deleting it then asks first). `trace`:
-/// what it offers about tracing, if anything.
+/// what it offers about tracing, if anything. `group`: the drawing's groups, and its own.
 pub(crate) fn sheet_menu(
     ui: &mut egui::Ui,
     at: usize,
     count: usize,
     views: bool,
     trace: Option<crate::app::sheet_trace::TraceOffer>,
+    group: (&[String], &str),
 ) -> Option<SheetMenu> {
     use crate::app::sheet_trace::TraceOffer;
     let mut chose = None;
@@ -114,6 +117,11 @@ pub(crate) fn sheet_menu(
     {
         chose = Some(SheetMenu::Move(at + 1));
     }
+    ui.menu_button("Group", |ui| {
+        if let Some(g) = crate::app::sheet_set_ui::group_rows(ui, group.0, Some(group.1)) {
+            chose = Some(SheetMenu::Group(g));
+        }
+    });
     ui.separator();
     if ui
         .button("Sheet setup…")
@@ -171,6 +179,15 @@ pub(crate) fn drop_index(spots: &[(SheetId, f32, f32)], dragged: SheetId, pointe
         .iter()
         .filter(|(s, a, b)| *s != dragged && (a + b) / 2.0 < pointer)
         .count()
+}
+
+/// Position `to` among the sheets `showing`, as a position among `every` sheet (some may have
+/// no tab or row): just after the one it goes after.
+pub(crate) fn place_among(every: &[SheetId], showing: &[SheetId], to: usize) -> usize {
+    match to.checked_sub(1).and_then(|k| showing.get(k)) {
+        Some(before) => every.iter().position(|s| s == before).map_or(to, |p| p + 1),
+        None => 0,
+    }
 }
 
 /// Where along the row to mark position `to` for a dragged sheet: just after the other sheet
@@ -539,6 +556,7 @@ impl DriftApp {
         let mut delete = None;
         let mut duplicate = None;
         let mut moved = None;
+        let (mut stepped, mut group) = (None, None);
         let mut output = None;
         let mut setup = None;
         // To trace a sheet (or, `None`, to stop).
@@ -643,12 +661,16 @@ impl DriftApp {
                 };
                 let offer = self.trace_offer(sheet);
                 response.on_hover_text(hint).context_menu(|ui| {
-                    if let Some(d) = sheet_menu(ui, at, count, views, offer) {
+                    let doc = &self.drawing.editor.doc;
+                    let own = doc.sheet(sheet).map_or("", |s| s.set_group.as_str());
+                    let groups = doc.sheet_groups();
+                    if let Some(d) = sheet_menu(ui, at, count, views, offer, (&groups, own)) {
                         match d {
                             SheetMenu::Trace => trace = Some(Some(sheet)),
                             SheetMenu::StopTrace => trace = Some(None),
                             SheetMenu::Duplicate(views) => duplicate = Some((sheet, views)),
-                            SheetMenu::Move(to) => moved = Some((sheet, to)),
+                            SheetMenu::Move(to) => stepped = Some((sheet, to)),
+                            SheetMenu::Group(choice) => group = Some((sheet, choice)),
                             SheetMenu::Setup => setup = Some(sheet),
                             SheetMenu::Delete => delete = Some(sheet),
                             SheetMenu::Output(kind) => output = Some((sheet, kind)),
@@ -735,11 +757,7 @@ impl DriftApp {
                     .map(|(s, _, _)| *s)
                     .filter(|s| *s != sheet)
                     .collect();
-                let to = match to.checked_sub(1).and_then(|k| showing.get(k)) {
-                    Some(before) => every.iter().position(|s| s == before).map_or(to, |p| p + 1),
-                    None => 0,
-                };
-                moved = Some((sheet, to));
+                moved = Some((sheet, place_among(&every, &showing, to)));
             }
         }
         if let Some(id) = choose {
@@ -762,6 +780,12 @@ impl DriftApp {
         if let Some((id, to)) = moved {
             self.move_sheet(id, to);
         }
+        if let Some((id, to)) = stepped {
+            self.step_sheet(id, to);
+        }
+        if let Some((id, choice)) = group {
+            self.choose_group(vec![id], choice);
+        }
         if let Some((id, kind)) = output {
             let painter = ui.painter().clone();
             self.output_sheet(&painter, id, kind);
@@ -781,12 +805,15 @@ impl DriftApp {
     }
 
     /// Keep what refers to sheets on the same sheets after they moved between ids.
-    fn follow_sheets(&mut self, went: &std::collections::BTreeMap<SheetId, SheetId>) {
+    pub(crate) fn follow_sheets(&mut self, went: &std::collections::BTreeMap<SheetId, SheetId>) {
         let follow = |s: SheetId| went.get(&s).copied().unwrap_or(s);
         self.drawing.view.active_sheet = self.drawing.view.active_sheet.map(follow);
         self.drawing.view.trace = self.drawing.view.trace.map(follow);
         self.drawing.add_view_on = self.drawing.add_view_on.map(follow);
         self.follow_entered(follow);
+        if let Some(e) = &mut self.drawing.title_block_editor {
+            e.follow_sheet(follow);
+        }
         if let Some(left) = &mut self.drawing.view.left_sheet {
             left.sheet = follow(left.sheet);
         }

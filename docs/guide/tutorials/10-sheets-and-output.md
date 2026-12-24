@@ -131,6 +131,22 @@ Left empty, the field shows the project's in grey ("· from project").
 A drawing from an earlier version of Drift, with the same title (or company) on every
 sheet, opens with it as the project's.
 
+### Fields of your own
+
+Under **Your own fields** in the same place, type a name such as `Phase` and choose **Add**. What
+you type beside it is on every sheet; a sheet that needs another value has its own in **Sheet
+setup**, under the title block. Write `{Phase}` where you want it: in a title block template, a
+sheet note, a table's cell or the names of exported files. **Insert field** lists it with the
+others, and a sheet index can have a column of it. The **×** beside a field takes it off the
+drawing, with every sheet's value.
+
+### Groups of sheets
+
+Put sheets that belong together in a group: right-click one in the Sheets panel or on its tab,
+then **Group**, or choose its **Group** in Sheet setup. The panel shows each group under its name;
+click the name to fold it. A group's sheets are always next to each other, in the tabs and in
+print too. Drag a sheet under another name to move it to that group.
+
 ## 3. Draw a view on the canvas
 
 1. Click the **Model** tab (or **Back to model** on the rail) to go back to the model.

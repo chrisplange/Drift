@@ -1354,16 +1354,18 @@ impl DriftApp {
     fn insert_field_menu(
         ui: &mut egui::Ui,
         of: &[(&'static str, &'static str)],
-    ) -> Option<&'static str> {
+        custom: &[drift_core::CustomField],
+    ) -> Option<String> {
         let mut chosen = None;
         ui.menu_button("Insert field", |ui| {
+          egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.8).show(ui, |ui| {
             let mut row = |ui: &mut egui::Ui, (token, what): (&'static str, &str)| {
                 let name = format!("{{{token}}}");
                 if ui
                     .add(egui::Button::new(what).shortcut_text(name))
                     .clicked()
                 {
-                    chosen = Some(token);
+                    chosen = Some(token.to_owned());
                     ui.close();
                 }
             };
@@ -1380,6 +1382,10 @@ impl DriftApp {
             for field in of {
                 row(ui, *field);
             }
+            if let Some(own) = crate::app::title_block_editor::own_fields(ui, custom) {
+                chosen = Some(own);
+            }
+          });
         })
         .response
         .on_hover_text(
@@ -1491,6 +1497,7 @@ impl DriftApp {
             | SheetAnnotation::Cloud(_) => Vec::new(),
         };
         let host_fields = self.host_fields(sheet, &a);
+        let custom = self.drawing.editor.doc.project().custom.clone();
         let picked_leader = self.picked_sheet_leader().map(|(_, _, k)| k);
         let area = self
             .drawing
@@ -1538,7 +1545,7 @@ impl DriftApp {
                     let ends = (r.primary.index.0, r.secondary.index.0);
                     self.drawing.view.sheet_note_caret = Some((id, ends, String::new()));
                 }
-                if let Some(token) = Self::insert_field_menu(ui, &host_fields) {
+                if let Some(token) = Self::insert_field_menu(ui, &host_fields, &custom) {
                     // The note typed on the sheet (still, or until this menu was pressed):
                     // the field goes where its caret is seen there, and that typing is done.
                     let typed = match self.take_sheet_note_caret(sheet, id) {
@@ -1551,7 +1558,7 @@ impl DriftApp {
                             .filter(|(n, ..)| *n == id)
                             .map(|(_, cursor, tail)| (cursor, tail)),
                     };
-                    Self::insert_field(ui.ctx(), field.id, text, token, typed);
+                    Self::insert_field(ui.ctx(), field.id, text, &token, typed);
                 }
                 ui.add_space(6.0);
                 let unit = self.drawing.editor.doc.units().text_size_unit();

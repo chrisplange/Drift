@@ -36,7 +36,7 @@ fn open(h: &mut Harness<'_, DriftApp>, id: SheetId) {
 }
 
 /// Choose `item` in the menu showing `now`.
-fn choose(h: &mut Harness<'_, DriftApp>, now: &str, item: &str) {
+pub(super) fn choose(h: &mut Harness<'_, DriftApp>, now: &str, item: &str) {
     h.get_by_value(now).click();
     h.run();
     h.get_by_label(item).click();
@@ -45,7 +45,7 @@ fn choose(h: &mut Harness<'_, DriftApp>, now: &str, item: &str) {
 }
 
 /// Click in the text field on the row named `label`, at its end.
-fn focus_row(h: &mut Harness<'_, DriftApp>, label: &str) {
+pub(super) fn focus_row(h: &mut Harness<'_, DriftApp>, label: &str) {
     let row = h.get_by_label(label).rect();
     let at = h
         .query_all_by_role(egui::accesskit::Role::TextInput)
@@ -508,6 +508,9 @@ fn adding_a_drawing_revision_to_two_sheets_is_one_undo_step() {
     );
     // It opens as it is added: its sheets are in a menu.
     let before = depth(&h);
+    h.get_by_label("0 of 2").scroll_to_me();
+    h.run();
+    h.run();
     h.get_by_label("0 of 2").click();
     h.run();
     h.get_by_label("On every sheet").click();

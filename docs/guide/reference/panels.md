@@ -148,7 +148,9 @@ geometry itself (in the **Inspector**, or the top bar's **Stroke** menus).
 ## Sheets
 
 - **Sheets:** the drawing's sheets, by number and name, in print order (click one to show
-  it, drag one to reorder, right-click to duplicate, move, export, print or delete it), and **New sheet**.
+  it, drag one to reorder, right-click to duplicate, move, group, export, print or delete it), and **New sheet**.
+  Sheets in a group are under its name: click the name to fold them, and drag a sheet under
+  another name to put it there.
   The views on a sheet are listed under it, with their scale: click one to pick it on the
   sheet, and the chevron at the sheet's left to show or hide them. To move a view to
   another sheet, drag it onto that sheet's row, or right-click it for **Move to sheet**; it

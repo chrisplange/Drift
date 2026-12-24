@@ -94,7 +94,7 @@ pub(crate) fn table_rows(
         }
     }
     theme::section(ui, "Columns");
-    columns(ui, t, imperial);
+    columns(ui, t, imperial, &doc.project().custom);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let tip = if t.source.is_live() {
@@ -162,7 +162,12 @@ pub(crate) fn header_and_height(
 
 /// A table's columns: those its source offers, each ticked while it is there, or a typed
 /// table's own; with their headings, widths and order.
-fn columns(ui: &mut egui::Ui, t: &mut PaperTable, imperial: bool) {
+fn columns(
+    ui: &mut egui::Ui,
+    t: &mut PaperTable,
+    imperial: bool,
+    custom: &[drift_core::CustomField],
+) {
     let live = t.source.is_live();
     let mut remove = None;
     // The one held by its grip, whether it is let go of now, and where each row is.
@@ -261,6 +266,20 @@ fn columns(ui: &mut egui::Ui, t: &mut PaperTable, imperial: bool) {
         let mut on = false;
         if theme::checkbox(ui, &mut on, *heading).changed() {
             t.insert_column(usize::MAX, key, *width);
+        }
+    }
+    // (A sheet index can have the drawing's own fields too.)
+    let index = t.source == TableSource::Sheets;
+    for f in custom.iter().filter(|_| index) {
+        let key = |c: &drift_core::TableColumn| {
+            c.key.strip_prefix(drift_core::tables::FIELD_COLUMN) == Some(f.name.as_str())
+        };
+        if t.columns.iter().any(key) {
+            continue;
+        }
+        let mut on = false;
+        if theme::checkbox(ui, &mut on, f.name.as_str()).changed() {
+            t.insert_field_column(&f.name);
         }
     }
 }

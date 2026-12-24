@@ -3020,3 +3020,124 @@ fn a_host_of_a_newer_kind_is_kept() {
     assert_eq!(leaders_of(&doc, d.sheet, id).unwrap()[0].host, None);
     assert!(save(&doc, &meta).contains("\"host\":\"m3\""));
 }
+
+fn custom(name: &str, value: &str) -> drift_core::CustomField {
+    drift_core::CustomField {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
+/// Sheets A-1 to A-3 in groups with values of their own, and the drawing's fields.
+fn sheet_set() -> Document {
+    let mut doc = Document::new();
+    let mut project = doc.project().clone();
+    project.custom = vec![custom("Phase", "2"), custom("Fire rating", "")];
+    doc.set_project(project);
+    for (number, name, group, phase) in [
+        ("A-1", "Ground floor", "Plans", "3"),
+        ("A-2", "First floor", "Plans", ""),
+        ("A-3", "Stair", "Details", "4"),
+        ("A-4", "Notes", "", ""),
+    ] {
+        let mut s = Sheet::new(name);
+        s.fields.number = number.into();
+        s.set_group = group.into();
+        if !phase.is_empty() {
+            s.custom.insert("Phase".into(), phase.into());
+        }
+        doc.add_sheet(s);
+    }
+    doc
+}
+
+/// Each sheet's number, group and phase.
+fn sets(doc: &Document) -> Vec<(String, String, Option<String>)> {
+    let of = |s: &Sheet| {
+        let phase = s.custom.get("Phase").cloned();
+        (s.fields.number.clone(), s.set_group.clone(), phase)
+    };
+    doc.sheets().map(|(_, s)| of(s)).collect()
+}
+
+#[test]
+fn custom_fields_and_groups_round_trip() {
+    let (_, plain) = tied();
+    assert!(!plain.contains("\"sheet_fields\"") && !plain.contains("\"set\""));
+    let doc = sheet_set();
+    let saved = save(&doc, &Metadata::default());
+    // (Its fields are no part of the project: there is none here.)
+    assert!(!saved.contains("\"project\""), "{saved}");
+    let set = r#""set":{"sheet":["A-1","Ground floor"],"group":"Plans","custom":{"Phase":"3"}}"#;
+    assert_eq!(saved.matches(set).count(), 1, "{saved}");
+    let (back, _, notes) = load_with_notes(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(back.project(), doc.project());
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    // A build that doesn't know them gave the drawing a project: they are there still.
+    let project = r#""project":{"name":"House"},"sheet_fields""#;
+    let named = saved.replacen("\"sheet_fields\"", project, 1);
+    let (back, _) = load(&named).unwrap();
+    assert_eq!(back.project().name, "House");
+    assert_eq!(back.project().custom, doc.project().custom);
+}
+
+/// 2.0.7 moves what sheets hold between their ids and leaves what it doesn't know with the id:
+/// each group and value goes back to its sheet, and the next save is right.
+#[test]
+fn a_reorder_by_an_older_build_keeps_each_sheets_group_and_values() {
+    let doc = sheet_set();
+    let want = sets(&doc);
+    let saved = save(&doc, &Metadata::default());
+    // The third moved to the front there: 1 2 3 4 are 3 1 2 4.
+    let head = |number: &str, name: &str| {
+        let f = format!(r#""fields":{{"number":"{number}"}}"#);
+        (format!(r#""name":"{name}","paper""#), f)
+    };
+    let was = [
+        head("A-1", "Ground floor"),
+        head("A-2", "First floor"),
+        head("A-3", "Stair"),
+    ];
+    let mut text = saved.clone();
+    for (k, (name, number)) in was.iter().enumerate() {
+        assert_eq!(
+            (text.matches(name).count(), text.matches(number).count()),
+            (1, 1),
+            "{text}"
+        );
+        text = text
+            .replace(name, &format!("<name{k}>"))
+            .replace(number, &format!("<number{k}>"));
+    }
+    for (k, from) in [2, 0, 1].into_iter().enumerate() {
+        let (name, number) = &was[from];
+        text = text
+            .replace(&format!("<name{k}>"), name)
+            .replace(&format!("<number{k}>"), number);
+    }
+    let (back, meta, notes) = load_with_notes(&text).unwrap();
+    let at = [2, 0, 1, 3].map(|k: usize| want[k].clone());
+    assert_eq!(sets(&back), at);
+    assert_eq!(notes, Vec::<String>::new());
+    assert!(!meta.carried.any(), "nothing of a newer Drift's");
+    let again = save(&back, &meta);
+    let (back, meta) = load(&again).unwrap();
+    assert_eq!(sets(&back), at);
+    assert_eq!(save(&back, &meta), again);
+}
+
+#[test]
+fn a_sheet_renamed_by_an_older_build_keeps_its_group_and_values() {
+    let doc = sheet_set();
+    let saved = save(&doc, &Metadata::default());
+    let name = r#""name":"Ground floor","paper""#;
+    let text = saved.replace(name, r#""name":"Level 0","paper""#);
+    assert_ne!(text, saved);
+    let (back, _) = load(&text).unwrap();
+    assert_eq!(sets(&back), sets(&doc));
+    // (And one given the name another had, where that one is still.)
+    let text = saved.replace(name, r#""name":"First floor","paper""#);
+    assert_eq!(sets(&load(&text).unwrap().0), sets(&doc));
+}

@@ -128,6 +128,8 @@ mod sheet_inspector;
 mod sheet_lines;
 /// Filled areas of a sheet's paper, and Arrange among its things.
 mod sheet_regions;
+/// The drawing's own sheet fields, and groups of sheets (#805).
+mod sheet_set;
 /// Sheet setup: the dialog, and what opens it (#662).
 mod sheet_setup;
 /// Symbols on a sheet's paper: north arrow, scale bar, break line and blocks.

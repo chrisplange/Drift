@@ -85,9 +85,9 @@ pub use sheet_annotations::{
     SheetAnnotation, SheetAnnotationId, SheetLeader, Tie,
 };
 pub use sheets::{
-    Caption, CloudShow, Detail, DetailCallout, DetailShape, FieldSet, Framing, Issue, IssueId,
-    PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, SheetItem, TitleBlock,
-    TitleFields, View, ViewFrame, ViewId, ViewNumberError, Viewport,
+    Caption, CloudShow, CustomField, Detail, DetailCallout, DetailShape, FieldSet, Framing, Issue,
+    IssueId, PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, SheetItem,
+    TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError, Viewport,
 };
 pub use tables::{OpeningsShown, PaperTable, TableColumn, TableSource};
 pub use tags::TagHost;

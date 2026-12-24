@@ -499,6 +499,12 @@ struct Drawing {
     confirm_delete_block: Option<drift_core::BlockId>,
     /// The Rename dialog (F2), while open.
     renaming: Option<app::rename_ui::Renaming>,
+    /// The New group dialog of the Sheets list, while open.
+    naming_group: Option<app::sheet_set_ui::NamingGroup>,
+    /// The groups folded in the Sheets list.
+    folded_groups: std::collections::BTreeSet<String>,
+    /// The name being typed for a new field of the drawing's own.
+    new_field: String,
     /// The type picker of the picked copies' block, while open.
     type_picker: Option<app::type_picker::TypePicker>,
     /// The types table of a parametric block, while its window is open.

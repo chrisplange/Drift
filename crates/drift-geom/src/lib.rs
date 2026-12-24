@@ -23,7 +23,7 @@ pub mod regions;
 mod snap;
 pub mod walls;
 
-pub use index::{BoxIndex, IdHasher, IdMap, IdSet, PointRole, SceneIndex};
+pub use index::{BoxIndex, IdHasher, IdSet, PointRole, SceneIndex};
 pub use lasso::{Lasso, SelectArea};
 pub use primitives::{
     angle_in_sweep, circle_segment_intersections, distance, ellipse_segment_intersections,

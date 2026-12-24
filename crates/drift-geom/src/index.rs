@@ -32,7 +32,7 @@ impl std::hash::Hasher for IdHasher {
     }
 }
 
-pub type IdMap<V> = HashMap<EntityId, V, std::hash::BuildHasherDefault<IdHasher>>;
+type IdMap<V> = HashMap<EntityId, V, std::hash::BuildHasherDefault<IdHasher>>;
 /// Entity ids looked up often: once per entity of the drawing, say (see [`IdHasher`]).
 pub type IdSet = HashSet<EntityId, std::hash::BuildHasherDefault<IdHasher>>;
 

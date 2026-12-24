@@ -10,6 +10,12 @@ mod lines;
 mod mesh;
 mod project;
 mod solid;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test-only fixtures (also built for drift-edit's tests): a bad one should fail loudly"
+)]
+pub mod test_models;
 #[cfg(test)]
 mod tests;
 mod turn;

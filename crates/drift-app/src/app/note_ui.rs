@@ -287,7 +287,7 @@ impl DriftApp {
             return true;
         }
         let blocked = |p: egui::Pos2| {
-            dims.iter().any(|d| d.text_rect.contains(p))
+            dims.iter().any(|d| d.label_rect().contains(p))
                 || glyphs.iter().any(|g| g.rect.contains(p))
         };
         let note_at = |p: egui::Pos2| {

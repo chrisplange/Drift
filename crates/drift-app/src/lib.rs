@@ -13,6 +13,7 @@
 )]
 
 pub mod agent;
+mod anno_crowding;
 #[cfg(test)]
 mod anno_scale_tests;
 mod annotations;
@@ -876,9 +877,6 @@ pub struct DriftApp {
     benchmark: Option<Vec<String>>,
     show_dimensions: bool,
     show_relations: app::view::ShowRelations,
-    /// Dimensions and notes on the canvas at their printed size for the drawing scale (View →
-    /// Annotations at Print Size), or (off) at a fixed size on screen.
-    print_annotations: bool,
     /// The array fields in the properties panel, and their preview.
     arrays: app::arrays::ArrayUi,
     /// Draw every curve one pixel wide (Revit's thin lines).
@@ -1157,7 +1155,6 @@ impl DriftApp {
             show_dimensions: true,
             show_relations: app::view::ShowRelations::All,
             arrays: Default::default(),
-            print_annotations: true,
             thin_lines: false,
             status_colors: true,
             show_grid: true,

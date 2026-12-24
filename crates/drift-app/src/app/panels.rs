@@ -1064,7 +1064,12 @@ impl DriftApp {
             // Every row set in by a check mark's room, switch or not, so the menu has
             // one left edge. Grouped by job: where you look, the grid and snapping, how
             // the sketch shows, what annotations show, and the window.
-            for command in [C::SheetPreview, C::ZoomToFit, C::ZoomToSelection] {
+            for command in [
+                C::SheetPreview,
+                C::ZoomToFit,
+                C::ZoomToSelection,
+                C::ZoomPrintSize,
+            ] {
                 self.checked_menu_item(ui, command);
             }
             ui.separator();
@@ -1089,7 +1094,6 @@ impl DriftApp {
                 &[
                     None,
                     Some(C::Toggle(ViewFlag::Dimensions)),
-                    Some(C::Toggle(ViewFlag::PrintSize)),
                     Some(C::Toggle(ViewFlag::Hidden)),
                     Some(C::Toggle(ViewFlag::Crops)),
                 ],
@@ -1293,6 +1297,21 @@ impl DriftApp {
             .zoom_at(DVec2::ZERO, target / self.drawing.view.camera.scale);
     }
 
+    /// Zoom the model to where its annotations are as big as they print: life size at the
+    /// annotation scale, or as near it as leaves their text within the limits of its size on
+    /// screen. On a sheet, the paper at life size.
+    pub(crate) fn zoom_to_print_size(&mut self) {
+        let style = self.drawing.editor.doc.draft_style();
+        let [least, most] = crate::annotations::SHOWN_PT;
+        let text = crate::annotations::paper_font(style.text_height);
+        let percent = if self.paper_shown() || text <= 0.0 {
+            100.0
+        } else {
+            f64::from(text.clamp(least, most) / text) * 100.0 / style.scale.max(1e-9)
+        };
+        self.zoom_to_percent(percent);
+    }
+
     /// Fit the view to what is selected. False with nothing selected.
     pub(crate) fn zoom_to_selection(&mut self) -> bool {
         let ed = &self.drawing.editor;
@@ -1337,6 +1356,7 @@ impl DriftApp {
             &[
                 Some(Command::ZoomToFit),
                 Some(Command::ZoomToSelection),
+                Some(Command::ZoomPrintSize),
                 None,
             ],
         );
@@ -2179,10 +2199,30 @@ impl DriftApp {
         theme::bar_divider(ui);
     }
 
-    /// The annotation scale (#426), on the model and on sheets: the canvas shows dimensions and notes at
-    /// their printed size for it, and views at it show them on sheets. A click opens Drawing
-    /// settings, where it is set.
+    /// The annotation scale (#426), on the model and on sheets: the canvas shows dimensions and
+    /// notes at their printed size for it (within limits), and views at it show them on
+    /// sheets. A click opens Drawing settings, where it is set.
     fn annotation_scale_readout(&mut self, ui: &mut egui::Ui) {
+        // Shown at another size than they print at (#426): said, and a click goes to print size.
+        let ratio = self.anno_space(&self.canvas_map()).print_ratio();
+        if !self.paper_shown() && self.show_dimensions && (ratio - 1.0).abs() > 0.01 {
+            let text = if ratio < 1.0 {
+                "Larger than print"
+            } else {
+                "Smaller than print"
+            };
+            theme::bar_divider(ui);
+            if theme::bar_caption(ui, text)
+                .interact(egui::Sense::click())
+                .on_hover_text(
+                    "Dimensions and notes are kept to a size that reads at this zoom: not the \
+                     size they print at. Click to zoom to print size",
+                )
+                .clicked()
+            {
+                self.zoom_to_print_size();
+            }
+        }
         let scale = self.drawing.editor.doc.draft_style().scale;
         let text = format!(
             "Annotations {}",
@@ -2193,8 +2233,9 @@ impl DriftApp {
             .interact(egui::Sense::click())
             .on_hover_text(
                 "The annotation scale: the model is full size, and its dimensions and notes \
-                 are laid out for this scale, shown at the size they print at it. Views at \
-                 this scale show them on sheets; views at other scales get the sheet's own. \
+                 are laid out for this scale, shown at the size they print at it where \
+                 that reads. Views at this scale show them on sheets; views at other scales get \
+                 the sheet's own. \
                  Click to change it (Drawing settings › Drafting)",
             )
             .clicked()

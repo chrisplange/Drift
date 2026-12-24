@@ -55,7 +55,6 @@ impl DriftApp {
             ViewFlag::Status => &mut self.status_colors,
             ViewFlag::Endpoints => &mut self.drawing.editor.prefs.always_endpoints,
             ViewFlag::Dimensions => &mut self.show_dimensions,
-            ViewFlag::PrintSize => &mut self.print_annotations,
             ViewFlag::Hidden => &mut self.show_hidden_annotations,
             ViewFlag::Free => &mut self.drawing.params.show_free,
             ViewFlag::Combs => &mut self.show_combs,
@@ -503,6 +502,7 @@ impl DriftApp {
                 self.zoom_to_selection();
             }
             Command::ZoomLifeSize => self.zoom_to_percent(100.0),
+            Command::ZoomPrintSize => self.zoom_to_print_size(),
             // (From inside a view, the sheet is its sheet, as Finish shows it.)
             Command::SheetPreview if self.in_view() => self.leave_view(),
             Command::SheetPreview => {

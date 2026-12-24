@@ -213,21 +213,23 @@ zoom with the drawing, so the canvas shows what a sheet view at that scale print
 3.5 mm text stands 175 mm high in the model. Dashed, hidden, centre and phantom lines show
 their printed dash lengths too (never shorter than the usual dashes on screen).
 
-![The example plate zoomed in, its dimensions as big as a 1:1 sheet prints them](../images/annotation-print-size.png)
+![The example plate at print size, its dimensions as big as a 1:1 sheet prints them](../images/annotation-print-size.png)
 
-Zoomed far out, text too small to read shows as a faint bar where it is; its lines and
-arrows stay, and it still picks with a click beside it. Relation symbols, grips and
-temporary dimensions keep one size on screen.
+On the model the size has limits, so annotations read at any zoom: text of the drafting
+height stops shrinking at 10 points on screen and stops growing at 40, and arrows and gaps
+with it. Only sizes are limited. Dimension lines, labels and notes stay where you put them,
+and what prints doesn't change. While the limits are in play the status bar says **Larger
+than print** or **Smaller than print**; click it, or use **View → Zoom to print size**, to
+see annotations as big as they print. Relation symbols, grips and temporary dimensions keep
+one size on screen.
 
-**View → Annotations at print size** turns this off: dimensions and notes then keep one size
-on screen at any zoom. It's a view setting, kept from one session to the next; it changes
-neither the drawing nor what prints.
-
-![The same view with Annotations at print size off: the dimensions one size on screen](../images/annotation-fixed-size.png)
+Zoomed far out, a number with no room for its text shows as a faint bar in its place; its
+lines and arrows stay. Point at the bar or pick it to read it, or zoom in. In a view you work
+in on its sheet, annotations are at print size at any zoom.
 
 Set the annotation scale to the scale you'll print at. When it doesn't suit the drawing (a
-building plan left at 1:1, say), its annotations are too small to read with the whole
-drawing in view, and a hint at the foot of the canvas offers **Set annotation scale…**.
+building plan left at 1:1, say), its annotations read on the canvas but print too small, and
+a hint at the foot of the canvas offers **Set annotation scale…**.
 
 ## The drafting style
 

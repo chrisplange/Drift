@@ -249,14 +249,16 @@ impl DriftApp {
         }
     }
 
-    /// Where dimensions and notes go on the canvas `map`: at print size for the drawing
-    /// scale, or at a fixed size (View → Annotations at Print Size).
+    /// Where dimensions and notes go on the canvas `map`: at print size for the annotation
+    /// scale, kept to a size that reads on the model (#426). A view worked in on its sheet is
+    /// paper: there they are at print size at any zoom.
     pub(crate) fn anno_space(&self, map: &ScreenMap) -> annotations::AnnoSpace {
-        let mut space = annotations::AnnoSpace::canvas(
-            map,
-            self.drawing.editor.doc.draft_style().scale,
-            self.print_annotations,
-        );
+        let style = self.drawing.editor.doc.draft_style();
+        let mut space = if self.in_view() {
+            annotations::AnnoSpace::print(map, style.scale)
+        } else {
+            annotations::AnnoSpace::canvas(map, style.scale, style.text_height)
+        };
         // Inside a view, its crop.
         let entered = self.entered_placed();
         space.window = entered.map(|v| annotations::Window {
@@ -266,6 +268,32 @@ impl DriftApp {
         space
     }
 
+    /// Draw as bars the labels that have no room at the size they are shown at, but for those
+    /// picked, pointed at or dragged.
+    pub(crate) fn mark_bars(
+        &self,
+        map: &ScreenMap,
+        dims: &mut [DimLayout],
+        notes: &mut [crate::notes::NoteLayout],
+    ) {
+        crate::anno_crowding::mark_bars(&self.anno_space(map), dims, notes);
+        let d = &self.drawing;
+        for l in dims.iter_mut().filter(|l| l.bar) {
+            l.bar = !l.id.is_some_and(|id| {
+                d.hovered_constraint == Some(id)
+                    || d.label_drag.is_some_and(|g| g.0 == id)
+                    || self.annotation_picked(drift_core::AnnotationRef::Dimension(id))
+            }) && !(l.property.is_some()
+                && d.property_edit.as_ref().map(|e| e.0) == l.property);
+        }
+        for l in notes.iter_mut().filter(|l| l.bar) {
+            l.bar = d.editor.hovered_annotation != Some(l.id)
+                && d.note_drag.is_none_or(|g| g.0 != l.id)
+                && !self.mark_in_hand(l.id)
+                && !self.annotation_picked(drift_core::AnnotationRef::Annotation(l.id));
+        }
+    }
+
     /// Whether the drawing's dimensions and notes, at print size, would be too small to read
     /// (under [`annotations::GREEK_PT`]) with the whole drawing in a canvas `size` points big:
     /// the drawing scale likely doesn't suit it (most often a plan left at the default 1:1).
@@ -273,7 +301,7 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         let annotated =
             doc.constraints().any(|(_, c)| c.is_dimension()) || doc.annotations().next().is_some();
-        if !self.print_annotations || !self.show_dimensions || !annotated {
+        if !self.show_dimensions || !annotated {
             return false;
         }
         let extent = self.fit_bounds().size().max_element();
@@ -299,7 +327,7 @@ impl DriftApp {
         let key = [
             doc.structure(),
             doc.draft_style().scale.to_bits(),
-            u64::from(self.print_annotations) | u64::from(self.show_dimensions) << 1,
+            u64::from(self.show_dimensions),
             u64::from(rect.width().to_bits()),
             u64::from(rect.height().to_bits()),
         ];
@@ -328,7 +356,7 @@ impl DriftApp {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(format!(
-                            "Annotations are at print size for {scale}: too small to read here."
+                            "Annotations print at {scale}: too small for a drawing this size."
                         ));
                         if let Some(n) = shared {
                             let label = drift_core::sheets::scale_label(n, self.imperial());
@@ -587,7 +615,7 @@ impl DriftApp {
             dims.iter()
                 .rev()
                 .filter(|_| dims_ok)
-                .find(|d| d.text_rect.expand(annotations::TEXT_REACH).contains(p))
+                .find(|d| d.label_rect().expand(annotations::TEXT_REACH).contains(p))
         };
         // Its text, or near one of its extension lines (as near as a curve picks, #533). Only
         // the text drags the label; a press on an extension line is left to the tool.
@@ -1565,10 +1593,8 @@ impl DriftApp {
                 thin_lines: self.thin_lines,
                 show_grid,
                 show_axes,
-                // With annotations at print size, dashes print-length too.
-                dash_world: self
-                    .print_annotations
-                    .then(|| self.drawing.editor.doc.draft_style().scale),
+                // Dashes at their printed length.
+                dash_world: Some(self.drawing.editor.doc.draft_style().scale),
             },
         );
         ui.painter().add(callback);
@@ -1613,14 +1639,25 @@ impl DriftApp {
         // Part-way into place, dimensions and relation symbols are drawn where the geometry is
         // shown; they pick where it is.
         let eased = motion.map(|frame| {
-            let dims = if self.show_dimensions {
+            let mut eased_dims = if self.show_dimensions {
                 self.layout_dimensions_in(&frame.doc, &annotation_painter, &map)
             } else {
                 Vec::new()
             };
+            // (As they are at rest, so none changes on the way.)
+            let bars: std::collections::HashSet<_> = dims
+                .iter()
+                .filter(|d| d.bar)
+                .map(|d| (d.id, d.property))
+                .collect();
+            for d in &mut eased_dims {
+                if bars.contains(&(d.id, d.property)) {
+                    d.make_bar();
+                }
+            }
             let mut glyphs = self.relation_glyphs_in(&frame.doc, &map);
             annotations::push_glyphs_clear(&mut glyphs, &handles, map.rect);
-            (dims, glyphs)
+            (eased_dims, glyphs)
         });
         let (painted_dims, painted_glyphs) = match &eased {
             Some((d, g)) => (&d[..], &g[..]),
@@ -1656,7 +1693,7 @@ impl DriftApp {
         // symbols, which are read and clicked.)
         let clicked_on: Vec<egui::Rect> = dims
             .iter()
-            .map(|d| d.text_rect)
+            .map(DimLayout::label_rect)
             .chain(shown_glyphs.iter().map(|g| g.rect))
             .chain(temps.iter().flat_map(|t| t.keep_clear()))
             .collect();
@@ -1696,7 +1733,7 @@ impl DriftApp {
         annotation_painter: &egui::Painter,
         map: &ScreenMap,
     ) -> CanvasAnnotations {
-        let dims = if self.show_dimensions {
+        let mut dims = if self.show_dimensions {
             self.layout_dimensions(annotation_painter, map)
         } else {
             Vec::new()
@@ -1723,7 +1760,8 @@ impl DriftApp {
         } else {
             Vec::new()
         };
-        let notes = self.layout_notes(annotation_painter, map);
+        let mut notes = self.layout_notes(annotation_painter, map);
+        self.mark_bars(map, &mut dims, &mut notes);
         let temps = self.layout_temp_dims(annotation_painter, map);
         CanvasAnnotations {
             dims,

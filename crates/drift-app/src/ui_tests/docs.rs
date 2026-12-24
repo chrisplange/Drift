@@ -709,7 +709,7 @@ fn construction() {
     shot("construction.png", &mut h);
 }
 
-/// Only the Annotations at print size shots:
+/// Only the shot of annotations at print size:
 /// `cargo test -p drift-app --release docs_screenshots_print_size -- --ignored`.
 #[test]
 #[ignore = "writes two of the user guide's screenshots; run with --ignored"]
@@ -720,24 +720,14 @@ fn docs_screenshots_print_size() {
     annotation_print_size();
 }
 
-/// The example zoomed in on the slot, with Annotations at print size on (the labels as a
-/// 1:1 sheet prints them) and off (one size on screen).
+/// The example zoomed to print size (the labels as a 1:1 sheet prints them).
 fn annotation_print_size() {
-    for (on, name) in [
-        (true, "annotation-print-size.png"),
-        (false, "annotation-fixed-size.png"),
-    ] {
-        let mut h = harness().unwrap();
-        open_example(&mut h);
-        h.state_mut().print_annotations = on;
-        h.state_mut().drawing.view.fit_target = Some(drift_core::Bounds {
-            min: DVec2::new(-5.0, -10.0),
-            max: DVec2::new(65.0, 70.0),
-        });
-        h.run();
-        h.run();
-        shot(name, &mut h);
-    }
+    let mut h = harness().unwrap();
+    open_example(&mut h);
+    h.state_mut().zoom_to_print_size();
+    h.run();
+    h.run();
+    shot("annotation-print-size.png", &mut h);
 }
 
 fn annotation() {

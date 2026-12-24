@@ -182,6 +182,8 @@ pub(crate) enum Command {
     ZoomToFit,
     ZoomToSelection,
     ZoomLifeSize,
+    /// The model's annotations as big as they print.
+    ZoomPrintSize,
     SheetPreview,
     BackToSheet,
     Palette,
@@ -227,8 +229,6 @@ pub(crate) enum ViewFlag {
     Status,
     Endpoints,
     Dimensions,
-    /// Dimensions and notes at their printed size for the drawing scale.
-    PrintSize,
     Hidden,
     Free,
     Combs,
@@ -1179,7 +1179,7 @@ fn table() -> Vec<Spec> {
             "Units, how areas and fills behave, drafting style, and the project and its \
              revisions: saved with this drawing",
         )
-        .aliases(&["UNITS", "UN"])
+        .aliases(&["UNITS", "UN", "ANNOSCALE", "CANNOSCALE"])
         .words("revisions issue"),
         Spec::new(
             "file.collect_revisions",
@@ -2070,6 +2070,14 @@ fn table() -> Vec<Spec> {
             "Life size on a 96 dpi screen",
         ),
         Spec::new(
+            "view.zoom_print_size",
+            C::View,
+            K::ZoomPrintSize,
+            "Zoom to print size",
+            "Show the model as big as it prints at the annotation scale, its dimensions and \
+             notes with it",
+        ),
+        Spec::new(
             "view.grid",
             C::View,
             K::Toggle(ViewFlag::Grid),
@@ -2150,15 +2158,6 @@ fn table() -> Vec<Spec> {
             "Show or hide dimensions and notes (shown again at each start)",
         )
         .keys(const { &[alt(Key::D)] }),
-        Spec::new(
-            "view.print_annotations",
-            C::View,
-            K::Toggle(ViewFlag::PrintSize),
-            "Annotations at print size",
-            "Show dimensions and notes at their printed size for the annotation scale, so they \
-             zoom with the drawing (off: a fixed size on screen)",
-        )
-        .aliases(&["ANNOSCALE", "ANNOAUTOSCALE"]),
         Spec::new(
             "view.hidden_annotations",
             C::View,

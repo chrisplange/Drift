@@ -134,8 +134,8 @@ impl Editor {
         let scale = self
             .doc
             .sheet(sheet)
-            .and_then(|s| viewport.index_on(s))
-            .and_then(|_| self.doc.view(viewport.view))
+            .and_then(|s| s.viewports.get(viewport.index_on(s)?))
+            .and_then(|p| self.doc.framed(p))
             .map(|v| v.scale)
             .filter(|n| n.is_finite() && *n > 0.0)
             .ok_or_else(|| EditError::Invalid(STALE.into()))?;
@@ -313,39 +313,54 @@ impl Editor {
     /// and In views settings, the layers the view hides) and inside its crop. These are what
     /// [`Self::bring_to_sheet`] can bring onto a sheet through a viewport of the view.
     pub fn view_shows(&self, view: drift_core::ViewId) -> Vec<drift_core::AnnotationRef> {
-        self.view_annotations(view, true)
+        self.doc
+            .view(view)
+            .map_or_else(Vec::new, |v| self.view_annotations(view, v, true))
+    }
+
+    /// [`Self::view_shows`] for a view as it is placed on a sheet, in its crop and by its
+    /// switches there (`could`: as if they were on, as [`Self::view_could_show`]).
+    pub fn placed_shows(
+        &self,
+        placed: &drift_core::PlacedView,
+        could: bool,
+    ) -> Vec<drift_core::AnnotationRef> {
+        let Some(mut v) = self.doc.view(placed.id).cloned() else {
+            return Vec::new();
+        };
+        let crop = placed.crop();
+        (v.center, v.size) = (placed.center, crop.max - crop.min);
+        (v.dimensions, v.notes) = (placed.dimensions, placed.notes);
+        self.view_annotations(placed.id, &v, !could)
     }
 
     /// [`Self::view_shows`] as if the view's Dimensions and Notes switches were on: what a
     /// view at a scale other than the annotation scale, which leaves them off (#426), would bring
     /// onto a sheet.
     pub fn view_could_show(&self, view: drift_core::ViewId) -> Vec<drift_core::AnnotationRef> {
-        self.view_annotations(view, false)
+        self.doc
+            .view(view)
+            .map_or_else(Vec::new, |v| self.view_annotations(view, v, false))
     }
 
-    /// The model's notes and dimensions `view` shows, by its switches (`switches`) or as if
-    /// they were on.
+    /// The model's notes and dimensions view `view` shows, framed as `v`: by its switches
+    /// (`switches`) or as if they were on.
     fn view_annotations(
         &self,
         view: drift_core::ViewId,
+        v: &drift_core::View,
         switches: bool,
     ) -> Vec<drift_core::AnnotationRef> {
         use drift_core::{Annotation, AnnotationRef};
         let doc = &self.doc;
-        let Some(v) = doc.view(view) else {
-            return Vec::new();
-        };
         let crop = v.crop();
         let inside = |p: DVec2| p.cmpge(crop.min).all() && p.cmple(crop.max).all();
         let mut out: Vec<AnnotationRef> = doc
             .constraints()
             .filter(|(id, c)| {
                 c.is_dimension()
-                    && if switches {
-                        doc.view_draws_dimension(view, *id)
-                    } else {
-                        doc.view_could_draw(view, *id)
-                    }
+                    && (v.dimensions || !switches)
+                    && doc.view_could_draw_in(view, crop, *id)
             })
             .map(|(id, _)| AnnotationRef::Dimension(id))
             .collect();

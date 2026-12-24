@@ -97,6 +97,9 @@ impl Document {
     pub fn settle_sheet(&self, sheet: &mut Sheet) -> bool {
         let revisions = self.settle_revisions(sheet);
         self.settle_looks(sheet);
+        for p in &mut sheet.viewports {
+            p.framing = p.framing.filter(crate::Framing::holds);
+        }
         sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions
     }
 
@@ -226,7 +229,8 @@ impl Document {
                                 && (!like
                                     || old.at == p.at
                                         && old.title == p.title
-                                        && old.border == p.border)
+                                        && old.border == p.border
+                                        && old.framing == p.framing)
                         })
                     };
                     let k = match here {
@@ -606,13 +610,11 @@ impl Document {
             .filter(move |(_, v)| v.detail.as_ref().is_some_and(|d| d.parent == Some(id)))
     }
 
-    /// The outlines drawn on view `id`, as seen on `sheet`: those of its details that are on a
-    /// sheet, and whose outline meets its crop.
-    pub fn detail_callouts(&self, sheet: &Sheet, id: ViewId) -> Vec<crate::DetailCallout> {
-        let Some(crop) = self.view(id).map(View::crop) else {
-            return Vec::new();
-        };
-        self.details_of(id)
+    /// The outlines drawn on `placed`, a view on `sheet`: those of its details that are on a
+    /// sheet, and whose outline meets its crop there.
+    pub fn detail_callouts(&self, sheet: &Sheet, placed: &PlacedView) -> Vec<crate::DetailCallout> {
+        let crop = placed.crop();
+        self.details_of(placed.id)
             .filter_map(|(view, v)| {
                 let d = v.detail.as_ref()?;
                 let showing = self.sheets_showing(view);
@@ -679,6 +681,11 @@ impl Document {
         Some((n, number))
     }
 
+    /// The view `port` shows, as it shows it: in its own crop and scale if it has them.
+    pub fn framed(&self, port: &crate::Viewport) -> Option<std::borrow::Cow<'_, View>> {
+        Some(port.framed(self.views.get(&port.view)?))
+    }
+
     /// The sheets a view is placed on, in order.
     pub fn sheets_showing(&self, id: ViewId) -> Vec<SheetId> {
         self.sheets
@@ -723,7 +730,7 @@ impl Document {
             if p.view == id {
                 return false;
             }
-            let Some(view) = self.views.get(&p.view) else {
+            let Some(view) = self.framed(p) else {
                 return false;
             };
             let crop = view.crop();
@@ -796,7 +803,7 @@ impl Document {
 
     /// [`Self::view_prints_dimension`] as if the view's Dimensions switch were on: what it
     /// would print once turned on, or brought onto a sheet from it.
-    fn view_could_print(&self, view: ViewId, id: crate::ConstraintId) -> bool {
+    pub fn view_could_print(&self, view: ViewId, id: crate::ConstraintId) -> bool {
         let (Some(v), Some(c)) = (self.views.get(&view), self.constraint(id)) else {
             return false;
         };
@@ -819,10 +826,21 @@ impl Document {
 
     /// [`Self::view_draws_dimension`] as if the view's Dimensions switch were on.
     pub fn view_could_draw(&self, view: ViewId, id: crate::ConstraintId) -> bool {
-        let (Some(v), Some(c)) = (self.views.get(&view), self.constraint(id)) else {
+        self.views
+            .get(&view)
+            .is_some_and(|v| self.view_could_draw_in(view, v.crop(), id))
+    }
+
+    /// [`Self::view_could_draw`] in a crop that may not be the view's (a placement's own).
+    pub fn view_could_draw_in(
+        &self,
+        view: ViewId,
+        crop: crate::Bounds,
+        id: crate::ConstraintId,
+    ) -> bool {
+        let Some(c) = self.constraint(id) else {
             return false;
         };
-        let crop = v.crop();
         self.view_could_print(view, id)
             && c.entities()
                 .filter_map(|e| self.ref_point(e))
@@ -848,7 +866,7 @@ impl Document {
             sheet
                 .viewports
                 .iter()
-                .filter_map(|p| self.views.get(&p.view).map(|v| v.scale)),
+                .filter_map(|p| self.framed(p).map(|v| v.scale)),
             !self.units().length.is_metric(),
         )
     }
@@ -860,14 +878,14 @@ impl Document {
             .sheets
             .values()
             .flat_map(|s| s.viewports.iter())
-            .filter_map(|p| self.views.get(&p.view).map(|v| v.scale));
+            .filter_map(|p| self.framed(p).map(|v| v.scale));
         let first = scales.next()?;
         let same = |n: f64| (n - first).abs() <= 1e-6 * n.abs().max(first.abs());
         scales.all(same).then_some(first)
     }
 
     /// Write back viewport `index` of sheet `id` (and its view, which every sheet showing
-    /// it follows), with its number if that changed and no other view on the sheet has it.
+    /// it follows; not its crop and scale if they are its own), with its number if that changed and no other view on the sheet has it.
     pub fn set_placed_view(&mut self, id: SheetId, index: usize, placed: &PlacedView) {
         let Some(mut sheet) = self.sheets.get(&id).cloned() else {
             return;
@@ -879,7 +897,17 @@ impl Document {
             return;
         };
         let view_id = port.view;
+        let was = port.framing;
         placed.apply(&mut view, port);
+        let annotation = self.draft_style().scale;
+        if let (Some(was), Some(now)) = (was, &mut port.framing) {
+            *now = now.after(&was, annotation);
+        }
+        // (Every viewport of a sheet with one has an id from then on, so a build that doesn't
+        // know framings carries each one with its own viewport.)
+        if was.is_none() && placed.own {
+            sheet.keep_view_numbers();
+        }
         // A number typed for it, if the sheet has it free (one that isn't is left as it was).
         if !placed.number.trim().is_empty()
             && sheet.view_number(index).as_deref() != Some(placed.number.trim())

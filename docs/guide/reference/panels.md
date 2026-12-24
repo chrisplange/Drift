@@ -188,7 +188,7 @@ plot style, title block and revisions, and **In sheet index**: whether the drawi
 indexes, revision lists and view lists include it. Pick a view there and the
 **Inspector** shows its settings in two parts: **View** (its name, scale, what it shows, its
 layers and crop, shared by every sheet it's on) and **On this sheet** (which view it
-shows, title, border, position, alignment). Its actions (**Fit scale to frame**, **Fit frame
+shows, a crop and scale of its own, title, border, position, alignment). Its actions (**Fit scale to frame**, **Fit frame
 to drawing**, **Fill drawing area**, **Move to sheet**,
 **Remove from sheet**, **Delete view…**) are in the **⋯** menu by its name. See
 [Sheets and output](../tutorials/10-sheets-and-output.md).

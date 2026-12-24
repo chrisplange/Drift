@@ -1088,7 +1088,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
         // drawing without sheets prints on, through a view it doesn't keep), by the space's
         // own settings.
         let prints = match s.view.filter(|v| doc.view(*v).is_some()) {
-            Some(v) => doc.view_prints_dimension(v, id),
+            Some(v) => s.dimensions && doc.view_could_print(v, id),
             None => {
                 s.dimensions
                     && doc.shown(drift_core::AnnotationRef::Dimension(id)).sheets
@@ -1589,7 +1589,7 @@ pub(crate) fn uncropped_sheet(
                 drift_draft::sheet::round_mask(frame),
             );
         }
-        let callouts = ed.doc.detail_callouts(sheet, v.id);
+        let callouts = ed.doc.detail_callouts(sheet, v);
         drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
     }
     let imperial = !ed.doc.units().length.is_metric();

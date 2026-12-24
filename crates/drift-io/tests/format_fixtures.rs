@@ -243,6 +243,17 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at("a view's switches")
             );
         }
+        // (54) The detail's own crop and scale on the sheet; before, none has any.
+        let framings: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| s.viewports.iter().filter_map(|p| p.framing))
+            .collect();
+        let want = if version >= 54 {
+            vec![fixture_framing()]
+        } else {
+            vec![]
+        };
+        assert_eq!(framings, want, "{}", at("a placement's own crop"));
         // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
@@ -517,8 +528,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             );
             assert_eq!(view.size, DVec2::new(900.0, 600.0), "{}", at("detail size"));
             let sheet = doc.sheets().next().unwrap().1;
+            let on_it = doc.placed_views(sheet);
+            let placed_plan = on_it.into_iter().find(|v| v.id == plan).unwrap();
             assert_eq!(
-                doc.detail_callouts(sheet, plan).len(),
+                doc.detail_callouts(sheet, &placed_plan).len(),
                 1,
                 "{}",
                 at("callout")
@@ -1091,6 +1104,17 @@ fn first_sheet_dimension(
     let found = sheet.annotations.iter().find(|(_, a)| is(a));
     let (id, a) = found.expect("its dimension");
     (*id, a.clone())
+}
+
+/// The detail's own crop and scale on its sheet (54).
+fn fixture_framing() -> drift_core::Framing {
+    drift_core::Framing {
+        scale: 25.0,
+        center: DVec2::new(2100.0, 1500.0),
+        size: DVec2::new(1000.0, 500.0),
+        dimensions: false,
+        notes: true,
+    }
 }
 
 /// How the plan has the first layer look (54).
@@ -1876,6 +1900,7 @@ fn fixture_drawing() -> Document {
     // (54) The plan's title moved and set up.
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();
+    sheet.viewports.last_mut().unwrap().framing = Some(fixture_framing());
     doc.set_sheet(id, sheet);
     // (54) Named styles, one for dimensions that the sheet's first follows with a
     // text height of its own, and one for notes that nothing does.

@@ -61,7 +61,11 @@ impl Editor {
     /// text, block copies and notes inside it (a callout too if its geometry is all picked).
     /// `None` if there is no such view.
     pub fn view_contents(&self, id: ViewId) -> Option<Picked> {
-        let crop = self.doc.view(id)?.crop();
+        Some(self.contents_of(self.doc.view(id)?.crop()))
+    }
+
+    /// [`Self::view_contents`] of a view with this crop.
+    fn contents_of(&self, crop: Bounds) -> Picked {
         let inside = |p: DVec2| {
             p.x >= crop.min.x && p.x <= crop.max.x && p.y >= crop.min.y && p.y <= crop.max.y
         };
@@ -95,13 +99,29 @@ impl Editor {
             })
             .map(|(id, _)| id)
             .collect();
-        Some(Picked {
+        Picked {
             curves,
             instances,
             texts,
             fills: BTreeSet::new(),
             annotations,
-        })
+        }
+    }
+
+    /// View `id` to be copied: as it is placed at `on` (a sheet and a viewport's index), in
+    /// its own crop and scale there, if it is; the copy is a view with them.
+    fn view_to_copy(
+        &self,
+        id: ViewId,
+        on: Option<(SheetId, usize, DVec2)>,
+    ) -> Option<drift_core::View> {
+        let port = on
+            .and_then(|(sheet, index, _)| self.doc.sheet(sheet)?.viewports.get(index))
+            .filter(|p| p.view == id);
+        match port {
+            Some(p) => Some(self.doc.framed(p)?.into_owned()),
+            None => self.doc.view(id).cloned(),
+        }
     }
 
     /// The extent of everything in the model: geometry, text, block copies, note labels and
@@ -146,9 +166,9 @@ impl Editor {
         id: ViewId,
         on: Option<(SheetId, usize, DVec2)>,
     ) -> Option<DuplicatedView> {
-        let original = self.doc.view(id)?.clone();
-        let picked = self.view_contents(id)?;
+        let original = self.view_to_copy(id, on)?;
         let crop = original.crop();
+        let picked = self.contents_of(crop);
         let extent = self.model_extent();
         // The copy's left edge (the crop's, or the geometry's that sticks out further) goes a
         // gap past the right of everything.
@@ -204,7 +224,7 @@ impl Editor {
         detailing: bool,
         on: Option<(SheetId, usize, DVec2)>,
     ) -> Option<CopiedView> {
-        let original = self.doc.view(id)?.clone();
+        let original = self.view_to_copy(id, on)?;
         let mut view = original.clone();
         // (A detail's outline and letter in the view it was called out from stay the
         // original's: the copy is a view of its own.)

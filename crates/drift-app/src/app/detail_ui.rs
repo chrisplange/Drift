@@ -297,7 +297,7 @@ impl DriftApp {
             if top.is_some_and(|t| t > i) {
                 continue;
             }
-            for c in self.drawing.editor.doc.detail_callouts(sheet, view.id) {
+            for c in self.drawing.editor.doc.detail_callouts(sheet, view) {
                 let (center, half) = callout_box(view, &c);
                 let text = callout_text(view, &c);
                 let picked = self.drawing.picked_view == Some(c.view);
@@ -506,7 +506,7 @@ impl DriftApp {
                 .and_then(|p| self.callout_at(rect, sheet, views, p))
                 .map(|(i, c, _)| (i, c.view));
             for (i, view) in views.iter().enumerate() {
-                for c in self.drawing.editor.doc.detail_callouts(sheet, view.id) {
+                for c in self.drawing.editor.doc.detail_callouts(sheet, view) {
                     let picked = self.drawing.picked_view == Some(c.view)
                         && self.drawing.view.sheet_pick == SheetPick::View;
                     if !picked && over != Some((i, c.view)) {

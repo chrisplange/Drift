@@ -117,37 +117,6 @@ impl Pen for Dashed<'_> {
     }
 }
 
-/// An open padlock: click to lock the dimension in (make it permanent).
-fn paint_lock(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-    let stroke = egui::Stroke::new(1.2, color);
-    let body = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 1.0, rect.center().y),
-        egui::pos2(rect.right() - 1.0, rect.bottom()),
-    );
-    painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
-    // The shackle, open: raised on its left leg.
-    let (r, cx) = (body.width() * 0.3, body.center().x);
-    let top = rect.top() + r;
-    let arc: Vec<egui::Pos2> = (0..=8)
-        .map(|i| {
-            let a = std::f32::consts::PI * (i as f32 / 8.0);
-            egui::pos2(cx - r * a.cos(), top - r * a.sin() + 1.0)
-        })
-        .collect();
-    painter.add(egui::Shape::line(arc, stroke));
-    painter.line_segment(
-        [
-            egui::pos2(cx - r, top + 1.0),
-            egui::pos2(cx - r, body.top()),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [egui::pos2(cx + r, top + 1.0), egui::pos2(cx + r, top + 3.0)],
-        stroke,
-    );
-}
-
 impl DriftApp {
     /// Lay out the temporary dimensions for this frame, refreshing them when what's picked
     /// changes. None unless the preference is on and one curve, wall or opening is picked with
@@ -273,7 +242,8 @@ impl DriftApp {
                 colors.normal
             };
             if let Some(rect) = l.lock {
-                paint_lock(painter, rect, lock);
+                // An open padlock: click to lock the dimension in (make it permanent).
+                crate::icons::glyph(painter, rect, crate::icons::Glyph::Unlock, lock);
             }
             for (part, end) in l.squares() {
                 let color = if hover == Some((l.index, part))

@@ -664,17 +664,25 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             );
             p.dot(14.0, 10.0, 0.9);
         }
+        // A padlock: closed, a solid body; open, an outlined one with its keyhole, the shackle
+        // raised off its right leg.
         Glyph::Lock | Glyph::Unlock => {
-            p.poly(&[(4.5, 9.5), (15.5, 9.5), (15.5, 17.0), (4.5, 17.0)], true);
-            if glyph == Glyph::Lock {
-                p.arc(10.0, 7.0, 3.6, PI, PI);
-                p.line((6.4, 7.0), (6.4, 9.5));
-                p.line((13.6, 7.0), (13.6, 9.5));
+            let locked = glyph == Glyph::Lock;
+            let body = Rect::from_min_max(p.p(3.75, 9.0), p.p(16.25, 18.0));
+            let (bend, right_end) = if locked { (6.0, 9.0) } else { (4.75, 6.75) };
+            let mut shackle = vec![p.p(6.25, 9.0)];
+            shackle.extend((0..=16).map(|k| {
+                let a = PI + PI * k as f32 / 16.0;
+                p.p(10.0 + 3.75 * a.cos(), bend + 3.75 * a.sin())
+            }));
+            shackle.push(p.p(13.75, right_end));
+            painter.add(Shape::line(shackle, p.stroke));
+            if locked {
+                painter.rect_filled(body, p.s(1.75), color);
             } else {
-                p.arc(13.6, 6.0, 3.6, PI, PI);
-                p.line((10.0, 6.0), (10.0, 9.5));
+                painter.rect_stroke(body, p.s(1.75), p.stroke, egui::StrokeKind::Inside);
+                p.line((10.0, 12.0), (10.0, 15.0));
             }
-            p.dot(10.0, 13.2, 1.1);
         }
         Glyph::AutoRelations => {
             p.line((4.0, 4.0), (4.0, 16.0));

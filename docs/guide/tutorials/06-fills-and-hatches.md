@@ -87,7 +87,8 @@ fill of its own covers what is beneath it anyway.
 
 Hold Alt and click a fill or hatch with the **Fill / hatch** tool. Its style becomes the
 style for new fills. Or click **Pick up a style** and then click the fill; Esc leaves the
-eyedropper. It works on the fills inside block copies too.
+eyedropper. The crosshair shows an eyedropper while a click would pick up a style. It works on
+the fills inside block copies too.
 
 ## 4. Edit a fill
 

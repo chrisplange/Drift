@@ -226,6 +226,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.variables().count(), VARIABLES, "{}", at("variables"));
         let plain_fills = doc.fills().filter(|(id, _)| !walls.fills.contains_key(id));
         assert_eq!(plain_fills.count(), FILLS, "{}", at("fills"));
+        // (54) The plan's title, set up; before, every title is as it always was.
+        let captions: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| s.viewports.iter().map(|p| p.caption.clone()))
+            .collect();
+        for (k, caption) in captions.into_iter().enumerate() {
+            let want = if version >= 54 && k == 0 {
+                fixture_caption()
+            } else {
+                Default::default()
+            };
+            assert_eq!(caption, want, "{}", at("a view's title"));
+        }
         // (53) Marks in the model.
         let marks: Vec<Annotation> = doc
             .annotations()
@@ -988,6 +1001,17 @@ fn write_current_fixture() {
     assert_eq!(doc, fixture_drawing());
 }
 
+/// The plan's title on its sheet (54).
+fn fixture_caption() -> drift_core::Caption {
+    drift_core::Caption {
+        offset: DVec2::new(15.0, -3.5),
+        text: "Living room".into(),
+        rule: Some(75.0),
+        bar: true,
+        references: true,
+    }
+}
+
 /// The marks in the model (53): the line of the door's swing as a grid line, one bubble set
 /// aside; a level on the room's corner above another, the coordinates of a loose spot, and the
 /// slope of the door's line; a jogged section, and an elevation that looks three ways, one of
@@ -1741,6 +1765,10 @@ fn fixture_drawing() -> Document {
     for cloud in fixture_clouds(port, first) {
         doc.add_sheet_annotation(id, cloud).unwrap();
     }
+    // (54) The plan's title moved and set up.
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    sheet.viewports[0].caption = fixture_caption();
+    doc.set_sheet(id, sheet);
     // (53, last again) Marks in the model.
     for mark in fixture_marks(&doc) {
         doc.add_annotation(mark).unwrap();

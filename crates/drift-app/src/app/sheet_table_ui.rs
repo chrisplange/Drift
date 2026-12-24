@@ -362,7 +362,11 @@ impl DriftApp {
         }
         // (Anything else held by the pointer goes on over an edge.)
         let v = &self.drawing.view;
-        if v.sheet_anno_drag.is_some() || v.view_box.is_some() || v.view_drag.is_some() {
+        if v.sheet_anno_drag.is_some()
+            || v.view_box.is_some()
+            || v.view_drag.is_some()
+            || v.title_drag.is_some()
+        {
             return false;
         }
         let Some((sheet, id, t)) = self.picked_table() else {

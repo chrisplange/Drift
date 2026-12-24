@@ -332,3 +332,34 @@ fn the_status_bar_gives_each_step_of_a_detail_view() {
     h.run();
     assert!(h.query_by_label_contains(resting).is_some());
 }
+
+#[test]
+fn a_callout_under_a_moved_title_is_still_what_a_drag_takes() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let id = detail(&mut h);
+    // The plan's title, put over the lower edge of the callout.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut sheet = ed.doc.sheet(p.sheet).unwrap().clone();
+        sheet.viewports[0].title = true;
+        sheet.viewports[0].caption.offset = V(140.0, 50.0);
+        ed.doc.begin();
+        ed.doc.set_sheet(p.sheet, sheet);
+        ed.commit("Title");
+    }
+    h.run();
+    let before = h.state().drawing.editor.doc.view(id).unwrap().clone();
+    let edge = V(250.0, 150.0 - before.size.x / 2.0 / 10.0);
+    let doc = &h.state().drawing.editor.doc;
+    let sheet = doc.sheet(p.sheet).unwrap();
+    let title = drift_draft::sheet::view_title_bounds(sheet, &doc.placed_views(sheet), 0).unwrap();
+    assert!(
+        edge.cmpge(title.min).all() && edge.cmple(title.max).all(),
+        "{title:?}"
+    );
+    drag(&mut h, edge, edge - V(0.0, 5.0));
+    let doc = &h.state().drawing.editor.doc;
+    assert!(doc.view(id).unwrap().size.x > before.size.x + 80.0);
+    let now = doc.sheet(p.sheet).unwrap().viewports[0].caption.offset;
+    assert_eq!(now, V(140.0, 50.0), "the title stays");
+}

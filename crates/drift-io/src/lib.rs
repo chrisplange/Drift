@@ -194,7 +194,8 @@ pub const EXTENSION: &str = "drift";
 /// elevation looks (`more`).
 /// Breaking: `reader` is 53 too; 54 = linked views: `linked_views` (where a view's source is
 /// looked at from, where it is drawn, and its range) and `links` (a source and the guide that
-/// follows it). Breaking: `reader` is 54 too.
+/// follows it), and how a placed view's title is set up (`title_offset` and the fields after
+/// it in `viewports`). Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's

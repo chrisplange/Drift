@@ -473,6 +473,7 @@ impl DriftApp {
             || self.cancel_sheet_leader()
             || self.cancel_detail()
             || self.cancel_table_edge()
+            || self.cancel_title_drag()
             || self.cancel_paper_points()
         {
             return true;
@@ -515,7 +516,8 @@ impl DriftApp {
         layouts: &[SheetLayout],
     ) -> bool {
         // A view being moved or a box being dragged goes on undisturbed.
-        if self.drawing.view.view_drag.is_some() || self.drawing.view.view_box.is_some() {
+        let view = &self.drawing.view;
+        if view.view_drag.is_some() || view.view_box.is_some() || view.title_drag.is_some() {
             return false;
         }
         // While a note is typed, a click on the sheet is the typing's (it moves the caret,

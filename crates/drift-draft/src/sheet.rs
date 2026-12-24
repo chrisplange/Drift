@@ -6,7 +6,7 @@ use drift_core::sheets::scale_label;
 use drift_core::{
     Bounds, DVec2, DetailShape, FieldSet, Project, RevisionTable, Rgb, Sheet, SheetAnnotationId,
     TemplateBorder, TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock,
-    TitleBlockTemplate, TitleFields,
+    TitleBlockTemplate, TitleFields, Units,
 };
 
 use crate::page::{Align, Drawing, Pen, Prim, TextStyle, styled_width};
@@ -158,7 +158,13 @@ pub fn field_spots(
 ) -> Vec<FieldSpot> {
     let mut d = Drawing::new(sheet.size());
     let mut spots = Vec::new();
-    views_and_spots(sheet, views, imperial, &mut d, &mut spots);
+    // (How lengths are written is only the scale bars', which aren't fields.)
+    let units = if imperial {
+        Units::architectural()
+    } else {
+        Units::default()
+    };
+    views_and_spots(sheet, views, &units, &mut d, &mut spots);
     frame_and_spots(sheet, project, "", (1, 1), logo, &mut d, &mut spots);
     // With no one scale there is none to set.
     if !views
@@ -170,24 +176,148 @@ pub fn field_spots(
     spots
 }
 
-/// How far under a view its title reaches (paper mm), for laying views out.
+/// How far under a view its title reaches as it is by default (paper mm), for laying views
+/// out.
 pub const VIEW_TITLE_DEPTH: f64 = 11.0;
+/// How much further one with a scale bar reaches, and one naming the sheets that refer to it.
+const BAR_DEPTH: f64 = 6.5;
+const REFERENCES_DEPTH: f64 = 3.4;
+/// The longest a title's scale bar is, unless its rule is given a length.
+const BAR_LENGTH: f64 = 40.0;
+/// Room for what is written past the end of a title's scale bar: its last number and unit.
+const BAR_OVERHANG: f64 = 5.0;
+/// The narrowest a title's list of sheets is before it goes on to another line.
+const REFERENCES_WIDTH: f64 = 60.0;
+/// The radius of the ring round a view's number.
+const NUMBER_RING: f64 = 3.2;
 
-/// The views' outlines and titles: a title is the view's name in bold over a rule, with its
-/// scale beneath, at the frame's lower left. Each view's number (see
-/// [`Sheet::view_numbers`]) is in a ring before its name when a sheet has more than one.
-/// Scales are written for a drawing in feet and inches if `imperial`.
-pub fn draw_views(sheet: &Sheet, views: &[PlacedView], imperial: bool, d: &mut Drawing) {
-    views_and_spots(sheet, views, imperial, d, &mut Vec::new());
+/// A placed view's title, laid out on the paper.
+struct TitleLayout {
+    /// Its top left corner, and where its text starts (past the number's ring).
+    x: f64,
+    top: f64,
+    left: f64,
+    text: String,
+    height: f64,
+    /// How long its rule is.
+    rule: f64,
+    depth: f64,
+    /// The sheets that refer to it, a line at a time.
+    references: Vec<String>,
+    /// The widest of what is under the rule.
+    under: f64,
+}
+
+/// `sheets` as a title lists them, in lines no wider than `room` (a sheet's number is never
+/// cut in two).
+fn reference_lines(sheets: &[String], room: f64) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for (k, sheet) in sheets.iter().enumerate() {
+        let comma = if k + 1 < sheets.len() { "," } else { "" };
+        match lines.last_mut() {
+            None => lines.push(format!("Referenced on {sheet}{comma}")),
+            Some(line) if label_width(&format!("{line} {sheet}{comma}")) <= room => {
+                *line = format!("{line} {sheet}{comma}");
+            }
+            Some(_) => lines.push(format!("{sheet}{comma}")),
+        }
+    }
+    lines
+}
+
+/// The line of a title that gives the view's scale.
+fn scale_line(view: &PlacedView, imperial: bool) -> String {
+    format!("Scale {}", scale_label(view.scale, imperial))
+}
+
+impl TitleLayout {
+    fn of(sheet: &Sheet, view: &PlacedView, several: bool) -> Option<Self> {
+        if !view.title {
+            return None;
+        }
+        let set = &view.caption;
+        let mut depth = VIEW_TITLE_DEPTH;
+        if set.bar {
+            depth += BAR_DEPTH;
+        }
+        let frame = view.frame.bounds();
+        // Inside the drawing area's corner for a view that fills it.
+        let fills = fills_drawing_area(sheet, frame);
+        let x = frame.min.x + if fills { 6.0 } else { 0.0 };
+        let ring = if several {
+            2.0 * NUMBER_RING + 2.0
+        } else {
+            0.0
+        };
+        let wide = set.rule.unwrap_or(0.0).max(frame.max.x - x - ring);
+        let references = reference_lines(&view.referenced_on, wide.max(REFERENCES_WIDTH));
+        depth += REFERENCES_DEPTH * references.len() as f64;
+        let bar = if set.bar {
+            set.rule.unwrap_or(BAR_LENGTH) + BAR_OVERHANG
+        } else {
+            0.0
+        };
+        // (The scale as it is written in mm or in feet and inches, whichever is longer.)
+        let scales = [false, true].map(|imperial| scale_line(view, imperial));
+        let under = references
+            .iter()
+            .chain(&scales)
+            .map(|l| label_width(l))
+            .fold(bar, f64::max);
+        let top = if fills {
+            frame.min.y + 6.0 + depth
+        } else {
+            frame.min.y - 2.0
+        };
+        let room = (frame.max.x - x - ring).max(30.0);
+        let room = set.rule.map_or(room, |r| room.max(r));
+        let (text, height) = fitted(view.caption_text(), 3.2, TextStyle::BOLD, room);
+        let fits = styled_width(&text, height, TextStyle::BOLD).max(24.0) + 4.0;
+        Some(Self {
+            x: x + set.offset.x,
+            top: top + set.offset.y,
+            left: x + ring + set.offset.x,
+            rule: set.rule.unwrap_or(fits.min(room)),
+            text,
+            height,
+            depth,
+            references,
+            under,
+        })
+    }
+
+    fn bounds(&self) -> Bounds {
+        let text = styled_width(&self.text, self.height, TextStyle::BOLD);
+        Bounds {
+            min: DVec2::new(self.x, self.top - self.depth),
+            max: DVec2::new(self.left + self.rule.max(text).max(self.under), self.top),
+        }
+    }
+}
+
+/// Where the title of the sheet's view `index` is on the paper, if it has one.
+pub fn view_title_bounds(sheet: &Sheet, views: &[PlacedView], index: usize) -> Option<Bounds> {
+    let title = TitleLayout::of(sheet, views.get(index)?, views.len() > 1)?;
+    Some(title.bounds())
+}
+
+/// The views' outlines and titles: a title is the view's name (or a text of its own) in bold
+/// over a rule, with its scale beneath, at the frame's lower left or as far from there as it
+/// has been moved. Each view's number (see [`Sheet::view_numbers`]) is in a ring before its
+/// name when a sheet has more than one. Under the scale, where it is asked for, are a scale bar
+/// and the sheets that refer to the view. Scales are written as `units` are.
+pub fn draw_views(sheet: &Sheet, views: &[PlacedView], units: &Units, d: &mut Drawing) {
+    views_and_spots(sheet, views, units, d, &mut Vec::new());
 }
 
 fn views_and_spots(
     sheet: &Sheet,
     views: &[PlacedView],
-    imperial: bool,
+    units: &Units,
     d: &mut Drawing,
     spots: &mut Vec<FieldSpot>,
 ) {
+    let imperial = !units.length.is_metric();
     let several = views.len() > 1;
     // (One made without its sheet has no number: the same rule as the sheet's then.)
     let numbers =
@@ -207,27 +337,26 @@ fn views_and_spots(
         } else if view.border && !fills {
             d.rect(FRAME_LAYER, Pen::new(THIN_PEN), frame.min, frame.max);
         }
-        if !view.title {
+        let Some(title) = TitleLayout::of(sheet, view, several) else {
             continue;
-        }
-        // Inside the drawing area's corner for a view that fills it.
-        let (x, top) = if fills {
-            (frame.min.x + 6.0, frame.min.y + 6.0 + VIEW_TITLE_DEPTH)
-        } else {
-            (frame.min.x, frame.min.y - 2.0)
         };
+        let TitleLayout {
+            x,
+            top,
+            left,
+            height,
+            ..
+        } = title;
         let ink = Pen::new(TEXT_PEN).with_color(INK);
-        let name = view.title().to_owned();
-        let mut left = x;
         if several {
             // The view's number, in a ring.
-            let centre = DVec2::new(x + 3.2, top - 3.2);
+            let centre = DVec2::new(x + NUMBER_RING, top - NUMBER_RING);
             d.push(
                 FRAME_LAYER,
                 Pen::new(RULE_PEN).with_color(INK),
                 Prim::Circle {
                     center: centre,
-                    radius: 3.2,
+                    radius: NUMBER_RING,
                 },
             );
             let number = numbers.get(i).cloned().unwrap_or_default();
@@ -245,17 +374,15 @@ fn views_and_spots(
             spots.push(FieldSpot {
                 field: SheetField::ViewNumber(i),
                 area: Bounds {
-                    min: centre - DVec2::splat(3.2),
-                    max: centre + DVec2::splat(3.2),
+                    min: centre - DVec2::splat(NUMBER_RING),
+                    max: centre + DVec2::splat(NUMBER_RING),
                 },
                 at: centre - DVec2::new(2.2, height * 0.5),
                 height,
                 bold: true,
             });
-            left += 8.4;
         }
-        let room = (frame.max.x - left).max(30.0);
-        let (text, height) = fitted(&name, 3.2, TextStyle::BOLD, room);
+        let right = left + title.rule;
         d.styled_text(
             FRAME_LAYER,
             ink,
@@ -263,22 +390,34 @@ fn views_and_spots(
             height,
             Align::Left,
             TextStyle::BOLD,
-            text.clone(),
+            title.text,
         );
-        let rule = styled_width(&text, height, TextStyle::BOLD).max(24.0) + 4.0;
         d.line(
             FRAME_LAYER,
             Pen::new(RULE_PEN).with_color(INK),
             DVec2::new(left, top - 5.2),
-            DVec2::new(left + rule.min(room), top - 5.2),
+            DVec2::new(right, top - 5.2),
         );
         label(
             d,
             DVec2::new(left, top - 8.4),
-            &format!("Scale {}", scale_label(view.scale, imperial)),
+            &scale_line(view, imperial),
             MUTED,
         );
-        let right = left + rule.min(room);
+        let mut foot = top - 8.4;
+        if view.caption.bar {
+            foot -= BAR_DEPTH;
+            let long = view.caption.rule.unwrap_or(BAR_LENGTH);
+            let at = DVec2::new(left, foot);
+            let bar = crate::symbols::scale_bar(at, 0.0, long, view.scale, units, LABEL);
+            for (pen, prim) in bar {
+                d.push(FRAME_LAYER, pen, prim);
+            }
+        }
+        for line in &title.references {
+            foot -= REFERENCES_DEPTH;
+            label(d, DVec2::new(left, foot), line, MUTED);
+        }
         spots.push(FieldSpot {
             field: SheetField::ViewName(i),
             area: Bounds {
@@ -1546,6 +1685,11 @@ pub(crate) fn fitted(text: &str, height: f64, style: TextStyle, room: f64) -> (S
 }
 
 /// A small tracked label in capitals.
+/// How wide [`label`] writes `text`.
+fn label_width(text: &str) -> f64 {
+    styled_width(&text.to_uppercase(), LABEL, TextStyle::BOLD.tracked(TRACK))
+}
+
 fn label(d: &mut Drawing, at: DVec2, text: &str, color: Rgb) {
     d.styled_text(
         FRAME_LAYER,
@@ -2588,5 +2732,161 @@ mod tests {
                 modern.title_block = TitleBlock::Modern;
             }
         }
+    }
+
+    /// A plan at 1:50 and a detail beside it on an A3 sheet, both titled, the plan's title as
+    /// `set` sets it up.
+    fn two_titled(set: drift_core::Caption, referenced: &[&str]) -> (Sheet, Vec<PlacedView>) {
+        let mut sheet = Sheet::new("Plans");
+        sheet.title_block = TitleBlock::Border;
+        let mut views = Vec::new();
+        for (k, (name, x)) in [("Ground floor", 100.0), ("Detail", 280.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let crop = Bounds {
+                min: DVec2::ZERO,
+                max: DVec2::new(5000.0, 4000.0),
+            };
+            let view = drift_core::View::new(name, crop, 50.0);
+            let mut port =
+                drift_core::Viewport::new(drift_core::ViewId(k as u32), DVec2::new(x, 180.0));
+            port.title = true;
+            if k == 0 {
+                port.caption = set.clone();
+            }
+            sheet.viewports.push(port.clone());
+            views.push(PlacedView::new(port.view, &view, &port));
+        }
+        views[0].referenced_on = referenced.iter().map(|s| (*s).to_owned()).collect();
+        (sheet, views)
+    }
+
+    fn views_drawn(sheet: &Sheet, views: &[PlacedView]) -> Drawing {
+        let mut d = Drawing::new(sheet.size());
+        draw_views(sheet, views, &Units::default(), &mut d);
+        d
+    }
+
+    #[test]
+    fn a_title_is_drawn_at_its_offset_with_a_scale_bar() {
+        let (sheet, plain) = two_titled(Default::default(), &[]);
+        let was = views_drawn(&sheet, &plain);
+        let offset = DVec2::new(35.0, -12.0);
+        let set = drift_core::Caption {
+            offset,
+            text: "Level 0".into(),
+            rule: Some(70.0),
+            bar: true,
+            references: true,
+        };
+        let (sheet, views) = two_titled(set, &["A-101", "A-301"]);
+        let d = views_drawn(&sheet, &views);
+        // Its text, its number and its scale are all as far from where they were.
+        let name = text_at(&was, "Ground floor").expect("the view's name");
+        assert!(text_at(&d, "Level 0").unwrap().distance(name + offset) < 1e-9);
+        assert_eq!(text_at(&d, "Ground floor"), None, "its own text instead");
+        for same in ["1", "SCALE 1:50"] {
+            let moved = text_at(&d, same).unwrap() - text_at(&was, same).unwrap();
+            assert!(moved.distance(offset) < 1e-9, "{same}: {moved:?}");
+        }
+        // The rule is as long as it was given.
+        let left = name + offset;
+        let rule = d.items.iter().find_map(|i| match &i.prim {
+            Prim::Line(a, b) if (a.x - left.x).abs() < 1e-9 => Some(b.x - a.x),
+            _ => None,
+        });
+        assert_eq!(rule, Some(70.0));
+        // The bar's boxes under the scale, starting where the text does, in round metres.
+        let boxes: Vec<&Vec<DVec2>> = d
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Polyline {
+                    points,
+                    closed: true,
+                } if points.len() == 4 => Some(points),
+                _ => None,
+            })
+            .collect();
+        let scale = text_at(&d, "SCALE 1:50").unwrap();
+        assert!(!boxes.is_empty());
+        assert!(boxes.iter().flat_map(|b| b.iter()).all(|p| p.y < scale.y));
+        assert!((boxes[0][0].x - left.x).abs() < 1e-9);
+        let on = text_at(&d, "REFERENCED ON A-101, A-301").expect("who refers to it");
+        assert!(boxes.iter().flat_map(|b| b.iter()).all(|p| p.y > on.y));
+        // All of it is in the title's box, and the other view's is where it was.
+        let b = view_title_bounds(&sheet, &views, 0).unwrap();
+        assert!(b.min.y < on.y && b.max.y > left.y && b.max.x >= left.x + 70.0);
+        assert_eq!(text_at(&d, "Detail"), text_at(&was, "Detail"));
+        assert_eq!(
+            view_title_bounds(&sheet, &views, 1),
+            view_title_bounds(&sheet, &plain, 1)
+        );
+        // Where a click types follows it.
+        let project = Project::default();
+        let spots = field_spots(&sheet, &project, &views, false, None);
+        let spot = spots
+            .iter()
+            .find(|s| s.field == SheetField::ViewName(0))
+            .unwrap();
+        assert!(spot.at.distance(left) < 1e-9);
+    }
+
+    #[test]
+    fn a_title_inside_a_view_that_fills_the_sheet_keeps_all_of_itself_in_it() {
+        let set = drift_core::Caption {
+            bar: true,
+            references: true,
+            ..Default::default()
+        };
+        let (sheet, mut views) = two_titled(set, &["A-101"]);
+        views.truncate(1);
+        let area = drawing_area(&sheet);
+        views[0].frame.at = area.center();
+        views[0].frame.size = area.size();
+        let b = view_title_bounds(&sheet, &views, 0).unwrap();
+        assert!(
+            b.min.cmpge(area.min).all() && b.max.cmple(area.max).all(),
+            "{b:?}"
+        );
+        // A long list of sheets goes on to more lines, every one in its box.
+        views[0].frame.size = DVec2::new(80.0, 60.0);
+        views[0].referenced_on = (1..=20).map(|n| format!("A-{n:03}")).collect();
+        let b = view_title_bounds(&sheet, &views, 0).unwrap();
+        let d = views_drawn(&sheet, &views);
+        let lines: Vec<(DVec2, String)> = d
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Text { at, text, .. } if text.contains("A-0") => Some((*at, text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.len() > 1, "{lines:?}");
+        for (at, text) in &lines {
+            assert!(
+                at.y > b.min.y && at.x + label_width(text) <= b.max.x + 1e-9,
+                "{text}"
+            );
+        }
+        let all: Vec<String> = lines.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(all.join(" ").matches("A-0").count(), 20);
+        // In a view that fills the sheet, beside another, they stop short of its edge.
+        let (sheet, mut views) = two_titled(Default::default(), &[]);
+        views[0].frame.at = area.center();
+        views[0].frame.size = area.size();
+        views[0].referenced_on = (101..=160).map(|n| format!("A-{n}")).collect();
+        let b = view_title_bounds(&sheet, &views, 0).unwrap();
+        assert!(b.max.x <= area.max.x && b.min.y >= area.min.y, "{b:?}");
+        // A rule shorter than the scale leaves the scale in the box.
+        views[1].name = "A".into();
+        views[1].caption.rule = Some(5.0);
+        let b = view_title_bounds(&sheet, &views, 1).unwrap();
+        let scale = text_at(&views_drawn(&sheet, &views[1..]), "SCALE 1:50").unwrap();
+        assert!(b.max.x >= scale.x + label_width("Scale 1:50"), "{b:?}");
+        // One without a title has no box.
+        views[0].title = false;
+        assert_eq!(view_title_bounds(&sheet, &views, 0), None);
     }
 }

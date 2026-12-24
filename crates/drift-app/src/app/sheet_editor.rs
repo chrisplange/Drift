@@ -196,35 +196,54 @@ pub(crate) fn on_drawing(view: &PlacedView, model: Bounds, at: DVec2) -> bool {
 fn occupied(sheet: &Sheet, placed: &[PlacedView], model: Bounds) -> Vec<Bounds> {
     placed
         .iter()
-        .map(|v| {
-            let mut b = if drift_draft::sheet::fills_drawing_area(sheet, v.frame.bounds()) {
+        .enumerate()
+        .flat_map(|(i, v)| {
+            let b = if drift_draft::sheet::fills_drawing_area(sheet, v.frame.bounds()) {
                 drawing_extent(v, model)
             } else {
                 v.frame.bounds()
             };
-            if v.title {
-                b.min.y -= drift_draft::sheet::VIEW_TITLE_DEPTH;
-            }
-            b
+            // (Its title apart: it may be moved, or be in the corner of a view that fills the
+            // sheet, and the paper between is free.)
+            let title = drift_draft::sheet::view_title_bounds(sheet, placed, i);
+            std::iter::once(b).chain(title)
         })
         .collect()
 }
 
-/// The middle of a free spot for a frame of `size` (with its title under it) in `area`,
-/// clear of `taken` by `gap`: the first found scanning from the top left.
-fn free_spot(area: Bounds, size: DVec2, taken: &[Bounds], gap: f64) -> Option<DVec2> {
-    let title = drift_draft::sheet::VIEW_TITLE_DEPTH;
+/// The middle of a free spot for a frame of `size` (with its title: `title` from the frame's
+/// middle, or room for a usual one under it) in `area`, clear of `taken` by `gap`: the first
+/// found scanning from the top left.
+fn free_spot(
+    area: Bounds,
+    size: DVec2,
+    title: Option<Bounds>,
+    taken: &[Bounds],
+    gap: f64,
+) -> Option<DVec2> {
+    let frame = Bounds {
+        min: size * -0.5,
+        max: size * 0.5,
+    };
+    let title = title.unwrap_or(Bounds {
+        min: frame.min - DVec2::new(0.0, drift_draft::sheet::VIEW_TITLE_DEPTH),
+        max: frame.max,
+    });
+    let all = frame.union(title);
     let step = 4.0;
-    let mut y = area.max.y - gap - size.y * 0.5;
-    while y - size.y * 0.5 - title - gap >= area.min.y {
-        let mut x = area.min.x + gap + size.x * 0.5;
-        while x + size.x * 0.5 + gap <= area.max.x {
+    let mut y = area.max.y - gap - all.max.y;
+    while y + all.min.y - gap >= area.min.y {
+        let mut x = area.min.x + gap - all.min.x;
+        while x + all.max.x + gap <= area.max.x {
             let at = DVec2::new(x, y);
-            let r = Bounds {
-                min: at - size * 0.5 - DVec2::new(gap, gap + title),
-                max: at + size * 0.5 + DVec2::splat(gap),
+            let clear = |part: Bounds| {
+                let r = Bounds {
+                    min: at + part.min - DVec2::splat(gap),
+                    max: at + part.max + DVec2::splat(gap),
+                };
+                !taken.iter().any(|t| t.intersects(&r))
             };
-            if !taken.iter().any(|t| t.intersects(&r)) {
+            if clear(frame) && clear(title) {
                 return Some(at);
             }
             x += step;
@@ -234,16 +253,35 @@ fn free_spot(area: Bounds, size: DVec2, taken: &[Bounds], gap: f64) -> Option<DV
     None
 }
 
-/// The middle of a free spot on `sheet` for a frame of `size` (paper mm), clear of the views
-/// already there (`placed`, whose drawings show `model`), if there is one.
+/// The middle of a free spot on `sheet` for a frame of `size` (paper mm) and its title (see
+/// [`free_spot`]), clear of the views already there (`placed`, whose drawings show `model`),
+/// if there is one.
 pub(crate) fn free_spot_on_sheet(
     sheet: &Sheet,
     placed: &[PlacedView],
     model: Bounds,
     size: DVec2,
+    title: Option<Bounds>,
 ) -> Option<DVec2> {
     let area = drift_draft::sheet::view_area(sheet);
-    free_spot(area, size, &occupied(sheet, placed, model), 6.0)
+    free_spot(area, size, title, &occupied(sheet, placed, model), 6.0)
+}
+
+/// Where the title of a copy of `placed`'s view `index` would be, from the middle of its
+/// frame, if it isn't a usual one.
+pub(crate) fn copied_title(sheet: &Sheet, placed: &[PlacedView], index: usize) -> Option<Bounds> {
+    let view = placed.get(index)?;
+    if view.caption == drift_core::Caption::default() {
+        return None;
+    }
+    // (As one view more on the sheet, which numbers them all.)
+    let mut with = placed.to_vec();
+    with.push(view.clone());
+    let title = drift_draft::sheet::view_title_bounds(sheet, &with, placed.len())?;
+    Some(Bounds {
+        min: title.min - view.frame.at,
+        max: title.max - view.frame.at,
+    })
 }
 
 impl DriftApp {
@@ -326,6 +364,7 @@ impl DriftApp {
         self.drawing.view.detail_draft = None;
         // (A line's grip held mid-drag goes back: its step isn't left open on another sheet.)
         self.cancel_paper_points();
+        self.cancel_title_drag();
         self.cancel_note_drag();
         self.drawing.view.paper_draw = None;
         // Leaving a sheet (for the model or another sheet) lets go of its picked annotation.
@@ -821,7 +860,11 @@ impl DriftApp {
                 continue;
             }
             let like = |q: &drift_core::Viewport| {
-                q.view == p.view && q.at == p.at && q.title == p.title && q.border == p.border
+                q.view == p.view
+                    && q.at == p.at
+                    && q.title == p.title
+                    && q.border == p.border
+                    && q.caption == p.caption
             };
             let k = (0..now.len()).find(|k| !taken.contains(k) && now.get(*k).is_some_and(like));
             if let Some(k) = k {
@@ -1422,5 +1465,33 @@ mod tests {
         assert_eq!(next_sheet_number(Some("S-09")), "S-10");
         assert_eq!(next_sheet_number(Some("DR-001")), "DR-002");
         assert_eq!(next_sheet_number(Some("Cover")), "Cover-2");
+    }
+
+    #[test]
+    fn a_free_spot_is_clear_of_a_title_wherever_it_is() {
+        let b = |x: f64, y: f64, w: f64, h: f64| Bounds {
+            min: DVec2::new(x, y),
+            max: DVec2::new(x + w, y + h),
+        };
+        let (area, size) = (b(0.0, 0.0, 300.0, 200.0), DVec2::new(80.0, 40.0));
+        // Something across the sheet from 100 to 120 up.
+        let taken = [b(0.0, 100.0, 300.0, 20.0)];
+        let usual = free_spot(area, size, None, &taken, 6.0).unwrap();
+        assert!(
+            usual.y > 120.0,
+            "over it, with room for a usual title: {usual:?}"
+        );
+        // A title 40 mm under its frame would be on it: the spot is where both are clear.
+        let title = b(-40.0, -80.0, 30.0, 20.0);
+        let at = free_spot(area, size, Some(title), &taken, 6.0);
+        for part in at.iter().flat_map(|at| {
+            [b(-40.0, -20.0, 80.0, 40.0), title].map(|p| Bounds {
+                min: p.min + *at,
+                max: p.max + *at,
+            })
+        }) {
+            assert!(!part.intersects(&taken[0]) && area.contains(&part));
+        }
+        assert!(at.is_some_and(|at| at != usual), "{at:?}");
     }
 }

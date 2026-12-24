@@ -299,6 +299,45 @@ struct ViewportRecord {
     /// Its number on the sheet, kept (51.2). Absent: by its place among the sheet's views.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     number: Option<String>,
+    /// How far its title is from its usual spot (paper mm). This and the four after it are an
+    /// addition (#805): absent, the title is as it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_offset: Option<[f64; 2]>,
+    /// The title's own text, in place of the view's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    title_text: String,
+    /// The length of its rule (paper mm); absent fits the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_rule: Option<f64>,
+    /// With a scale bar.
+    #[serde(default, skip_serializing_if = "is_false")]
+    title_bar: bool,
+    /// Naming the sheets that refer to the view.
+    #[serde(default, skip_serializing_if = "is_false")]
+    title_references: bool,
+}
+
+/// How a viewport's title is set up. An offset or a length no title can have is refused.
+fn parse_caption(sheet: &str, p: &ViewportRecord) -> Result<drift_core::Caption, LoadError> {
+    let invalid = |field| LoadError::InvalidField {
+        id: sheet.to_owned(),
+        field,
+    };
+    let offset = DVec2::from_array(p.title_offset.unwrap_or_default());
+    if !(offset.is_finite() && offset.abs().max_element() <= drift_core::PAPER_REACH) {
+        return Err(invalid("title_offset"));
+    }
+    let fits = |r: &f64| *r > 0.0 && *r <= drift_core::sheets::MOST_RULE;
+    if !p.title_rule.iter().all(fits) {
+        return Err(invalid("title_rule"));
+    }
+    Ok(drift_core::Caption {
+        offset,
+        text: p.title_text.clone(),
+        rule: p.title_rule,
+        bar: p.title_bar,
+        references: p.title_references,
+    })
 }
 
 /// A leader of a sheet note (v45): the leader as a model note's is written, and the
@@ -1240,6 +1279,12 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
                 border: p.border,
                 id: p.id.map(|id| id.to_string()),
                 number: p.number.clone(),
+                title_offset: (p.caption.offset != DVec2::ZERO)
+                    .then(|| p.caption.offset.to_array()),
+                title_text: p.caption.text.clone(),
+                title_rule: p.caption.rule,
+                title_bar: p.caption.bar,
+                title_references: p.caption.references,
             })
             .collect(),
         title_block: s.title_block.key().into(),
@@ -1320,6 +1365,7 @@ impl OldView {
             border: self.border,
             id: None,
             number: None,
+            caption: Default::default(),
         };
         (view, port)
     }
@@ -1376,6 +1422,7 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                 // (One that is blank, or that an older Drift left on two views, is let go
                 // when the sheet is settled: that view is numbered by its place again.)
                 number: p.number.clone(),
+                caption: parse_caption(&r.id, p)?,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

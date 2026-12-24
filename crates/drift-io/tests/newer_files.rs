@@ -93,8 +93,8 @@ fn newer_file(version: u32) -> String {
     // A sheet's own annotations (45), and the viewport one is tied to.
     t = edit(
         &t,
-        r#""at":[200.0,150.0],"id":"r14","number":"1"},"#,
-        r#""at":[200.0,150.0],"id":"r14","number":"1","locked":true},"#,
+        r#""title_bar":true,"title_references":true},"#,
+        r#""title_bar":true,"title_references":true,"locked":true},"#,
     );
     t = edit(
         &t,

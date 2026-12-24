@@ -731,58 +731,10 @@ impl Drawing {
     pub fn bounds(&self) -> Bounds {
         let mut b = Bounds::EMPTY;
         for item in &self.items {
-            match &item.prim {
-                Prim::Line(p, q) => {
-                    b.include(*p);
-                    b.include(*q);
-                }
-                Prim::Polyline { points, .. } => points.iter().for_each(|p| b.include(*p)),
-                Prim::Circle { center, radius } => {
-                    b.include(*center - DVec2::splat(*radius));
-                    b.include(*center + DVec2::splat(*radius));
-                }
-                Prim::Arc {
-                    center,
-                    radius,
-                    start,
-                    sweep,
-                } => {
-                    // Its ends, and the quarter points it passes.
-                    let (from, to) = (start.min(start + sweep), start.max(start + sweep));
-                    let at = |a: f64| *center + DVec2::from_angle(a) * *radius;
-                    b.include(at(from));
-                    b.include(at(to));
-                    let quarter = std::f64::consts::FRAC_PI_2;
-                    let mut k = (from / quarter).ceil();
-                    while k * quarter <= to {
-                        b.include(at(k * quarter));
-                        k += 1.0;
-                    }
-                }
-                Prim::Ellipse { .. } | Prim::Bezier { .. } => {
-                    prim_points(&item.prim).iter().for_each(|p| b.include(*p))
-                }
-                Prim::Fill { rings, .. } => rings.iter().flatten().for_each(|p| b.include(*p)),
-                Prim::Text {
-                    at,
-                    height,
-                    text,
-                    style,
-                    font,
-                    ..
-                } => {
-                    let w = line_width_in(text, *height, *style, font.as_ref());
-                    b.include(*at - DVec2::new(w, *height * 0.3));
-                    b.include(*at + DVec2::new(w, *height * 1.2));
-                }
-                Prim::Hatch(h) => {
-                    let r = h.region.bounds;
-                    if !r.is_empty() {
-                        b.include(r.min);
-                        b.include(r.max);
-                    }
-                }
-                Prim::Insert { .. } => {}
+            let of = prim_bounds(&item.prim);
+            if !of.is_empty() {
+                b.include(of.min);
+                b.include(of.max);
             }
         }
         if self
@@ -830,6 +782,65 @@ impl Drawing {
 /// An `Insert`'s placement: mirror, scale, rotate and move, as a block copy places
 /// what is in it (quarter turns exact, so exported inserts match the canvas).
 type Transform = drift_core::Placement;
+
+/// The bounds of what `prim` draws (text approximated by its box); an insert has none.
+pub fn prim_bounds(prim: &Prim) -> Bounds {
+    let mut b = Bounds::EMPTY;
+    match prim {
+        Prim::Line(p, q) => {
+            b.include(*p);
+            b.include(*q);
+        }
+        Prim::Polyline { points, .. } => points.iter().for_each(|p| b.include(*p)),
+        Prim::Circle { center, radius } => {
+            b.include(*center - DVec2::splat(*radius));
+            b.include(*center + DVec2::splat(*radius));
+        }
+        Prim::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => {
+            // Its ends, and the quarter points it passes.
+            let (from, to) = (start.min(start + sweep), start.max(start + sweep));
+            let at = |a: f64| *center + DVec2::from_angle(a) * *radius;
+            b.include(at(from));
+            b.include(at(to));
+            let quarter = std::f64::consts::FRAC_PI_2;
+            let mut k = (from / quarter).ceil();
+            while k * quarter <= to {
+                b.include(at(k * quarter));
+                k += 1.0;
+            }
+        }
+        Prim::Ellipse { .. } | Prim::Bezier { .. } => {
+            prim_points(prim).iter().for_each(|p| b.include(*p))
+        }
+        Prim::Fill { rings, .. } => rings.iter().flatten().for_each(|p| b.include(*p)),
+        Prim::Text {
+            at,
+            height,
+            text,
+            style,
+            font,
+            ..
+        } => {
+            let w = line_width_in(text, *height, *style, font.as_ref());
+            b.include(*at - DVec2::new(w, *height * 0.3));
+            b.include(*at + DVec2::new(w, *height * 1.2));
+        }
+        Prim::Hatch(h) => {
+            let r = h.region.bounds;
+            if !r.is_empty() {
+                b.include(r.min);
+                b.include(r.max);
+            }
+        }
+        Prim::Insert { .. } => {}
+    }
+    b
+}
 
 /// `prim` as `t` places it.
 fn placed_prim(t: &Transform, prim: &Prim) -> Prim {

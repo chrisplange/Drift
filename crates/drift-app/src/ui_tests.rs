@@ -102,6 +102,8 @@ mod parameters;
 mod pick_filters;
 /// The three pies: the snap pie's switches, flicks, taps, keys and switching.
 mod pies;
+/// Zooming into Export PNG's preview.
+mod png_preview;
 mod preferences;
 /// The quick-constrain bar on the canvas, and the message above it.
 mod quick_bar;

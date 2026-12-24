@@ -64,6 +64,8 @@ fn dragging_a_view_title_moves_it_and_the_frame_stays() {
     assert!(moved.frame.at.x > was.frame.at.x + 10.0);
     assert_eq!(moved.caption.offset, offset);
     // And back to its usual place from the Inspector.
+    h.get_by_label("Move title back").scroll_to_me();
+    h.run();
     h.get_by_label("Move title back").click();
     h.run();
     assert_eq!(view(&h, &p).caption, Caption::default());

@@ -621,3 +621,173 @@ fn a_line_drawn_the_other_way_keeps_its_dimension() {
     ed.replace_block_from_file(&plan).unwrap();
     assert_eq!(ends(&ed), was);
 }
+
+/// The outline that stays is seen wherever in the file it is, however many curves there are,
+/// and whichever way its lines are drawn.
+#[test]
+fn an_outline_that_stays_is_always_seen() {
+    let inner = |n: usize, by: f64| -> Vec<[f64; 4]> {
+        (0..n)
+            .map(|k| 100.0 + 800.0 * k as f64 / n as f64)
+            .map(|x| [x, 100.0 + by, x, 700.0 + by])
+            .collect()
+    };
+    let back = FRAME.map(|[a, b, c, d]| [c, d, a, b]);
+    for n in [8, 400, 1000] {
+        for frame in [FRAME, back] {
+            let (mut ed, block, copy) = with_copy(&lines(&[&inner(n, 0.0)[..], &FRAME].concat()));
+            let was = ed.instance_bounds(copy);
+            let file = lines(&[&inner(n, 25.0)[..], &frame].concat());
+            let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+            assert!(!plan.may_move);
+            ed.replace_block_from_file(&plan).unwrap();
+            assert_eq!(ed.instance_bounds(copy), was, "{n}");
+        }
+    }
+}
+
+/// A big grid of curves all alike says where it went by its corners.
+#[test]
+fn a_grid_moved_as_a_whole_stays_where_it_is() {
+    let grid = |by: f64| -> Vec<[f64; 4]> {
+        (0..5000)
+            .map(|k| (f64::from(k % 100) * 10.0 + by, f64::from(k / 100) * 10.0))
+            .map(|(x, y)| [x, y, x, y + 8.0])
+            .collect()
+    };
+    let (mut ed, block, copy) = with_copy(&lines(&grid(0.0)));
+    let was = ed.instance_bounds(copy);
+    let plan = ed
+        .plan_block_replacement(block, &lines(&grid(3.3)).blocks[0])
+        .unwrap();
+    assert!(!plan.may_move);
+    ed.replace_block_from_file(&plan).unwrap();
+    let now = ed.instance_bounds(copy);
+    assert!(near(now.min, was.min) && near(now.max, was.max));
+}
+
+/// A plain block of circles, `[x, y, r]` each.
+fn circles(of: &[[f64; 3]]) -> BlockFile {
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for [x, y, r] in of {
+        text += &format!("0\nCIRCLE\n8\n0\n10\n{x}\n20\n{y}\n40\n{r}\n");
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    BlockFile::read("holes.dxf", text.as_bytes(), units(true)).unwrap()
+}
+
+/// Of a few curves, one that lands on another by chance says nothing: all of them as they were
+/// but from another base point stay where they are, each with its own dimension.
+#[test]
+fn a_chance_match_is_not_taken_for_the_curve() {
+    let (mut ed, block, copy) = with_copy(&circles(&[[0.0, 0.0, 50.0], [300.0, 0.0, 20.0]]));
+    let b = ed.doc.block(block).unwrap();
+    let big = is_circle(b, 50.0);
+    let (curve, spot) = (b.curve_id(big), BlockSpot::Curve);
+    let curve = ed.doc.block_ref(BlockRef { copy, curve, spot }).unwrap();
+    let dim = ed
+        .add_dimension(Constraint::Radius { curve, value: 50.0 }, None)
+        .unwrap();
+    let was = ed.instance_bounds(copy);
+    let file = circles(&[[-300.0, 0.0, 50.0], [0.0, 0.0, 20.0]]);
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert!(plan.lost.is_empty() && !plan.may_move);
+    assert!(!ed.replace_block_from_file(&plan).unwrap(), "the same block");
+    assert!(near(ed.instance_bounds(copy).min, was.min));
+    let r = drift_solver::measure(&ed.doc, ed.doc.constraint(dim).unwrap()).unwrap();
+    assert!((r - 50.0).abs() < 1e-6, "{r}");
+    // One of them bigger too, and nothing says how the two lie: asked, and the dimension is
+    // no other circle's.
+    let file = circles(&[[-300.0, 0.0, 60.0], [0.0, 0.0, 20.0]]);
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert!(plan.may_move);
+    assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
+    // A lone circle made bigger about its centre is that circle.
+    let (mut ed, block, _) = with_copy(&circles(&[[0.0, 0.0, 50.0]]));
+    let one = circles(&[[0.0, 0.0, 60.0]]);
+    let plan = ed.plan_block_replacement(block, &one.blocks[0]).unwrap();
+    assert!(!plan.may_move);
+    ed.replace_block_from_file(&plan).unwrap();
+}
+
+fn is_circle(b: &Block, r: f64) -> usize {
+    let is = |i: &BlockItem| matches!(i.shape, Shape::Circle { radius, .. } if radius == r);
+    b.items.iter().position(is).unwrap()
+}
+
+/// A rectangle made deeper: from the same corner it is the same place; from the other, its
+/// far edge lies on the old near one, and that is asked about.
+#[test]
+fn a_rectangle_from_another_corner_is_asked_about() {
+    let rect = |y0: f64, y1: f64| {
+        lines(&[
+            [0.0, y0, 600.0, y0],
+            [600.0, y0, 600.0, y1],
+            [600.0, y1, 0.0, y1],
+            [0.0, y1, 0.0, y0],
+        ])
+    };
+    let (ed, block, _) = with_copy(&rect(0.0, 400.0));
+    let may_move = |file: BlockFile| {
+        ed.plan_block_replacement(block, &file.blocks[0])
+            .unwrap()
+            .may_move
+    };
+    assert!(!may_move(rect(0.0, 500.0)));
+    assert!(may_move(rect(-500.0, 0.0)));
+}
+
+/// A Drift block that was a DXF once has ids that were places in it: no more to go by.
+#[test]
+fn ids_from_a_dxf_are_not_lasting() {
+    let shelf = [100.0, 300.0, 900.0, 300.0];
+    let (mut ed, block, copy) = with_copy(&framed(&[shelf]));
+    let dim = dimensioned(&mut ed, block, copy, shelf);
+    let (there, other, _) = with_copy(&framed(&[[700.0, 850.0, 720.0, 900.0]]));
+    let file = through_a_file(&block_drawing(&there.doc, other, AS_DRAWN).unwrap(), "plan");
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
+    ed.replace_block_from_file(&plan).unwrap();
+    assert!(ed.doc.constraint(dim).is_none());
+}
+
+/// Two copies' values that come to the same become one set. The copy that takes the other's
+/// keeps the dimension on what its values show all the while.
+#[test]
+fn a_copy_given_another_set_keeps_its_dimension() {
+    let mut ed = editor(true);
+    let mut all = rectangle(&mut ed, DVec2::ZERO, 600.0, 400.0);
+    ed.doc.begin();
+    let c = ed.doc.add_point(v(500.0, 200.0));
+    let knob = ed.doc.add_circle(c, 30.0).unwrap();
+    ed.commit("Knob");
+    ed.selection = [knob].into();
+    ed.show_picked_by_new("NoKnob", false).unwrap();
+    all.push(knob);
+    ed.selection = all.into_iter().collect();
+    let first = ed.make_block("Door").unwrap();
+    let block = ed.doc.instance(first).unwrap().block;
+    let value = ed.copy_values()[0].variable;
+    let plain = block_drawing(&ed.doc, block, AS_DRAWN).unwrap();
+    ed.selected_instances = [first].into();
+    ed.set_copy_value(value, "no").unwrap();
+    // The second shows it by a type the file has not.
+    let shows = [(value, "no".into())].into();
+    let ty = ed.add_type(block, "Shown", &shows).unwrap();
+    let second = placed(&mut ed, block, ty);
+    let b = ed.doc.block(block).unwrap();
+    let (curve, spot) = (b.curve_id(is_circle(b, 30.0)), BlockSpot::Curve);
+    let copy = second;
+    let curve = ed.doc.block_ref(BlockRef { copy, curve, spot }).unwrap();
+    let dim = Constraint::Radius { curve, value: 30.0 };
+    let dim = ed.add_dimension(dim, None).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &through_a_file(&plain, "Door").blocks[0])
+        .unwrap();
+    assert_eq!(plan.lost, ["Type \u{201c}Shown\u{201d}"]);
+    ed.replace_block_from_file(&plan).unwrap();
+    let set = |c| ed.doc.instance(c).unwrap().set;
+    assert_eq!(set(first), set(second));
+    assert_ne!(set(second), ty);
+    assert!(ed.doc.constraint(dim).is_some());
+}

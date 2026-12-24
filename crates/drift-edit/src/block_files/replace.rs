@@ -7,7 +7,7 @@
 //! It is worked out first and applied as it was worked out, so what is lost can be said
 //! before anything changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use drift_core::{InstanceId, SheetAnnotation, VariableId};
 
@@ -26,8 +26,8 @@ pub struct BlockReplacement {
     /// The drawing it was worked out on, as it then was.
     revision: u64,
     pub copies: usize,
-    /// None of its curves is where the old version has one, so nothing says that its base
-    /// point is the same: the copies may show it in another place.
+    /// Nothing says how the two versions lie on each other, as when its base point was moved
+    /// and its shape changed: the copies may show it in another place.
     pub may_move: bool,
     /// What the drawing loses by it, in words.
     pub lost: Vec<String>,
@@ -55,12 +55,25 @@ fn same_but_for_size(a: &Shape, b: &Shape) -> bool {
     }
 }
 
+/// Whether two curves of one kind meet, share a centre, or lie on one line.
+fn akin(a: &Shape, b: &Shape) -> bool {
+    let p = |a: DVec2, b: DVec2| a.distance(b) <= SAME;
+    match (*a, *b) {
+        (Shape::Line { a, b }, Shape::Line { a: c, b: d }) => {
+            let u = (b - a).normalize_or_zero();
+            let on = |q: DVec2| u.perp_dot(q - a).abs() <= SAME;
+            p(a, c) || p(a, d) || p(b, c) || p(b, d) || (on(c) && on(d))
+        }
+        _ => same_but_for_size(a, b),
+    }
+}
+
 /// Which of `old`'s curves each of `new`'s is, by its lasting id: the same curve in the same
 /// place, else (`lasting`: the file's block has ids of its own, and plainly descends from this
 /// one) the one of the same id, else the only one it can be with another size. The rest are
-/// new. A guess would leave a dimension measuring something else, so there is none. And
-/// whether any curve is where `old` has it, by where it lies alone.
-fn matched(old: &Block, new: &Block, lasting: bool) -> (Vec<Option<u32>>, bool) {
+/// new. A guess would leave a dimension measuring something else, so there is none: where the
+/// two may not lie on each other (not `sure`), only the same curve in the same place will do.
+fn matched(old: &Block, new: &Block, lasting: bool, sure: bool) -> Vec<Option<u32>> {
     // Curves by where they are, near enough: the same shape is in the same cell or the next.
     let cell = |s: &Shape| {
         let c = s.bounds().center();
@@ -94,9 +107,10 @@ fn matched(old: &Block, new: &Block, lasting: bool) -> (Vec<Option<u32>>, bool) 
         .enumerate()
         .filter_map(|(k, o)| Some((k, (*o)?)))
         .collect();
-    let mut placed = !kept.is_empty();
+    let parametric = old.is_parametric() && new.is_parametric();
     let descends = lasting
-        && placed
+        && sure
+        && !kept.is_empty()
         && old.is_parametric() == new.is_parametric()
         && kept
             .iter()
@@ -106,6 +120,8 @@ fn matched(old: &Block, new: &Block, lasting: bool) -> (Vec<Option<u32>>, bool) 
             if let Some(o) = old.curve_index(new.curve_id(k))
                 && !taken[o]
                 && shape_kind(&old.items[o].shape) == shape_kind(&new.items[k].shape)
+                // (A plain block's ids may only be places in a DXF it once was.)
+                && (parametric || akin(&old.items[o].shape, &new.items[k].shape))
             {
                 taken[o] = true;
                 *id = Some(o);
@@ -116,7 +132,7 @@ fn matched(old: &Block, new: &Block, lasting: bool) -> (Vec<Option<u32>>, bool) 
     const MOST: usize = 2_000;
     let left: Vec<usize> = (0..new.items.len()).filter(|k| ids[*k].is_none()).collect();
     let free: Vec<usize> = (0..old.items.len()).filter(|o| !taken[*o]).collect();
-    if left.len() <= MOST && free.len() <= MOST {
+    if sure && left.len() <= MOST && free.len() <= MOST {
         let like = |k: usize, o: usize| same_but_for_size(&old.items[o].shape, &new.items[k].shape);
         for k in &left {
             let mut of = free.iter().filter(|o| like(*k, **o));
@@ -124,12 +140,12 @@ fn matched(old: &Block, new: &Block, lasting: bool) -> (Vec<Option<u32>>, bool) 
                 && left.iter().filter(|j| like(**j, *o)).count() == 1
             {
                 ids[*k] = Some(*o);
-                placed = true;
             }
         }
     }
-    let ids = ids.into_iter().map(|o| o.map(|o| old.curve_id(o)));
-    (ids.collect(), placed)
+    ids.into_iter()
+        .map(|o| o.map(|o| old.curve_id(o)))
+        .collect()
 }
 
 /// Turn `new`'s lines that are lines of `old` drawn the other way to run as those do, so what
@@ -164,51 +180,119 @@ fn run_alike(old: &Block, new: &mut Block) {
     }
 }
 
+/// A block's curves by where they are, to find one in a place.
+struct Places<'a> {
+    at: HashMap<(i64, i64), Vec<&'a Shape>>,
+}
+
+impl<'a> Places<'a> {
+    fn cell(p: DVec2) -> (i64, i64) {
+        ((p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64)
+    }
+
+    fn of(block: &'a Block) -> Self {
+        let mut at: HashMap<_, Vec<&Shape>> = HashMap::new();
+        for item in &block.items {
+            let cell = Self::cell(item.shape.bounds().center());
+            at.entry(cell).or_default().push(&item.shape);
+        }
+        Self { at }
+    }
+
+    /// Whether `shape`, moved by `by`, lies on one of the curves (a line whichever way either
+    /// is drawn).
+    fn has(&self, shape: &Shape, by: DVec2) -> bool {
+        let moved = moved(shape, by);
+        let (x, y) = Self::cell(moved.bounds().center());
+        (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+            .filter_map(|c| self.at.get(&c))
+            .flatten()
+            .any(|s| lies_on(&moved, s))
+    }
+}
+
+fn moved(shape: &Shape, by: DVec2) -> Shape {
+    Instance::new(BlockId(0), by).apply_shape(shape)
+}
+
+/// Whether two curves are the same, a line whichever way either is drawn.
+fn lies_on(a: &Shape, b: &Shape) -> bool {
+    let back = match *a {
+        Shape::Line { a, b } => Some(Shape::Line { a: b, b: a }),
+        _ => None,
+    };
+    same_shape(a, b) || back.is_some_and(|back| same_shape(&back, b))
+}
+
+/// Whether the blocks' extents have a side, or the middle, in common each way: a block that
+/// was only resized, or drawn again from the same corner, has.
+fn same_corner(old: &Block, new: &Block) -> bool {
+    let (a, b) = (old.bounds(), new.bounds());
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    let same = |x: f64, y: f64| (x - y).abs() <= SAME;
+    let either = |a: [f64; 2], b: [f64; 2]| {
+        same(a[0], b[0]) || same(a[1], b[1]) || same(a[0] + a[1], b[0] + b[1])
+    };
+    either([a.min.x, a.max.x], [b.min.x, b.max.x]) && either([a.min.y, a.max.y], [b.min.y, b.max.y])
+}
+
 /// How far `new`'s curves are to move to lie on `old`'s, where the base point was moved in one
 /// of them (Set base point, or the drawing's origin in a DWG): most of the curves are the same
 /// but all as far off, and none says otherwise by being where it was. Else nothing: curves
-/// moved inside an outline that stays aren't the block moved.
-fn off_by(old: &Block, new: &Block) -> DVec2 {
-    /// Curves looked at, the fewest that must agree, and how many ways are counted in full.
+/// moved inside an outline that stays aren't the block moved. And whether that is sure: not
+/// when the two could as well lie on each other another way.
+fn off_by(old: &Block, new: &Block) -> (DVec2, bool) {
+    /// Curves each way is looked for by, the fewest that must agree in it (but for a block
+    /// that is all the same), and how many ways are counted in full.
     const SAMPLE: usize = 64;
     const FEWEST: usize = 3;
     const WAYS: usize = 8;
-    let every = new.items.len().div_ceil(SAMPLE).max(1);
-    let looked: Vec<Shape> = new.items.iter().step_by(every).map(|i| i.shape).collect();
+    let places = Places::of(old);
+    let lands = |to: DVec2| -> Vec<bool> {
+        let new = new.items.iter();
+        new.map(|i| places.has(&i.shape, to)).collect()
+    };
+    let here = lands(DVec2::ZERO);
+    let still = here.iter().filter(|h| **h).count();
+    if still == here.len() {
+        return (DVec2::ZERO, true);
+    }
+    // The ways to try: from corner to corner of the two, and those most curves of a sample
+    // could have gone.
+    let (was, is) = (old.bounds(), new.bounds());
+    let mut ways = vec![
+        was.min - is.min,
+        was.max - is.max,
+        DVec2::new(was.min.x - is.min.x, was.max.y - is.max.y),
+        DVec2::new(was.max.x - is.max.x, was.min.y - is.min.y),
+    ];
     let mut votes: BTreeMap<(i64, i64), (usize, DVec2)> = BTreeMap::new();
-    for shape in &looked {
+    let every = new.items.len().div_ceil(SAMPLE).max(1);
+    for shape in new.items.iter().step_by(every).map(|i| &i.shape) {
         let (kind, b) = (shape_kind(shape), shape.bounds());
         let mut said = BTreeSet::new();
         for was in old.items.iter().filter(|i| shape_kind(&i.shape) == kind) {
             let to = was.shape.bounds().min - b.min;
-            let key = ((to.x * 1e3).round() as i64, (to.y * 1e3).round() as i64);
-            let moved = Instance::new(BlockId(0), to).apply_shape(shape);
-            if same_shape(&moved, &was.shape) && said.insert(key) {
-                votes.entry(key).or_insert((0, to)).0 += 1;
+            if lies_on(&moved(shape, to), &was.shape) && said.insert(Places::cell(to)) {
+                votes.entry(Places::cell(to)).or_insert((0, to)).0 += 1;
             }
         }
     }
-    let lands = |to: DVec2| -> Vec<bool> {
-        looked
-            .iter()
-            .map(|shape| {
-                let moved = Instance::new(BlockId(0), to).apply_shape(shape);
-                old.items.iter().any(|i| same_shape(&moved, &i.shape))
-            })
-            .collect()
-    };
-    let here = lands(DVec2::ZERO);
-    if here.iter().all(|h| *h) {
-        return DVec2::ZERO;
-    }
-    // (Counted again without the cells: noise can split one way between two of them.)
-    let mut ways: Vec<(usize, DVec2)> = votes.into_values().collect();
-    ways.sort_by_key(|w| std::cmp::Reverse(w.0));
+    let mut voted: Vec<(usize, DVec2)> = votes.into_values().collect();
+    voted.sort_by_key(|w| std::cmp::Reverse(w.0));
+    ways.extend(voted.into_iter().take(WAYS).map(|w| w.1));
+    ways.retain(|to| to.is_finite() && to.length() > 2.0 * SAME);
+
+    let mut most = 0;
     let mut best: Option<(usize, DVec2)> = None;
     let mut tied = false;
-    for (_, to) in ways.into_iter().take(WAYS) {
+    for to in ways {
         let there = lands(to);
         let n = there.iter().filter(|t| **t).count();
+        most = most.max(n);
         // (What is where it was must be there too, as in a grid moved by a step of it.)
         if here.iter().zip(&there).any(|(here, there)| *here && !there) {
             continue;
@@ -220,10 +304,17 @@ fn off_by(old: &Block, new: &Block) -> DVec2 {
             _ => (best, tied) = (Some((n, to)), false),
         }
     }
-    let still = here.iter().filter(|h| **h).count();
+    let all = new.items.len();
     match best {
-        Some((n, to)) if !tied && n > still && n >= FEWEST && 2 * n >= looked.len() => to,
-        _ => DVec2::ZERO,
+        Some((n, to))
+            if !tied
+                && n > still
+                && 2 * n >= all
+                && (n >= FEWEST || n == all && all == old.items.len()) =>
+        {
+            (to, true)
+        }
+        _ => (DVec2::ZERO, still > most || same_corner(old, new)),
     }
 }
 
@@ -377,12 +468,12 @@ impl Editor {
         let patterns = self.bring_patterns(&mut block, &file.patterns);
         block.name.clone_from(&old.name);
         block.profile = old.profile;
-        let by = off_by(old, &block);
+        let (by, sure) = off_by(old, &block);
         if by != DVec2::ZERO {
             crate::blocks::shift_block(&mut block, by);
         }
         run_alike(old, &mut block);
-        let (ids, placed) = matched(old, &block, file.lasting_ids);
+        let ids = matched(old, &block, file.lasting_ids, sure);
         block.set_curve_ids(old, &ids);
         let shown = if block.sets.contains_key(&file.set) {
             file.set
@@ -407,7 +498,7 @@ impl Editor {
             sets,
             revision: self.doc.revision(),
             copies: copies.len(),
-            may_move: !placed && !copies.is_empty(),
+            may_move: !sure && !copies.is_empty(),
             lost: Vec::new(),
         };
         if !self.doc.block_refs_in_use().is_empty() {

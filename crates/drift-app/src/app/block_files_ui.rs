@@ -163,9 +163,9 @@ pub(crate) struct ReplaceBlock {
     /// Which of its blocks.
     which: usize,
     plan: Result<BlockReplacement, String>,
-    /// What the plan was worked out on: the drawing's revision, and whether a block was open
-    /// for editing.
-    of: (u64, bool),
+    /// What the plan was worked out on: the drawing, its revision, and whether a block was
+    /// open for editing.
+    of: (u64, u64, bool),
 }
 
 impl DriftApp {
@@ -219,9 +219,9 @@ impl DriftApp {
         Ok(())
     }
 
-    fn plan_state(&self) -> (u64, bool) {
+    fn plan_state(&self) -> (u64, u64, bool) {
         let ed = &self.drawing.editor;
-        (ed.doc.revision(), ed.block_edit.is_some())
+        (self.drawing.id, ed.doc.revision(), ed.block_edit.is_some())
     }
 
     fn plan_block_version(&self, ask: &ReplaceBlock) -> Result<BlockReplacement, String> {
@@ -267,6 +267,10 @@ impl DriftApp {
         let title = format!("Replace {}", block.name);
         // (Something else was changed meanwhile.)
         let now = self.plan_state();
+        if ask.of.0 != now.0 {
+            // (Another drawing is in front: its blocks are others.)
+            return;
+        }
         if ask.of != now {
             ask.plan = self.plan_block_version(&ask);
             ask.of = now;
@@ -304,9 +308,9 @@ impl DriftApp {
                     Ok(plan) => {
                         if plan.may_move {
                             ui.label(
-                                "None of its curves is where the old version has one, so its \
-                                 copies may show it in another place. Check where its base \
-                                 point is.",
+                                "Drift can't tell where the old version lies in this one: its \
+                                 base point may have been moved. Its copies may show it in \
+                                 another place.",
                             );
                         } else {
                             ui.label(format!("{}.", in_place(plan.copies)));

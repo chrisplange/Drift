@@ -980,6 +980,10 @@ impl Editor {
         let Some(u) = self.doc.underlay(id).cloned() else {
             return 0;
         };
+        if u.prims.is_empty() {
+            // (A scan, or what an earlier conversion left.)
+            return 0;
+        }
         self.doc.begin();
         let mut points: std::collections::HashMap<(i64, i64), EntityId> = Default::default();
         // Points closer than a micrometre are shared, so traced outlines stay connected.
@@ -1629,6 +1633,14 @@ mod tests {
         u.prims = Default::default();
         u.glyphs = Default::default();
         assert_eq!(replaceable_by_cad(&u), Some(false));
+        // Converting it, or what is left again, makes nothing and changes nothing.
+        let scan = ed.add_underlay(u);
+        let (steps, was) = (ed.history.recorded(), ed.doc.clone());
+        for id in [scan, id] {
+            assert_eq!(ed.convert_underlay(id), 0);
+            assert_eq!(ed.doc.underlay(id), was.underlay(id));
+        }
+        assert_eq!(ed.history.recorded(), steps);
     }
 
     #[test]

@@ -565,7 +565,7 @@ struct CanvasView {
     /// The sheet Zoom to view left for the model: Back to sheet shows it again as it was.
     left_sheet: Option<app::sheets_ui::LeftSheet>,
     /// The view on a sheet that is entered: the model canvas shows in its frame, with the
-    /// sheet dimmed round it (`sheet_preview` is false meanwhile). See `app::enter_view`.
+    /// sheet pale round it (`sheet_preview` is false meanwhile). See `app::enter_view`.
     entered_view: Option<app::enter_view::EnteredView>,
     preview: app::sheets_ui::PreviewView,
     view_drag: Option<app::sheets_ui::ViewDrag>,
@@ -892,6 +892,9 @@ pub struct DriftApp {
     grid_spacing_text: String,
     grid_divisions: u32,
     show_axes: bool,
+    /// The same inside a view entered on a sheet: off until asked for, as it is paper there.
+    view_grid: bool,
+    view_axes: bool,
     /// Built-in and imported hatch patterns.
     hatch_patterns: fills::PatternLibrary,
     /// The hatch the Fill tool had before it was set to Solid: H with the tool on, or the
@@ -940,7 +943,7 @@ pub struct DriftApp {
     next_from_new: std::cell::Cell<bool>,
     /// The View menu's switches as of the last frame, to say in the status bar when one
     /// changes (by a key, a menu, the status bar or the palette).
-    view_seen: Option<[bool; app::document::VIEW_FLAGS]>,
+    view_seen: Option<(bool, [bool; app::document::VIEW_FLAGS])>,
     /// Which relations showed when the status bar last looked (see `view_seen`).
     relations_seen: Option<app::view::ShowRelations>,
     /// The name typed for a new block.
@@ -1160,6 +1163,8 @@ impl DriftApp {
             grid_spacing_text: "1'".into(),
             grid_divisions: 12,
             show_axes: true,
+            view_grid: false,
+            view_axes: false,
             hatch_patterns: Default::default(),
             last_hatch: None,
             status_next: None,

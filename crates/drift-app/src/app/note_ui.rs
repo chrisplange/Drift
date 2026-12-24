@@ -1207,7 +1207,7 @@ impl DriftApp {
         if response.changed() {
             ctx.request_repaint();
         }
-        let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
+        let dark = self.canvas_is_dark(ctx);
         let colors = OverlayColors::new(dark);
         let (to, from) = cursor.unwrap_or((count, count));
         for r in caret.selection(from, to) {

@@ -3187,7 +3187,7 @@ impl DriftApp {
             self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
         }
 
-        self.paint_page(&painter, rect, size);
+        self.paint_page(&painter, rect, size, egui::Color32::WHITE);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         // As they are now: laid out again only if a drag or a tool changed the drawing since
         // (one pass a frame otherwise).
@@ -3474,7 +3474,13 @@ impl DriftApp {
 
     /// The paper with its shadow, and the page on it as it prints; between them, the sheet
     /// traced under it.
-    pub(crate) fn paint_page(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+    pub(crate) fn paint_page(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        size: DVec2,
+        paper: egui::Color32,
+    ) {
         let zoom = self.drawing.view.preview.zoom;
         let to_screen = |p: DVec2| self.paper_to_preview(rect, p);
         let (a, b) = (to_screen(DVec2::ZERO), to_screen(size));
@@ -3484,7 +3490,7 @@ impl DriftApp {
             2.0,
             egui::Color32::from_black_alpha(60),
         );
-        painter.rect_filled(page, 0.0, egui::Color32::WHITE);
+        painter.rect_filled(page, 0.0, paper);
         let on_page = painter.with_clip_rect(page.intersect(rect));
         self.paint_trace(&on_page, to_screen, zoom);
         if let Some((_, _, d)) = &self.drawing.preview_cache {

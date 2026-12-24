@@ -1250,8 +1250,12 @@ impl DriftApp {
     /// off.
     fn view_flags(&self) -> [(bool, &'static str, &'static str); VIEW_FLAGS] {
         [
-            (self.show_grid, "Grid shown", "Grid hidden"),
-            (self.show_axes, "Origin axes shown", "Origin axes hidden"),
+            (self.grid_and_axes().0, "Grid shown", "Grid hidden"),
+            (
+                self.grid_and_axes().1,
+                "Origin axes shown",
+                "Origin axes hidden",
+            ),
             (
                 self.grid_snap,
                 "Snapping to the grid",
@@ -1305,13 +1309,16 @@ impl DriftApp {
     pub(crate) fn announce_view_changes(&mut self, now: f64) {
         let flags = self.view_flags();
         let values = flags.map(|(on, _, _)| on);
-        if let Some(seen) = self.view_seen
+        // (Going into a view on a sheet, or out, changes none: it has switches of its own.)
+        let inside = self.in_view();
+        if let Some((was_inside, seen)) = self.view_seen
+            && was_inside == inside
             && let Some(changed) = (0..VIEW_FLAGS).find(|&i| seen[i] != values[i])
         {
             let (on, shown, hidden) = flags[changed];
             self.set_status(if on { shown } else { hidden }.into(), false, now);
         }
-        self.view_seen = Some(values);
+        self.view_seen = Some((inside, values));
         // (Relations have three states, each with its own words.)
         let relations = self.show_relations;
         if self.relations_seen.is_some_and(|seen| seen != relations) {

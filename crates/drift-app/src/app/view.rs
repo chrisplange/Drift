@@ -1299,7 +1299,9 @@ impl DriftApp {
                 max: a.max(b),
             }
         };
+        // (In a view on a sheet this is paper, whatever the app's theme: `ui`'s look there.)
         let dark = ui.visuals().dark_mode;
+        let (show_grid, show_axes) = self.grid_and_axes();
         let mut fills = drift_edit::fills::fill_graphics(
             &mut self.drawing.editor,
             &mut self.drawing.fill_meshes,
@@ -1561,8 +1563,8 @@ impl DriftApp {
                 imperial_grid: self.imperial(),
                 grid: self.grid_spec(),
                 thin_lines: self.thin_lines,
-                show_grid: self.show_grid,
-                show_axes: self.show_axes,
+                show_grid,
+                show_axes,
                 // With annotations at print size, dashes print-length too.
                 dash_world: self
                     .print_annotations

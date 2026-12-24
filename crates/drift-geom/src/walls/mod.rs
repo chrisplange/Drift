@@ -857,8 +857,11 @@ impl Gen<'_> {
     /// part-way along (a T); an end next to another end, outside both walls, joins it too.
     /// "Near" an end point is within half the joining wall's thickness of it, or for a free
     /// end of the host, within the host's thickness more (a stub shorter than the wall is
-    /// thick is taken back to the corner). Ends that share their point with other segments,
-    /// or that are set not to join, keep what they have.
+    /// thick is taken back to the corner). Ends of several runs that share one point, with
+    /// nothing else there, land together, and only on a wall whose centreline runs through
+    /// the point (or, once teed there, anywhere inside it): a corner that merely lies inside
+    /// another wall stays a corner. Ends that share their point with a corner part-way along
+    /// a run, or that are set not to join, keep what they have.
     ///
     /// Returns the tees, each end point joined to another point (by the point that names
     /// the join), where every centreline point is, and the free ends.
@@ -892,6 +895,22 @@ impl Gen<'_> {
                 segs.push((w, k, s.bounds()));
             }
         }
+        // The run ends at each point: ends that share theirs are free when nothing else is
+        // there.
+        let mut run_ends: HashMap<EntityId, Vec<(usize, usize)>> = HashMap::new();
+        for (w, wall) in self.walls.iter().enumerate() {
+            if !made[w] || wall.closed {
+                continue;
+            }
+            for e in 0..2 {
+                let k = if e == 0 { 0 } else { wall.segs.len() - 1 };
+                if self.near(w, k) {
+                    let (id, _) = self.end_point(w, e);
+                    run_ends.entry(id).or_default().push((w, e));
+                }
+            }
+        }
+        let sharers = |id: EntityId| run_ends.get(&id).map_or(&[][..], Vec::as_slice);
         // The free ends.
         let mut ends: Vec<(usize, usize, EntityId, DVec2)> = Vec::new();
         for (w, wall) in self.walls.iter().enumerate() {
@@ -901,7 +920,7 @@ impl Gen<'_> {
             for (e, end) in wall.ends.iter().enumerate() {
                 let k = if e == 0 { 0 } else { wall.segs.len() - 1 };
                 let (id, p) = self.end_point(w, e);
-                if end.join && self.near(w, k) && uses.get(&id) == Some(&1) {
+                if end.join && self.near(w, k) && uses.get(&id) == Some(&sharers(id).len()) {
                     ends.push((w, e, id, p));
                 }
             }
@@ -958,8 +977,22 @@ impl Gen<'_> {
                 if host.point(k) == id || host.point(k + 1) == id {
                     continue;
                 }
+                let sharing = sharers(id);
+                if sharing.len() > 1 && sharing.iter().any(|&(o, _)| o == h) {
+                    continue;
+                }
                 let u = s.param(p).clamp(0.0, s.length());
                 let d = s.at(u).distance(p);
+                let teed = |&(o, oe): &(usize, usize)| {
+                    self.walls[o].ends[oe]
+                        .tee
+                        .is_some_and(|(t, _)| t == host.id)
+                };
+                let reach = if sharing.len() == 1 || sharing.iter().any(teed) {
+                    reach
+                } else {
+                    self.snap
+                };
                 if d > reach {
                     continue;
                 }
@@ -977,9 +1010,15 @@ impl Gen<'_> {
             }
             p
         };
-        let free_end: BTreeSet<EntityId> = ends.iter().map(|e| e.2).collect();
+        let alone = |id: EntityId| sharers(id).len() == 1;
+        let free_end: BTreeSet<EntityId> =
+            ends.iter().map(|e| e.2).filter(|id| alone(*id)).collect();
         for (n, &(w, e, id, p)) in ends.iter().enumerate() {
-            let te = self.walls[w].thickness();
+            // (Ends that share a point land in one place: the thickest wall's.)
+            let te = sharers(id)
+                .iter()
+                .map(|&(o, _)| self.walls[o].thickness())
+                .fold(0.0, f64::max);
             let target = match best[n] {
                 Some((_, h, k, u)) => {
                     let host = &self.walls[h];
@@ -1012,6 +1051,7 @@ impl Gen<'_> {
                         None => None,
                     }
                 }
+                None if !alone(id) => None,
                 None => {
                     // Next to another free end, outside both walls.
                     let mut near: Option<(f64, EntityId)> = None;
@@ -1020,7 +1060,10 @@ impl Gen<'_> {
                         for y in c.1 - 1..=c.1 + 1 {
                             for &m in grid.get(&(x, y)).into_iter().flatten() {
                                 let (w2, _, id2, p2) = ends[m];
-                                if m == n || (w2 == w && self.walls[w].segs.len() < 3) {
+                                if m == n
+                                    || !alone(id2)
+                                    || (w2 == w && self.walls[w].segs.len() < 3)
+                                {
                                     continue;
                                 }
                                 let reach = te.max(self.walls[w2].thickness()) / 2.0 + self.snap;

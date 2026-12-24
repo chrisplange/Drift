@@ -616,3 +616,60 @@ fn walls_reaching_infinity_do_not_overflow_the_end_grid() {
     let near = wall(2, &[v(50.0, 50.0), v(50.0, 200.0)], &[3, 4], false, 10.0);
     let _ = generate(&[far, near], 0.25);
 }
+
+/// A level wall with two others meeting it at (0, y) from above and below, on one point (3)
+/// or a point each.
+fn cross(shared: bool, y: f64) -> Vec<WallIn> {
+    vec![
+        wall(1, &[v(-100.0, 0.0), v(100.0, 0.0)], &[1, 2], false, 10.0),
+        wall(2, &[v(0.0, y), v(0.0, 80.0)], &[3, 4], false, 10.0),
+        wall(
+            3,
+            &[v(0.0, y), v(0.0, -80.0)],
+            &[if shared { 3 } else { 5 }, 6],
+            false,
+            10.0,
+        ),
+    ]
+}
+
+#[test]
+fn walls_meeting_on_another_at_one_point_open_it_as_with_two() {
+    let (one, two) = (
+        generate(&cross(true, 0.0), 0.25),
+        generate(&cross(false, 0.0), 0.25),
+    );
+    assert!(one.notices.is_empty(), "{:?}", one.notices);
+    assert_eq!(one.points, two.points);
+    assert_eq!(one.curves, two.curves);
+    assert_eq!(one.tees, two.tees);
+    assert_eq!(one.tees[&(WallId(2), 0)], Some((WallId(1), 0)));
+    assert_eq!(one.tees[&(WallId(3), 0)], Some((WallId(1), 0)));
+    assert_eq!(one.loops.len(), 1, "one outline");
+    assert!((area(&one) - (200.0 * 10.0 + 2.0 * 75.0 * 10.0)).abs() < 1e-6);
+    assert_closed_and_simple(&one);
+}
+
+#[test]
+fn a_shared_point_off_a_centreline_joins_only_where_it_was_teed() {
+    let mut walls = cross(true, 3.0);
+    let g = generate(&walls, 0.25);
+    assert_eq!(g.tees[&(WallId(2), 0)], None, "a corner inside a wall");
+    // Teed there before (a drag's step off the centreline): it stays, for both.
+    walls[1].ends[0].tee = Some((WallId(1), 0));
+    let g = generate(&walls, 0.25);
+    for w in [2, 3] {
+        assert_eq!(g.tees[&(WallId(w), 0)], Some((WallId(1), 0)));
+    }
+    assert_closed_and_simple(&g);
+}
+
+#[test]
+fn an_end_set_not_to_join_leaves_the_other_at_its_point_teed() {
+    let mut walls = cross(true, 0.0);
+    walls[2].ends[0].join = false;
+    let g = generate(&walls, 0.25);
+    assert_eq!(g.tees[&(WallId(2), 0)], Some((WallId(1), 0)));
+    assert!(!g.joined.contains_key(&(WallId(3), 0)));
+    assert_eq!(g.loops.len(), 2, "a T, and a wall on its own");
+}

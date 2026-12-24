@@ -250,7 +250,7 @@ impl DriftApp {
         if self.drawing.sketch_check.is_none() {
             return;
         }
-        let amber = crate::theme::amber(painter.ctx().theme() == egui::Theme::Dark);
+        let amber = crate::theme::amber(self.canvas_is_dark(painter.ctx()));
         for issue in self.sketch_issues().iter().take(LISTED * 5) {
             if let Some(at) = issue_at(&self.drawing.editor.doc, issue) {
                 let at = map.to_screen(at);

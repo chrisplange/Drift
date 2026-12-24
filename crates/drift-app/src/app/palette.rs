@@ -42,8 +42,11 @@ impl DriftApp {
         });
     }
 
-    fn flag(&mut self, f: ViewFlag) -> &mut bool {
+    pub(crate) fn flag(&mut self, f: ViewFlag) -> &mut bool {
         match f {
+            // (In a view on a sheet it is over paper, which has switches of its own.)
+            ViewFlag::Grid if self.in_view() => &mut self.view_grid,
+            ViewFlag::Axes if self.in_view() => &mut self.view_axes,
             ViewFlag::Grid => &mut self.show_grid,
             ViewFlag::Axes => &mut self.show_axes,
             ViewFlag::Snap => &mut self.grid_snap,

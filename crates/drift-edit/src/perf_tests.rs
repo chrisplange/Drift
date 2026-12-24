@@ -972,6 +972,93 @@ pub(crate) fn wall_floor() -> (Document, Vec<Vec<EntityId>>) {
     (doc, grid)
 }
 
+/// Linked views (docs/linked-views-design.md §5.2) on the floor with its walls: a commit of a
+/// loose point with no links, with 100 links and a line on each guide, and with one of those
+/// lines unable to follow; then a commit that moves a source, and one that moves them all.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_links() {
+    use drift_core::{Link, LinkSource, LinkedView, ViewPlace, ViewRange};
+    println!();
+    let (floor, _) = wall_floor();
+    for links in [0usize, 100, 600] {
+        let mut doc = floor.clone();
+        let loose = doc.add_point(v(-5000.0, -5000.0));
+        let from: Vec<_> = (0..links)
+            .map(|i| doc.add_point(v(i as f64 * 100.0 + 0.1, -10_000.0)))
+            .collect();
+        let view = LinkedView {
+            from: ViewPlace::new(v(0.0, -10_000.0), DVec2::X).unwrap(),
+            to: ViewPlace::new(v(0.0, -40_000.0), DVec2::X).unwrap(),
+            reach: [0.0, 10_000.0],
+            mark: None,
+            range: ViewRange {
+                near: 0.0,
+                depth: 1000.0,
+                crop: [0.0, 100_000.0],
+            },
+            auto: false,
+        };
+        if links > 0 {
+            let z = doc.add_linked_view(view).unwrap();
+            for p in &from {
+                doc.add_link(Link::new(z, LinkSource::Point(*p))).unwrap();
+            }
+            drift_geom::links::regenerate(&mut doc);
+        }
+        let guides: Vec<_> = doc.links().map(|(_, l)| l.made.unwrap().line).collect();
+        let mut ends = Vec::new();
+        for (i, &curve) in guides.iter().enumerate().take(100) {
+            let at = v(i as f64 * 100.0 + 0.1, -38_000.0);
+            let (a, b) = (doc.add_point(at), doc.add_point(at + v(30.0, 900.0)));
+            doc.add_line(a, b).unwrap();
+            doc.add_constraint(Constraint::PointOnCurve { point: a, curve })
+                .unwrap();
+            ends.push((a, b));
+        }
+        let mut ed = Editor::new(doc);
+        ed.prefs.auto_relations = false;
+        let nudge = |ed: &mut Editor, ids: &[EntityId], k: usize| {
+            ed.doc.begin();
+            for id in ids {
+                let at = ed.doc.point(*id).unwrap();
+                let to = at + v(if k.is_multiple_of(2) { 7.0 } else { -7.0 }, 0.0);
+                ed.doc.set_point(*id, to).unwrap();
+            }
+            assert!(ed.commit("Move"), "{:?}", ed.out.notice);
+        };
+        nudge(&mut ed, &[loose], 1);
+        let of = |what: &str| format!("{links} links: {what}");
+        report(
+            &of("a loose point"),
+            time(20, |k| nudge(&mut ed, &[loose], k)),
+        );
+        if links == 0 {
+            continue;
+        }
+        report(
+            &of("one source"),
+            time(20, |k| nudge(&mut ed, &from[..1], k)),
+        );
+        report(&of("every source"), time(20, |k| nudge(&mut ed, &from, k)));
+        // One line pinned at both ends: its guide leaves without it.
+        ed.doc.begin();
+        for p in [ends[0].0, ends[0].1] {
+            let at = ed.doc.point(p).unwrap();
+            ed.doc
+                .add_constraint(Constraint::Fix { point: p, at })
+                .unwrap();
+        }
+        assert!(ed.commit("Fix"));
+        nudge(&mut ed, &from[..1], 0);
+        assert!(!ed.analysis().conflicts.is_empty());
+        report(
+            &of("a loose point, one line held"),
+            time(20, |k| nudge(&mut ed, &[loose], k)),
+        );
+    }
+}
+
 /// Constants (linked views' guides, docs/linked-views-design.md §5.1) on the floor with 1,000
 /// doors: an ordinary commit (a furniture line moved) with none, with 100 guides, with 100
 /// lines on a locked layer (how the prototype held guides, which made every commit solve the

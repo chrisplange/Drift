@@ -384,20 +384,19 @@ impl Editor {
     /// Whether the pointer may snap to an entity: its layer is snappable (for a point, the
     /// layer of a curve it belongs to, if any is).
     pub fn snappable(&self, id: EntityId) -> bool {
-        // (Asked of every point and curve near the pointer on every move: looking through the
-        // whole drawing for the curves on each point took a third of a frame on a big one,
-        // #253. With no layer kept from snapping there is nothing to look for.)
-        if self.doc.layers().all(|(_, l)| l.snappable) {
-            return true;
-        }
         let on = |e: EntityId| self.doc.layer_of(e).snappable;
-        // (Nor is there once a curve the index has on the point says yes: one no says nothing
-        // of those it leaves out, on hidden layers.)
-        if self.index.is_current(&self.doc) && self.index.users_of(id).any(on) {
-            return true;
-        }
         match self.doc.get(id) {
             Some(e) if e.kind.is_point() => {
+                // (Asked of every point near the pointer on every move: looking through the
+                // whole drawing for the curves on each took a third of a frame on a big one,
+                // #253. A curve the index has on it that says yes is enough; one that says no
+                // tells nothing of those it leaves out, on hidden layers. Nor is there
+                // anything to look for with no layer kept from snapping.)
+                if self.index.is_current(&self.doc) && self.index.users_of(id).any(on)
+                    || self.doc.layers().all(|(_, l)| l.snappable)
+                {
+                    return true;
+                }
                 let mut users = self.doc.users_of(id).peekable();
                 if users.peek().is_none() {
                     on(id)

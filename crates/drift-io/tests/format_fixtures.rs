@@ -226,6 +226,74 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.variables().count(), VARIABLES, "{}", at("variables"));
         let plain_fills = doc.fills().filter(|(id, _)| !walls.fills.contains_key(id));
         assert_eq!(plain_fills.count(), FILLS, "{}", at("fills"));
+        // (54) The plan's looks and switches; before, and in the others, every view is plain.
+        for (k, (_, v)) in doc.views().enumerate() {
+            let set = version >= 54 && k == 0;
+            let looks: Vec<_> = v.layer_looks.values().copied().collect();
+            let want = if set {
+                vec![fixture_layer_look()]
+            } else {
+                vec![]
+            };
+            assert_eq!(looks, want, "{}", at("a view's layer looks"));
+            assert_eq!(
+                (v.fills, v.texts, v.opening_marks),
+                (true, !set, set),
+                "{}",
+                at("a view's switches")
+            );
+        }
+        // (54) The detail's own crop and scale on the sheet; before, none has any.
+        let framings: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| s.viewports.iter().filter_map(|p| p.framing))
+            .collect();
+        let want = if version >= 54 {
+            vec![fixture_framing()]
+        } else {
+            vec![]
+        };
+        assert_eq!(framings, want, "{}", at("a placement's own crop"));
+        // (54) On the first sheet the plan is locked, and grouped with a note; before, nothing.
+        for (k, (_, s)) in doc.sheets().enumerate() {
+            let set = version >= 54 && k == 0;
+            let group = s.groups.first().map_or(0, |g| g.len());
+            let seen = (s.locked.len(), s.groups.len(), group);
+            let want = if set { (1, 1, 2) } else { (0, 0, 0) };
+            assert_eq!(seen, want, "{}", at("what is locked and grouped"));
+            let plan = s.view_item(0).filter(|_| set);
+            assert_eq!(s.locked.first().copied(), plan, "{}", at("what is locked"));
+        }
+        // (54) The detail's plot style on the sheet; before, every view prints as its sheet.
+        let styles: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| s.viewports.iter().map(|p| (p.colours, p.halftone, p.clear)))
+            .filter(|p| *p != (None, false, false))
+            .collect();
+        let greyscale = Some(drift_core::SheetColours::Greyscale);
+        let want = if version >= 54 {
+            vec![(greyscale, true, true)]
+        } else {
+            vec![]
+        };
+        assert_eq!(styles, want, "{}", at("a placement's plot style"));
+        // (54) Its first sheet left out of exports, and its files' names; before, neither.
+        let out: Vec<bool> = doc.sheets().map(|(_, s)| !s.exported).collect();
+        let left = version >= 54;
+        assert_eq!(
+            out.iter().filter(|o| **o).count(),
+            usize::from(left),
+            "{}",
+            at("exports")
+        );
+        assert_eq!(
+            out.first().copied().unwrap_or(false),
+            left,
+            "{}",
+            at("exports")
+        );
+        let names = if left { "{number}_{rev}" } else { "" };
+        assert_eq!(doc.project().file_names, names, "{}", at("files' names"));
         // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
@@ -500,8 +568,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             );
             assert_eq!(view.size, DVec2::new(900.0, 600.0), "{}", at("detail size"));
             let sheet = doc.sheets().next().unwrap().1;
+            let on_it = doc.placed_views(sheet);
+            let placed_plan = on_it.into_iter().find(|v| v.id == plan).unwrap();
             assert_eq!(
-                doc.detail_callouts(sheet, plan).len(),
+                doc.detail_callouts(sheet, &placed_plan).len(),
                 1,
                 "{}",
                 at("callout")
@@ -554,7 +624,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                53.. => 12,
+                54.. => 13,
+                53 => 12,
                 45.. => 2,
                 _ => 0,
             },
@@ -570,6 +641,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 _ => None,
             });
             assert_eq!(table, Some(&fixture_table()), "{}", at("the table"));
+            // (54) And a schedule of the doors, one by one.
+            let schedule = own().filter_map(|a| match a {
+                drift_core::SheetAnnotation::Table(t) => Some(t),
+                _ => None,
+            });
+            let schedule: Vec<_> = schedule.skip(1).cloned().collect();
+            let want = if version >= 54 {
+                vec![fixture_schedule()]
+            } else {
+                vec![]
+            };
+            assert_eq!(schedule, want, "{}", at("the schedule"));
             let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
             assert!(!listed[0], "{}", at("listed"));
             // Revision clouds, one through the plan for the first revision, one on the paper.
@@ -829,6 +912,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("openings")
         );
+        // (54) Their marks; before, none has one.
+        let marks: Vec<_> = doc.openings().map(|(_, o)| o.mark.as_deref()).collect();
+        if version >= 54 {
+            assert_eq!(marks, [Some("D01"), Some("O01")], "{}", at("marks"));
+        } else {
+            assert!(marks.iter().all(Option::is_none), "{}", at("marks"));
+        }
         if has_openings {
             let door = doc.openings().next().unwrap().1;
             assert!(!door.made.is_empty(), "{}", at("the door's symbol"));
@@ -1074,6 +1164,27 @@ fn first_sheet_dimension(
     let found = sheet.annotations.iter().find(|(_, a)| is(a));
     let (id, a) = found.expect("its dimension");
     (*id, a.clone())
+}
+
+/// The detail's own crop and scale on its sheet (54).
+fn fixture_framing() -> drift_core::Framing {
+    drift_core::Framing {
+        scale: 25.0,
+        center: DVec2::new(2100.0, 1500.0),
+        size: DVec2::new(1000.0, 500.0),
+        dimensions: false,
+        notes: true,
+    }
+}
+
+/// How the plan has the first layer look (54).
+fn fixture_layer_look() -> drift_core::LayerLook {
+    drift_core::LayerLook {
+        color: Some(Rgb([0, 96, 160])),
+        weight: Some(LineWeight(50)),
+        line_type: Some(drift_core::LineType::Dashed),
+        halftone: true,
+    }
 }
 
 /// The plan's title on its sheet (54).
@@ -1840,9 +1951,34 @@ fn fixture_drawing() -> Document {
     for cloud in fixture_clouds(port, first) {
         doc.add_sheet_annotation(id, cloud).unwrap();
     }
+    // (54) The plan has a layer look its own way, and leaves out the model's text.
+    let (id, mut view) = doc.views().next().map(|(id, v)| (id, v.clone())).unwrap();
+    let layer = doc.layers().next().unwrap().0;
+    view.layer_looks.insert(layer, fixture_layer_look());
+    view.texts = false;
+    view.opening_marks = true;
+    doc.set_view(id, view);
     // (54) The plan's title moved and set up.
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();
+    sheet.exported = false;
+    let last = sheet.viewports.last_mut().unwrap();
+    last.framing = Some(fixture_framing());
+    last.colours = Some(drift_core::SheetColours::Greyscale);
+    (last.halftone, last.clear) = (true, true);
+    // (54) And the plan locked, and grouped with the sheet's first note.
+    let plan = sheet.view_item(0).unwrap();
+    let is_note =
+        |a: &drift_core::SheetAnnotation| matches!(a, drift_core::SheetAnnotation::Note { .. });
+    let note = sheet
+        .annotations
+        .iter()
+        .find(|(_, a)| is_note(a))
+        .unwrap()
+        .0;
+    let note = drift_core::SheetItem::Annotation(*note);
+    sheet.locked.insert(plan);
+    sheet.group([plan, note].into());
     doc.set_sheet(id, sheet);
     // (54) Named styles, one for dimensions that the sheet's first follows with a
     // text height of its own, and one for notes that nothing does.
@@ -1865,6 +2001,13 @@ fn fixture_drawing() -> Document {
     for mark in fixture_marks(&doc) {
         doc.add_annotation(mark).unwrap();
     }
+    // (54) What its sheets' files are called.
+    let mut project = doc.project().clone();
+    project.file_names = "{number}_{rev}".into();
+    doc.set_project(project);
+    // (54) A schedule of the doors, one by one.
+    let schedule = drift_core::SheetAnnotation::Table(fixture_schedule());
+    doc.add_sheet_annotation(id, schedule).unwrap();
     // (54) And a linked view of what is drawn above.
     add_linked_view(&mut doc);
     doc
@@ -2006,6 +2149,14 @@ fn fixture_issues() -> [drift_core::Issue; 2] {
 
 /// A sheet index (53) with a heading, a title and a text height of its own, and a
 /// consultant's sheet typed after the drawing's.
+fn fixture_schedule() -> drift_core::PaperTable {
+    let source = drift_core::TableSource::Openings;
+    let mut t = drift_core::PaperTable::new(source, DVec2::new(300.0, 60.0));
+    t.show_openings(drift_core::OpeningsShown::Doors);
+    t.each = true;
+    t
+}
+
 fn fixture_table() -> drift_core::PaperTable {
     let source = drift_core::TableSource::Sheets;
     let mut t = drift_core::PaperTable::new(source, DVec2::new(300.0, 90.0));

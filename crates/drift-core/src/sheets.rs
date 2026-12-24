@@ -1,6 +1,7 @@
 //! Sheets: a paper size and a drawing scale, a view of the sketch, a title block and a
 //! revision table.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use glam::DVec2;
 
 use crate::sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId};
 use crate::title_template::TitleBlockTemplate;
-use crate::{Bounds, LayerId, Rgb};
+use crate::{Bounds, LayerId, LayerLook, Rgb};
 
 /// Stable identifier of a sheet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -401,6 +402,9 @@ pub struct Project {
     pub address: String,
     pub company: String,
     pub fields: FieldSet,
+    /// What the files of sheets exported one by one are called, with the sheets' `{fields}`;
+    /// empty for their numbers and names.
+    pub file_names: String,
 }
 
 /// Common sheet statuses, offered when setting one.
@@ -542,7 +546,7 @@ pub fn same_scale(a: f64, b: f64) -> bool {
 
 /// A view of the model: a named crop rectangle in model space, at a scale. It is drawn on
 /// the canvas and placed on sheets (several, if need be); reframing it changes every sheet
-/// it is on.
+/// it is on, but where a placement has a [`Framing`] of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     /// Its title (`Plan`, `Detail A`), written under it on a sheet; may be empty.
@@ -566,6 +570,15 @@ pub struct View {
     /// Layers left out of this view on sheets and in exports (Revit's visibility/graphics),
     /// whatever their visibility in the model.
     pub hidden_layers: BTreeSet<LayerId>,
+    /// How some layers look in this view on sheets, where that isn't as they do in the
+    /// drawing. (One with nothing set isn't kept.)
+    pub layer_looks: BTreeMap<LayerId, LayerLook>,
+    /// Show fills and hatches in this view on sheets.
+    pub fills: bool,
+    /// Show the model's text (the Text tool's) in this view on sheets.
+    pub texts: bool,
+    /// Show the marks of the doors, windows and openings in this view on sheets.
+    pub opening_marks: bool,
     /// Set for a detail view.
     pub detail: Option<Detail>,
 }
@@ -582,6 +595,10 @@ impl View {
             construction: false,
             crop_visible: true,
             hidden_layers: BTreeSet::new(),
+            layer_looks: BTreeMap::new(),
+            fills: true,
+            texts: true,
+            opening_marks: false,
             detail: None,
         }
     }
@@ -649,7 +666,8 @@ impl View {
 }
 
 /// A view placed on a sheet (a viewport): which view, where its middle is on the paper, and
-/// how it is labelled there. Its size on the paper is the view's crop at the view's scale.
+/// how it is labelled there. Its size on the paper is the view's crop at the view's scale, or
+/// its own ([`Self::framing`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Viewport {
     pub view: ViewId,
@@ -672,6 +690,66 @@ pub struct Viewport {
     pub number: Option<String>,
     /// How its title is set up, where it has one.
     pub caption: Caption,
+    /// Its own crop and scale, where they aren't the view's.
+    pub framing: Option<Framing>,
+    /// The colours it prints in; `None` is the sheet's.
+    pub colours: Option<SheetColours>,
+    /// All of it at half strength.
+    pub halftone: bool,
+    /// Its own paper isn't drawn, so what is under it on the sheet shows. (Never of a round
+    /// detail, whose paper is what hides its corners.)
+    pub clear: bool,
+}
+
+/// A placement's own crop and scale, and the switches that go by its scale. The rest of what
+/// it shows is the view's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Framing {
+    /// 1 : `scale`.
+    pub scale: f64,
+    /// The middle of the crop (world mm).
+    pub center: DVec2,
+    /// The crop's size (world mm).
+    pub size: DVec2,
+    pub dimensions: bool,
+    pub notes: bool,
+}
+
+impl Framing {
+    /// Whether a frame can be drawn by it.
+    pub fn holds(&self) -> bool {
+        self.scale.is_finite()
+            && self.scale > 0.0
+            && self.center.is_finite()
+            && self.size.is_finite()
+            && self.size.min_element() > 0.0
+    }
+
+    /// With its switches as a new view's are at its scale (see [`View::annotated_for`]).
+    #[must_use]
+    pub(crate) fn annotated_for(mut self, drawing_scale: f64) -> Self {
+        let on = same_scale(self.scale, drawing_scale);
+        (self.dimensions, self.notes) = (on, on);
+        self
+    }
+
+    /// Whether its switches weren't set by hand (see [`View::has_default_switches`]).
+    pub(crate) fn has_default_switches(&self, drawing_scale: f64) -> bool {
+        *self == self.annotated_for(drawing_scale)
+    }
+
+    /// What takes `was`'s place, as [`Document::set_view`](crate::Document::set_view) has it
+    /// for a view: a new scale brings the switches along while they aren't set by hand.
+    pub(crate) fn after(self, was: &Self, drawing_scale: f64) -> Self {
+        if !same_scale(was.scale, self.scale)
+            && was.has_default_switches(drawing_scale)
+            && (self.dimensions, self.notes) == (was.dimensions, was.notes)
+        {
+            self.annotated_for(drawing_scale)
+        } else {
+            self
+        }
+    }
 }
 
 /// How a placed view's title is set up; as it is by default, a title is under the frame's
@@ -703,7 +781,22 @@ impl Viewport {
             id: None,
             number: None,
             caption: Caption::default(),
+            framing: None,
+            colours: None,
+            halftone: false,
+            clear: false,
         }
+    }
+
+    /// `view`, which it shows, as it shows it: in its own crop and scale if it has them.
+    pub fn framed<'a>(&self, view: &'a View) -> Cow<'a, View> {
+        let Some(f) = &self.framing else {
+            return Cow::Borrowed(view);
+        };
+        let mut view = view.clone();
+        (view.scale, view.center, view.size) = (f.scale, f.center, f.size);
+        (view.dimensions, view.notes) = (f.dimensions, f.notes);
+        Cow::Owned(view.settled())
     }
 }
 
@@ -769,6 +862,11 @@ pub struct PlacedView {
     pub construction: bool,
     /// Layers this view leaves out.
     pub hidden_layers: BTreeSet<LayerId>,
+    /// How some layers look in it.
+    pub layer_looks: BTreeMap<LayerId, LayerLook>,
+    pub fills: bool,
+    pub texts: bool,
+    pub opening_marks: bool,
     pub title: bool,
     pub border: bool,
     /// The viewport's id, if the sheet's annotations name it (not changed by [`Self::apply`]).
@@ -784,10 +882,18 @@ pub struct PlacedView {
     pub referenced_on: Vec<String>,
     /// Set for a detail view.
     pub detail: Option<Detail>,
+    /// Whether its crop, scale, `dimensions` and `notes` are this placement's own, rather
+    /// than the view's (see [`Viewport::framing`]).
+    pub own: bool,
+    /// How it prints here (see [`Viewport::colours`] and the two after it).
+    pub colours: Option<SheetColours>,
+    pub halftone: bool,
+    pub clear: bool,
 }
 
 impl PlacedView {
     pub fn new(id: ViewId, view: &View, port: &Viewport) -> Self {
+        let view = port.framed(view);
         Self {
             id,
             name: view.name.clone(),
@@ -801,6 +907,10 @@ impl PlacedView {
             notes: view.notes,
             construction: view.construction,
             hidden_layers: view.hidden_layers.clone(),
+            layer_looks: view.layer_looks.clone(),
+            fills: view.fills,
+            texts: view.texts,
+            opening_marks: view.opening_marks,
             title: port.title,
             border: port.border,
             port: port.id,
@@ -808,6 +918,19 @@ impl PlacedView {
             caption: port.caption.clone(),
             referenced_on: Vec::new(),
             detail: view.detail.clone(),
+            own: port.framing.is_some(),
+            colours: port.colours,
+            halftone: port.halftone,
+            clear: port.clear,
+        }
+    }
+
+    /// Its crop in world mm.
+    pub fn crop(&self) -> Bounds {
+        let half = self.frame.size * self.scale * 0.5;
+        Bounds {
+            min: self.center - half,
+            max: self.center + half,
         }
     }
 
@@ -828,21 +951,42 @@ impl PlacedView {
         self.center + (paper - self.frame.at) * self.scale
     }
 
-    /// `view` and `port` changed to match this.
+    /// `view` and `port` changed to match this. With a crop and scale of its own, the view's
+    /// stay as they are; and so they do as it lets go of its own, to go by them again.
     pub fn apply(&self, view: &mut View, port: &mut Viewport) {
         view.name.clone_from(&self.name);
-        view.scale = self.scale;
-        view.center = self.center;
-        view.size = self.frame.size * self.scale;
-        view.dimensions = self.dimensions;
-        view.notes = self.notes;
+        let size = self.frame.size * self.scale;
+        let had = port.framing.take().is_some();
+        if self.own {
+            port.framing = Some(Framing {
+                scale: self.scale,
+                center: self.center,
+                size,
+                dimensions: self.dimensions,
+                notes: self.notes,
+            });
+        } else if !had {
+            view.scale = self.scale;
+            view.center = self.center;
+            view.size = size;
+            view.dimensions = self.dimensions;
+            view.notes = self.notes;
+        }
         view.construction = self.construction;
         view.hidden_layers.clone_from(&self.hidden_layers);
+        view.layer_looks.clone_from(&self.layer_looks);
+        view.layer_looks.retain(|_, look| !look.is_empty());
+        view.fills = self.fills;
+        view.texts = self.texts;
+        view.opening_marks = self.opening_marks;
         view.detail.clone_from(&self.detail);
         port.at = self.frame.at;
         port.title = self.title;
         port.border = self.border;
         port.caption.clone_from(&self.caption);
+        port.colours = self.colours;
+        port.halftone = self.halftone;
+        port.clear = self.clear;
     }
 
     /// What its title on the sheet says: its own text, or its name.
@@ -873,6 +1017,14 @@ pub fn scale_text(scales: impl IntoIterator<Item = f64>, imperial: bool) -> Stri
     }
 }
 
+/// Something on a sheet that can be locked or grouped there: a view placed on it, by its
+/// viewport's id, or an annotation of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SheetItem {
+    View(PortId),
+    Annotation(SheetAnnotationId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
     pub name: String,
@@ -880,6 +1032,8 @@ pub struct Sheet {
     pub portrait: bool,
     /// Whether tables list it (a sheet index, a revision list, a view list).
     pub listed: bool,
+    /// Whether it is among the sheets exported and printed, until they are chosen anew.
+    pub exported: bool,
     /// The views placed on the sheet, in drawing order.
     pub viewports: Vec<Viewport>,
     pub title_block: TitleBlock,
@@ -899,6 +1053,11 @@ pub struct Sheet {
     /// arranged; empty while they are in the order their kinds are drawn in. Read it through
     /// [`Self::drawing_order`], which places the ones made since.
     pub order: Vec<SheetAnnotationId>,
+    /// What is locked: it stays where it is and stays on the sheet, until it is unlocked.
+    /// Said by the editor alone; a view or a sheet deleted from the drawing goes all the same.
+    pub locked: BTreeSet<SheetItem>,
+    /// What is picked together. Each thing is in one at most, and each has two or more.
+    pub groups: Vec<BTreeSet<SheetItem>>,
 }
 
 impl Sheet {
@@ -908,6 +1067,7 @@ impl Sheet {
             paper: PaperSize::A3,
             portrait: false,
             listed: true,
+            exported: true,
             viewports: Vec::new(),
             title_block: TitleBlock::Modern,
             template: None,
@@ -916,6 +1076,8 @@ impl Sheet {
             colours: SheetColours::Colour,
             annotations: BTreeMap::new(),
             order: Vec::new(),
+            locked: BTreeSet::new(),
+            groups: Vec::new(),
         }
     }
 
@@ -1110,7 +1272,8 @@ impl Sheet {
             }
         }
         if self.annotations.is_empty() {
-            return self.tidy_order() || changed;
+            let tidied = self.tidy_items();
+            return self.tidy_order() || tidied || changed;
         }
         let port = |p: PortId| seen.contains(&p);
         let ids: Vec<SheetAnnotationId> = self.annotations.keys().copied().collect();
@@ -1128,7 +1291,79 @@ impl Sheet {
                 }
             }
         }
-        self.tidy_order() || changed
+        let tidied = self.tidy_items();
+        self.tidy_order() || tidied || changed
+    }
+
+    /// Whether `item` is on the sheet.
+    pub fn has_item(&self, item: SheetItem) -> bool {
+        match item {
+            SheetItem::View(p) => self.port(p).is_some(),
+            SheetItem::Annotation(a) => self.annotations.contains_key(&a),
+        }
+    }
+
+    /// Viewport `index`, as something to lock or group (one without an id is neither).
+    pub fn view_item(&self, index: usize) -> Option<SheetItem> {
+        self.viewports.get(index)?.id.map(SheetItem::View)
+    }
+
+    /// The group `item` is in.
+    pub fn group_of(&self, item: SheetItem) -> Option<&BTreeSet<SheetItem>> {
+        self.groups.iter().find(|g| g.contains(&item))
+    }
+
+    /// Whether `item` is locked, or grouped with something that is.
+    pub fn is_locked(&self, item: SheetItem) -> bool {
+        self.locked.contains(&item)
+            || self
+                .group_of(item)
+                .is_some_and(|g| !g.is_disjoint(&self.locked))
+    }
+
+    /// Make `items` a group, taking them out of the ones they are in. Nothing happens with
+    /// fewer than two.
+    pub fn group(&mut self, items: BTreeSet<SheetItem>) {
+        if items.len() < 2 {
+            return;
+        }
+        for g in &mut self.groups {
+            g.retain(|i| !items.contains(i));
+        }
+        self.groups.push(items);
+        self.tidy_items();
+    }
+
+    /// Take apart every group with one of `items` in it.
+    pub fn ungroup(&mut self, items: &BTreeSet<SheetItem>) {
+        self.groups.retain(|g| g.is_disjoint(items));
+    }
+
+    /// Keep what is locked and grouped to what is on the sheet, each in one group at most,
+    /// and no group to fewer than two. Returns whether anything changed.
+    pub(crate) fn tidy_items(&mut self) -> bool {
+        if self.locked.is_empty() && self.groups.is_empty() {
+            return false;
+        }
+        let locked = std::mem::take(&mut self.locked);
+        let groups = std::mem::take(&mut self.groups);
+        let mut taken = BTreeSet::new();
+        let kept_locked = locked.iter().copied().filter(|i| self.has_item(*i));
+        let kept_locked = kept_locked.collect();
+        let mut kept_groups = Vec::new();
+        for g in &groups {
+            let kept: BTreeSet<SheetItem> = g
+                .iter()
+                .copied()
+                .filter(|i| self.has_item(*i) && !taken.contains(i))
+                .collect();
+            if kept.len() > 1 {
+                taken.extend(kept.iter().copied());
+                kept_groups.push(kept);
+            }
+        }
+        (self.locked, self.groups) = (kept_locked, kept_groups);
+        self.locked != locked || self.groups != groups
     }
 
     /// The title block template it is drawn with, if any: the one it carries, while its

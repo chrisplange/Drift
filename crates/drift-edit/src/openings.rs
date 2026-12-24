@@ -199,6 +199,29 @@ impl Editor {
             .collect()
     }
 
+    /// Beside an opening, on the side of its wall that its symbol reaches out from least (away
+    /// from a door's leaf or a casement's sash): the spot clear of the symbol at the opening's
+    /// middle, and the way out from the wall there.
+    pub fn opening_side(&self, o: OpeningId) -> Option<(DVec2, DVec2)> {
+        let op = self.doc.opening(o)?;
+        let f = self.opening_frame(o)?;
+        let symbol = match &op.symbol {
+            Symbol::Library { family, .. } => hosted::symbol(family, f.width, op.leaf, f.thickness),
+            Symbol::Void => Vec::new(),
+        };
+        let (mut low, mut high) = (0.0f64, f.thickness);
+        for (shape, _) in &symbol {
+            let b = shape.bounds();
+            (low, high) = (low.min(b.min.y), high.max(b.max.y));
+        }
+        let (y, out) = if high - f.thickness <= -low {
+            (high, f.y)
+        } else {
+            (low, -f.y)
+        };
+        Some((f.point(DVec2::new(f.width / 2.0, y)), out))
+    }
+
     /// Where along segment `seg` of wall `w` an opening `width` wide can go near `u` (along
     /// the centreline): the stretch between corners it would sit in, kept `CLEARANCE` clear
     /// of them. None if none is long enough.

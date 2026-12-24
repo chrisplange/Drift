@@ -411,6 +411,10 @@ mod tests {
             notes: true,
             construction: false,
             hidden_layers: Default::default(),
+            layer_looks: Default::default(),
+            fills: true,
+            texts: true,
+            opening_marks: false,
             title: false,
             border: false,
             port: None,
@@ -418,6 +422,10 @@ mod tests {
             caption: Default::default(),
             referenced_on: Vec::new(),
             detail: None,
+            own: false,
+            colours: None,
+            halftone: false,
+            clear: false,
         }
     }
 

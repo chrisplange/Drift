@@ -163,8 +163,8 @@ geometry itself (in the **Inspector**, or the top bar's **Stroke** menus).
   it on the sheet), and in the top bar when its crop is picked in the model.
 
 Exporting and printing are in the **File** menu (**File → Export**, **File → Print…**). To
-export or print one sheet, right-click it (in the list or on its tab) for **Export PDF…** or
-**Print…**: just that sheet, still numbered as in the set.
+export or print one sheet, right-click it (in the list or on its tab) for **Export PDF…**,
+**Export SVG…** or **Print…**: just that sheet, still numbered as in the set.
 
 Clicking in the Sheets panel (a sheet in the list, **New sheet**) keeps the panel in front;
 a view or the paper picked on the sheet brings the **Inspector** forward.
@@ -188,7 +188,7 @@ plot style, title block and revisions, and **In sheet index**: whether the drawi
 indexes, revision lists and view lists include it. Pick a view there and the
 **Inspector** shows its settings in two parts: **View** (its name, scale, what it shows, its
 layers and crop, shared by every sheet it's on) and **On this sheet** (which view it
-shows, title, border, position, alignment). Its actions (**Fit scale to frame**, **Fit frame
+shows, a crop and scale of its own, title, border, position, alignment). Its actions (**Fit scale to frame**, **Fit frame
 to drawing**, **Fill drawing area**, **Move to sheet**,
 **Remove from sheet**, **Delete view…**) are in the **⋯** menu by its name. See
 [Sheets and output](../tutorials/10-sheets-and-output.md).

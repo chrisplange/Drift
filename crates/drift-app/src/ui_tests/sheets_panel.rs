@@ -225,7 +225,11 @@ fn a_sheets_right_click_menu_exports_or_prints_just_that_sheet() {
     h.run();
 
     let painter = h.ctx.layer_painter(egui::LayerId::background());
-    let pdf = h.state_mut().sheet_pdf_bytes(&painter, sheets[0]);
+    let kind = crate::app::sheets_ui::Output::Pdf;
+    let (_, pdf) = h
+        .state_mut()
+        .sheet_files(&painter, &sheets[..1], kind)
+        .remove(0);
     let pages = String::from_utf8_lossy(&pdf)
         .matches("/Type /Page ")
         .count();

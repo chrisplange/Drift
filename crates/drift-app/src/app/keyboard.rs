@@ -404,6 +404,9 @@ impl DriftApp {
                 }
             } else if self.picked_sheet_annotation().is_some() {
                 self.pick_sheet_annotation(None);
+            } else if self.picked_in_group() {
+                // (A group is let go of whole.)
+                self.pick_sheet_annotation(None);
             } else if !self.picked_sheet_annotations().is_empty() {
                 self.drawing.view.anno_set = None;
             } else if self.drawing.view.view_set.take().is_some() {

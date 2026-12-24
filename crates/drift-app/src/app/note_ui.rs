@@ -287,7 +287,7 @@ impl DriftApp {
             return true;
         }
         let blocked = |p: egui::Pos2| {
-            dims.iter().any(|d| d.text_rect.contains(p))
+            dims.iter().any(|d| d.label_rect().contains(p))
                 || glyphs.iter().any(|g| g.rect.contains(p))
         };
         let note_at = |p: egui::Pos2| {
@@ -994,7 +994,7 @@ impl DriftApp {
     /// drag selects, a double click selects a word and a triple click a line; Up, Down,
     /// Home and End go by the lines as set; Return adds a line; Ctrl+B and Ctrl+I switch
     /// the note's bold and italic. Esc or a press anywhere else on `canvas` finishes,
-    /// keeping the text. `paper`: the note is on a sheet's white paper, whatever the theme.
+    /// keeping the text. `paper`: the note is on a sheet's paper, not the model's canvas.
     fn live_note(
         &mut self,
         ctx: &egui::Context,
@@ -1207,8 +1207,12 @@ impl DriftApp {
         if response.changed() {
             ctx.request_repaint();
         }
-        let dark = self.canvas_is_dark(ctx);
-        let colors = OverlayColors::new(dark);
+        let dark = if paper {
+            self.paper_is_dark(ctx)
+        } else {
+            self.canvas_is_dark(ctx)
+        };
+        let colors = OverlayColors::new(self.canvas_is_dark(ctx));
         let (to, from) = cursor.unwrap_or((count, count));
         for r in caret.selection(from, to) {
             painter.rect_filled(r, 0.0, colors.window.gamma_multiply(0.35));
@@ -1216,7 +1220,7 @@ impl DriftApp {
         // Steady for half a second after it moves, then half a second off and on.
         let since = (now - blink).max(0.0);
         if since % 1.0 < 0.5 {
-            let ink = if dark && !paper {
+            let ink = if dark {
                 egui::Color32::WHITE
             } else {
                 egui::Color32::BLACK
@@ -1280,6 +1284,16 @@ impl DriftApp {
                 Some(drift_core::SheetAnnotation::Note { leaders, .. }) if leaders.is_empty()
             ),
         };
+        // A locked note stays on the sheet: emptied, it has its words again.
+        if let NoteTarget::Sheet(sheet, id) = edit.target
+            && words.trim().is_empty()
+            && bare
+            && !edit.new
+            && self.say_locked(sheet, &[id].into())
+        {
+            self.give_words_back(sheet, id, edit.merge);
+            return;
+        }
         if words.trim().is_empty() && (edit.new || bare) {
             let ed = &mut self.drawing.editor;
             if let NoteTarget::Model(id) = edit.target

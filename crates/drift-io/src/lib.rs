@@ -94,6 +94,7 @@ pub mod title_blocks;
 mod underlays;
 pub mod vector;
 mod walls;
+pub mod zip;
 
 use preds::{is_true, yes};
 
@@ -196,7 +197,13 @@ pub const EXTENSION: &str = "drift";
 /// looked at from, where it is drawn, and its range) and `links` (a source and the guide that
 /// follows it), and how a placed view's title is set up (`title_offset` and the fields after
 /// it in `viewports`), and named styles (`named_styles`) with the one a dimension or a note
-/// follows (`named`), and how a value is written (`unit`, `decimals`, `round`, `angles`).
+/// follows (`named`), and how a value is written (`unit`, `decimals`, `round`, `angles`);
+/// and how a view has layers look (`layer_looks`, `fills` and `texts` in `views`);
+/// and a placement's own crop and scale (`framing` in a sheet's `viewports`);
+/// and what is locked and grouped on a sheet (`locked` and `groups` there);
+/// and openings' marks (`mark`, `opening_marks` in `views`, `only` and `each` in a table);
+/// and how a placement prints (`colours`, `halftone` and `clear` in a sheet's `viewports`);
+/// and what is exported (`exported` on a sheet, `file_names` in `project`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -2637,6 +2644,7 @@ fn read_views(
         }
         // A layer that's gone hides nothing.
         view.hidden_layers.retain(|l| doc.layer(*l).is_some());
+        view.layer_looks.retain(|l, _| doc.layer(*l).is_some());
         doc.insert_view(id, view);
     }
     // A detail of a view that's gone stays, with no callout.
@@ -4095,6 +4103,7 @@ mod tests {
             address: "4 Quay Lane".into(),
             company: "Plange Studio".into(),
             fields: FieldSet::Architectural,
+            file_names: "{number}".into(),
         });
         let mut sheet = Sheet::new("Ground floor");
         sheet.fields.status = "For permit".into();

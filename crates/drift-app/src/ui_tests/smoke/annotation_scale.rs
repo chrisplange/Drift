@@ -1,5 +1,5 @@
-//! Annotations at print size: the View switch (menu, palette, status, saved with the view
-//! settings); picking at print size zoomed in and out (greeked); a label dragged at 1:50 kept
+//! Annotations at print size within limits (#426): the limits, that they move nothing, labels
+//! without room as bars; picking zoomed in and out (as a bar); a label dragged at 1:50 kept
 //! on paper and undone exactly; the hint when the scale leaves the annotations unreadable.
 
 use drift_core::{AnnotationRef, Constraint, DraftStyle};
@@ -47,49 +47,216 @@ fn clear_picks(h: &mut Harness<'_, DriftApp>) {
     h.run();
 }
 
+/// The size its text has on screen, with `half` mm of the drawing either side of the middle.
+fn text_at(h: &mut Harness<'_, DriftApp>, half: f64) -> f32 {
+    view(h, DVec2::splat(-half), DVec2::splat(half));
+    first_dimension(h).style.text
+}
+
 #[test]
-fn smoke_annotation_scale_view_switch_menu_palette_status_and_prefs() {
+fn smoke_annotation_scale_text_is_at_print_size_within_limits() {
     let Some(mut h) = harness() else { return };
-    assert!(h.state().print_annotations, "on by default");
-    view(&mut h, DVec2::new(-40.0, -30.0), DVec2::new(40.0, 30.0));
     dimensioned(&mut h, 1.0, 40.0);
-    // At print size the label grows with the zoom; at a fixed size it doesn't.
-    let text_height = |h: &mut Harness<'_, DriftApp>, min: f64| {
-        view(h, DVec2::splat(-min), DVec2::splat(min));
-        first_dimension(h).text_rect.height()
-    };
-    let (far, near) = (text_height(&mut h, 60.0), text_height(&mut h, 30.0));
-    assert!(
-        near > far * 1.8,
-        "zooms with the drawing: {far} then {near}"
-    );
-    // In the View menu, after Dimensions and notes.
-    open_menu(&mut h, "View");
-    h.get_by_label("Annotations at print size").click();
+    let [least, most] = crate::annotations::SHOWN_PT;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+    // Zoomed far out and in, it stops at the limits, however far.
+    for half in [2000.0, 200_000.0] {
+        let t = text_at(&mut h, half);
+        assert!(near(t, least), "{t} at {half}");
+    }
+    for half in [10.0, 0.5] {
+        let t = text_at(&mut h, half);
+        assert!(near(t, most), "{t} at {half}");
+    }
+    // Between them it is what it prints at, and the status bar has nothing to say.
+    h.state_mut().zoom_to_print_size();
     h.run();
-    assert!(!h.state().print_annotations);
-    assert!(
-        status(&h).contains("fixed size on screen"),
-        "{}",
-        status(&h)
-    );
-    assert!(h.state().view_prefs().contains("print_anno=0"));
-    let (far, near) = (text_height(&mut h, 60.0), text_height(&mut h, 30.0));
-    assert!(
-        (near - far).abs() < 0.5,
-        "one size on screen: {far} then {near}"
-    );
-    // The palette turns it back on, by name or by AutoCAD's.
-    palette(&mut h, "ANNOSCALE");
-    assert!(h.state().print_annotations);
-    assert!(status(&h).contains("print size"), "{}", status(&h));
-    // Saved with the view settings, and read back.
-    let saved = h.state().view_prefs();
-    assert!(saved.contains("print_anno=1"));
-    h.state_mut().print_annotations = false;
-    h.state_mut().apply_view_prefs(&saved);
-    assert!(h.state().print_annotations);
+    let printed = crate::annotations::paper_font(3.5);
+    assert!(near(first_dimension(&h).style.text, printed));
+    assert!(h.query_by_label("Larger than print").is_none());
+    assert!(h.query_by_label("Smaller than print").is_none());
+    // Beyond them it says so, and a click there goes to print size.
+    text_at(&mut h, 0.5);
+    assert!(h.query_by_label("Smaller than print").is_some());
+    text_at(&mut h, 2000.0);
+    h.get_by_label("Larger than print").click();
+    h.run();
+    h.run();
+    assert!(near(first_dimension(&h).style.text, printed));
     save_png("drift_smoke_annotation_scale.png", &mut h);
+}
+
+/// Zooming never moves what was placed, nor an unplaced dimension, and what is dragged where
+/// the size is limited is kept where it was put (#426).
+#[test]
+fn smoke_annotation_scale_limits_move_nothing() {
+    let Some(mut h) = harness() else { return };
+    // A 20 m plan left at 1:1.
+    let (id, _) = dimensioned(&mut h, 1.0, 20_000.0);
+    let line_y = |h: &Harness<'_, DriftApp>| match &first_dimension(h).shape {
+        crate::annotations::DimShape::Linear { d, .. } => screen_map(h).to_world(d[0]).y,
+        _ => panic!("not linear"),
+    };
+    // Its line dragged from 10 mm to 1 m up, zoomed out where text is far larger than print.
+    view(&mut h, DVec2::splat(-11_000.0), DVec2::splat(11_000.0));
+    let from = DVec2::new(-6000.0, line_y(&h));
+    drag(&mut h, from, from + DVec2::new(0.0, 990.0), 6);
+    let placed = h.state().drawing.editor.doc.placement(id).unwrap();
+    assert!(
+        (placed.y - 1000.0).abs() < 30.0,
+        "saved where it was put: {placed}"
+    );
+    // (Farther out than this, a line is drawn a few points clear of what it measures.)
+    for half in [30_000.0, 11_000.0, 1500.0] {
+        view(&mut h, DVec2::splat(-half), DVec2::splat(half));
+        let y = line_y(&h);
+        // (Within a pixel.)
+        let pixel = 1.0 / screen_map(&h).camera.scale;
+        assert!(
+            (y - placed.y).abs() < pixel,
+            "{y} at {half}, put at {placed}"
+        );
+    }
+    // Unplaced, it is as far off its line at any zoom.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_draft_style(DraftStyle {
+        scale: 100.0,
+        ..ed.doc.draft_style()
+    });
+    let c = *ed.doc.constraint(id).unwrap();
+    ed.commit("Scale");
+    let offset = |h: &mut Harness<'_, DriftApp>, half: f64| {
+        view(h, DVec2::splat(-half), DVec2::splat(half));
+        let app = h.state();
+        app.anno_space(&screen_map(h))
+            .default_offset(&app.drawing.editor.doc, &c)
+            .y
+    };
+    let (far, near) = (offset(&mut h, 1e6), offset(&mut h, 100.0));
+    assert!((far - near).abs() < 1e-6 * near, "{far} then {near}");
+}
+
+/// Zoomed out where text is larger than it prints, labels on each other become bars: one
+/// keeps its text, and the others show theirs once picked.
+#[test]
+fn smoke_annotation_scale_crowded_labels_are_bars() {
+    let Some(mut h) = harness() else { return };
+    let mut ids = Vec::new();
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        for (k, long) in [400.0, 900.0, 100.0].into_iter().enumerate() {
+            let y = 60.0 * k as f64;
+            let a = ed.doc.add_point(DVec2::new(-long / 2.0, y));
+            let b = ed.doc.add_point(DVec2::new(long / 2.0, y));
+            ed.doc.add_line(a, b).unwrap();
+            let c = Constraint::Distance { a, b, value: long };
+            let id = ed.doc.add_constraint(c).unwrap();
+            ed.doc.set_placement(id, DVec2::new(0.0, 10.0)).unwrap();
+            ids.push(id);
+        }
+        ed.commit("Dimensions");
+    }
+    let bars = |h: &Harness<'_, DriftApp>| {
+        let app = h.state();
+        let painter = painter(h);
+        let mut dims = app.layout_dimensions(&painter, &screen_map(h));
+        app.mark_bars(&screen_map(h), &mut dims, &mut []);
+        ids.iter()
+            .map(|id| dims.iter().find(|d| d.id == Some(*id)).unwrap().bar)
+            .collect::<Vec<_>>()
+    };
+    view(&mut h, DVec2::splat(-5000.0), DVec2::splat(5000.0));
+    assert_eq!(bars(&h), [true, false, true], "the longest keeps its text");
+    save_png("drift_smoke_annotation_bars.png", &mut h);
+    h.state_mut().drawing.selected_constraint = Some(ids[2]);
+    assert_eq!(
+        bars(&h),
+        [true, false, false],
+        "the picked one shows its text"
+    );
+    clear_picks(&mut h);
+    h.state_mut().zoom_to_print_size();
+    h.run();
+    assert_eq!(bars(&h), [false; 3], "none at print size");
+}
+
+/// A row of a plan at 1:50, zoomed out: no number stands beside its dimension that
+/// prints inside it (it would be read as the next one's), and no two numbers left as text are on each other (they could be read as one).
+#[test]
+fn smoke_annotation_scale_no_text_is_on_another() {
+    let Some(mut h) = harness() else { return };
+    let mut doc = plan(50.0);
+    std::mem::swap(&mut h.state_mut().drawing.editor.doc, &mut doc);
+    h.run();
+    for half in [9000.0, 15_000.0, 25_000.0, 60_000.0] {
+        view(
+            &mut h,
+            DVec2::new(6000.0 - half, 4500.0 - half),
+            DVec2::new(6000.0 + half, 4500.0 + half),
+        );
+        let (app, map) = (h.state(), screen_map(&h));
+        if app.anno_space(&map).print_ratio() >= 1.0 {
+            continue;
+        }
+        let mut dims = app.layout_dimensions(&painter(&h), &map);
+        app.mark_bars(&map, &mut dims, &mut []);
+        let astray = |d: &&crate::annotations::DimLayout| {
+            !d.bar && d.pushed == Some(crate::annotations::Pushed::ShownOnly)
+        };
+        assert_eq!(
+            dims.iter().filter(astray).count(),
+            0,
+            "beside its own at {half}"
+        );
+        let text: Vec<egui::Rect> = dims
+            .iter()
+            .filter(|d| !d.bar)
+            .map(|d| d.text_rect)
+            .collect();
+        assert!(!text.is_empty(), "something reads at {half}");
+        for (i, a) in text.iter().enumerate() {
+            assert!(text[..i].iter().all(|b| !a.intersects(*b)), "at {half}");
+        }
+    }
+}
+
+/// Pointing at a bar shows its number over its own dimension, and goes on showing it: also
+/// for one that would stand beside its dimension.
+#[test]
+fn smoke_annotation_scale_a_bar_pointed_at_shows_its_number() {
+    let Some(mut h) = harness() else { return };
+    let (id, _) = dimensioned(&mut h, 1.0, 40.0);
+    view(&mut h, DVec2::splat(-2000.0), DVec2::splat(2000.0));
+    let laid = |h: &Harness<'_, DriftApp>| {
+        let map = screen_map(h);
+        let mut dims = h.state().layout_dimensions(&painter(h), &map);
+        h.state().mark_bars(&map, &mut dims, &mut []);
+        dims.remove(0)
+    };
+    let bar = laid(&h);
+    assert!(bar.bar && bar.pushed.is_some());
+    h.hover_at(bar.label_rect().center());
+    for _ in 0..4 {
+        h.run_steps(1);
+    }
+    for _ in 0..4 {
+        h.run_steps(1);
+        assert_eq!(h.state().drawing.hovered_constraint, Some(id), "steady");
+        let shown = laid(&h);
+        assert!(!shown.bar);
+        assert!(shown.text_rect.contains(bar.label_rect().center()));
+    }
+}
+
+/// What the old switch saved is read and dropped.
+#[test]
+fn smoke_annotation_scale_old_switch_is_ignored() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().apply_view_prefs("print_anno=0;thin=1;");
+    assert!(h.state().thin_lines, "the rest is read");
+    assert!(!h.state().view_prefs().contains("print_anno"));
 }
 
 #[test]
@@ -100,7 +267,7 @@ fn smoke_annotation_scale_picking_zoomed_in_and_out() {
     // would take it, picks the dimension.
     view(&mut h, DVec2::new(-12.0, 4.0), DVec2::new(12.0, 18.0));
     let dim = first_dimension(&h);
-    assert!(dim.text_rect.height() > 60.0, "{:?}", dim.text_rect);
+    assert!(dim.text_rect.height() > 40.0, "{:?}", dim.text_rect);
     let inside = dim.text_rect.left_center() + egui::vec2(dim.text_rect.width() * 0.2, 0.0);
     assert!(inside.distance(dim.handle) > 20.0);
     h.hover_at(inside);
@@ -112,20 +279,20 @@ fn smoke_annotation_scale_picking_zoomed_in_and_out() {
     assert!(picked(&h, id), "picked by its big text");
     clear_picks(&mut h);
 
-    // Zoomed far out, its text is greeked, but a click just beside its box still picks it.
+    // Zoomed far out, its text is a bar, but a click just beside that still picks it.
     view(&mut h, DVec2::splat(-2000.0), DVec2::splat(2000.0));
     let dim = first_dimension(&h);
-    let text_pt = dim.style.text;
-    assert!(text_pt < crate::annotations::GREEK_PT, "greeked: {text_pt}");
-    let beside =
-        dim.text_rect.right_center() + egui::vec2(crate::annotations::TEXT_REACH - 1.0, 0.0);
+    let mut dim = dim;
+    dim.make_bar();
+    let bar = dim.label_rect();
+    let beside = bar.right_center() + egui::vec2(crate::annotations::TEXT_REACH - 1.0, 0.0);
     h.hover_at(beside);
     h.run();
     button(&h, beside, true);
     h.run();
     button(&h, beside, false);
     h.run();
-    assert!(picked(&h, id), "picked within reach of its greeked text");
+    assert!(picked(&h, id), "picked within reach of its bar");
     clear_picks(&mut h);
 
     // And a click on the line it measures, beside the label, picks the line.

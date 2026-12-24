@@ -1,7 +1,9 @@
 //! Tables on a sheet in the app: the Inspector's rows, dragging a column's edge, the
 //! right-click menu's rows and columns, and the rail's Table button.
 
-use drift_core::{DVec2, PaperTable, SheetAnnotation, SheetAnnotationId, SheetId, TableSource};
+use drift_core::{
+    DVec2, OpeningsShown, PaperTable, SheetAnnotation, SheetAnnotationId, SheetId, TableSource,
+};
 use drift_edit::find_text::TableText;
 use eframe::egui;
 
@@ -55,6 +57,23 @@ pub(crate) fn table_rows(
             t.set_title(&title);
         }
     });
+    if t.source == TableSource::Openings {
+        theme::row(ui, "Shows", |ui| {
+            egui::ComboBox::from_id_salt("table-openings")
+                .icon(crate::theme::combo_icon)
+                .selected_text(t.openings.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for s in OpeningsShown::ALL {
+                        if ui.selectable_label(t.openings == s, s.label()).clicked() {
+                            t.show_openings(s);
+                        }
+                    }
+                });
+        });
+        theme::checkbox(ui, &mut t.each, "A row for each")
+            .on_hover_text("One row for every opening, rather than one for all of a type and size");
+    }
     header_and_height(ui, doc, &mut [&mut *t]);
     if let Some(area) = area {
         let tip = "Its top left corner, from the lower left corner of the sheet's drawing area";
@@ -369,7 +388,11 @@ impl DriftApp {
         {
             return false;
         }
-        let Some((sheet, id, t)) = self.picked_table() else {
+        let stays = |s: SheetId, id| {
+            let sheet = self.drawing.editor.doc.sheet(s);
+            sheet.is_some_and(|s| self.annotation_stays(s, id))
+        };
+        let Some((sheet, id, t)) = self.picked_table().filter(|(s, id, _)| !stays(*s, *id)) else {
             return false;
         };
         let boxes = sheet_tables::boxes(&self.drawing.editor.doc, t);
@@ -503,8 +526,8 @@ impl DriftApp {
                 ui,
                 "Table",
                 "",
-                "An index of the sheets, a list of their revisions or of the views on them, \
-                 kept up to date, or a table you type",
+                "An index of the sheets, a list of their revisions or views, or a schedule of \
+                 openings or blocks, kept up to date; or a table you type",
             );
         });
         let mut pick = None;

@@ -13,6 +13,7 @@
 )]
 
 pub mod agent;
+mod anno_crowding;
 #[cfg(test)]
 mod anno_scale_tests;
 mod annotations;
@@ -57,6 +58,7 @@ mod picks;
 mod sheet_clouds;
 mod sheet_lines;
 mod sheet_notes;
+mod sheet_paper;
 mod sheet_symbols;
 mod sheet_tables;
 mod soak;
@@ -360,6 +362,8 @@ struct Drawing {
     open_issue: Option<drift_core::IssueId>,
     /// The named style open there.
     open_style: Option<drift_core::StyleId>,
+    /// The layer whose look in a view is open in that view's Inspector.
+    open_look: Option<(drift_core::ViewId, drift_core::LayerId)>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
@@ -475,8 +479,13 @@ struct Drawing {
     /// Add view was started with that sheet on the canvas: the sheet is shown again after.
     /// Started from the model (the Sheets panel), the canvas stays on the model.
     add_view_back_to_sheet: bool,
-    /// Sheets left out of the PDF and print (chosen in the output dialog, for this session).
+    /// Sheets left out of the PDF, SVG or print being made: as the drawing keeps them, until
+    /// others are ticked in the output dialog.
     pdf_left_out: std::collections::BTreeSet<drift_core::SheetId>,
+    /// Those ticked there are for this once, and aren't kept (This sheet).
+    output_once: bool,
+    /// The pattern of the files' names, as it is typed there.
+    output_names: String,
     /// The output dialog choosing the sheets for a PDF or print, while open.
     output_dialog: Option<app::sheets_ui::Output>,
     /// The title block template editor, while open.
@@ -609,6 +618,8 @@ struct CanvasView {
     sheet_leader: Option<(drift_core::SheetAnnotationId, usize)>,
     sheet_leader_drag: Option<app::sheet_leaders::SheetLeaderDrag>,
     sheet_leader_aim: Option<app::sheet_leaders::SheetLeaderAim>,
+    /// The words a sheet note had when it was picked, for a locked one that is emptied.
+    note_words: Option<(drift_core::SheetAnnotationId, String)>,
     /// The chain of sheet dimensions the next clicks add a point to, or take one from.
     sheet_chain_aim: Option<app::dim_chain::ChainAim>,
     /// A detail view being called out on the sheet, and a callout being dragged.
@@ -743,6 +754,7 @@ impl Default for CanvasView {
             sheet_leader: None,
             sheet_leader_drag: None,
             sheet_leader_aim: None,
+            note_words: None,
             sheet_chain_aim: None,
             detail_draft: None,
             detail_shape: Default::default(),
@@ -876,9 +888,6 @@ pub struct DriftApp {
     benchmark: Option<Vec<String>>,
     show_dimensions: bool,
     show_relations: app::view::ShowRelations,
-    /// Dimensions and notes on the canvas at their printed size for the drawing scale (View →
-    /// Annotations at Print Size), or (off) at a fixed size on screen.
-    print_annotations: bool,
     /// The array fields in the properties panel, and their preview.
     arrays: app::arrays::ArrayUi,
     /// Draw every curve one pixel wide (Revit's thin lines).
@@ -926,6 +935,8 @@ pub struct DriftApp {
     pdf_place_dialog: Option<app::sheets_ui::PlacePrompt>,
     /// Show views' crops and names on the canvas (View → View crops).
     show_view_crops: bool,
+    /// What sheets' paper looks like on screen.
+    sheet_paper: sheet_paper::SheetPaper,
     /// Dimensions and annotations hidden on the canvas are drawn (faded) and can be picked.
     show_hidden_annotations: bool,
     /// Temporary dimensions show on a picked curve (a preference).
@@ -984,6 +995,10 @@ pub struct DriftApp {
     picking: Option<app::document::Picking>,
     /// What the folder picker open now was opened for.
     picking_folder: Option<app::document::FolderFor>,
+    /// Files made and waiting for their folder.
+    file_set: Option<app::issue_set::FileSet>,
+    /// Sheets are exported as PDFs one by one, rather than in one.
+    export_apart: bool,
     /// The Save block as… dialog.
     save_block: Option<app::block_files_ui::SaveBlock>,
     /// The format blocks were last saved in.
@@ -1159,7 +1174,6 @@ impl DriftApp {
             show_dimensions: true,
             show_relations: app::view::ShowRelations::All,
             arrays: Default::default(),
-            print_annotations: true,
             thin_lines: false,
             status_colors: true,
             show_grid: true,
@@ -1186,6 +1200,7 @@ impl DriftApp {
             cad_format: Default::default(),
             pdf_place_dialog: None,
             show_view_crops: true,
+            sheet_paper: Default::default(),
             show_hidden_annotations: false,
             show_temp_dims: true,
             show_quick_bar: true,
@@ -1212,6 +1227,8 @@ impl DriftApp {
             import_new: None,
             picking: None,
             picking_folder: None,
+            file_set: None,
+            export_apart: false,
             save_block: None,
             block_format: Default::default(),
             insert_block: None,

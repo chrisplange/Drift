@@ -245,6 +245,11 @@ impl DriftApp {
     ) {
         // (What is picked is known by its first: picking anything else ends the typing.)
         let typed = changed.first().map(|(id, _)| *id).filter(|_| typing);
+        // (What is locked keeps its place.)
+        let changed: Vec<_> = changed
+            .into_iter()
+            .map(|(id, a)| (id, self.kept_in_place(sheet, id, a)))
+            .collect();
         let doc = &mut self.drawing.editor.doc;
         let changed: Vec<_> = changed
             .into_iter()
@@ -287,6 +292,12 @@ impl DriftApp {
         label: &str,
     ) {
         let ids: Vec<String> = changed.iter().map(|(id, _)| id.to_string()).collect();
+        let unmarked = self.drawing.editor.doc.unmarked_openings();
+        // (What is locked keeps its place.)
+        let changed: Vec<_> = changed
+            .into_iter()
+            .map(|(id, a)| (id, self.kept_in_place(sheet, id, a)))
+            .collect();
         let doc = &mut self.drawing.editor.doc;
         let changed: Vec<_> = changed
             .into_iter()
@@ -309,6 +320,7 @@ impl DriftApp {
         }
         let key = format!("drawn on sheet {}", ids.join(","));
         self.commit_typing(label, Some(&key));
+        self.say_marked(unmarked);
     }
 
     /// The Inspector with several annotations picked: what they share. Notes show how their
@@ -594,7 +606,7 @@ impl DriftApp {
             .on_hover_text("Delete them from this sheet (Delete)")
             .clicked()
         {
-            self.delete_picked_on_sheet();
+            self.delete_picked_whole();
         } else {
             if fills {
                 self.update_drawn_on_sheet(sheet, after, "Edit sheet fills");

@@ -15,7 +15,8 @@ and name show. A **sheet** is a piece of paper with a title block. You place vie
 and move them around the paper.
 
 The sheet shows the view, not a copy of it. Reframe a view's crop, on the canvas or on a
-sheet, and every sheet it's on follows. One view can go on several sheets (Revit allows
+sheet, and every sheet it's on follows (unless a sheet gives it **Own crop and scale**, see
+below). One view can go on several sheets (Revit allows
 only one). What you see in the sheet preview is exactly what prints.
 
 ## 1. Make a sheet
@@ -237,7 +238,13 @@ On the sheet:
   the **Inspector** lists them, with **Remove from sheet** and **Delete views…**. Handles
   for cropping show only with one view picked.
 
-Cropping or sliding a view changes it on every sheet it's on, and on the canvas.
+Cropping or sliding a view changes it on every sheet it's on, and on the canvas. To frame it
+differently on one sheet, pick it there and tick **Own crop and scale** in the **Inspector**.
+
+To keep something where it is, right-click it on the sheet and choose **Lock**. A locked view,
+note or table isn't moved, resized or deleted until you **Unlock** it; what it says or shows can
+still be changed. To move things together, pick them and choose **Group** (Ctrl+G): a click on
+one then picks them all. **Ungroup** (Ctrl+Shift+G) takes them apart.
 
 Views snap as you drag them: their edges and middles line up with other frames and the
 drawing area, and drawings at the same scale line up level or in line with each other. A
@@ -276,7 +283,7 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Width** and **Height:** the size of its crop in the model, in the drawing's units. Type
   one and the frame grows or shrinks about its middle, as far as the edge of the drawing
   area (a round detail has a **Diameter**).
-- **Shows:** **Dimensions**, **Notes** and **Construction**. **Construction** puts the view's construction geometry on the sheet as thin, light grey
+- **Shows:** **Dimensions**, **Notes**, **Construction**, **Fills** (with hatches), **Text** and **Opening marks** (each door's, window's and opening's mark in a ring beside it; off to start with). **Construction** puts the view's construction geometry on the sheet as thin, light grey
   dashed lines (off to start with). It prints and exports to PDF and SVG as the preview
   shows it, in the sheet's **Colours**. Points and an import's fill edges stay out.
 - **Layers:** reads **All layers** (**All visible layers** when some are hidden in the
@@ -286,18 +293,28 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
   many layers a search box finds one. Dimensions and notes on nothing but that layer's
   geometry go with it. A layer hidden or set not to print in the **Layers** panel is greyed
   out here: it's off in every view.
+- **Layer looks:** **Add layer look** gives a layer a color, weight or line type of its own in
+  this view, or **Halftone**, which prints everything on it at half strength: a plan behind a
+  ceiling layout, say. What you don't set follows the layer, and **Reset** puts it all back.
 - **Model canvas:** **Show crop** shows its crop and name on the model canvas (they never
   print).
 - **Referenced by:** the marks that point at the view, when there are any.
 
 **On this sheet** is how this sheet shows it:
 
+- **Crop:** **Own crop and scale** frames the view on this sheet alone. **Scale**, **Width**,
+  **Height**, **Dimensions** and **Notes** then move down here and change this sheet only;
+  dragging its edges does too. Its name, layers and the rest stay shared. Untick it to go
+  back to the view's crop and scale.
 - **Shows:** which view this placement shows. Pick another and it takes this one's place,
   where it is on the paper, with the same title and border settings; the sheet's notes and
   dimensions through it stay on what they point at. The menu marks the views already **on
   this sheet**, and with many views has a search.
 - **Prints:** **Title** prints its name, with the scale beneath it, under the view;
   **Border** prints the frame's outline.
+  **Halftone** prints all of it at half strength. **See-through** leaves out its own paper, so a
+  view or a traced sheet under it shows (an SVG doesn't keep the order of views that overlap).
+- **Plot style:** **As sheet**, or colors, grays or black and white for this view alone.
 - **The title**, once it is ticked, can be dragged on the sheet: the view stays, and the title
   goes on following it. **Title text** replaces the view's name on this sheet, **Rule** gives the
   line a length of its own, and **Under it** adds a **Scale bar** and the sheets the view is **Referenced on**.
@@ -600,18 +617,22 @@ you untick it.
 
 #### Tables on the paper
 
-**Table** on the sheet's rail opens a menu of four. One click puts the table's top left corner,
+**Table** on the sheet's rail opens a menu of six. One click puts the table's top left corner,
 and the tool is put down.
 
 - **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
   latest revision and its date.
 - **Revision list:** the revisions on the drawing's sheets, each with the sheets that have it.
 - **View list:** each view placed on a sheet, by its number.
+- **Opening schedule:** the doors, windows and openings, a row for each type and size, with their
+  marks, sizes and how many there are. **Shows** in the Inspector lists doors or windows alone,
+  and **A row for each** gives every opening its own.
+- **Block schedule:** how many copies there are of each block and type.
 - **Typed table:** rows and columns of your own.
 
-The first three follow the drawing: rename a sheet and its row changes. **Add row** in the
+All but the last follow the drawing: rename a sheet, or place a door, and its row changes. **Add row** in the
 Inspector adds a row you type after them, for a sheet someone else draws. To leave a sheet out of
-all three, untick **In sheet index** in its **Sheet setup**.
+the index and lists, untick **In sheet index** in its **Sheet setup**.
 
 Double-click a cell, a heading or the title to type in it. **Tab** goes to the next, and `{number}`
 and the other fields work as they do in notes. Right-click for rows and columns, and drag a
@@ -687,18 +708,25 @@ to frame it to the new paper.
 ## 6. Output
 
 From **File → Export** and **File → Print…** (or the command palette). For one sheet,
-right-click it in the Sheets list or on its tab for **Export PDF…** or **Print…**:
+right-click it in the Sheets list or on its tab for **Export PDF…**,
+**Export SVG…** or **Print…**:
 
 | Output | What you get |
 |---|---|
-| **PDF…** | The sheets you choose, one page each, at true scale and true line weights. With several sheets, a dialog lists them: tick the ones to export (**All**, or **This sheet**). Each keeps its number in the set (a reissued A-102 still reads 2 / 5). Without any sheets, the drawing fitted to A3. Text stays selectable. |
-| **SVG…** | The current sheet, at true scale, in millimetres. |
+| **PDF…** | The sheets you choose, one page each, at true scale and true line weights. With several sheets, a dialog lists them: tick the ones to export (**All**, or **This sheet**). Each keeps its number in the set (a reissued A-102 still reads 2 / 5). In one PDF, with a bookmark for each sheet, or **One per sheet**, in a folder you pick. Without any sheets, the drawing fitted to A3. Text stays selectable. |
+| **SVG…** | A sheet at true scale, in millimetres. With several sheets, the same dialog, and a file for each. |
 | **DWG / DXF…** | The model at full size (not the sheets), in the drawing's units, for CAD. A dialog asks which format: **DWG** or **DXF** for AutoCAD 2018 and later (the default), or **DXF R12** for laser cutters, CNC and older software. See [About DWG and DXF](#about-dwg-and-dxf). |
 | **Model as SVG…** | The model at 1 : 1 in millimetres, with no paper, title block or border: the page fits the drawing with 5 mm all round. A named group per layer, and outlines as single joined paths, ready for Illustrator, Affinity, Inkscape, laser software or Blender. |
 | **Model as PDF…** | The same, as a one-page PDF at true size. |
 | **Print…** (Ctrl+P) | Asks which sheets as **PDF…** does, writes the PDF and opens it in your system's PDF viewer, to print from there. |
 
 Exporting never replaces your `.drift` file.
+
+The sheets you tick for **PDF…** or **SVG…** are kept in the drawing, and are ticked next time:
+**In exports**, in a sheet's **Sheet setup**, is the same choice. Printing starts from it and
+changes nothing, and **This sheet** is for once. With a file for each sheet, **File name** says
+what they are called, `{number} {name}` to start with; its menu has the sheet's other fields. If
+some of the files are there already, Drift asks before it replaces any.
 
 ### The model at 1 : 1
 
@@ -802,10 +830,10 @@ drawing's layouts come in as sheets, and each of their viewports as a view.
 - **View → View crops** and each view's **Crop** switch show or hide crops. Crops never
   print.
 - Views go on sheets from the **Views** list. Reframing a view changes every sheet it's on,
-  and one view can be on several sheets.
+  and one view can be on several sheets. **Own crop and scale** frames it on one sheet alone.
 - **New sheet** makes an empty sheet with a title block; **Add a view of the whole drawing**
   lays the drawing out on it at a fitting scale.
-- PDF prints every sheet; SVG the current one; DWG and DXF the model at full size.
+- PDF and SVG export the sheets you choose, as one PDF or a file for each; DWG and DXF the model at full size.
 - **Model as SVG…** and **Model as PDF…** export the model, or the selection, at 1 : 1 with
   no sheet.
 - Each sheet prints in colour, greyscale or black & white, as its preview shows.

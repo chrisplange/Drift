@@ -1763,3 +1763,301 @@ fn a_views_references_are_the_sheets_that_show_its_marks() {
     doc.set_sheet(ids[2], s);
     assert!(on(&doc).is_empty());
 }
+
+/// A view's looks for layers (#805) go with it into a copy, are let go of with their layer, and
+/// come back with it; one that sets nothing isn't kept.
+#[test]
+fn a_views_layer_looks_follow_their_layers() {
+    use crate::{LayerLook, PlacedView, View, Viewport};
+    let mut doc = Document::new();
+    let mut history = History::default();
+    let layer = doc.add_layer(crate::Layer::new("Walls"));
+    let crop = crate::Bounds {
+        min: DVec2::ZERO,
+        max: DVec2::splat(100.0),
+    };
+    let mut view = View::new("Plan", crop, 10.0);
+    let look = LayerLook {
+        halftone: true,
+        ..Default::default()
+    };
+    view.layer_looks.insert(layer, look);
+    let id = doc.add_view(view.clone());
+    let mut sheet = crate::Sheet::new("A-101");
+    sheet.viewports.push(Viewport::new(id, DVec2::splat(100.0)));
+    let sheet = doc.add_sheet(sheet);
+    doc.begin();
+    doc.remove_layer(layer).unwrap();
+    history.push(doc.commit("Delete layer"));
+    assert!(doc.view(id).unwrap().layer_looks.is_empty());
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.view(id).unwrap(), &view);
+    // Set through the sheet, with one that sets nothing among them.
+    let mut placed: PlacedView = doc.placed_views(doc.sheet(sheet).unwrap()).remove(0);
+    assert_eq!(placed.layer_looks, view.layer_looks);
+    placed
+        .layer_looks
+        .insert(crate::LayerId::DEFAULT, LayerLook::default());
+    (placed.fills, placed.texts) = (false, false);
+    doc.set_placed_view(sheet, 0, &placed);
+    let now = doc.view(id).unwrap();
+    assert_eq!(now.layer_looks, view.layer_looks);
+    assert_eq!((now.fills, now.texts), (false, false));
+}
+
+/// A plan at 1:50 (the annotation scale) on two sheets, once each: the drawing, the view and
+/// the sheets.
+fn plan_on_two_sheets() -> (Document, crate::ViewId, [crate::SheetId; 2]) {
+    use crate::{View, Viewport};
+    let mut doc = Document::new();
+    let mut style = doc.draft_style();
+    style.scale = 50.0;
+    doc.set_draft_style(style);
+    let crop = crate::Bounds {
+        min: DVec2::ZERO,
+        max: DVec2::new(1000.0, 500.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop, 50.0).annotated_for(50.0));
+    let sheets = ["A-101", "A-102"].map(|name| {
+        let mut s = crate::Sheet::new(name);
+        s.fields.number = name.into();
+        s.viewports
+            .push(Viewport::new(plan, DVec2::new(200.0, 150.0)));
+        doc.add_sheet(s)
+    });
+    (doc, plan, sheets)
+}
+
+/// Viewport `k` of `sheet`, as it is placed.
+fn placed_at(doc: &Document, sheet: crate::SheetId, k: usize) -> crate::PlacedView {
+    doc.placed_views(doc.sheet(sheet).unwrap()).remove(k)
+}
+
+/// A placement with a crop and scale of its own (#805) is framed alone: its view and the
+/// view's other placement stay as they are, whatever is done to it, and it as it is, whatever
+/// is done to them.
+#[test]
+fn cropping_one_placement_leaves_the_views_other_placement_alone() {
+    let (mut doc, plan, [a, b]) = plan_on_two_sheets();
+    let mut history = History::default();
+    let (view, on_b) = (doc.view(plan).unwrap().clone(), placed_at(&doc, b, 0));
+    // Turned on, nothing moves.
+    let shared = placed_at(&doc, a, 0);
+    let mut own = shared.clone();
+    own.own = true;
+    doc.begin();
+    doc.set_placed_view(a, 0, &own);
+    history.push(doc.commit("Own crop"));
+    let now = placed_at(&doc, a, 0);
+    assert!(now.own && !shared.own);
+    assert_eq!(
+        (now.scale, now.center, now.frame),
+        (shared.scale, shared.center, shared.frame)
+    );
+    assert_eq!((now.dimensions, now.notes), (true, true));
+    // Framed at another scale and place, it alone changes; its switches follow its scale.
+    let mut own = now;
+    own.scale = 20.0;
+    own.center = DVec2::new(300.0, 200.0);
+    own.frame.size = DVec2::new(20.0, 15.0);
+    doc.set_placed_view(a, 0, &own);
+    let now = placed_at(&doc, a, 0);
+    assert_eq!((now.dimensions, now.notes), (false, false));
+    assert_eq!(now.crop().size(), DVec2::new(400.0, 300.0));
+    assert_eq!(doc.view(plan).unwrap(), &view);
+    assert_eq!(placed_at(&doc, b, 0), on_b);
+    assert_eq!(doc.sheet_scale_text(doc.sheet(a).unwrap()), "1:20");
+    assert_eq!(doc.sheet_scale_text(doc.sheet(b).unwrap()), "1:50");
+    assert_eq!(doc.sheets_shared_scale(), None);
+    // Switched on by hand they stay so at another scale.
+    let mut own = now;
+    own.notes = true;
+    doc.set_placed_view(a, 0, &own);
+    own.scale = 25.0;
+    doc.set_placed_view(a, 0, &own);
+    let kept = placed_at(&doc, a, 0);
+    assert_eq!((kept.dimensions, kept.notes), (false, true));
+    // The view changed through its other sheet: this one keeps its frame, and takes the rest.
+    let mut other = on_b.clone();
+    other.scale = 100.0;
+    other.construction = true;
+    other.name = "Ground floor".into();
+    doc.set_placed_view(b, 0, &other);
+    let now = placed_at(&doc, a, 0);
+    assert_eq!(
+        (now.scale, now.center, now.frame),
+        (kept.scale, kept.center, kept.frame)
+    );
+    assert_eq!((now.dimensions, now.notes), (false, true));
+    assert_eq!(
+        (now.name.as_str(), now.construction),
+        ("Ground floor", true)
+    );
+    // Turned off, it is as its view is, and the view as it was.
+    let view = doc.view(plan).unwrap().clone();
+    let mut off = now;
+    off.own = false;
+    doc.set_placed_view(a, 0, &off);
+    assert_eq!(doc.view(plan).unwrap(), &view);
+    let now = placed_at(&doc, a, 0);
+    assert_eq!(
+        (now.scale, now.center, now.crop()),
+        (view.scale, view.center, view.crop())
+    );
+    assert!(!now.own);
+    assert_eq!(doc.sheet(a).unwrap().viewports[0].framing, None);
+}
+
+/// A new annotation scale brings along a placement's own switches, as it does a view's (#426),
+/// and what can't be drawn is never kept.
+#[test]
+fn a_placements_own_switches_follow_the_annotation_scale() {
+    let (mut doc, _, [a, _]) = plan_on_two_sheets();
+    let mut own = placed_at(&doc, a, 0);
+    (own.own, own.scale) = (true, 20.0);
+    doc.set_placed_view(a, 0, &own);
+    // (Turned on and rescaled in one go, the switches are still as they were typed.)
+    own.dimensions = false;
+    own.notes = false;
+    doc.set_placed_view(a, 0, &own);
+    let mut style = doc.draft_style();
+    style.scale = 20.0;
+    let before = doc.clone();
+    let mut history = History::default();
+    doc.begin();
+    doc.set_draft_style(style);
+    history.push(doc.commit("Scale"));
+    let now = placed_at(&doc, a, 0);
+    assert_eq!((now.dimensions, now.notes), (true, true));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let mut sheet = doc.sheet(a).unwrap().clone();
+        sheet.viewports[0].framing.as_mut().unwrap().scale = bad;
+        doc.set_sheet(a, sheet);
+        assert_eq!(doc.sheet(a).unwrap().viewports[0].framing, None, "{bad}");
+        assert!(history.undo(&mut doc) || doc.sheet(a).is_some());
+        doc = before.clone();
+    }
+}
+
+/// "Referenced on", and a detail's outline on its parent, go by the crop of each placement.
+#[test]
+fn what_refers_to_a_view_is_seen_in_each_placements_own_crop() {
+    use crate::{Detail, DetailShape, View, Viewport};
+    let (mut doc, plan, [a, b]) = plan_on_two_sheets();
+    let crop = crate::Bounds {
+        min: DVec2::new(800.0, 300.0),
+        max: DVec2::new(900.0, 400.0),
+    };
+    let mut detail = View::new("Detail A", crop, 10.0);
+    detail.detail = Some(Detail {
+        parent: Some(plan),
+        label: "A".into(),
+        shape: DetailShape::Rectangle,
+        angle: 0.0,
+    });
+    let detail = doc.add_view(detail);
+    let mut sheet = doc.sheet(b).unwrap().clone();
+    sheet
+        .viewports
+        .push(Viewport::new(detail, DVec2::new(100.0, 60.0)));
+    doc.set_sheet(b, sheet);
+    assert_eq!(doc.view_referenced_on(detail), ["A-101", "A-102"]);
+    // On A-101 the plan is cropped to its left half, where the detail isn't.
+    let mut own = placed_at(&doc, a, 0);
+    own.own = true;
+    own.center = DVec2::new(250.0, 250.0);
+    own.frame.size = DVec2::new(10.0, 10.0);
+    doc.set_placed_view(a, 0, &own);
+    assert_eq!(doc.view_referenced_on(detail), ["A-102"]);
+    let outlines = |doc: &Document, s| {
+        let sheet = doc.sheet(s).unwrap();
+        doc.detail_callouts(sheet, &placed_at(doc, s, 0)).len()
+    };
+    assert_eq!([outlines(&doc, a), outlines(&doc, b)], [0, 1]);
+}
+
+/// A detail made round is as wide as its rectangle was long on every sheet, whether a
+/// placement has a crop of its own or not, and whichever it was done through.
+#[test]
+fn a_detail_made_round_is_widened_in_every_crop() {
+    use crate::{Detail, DetailShape};
+    for through in [0, 1] {
+        let (mut doc, plan, sheets) = plan_on_two_sheets();
+        let mut view = doc.view(plan).unwrap().clone();
+        view.detail = Some(Detail {
+            parent: None,
+            label: "A".into(),
+            shape: DetailShape::Rectangle,
+            angle: 0.0,
+        });
+        doc.set_view(plan, view);
+        let mut own = placed_at(&doc, sheets[0], 0);
+        own.own = true;
+        own.frame.size = DVec2::new(8.0, 4.0);
+        doc.set_placed_view(sheets[0], 0, &own);
+        // As the Inspector does it.
+        let mut round = placed_at(&doc, sheets[through], 0);
+        round.detail.as_mut().unwrap().shape = DetailShape::Circle;
+        round.frame.size = DVec2::splat(round.frame.size.max_element());
+        doc.set_placed_view(sheets[through], 0, &round);
+        assert_eq!(doc.view(plan).unwrap().size, DVec2::splat(1000.0));
+        let sizes = sheets.map(|s| placed_at(&doc, s, 0).crop().size());
+        assert_eq!(
+            sizes,
+            [DVec2::splat(400.0), DVec2::splat(1000.0)],
+            "{through}"
+        );
+    }
+}
+
+/// What is locked and grouped on a sheet (#805) goes with it into a copy, under the copy's
+/// ids; what is taken off is let go of, a group of one goes, and undo brings it back.
+#[test]
+fn locks_and_groups_follow_what_is_on_the_sheet() {
+    use crate::{SheetAnnotation, SheetItem};
+    let (mut doc, _, [a, _]) = plan_on_two_sheets();
+    let mut history = History::default();
+    let port = doc.tie_viewport(a, 0).unwrap();
+    let note = |x: f64| SheetAnnotation::note("NOTE", DVec2::new(x, 40.0));
+    let notes = [30.0, 60.0, 90.0].map(|x| doc.add_sheet_annotation(a, note(x)).unwrap());
+    let view = SheetItem::View(port);
+    let [one, two, three] = notes.map(SheetItem::Annotation);
+    let mut sheet = doc.sheet(a).unwrap().clone();
+    sheet.group([view, one].into());
+    sheet.group([two, three].into());
+    sheet.locked.insert(one);
+    // (Grouped again, it is in the new group alone; one left on its own is in none.)
+    sheet.group([two, view, one].into());
+    assert_eq!(sheet.groups, [[view, one, two].into()]);
+    doc.set_sheet(a, sheet);
+    let sheet = doc.sheet(a).unwrap().clone();
+    assert!(
+        [view, one, two]
+            .iter()
+            .all(|i| doc.stays_on_sheet(&sheet, *i))
+    );
+    assert!(!doc.stays_on_sheet(&sheet, three));
+    // A copy of the sheet has its own.
+    let copy = doc.add_sheet(sheet.clone());
+    let c = doc.sheet(copy).unwrap();
+    assert_eq!(
+        (c.groups.len(), c.groups[0].len(), c.locked.len()),
+        (1, 3, 1)
+    );
+    let its = c.groups[0].iter().chain(&c.locked);
+    assert!(its.clone().all(|i| c.has_item(*i) && !sheet.has_item(*i)));
+    // Its view and a note taken off: nothing is left of the group, and undo has it back.
+    doc.begin();
+    let mut off = sheet.clone();
+    off.viewports.clear();
+    doc.set_sheet(a, off);
+    assert_eq!(doc.sheet(a).unwrap().groups, [[one, two].into()]);
+    doc.remove_sheet_annotation(a, notes[0]);
+    let now = doc.sheet(a).unwrap();
+    assert!(now.groups.is_empty() && now.locked.is_empty());
+    history.push(doc.commit("Take off"));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.sheet(a).unwrap(), &sheet);
+}

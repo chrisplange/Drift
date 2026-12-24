@@ -317,13 +317,14 @@ impl DriftApp {
     }
 
     /// On a sheet: align or space its picked dimensions, as for the model's. One undo step.
-    /// Returns (how many moved, how many picked), or `None` off a sheet.
-    fn align_sheet_dimensions(&mut self, spread: bool) -> Option<(usize, usize)> {
+    /// Returns (how many moved, how many picked, whether a locked or grouped one stayed), or `None` off a sheet.
+    fn align_sheet_dimensions(&mut self, spread: bool) -> Option<(usize, usize, bool)> {
         let (sheet_id, ids) = self.picked_sheet_dimensions()?;
         let paper = self.sheet_paper_map();
         let doc = &self.drawing.editor.doc;
         let sheet = doc.sheet(sheet_id)?;
         let lines = sheet_parallel(doc, sheet, &ids, &paper);
+        let mut fixed = false;
         let moves: Vec<(SheetAnnotationId, SheetAnnotation)> = if spread {
             space_lines(&lines)
         } else {
@@ -331,6 +332,12 @@ impl DriftApp {
         }
         .into_iter()
         .filter_map(|(id, offset)| {
+            // (A locked or grouped one stays.)
+            let item = drift_core::SheetItem::Annotation(id);
+            if self.annotation_stays(sheet, id) || sheet.group_of(item).is_some() {
+                fixed = true;
+                return None;
+            }
             let mut a = sheet.annotations.get(&id)?.clone();
             if let SheetAnnotation::Dimension { label, .. } = &mut a {
                 *label = Some(offset);
@@ -339,7 +346,7 @@ impl DriftApp {
         })
         .collect();
         if moves.is_empty() {
-            return Some((0, ids.len()));
+            return Some((0, ids.len(), fixed));
         }
         let doc = &mut self.drawing.editor.doc;
         doc.begin();
@@ -351,13 +358,18 @@ impl DriftApp {
         } else {
             "Align sheet dimensions"
         });
-        Some((moves.len(), ids.len()))
+        Some((moves.len(), ids.len(), fixed))
     }
 
     /// Align the picked dimensions on the first one's line, or (`spread`) space them evenly.
     /// One undo step; says what happened. On a sheet, its own picked dimensions.
     pub(crate) fn align_picked_dimensions(&mut self, spread: bool, now: f64) {
-        if let Some((moved, picked)) = self.align_sheet_dimensions(spread) {
+        if let Some((moved, picked, fixed)) = self.align_sheet_dimensions(spread) {
+            if fixed {
+                let why = crate::app::sheet_align::FIXED;
+                self.set_status(why.into(), moved == 0, now);
+                return;
+            }
             self.say_aligned(spread, moved, picked, now);
             return;
         }

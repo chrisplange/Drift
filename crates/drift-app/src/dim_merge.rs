@@ -415,6 +415,9 @@ mod tests {
             text_pos: pos2(label, 0.0),
             handle: pos2(label, 0.0),
             text_rect: Rect::from_center_size(pos2(label, 0.0), vec2(10.0, 8.0)),
+            text_size: vec2(10.0, 8.0),
+            pushed: None,
+            bar: false,
             angle: 0.0,
             shape: DimShape::Linear {
                 p: [pos2(a, 40.0), pos2(b, 40.0)],

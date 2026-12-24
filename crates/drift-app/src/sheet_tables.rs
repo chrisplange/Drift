@@ -20,7 +20,7 @@ fn rows_before(doc: &Document, t: &PaperTable) -> usize {
     if t.source.is_reserved() {
         1
     } else {
-        doc.table_row_count(t.source)
+        doc.row_count_of(t)
     }
 }
 
@@ -37,8 +37,7 @@ pub fn boxes(doc: &Document, t: &PaperTable) -> TableBoxes {
 /// What `t` says on the sheet `on`: its title, headings and typed cells with their
 /// `{fields}` filled, and the drawing's rows.
 pub fn texts(on: &SheetFields, t: &PaperTable) -> TableTexts {
-    let keys: Vec<&str> = t.columns.iter().map(|c| c.key.as_str()).collect();
-    let mut rows = on.doc().table_rows(t.source, &keys);
+    let mut rows = on.doc().rows_of(t);
     let typed = t.rows.iter();
     rows.extend(typed.map(|r| r.iter().map(|c| on.fill_cell(c)).collect()));
     TableTexts {
@@ -136,6 +135,8 @@ pub fn hint(source: TableSource) -> &'static str {
         TableSource::Sheets => "Sheet index: click its top left corner · Esc for Select",
         TableSource::Revisions => "Revision list: click its top left corner · Esc for Select",
         TableSource::Views => "View list: click its top left corner · Esc for Select",
+        TableSource::Openings => "Opening schedule: click its top left corner · Esc for Select",
+        TableSource::Blocks => "Block schedule: click its top left corner · Esc for Select",
         _ => "Table: click its top left corner · Esc for Select",
     }
 }
@@ -191,7 +192,7 @@ mod tests {
         assert_eq!(fields[0], SheetField::TableTitle(id));
         assert_eq!(fields[8], SheetField::TableCell(id, 0, 3));
         // One a newer Drift fills: its note's row isn't typed in.
-        t.source = TableSource::Openings;
+        t.source = TableSource::Areas;
         assert_eq!(part_at(doc, &t, at(0, 1)), Some(TablePart::Filled(1)));
     }
 }

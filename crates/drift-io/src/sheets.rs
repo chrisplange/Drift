@@ -6,12 +6,12 @@ use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
     TitleBlock, TitleFields,
 };
-use drift_core::{CloudShow, PaperTable, RevisionCloud, TableColumn, TableSource};
+use drift_core::{CloudShow, OpeningsShown, PaperTable, RevisionCloud, TableColumn, TableSource};
 use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
-use drift_core::{LayerId, NoteFrame, TextAlign};
+use drift_core::{LayerId, NoteFrame, SheetItem, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,9 @@ pub(crate) struct ProjectRecord {
     /// `architectural`; left out for mechanical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fields: Option<String>,
+    /// What sheets' files are called (an addition, #805): `{number} {name}` where left out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    file_names: String,
 }
 
 pub(crate) fn project_record(p: &Project) -> Option<ProjectRecord> {
@@ -67,6 +70,7 @@ pub(crate) fn project_record(p: &Project) -> Option<ProjectRecord> {
         address: p.address.clone(),
         company: p.company.clone(),
         fields: (p.fields != FieldSet::Mechanical).then(|| p.fields.key().into()),
+        file_names: p.file_names.clone(),
     })
 }
 
@@ -85,6 +89,7 @@ pub(crate) fn parse_project(r: ProjectRecord) -> Result<Project, LoadError> {
         address: r.address,
         company: r.company,
         fields,
+        file_names: r.file_names,
     })
 }
 
@@ -184,9 +189,36 @@ pub(crate) struct ViewRecord {
     /// Layers left out of the view (format 28).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_layers: Vec<String>,
+    /// How some layers look in the view (an addition, #805).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layer_looks: Vec<LayerLookRecord>,
+    /// Fills and hatches, and the model's text, in the view: written only when left out
+    /// (additions, #805).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    fills: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    texts: bool,
+    /// The marks of doors, windows and openings, in the view: written only when shown (an
+    /// addition, #805).
+    #[serde(default, skip_serializing_if = "is_false")]
+    opening_marks: bool,
     /// Set for a detail view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<DetailRecord>,
+}
+
+/// How a layer looks in a view: what it sets, spelled as the layer's own is.
+#[derive(Debug, Serialize, Deserialize)]
+struct LayerLookRecord {
+    layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    halftone: bool,
 }
 
 /// What makes a view a detail of another.
@@ -215,6 +247,21 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
         construction: v.construction,
         crop: v.crop_visible,
         hidden_layers: v.hidden_layers.iter().map(LayerId::to_string).collect(),
+        layer_looks: v
+            .layer_looks
+            .iter()
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(id, l)| LayerLookRecord {
+                layer: id.to_string(),
+                color: l.color.map(Rgb::hex),
+                weight: l.weight.map(LineWeight::mm),
+                linetype: l.line_type.map(|t| t.name().to_owned()),
+                halftone: l.halftone,
+            })
+            .collect(),
+        fills: v.fills,
+        texts: v.texts,
+        opening_marks: v.opening_marks,
         detail: v.detail.as_ref().map(|d| DetailRecord {
             parent: d.parent.map(|p| p.to_string()),
             label: d.label.clone(),
@@ -245,6 +292,30 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         .iter()
         .map(|l| crate::parse_layer_id(l))
         .collect::<Result<_, _>>()?;
+    let mut layer_looks = std::collections::BTreeMap::new();
+    for l in &r.layer_looks {
+        let layer = crate::parse_layer_id(&l.layer)?;
+        let look = drift_core::LayerLook {
+            color: match &l.color {
+                Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
+                None => None,
+            },
+            weight: match l.weight {
+                Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
+                w => w.map(LineWeight::nearest_cad),
+            },
+            // (One this build doesn't know, or none at all, is the layer's.)
+            line_type: l
+                .linetype
+                .as_deref()
+                .and_then(LineType::from_name)
+                .filter(|t| t.is_stroked()),
+            halftone: l.halftone,
+        };
+        if !look.is_empty() {
+            layer_looks.insert(layer, look);
+        }
+    }
     let detail = r
         .detail
         .map(|d| {
@@ -277,9 +348,25 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         construction: r.construction,
         crop_visible: r.crop,
         hidden_layers,
+        layer_looks,
+        fills: r.fills,
+        texts: r.texts,
+        opening_marks: r.opening_marks,
         detail,
     };
     Ok((id, view))
+}
+
+/// A placement's own crop and scale. It names the view it was made for: a build that passes it
+/// over may since have put another in that place, which it isn't for.
+#[derive(Debug, Serialize, Deserialize)]
+struct FramingRecord {
+    view: String,
+    scale: f64,
+    center: [f64; 2],
+    size: [f64; 2],
+    dimensions: bool,
+    notes: bool,
 }
 
 /// A view placed on a sheet.
@@ -299,6 +386,18 @@ struct ViewportRecord {
     /// Its number on the sheet, kept (51.2). Absent: by its place among the sheet's views.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     number: Option<String>,
+    /// Its own crop and scale (an addition, #805). Absent: the view's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    framing: Option<FramingRecord>,
+    /// How it prints, where that isn't as the sheet (additions, #805): the colours it is in (a
+    /// sheet's own keys), at half strength, and without paper of its own to cover what is
+    /// under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colours: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    halftone: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    clear: bool,
     /// How far its title is from its usual spot (paper mm). This and the four after it are an
     /// addition (#805): absent, the title is as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -525,6 +624,13 @@ enum SheetAnnotationRecord {
         /// Its text's height (paper mm); left out while it is the drafting style's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f64>,
+        /// An opening schedule's (additions, #805): which it lists (`doors`, `windows`; left
+        /// out for all, and one this build doesn't know lists all), and whether each has a
+        /// row of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        each: bool,
     },
     /// A revision cloud (v53): its corners (model mm seen through viewport `port`, or paper mm
     /// without one), the drawing's revision it is for, the middle of its tag (paper mm from
@@ -821,6 +927,8 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             header: t.header,
             title: t.title.clone(),
             height: t.text_height,
+            only: (t.openings != OpeningsShown::All).then(|| t.openings.key().into()),
+            each: t.each,
         },
         SheetAnnotation::Cloud(c) => SheetAnnotationRecord::Cloud {
             id: id.to_string(),
@@ -1125,6 +1233,8 @@ fn parse_sheet_annotation(
             header,
             title,
             height,
+            only,
+            each,
         } => {
             let bad = |field| LoadError::InvalidField {
                 id: id.clone(),
@@ -1145,6 +1255,11 @@ fn parse_sheet_annotation(
                 header,
                 title,
                 text_height: height,
+                openings: only
+                    .as_deref()
+                    .and_then(OpeningsShown::parse)
+                    .unwrap_or_default(),
+                each,
             };
             if let Some(field) = t.fault() {
                 return Err(bad(field));
@@ -1217,6 +1332,9 @@ pub(crate) struct SheetRecord {
     /// Whether tables list it (v53); written only when they don't.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     listed: bool,
+    /// Whether it is exported with the set (an addition, #805); written only when it isn't.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    exported: bool,
     /// Before v18 a sheet had one view, written as these four fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale: Option<f64>,
@@ -1250,6 +1368,32 @@ pub(crate) struct SheetRecord {
     /// The order they are drawn in, the undermost first, once one has been arranged (v53).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
+    /// What is locked on the sheet, and what is grouped there: its viewports (`r5`) and
+    /// annotations (`a7`) by id (additions, #805).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    locked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Vec<String>>,
+}
+
+fn item_key(item: &SheetItem) -> String {
+    match item {
+        SheetItem::View(p) => p.to_string(),
+        SheetItem::Annotation(a) => a.to_string(),
+    }
+}
+
+/// The things `keys` name. (One that names nothing a sheet has is passed over: it is only how
+/// they are picked, and never a reason to refuse a drawing.)
+fn parse_items(keys: &[String]) -> std::collections::BTreeSet<SheetItem> {
+    let item = |k: &String| {
+        let view = parse_prefixed(k, 'r').map(|p| SheetItem::View(PortId(p)));
+        view.or_else(|_| {
+            parse_prefixed(k, 'a').map(|a| SheetItem::Annotation(SheetAnnotationId(a)))
+        })
+        .ok()
+    };
+    keys.iter().filter_map(item).collect()
 }
 
 pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
@@ -1264,6 +1408,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
         },
         portrait: s.portrait,
         listed: s.listed,
+        exported: s.exported,
         scale: None,
         center: None,
         dimensions: None,
@@ -1279,6 +1424,17 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
                 border: p.border,
                 id: p.id.map(|id| id.to_string()),
                 number: p.number.clone(),
+                framing: p.framing.map(|f| FramingRecord {
+                    view: p.view.to_string(),
+                    scale: f.scale,
+                    center: f.center.to_array(),
+                    size: f.size.to_array(),
+                    dimensions: f.dimensions,
+                    notes: f.notes,
+                }),
+                colours: p.colours.map(|c| c.key().into()),
+                halftone: p.halftone,
+                clear: p.clear,
                 title_offset: (p.caption.offset != DVec2::ZERO)
                     .then(|| p.caption.offset.to_array()),
                 title_text: p.caption.text.clone(),
@@ -1317,6 +1473,12 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             .map(|(id, a)| sheet_annotation_record(*id, a))
             .collect(),
         order: s.order.iter().map(ToString::to_string).collect(),
+        locked: s.locked.iter().map(item_key).collect(),
+        groups: s
+            .groups
+            .iter()
+            .map(|g| g.iter().map(item_key).collect())
+            .collect(),
     }
 }
 
@@ -1366,6 +1528,10 @@ impl OldView {
             id: None,
             number: None,
             caption: Default::default(),
+            framing: None,
+            colours: None,
+            halftone: false,
+            clear: false,
         };
         (view, port)
     }
@@ -1410,6 +1576,22 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             if !at.is_finite() {
                 return Err(LoadError::NonFinite(r.id.clone()));
             }
+            let framing = match &p.framing {
+                Some(f) => {
+                    let framing = drift_core::Framing {
+                        scale: f.scale,
+                        center: DVec2::from_array(f.center),
+                        size: DVec2::from_array(f.size),
+                        dimensions: f.dimensions,
+                        notes: f.notes,
+                    };
+                    if !framing.holds() {
+                        return Err(bad("framing"));
+                    }
+                    (f.view == p.view).then_some(framing)
+                }
+                None => None,
+            };
             Ok(Viewport {
                 view: ViewId(parse_prefixed(&p.view, 'w')?),
                 at,
@@ -1423,6 +1605,13 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                 // when the sheet is settled: that view is numbered by its place again.)
                 number: p.number.clone(),
                 caption: parse_caption(&r.id, p)?,
+                framing,
+                colours: match &p.colours {
+                    Some(key) => Some(SheetColours::parse(key).ok_or_else(|| bad("colours"))?),
+                    None => None,
+                },
+                halftone: p.halftone,
+                clear: p.clear,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1488,6 +1677,7 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
         paper,
         portrait: r.portrait,
         listed: r.listed,
+        exported: r.exported,
         viewports,
         title_block,
         template,
@@ -1523,6 +1713,8 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             .iter()
             .map(|id| Ok(SheetAnnotationId(parse_prefixed(id, 'a')?)))
             .collect::<Result<_, LoadError>>()?,
+        locked: parse_items(&r.locked),
+        groups: r.groups.iter().map(|g| parse_items(g)).collect(),
     };
     Ok((SheetId(parse_prefixed(&r.id, 's')?), sheet, old_views))
 }

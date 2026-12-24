@@ -65,7 +65,7 @@ pub use drafting::{
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
-pub use layers::{Appearance, Layer, LayerId, LineType, LineWeight, Rgb};
+pub use layers::{Appearance, Layer, LayerId, LayerLook, LineType, LineWeight, Rgb};
 pub use links::{
     CornerAt, GuideMade, LastingEnd, LastingStation, Link, LinkId, LinkSource, LinkedView,
     LinkedViewId, ViewPlace, ViewRange,
@@ -84,11 +84,11 @@ pub use sheet_annotations::{
     SheetAnnotation, SheetAnnotationId, SheetLeader, Tie,
 };
 pub use sheets::{
-    Caption, CloudShow, Detail, DetailCallout, DetailShape, FieldSet, Issue, IssueId, PaperSize,
-    PlacedView, Project, Revision, Sheet, SheetColours, SheetId, TitleBlock, TitleFields, View,
-    ViewFrame, ViewId, ViewNumberError, Viewport,
+    Caption, CloudShow, Detail, DetailCallout, DetailShape, FieldSet, Framing, Issue, IssueId,
+    PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, SheetItem, TitleBlock,
+    TitleFields, View, ViewFrame, ViewId, ViewNumberError, Viewport,
 };
-pub use tables::{PaperTable, TableColumn, TableSource};
+pub use tables::{OpeningsShown, PaperTable, TableColumn, TableSource};
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use title_template::{
     Pin, RevisionTable, TemplateBorder, TemplateDraw, TemplateItem, TextLook, TitleBlockTemplate,

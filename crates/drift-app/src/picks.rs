@@ -96,7 +96,7 @@ pub(crate) fn dimension_in_box(d: &DimLayout, r: Rect, crossing: bool) -> bool {
 
 /// [`dimension_in_box`], for a box or a lasso.
 pub(crate) fn dimension_in(d: &DimLayout, area: Area, crossing: bool) -> bool {
-    let mut pieces = vec![Piece::Rect(d.text_rect)];
+    let mut pieces = vec![Piece::Rect(d.label_rect())];
     match &d.shape {
         DimShape::Linear { d: ends, .. } => {
             for i in 0..2 {
@@ -140,8 +140,8 @@ pub(crate) fn note_in_box(l: &NoteLayout, r: Rect, crossing: bool) -> bool {
 /// [`note_in_box`], for a box or a lasso.
 pub(crate) fn note_in(l: &NoteLayout, area: Area, crossing: bool) -> bool {
     let mut pieces = Vec::new();
-    if let Some(t) = &l.text {
-        pieces.push(Piece::Rect(t.rect));
+    if let Some(r) = l.label_rect() {
+        pieces.push(Piece::Rect(r));
     }
     for leader in &l.leaders {
         pieces.push(Piece::Line(leader.points.clone()));

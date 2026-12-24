@@ -89,6 +89,9 @@ impl DriftApp {
     }
 
     pub(crate) fn remove_sheet_leader(&mut self, sheet: SheetId, id: SheetAnnotationId, k: usize) {
+        if self.say_locked(sheet, &[id].into()) {
+            return;
+        }
         self.drawing.view.sheet_leader = None;
         if let Some(a) = self.drawing.editor.doc.sheet_annotation(sheet, id) {
             let a = without_leader(a, k);
@@ -107,6 +110,9 @@ impl DriftApp {
         leader: Option<usize>,
         now: f64,
     ) {
+        if self.say_locked(sheet, &[id].into()) {
+            return;
+        }
         self.ensure_select_tool();
         self.drawing.view.sheet_leader_aim = Some(SheetLeaderAim { sheet, id, leader });
         let what = match leader {
@@ -208,6 +214,9 @@ impl DriftApp {
         label: &str,
         now: f64,
     ) {
+        if self.say_locked(sheet, &[id].into()) {
+            return;
+        }
         if let Err(e) = self
             .drawing
             .editor
@@ -272,7 +281,17 @@ impl DriftApp {
             }
             return true;
         }
-        let grips = self.sheet_note_grips(layouts);
+        // (A locked note's leaders stay as they are too.)
+        let doc = &self.drawing.editor.doc;
+        let stays = self.picked_sheet_note().is_some_and(|(s, n)| {
+            let sheet = doc.sheet(s);
+            sheet.is_some_and(|s| self.annotation_stays(s, n))
+        });
+        let grips = if stays {
+            Vec::new()
+        } else {
+            self.sheet_note_grips(layouts)
+        };
         let grip_at = |p: egui::Pos2| {
             grips
                 .iter()
@@ -441,7 +460,9 @@ impl DriftApp {
             }
         }
         if count > 1 && ui.button("Remove all leaders").clicked() {
-            if let Some(a) = self.drawing.editor.doc.sheet_annotation(sheet, id).cloned() {
+            if !self.say_locked(sheet, &[id].into())
+                && let Some(a) = self.drawing.editor.doc.sheet_annotation(sheet, id).cloned()
+            {
                 let mut a = a;
                 if let SheetAnnotation::Note { leaders, .. } = &mut a {
                     leaders.clear();
@@ -456,7 +477,7 @@ impl DriftApp {
         }
         ui.separator();
         if ui.button("Delete note").clicked() {
-            self.delete_picked_sheet_annotation();
+            self.delete_picked_whole();
             ui.close();
         }
     }

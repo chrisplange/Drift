@@ -274,6 +274,34 @@ impl Layer {
     }
 }
 
+/// How a layer looks in one view, over how it does in the drawing; `None` is as the layer has
+/// it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayerLook {
+    pub color: Option<Rgb>,
+    pub weight: Option<LineWeight>,
+    /// (Never [`LineType::None`]: a view leaves a layer out by its hidden layers.)
+    pub line_type: Option<LineType>,
+    /// All that is drawn on it at half strength on the paper.
+    pub halftone: bool,
+}
+
+impl LayerLook {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `layer` as it looks with this: what is not set here is the layer's own.
+    pub fn on(&self, layer: &Layer) -> Layer {
+        Layer {
+            color: self.color.or(layer.color),
+            weight: self.weight.unwrap_or(layer.weight),
+            line_type: self.line_type.unwrap_or(layer.line_type),
+            ..layer.clone()
+        }
+    }
+}
+
 /// Per-entity appearance overrides; `None` means "by layer".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Appearance {

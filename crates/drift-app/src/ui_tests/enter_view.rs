@@ -1421,3 +1421,62 @@ fn text_typed_in_a_view_shows_on_the_paper_in_the_dark_theme() {
         .count();
     assert!(dark > 10, "{dark} dark pixels");
 }
+
+/// Preferences' Sheet paper: white in the dark theme unless it is set to match, and then a
+/// sheet and a view worked in on it are one dark page, with what is black on it light.
+#[test]
+fn sheet_paper_matches_the_theme_when_asked_to() {
+    use crate::sheet_paper::SheetPaper;
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    // The model's lines in their own colours, not by what holds them.
+    h.state_mut().status_colors = false;
+    let pages = |h: &mut Harness<'_, DriftApp>| {
+        h.state_mut().status = None;
+        h.hover_at(egui::pos2(5.0, 400.0));
+        h.run();
+        // The page, and what stands out most from it across the (thin) line.
+        let (page, on) = (on_paper(h, V(350.0, 90.0)), on_paper(h, V(200.0, 150.0)));
+        let across = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|y| on + egui::vec2(0.0, y));
+        let [page] = pixels(h, [page]);
+        let off = |c: &[u8; 3]| i32::from(c[0]) - i32::from(page[0]);
+        let line = pixels(h, across).iter().map(off).max_by_key(|d| d.abs());
+        (page, line.expect("a line"))
+    };
+    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+    let lit = |line: i32| line > 60;
+    let inked = |line: i32| line < -60;
+    for (theme, paper, dark) in [
+        (egui::Theme::Light, SheetPaper::Theme, false),
+        (egui::Theme::Dark, SheetPaper::White, false),
+        (egui::Theme::Dark, SheetPaper::Theme, true),
+    ] {
+        h.ctx.set_theme(theme);
+        h.state_mut().sheet_paper = paper;
+        h.run();
+        let (page, line) = pages(&mut h);
+        if dark {
+            assert_eq!(page, rgb(crate::theme::canvas(true)));
+            assert!(lit(line), "{line:?}");
+            save_png("drift_ui_sheet_dark_paper.png", &mut h);
+        } else {
+            assert_eq!(page, [0xff; 3], "{theme:?} {paper:?}");
+            assert!(inked(line), "{line:?}");
+        }
+        enter(&mut h, &p);
+        let (page, line) = pages(&mut h);
+        assert_eq!(page, rgb(crate::theme::canvas(dark)), "{theme:?} {paper:?}");
+        assert_eq!((lit(line), inked(line)), (dark, !dark), "{line:?}");
+        if dark {
+            save_png("drift_ui_view_dark_paper.png", &mut h);
+        }
+        h.state_mut().leave_view();
+        h.run();
+    }
+    // It is kept with the app's other preferences.
+    let kept = h.state().view_prefs();
+    h.state_mut().sheet_paper = SheetPaper::White;
+    h.state_mut().apply_view_prefs(&kept);
+    assert_eq!(h.state().sheet_paper, SheetPaper::Theme);
+}

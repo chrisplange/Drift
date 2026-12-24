@@ -8,7 +8,7 @@ use drift_edit::temp_dims::{OpeningEnds, WallEnds};
 pub(crate) const LIVE_PROFILES_S: f64 = 0.1;
 
 /// How many switches the View menu has (see `view_flags`).
-pub(crate) const VIEW_FLAGS: usize = 12;
+pub(crate) const VIEW_FLAGS: usize = 11;
 
 /// What an older file's rules are taken from, said once as it opens.
 pub(crate) const OLDER_RULES: &str =
@@ -82,6 +82,9 @@ pub(crate) enum FolderFor {
     /// One more library folder (Preferences → Blocks).
     #[cfg(not(target_arch = "wasm32"))]
     Blocks,
+    /// The files of a set of sheets, written there.
+    #[cfg(not(target_arch = "wasm32"))]
+    Set,
 }
 
 impl Picking {
@@ -242,7 +245,6 @@ impl DriftApp {
             ("gpoints", self.smart_guides.points),
             ("gobjects", self.smart_guides.objects),
             ("thin", self.thin_lines),
-            ("print_anno", self.print_annotations),
             ("status", self.status_colors),
             ("auto", self.drawing.editor.prefs.auto_relations),
             ("merge", self.drawing.editor.prefs.auto_merge),
@@ -282,6 +284,7 @@ impl DriftApp {
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
+        prefs.push(format!("paper={}", self.sheet_paper.key()));
         prefs.push(format!("wheel={}", self.wheel.mode.key()));
         prefs.push(format!("layerpick={}", self.layer_on_pick.key()));
         prefs.push(format!("asnap={}", self.angle_snap.unwrap_or(0.0)));
@@ -361,6 +364,11 @@ impl DriftApp {
                         self.show_relations = mode;
                     }
                 }
+                "paper" => {
+                    if let Some(paper) = crate::sheet_paper::SheetPaper::from_key(value) {
+                        self.sheet_paper = paper;
+                    }
+                }
                 "wheel" => {
                     if let Some(mode) = crate::app::view::WheelMode::from_key(value) {
                         self.wheel.mode = mode;
@@ -378,7 +386,6 @@ impl DriftApp {
                 "gpoints" => self.smart_guides.points = on,
                 "gobjects" => self.smart_guides.objects = on,
                 "thin" => self.thin_lines = on,
-                "print_anno" => self.print_annotations = on,
                 "status" => self.status_colors = on,
                 "auto" => self.drawing.editor.prefs.auto_relations = on,
                 "merge" => self.drawing.editor.prefs.auto_merge = on,
@@ -1198,6 +1205,8 @@ impl DriftApp {
                     Some(FolderFor::Library) => self.export_library(&path, now),
                     #[cfg(not(target_arch = "wasm32"))]
                     Some(FolderFor::Blocks) => self.block_folders.add(path),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(FolderFor::Set) => self.put_file_set(path, now),
                     #[cfg(target_arch = "wasm32")]
                     Some(FolderFor::Library) => drop(path),
                     None => {}
@@ -1205,6 +1214,9 @@ impl DriftApp {
                 FileEvent::Failed(message) => {
                     // (A file that was to be picked for something couldn't be read.)
                     self.picking = None;
+                    if self.picking_folder.take().is_some() {
+                        self.file_set = None;
+                    }
                     self.import_as = None;
                     // A save that failed closes nothing.
                     self.stop_closing();
@@ -1216,7 +1228,9 @@ impl DriftApp {
                     // What the picked file was to be for goes with it.
                     self.import_as = None;
                     self.picking = None;
-                    self.picking_folder = None;
+                    if self.picking_folder.take().is_some() {
+                        self.file_set = None;
+                    }
                     // Save was the answer to "Save changes?" and its picker was closed:
                     // nothing is closed after all, and what was answered is asked again.
                     self.stop_closing();
@@ -1327,11 +1341,6 @@ impl DriftApp {
                 self.show_dimensions,
                 "Dimensions and notes shown",
                 "Dimensions and notes hidden (Alt+D shows them)",
-            ),
-            (
-                self.print_annotations,
-                "Annotations at print size for the annotation scale",
-                "Annotations at a fixed size on screen",
             ),
             (
                 self.show_hidden_annotations,

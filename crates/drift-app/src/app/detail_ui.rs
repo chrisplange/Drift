@@ -255,7 +255,9 @@ impl DriftApp {
         // It shows what its parent does, but not the model's dimensions and notes, which its
         // outline would cut.
         view.hidden_layers.clone_from(&parent.hidden_layers);
+        view.layer_looks.clone_from(&parent.layer_looks);
         view.construction = parent.construction;
+        (view.fills, view.texts) = (parent.fills, parent.texts);
         view.dimensions = false;
         view.notes = false;
         view.detail = Some(Detail {
@@ -295,7 +297,7 @@ impl DriftApp {
             if top.is_some_and(|t| t > i) {
                 continue;
             }
-            for c in self.drawing.editor.doc.detail_callouts(sheet, view.id) {
+            for c in self.drawing.editor.doc.detail_callouts(sheet, view) {
                 let (center, half) = callout_box(view, &c);
                 let text = callout_text(view, &c);
                 let picked = self.drawing.picked_view == Some(c.view);
@@ -426,6 +428,17 @@ impl DriftApp {
                 self.show_panel(crate::dock::Panel::Inspector);
             }
         }
+        // (The outline is the detail's crop: locked on this sheet, it stays. Not where it has a
+        // crop of its own there, which the outline isn't.)
+        let locked = (0..views.len())
+            .find(|i| views[*i].id == c.view && !views[*i].own && self.view_stays(sheet, *i));
+        if started
+            && grip != CalloutGrip::Label
+            && let Some(i) = locked
+        {
+            self.say_stays(id, &([i].into(), Default::default()));
+            return true;
+        }
         if started && let Some(was) = self.drawing.editor.doc.view(c.view).cloned() {
             self.drawing.view.callout_drag = Some(CalloutDrag {
                 view: c.view,
@@ -504,7 +517,7 @@ impl DriftApp {
                 .and_then(|p| self.callout_at(rect, sheet, views, p))
                 .map(|(i, c, _)| (i, c.view));
             for (i, view) in views.iter().enumerate() {
-                for c in self.drawing.editor.doc.detail_callouts(sheet, view.id) {
+                for c in self.drawing.editor.doc.detail_callouts(sheet, view) {
                     let picked = self.drawing.picked_view == Some(c.view)
                         && self.drawing.view.sheet_pick == SheetPick::View;
                     if !picked && over != Some((i, c.view)) {

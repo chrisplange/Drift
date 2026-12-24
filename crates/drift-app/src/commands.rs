@@ -182,6 +182,8 @@ pub(crate) enum Command {
     ZoomToFit,
     ZoomToSelection,
     ZoomLifeSize,
+    /// The model's annotations as big as they print.
+    ZoomPrintSize,
     SheetPreview,
     BackToSheet,
     Palette,
@@ -191,6 +193,8 @@ pub(crate) enum Command {
     /// Make the sheets' own revisions the drawing's.
     CollectRevisions,
     SheetSetup,
+    /// Lock what is picked on the sheet shown, or unlock it.
+    LockOnSheet(bool),
     TracePreviousSheet,
     StopTracing,
     /// Put a symbol on the sheet shown.
@@ -225,8 +229,6 @@ pub(crate) enum ViewFlag {
     Status,
     Endpoints,
     Dimensions,
-    /// Dimensions and notes at their printed size for the drawing scale.
-    PrintSize,
     Hidden,
     Free,
     Combs,
@@ -408,6 +410,10 @@ pub(crate) enum When {
     ConstructionTarget,
     TwoCurves,
     Grouped,
+    /// Something picked on the sheet shown that isn't locked.
+    LockableOnSheet,
+    /// Something that is.
+    LockedOnSheet,
     ConvertibleGroup,
     Copies,
     /// Copies of one parametric block picked (and nothing else).
@@ -490,6 +496,10 @@ impl When {
             When::Selection => selection,
             When::Curves => curves,
             When::ConstructionTarget => curves || app.tool.kind().draws_curves(),
+            When::TwoCurves if app.drawing.view.sheet_preview => app.sheet_holds()[0],
+            When::Grouped if app.drawing.view.sheet_preview => app.sheet_holds()[1],
+            When::LockableOnSheet => app.sheet_holds()[2],
+            When::LockedOnSheet => app.sheet_holds()[3],
             When::TwoCurves => ed.selection.len() >= 2,
             When::Grouped => ed.selection.iter().any(|id| ed.doc.group_of(*id).is_some()),
             When::ConvertibleGroup => ed.convertible_group().is_some(),
@@ -562,7 +572,9 @@ impl When {
             }
             When::Curves => "Pick some curves first",
             When::ConstructionTarget => "Pick some curves, or take a drawing tool",
-            When::TwoCurves => "Pick two or more curves",
+            When::TwoCurves => "Pick two or more things",
+            When::LockableOnSheet => "Pick something on a sheet",
+            When::LockedOnSheet => "Pick something locked on a sheet",
             When::Grouped => "Pick something in a group",
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
@@ -1167,7 +1179,7 @@ fn table() -> Vec<Spec> {
             "Units, how areas and fills behave, drafting style, and the project and its \
              revisions: saved with this drawing",
         )
-        .aliases(&["UNITS", "UN"])
+        .aliases(&["UNITS", "UN", "ANNOSCALE", "CANNOSCALE"])
         .words("revisions issue"),
         Spec::new(
             "file.collect_revisions",
@@ -1204,7 +1216,8 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportPdf,
             "Export PDF…",
-            "Every sheet at true scale (or the drawing fitted to A3)",
+            "The sheets you choose at true scale, in one file or one each (or the drawing \
+             fitted to A3)",
         )
         .menu("PDF…")
         .aliases(&["EXPORTPDF", "PLOT"]),
@@ -1213,7 +1226,7 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportSvg,
             "Export SVG…",
-            "The current sheet",
+            "The sheets you choose, a file each",
         )
         .menu("SVG…"),
         Spec::new(
@@ -1396,6 +1409,27 @@ fn table() -> Vec<Spec> {
         .guard(Guard::Idle)
         .when(When::ViewOnSheet),
         Spec::new(
+            "edit.lock_on_sheet",
+            C::Edit,
+            K::LockOnSheet(true),
+            "Lock on sheet",
+            "Keep what is picked where it is on the sheet: it isn't moved, resized or taken off \
+             until it is unlocked",
+        )
+        .menu("Lock")
+        .guard(Guard::Idle)
+        .when(When::LockableOnSheet),
+        Spec::new(
+            "edit.unlock_on_sheet",
+            C::Edit,
+            K::LockOnSheet(false),
+            "Unlock on sheet",
+            "Let what is picked on the sheet move again",
+        )
+        .menu("Unlock")
+        .guard(Guard::Idle)
+        .when(When::LockedOnSheet),
+        Spec::new(
             "edit.construction",
             C::Edit,
             K::Construction,
@@ -1410,7 +1444,8 @@ fn table() -> Vec<Spec> {
             C::Edit,
             K::Group,
             "Group",
-            "Group the picked curves; double-click a group to enter it",
+            "Group the picked curves (double-click a group to enter it), or on a sheet what is \
+             picked there, to pick and move together",
         )
         .keys(const { &[cmd(Key::G)] })
         .global()
@@ -2036,6 +2071,14 @@ fn table() -> Vec<Spec> {
             "Life size on a 96 dpi screen",
         ),
         Spec::new(
+            "view.zoom_print_size",
+            C::View,
+            K::ZoomPrintSize,
+            "Zoom to print size",
+            "Show the model as big as it prints at the annotation scale, its dimensions and \
+             notes with it",
+        ),
+        Spec::new(
             "view.grid",
             C::View,
             K::Toggle(ViewFlag::Grid),
@@ -2116,15 +2159,6 @@ fn table() -> Vec<Spec> {
             "Show or hide dimensions and notes (shown again at each start)",
         )
         .keys(const { &[alt(Key::D)] }),
-        Spec::new(
-            "view.print_annotations",
-            C::View,
-            K::Toggle(ViewFlag::PrintSize),
-            "Annotations at print size",
-            "Show dimensions and notes at their printed size for the annotation scale, so they \
-             zoom with the drawing (off: a fixed size on screen)",
-        )
-        .aliases(&["ANNOSCALE", "ANNOAUTOSCALE"]),
         Spec::new(
             "view.hidden_annotations",
             C::View,
@@ -2354,6 +2388,26 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Sheet)
         .words("table drawings register"),
+        Spec::new(
+            "sheet.opening_schedule",
+            C::Draw,
+            K::SheetTable(TableSource::Openings),
+            "Opening schedule",
+            "The drawing's doors, windows and openings by type, with their marks, on this \
+             sheet's paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table door window schedule marks"),
+        Spec::new(
+            "sheet.block_schedule",
+            C::Draw,
+            K::SheetTable(TableSource::Blocks),
+            "Block schedule",
+            "How many copies there are of each block and type, on this sheet's paper, kept up \
+             to date",
+        )
+        .when(When::Sheet)
+        .words("table count quantities furniture schedule"),
         Spec::new(
             "sheet.table",
             C::Draw,

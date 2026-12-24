@@ -28,7 +28,7 @@ use super::{CadWriter, cad_name, numbered, v2, v3};
 pub const STYLE: &str = "Drift";
 
 /// The most places a tolerance is written to.
-const MOST_PLACES: u8 = 8;
+const MOST_PLACES: i16 = 8;
 
 impl CadWriter {
     /// The drawing's items in model space, those of its dimensions as DIMENSION entities.
@@ -419,7 +419,8 @@ fn text(dim: &Dimension) -> Option<String> {
     (out != "<>").then_some(out)
 }
 
-/// Words as MTEXT has them: its own signs, `\`, `{` and `}`, are escaped.
+/// Words as MTEXT has them: its own signs, `\`, `{` and `}`, are escaped. (Nothing escapes
+/// `<>`: typed in a dimension's text, CAD reads it as the value.)
 fn mtext(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (k, line) in s.lines().enumerate() {
@@ -507,7 +508,10 @@ impl Look {
         (d.dimaunit, d.dimadec, d.dimazin) = match s.angles {
             AngleFormat::Decimal => (0, i16::from(units.angle_decimals), 2),
             // (4 places are degrees, minutes and seconds; any more are the seconds'.)
-            AngleFormat::Dms => (1, 4 + i16::from(s.decimals.unwrap_or(0)), 0),
+            AngleFormat::Dms => {
+                let seconds = i16::from(s.decimals.unwrap_or(0));
+                (1, (4 + seconds).min(MOST_PLACES), 0)
+            }
         };
         // Alternate units, in the drawing's places.
         if let Some(alt) = s.alt_units {
@@ -531,35 +535,35 @@ impl Look {
         d
     }
 
-    /// The fewest places, but no fewer than a value has, that write all of `values` out (in
-    /// the units they are shown in).
+    /// The places a tolerance, or a limit, of `values` (mm, or degrees of an `angle`) is
+    /// written to: as many as Drift writes it with.
     fn places(&self, values: [f64; 2], angle: bool) -> i16 {
-        let units = self.shown();
-        if !angle && units.length.is_fractional() {
-            let whole = |f: u32| {
-                values
-                    .iter()
-                    .all(|v| (v * f64::from(f) - (v * f64::from(f)).round()).abs() < 1e-6)
+        let shown = self.shown();
+        if !angle && shown.length.is_fractional() {
+            // To the fraction that says them, or the finest there is.
+            let whole = |places: &i16| {
+                let of = f64::from(1u32 << *places) / shown.length.mm_per_unit();
+                let whole = |mm: &f64| (mm * of - (mm * of).round()).abs() < 1e-6;
+                values.iter().all(whole)
             };
-            let least = units.fraction.max(1).trailing_zeros();
-            return (least..=8).find(|p| whole(1 << p)).unwrap_or(least) as i16;
+            let least = shown.fraction.max(1).trailing_zeros() as i16;
+            return (least..=MOST_PLACES).find(whole).unwrap_or(MOST_PLACES);
         }
+        let decimals = |v: &f64| {
+            let text = if angle {
+                self.style.angle_tolerance(&self.units, v.abs())
+            } else {
+                self.style.tolerance(&self.units, v.abs())
+            };
+            let after = text.split_once('.').map_or("", |(_, d)| d);
+            after.chars().take_while(char::is_ascii_digit).count() as i16
+        };
         let least = if angle {
-            units.angle_decimals
+            shown.angle_decimals
         } else {
-            units.decimals
+            shown.decimals
         };
-        let out = |places: u8| {
-            let k = 10f64.powi(i32::from(places));
-            values
-                .iter()
-                .all(|v| (v * k - (v * k).round()).abs() < 1e-6)
-        };
-        i16::from(
-            (least..=MOST_PLACES)
-                .find(|p| out(*p))
-                .unwrap_or(least.max(MOST_PLACES)),
-        )
+        values.iter().map(decimals).fold(i16::from(least), i16::max)
     }
 }
 
@@ -578,6 +582,14 @@ fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
         (d.dimtih, d.dimtoh, d.dimtad) = (true, true, 0);
     }
     let angle = matches!(dim.what, Measures::Angle { .. });
+    if angle {
+        // (The mark of a length's unit.)
+        d.dimpost.clear();
+    }
+    if matches!(dim.what, Measures::Ordinate { .. }) {
+        // (Drift writes none on these.)
+        d.dimalt = false;
+    }
     let shown = if angle {
         1.0
     } else {
@@ -600,10 +612,28 @@ fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
         }
     };
     (d.dimtp, d.dimtm) = (upper / shown, lower / shown);
-    d.dimtdec = look.places([d.dimtp, d.dimtm], angle);
+    // Limits are written whole, to the value's places.
+    let value = dim.what.value().filter(|_| d.dimlim).map_or(0.0, |v| {
+        if angle {
+            v.to_degrees()
+        } else {
+            v * look.mm_per_unit
+        }
+    });
+    let written = if d.dimlim {
+        [value + upper, value - lower]
+    } else {
+        [upper, lower]
+    };
+    d.dimtdec = if angle && look.style.angles == AngleFormat::Dms {
+        // (Counted as the value's: so many of degrees, minutes and seconds.)
+        d.dimadec
+    } else {
+        look.places(written, angle)
+    };
     if d.dimlim {
-        // (Limits are written to the value's places.)
-        d.dimdec = d.dimdec.max(d.dimtdec);
+        let places = if angle { &mut d.dimadec } else { &mut d.dimdec };
+        *places = d.dimtdec.max(*places);
     }
 }
 

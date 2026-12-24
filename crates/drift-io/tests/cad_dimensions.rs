@@ -412,7 +412,7 @@ fn a_tolerance_is_the_dimensions_own() {
         assert_eq!((has(0, 71), has(0, 72)), (on.clone(), None));
         assert_eq!((real(0, 47), real(0, 48)), (0.1, 0.1));
         assert_eq!((real(1, 47), real(1, 48)), (0.1, 0.025));
-        assert_eq!(has(1, 272), Some(XDataValue::Integer16(3)), "all of 0.025");
+        assert_eq!(has(1, 272), None, "to the places Drift writes it with");
         assert_eq!((has(2, 71), has(2, 72)), (None, on.clone()));
         assert_eq!((has(3, 71), real(3, 47)), (on.clone(), 0.5), "in degrees");
     }
@@ -494,5 +494,110 @@ fn what_measures_nothing_is_only_drawn() {
             .filter(|e| matches!(e, EntityType::Text(_)))
             .count();
         assert_eq!(texts, 3);
+    }
+}
+
+/// In inches and feet the lengths' marks go in the style; an angle has its own.
+#[test]
+fn an_angle_has_no_mark_of_a_length() {
+    for length in [
+        LengthFormat::Inch,
+        LengthFormat::Foot,
+        LengthFormat::FractionalInch,
+    ] {
+        let units = Units {
+            length,
+            ..Units::metric()
+        };
+        let dims = vec![dimension(kinds()[0].0), dimension(kinds()[5].0)];
+        let d = drawing(DraftStyle::default(), units, dims);
+        for doc in both(&d, DxfUnits::of(&units)) {
+            assert!(!doc.dim_styles.get("Drift").unwrap().dimpost.is_empty());
+            let back = dimensions(&doc);
+            assert!(own(&back[0]).is_empty());
+            let post = own(&back[1]).into_iter().find(|(c, _)| *c == 3);
+            assert_eq!(post, Some((3, XDataValue::String(String::new()))));
+        }
+    }
+}
+
+/// Tolerances are written to the places Drift writes them with, not all they come to in
+/// another unit.
+#[test]
+fn a_tolerance_has_the_places_it_is_drawn_with() {
+    let of = |k: usize, tolerance, style| Dimension {
+        note: DimNote {
+            tolerance,
+            ..DimNote::default()
+        },
+        style,
+        ..dimension(kinds()[k].0)
+    };
+    let place = |doc: &CadDocument, k: usize, code: i16| {
+        let own = own(&dimensions(doc)[k]);
+        own.into_iter().find(|(c, _)| *c == code).map(|(_, v)| v)
+    };
+    let to = |n| Some(XDataValue::Integer16(n));
+    let inches = Units {
+        length: LengthFormat::Inch,
+        decimals: 3,
+        ..Units::metric()
+    };
+    let base = DraftStyle::default();
+    let limits = |t| Tolerance::Limits { upper: t, lower: t };
+    let dims = vec![
+        // ±0.1 mm is ±0.004": three places, as the style has.
+        of(0, Tolerance::Symmetric(0.1), base),
+        of(0, limits(0.1), base),
+    ];
+    for doc in both(&drawing(base, inches, dims), DxfUnits::of(&inches)) {
+        for k in [0, 1] {
+            assert_eq!((place(&doc, k, 271), place(&doc, k, 272)), (None, None));
+        }
+    }
+    // An angle's places are DIMADEC (179), and finer limits take the value's with them.
+    let fine = DraftStyle {
+        decimals: Some(1),
+        ..base
+    };
+    let dms = DraftStyle {
+        angles: AngleFormat::Dms,
+        decimals: Some(8),
+        ..base
+    };
+    let dims = vec![
+        of(5, limits(0.25), fine),
+        of(5, Tolerance::Symmetric(0.01), dms),
+    ];
+    for doc in both(&drawing(base, Units::metric(), dims), DxfUnits::MM) {
+        assert_eq!(place(&doc, 0, 272), to(2));
+        // (The style's own two places, so not said again.)
+        assert_eq!(place(&doc, 0, 179), None);
+        assert_eq!((place(&doc, 1, 179), place(&doc, 1, 272)), (to(8), to(8)));
+    }
+    // In fractions, one too fine for any is to the finest there is, not nothing.
+    let arch = Units::architectural();
+    let dims = vec![of(0, Tolerance::Symmetric(0.1), base)];
+    for doc in both(&drawing(base, arch, dims), DxfUnits::of(&arch)) {
+        assert_eq!(place(&doc, 0, 272), to(8));
+    }
+}
+
+/// Drift writes no alternate units on an ordinate.
+#[test]
+fn an_ordinate_has_no_alternate_units() {
+    let style = DraftStyle {
+        alt_units: Some(LengthFormat::Inch),
+        ..DraftStyle::default()
+    };
+    let dims = [0, 6].map(|k| Dimension {
+        style,
+        ..dimension(kinds()[k].0)
+    });
+    let d = drawing(style, Units::default(), dims.into());
+    for doc in both(&d, DxfUnits::MM) {
+        let back = dimensions(&doc);
+        assert!(own(&back[0]).is_empty());
+        assert_eq!(own(&back[1]), [(170, XDataValue::Integer16(0))]);
     }
 }

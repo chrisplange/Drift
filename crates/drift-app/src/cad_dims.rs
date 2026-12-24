@@ -142,7 +142,9 @@ pub(crate) fn ordinate(
     };
     let r = AnnotationRef::Annotation(layout.id);
     let style = doc.draft_style_for(r);
-    let exact = style.is_exact(&doc.units(), value);
+    // As it is drawn: rounded only by a step is said, and nothing is on neither side.
+    let written = style.stepped_length(&doc.units(), value);
+    let (about, behind) = (written.starts_with('~'), written.contains('-'));
     Some(Dimension {
         items,
         what: Measures::Ordinate {
@@ -156,11 +158,11 @@ pub(crate) fn ordinate(
         note: DimNote::default(),
         lead: "",
         // (CAD writes how far it is, and not to which side.)
-        sign: match (exact, value < -1e-12) {
-            (true, false) => "",
-            (true, true) => "-",
-            (false, false) => "~",
-            (false, true) => "~-",
+        sign: match (about, behind) {
+            (false, false) => "",
+            (false, true) => "-",
+            (true, false) => "~",
+            (true, true) => "~-",
         },
         driven: false,
         named: named(doc, r),
@@ -523,5 +525,40 @@ mod tests {
         assert_eq!(after("277"), Some("4"), "{own:?}");
         let factor: f64 = after("144").unwrap().parse().unwrap();
         assert!((factor - 1.0 / 25.4).abs() < 1e-9);
+    }
+
+    /// An ordinate says what is drawn: `~` only for one a step rounds, and no side for one
+    /// that comes to nothing.
+    #[test]
+    fn an_ordinate_says_what_is_drawn() {
+        for (x, step, want) in [
+            (100.0 / 3.0, None, ""),
+            (-0.0004, None, ""),
+            (-25.0, None, "-"),
+            (32.0, Some(5.0), "~"),
+            (-32.0, Some(5.0), "~-"),
+        ] {
+            let mut doc = Document::new();
+            let origin = doc.add_point(DVec2::ZERO);
+            let point = doc.add_point(DVec2::new(x, 50.0));
+            let axis = OrdinateAxis::X;
+            let at = -40.0;
+            let id = doc
+                .add_annotation(Annotation::Ordinate {
+                    origin,
+                    point,
+                    axis,
+                    at,
+                })
+                .unwrap();
+            doc.set_style_override(
+                AnnotationRef::Annotation(id),
+                StyleOverride {
+                    round: step,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(cad(doc).dims.list[0].sign, want, "{x} {step:?}");
+        }
     }
 }

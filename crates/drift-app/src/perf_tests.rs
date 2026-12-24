@@ -332,8 +332,8 @@ fn perf_zoom_frame_cost() {
 }
 
 /// Annotations at print size: frame cost through a zoom sweep (20 steps from a tenth of fit
-/// to ten times it) of a drawing with 600 dimensions and 100 notes, with the switch on and
-/// off, at 1:1 (most labels greeked when fitted) and at 1:20 (labels about 8–20 points high
+/// to ten times it) of a drawing with 600 dimensions and 100 notes, at 1:1
+/// (most labels bars when fitted) and at 1:20 (labels about 8–20 points high
 /// when fitted). The ladder keeps text from being laid out anew at every step.
 #[test]
 #[ignore = "torture test: run with --release --ignored --nocapture"]
@@ -402,30 +402,26 @@ fn perf_annotation_zoom_sweep() {
         h.run();
         h.state_mut().drawing.view.fit_target = None;
         let fitted = h.state().drawing.view.camera;
-        for on in [false, true] {
-            h.state_mut().print_annotations = on;
-            let mut steps = Vec::new();
-            let start = Instant::now();
-            for k in 0..20 {
-                let zoom = 0.1 * 100f64.powf(f64::from(k) / 19.0);
-                h.state_mut().drawing.view.camera.scale = fitted.scale * zoom;
-                let t = Instant::now();
-                h.step();
-                steps.push(t.elapsed().as_secs_f64() * 1e3);
-            }
-            let total = start.elapsed().as_secs_f64() * 1e3;
-            let mut sorted = steps.clone();
-            sorted.sort_by(f64::total_cmp);
-            let line: Vec<String> = steps.iter().map(|s| format!("{s:.1}")).collect();
-            println!(
-                "1:{n:<3} print size {:<3}  mean {:>6.2}  median {:>6.2}  worst {:>6.2}  [{}]",
-                if on { "on" } else { "off" },
-                total / 20.0,
-                sorted[10],
-                sorted[19],
-                line.join(" ")
-            );
+        let mut steps = Vec::new();
+        let start = Instant::now();
+        for k in 0..20 {
+            let zoom = 0.1 * 100f64.powf(f64::from(k) / 19.0);
+            h.state_mut().drawing.view.camera.scale = fitted.scale * zoom;
+            let t = Instant::now();
+            h.step();
+            steps.push(t.elapsed().as_secs_f64() * 1e3);
         }
+        let total = start.elapsed().as_secs_f64() * 1e3;
+        let mut sorted = steps.clone();
+        sorted.sort_by(f64::total_cmp);
+        let line: Vec<String> = steps.iter().map(|s| format!("{s:.1}")).collect();
+        println!(
+            "1:{n:<3}  mean {:>6.2}  median {:>6.2}  worst {:>6.2}  [{}]",
+            total / 20.0,
+            sorted[10],
+            sorted[19],
+            line.join(" ")
+        );
     }
 }
 

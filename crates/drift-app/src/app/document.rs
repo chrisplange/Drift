@@ -8,7 +8,7 @@ use drift_edit::temp_dims::{OpeningEnds, WallEnds};
 pub(crate) const LIVE_PROFILES_S: f64 = 0.1;
 
 /// How many switches the View menu has (see `view_flags`).
-pub(crate) const VIEW_FLAGS: usize = 12;
+pub(crate) const VIEW_FLAGS: usize = 11;
 
 /// What an older file's rules are taken from, said once as it opens.
 pub(crate) const OLDER_RULES: &str =
@@ -241,7 +241,6 @@ impl DriftApp {
             ("gpoints", self.smart_guides.points),
             ("gobjects", self.smart_guides.objects),
             ("thin", self.thin_lines),
-            ("print_anno", self.print_annotations),
             ("status", self.status_colors),
             ("auto", self.drawing.editor.prefs.auto_relations),
             ("merge", self.drawing.editor.prefs.auto_merge),
@@ -383,7 +382,6 @@ impl DriftApp {
                 "gpoints" => self.smart_guides.points = on,
                 "gobjects" => self.smart_guides.objects = on,
                 "thin" => self.thin_lines = on,
-                "print_anno" => self.print_annotations = on,
                 "status" => self.status_colors = on,
                 "auto" => self.drawing.editor.prefs.auto_relations = on,
                 "merge" => self.drawing.editor.prefs.auto_merge = on,
@@ -1282,11 +1280,6 @@ impl DriftApp {
                 self.show_dimensions,
                 "Dimensions and notes shown",
                 "Dimensions and notes hidden (Alt+D shows them)",
-            ),
-            (
-                self.print_annotations,
-                "Annotations at print size for the annotation scale",
-                "Annotations at a fixed size on screen",
             ),
             (
                 self.show_hidden_annotations,

@@ -7,11 +7,14 @@
 //! Items keep the drawing's order within each layer's group, and the groups come in the
 //! order their layers are first drawn: the stacking order on screen, as long as each layer's
 //! items are drawn together (a fill's outline on another layer goes in that layer's group).
+//! On a sheet that isn't enough where views overlap, or paper-coloured patches cover what was
+//! drawn before them: there the layers start again, in new groups of the same names, over the
+//! ones before ([`stretches`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use drift_core::DVec2;
+use drift_core::{Bounds, DVec2};
 use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Item, Pen, Prim, dash_pattern};
 
 fn num(v: f64) -> String {
@@ -93,24 +96,16 @@ pub fn write(d: &Drawing) -> String {
             .and_then(|c| windows.iter().position(|w| *w == c))
             .map_or(0, |k| k + 1)
     };
-    // The layers in the order they are first drawn, each with its items; each is one group.
-    let mut layers: Vec<(&str, Vec<&drift_draft::page::Item>)> = Vec::new();
-    let mut layer_at: HashMap<&str, usize> = HashMap::new();
-    for item in &d.items {
-        let k = *layer_at.entry(item.layer.as_str()).or_insert_with(|| {
-            layers.push((item.layer.as_str(), Vec::new()));
-            layers.len() - 1
-        });
-        layers[k].1.push(item);
-    }
     let mut ids: HashSet<String> = HashSet::new();
-    for (layer, items) in layers {
+    let mut numbered: HashMap<String, usize> = HashMap::new();
+    for (layer, items) in stretches(d).into_iter().flatten() {
         let mut id = layer_id(layer);
         let base = id.clone();
-        let mut n = 1;
+        // (On from the last number that name had.)
+        let n = numbered.entry(base.clone()).or_insert(1);
         while ids.contains(&id) {
             id = format!("{base}_{n}_");
-            n += 1;
+            *n += 1;
         }
         ids.insert(id.clone());
         let name = escape(layer);
@@ -170,6 +165,205 @@ pub fn write(d: &Drawing) -> String {
     }
     out.push_str("</svg>\n");
     out
+}
+
+/// A layer and its items, in the order they are drawn: one group.
+type LayerItems<'a> = (&'a str, Vec<&'a Item>);
+
+/// How many boxes are compared before a stretch is ended whatever they say: starting the
+/// layers again never puts anything out of order, so this only bounds the time.
+const COMPARED: usize = 20_000_000;
+
+/// The layers in the order they are first drawn, each with its items, once for each stretch of
+/// the drawing. A group is written whole, so an item put in a layer's group goes under all the
+/// groups after it, though it is drawn later. On a sheet, a new stretch starts at an item that
+/// would so be hidden by, or fail to hide, something it shouldn't ([`Held::misplaces`]). The
+/// model is always one stretch: a group for each layer.
+fn stretches(d: &Drawing) -> Vec<Vec<LayerItems<'_>>> {
+    let mut out: Vec<Vec<LayerItems>> = Vec::new();
+    let mut layers: Vec<LayerItems> = Vec::new();
+    let mut layer_at: HashMap<&str, usize> = HashMap::new();
+    // What each layer of this stretch has on it, to tell what is over what.
+    let mut held: Vec<Held> = Vec::new();
+    let mut compared = 0;
+    for item in &d.items {
+        let name = item.layer.as_str();
+        if d.sheet.is_some() {
+            let seen = Seen::of(item);
+            if let Some(&k) = layer_at.get(name) {
+                let later = || held.iter().skip(k + 1);
+                compared += later().map(|h| h.work(&seen)).sum::<usize>();
+                if compared > COMPARED || later().any(|h| h.misplaces(&seen)) {
+                    out.push(std::mem::take(&mut layers));
+                    layer_at.clear();
+                    held.clear();
+                    compared = 0;
+                }
+            }
+            let k = layer_at.get(name).copied().unwrap_or(held.len());
+            if k == held.len() {
+                held.push(Held::default());
+            }
+            if let Some(h) = held.get_mut(k) {
+                h.add(seen);
+            }
+        }
+        let k = *layer_at.entry(name).or_insert_with(|| {
+            layers.push((name, Vec::new()));
+            layers.len() - 1
+        });
+        if let Some((_, items)) = layers.get_mut(k) {
+            items.push(item);
+        }
+    }
+    out.push(layers);
+    out
+}
+
+/// How far two things must reach into each other to count (page mm): a crop cuts what it
+/// crosses at the frame's edge, which the view beside it may share.
+const OVERLAP: f64 = 0.01;
+
+/// Whether `a` and `b` share more than an edge. (A line, a box of no height, does when it
+/// runs through the other.)
+fn overlap(a: &Bounds, b: &Bounds) -> bool {
+    a.min.x < b.max.x - OVERLAP
+        && a.max.x > b.min.x + OVERLAP
+        && a.min.y < b.max.y - OVERLAP
+        && a.max.y > b.min.y + OVERLAP
+}
+
+/// What an item hides of what is under it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Covers {
+    Nothing,
+    /// A solid colour. Within a view that is left to its layers' order, as in the model.
+    Solid,
+    /// The paper's: it is there to hide things.
+    Paper,
+}
+
+/// An item as [`stretches`] sees it.
+struct Seen<'a> {
+    item: &'a Item,
+    bounds: Bounds,
+    covers: Covers,
+}
+
+impl<'a> Seen<'a> {
+    fn of(item: &'a Item) -> Self {
+        let mut bounds = match &item.prim {
+            Prim::Text {
+                at,
+                height,
+                angle,
+                align,
+                text,
+                style,
+                font,
+            } => {
+                let width = drift_draft::page::line_width_in(text, *height, *style, font.as_ref());
+                drift_draft::crop::text_box(*at, *height, *angle, *align, width)
+            }
+            _ => item.bounds(),
+        };
+        if let Some(c) = item.clip {
+            bounds = Bounds {
+                min: bounds.min.max(c.min),
+                max: bounds.max.min(c.max),
+            };
+        }
+        let covers = match &item.prim {
+            Prim::Fill { mask: true, .. } => Covers::Paper,
+            Prim::Hatch(h) if h.paper => Covers::Paper,
+            Prim::Fill { .. } => Covers::Solid,
+            Prim::Hatch(h) if h.pattern.is_none() => Covers::Solid,
+            _ => Covers::Nothing,
+        };
+        Self {
+            item,
+            bounds,
+            covers,
+        }
+    }
+
+    /// Whether this hides `other` where it is drawn over it.
+    fn hides(&self, other: &Seen) -> bool {
+        let counts = match self.covers {
+            Covers::Nothing => false,
+            Covers::Solid => self.item.clip.is_none() || other.item.clip.is_none(),
+            Covers::Paper => true,
+        };
+        counts && other.over(&self.bounds)
+    }
+
+    /// Whether it draws anything over `area`. (A frame or a table's lines go round what is
+    /// inside them, not over it.)
+    fn over(&self, area: &Bounds) -> bool {
+        if !overlap(&self.bounds, area) {
+            return false;
+        }
+        let Prim::Polyline { points, closed } = &self.item.prim else {
+            return true;
+        };
+        let last = points.last().filter(|_| *closed);
+        let from = last.into_iter().chain(points);
+        let to = points.iter().skip(usize::from(last.is_none()));
+        from.zip(to).any(|(p, q)| {
+            let side = Bounds {
+                min: p.min(*q),
+                max: p.max(*q),
+            };
+            overlap(&side, area)
+        })
+    }
+}
+
+/// What a layer of a stretch has on it so far.
+#[derive(Default)]
+struct Held<'a> {
+    /// What covers something, and what doesn't.
+    covering: Vec<Seen<'a>>,
+    plain: Vec<Seen<'a>>,
+    /// The windows its items are seen through (a sheet's views), each once.
+    windows: Vec<Bounds>,
+}
+
+impl<'a> Held<'a> {
+    fn add(&mut self, seen: Seen<'a>) {
+        if let Some(c) = seen.item.clip
+            && !self.windows.contains(&c)
+        {
+            self.windows.push(c);
+        }
+        if seen.covers == Covers::Nothing {
+            self.plain.push(seen);
+        } else {
+            self.covering.push(seen);
+        }
+    }
+
+    /// How many boxes [`Self::misplaces`] may compare.
+    fn work(&self, seen: &Seen) -> usize {
+        let plain = if seen.covers == Covers::Nothing {
+            0
+        } else {
+            self.plain.len()
+        };
+        self.covering.len() + plain
+    }
+
+    /// Whether `seen`, drawn after all of these, may not be written under them: it is in
+    /// another view that overlaps theirs, it covers one of them, or one of them would cover it.
+    fn misplaces(&self, seen: &Seen) -> bool {
+        let views = seen
+            .item
+            .clip
+            .is_some_and(|c| self.windows.iter().any(|w| *w != c && overlap(w, &c)));
+        views
+            || (self.covering.iter()).any(|held| held.hides(seen) || seen.hides(held))
+            || seen.covers != Covers::Nothing && self.plain.iter().any(|held| seen.hides(held))
+    }
 }
 
 /// A layer's name as an XML id, escaped as Illustrator escapes them: spaces as `_`, other
@@ -826,6 +1020,216 @@ pub(crate) mod tests {
             crate::pdf::write(&[d], "Ellipses"),
         )
         .unwrap();
+    }
+
+    /// A box's corners, round from the lowest left.
+    fn corners(b: Bounds) -> [DVec2; 4] {
+        [
+            b.min,
+            DVec2::new(b.max.x, b.min.y),
+            b.max,
+            DVec2::new(b.min.x, b.max.y),
+        ]
+    }
+
+    /// `b` filled; with `mask`, in the paper's colour, as a framed view on a sheet starts.
+    fn filled(b: Bounds, mask: bool) -> Prim {
+        let c = corners(b);
+        Prim::Fill {
+            rings: vec![c.to_vec()],
+            triangles: vec![[c[0], c[1], c[2]], [c[0], c[2], c[3]]],
+            mask,
+        }
+    }
+
+    fn patch(b: Bounds) -> Prim {
+        filled(b, true)
+    }
+
+    /// A sheet of views, each its paper (if `paper`), a line on "Walls" and one on "Doors"
+    /// across its frame, then its border: what the page draws, and in that order.
+    fn sheet_of(frames: &[Bounds], paper: bool) -> Drawing {
+        let mut d = Drawing::new(DVec2::new(200.0, 100.0));
+        d.sheet = Some(drift_draft::page::PageName {
+            label: "1".into(),
+            title: "Sheet 1".into(),
+        });
+        let pen = Pen::new(0.25);
+        for f in frames {
+            if paper {
+                d.push("Frame", Pen::new(0.0), patch(*f));
+            }
+            for (layer, y) in [("Walls", 5.0), ("Doors", 10.0)] {
+                let (a, b) = (f.min.x, f.max.x);
+                d.line(
+                    layer,
+                    pen,
+                    DVec2::new(a, f.min.y + y),
+                    DVec2::new(b, f.min.y + y),
+                );
+                d.items.last_mut().unwrap().clip = Some(*f);
+            }
+        }
+        for f in frames {
+            d.push(
+                "Frame",
+                pen,
+                Prim::Polyline {
+                    points: corners(*f).to_vec(),
+                    closed: true,
+                },
+            );
+        }
+        d
+    }
+
+    fn frame(x: f64, y: f64) -> Bounds {
+        Bounds {
+            min: DVec2::new(x, y),
+            max: DVec2::new(x + 60.0, y + 40.0),
+        }
+    }
+
+    /// The layers' groups, by name, in the order they are written.
+    fn groups(svg: &str) -> Vec<&str> {
+        let label = r#"inkscape:label=""#;
+        let names = svg.split(label).skip(1);
+        names.map(|s| s.split('"').next().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_view_over_another_hides_it() {
+        let svg = write(&sheet_of(&[frame(10.0, 10.0), frame(40.0, 12.0)], true));
+        // The second view's paper after all of the first, and its own lines after that.
+        let at = |needle: &str| {
+            svg.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {svg}"))
+        };
+        let first = at(r#"d="M 10 80 L 70 80""#);
+        let paper = at(r#"d="M40 88 L100 88"#);
+        let second = at(r#"d="M 40 78 L 100 78""#);
+        assert!(first < paper && paper < second, "{svg}");
+        assert_eq!(
+            groups(&svg),
+            ["Frame", "Walls", "Doors", "Frame", "Walls", "Doors"]
+        );
+        // The groups' ids differ, and they are read back as the layers they are.
+        let mut ids: Vec<&str> = svg.split("<g id=\"").skip(1).collect();
+        ids.iter_mut()
+            .for_each(|s| *s = s.split('"').next().unwrap());
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+        let art = crate::svg_import::read(&svg, "sheet").unwrap();
+        assert_eq!(art.layers, ["Frame", "Walls", "Doors"]);
+    }
+
+    #[test]
+    fn a_see_through_view_is_over_the_one_under_it() {
+        let svg = write(&sheet_of(&[frame(10.0, 10.0), frame(40.0, 20.0)], false));
+        let doors = svg.find(r#"d="M 10 80 L 70 80""#).unwrap();
+        let walls = svg.find(r#"d="M 40 75 L 100 75""#).unwrap();
+        assert!(doors < walls, "{svg}");
+    }
+
+    #[test]
+    fn views_apart_keep_a_group_per_layer() {
+        // Side by side with a shared edge, which their lines run to, and well apart; their borders go round what is in
+        // them, so they start nothing new either.
+        for x in [70.0, 100.0] {
+            let svg = write(&sheet_of(&[frame(10.0, 10.0), frame(x, 10.0)], true));
+            assert_eq!(groups(&svg), ["Frame", "Walls", "Doors"], "{x}: {svg}");
+        }
+        // The model is a group per layer whatever covers what.
+        let mut model = sheet_of(&[frame(10.0, 10.0), frame(40.0, 20.0)], true);
+        model.sheet = None;
+        assert_eq!(groups(&write(&model)), ["Frame", "Walls", "Doors"]);
+    }
+
+    #[test]
+    fn a_patch_hides_only_what_was_drawn_before_it() {
+        // A note's paper on a layer already written, over a line on a later one; then a line
+        // over the note, on the first layer.
+        let mut d = sheet_of(&[], true);
+        let pen = Pen::new(0.25);
+        let v = DVec2::new;
+        d.line("Notes", pen, v(150.0, 5.0), v(160.0, 5.0));
+        d.line("Walls", pen, v(10.0, 50.0), v(90.0, 50.0));
+        d.push(
+            "Notes",
+            Pen::new(0.0),
+            patch(Bounds {
+                min: v(20.0, 45.0),
+                max: v(40.0, 55.0),
+            }),
+        );
+        d.line("Walls", pen, v(30.0, 40.0), v(30.0, 60.0));
+        let svg = write(&d);
+        assert_eq!(groups(&svg), ["Notes", "Walls", "Notes", "Walls"], "{svg}");
+        let line = svg.find(r#"d="M 10 50 L 90 50""#).unwrap();
+        let paper = svg.find(r#"d="M20 55 L40 55"#).unwrap();
+        let over = svg.find(r#"d="M 30 60 L 30 40""#).unwrap();
+        assert!(line < paper && paper < over, "{svg}");
+    }
+
+    #[test]
+    fn a_views_fill_does_not_cover_the_sheets_marks_on_it() {
+        // A framed view filled on "Floor", then a callout's ring on its frame's layer.
+        let mut d = sheet_of(&[], true);
+        let f = frame(10.0, 10.0);
+        d.push("Frame", Pen::new(0.0), patch(f));
+        d.push(
+            "Floor",
+            Pen::new(0.0).with_color(drift_core::Rgb([200, 200, 200])),
+            filled(f, false),
+        );
+        d.items.last_mut().unwrap().clip = Some(f);
+        d.push(
+            "Frame",
+            Pen::new(0.25),
+            Prim::Circle {
+                center: DVec2::new(40.0, 30.0),
+                radius: 5.0,
+            },
+        );
+        let svg = write(&d);
+        assert!(svg.find("#c8c8c8") < svg.find("<circle"), "{svg}");
+        // Lines of the view itself keep to their layers, as in the model.
+        d.items.last_mut().unwrap().clip = Some(f);
+        assert_eq!(groups(&write(&d)), ["Frame", "Floor"]);
+    }
+
+    #[test]
+    fn turned_text_is_hidden_where_it_is() {
+        // Text running up under a patch, from below it.
+        let mut d = sheet_of(&[], true);
+        d.line(
+            "Notes",
+            Pen::new(0.25),
+            DVec2::new(150.0, 5.0),
+            DVec2::new(160.0, 5.0),
+        );
+        d.push(
+            "Text",
+            Pen::new(0.25),
+            Prim::Text {
+                at: DVec2::new(30.0, 10.0),
+                height: 3.0,
+                angle: std::f64::consts::FRAC_PI_2,
+                align: Align::Left,
+                text: "A long line of text".into(),
+                style: Default::default(),
+                font: None,
+            },
+        );
+        d.push(
+            "Notes",
+            Pen::new(0.0),
+            patch(Bounds {
+                min: DVec2::new(20.0, 20.0),
+                max: DVec2::new(40.0, 60.0),
+            }),
+        );
+        let svg = write(&d);
+        assert_eq!(groups(&svg), ["Notes", "Text", "Notes"], "{svg}");
     }
 
     #[test]

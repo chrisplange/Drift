@@ -5,6 +5,7 @@ use super::picking::{
     Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, target_at,
 };
 use super::*;
+use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
 use crate::picks::{BoxMode, toggle_each};
 use drift_geom::SelectArea;
@@ -102,6 +103,8 @@ pub(super) struct Grab {
     pub(super) slides: Vec<crate::openings::Slide>,
     /// Copies of blocks moving too (as they were when the move began).
     pub(super) instances: Vec<(drift_core::InstanceId, drift_core::Instance)>,
+    /// The arrays moving whole (as they were when the move began).
+    pub(super) arrays: Vec<crate::arrays::MovingArray>,
     /// The picked sketch text and annotations moving too, as they were.
     pub(super) riders: crate::picks::Riders,
     /// A picked area or hatch moving: it lets go of curves that aren't moving with it
@@ -151,6 +154,7 @@ impl Grab {
             applied: DVec2::ZERO,
             slides: Vec::new(),
             instances: Vec::new(),
+            arrays: Vec::new(),
             riders: Default::default(),
             detach: false,
             by_mouse: None,
@@ -173,9 +177,11 @@ impl Grab {
         let moved = ed.movable_ids(picks);
         let ids = moved.ids;
         let points = ed.doc.defining_points(ids.iter().copied());
+        let instances = ed.picked_instances();
         Self {
             slides: slides_of(ed, &moved.slides),
-            instances: ed.picked_instances(),
+            arrays: ed.arrays_moving(&ids, &instances),
+            instances,
             riders: ed.riders(),
             by_mouse: Some(MouseMove { point }),
             units: Some(ed.doc.units()),
@@ -285,6 +291,7 @@ impl Grab {
         if self.ids.is_empty() || ed.drag(&self.ids, step, &self.dragged()) {
             ed.slide_openings(&self.slides, offset);
             ed.move_instances(&self.instances, offset);
+            ed.place_arrays(&self.arrays, ArrayMotion::Move(offset));
             ed.place_riders(&self.riders, &|p| p + offset);
             self.applied = offset;
             ed.region_motion = Some(crate::editor::RegionMotion::Move(offset));
@@ -744,6 +751,7 @@ impl SelectTool {
         }
         let slides = slides_of(ed, &moved.slides);
         let ids = moved.ids;
+        let arrays = ed.arrays_moving(&ids, &instances);
         let area = region.is_some() || (!picked_geometry && !ed.selected_fills.is_empty());
         ed.doc.begin();
         if area {
@@ -753,6 +761,7 @@ impl SelectTool {
         self.grab = Some(Grab {
             slides,
             instances,
+            arrays,
             riders,
             detach: area,
             ..Grab::new(ids, points, base, p.raw)
@@ -863,6 +872,7 @@ impl SelectTool {
             ed.move_instances(&grab.instances, offset);
             if ed.land_whole_move(&grab.ids, offset, &grab.dragged()) {
                 ed.slide_openings(&grab.slides, offset);
+                ed.place_arrays(&grab.arrays, ArrayMotion::Move(offset));
                 ed.place_riders(&grab.riders, &|p| p + offset);
                 ed.commit("Move");
                 return;
@@ -896,6 +906,7 @@ impl SelectTool {
             }
         }
         ed.slide_openings(&grab.slides, offset);
+        ed.place_arrays(&grab.arrays, ArrayMotion::Move(offset));
         // After the geometry, so notes land where they're taken whatever their leaders did.
         ed.place_riders(&grab.riders, &|p| p + offset);
         ed.commit("Move");

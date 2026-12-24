@@ -76,7 +76,7 @@ pub fn source_extent(doc: &Document, a: &Array, along: DVec2) -> f64 {
 }
 
 /// The middle of the box round the array's source.
-fn middle(doc: &Document, a: &Array) -> Option<DVec2> {
+pub fn middle(doc: &Document, a: &Array) -> Option<DVec2> {
     let mut shapes = source_shapes(doc, a).into_iter().map(|s| s.bounds());
     let first = shapes.next()?;
     let (min, max) = shapes.fold((first.min, first.max), |(lo, hi), b| {
@@ -143,9 +143,9 @@ fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Re
     let places: Vec<u32> = (1..steps.count).filter(|k| !a.skip.contains(k)).collect();
     let old = std::mem::take(&mut a.made);
     let mut new = ArrayMade::default();
-    write_curves(doc, &a, &steps, &places, &old, &mut new, report);
+    let moved = write_curves(doc, &a, &steps, &places, &old, &mut new, report);
     write_blocks(doc, &a, &steps, &places, &old, &mut new, report);
-    write_fills(doc, &a, &steps, &places, &old, &mut new);
+    write_fills(doc, &a, &steps, &places, &old, &mut new, &moved);
 
     // 2. The record first (so the prune step sees the copies that are there), then what has
     // gone.
@@ -201,6 +201,7 @@ impl Gone {
     }
 }
 
+/// The curves at each place; the places where one moved or is new.
 fn write_curves(
     doc: &mut Document,
     a: &Array,
@@ -209,13 +210,15 @@ fn write_curves(
     old: &ArrayMade,
     new: &mut ArrayMade,
     report: &mut Report,
-) {
+) -> BTreeSet<u32> {
+    let mut moved = BTreeSet::new();
     let points: Vec<(EntityId, DVec2)> = doc
         .defining_points(a.source.iter().copied())
         .into_iter()
         .filter_map(|p| Some((p, doc.point(p).ok()?)))
         .collect();
     for &k in places {
+        let before = (report.rebuilt, report.created);
         for &(p, at) in &points {
             let at = steps.point(k, at);
             let made = match old.points.get(&(k, p)).filter(|q| doc.contains(**q)) {
@@ -269,7 +272,11 @@ fn write_curves(
             doc.copy_look(of, made);
             new.curves.insert((k, of), made);
         }
+        if before != (report.rebuilt, report.created) {
+            moved.insert(k);
+        }
     }
+    moved
 }
 
 /// `kind` on the points `to` gives for its own.
@@ -401,6 +408,7 @@ fn write_fills(
     places: &[u32],
     old: &ArrayMade,
     new: &mut ArrayMade,
+    moved: &BTreeSet<u32>,
 ) {
     if a.source.is_empty() {
         return;
@@ -454,6 +462,23 @@ fn write_fills(
                 Some(p) => new.paths.get(&(k, p)).copied(),
                 None => kept.and_then(|g| doc.fill(g)?.path),
             };
+            // (Where nothing moved, a copy's fill has settled in its area, its hatch where the
+            // area took it: what is within rounding of that, and its seed, stay.)
+            if !moved.contains(&k)
+                && let Some(had) = kept.and_then(|g| doc.fill(g))
+            {
+                want.seed = had.seed;
+                if let (FillKind::Hatch(h), FillKind::Hatch(was)) = (&mut want.kind, &had.kind) {
+                    let near = tolerance::same(h.origin.abs().max_element()).max(1e-9);
+                    if h.origin.distance(was.origin) <= near {
+                        h.origin = was.origin;
+                    }
+                    let turn = (h.angle - was.angle).rem_euclid(360.0);
+                    if turn.min(360.0 - turn) <= 1e-7 {
+                        h.angle = was.angle;
+                    }
+                }
+            }
             let made = kept.unwrap_or_else(|| doc.add_fill(want.clone()));
             // (On the source's layer, at its height there.)
             doc.set_fill(made, want);

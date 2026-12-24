@@ -19,6 +19,22 @@ use crate::editor::{EditError, Editor};
 pub(crate) const FOLLOWS: &str =
     "An array's copies follow their source: edit the source, or Detach the array";
 
+/// An array being moved or turned whole, as it was when that began.
+#[derive(Clone, Debug)]
+pub struct MovingArray {
+    id: ArrayId,
+    layout: ArrayLayout,
+    /// The middle of its source.
+    middle: DVec2,
+}
+
+/// How arrays are moved whole.
+#[derive(Clone, Copy, Debug)]
+pub enum ArrayMotion {
+    Move(DVec2),
+    Turn { pivot: DVec2, degrees: f64 },
+}
+
 /// What the pointer sets of an array on the canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanvasSet {
@@ -68,6 +84,33 @@ impl Editor {
             .arrays()
             .find(|(_, a)| a.source.contains(&id))
             .map(|(id, _)| id)
+    }
+
+    /// Whether `id` only follows something else, an offset's source or an array's: what a trim
+    /// or an extend meets there isn't joined to it, nor held on it.
+    pub(crate) fn only_follows(&self, id: EntityId) -> bool {
+        self.offset_of(id).is_some() || self.array_of(id).is_some()
+    }
+
+    /// Why shapes made of `ids` can't be used up (combined, made a block): an array follows
+    /// one, or made one.
+    pub(crate) fn array_in_the_way(
+        &self,
+        ids: impl IntoIterator<Item = EntityId>,
+    ) -> Option<&'static str> {
+        if !self.doc.has_arrays() {
+            return None;
+        }
+        let owners = self.wall_owners();
+        ids.into_iter().find_map(|c| {
+            if owners.array(c).is_some() {
+                Some("An array's copies follow their source: detach the array first")
+            } else if self.array_from(c).is_some() {
+                Some("An array follows a picked shape: detach the array first")
+            } else {
+                None
+            }
+        })
     }
 
     /// The curves picking an array selects: every copy's.
@@ -160,7 +203,7 @@ impl Editor {
             .arrays_touched_in_transaction()
             .into_iter()
             .collect();
-        let others = self.doc.any_copy_or_fill_touched_in_transaction();
+        let (copies, fills) = self.doc.copies_and_fills_touched_in_transaction();
         let hit = |id: &EntityId| {
             touched.contains(id)
                 || self
@@ -169,37 +212,33 @@ impl Editor {
                     .is_some_and(|e| e.kind.points().any(|p| touched.contains(&p)))
         };
         let mut which = BTreeSet::new();
+        // (Moved or changed by themselves, copies go back where their source puts them.)
+        let mut own = BTreeSet::new();
         for (id, a) in self.doc.arrays() {
             // (A block copy's size, for a clear gap, changes with its block.)
             let sized =
                 !a.blocks.is_empty() && matches!(a.layout, ArrayLayout::Linear { clear: true, .. });
-            if others
-                || sized
+            let source = sized
                 || records.contains(&id)
                 || a.source.iter().any(hit)
-                || a.made.entities().any(|e| touched.contains(&e))
-            {
+                || a.blocks.iter().any(|i| copies.contains(i))
+                || (!fills.is_empty()
+                    && (a.made.fills.keys().any(|(_, f)| fills.contains(f))
+                        || fills.iter().any(|f| self.fills_source(*f, a))));
+            let made = a.made.entities().any(|e| touched.contains(&e))
+                || a.made.blocks.values().any(|i| copies.contains(i))
+                || a.made.fills.values().any(|f| fills.contains(f));
+            if source {
                 which.insert(id);
+            } else if made {
+                own.insert(id);
             }
         }
-        if which.is_empty() {
+        if which.is_empty() && own.is_empty() {
             return false;
         }
-        // (Moved or changed by themselves, copies go back where their source puts them.)
-        let own: BTreeSet<ArrayId> = which
-            .iter()
-            .copied()
-            .filter(|id| {
-                !records.contains(id)
-                    && self.doc.array(*id).is_some_and(|a| {
-                        !a.source.iter().any(hit)
-                            && !(a.blocks.iter()).any(|i| self.doc.instance_touched(*i))
-                    })
-            })
-            .collect();
         for &id in &which {
             self.adopt_pieces(id, &touched);
-            self.carry_array(id);
         }
         if drift_geom::arrays::regenerate_some(&mut self.doc, &own).rebuilt > 0 {
             self.out.notice.get_or_insert_with(|| FOLLOWS.into());
@@ -211,6 +250,13 @@ impl Editor {
             self.out.notice = Some(n.clone());
         }
         true
+    }
+
+    /// Whether fill `f` fills an area of the array's source.
+    fn fills_source(&self, f: drift_core::FillId, a: &Array) -> bool {
+        (self.doc.fill(f)).is_some_and(|f| {
+            !f.boundary.is_empty() && f.boundary.iter().all(|c| a.source.contains(c))
+        })
     }
 
     /// An edit that cut or rounded curves of an array's source gives it the curves that took
@@ -241,32 +287,45 @@ impl Editor {
                 }
             }
         }
-        // The ends of the curves that were cut: as they were, and as they are now.
-        let mut ends: HashSet<EntityId> = HashSet::new();
+        // Of the curves that were cut: every end they had or have (`known`), the ends they
+        // gave up (`lost`: a split line's far end is its other half's now), and the centers of
+        // the round ones, which their pieces keep.
+        let mut known: HashSet<EntityId> = HashSet::new();
+        let mut lost: HashSet<EntityId> = HashSet::new();
+        let mut centers: HashSet<EntityId> = HashSet::new();
         for c in a.source.iter().filter(|c| touched.contains(c)) {
-            let was = self.doc.entity_before_transaction(*c);
-            let now = self.doc.get(*c).copied();
-            let (Some(was), true) = (was, was.map(|e| e.kind) != now.map(|e| e.kind)) else {
+            let was = self.doc.entity_before_transaction(*c).map(|e| e.kind);
+            let now = self.doc.get(*c).map(|e| e.kind);
+            let (Some(was), true) = (was, was != now) else {
                 continue;
             };
-            ends.extend(was.kind.points());
-            ends.extend(now.iter().flat_map(|e| e.kind.points()));
+            let ends = was.ends().into_iter().flatten();
+            let kept: Vec<EntityId> = now.and_then(|k| k.ends()).into_iter().flatten().collect();
+            lost.extend(ends.filter(|p| !kept.contains(p)));
+            known.extend(kept);
+            centers.extend(center(&was));
         }
-        if !ends.is_empty() {
-            let mut fresh: Vec<EntityId> = self
+        if !(known.is_empty() && lost.is_empty() && centers.is_empty()) {
+            let alive = source.iter().filter_map(|c| self.doc.get(*c));
+            known.extend(alive.filter_map(|e| e.kind.ends()).flatten());
+            // (One that joins the source at one new end only, as the arc of a corner rounded
+            // with a line outside it does, isn't a piece of it.)
+            let mut fresh: Vec<(EntityId, drift_core::EntityKind)> = self
                 .doc
                 .created_in_transaction()
                 .into_iter()
                 .filter(|c| !source.contains(c) && !self.is_made(*c))
-                .filter(|c| self.doc.get(*c).is_some_and(|e| !e.kind.is_point()))
+                .filter_map(|c| Some((c, self.doc.get(c)?.kind)))
                 .collect();
-            while let Some(at) = fresh.iter().position(|c| {
-                self.doc
-                    .get(*c)
-                    .is_some_and(|e| e.kind.points().any(|p| ends.contains(&p)))
+            while let Some(at) = fresh.iter().position(|(_, k)| {
+                let ends = k.ends();
+                center(k).is_some_and(|c| centers.contains(&c))
+                    || ends.is_some_and(|e| {
+                        e.iter().any(|p| lost.contains(p)) || e.iter().all(|p| known.contains(p))
+                    })
             }) {
-                let c = fresh.swap_remove(at);
-                ends.extend(self.doc.get(c).iter().flat_map(|e| e.kind.points()));
+                let (c, k) = fresh.swap_remove(at);
+                known.extend(k.ends().into_iter().flatten());
                 source.push(c);
             }
         }
@@ -279,62 +338,88 @@ impl Editor {
         }
     }
 
-    /// An array moved or turned whole (its copies picked with its source) takes its row's
-    /// direction, or its center, along. Worked out from the record as the transaction found
-    /// it, so it can run after every step of a drag.
-    fn carry_array(&mut self, id: ArrayId) {
-        let Some(was) = self.doc.array_before_transaction(id) else {
-            return;
-        };
-        let picked = was.made.curves.values().any(|c| self.selection.contains(c))
-            || (was.made.blocks.values()).any(|i| self.selected_instances.contains(i));
-        let motion = if !picked {
-            None
-        } else if was.source.is_empty() {
-            was.blocks
-                .first()
-                .and_then(|i| self.doc.instance_motion_in_transaction(*i))
-        } else {
-            self.outline_motion(&was.source)
-        };
-        let Some((pivot, turn, shift)) = motion else {
-            return;
-        };
-        let Some(mut a) = self.doc.array(id).cloned() else {
-            return;
-        };
-        let degrees = turn.to_degrees();
-        let set = |a: &mut drift_core::Amount, was: &drift_core::Amount, to: f64| {
-            // (A value the move left alone keeps its expression.)
-            *a = if (to - was.value).abs() <= 1e-9 * was.value.abs().max(1.0) {
-                was.clone()
-            } else {
-                to.into()
-            };
-        };
-        match (&mut a.layout, &was.layout) {
-            (
-                ArrayLayout::Linear { direction, .. },
-                ArrayLayout::Linear {
-                    direction: from, ..
-                },
-            ) => {
-                let to = ((from.value + degrees) * 1e9).round() / 1e9;
-                set(
-                    direction,
-                    from,
-                    if degrees == 0.0 { from.value } else { to },
-                );
-            }
-            (ArrayLayout::Circular { center, .. }, ArrayLayout::Circular { center: from, .. }) => {
-                let c = DVec2::new(from[0].value, from[1].value);
-                let to = pivot + drift_core::blocks::exact_rotor(degrees).rotate(c - pivot) + shift;
-                set(&mut center[0], &from[0], to.x);
-                set(&mut center[1], &from[1], to.y);
-            }
-            _ => return,
+    /// The arrays that move whole when the curves `ids` and block copies `instances` do: all of
+    /// their source is among them, and their copies are picked with it. Taken as a move or
+    /// turn begins, for [`place_arrays`](Self::place_arrays).
+    pub fn arrays_moving(
+        &self,
+        ids: &[EntityId],
+        instances: &[(InstanceId, drift_core::Instance)],
+    ) -> Vec<MovingArray> {
+        if !self.doc.has_arrays() {
+            return Vec::new();
         }
-        let _ = self.doc.set_array(id, a);
+        let ids: HashSet<EntityId> = ids.iter().copied().collect();
+        self.doc
+            .arrays()
+            .filter(|(_, a)| {
+                a.source.iter().all(|c| ids.contains(c))
+                    && (a.blocks.iter()).all(|b| instances.iter().any(|(i, _)| i == b))
+                    && (a.made.curves.values().any(|c| self.selection.contains(c))
+                        || (a.made.blocks.values()).any(|i| self.selected_instances.contains(i)))
+            })
+            .filter_map(|(id, a)| {
+                Some(MovingArray {
+                    id,
+                    layout: a.layout.clone(),
+                    middle: drift_geom::arrays::middle(&self.doc, a)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Take the arrays of a move or turn in progress (`moving`, as they were when it began)
+    /// along by `motion`, the whole way so far: a row's direction and a ring's center. The
+    /// copies then follow, those of block copies too, which a drag moves after its curves.
+    /// Call inside the open transaction, after the curves and block copies are where they go.
+    pub fn place_arrays(&mut self, moving: &[MovingArray], motion: ArrayMotion) {
+        if !self.doc.has_arrays() {
+            return;
+        }
+        for was in moving {
+            let Some(mut a) = self.doc.array(was.id).cloned() else {
+                continue;
+            };
+            a.layout = was.layout.clone();
+            // (A move its relations held back takes the center only as far as the source went.)
+            let motion = match motion {
+                ArrayMotion::Move(d) => {
+                    let went = drift_geom::arrays::middle(&self.doc, &a).map(|m| m - was.middle);
+                    ArrayMotion::Move(went.filter(|w| w.distance(d) > 1e-6).unwrap_or(d))
+                }
+                turn => turn,
+            };
+            match (&mut a.layout, motion) {
+                (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
+                    if degrees != 0.0 =>
+                {
+                    *direction = (((direction.value + degrees) * 1e9).round() / 1e9).into();
+                }
+                (ArrayLayout::Linear { .. }, _) => {}
+                (ArrayLayout::Circular { center, .. }, motion) => {
+                    let c = DVec2::new(center[0].value, center[1].value);
+                    let to = match motion {
+                        ArrayMotion::Move(d) => c + d,
+                        ArrayMotion::Turn { pivot, degrees } => {
+                            pivot + drift_core::blocks::exact_rotor(degrees).rotate(c - pivot)
+                        }
+                    };
+                    // (A coordinate that stays keeps its expression.)
+                    for (v, to) in center.iter_mut().zip(to.to_array()) {
+                        if (to - v.value).abs() > 1e-9 {
+                            *v = to.into();
+                        }
+                    }
+                }
+            }
+            let _ = self.doc.set_array(was.id, a);
+        }
+        let before = self.doc.revision();
+        self.follow_arrays();
+        if self.doc.revision() != before {
+            self.index
+                .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());
+        }
     }
 
     /// On opening a file: every array made again, so what an older build edited outside it is
@@ -562,9 +647,7 @@ impl Editor {
                     0.0
                 };
                 let reach = match (typed, set) {
-                    (Some(v), CanvasSet::Spacing) if !matches!(sizing, Sizing::Fill { .. }) => {
-                        v + own
-                    }
+                    (Some(v), CanvasSet::Spacing) => v + own,
                     (Some(v), _) => v,
                     (None, _) => way.length(),
                 };
@@ -573,6 +656,8 @@ impl Editor {
                         *spacing = (reach / gaps - own).into();
                     }
                     (Sizing::Spacing { spacing, .. }, _) => *spacing = (reach - own).into(),
+                    // (The length stays: as many as it now takes.)
+                    (Sizing::Fill { most, .. }, CanvasSet::Spacing) => *most = (reach - own).into(),
                     (Sizing::Length { length, .. }, CanvasSet::Spacing) => {
                         *length = (reach * gaps).into();
                     }
@@ -670,6 +755,18 @@ impl Editor {
             self.selected_region = None;
         }
         ok
+    }
+}
+
+/// The center of a round curve.
+fn center(k: &drift_core::EntityKind) -> Option<EntityId> {
+    use drift_core::EntityKind as K;
+    match k {
+        K::Circle { center, .. }
+        | K::Arc { center, .. }
+        | K::Ellipse { center, .. }
+        | K::EllipseArc { center, .. } => Some(*center),
+        _ => None,
     }
 }
 

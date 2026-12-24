@@ -2628,7 +2628,7 @@ impl Editor {
     /// How `curves` were moved as one in the open transaction: turned by an angle (radians)
     /// about a pivot, then shifted. None if they didn't move, or didn't move rigidly (or
     /// were reshaped or made in it).
-    pub(crate) fn outline_motion(&self, curves: &[EntityId]) -> Option<(DVec2, f64, DVec2)> {
+    fn outline_motion(&self, curves: &[EntityId]) -> Option<(DVec2, f64, DVec2)> {
         let position = |e: Option<drift_core::Entity>| match e?.kind {
             drift_core::EntityKind::Point(p) => Some(p),
             _ => None,

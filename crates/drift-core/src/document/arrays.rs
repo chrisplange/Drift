@@ -91,35 +91,23 @@ impl Document {
         }
     }
 
-    /// Whether the open transaction touched any block copy or fill.
-    pub fn any_copy_or_fill_touched_in_transaction(&self) -> bool {
-        self.journal.as_ref().is_some_and(|j| {
-            j.keys()
-                .any(|k| matches!(k, Key::Instance(_) | Key::Fill(_)))
-        })
-    }
-
-    /// Whether the open transaction touched block copy `id`.
-    pub fn instance_touched(&self, id: InstanceId) -> bool {
-        self.journal
-            .as_ref()
-            .is_some_and(|j| j.contains_key(&Key::Instance(id)))
-    }
-
-    /// How a block copy was moved in the open transaction: turned by an angle (radians) about
-    /// a pivot, then shifted. None if it wasn't, or was scaled, mirrored or made in it.
-    pub fn instance_motion_in_transaction(&self, id: InstanceId) -> Option<(DVec2, f64, DVec2)> {
-        let was = match self.journal.as_ref()?.get(&Key::Instance(id)) {
-            Some(Some(Record::Instance(i))) => *i,
-            _ => return None,
-        };
-        let now = *self.instances.get(&id)?;
-        let moved = (was.at, was.angle) != (now.at, now.angle);
-        (moved && (was.scale, was.mirror) == (now.scale, now.mirror)).then_some((
-            was.at,
-            (now.angle - was.angle).to_radians(),
-            now.at - was.at,
-        ))
+    /// The block copies and fills the open transaction touched.
+    pub fn copies_and_fills_touched_in_transaction(
+        &self,
+    ) -> (BTreeSet<InstanceId>, BTreeSet<FillId>) {
+        let (mut copies, mut fills) = (BTreeSet::new(), BTreeSet::new());
+        for k in self.journal.iter().flat_map(|j| j.keys()) {
+            match k {
+                Key::Instance(i) => {
+                    copies.insert(*i);
+                }
+                Key::Fill(f) => {
+                    fills.insert(*f);
+                }
+                _ => {}
+            }
+        }
+        (copies, fills)
     }
 
     /// Take out the arrays with nothing left to copy, or whose copies were deleted: see

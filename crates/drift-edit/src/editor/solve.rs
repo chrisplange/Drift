@@ -1336,6 +1336,7 @@ impl Editor {
         {
             return Some(false);
         }
+        let arrays = self.arrays_moving(&ids, &instances);
         self.doc.begin();
         self.move_instances(&instances, delta);
         if !ids.is_empty() {
@@ -1358,6 +1359,7 @@ impl Editor {
             self.sync();
             return Some(false);
         }
+        self.place_arrays(&arrays, crate::arrays::ArrayMotion::Move(delta));
         self.place_riders(&riders, &|p| p + delta);
         if let Some(seed) = &mut self.selected_region {
             *seed += delta;

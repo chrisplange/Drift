@@ -406,6 +406,9 @@ impl Editor {
         if ids.is_empty() || bounds.is_empty() {
             return Err("Select the geometry to make into a block".into());
         }
+        if let Some(why) = self.array_in_the_way(ids.iter().copied()) {
+            return Err(why.into());
+        }
         let name = name.trim();
         let name = if name.is_empty() {
             format!("Block {}", self.doc.blocks().count() + 1)

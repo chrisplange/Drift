@@ -42,9 +42,21 @@ pub(super) fn move_point(s: &mut Session, a: &Value) -> Res {
     Ok(json!({ "point": args::id(p), "at": args::pt(s.editor.doc.point(p).unwrap_or_default()) }))
 }
 
+/// The arrays whose source and copies are among `ids`: they move whole.
+fn arrays_among(
+    ed: &mut drift_edit::editor::Editor,
+    ids: &[EntityId],
+) -> Vec<drift_edit::arrays::MovingArray> {
+    let picked = std::mem::replace(&mut ed.selection, ids.iter().copied().collect());
+    let arrays = ed.arrays_moving(ids, &[]);
+    ed.selection = picked;
+    arrays
+}
+
 /// Move `ids` by `delta`, their constraints pulling what's attached.
 fn shift(s: &mut Session, ids: &[EntityId], delta: DVec2) -> Result<(), String> {
     let ed = &mut s.editor;
+    let arrays = arrays_among(ed, ids);
     ed.doc.begin();
     let dragged: Vec<Param> = ed
         .doc
@@ -60,6 +72,7 @@ fn shift(s: &mut Session, ids: &[EntityId], delta: DVec2) -> Result<(), String> 
             "its relations and dimensions hold it in place (remove or change them first)".into(),
         );
     }
+    ed.place_arrays(&arrays, drift_edit::arrays::ArrayMotion::Move(delta));
     if !ed.commit("Move") {
         return Err(ed.out.notice.take().unwrap_or("the move conflicts".into()));
     }
@@ -105,6 +118,7 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
                 None => ed.bounds_of(&ids).ok_or("nothing to rotate")?.center(),
             };
             let points: BTreeSet<EntityId> = ed.doc.defining_points(ids.iter().copied());
+            let arrays = arrays_among(ed, &ids);
             ed.doc.begin();
             let (ok, removed) = ed.rotate_geometry(&ids, &points, about, degrees);
             if !ok {
@@ -112,6 +126,11 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
                 ed.sync();
                 return Err("its constraints don't allow it to turn".into());
             }
+            let pivot = about;
+            ed.place_arrays(
+                &arrays,
+                drift_edit::arrays::ArrayMotion::Turn { pivot, degrees },
+            );
             if drift_edit::editor::is_quarter_turn(degrees) {
                 ed.restore_after_rotation(&removed, degrees);
             } else if !removed.is_empty() {

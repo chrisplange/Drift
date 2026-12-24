@@ -377,6 +377,9 @@ impl Editor {
                 "A wall can't be combined: its lines follow it. Explode it first",
             ));
         }
+        if let Some(why) = self.array_in_the_way(picked.iter().copied()) {
+            return Err(refused(why));
+        }
         if !offsets.is_empty() {
             return Err(refused(
                 "An offset can't be combined: its curves follow their source. Detach it first",
@@ -1138,6 +1141,9 @@ impl Replacing {
             .any(|(_, o)| o.source.iter().any(|c| curves.contains(c)))
         {
             return Err("An offset follows a picked shape: detach the offset first".into());
+        }
+        if let Some(why) = ed.array_in_the_way(curves.iter().copied()) {
+            return Err(why.into());
         }
         let found = ed.fill_shapes();
         let mut areas = Vec::new();

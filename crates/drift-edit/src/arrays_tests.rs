@@ -252,13 +252,7 @@ fn moved_whole_it_takes_its_center_along_and_alone_the_source_doesnt() {
     // The lot, in several steps of a drag.
     let before = starts(&ed, id);
     ed.selection = ids.iter().copied().chain(ed.array_pick_set(id)).collect();
-    let all: Vec<EntityId> = ed.selection.iter().copied().collect();
-    one_step(&mut ed, |ed| {
-        ed.doc.begin();
-        assert!(ed.drag(&all, v(4.0, 3.0), &[]));
-        assert!(ed.drag(&all, v(20.0, 7.0), &[]));
-        ed.commit("Move");
-    });
+    one_step(&mut ed, |ed| move_by(ed, &[v(4.0, 3.0), v(24.0, 10.0)]));
     let c = center(&ed);
     assert!(c.distance(v(74.0, 10.0)) < 1e-9, "{c}");
     let after: Vec<DVec2> = before.iter().map(|p| *p + v(24.0, 10.0)).collect();
@@ -475,4 +469,259 @@ fn an_array_can_hold_an_offset_and_follow_it() {
     let mut doc = ed.doc.clone();
     let again = drift_geom::arrays::regenerate(&mut doc);
     assert_eq!(again, Default::default(), "up to date");
+}
+
+/// The picks moved by G: the pointer to each of `offsets` in turn, the last one clicked.
+fn move_by(ed: &mut Editor, offsets: &[DVec2]) {
+    let from = v(300.0, 300.0);
+    let mut tool = ToolKind::Select.create();
+    assert!(tool.key(ToolKey::G, Some(&pointer(from)), ed));
+    for d in offsets {
+        tool.handle(Input::Hover(pointer(from + *d)), ed);
+    }
+    let last = pointer(from + *offsets.last().unwrap());
+    tool.handle(Input::Click(last, Default::default()), ed);
+}
+
+/// The picks turned by R about `pivot`, by a typed angle.
+fn turn_by(ed: &mut Editor, pivot: DVec2, degrees: f64) {
+    let mut tool = ToolKind::Select.create();
+    let at = pointer(v(300.0, 300.0));
+    assert!(tool.key(ToolKey::R, Some(&at), ed));
+    assert!(tool.key(ToolKey::B, Some(&at), ed));
+    tool.handle(Input::Click(pointer(pivot), Default::default()), ed);
+    tool.set_typed([Some(degrees), None]);
+    tool.commit_typed(&at, ed);
+}
+
+fn hole(ed: &mut Editor, at: DVec2) -> (EntityId, EntityId) {
+    ed.doc.begin();
+    let c = ed.doc.add_point(at);
+    let hole = ed.doc.add_circle(c, 2.0).unwrap();
+    ed.commit("Hole");
+    (hole, c)
+}
+
+fn ring_center(ed: &Editor, id: ArrayId) -> DVec2 {
+    match &ed.doc.array(id).unwrap().layout {
+        ArrayLayout::Circular { center, .. } => v(center[0].value, center[1].value),
+        ArrayLayout::Linear { .. } => panic!("a row"),
+    }
+}
+
+/// Making the arrays again would change nothing.
+fn up_to_date(ed: &Editor) -> bool {
+    let mut doc = ed.doc.clone();
+    drift_geom::arrays::regenerate(&mut doc) == Default::default() && doc == ed.doc
+}
+
+/// Only a move or turn of the whole array takes its center: a source sized by a variable
+/// doesn't, though making the array left its copies picked.
+#[test]
+fn a_variable_that_moves_the_source_leaves_the_center() {
+    let mut ed = Editor::default();
+    let (k, c) = hole(&mut ed, v(50.0, 0.0));
+    let r = ed.add_variable("R", "50 mm", Kind::Length).unwrap();
+    ed.doc.begin();
+    let o = ed.doc.add_point(v(0.0, 0.0));
+    let at = v(0.0, 0.0);
+    ed.doc
+        .add_constraint(drift_core::Constraint::Fix { point: o, at })
+        .unwrap();
+    let (a, b, value) = (o, c, 50.0);
+    let d = ed
+        .doc
+        .add_constraint(drift_core::Constraint::HorizontalDistance { a, b, value })
+        .unwrap();
+    ed.doc.set_expression(d, Some("R".into()));
+    ed.commit("Dimension");
+    let id = array(&mut ed, &[k], ring(4.0, 0.0, 0.0));
+    assert_eq!(ed.selected_arrays(), [id].into());
+    ed.set_variable(r, "80 mm").unwrap();
+    assert!(ed.doc.point(c).unwrap().distance(v(80.0, 0.0)) < 1e-6);
+    assert_eq!(ring_center(&ed, id), v(0.0, 0.0));
+    assert!(up_to_date(&ed));
+}
+
+#[test]
+fn dragged_out_and_back_the_center_is_back_too() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, ring(4.0, 50.0, 0.0));
+    ed.selection.extend(ids.iter().copied());
+    let from = v(300.0, 300.0);
+    let mut tool = ToolKind::Select.create();
+    assert!(tool.key(ToolKey::G, Some(&pointer(from)), &mut ed));
+    tool.handle(Input::Hover(pointer(from + v(20.0, 5.0))), &mut ed);
+    assert!(ring_center(&ed, id).distance(v(70.0, 5.0)) < 1e-9);
+    tool.handle(Input::Hover(pointer(from)), &mut ed);
+    assert_eq!(ring_center(&ed, id), v(50.0, 0.0));
+    tool.cancel(&mut ed);
+    assert_eq!(ring_center(&ed, id), v(50.0, 0.0));
+}
+
+/// A circle's turn doesn't show in its points: the turn itself says where the array goes.
+#[test]
+fn a_ring_or_row_of_one_hole_turns_whole() {
+    let mut ed = Editor::default();
+    let (k, c) = hole(&mut ed, v(50.0, 0.0));
+    let id = array(&mut ed, &[k], ring(6.0, 0.0, 0.0));
+    ed.selection.insert(k);
+    one_step(&mut ed, |ed| turn_by(ed, v(0.0, 0.0), 30.0));
+    assert!(ring_center(&ed, id).distance(v(0.0, 0.0)) < 1e-9);
+    let at = ed.doc.point(c).unwrap();
+    assert!(at.distance(DVec2::from_angle(30f64.to_radians()) * 50.0) < 1e-6);
+    assert!(up_to_date(&ed));
+
+    let mut ed = Editor::default();
+    let (k, c) = hole(&mut ed, v(0.0, 0.0));
+    let id = array(&mut ed, &[k], row(3.0, 20.0));
+    ed.selection.insert(k);
+    one_step(&mut ed, |ed| turn_by(ed, v(0.0, 0.0), 90.0));
+    let made = ed.doc.array(id).unwrap().made.points[&(2, c)];
+    assert!(ed.doc.point(made).unwrap().distance(v(0.0, 40.0)) < 1e-9);
+}
+
+#[test]
+fn a_trim_or_extend_to_a_copy_isnt_joined_to_it() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    array(&mut ed, &ids, row(2.0, 50.0));
+    let mut line = |a: DVec2, b: DVec2| {
+        ed.doc.begin();
+        let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        let l = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+        l
+    };
+    // Through a copy's corner, through its side, and up to its corner.
+    let through = line(v(50.0, 20.0), v(70.0, 0.0));
+    let side = line(v(40.0, 5.0), v(80.0, 5.0));
+    let short = line(v(80.0, 30.0), v(70.0, 20.0));
+    ed.trim_at(through, v(65.0, 5.0)).unwrap();
+    ed.trim_at(side, v(55.0, 5.0)).unwrap();
+    ed.extend_at(short, v(70.0, 20.0)).unwrap();
+    for (_, e) in ed.doc.iter().filter(|(id, _)| !ed.is_made(*id)) {
+        assert!(e.kind.points().all(|p| !ed.is_made(p)), "{e:?}");
+    }
+    for (_, c) in ed.doc.constraints() {
+        assert!(!c.entities().any(|e| ed.is_made(e)), "{c:?}");
+    }
+}
+
+#[test]
+fn combine_and_make_block_dont_use_up_an_array() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(3.0, 50.0));
+    let copies = ed.array_pick_set(id);
+    let (other, _) = hole(&mut ed, v(10.0, 5.0));
+    let before = ed.doc.clone();
+    for picked in [ids.iter().copied().collect(), copies] {
+        ed.selection = picked;
+        assert!(ed.make_block("B").is_err());
+        ed.selection.insert(other);
+        assert!(
+            ed.combine_shapes(drift_geom::combine::Op::Add).is_err(),
+            "combined"
+        );
+        assert!(ed.doc == before);
+    }
+}
+
+/// The first copy's handle of a row filled at most so far apart sets how far, not the length.
+#[test]
+fn a_filled_rows_first_handle_sets_the_most() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let fill = Sizing::Fill {
+        most: 30.0.into(),
+        length: 120.0.into(),
+    };
+    let layout = ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: fill,
+        clear: false,
+    };
+    let id = array(&mut ed, &ids, layout);
+    let mut tool = on_canvas(&mut ed, id, CanvasSet::Spacing, true);
+    tool.handle(
+        Input::DragEnd(pointer(v(29.0, 5.0)), Default::default()),
+        &mut ed,
+    );
+    // At most 24: the 120 stays, in five.
+    assert_eq!(starts(&ed, id).len(), 5);
+    assert!(starts(&ed, id)[4].distance(v(120.0, 0.0)) < 1e-9);
+}
+
+#[test]
+fn copies_of_a_block_copy_follow_as_it_is_dragged() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.selection = ids.into_iter().collect();
+    let desk = ed.make_block("Desk").unwrap();
+    let draft = ed.array_draft(&[], &[desk], row(3.0, 50.0), ArrayBase::default());
+    let id = ed.make_array(draft).unwrap();
+    let copy = ed.doc.array(id).unwrap().made.blocks[&(1, desk)];
+    ed.selection.clear();
+    ed.selected_instances = [desk].into();
+    let from = v(300.0, 300.0);
+    let mut tool = ToolKind::Select.create();
+    assert!(tool.key(ToolKey::G, Some(&pointer(from)), &mut ed));
+    tool.handle(Input::Hover(pointer(from + v(0.0, 40.0))), &mut ed);
+    let at = |i| ed.doc.instance(i).unwrap().at;
+    assert!(at(desk).y > 40.0);
+    assert_eq!(at(copy), at(desk) + v(50.0, 0.0));
+}
+
+/// The arc between the source and a line outside it leads nowhere on the copies.
+#[test]
+fn a_corner_rounded_with_a_line_outside_gives_no_arc() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids[..1], row(3.0, 50.0));
+    let corner = ed.doc.get(ids[1]).unwrap().kind.points().next().unwrap();
+    ed.fillet(corner, 2.0).unwrap();
+    assert_eq!(ed.doc.array(id).unwrap().source, ids[..1]);
+    assert!(up_to_date(&ed));
+}
+
+/// Each kind of cut gives the source its pieces, and what is made again is what was made,
+/// hatches and seeds too.
+#[test]
+fn a_cut_source_keeps_its_pieces_and_stays_up_to_date() {
+    for layout in [row(3.0, 50.0), ring(5.0, 60.0, 20.0)] {
+        let mut ed = Editor::default();
+        let mut ids = square(&mut ed);
+        let f = ed.add_fill_at(v(5.0, 5.0)).unwrap();
+        ids.push(hole(&mut ed, v(5.0, 5.0)).0);
+        ed.doc.begin();
+        let mut fill = ed.doc.fill(f).unwrap().clone();
+        fill.kind = drift_core::FillKind::Hatch(drift_core::Hatch::new("ANSI31"));
+        ed.doc.set_fill(f, fill);
+        ed.commit("Hatch");
+        let id = array(&mut ed, &ids, layout);
+        ed.selection.clear();
+        let first = |ed: &Editor, l: EntityId| {
+            let kind = ed.doc.get(l).unwrap().kind;
+            kind.points().next().unwrap()
+        };
+        let pieces = |ed: &Editor| ed.doc.array(id).unwrap().source.len();
+        let p = first(&ed, ids[2]);
+        ed.fillet(p, 2.0).unwrap();
+        assert_eq!(pieces(&ed), 6, "fillet");
+        let p = first(&ed, ids[1]);
+        ed.chamfer(p, 1.0, 2.0).unwrap();
+        assert_eq!(pieces(&ed), 7, "chamfer");
+        ed.split_at(ids[3], v(0.0, 5.0)).unwrap();
+        assert_eq!(pieces(&ed), 8, "split");
+        ed.split_at(ids[4], v(7.0, 5.0)).unwrap();
+        assert_eq!(pieces(&ed), 9, "split circle");
+        ed.selection = ed.doc.array(id).unwrap().source.iter().copied().collect();
+        turn_by(&mut ed, v(5.0, 5.0), 33.0);
+        assert!(up_to_date(&ed), "turned");
+        ed.selection = ed.doc.array(id).unwrap().source.iter().copied().collect();
+        move_by(&mut ed, &[v(7.0, 3.0), v(14.0, 6.0)]);
+        assert!(up_to_date(&ed), "moved");
+    }
 }

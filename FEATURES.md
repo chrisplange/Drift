@@ -267,6 +267,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Arrays, limits (#874):
   - An array of walls, of texts or notes, of another array's copies, or made while a block is edited is plain copies, and Drift says so. So are arrays made over the AI link and by Drift script, and arrays from drawings made before.
   - Copies are placed after the solve: a relation or driving dimension can't be put on one (Detach first), and a copy can't be edited or left out alone.
+  - Scaling an array whole scales its source and copies, not its spacing or where its center is. Combine and Make block refuse an array's source and copies: Detach first.
   - An array copied, pasted or mirrored gives plain copies. There is no second direction, and no array along a path.
 - Parametric blocks, limits (#607):
   - A copy's values change sizes and positions, and a yes/no value shows or hides curves and fills that are drawn in the block (#820); they can't add curves, repeat them by a count, or choose one of several named options (a two-seat and a three-seat sofa are two blocks).

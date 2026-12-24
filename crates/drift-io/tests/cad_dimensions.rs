@@ -577,9 +577,17 @@ fn a_tolerance_has_the_places_it_is_drawn_with() {
     }
     // In fractions, one too fine for any is to the finest there is, not nothing.
     let arch = Units::architectural();
-    let dims = vec![of(0, Tolerance::Symmetric(0.1), base)];
+    let dims = vec![
+        of(0, Tolerance::Symmetric(0.1), base),
+        // (±1/16" as Drift writes it, and limits to the drawing's sixteenths.)
+        of(0, Tolerance::Symmetric(2.0), base),
+        of(0, limits(25.4 / 16.0), base),
+    ];
     for doc in both(&drawing(base, arch, dims), DxfUnits::of(&arch)) {
         assert_eq!(place(&doc, 0, 272), to(8));
+        for k in [1, 2] {
+            assert_eq!((place(&doc, k, 271), place(&doc, k, 272)), (None, None));
+        }
     }
 }
 

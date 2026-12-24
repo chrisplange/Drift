@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use drift_core::{
     Annotation, AnnotationRef, Constraint, DVec2, DimNote, Document, DraftStyle, OrdinateAxis,
+    Tolerance,
 };
 use drift_draft::dims::{Dimension, Measures, TextPlace};
 use drift_edit::labels::{center_of, dimension_anchor, line_points};
@@ -98,16 +99,19 @@ pub(crate) fn dimension(
         Measures::Angle { .. } => style.is_exact_angle(&units, value.to_degrees()),
         _ => style.is_exact(&units, value),
     };
+    let note = id
+        .and_then(|id| doc.dim_note(id))
+        .cloned()
+        .unwrap_or_default();
+    // (Limits are drawn without it: they aren't the value.)
+    let exact = exact || matches!(note.tolerance, Tolerance::Limits { .. });
     let linked = !layout.driven && id.is_some_and(|id| doc.expression(id).is_some());
     Some(Dimension {
         items,
         what,
         text: world(layout.text_pos),
         place,
-        note: id
-            .and_then(|id| doc.dim_note(id))
-            .cloned()
-            .unwrap_or_default(),
+        note,
         lead: if linked { "Σ" } else { "" },
         sign: if exact { "" } else { "~" },
         driven: layout.driven,
@@ -144,7 +148,9 @@ pub(crate) fn ordinate(
     let style = doc.draft_style_for(r);
     // As it is drawn: rounded only by a step is said, and nothing is on neither side.
     let written = style.stepped_length(&doc.units(), value);
-    let (about, behind) = (written.starts_with('~'), written.contains('-'));
+    let about = written.starts_with('~');
+    // (Not the dash of feet and inches.)
+    let behind = written.trim_start_matches('~').starts_with('-');
     Some(Dimension {
         items,
         what: Measures::Ordinate {
@@ -188,8 +194,7 @@ fn named(doc: &Document, r: AnnotationRef) -> Option<(String, DraftStyle)> {
 #[cfg(test)]
 mod tests {
     use drift_core::{
-        ArrowStyle, ConstraintId, LabelSpot, LengthFormat, NamedStyle, StyleOverride, Tolerance,
-        Units,
+        ArrowStyle, ConstraintId, LabelSpot, LengthFormat, NamedStyle, StyleOverride, Units,
     };
     use drift_draft::page::Drawing;
     use drift_edit::editor::Editor;
@@ -531,14 +536,19 @@ mod tests {
     /// that comes to nothing.
     #[test]
     fn an_ordinate_says_what_is_drawn() {
-        for (x, step, want) in [
-            (100.0 / 3.0, None, ""),
-            (-0.0004, None, ""),
-            (-25.0, None, "-"),
-            (32.0, Some(5.0), "~"),
-            (-32.0, Some(5.0), "~-"),
+        let (mm, feet) = (Units::metric(), Units::architectural());
+        for (units, x, step, want) in [
+            (mm, 100.0 / 3.0, None, ""),
+            (mm, -0.0004, None, ""),
+            (mm, -25.0, None, "-"),
+            (mm, 32.0, Some(5.0), "~"),
+            (mm, -32.0, Some(5.0), "~-"),
+            // 2'-6", whose dash is no minus.
+            (feet, 762.0, None, ""),
+            (feet, -762.0, None, "-"),
         ] {
             let mut doc = Document::new();
+            doc.set_units(units);
             let origin = doc.add_point(DVec2::ZERO);
             let point = doc.add_point(DVec2::new(x, 50.0));
             let axis = OrdinateAxis::X;
@@ -560,5 +570,24 @@ mod tests {
             );
             assert_eq!(cad(doc).dims.list[0].sign, want, "{x} {step:?}");
         }
+    }
+
+    /// Limits are drawn without the `~` of a rounded value.
+    #[test]
+    fn limits_of_a_rounded_value_say_no_about() {
+        let (mut doc, ids) = drawing();
+        assert_eq!(cad(doc.clone()).dims.list[2].sign, "~");
+        let tolerance = Tolerance::Limits {
+            upper: 0.1,
+            lower: 0.1,
+        };
+        doc.set_dim_note(
+            ids[2],
+            Some(DimNote {
+                tolerance,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(cad(doc).dims.list[2].sign, "");
     }
 }

@@ -539,31 +539,39 @@ impl Look {
     /// written to: as many as Drift writes it with.
     fn places(&self, values: [f64; 2], angle: bool) -> i16 {
         let shown = self.shown();
-        if !angle && shown.length.is_fractional() {
-            // To the fraction that says them, or the finest there is.
-            let whole = |places: &i16| {
-                let of = f64::from(1u32 << *places) / shown.length.mm_per_unit();
-                let whole = |mm: &f64| (mm * of - (mm * of).round()).abs() < 1e-6;
-                values.iter().all(whole)
-            };
-            let least = shown.fraction.max(1).trailing_zeros() as i16;
-            return (least..=MOST_PLACES).find(whole).unwrap_or(MOST_PLACES);
-        }
-        let decimals = |v: &f64| {
+        let fractional = !angle && shown.length.is_fractional();
+        let written = |v: &f64| {
             let text = if angle {
                 self.style.angle_tolerance(&self.units, v.abs())
             } else {
                 self.style.tolerance(&self.units, v.abs())
             };
-            let after = text.split_once('.').map_or("", |(_, d)| d);
-            after.chars().take_while(char::is_ascii_digit).count() as i16
+            let digits =
+                |s: &str| -> String { s.chars().take_while(char::is_ascii_digit).collect() };
+            if !fractional {
+                let after = text.split_once('.').map_or("", |(_, d)| d);
+                return digits(after).len() as i16;
+            }
+            if let Some((_, of)) = text.split_once('/') {
+                return digits(of).parse().map_or(0, u32::trailing_zeros) as i16;
+            }
+            // Drift goes on in decimals where no fraction says it, or writes nothing for next
+            // to nothing: the finest fraction there is says that it is something.
+            let nothing = *v != 0.0 && !text.contains(|c: char| ('1'..='9').contains(&c));
+            if text.contains('.') || nothing {
+                MOST_PLACES
+            } else {
+                0
+            }
         };
         let least = if angle {
-            shown.angle_decimals
+            i16::from(shown.angle_decimals)
+        } else if fractional {
+            shown.fraction.max(1).trailing_zeros() as i16
         } else {
-            shown.decimals
+            i16::from(shown.decimals)
         };
-        values.iter().map(decimals).fold(i16::from(least), i16::max)
+        values.iter().map(written).fold(least, i16::max)
     }
 }
 

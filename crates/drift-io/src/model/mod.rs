@@ -5,11 +5,14 @@
 //! curves, on layers of their own, with a view of each to put on a sheet.
 
 mod arcs;
+mod faces;
 mod lines;
 mod mesh;
 mod project;
+mod solid;
 #[cfg(test)]
 mod tests;
+mod turn;
 
 use std::collections::BTreeSet;
 
@@ -18,9 +21,12 @@ use drift_core::{
     ViewId,
 };
 
+pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;
 pub use mesh::{MAX_TRIANGLES, Mesh};
 pub use project::{Camera, Drawn};
+pub use solid::{Lens, Shot, Solid};
+pub use turn::Turn;
 
 use crate::dxf::{DxfEntity, DxfHatch, DxfImport, DxfLayer, ImportReport};
 
@@ -31,25 +37,6 @@ pub const EXTENSIONS: [&str; 2] = ["obj", "stl"];
 pub fn is_model(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, e)| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
-}
-
-/// Which way is up in the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Up {
-    Y,
-    Z,
-}
-
-impl Up {
-    /// What files of this name's type mostly have: OBJ files Y (Blender's exporter turns them
-    /// so), STL files Z.
-    pub fn usual(name: &str) -> Up {
-        if name.to_ascii_lowercase().ends_with(".obj") {
-            Up::Y
-        } else {
-            Up::Z
-        }
-    }
 }
 
 /// How the views are set round the front one.
@@ -157,7 +144,8 @@ impl Side {
 pub struct Options {
     /// Millimetres to one unit of the file.
     pub unit_mm: f64,
-    pub up: Up,
+    /// Which way round the model is.
+    pub turn: Turn,
     pub angle: Angle,
     pub sides: BTreeSet<Side>,
     /// Draw what is behind the model as hidden lines (never in sections or the isometric view,
@@ -171,7 +159,7 @@ impl Options {
     pub fn new(name: &str) -> Self {
         Self {
             unit_mm: 1.0,
-            up: Up::usual(name),
+            turn: Turn::usual(name),
             angle: Angle::default(),
             sides: BTreeSet::from([Side::Front, Side::Top, Side::Right, Side::Isometric]),
             hidden: true,
@@ -195,6 +183,7 @@ pub struct ViewSet {
     pub views: Vec<Placed>,
     pub size: DVec3,
     pub notes: Vec<String>,
+    frame: Frame,
 }
 
 impl ViewSet {
@@ -212,20 +201,57 @@ impl ViewSet {
     }
 }
 
+/// From the file's coordinates to the views': the middle of the model's box at the
+/// origin, turned and at its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    turn: Turn,
+    unit_mm: f64,
+    /// The middle in the file, and how far that is from the middle once turned.
+    middle: DVec3,
+    off: DVec3,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            turn: Turn::NONE,
+            unit_mm: 1.0,
+            middle: DVec3::ZERO,
+            off: DVec3::ZERO,
+        }
+    }
+}
+
+impl Frame {
+    fn new(mesh: &Mesh, options: &Options) -> Self {
+        let (lo, hi) = mesh.bounds();
+        let mut frame = Frame {
+            turn: options.turn,
+            unit_mm: options.unit_mm,
+            middle: (lo + hi) * 0.5,
+            off: DVec3::ZERO,
+        };
+        // (A box turned by quarters keeps its middle.)
+        if !frame.turn.is_square() {
+            let (lo, hi) = mesh.clone().mapped(|v| frame.place(v)).bounds();
+            frame.off = (lo + hi) * 0.5;
+        }
+        frame
+    }
+
+    fn place(&self, v: DVec3) -> DVec3 {
+        self.turn.apply((v - self.middle) * self.unit_mm) - self.off
+    }
+}
+
 /// Draw the views `options` asks for.
 pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
     if !(options.unit_mm.is_finite() && options.unit_mm > 0.0) {
         return Err("the file's unit has no size".into());
     }
-    let (lo, hi) = mesh.bounds();
-    let middle = (lo + hi) * 0.5;
-    let mesh = mesh.clone().mapped(|v| {
-        let v = (v - middle) * options.unit_mm;
-        match options.up {
-            Up::Y => DVec3::new(v.x, -v.z, v.y),
-            Up::Z => v,
-        }
-    });
+    let frame = Frame::new(mesh, options);
+    let mesh = mesh.clone().mapped(|v| frame.place(v));
     let (lo, hi) = mesh.bounds();
     let size = hi - lo;
     if mesh.diagonal() > drift_core::FAR_MM {
@@ -233,6 +259,7 @@ pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
     }
     let mut set = ViewSet {
         size,
+        frame,
         ..Default::default()
     };
     let mut drawn = Vec::new();

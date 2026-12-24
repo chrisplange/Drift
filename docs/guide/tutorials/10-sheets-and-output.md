@@ -313,7 +313,7 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Prints:** **Title** prints its name, with the scale beneath it, under the view;
   **Border** prints the frame's outline.
   **Halftone** prints all of it at half strength. **See-through** leaves out its own paper, so a
-  view or a traced sheet under it shows (an SVG doesn't keep the order of views that overlap).
+  view or a traced sheet under it shows.
 - **Plot style:** **As sheet**, or colors, grays or black and white for this view alone.
 - **The title**, once it is ticked, can be dragged on the sheet: the view stays, and the title
   goes on following it. **Title text** replaces the view's name on this sheet, **Rule** gives the

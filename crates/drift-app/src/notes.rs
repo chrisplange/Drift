@@ -255,6 +255,8 @@ pub struct NoteLayout {
     /// A note's frame round its text, and whether paper shows behind the text.
     pub frame: NoteFrame,
     pub mask: bool,
+    /// Its text drawn as a faint bar, for want of room (see [`crate::anno_crowding`]).
+    pub bar: bool,
     /// The outline of a frame leaders land on and the background fills (a circle, a hexagon,
     /// a slot or a triangle); empty for the others.
     pub outline: Vec<Pos2>,
@@ -278,13 +280,30 @@ impl NoteLayout {
         self.hit_within(p, crate::annotations::TEXT_REACH, crate::PICK_RADIUS as f32)
     }
 
+    /// Where its text is seen and picked: its bounds, or its bar's.
+    pub fn label_rect(&self) -> Option<Rect> {
+        let t = self.text.as_ref()?;
+        Some(if self.bar {
+            Rect::from_points(&self.bar_of(t))
+        } else {
+            t.rect
+        })
+    }
+
+    fn bar_of(&self, t: &NoteText) -> [Pos2; 4] {
+        // (Its bounds are of the text as turned: upright, or on its side.)
+        let upright = t.angle.cos().abs() >= t.angle.sin().abs();
+        let size = t.rect.size();
+        let size = if upright { size } else { size.yx() };
+        crate::anno_crowding::bar(t.center, vec2(size.x, t.first_line.min(size.y)), t.angle)
+    }
+
     /// Whether `p` is within `text` of its text or `line` of its lines and leaders.
     fn hit_within(&self, p: Pos2, text: f32, line: f32) -> bool {
         if self
-            .text
-            .as_ref()
-            .is_some_and(|t| t.rect.expand(text).contains(p))
-            || in_polygon(&self.outline, p)
+            .label_rect()
+            .is_some_and(|r| r.expand(text).contains(p))
+            || (!self.bar && in_polygon(&self.outline, p))
         {
             return true;
         }
@@ -407,7 +426,7 @@ pub fn grid_shown(
     };
     // World mm to a layout point, and to a paper mm.
     let point = 1.0 / space.map.camera.scale;
-    let paper = f64::from(PT_PER_MM) * point;
+    let paper = f64::from(space.placed_mm()) * point;
     let r = f64::from(flag_radius(space.style(style).text)) * point;
     let along = (q - p).normalize_or_zero();
     // Each end that moves: how far along the line to, and its bubble's shift there.
@@ -995,6 +1014,7 @@ pub fn layout_note(
         mask: style.mask,
         outline,
         text: Some(t),
+        bar: false,
         segments: Vec::new(),
         marks: Vec::new(),
     }
@@ -1020,6 +1040,7 @@ pub fn layout_annotations(
             frame: NoteFrame::None,
             mask: false,
             outline: Vec::new(),
+            bar: false,
             segments: centre_segments(doc, a)
                 .into_iter()
                 .map(|(p, q)| [s(p), s(q)])
@@ -1137,7 +1158,7 @@ pub fn layout_annotations(
                 let left = vec2(along.y, -along.x);
                 for (k, end, out) in [(0, sp, -along), (1, sq, along)] {
                     if heads[k] {
-                        let side = left * (shift[k] as f32 * PT_PER_MM);
+                        let side = left * (shift[k] as f32 * space.placed_mm());
                         crate::flags::bubble(
                             painter,
                             end,
@@ -1160,7 +1181,7 @@ pub fn layout_annotations(
                 if at.entity().is_some_and(|e| !doc.is_visible(e)) {
                     continue;
                 }
-                let by = vec2(label.x as f32, -label.y as f32) * PT_PER_MM;
+                let by = vec2(label.x as f32, -label.y as f32) * space.placed_mm();
                 lay_out_spot(painter, doc, *what, at, s(p), by, text, font, &mut layout);
             }
             Annotation::HoleCallout { curve, at, suffix } => {
@@ -1270,6 +1291,7 @@ pub fn paint_annotation(
     paint_marks(pen, &layout.marks, color, colors.text_background);
     // Paper behind a masked note's text (and frame), under its leaders.
     if layout.mask
+        && !layout.bar
         && let Some(t) = &layout.text
     {
         let r = t.rect.expand(FRAME_ROOM);
@@ -1288,7 +1310,12 @@ pub fn paint_annotation(
     for leader in &layout.leaders {
         paint_leader(pen, leader, stroke, color, style);
     }
-    if let Some(t) = &layout.text {
+    if layout.bar
+        && let Some(t) = &layout.text
+    {
+        let faint = color.gamma_multiply(crate::annotations::BAR_FADE);
+        pen.polygon(layout.bar_of(t).to_vec(), faint);
+    } else if let Some(t) = &layout.text {
         if !layout.outline.is_empty() {
             pen.line(&layout.outline, stroke);
         } else if layout.frame != NoteFrame::None {
@@ -1514,6 +1541,7 @@ impl NoteLayout {
             leaders: self.leaders.into_iter().map(|l| l.mapped(z)).collect(),
             frame: self.frame,
             mask: self.mask,
+            bar: self.bar,
             outline: self.outline.into_iter().map(|p| z.p(p)).collect(),
             segments: self
                 .segments

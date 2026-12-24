@@ -11386,7 +11386,7 @@ fn tool_preferences_carry_over_to_the_next_drawing() {
 #[test]
 fn saved_preferences_read_back_unchanged() {
     const SAVED: &str = concat!(
-        "grid=1;axes=1;snap=0;ptsnap=1;thin=0;print_anno=1;status=1;auto=1;ends=0;crops=1;",
+        "grid=1;axes=1;snap=0;ptsnap=1;thin=0;status=1;auto=1;ends=0;crops=1;",
         "combs=1;",
         "rscale=1;hidden=0;rlayer=0;rfill=1;stack=1;dfollow=0;newfill=1;wpoche=0;wcentre=0;",
         "tdims=1;ai=0;wheel=auto;layerpick=s;asnap=0;gaptol=0.5;wthick=115.5;wjust=l;wlines=l;",
@@ -11496,8 +11496,8 @@ fn the_old_perpendicular_and_tangent_switch_reads_back() {
 }
 
 /// Screenshots for review at 3440 × 1440: the example and (when it is on this computer) the
-/// shareable shelves drawing, with Annotations at print size on and off, fitted and zoomed
-/// in. Written to `target/tmp/anno_*.png`.
+/// shareable shelves drawing, fitted, zoomed in and out and at
+/// print size. Written to `target/tmp/anno_*.png`.
 /// `cargo test -p drift-app annotation_scale_screenshots -- --ignored --nocapture`.
 #[test]
 #[ignore = "screenshots for review"]
@@ -11511,23 +11511,22 @@ fn annotation_scale_screenshots() {
         .build_eframe(|cc| DriftApp::new(cc));
     h.run();
     let shoot = |h: &mut Harness<'_, DriftApp>, name: &str| {
-        for (zoom, tag) in [(1.0, "fit"), (4.0, "zoom")] {
-            for on in [true, false] {
-                let app = h.state_mut();
-                app.print_annotations = on;
-                let b = app.fit_bounds();
-                let half = b.size() / (2.0 * zoom);
-                app.drawing.view.fit_target = Some(drift_core::Bounds {
-                    min: b.center() - half,
-                    max: b.center() + half,
-                });
-                h.run();
-                h.state_mut().drawing.view.fit_target = None;
-                h.run_steps(3);
-                let state = if on { "on" } else { "off" };
-                save_png(&format!("anno_{name}_{tag}_{state}.png"), h);
-            }
+        for (zoom, tag) in [(0.2, "out"), (1.0, "fit"), (4.0, "zoom")] {
+            let app = h.state_mut();
+            let b = app.fit_bounds();
+            let half = b.size() / (2.0 * zoom);
+            app.drawing.view.fit_target = Some(drift_core::Bounds {
+                min: b.center() - half,
+                max: b.center() + half,
+            });
+            h.run();
+            h.state_mut().drawing.view.fit_target = None;
+            h.run_steps(3);
+            save_png(&format!("anno_{name}_{tag}.png"), h);
         }
+        h.state_mut().zoom_to_print_size();
+        h.run_steps(3);
+        save_png(&format!("anno_{name}_print.png"), h);
     };
     h.get_by_label("File").click();
     h.run();
@@ -11543,6 +11542,20 @@ fn annotation_scale_screenshots() {
     save_png("anno_example_sheet.png", &mut h);
     h.state_mut().drawing.view.sheet_preview = false;
     h.run();
+    // A 12 × 9 m plan of rooms, dimensioned in two rows, left at 1:1 and at 1:50; and a part
+    // 5 mm across.
+    for (n, name) in [(1.0, "plan_1_1"), (50.0, "plan_1_50")] {
+        h.state_mut()
+            .replace_document(plan(n), name.into(), None, Default::default(), true);
+        h.run();
+        shoot(&mut h, name);
+    }
+    let mut part = drift_core::Document::new();
+    dimensioned_row(&mut part, &[0.0, 1.5, 5.0], 0.0, 8.0);
+    h.state_mut()
+        .replace_document(part, "part".into(), None, Default::default(), true);
+    h.run();
+    shoot(&mut h, "part");
     let shelves = std::path::Path::new(
         "C:/Users/chris/Documents/Vibecoding/Sample Files for Drift/Blender Profile Tests/AthenianBarShelves_V2.drift",
     );
@@ -11553,6 +11566,42 @@ fn annotation_scale_screenshots() {
         h.run();
         shoot(&mut h, "shelves");
     }
+}
+
+/// A line along `y` through each of `xs`, dimensioned between them, `off` mm above it.
+fn dimensioned_row(doc: &mut drift_core::Document, xs: &[f64], y: f64, off: f64) {
+    let n = doc.draft_style().scale;
+    let points: Vec<_> = xs
+        .iter()
+        .map(|x| doc.add_point(DVec2::new(*x, y)))
+        .collect();
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        doc.add_line(a, b).unwrap();
+        let value = (doc.point(b).unwrap() - doc.point(a).unwrap()).length();
+        let id = doc
+            .add_constraint(drift_core::Constraint::Distance { a, b, value })
+            .unwrap();
+        doc.set_placement(id, DVec2::new(0.0, off / n)).unwrap();
+    }
+}
+
+/// A plan at 1 : `n`: walls dimensioned with their openings and thicknesses, and overall.
+fn plan(n: f64) -> drift_core::Document {
+    let mut doc = drift_core::Document::new();
+    doc.set_draft_style(drift_core::DraftStyle {
+        scale: n,
+        ..doc.draft_style()
+    });
+    let xs = [
+        0.0, 100.0, 1100.0, 2000.0, 4000.0, 4100.0, 5200.0, 7000.0, 7100.0, 9500.0, 11_900.0,
+        12_000.0,
+    ];
+    for y in [0.0, 4500.0, 9000.0] {
+        dimensioned_row(&mut doc, &xs, y, 500.0);
+    }
+    dimensioned_row(&mut doc, &[0.0, 12_000.0], 9100.0, 1000.0);
+    doc
 }
 
 /// #506: a fixed 600 mm grid with 4 divisions snaps every 150 mm, its spacing reads typed

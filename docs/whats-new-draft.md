@@ -823,8 +823,12 @@ version**: they ask you to update Drift. Keep a copy saved from Beta 1.6 if you 
 - **The canvas shows dimensions and notes as they print.** Dimensions, notes, leaders and
   section and elevation marks show at their printed size for the drawing's scale and zoom
   with the drawing, as in AutoCAD or Vectorworks: at 1:50, 3.5 mm text stands 175 mm high
-  in the model. Zoomed far out, text too small to read shows as a faint bar. **View →
-  Annotations at print size** turns it off for the fixed screen size of before.
+  in the model.
+- **They read at any zoom.** On the model, annotation text never shows smaller than 10 points
+  or larger than 40, whatever the scale; nothing you placed moves, and what prints is the
+  same. A number with no room for its text shows as a faint bar. The status bar says when
+  annotations are larger or smaller than print, and a click there (or **View → Zoom to print
+  size**) shows them as they print. This replaces **View → Annotations at print size**.
 - **Dashes at print length.** Dashed, hidden, centre and phantom lines show their printed
   dash lengths for the drawing scale on the canvas, never shorter than before.
 - **Text prints at its stated height.** Dimension and note text set 3.5 mm high now prints

@@ -473,13 +473,12 @@ pub struct DimStyle {
 }
 
 impl DimStyle {
-    /// The sizes for the canvas at a fixed size on screen (Annotations at Print Size off):
-    /// as they always were, text kept between 8 and 40 points.
+    /// The sizes at a fixed size on screen, text kept between 8 and 40 points.
     pub fn of(style: &DraftStyle) -> Self {
         Self::sized(style, Sizing::Screen)
     }
 
-    /// The sizes for `sizing`: on paper (sheets, and the canvas at print size) every size is
+    /// The sizes for `sizing`: on paper (sheets, and the canvas) every size is
     /// the style's, the text set so its capitals are `text_height` high; on screen they are
     /// today's, text clamped.
     pub fn sized(style: &DraftStyle, sizing: Sizing) -> Self {
@@ -552,10 +551,9 @@ impl Default for DimStyle {
 /// How dimensions and notes are sized where they're drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sizing {
-    /// A fixed size on screen, whatever the zoom (the canvas with Annotations at Print Size
-    /// off, temporary dimensions, the AI link's pictures).
+    /// A fixed size on screen, whatever the zoom (temporary dimensions).
     Screen,
-    /// Their size on paper: sheets, and the canvas at print size.
+    /// Their size on paper: sheets, and the canvas.
     Paper,
 }
 
@@ -706,13 +704,38 @@ impl AnnoSpace {
         }
     }
 
-    /// The canvas `map` in a drawing at 1 : `n`, at print size or at a fixed size.
-    pub fn canvas(map: &ScreenMap, n: f64, print_size: bool) -> Self {
-        if print_size {
-            Self::print(map, n)
-        } else {
-            Self::screen(map, n)
+    /// The model's canvas `map` in a drawing at 1 : `n`: at print size, but never so small or
+    /// so big that the drawing's own text, `text_height` mm high on paper, is outside
+    /// [`SHOWN_PT`] on screen (#426). Text, arrows and gaps are sized together, as for another
+    /// scale; what was placed stays where it is in the model ([`Self::world_per_paper`]).
+    pub fn canvas(map: &ScreenMap, n: f64, text_height: f64) -> Self {
+        let n = positive_scale(n);
+        let shown =
+            f64::from(paper_font(text_height)) * map.camera.scale * n / f64::from(PT_PER_MM);
+        if !(shown.is_finite() && shown > 0.0) {
+            return Self::print(map, n);
         }
+        let within = shown.clamp(f64::from(SHOWN_PT[0]), f64::from(SHOWN_PT[1]));
+        Self {
+            world_per_paper: n,
+            ..Self::print(map, n * within / shown)
+        }
+    }
+
+    /// Points on [`Self::map`] to a paper mm something is placed at. Its sizes are for the
+    /// scale it is laid out at; places are at the drawing's, which is another one on a canvas
+    /// where the sizes are limited.
+    pub fn placed_mm(&self) -> f32 {
+        match self.zoom {
+            Some(_) => (self.map.camera.scale * self.world_per_paper) as f32,
+            None => PT_PER_MM,
+        }
+    }
+
+    /// The size annotations print at, as a part of the size they are shown at: 1 at print
+    /// size, less where they are shown larger.
+    pub fn print_ratio(&self) -> f32 {
+        self.placed_mm() / PT_PER_MM
     }
 
     /// A dimension's label offset (world mm) from its stored one (paper mm).
@@ -738,7 +761,12 @@ impl AnnoSpace {
 
     /// Where an unplaced dimension's label goes (world mm from its anchor).
     pub fn default_offset(&self, doc: &Document, c: &Constraint) -> DVec2 {
-        default_offset(doc, c, self.layout_scale())
+        let scale = match self.zoom {
+            // (Where it is at print size, whatever size it is shown at.)
+            Some(_) => f64::from(PT_PER_MM) / self.world_per_paper,
+            None => self.layout_scale(),
+        };
+        default_offset(doc, c, scale)
     }
 
     /// `style`'s sizes here.
@@ -850,8 +878,14 @@ fn positive_scale(n: f64) -> f64 {
     if n.is_finite() && n > 0.0 { n } else { 1.0 }
 }
 
+/// The least and most size (font points) the drawing's own annotation text has on the model's
+/// canvas; between them it is at print size.
+pub const SHOWN_PT: [f32; 2] = [10.0, 40.0];
+
 /// Text under this size on screen (points) is greeked: shown as a faint bar where it is.
 pub const GREEK_PT: f32 = 4.0;
+/// How strong such a bar is, of its text's colour.
+pub const BAR_FADE: f32 = 0.35;
 /// Text is rasterised at sizes on a ladder this far apart (2^¼), up to [`LADDER_MAX_PT`],
 /// and scaled the rest of the way: zooming re-lays a label out only when it crosses a step.
 const LADDER_STEP: f32 = 1.189_207_1;
@@ -1217,7 +1251,7 @@ impl ZoomPen<'_> {
                 }
             }
             ShownText::Greeked(bars) => {
-                let faint = color.gamma_multiply(0.35);
+                let faint = color.gamma_multiply(BAR_FADE);
                 for bar in bars {
                     self.inner.polygon(bar.to_vec(), faint);
                 }
@@ -1249,6 +1283,15 @@ impl DimText {
     }
 }
 
+/// Where else a label that went outside its dimension does so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    /// At the size it prints at too.
+    InPrint,
+    /// Only here, where it is shown larger than it prints.
+    ShownOnly,
+}
+
 #[derive(Clone, Debug)]
 pub struct DimLayout {
     /// `None` for a dimension that doesn't exist yet (a tool preview), or a property's.
@@ -1265,6 +1308,13 @@ pub struct DimLayout {
     pub handle: Pos2,
     /// The label's bounds on screen (of the rotated text, for aligned labels).
     pub text_rect: Rect,
+    /// The label's size before it is rotated.
+    pub text_size: Vec2,
+    /// Whether a linear dimension's label, put between its extension lines, went outside them
+    /// for want of room.
+    pub pushed: Option<Pushed>,
+    /// Drawn as a faint bar, for want of room (see [`crate::anno_crowding`]).
+    pub bar: bool,
     /// The label's rotation (radians, screen y-down): 0 for horizontal text.
     pub angle: f32,
     pub shape: DimShape,
@@ -1341,6 +1391,35 @@ pub fn label_snap_band(text: f32) -> f32 {
 }
 
 impl DimLayout {
+    /// Draw its label as a bar. One that went outside its dimension comes back to the middle,
+    /// as a bar and as text once pointed at: beside it, it would be taken for its neighbour's.
+    pub fn make_bar(&mut self) {
+        self.bar = true;
+        if self.pushed.is_some()
+            && let DimShape::Linear { d, .. } = &self.shape
+        {
+            let u = dir(d[0], d[1]);
+            let mid = d[0] + (d[1] - d[0]) * 0.5;
+            let by = u * (mid - self.text_pos).dot(u);
+            self.text_pos += by;
+            self.handle += by;
+            self.text_rect = self.text_rect.translate(by);
+        }
+    }
+
+    fn bar_shape(&self) -> [Pos2; 4] {
+        crate::anno_crowding::bar(self.text_pos, self.text_size, self.angle)
+    }
+
+    /// Where its label is seen and picked: its text's bounds, or its bar's.
+    pub fn label_rect(&self) -> Rect {
+        if self.bar {
+            Rect::from_points(&self.bar_shape())
+        } else {
+            self.text_rect
+        }
+    }
+
     /// Whether `p` (on screen) is within `reach` of a linear dimension's line, between its
     /// ends: a press there drags the line (#780).
     pub fn line_hit(&self, p: Pos2, reach: f32) -> bool {
@@ -1383,6 +1462,7 @@ impl DimLayout {
             text_pos: z.p(self.text_pos),
             handle: z.p(self.handle),
             text_rect: z.rect(self.text_rect),
+            text_size: z.v(self.text_size),
             shape: self.shape.mapped(z),
             style: self.style.mapped(z),
             chain: self.chain.map(|c| Box::new(c.mapped(|p| z.p(p)))),
@@ -1992,7 +2072,7 @@ pub fn layout_dimension_own(
     let map = &space.map;
     let style = space.style(&own.map_or_else(|| dimension_style(doc, id), |o| o.style));
     let anchor = dimension_anchor(doc, c)?;
-    let offset = placement.unwrap_or_else(|| default_offset(doc, c, map.camera.scale));
+    let offset = placement.unwrap_or_else(|| space.default_offset(doc, c));
     let label = map.to_screen(anchor + offset);
     let s = |p: DVec2| map.to_screen(p);
     // Points, or lines standing for their midpoints.
@@ -2268,6 +2348,7 @@ fn finish_layout(
         .and_then(|id| doc.label_spot(id))
         .or_else(|| own.and_then(|o| o.spot))
         .filter(|_| matches!(shape, DimShape::Linear { .. }));
+    let mut pushed = None;
     let text_pos = match (&shape, spot) {
         (DimShape::Linear { d, .. }, Some(spot)) => {
             off_line_spot(map, *d, spot.at * world_per_paper)
@@ -2279,12 +2360,19 @@ fn finish_layout(
             } else {
                 (u.x.abs() * galleys.size.x + u.y.abs() * galleys.size.y) / 2.0
             };
-            let along = settle_label(
-                (text_pos - d[0]).dot(u),
-                (d[1] - d[0]).length(),
-                half,
-                &style,
-            );
+            let (put, len) = ((text_pos - d[0]).dot(u), (d[1] - d[0]).length());
+            let along = settle_label(put, len, half, &style);
+            let outside = |along: f32, len: f32| !(0.0..=len).contains(&along);
+            if outside(along, len) && !outside(put, len) {
+                // The same line on paper: as much longer as sizes here are larger than print.
+                let k = (f64::from(PT_PER_MM) / (map.camera.scale * world_per_paper)) as f32;
+                let printed = settle_label(put * k, len * k, half, &style);
+                pushed = Some(if outside(printed, len * k) {
+                    Pushed::InPrint
+                } else {
+                    Pushed::ShownOnly
+                });
+            }
             d[0] + u * along
         }
         _ => text_pos,
@@ -2316,6 +2404,9 @@ fn finish_layout(
         text_pos,
         handle,
         text_rect,
+        text_size: galleys.size,
+        pushed,
+        bar: false,
         angle,
         shape,
         driven,
@@ -2625,6 +2716,10 @@ pub fn paint_dimension(
                 arrow(pen, second, to, tangent(start + sweep), color, style);
             }
         }
+    }
+    if dim.bar {
+        pen.polygon(dim.bar_shape().to_vec(), color.gamma_multiply(BAR_FADE));
+        return;
     }
     let straddles = matches!(dim.shape, DimShape::Linear { .. }) && style.aligned;
     let galleys = label_galleys(pen.painter(), &dim.label, style.text, color, straddles);
@@ -4523,6 +4618,9 @@ mod tests {
             label: Default::default(),
             text_pos: pos2(200.0, 0.0),
             handle: pos2(200.0, 0.0),
+            text_size: vec2(10.0, 8.0),
+            pushed: None,
+            bar: false,
             text_rect: Rect::from_center_size(pos2(200.0, 0.0), vec2(10.0, 8.0)),
             angle: 0.0,
             shape: shape.unwrap_or(DimShape::Linear {

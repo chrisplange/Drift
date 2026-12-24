@@ -226,6 +226,23 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.variables().count(), VARIABLES, "{}", at("variables"));
         let plain_fills = doc.fills().filter(|(id, _)| !walls.fills.contains_key(id));
         assert_eq!(plain_fills.count(), FILLS, "{}", at("fills"));
+        // (54) The plan's looks and switches; before, and in the others, every view is plain.
+        for (k, (_, v)) in doc.views().enumerate() {
+            let set = version >= 54 && k == 0;
+            let looks: Vec<_> = v.layer_looks.values().copied().collect();
+            let want = if set {
+                vec![fixture_layer_look()]
+            } else {
+                vec![]
+            };
+            assert_eq!(looks, want, "{}", at("a view's layer looks"));
+            assert_eq!(
+                (v.fills, v.texts),
+                (true, !set),
+                "{}",
+                at("a view's switches")
+            );
+        }
         // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
@@ -1076,6 +1093,16 @@ fn first_sheet_dimension(
     (*id, a.clone())
 }
 
+/// How the plan has the first layer look (54).
+fn fixture_layer_look() -> drift_core::LayerLook {
+    drift_core::LayerLook {
+        color: Some(Rgb([0, 96, 160])),
+        weight: Some(LineWeight(50)),
+        line_type: Some(drift_core::LineType::Dashed),
+        halftone: true,
+    }
+}
+
 /// The plan's title on its sheet (54).
 fn fixture_caption() -> drift_core::Caption {
     drift_core::Caption {
@@ -1840,6 +1867,12 @@ fn fixture_drawing() -> Document {
     for cloud in fixture_clouds(port, first) {
         doc.add_sheet_annotation(id, cloud).unwrap();
     }
+    // (54) The plan has a layer look its own way, and leaves out the model's text.
+    let (id, mut view) = doc.views().next().map(|(id, v)| (id, v.clone())).unwrap();
+    let layer = doc.layers().next().unwrap().0;
+    view.layer_looks.insert(layer, fixture_layer_look());
+    view.texts = false;
+    doc.set_view(id, view);
     // (54) The plan's title moved and set up.
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();

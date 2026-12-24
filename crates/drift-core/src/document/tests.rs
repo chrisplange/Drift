@@ -1763,3 +1763,44 @@ fn a_views_references_are_the_sheets_that_show_its_marks() {
     doc.set_sheet(ids[2], s);
     assert!(on(&doc).is_empty());
 }
+
+/// A view's looks for layers (#805) go with it into a copy, are let go of with their layer, and
+/// come back with it; one that sets nothing isn't kept.
+#[test]
+fn a_views_layer_looks_follow_their_layers() {
+    use crate::{LayerLook, PlacedView, View, Viewport};
+    let mut doc = Document::new();
+    let mut history = History::default();
+    let layer = doc.add_layer(crate::Layer::new("Walls"));
+    let crop = crate::Bounds {
+        min: DVec2::ZERO,
+        max: DVec2::splat(100.0),
+    };
+    let mut view = View::new("Plan", crop, 10.0);
+    let look = LayerLook {
+        halftone: true,
+        ..Default::default()
+    };
+    view.layer_looks.insert(layer, look);
+    let id = doc.add_view(view.clone());
+    let mut sheet = crate::Sheet::new("A-101");
+    sheet.viewports.push(Viewport::new(id, DVec2::splat(100.0)));
+    let sheet = doc.add_sheet(sheet);
+    doc.begin();
+    doc.remove_layer(layer).unwrap();
+    history.push(doc.commit("Delete layer"));
+    assert!(doc.view(id).unwrap().layer_looks.is_empty());
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.view(id).unwrap(), &view);
+    // Set through the sheet, with one that sets nothing among them.
+    let mut placed: PlacedView = doc.placed_views(doc.sheet(sheet).unwrap()).remove(0);
+    assert_eq!(placed.layer_looks, view.layer_looks);
+    placed
+        .layer_looks
+        .insert(crate::LayerId::DEFAULT, LayerLook::default());
+    (placed.fills, placed.texts) = (false, false);
+    doc.set_placed_view(sheet, 0, &placed);
+    let now = doc.view(id).unwrap();
+    assert_eq!(now.layer_looks, view.layer_looks);
+    assert_eq!((now.fills, now.texts), (false, false));
+}

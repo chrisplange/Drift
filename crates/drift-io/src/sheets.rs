@@ -184,9 +184,32 @@ pub(crate) struct ViewRecord {
     /// Layers left out of the view (format 28).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_layers: Vec<String>,
+    /// How some layers look in the view (an addition, #805).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layer_looks: Vec<LayerLookRecord>,
+    /// Fills and hatches, and the model's text, in the view: written only when left out
+    /// (additions, #805).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    fills: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    texts: bool,
     /// Set for a detail view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<DetailRecord>,
+}
+
+/// How a layer looks in a view: what it sets, spelled as the layer's own is.
+#[derive(Debug, Serialize, Deserialize)]
+struct LayerLookRecord {
+    layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    halftone: bool,
 }
 
 /// What makes a view a detail of another.
@@ -215,6 +238,20 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
         construction: v.construction,
         crop: v.crop_visible,
         hidden_layers: v.hidden_layers.iter().map(LayerId::to_string).collect(),
+        layer_looks: v
+            .layer_looks
+            .iter()
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(id, l)| LayerLookRecord {
+                layer: id.to_string(),
+                color: l.color.map(Rgb::hex),
+                weight: l.weight.map(LineWeight::mm),
+                linetype: l.line_type.map(|t| t.name().to_owned()),
+                halftone: l.halftone,
+            })
+            .collect(),
+        fills: v.fills,
+        texts: v.texts,
         detail: v.detail.as_ref().map(|d| DetailRecord {
             parent: d.parent.map(|p| p.to_string()),
             label: d.label.clone(),
@@ -245,6 +282,30 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         .iter()
         .map(|l| crate::parse_layer_id(l))
         .collect::<Result<_, _>>()?;
+    let mut layer_looks = std::collections::BTreeMap::new();
+    for l in &r.layer_looks {
+        let layer = crate::parse_layer_id(&l.layer)?;
+        let look = drift_core::LayerLook {
+            color: match &l.color {
+                Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
+                None => None,
+            },
+            weight: match l.weight {
+                Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
+                w => w.map(LineWeight::nearest_cad),
+            },
+            // (One this build doesn't know, or none at all, is the layer's.)
+            line_type: l
+                .linetype
+                .as_deref()
+                .and_then(LineType::from_name)
+                .filter(|t| t.is_stroked()),
+            halftone: l.halftone,
+        };
+        if !look.is_empty() {
+            layer_looks.insert(layer, look);
+        }
+    }
     let detail = r
         .detail
         .map(|d| {
@@ -277,6 +338,9 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         construction: r.construction,
         crop_visible: r.crop,
         hidden_layers,
+        layer_looks,
+        fills: r.fills,
+        texts: r.texts,
         detail,
     };
     Ok((id, view))

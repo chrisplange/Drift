@@ -4904,10 +4904,16 @@ impl DriftApp {
                         ui.end_row();
                         crate::theme::checkbox(ui, &mut view.construction, "Construction")
                             .on_hover_text(CONSTRUCTION_TIP);
+                        crate::theme::checkbox(ui, &mut view.fills, "Fills")
+                            .on_hover_text("Fills and hatches, in this view");
+                        ui.end_row();
+                        crate::theme::checkbox(ui, &mut view.texts, "Text")
+                            .on_hover_text("The model's text (the Text tool's), in this view");
                         ui.end_row();
                     });
             });
             self.view_layers_row(ui, &mut view);
+            self.layer_look_rows(ui, &mut view);
             theme::row(ui, "Model canvas", |ui| {
                 ui.add_enabled(
                     model_view.is_some(),

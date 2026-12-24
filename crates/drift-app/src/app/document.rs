@@ -280,6 +280,7 @@ impl DriftApp {
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
+        prefs.push(format!("paper={}", self.sheet_paper.key()));
         prefs.push(format!("wheel={}", self.wheel.mode.key()));
         prefs.push(format!("layerpick={}", self.layer_on_pick.key()));
         prefs.push(format!("asnap={}", self.angle_snap.unwrap_or(0.0)));
@@ -357,6 +358,11 @@ impl DriftApp {
                 "rels" => {
                     if let Some(mode) = crate::app::view::ShowRelations::from_key(value) {
                         self.show_relations = mode;
+                    }
+                }
+                "paper" => {
+                    if let Some(paper) = crate::sheet_paper::SheetPaper::from_key(value) {
+                        self.sheet_paper = paper;
                     }
                 }
                 "wheel" => {

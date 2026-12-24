@@ -1942,7 +1942,19 @@ pub fn paint_drawing(
     to_screen: impl Fn(DVec2) -> Pos2,
     px: f32,
 ) {
+    paint_drawing_on(painter, d, to_screen, px, false);
+}
+
+/// [`paint_drawing`] on white paper, or on `dark` paper (see [`crate::sheet_paper`]).
+pub(crate) fn paint_drawing_on(
+    painter: &egui::Painter,
+    d: &Drawing,
+    to_screen: impl Fn(DVec2) -> Pos2,
+    px: f32,
+    dark: bool,
+) {
     let d = &d.exploded();
+    let mut last = (Pen::BLACK, crate::sheet_paper::shown(Pen::BLACK, dark));
     // A painter per window the items are seen through (kept while the window is the same).
     let mut window: Option<(Bounds, egui::Painter)> = None;
     for it in drift_draft::page::without_hatches(&d.items) {
@@ -1958,8 +1970,11 @@ pub fn paint_drawing(
             (Some(_), Some((_, clipped))) => clipped,
             _ => painter,
         };
-        let [r, g, b] = it.pen.color.0;
-        let color = Color32::from_rgb(r, g, b);
+        // (Most items are of one colour with the one before.)
+        if last.0 != it.pen.color {
+            last = (it.pen.color, crate::sheet_paper::shown(it.pen.color, dark));
+        }
+        let color = last.1;
         let stroke = egui::Stroke::new((it.pen.width as f32 * px).max(0.6), color);
         let dashes: Vec<f32> = drift_draft::page::dash_pattern(it.pen.line_type)
             .iter()
@@ -2039,7 +2054,11 @@ pub fn paint_drawing(
                 triangles,
                 mask,
             } => {
-                let fill = if *mask { Color32::WHITE } else { color };
+                let fill = if *mask {
+                    crate::sheet_paper::shown(Rgb([0xff; 3]), dark)
+                } else {
+                    color
+                };
                 if triangles.is_empty() {
                     if let Some(ring) = rings.first() {
                         let pts = ring.iter().map(|q| to_screen(*q)).collect();

@@ -750,6 +750,7 @@ impl DriftApp {
     fn interface_prefs(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Appearance");
         theme::appearance(ui);
+        self.sheet_paper_prefs(ui);
         theme::section(ui, "Motion");
         crate::theme::checkbox(ui, &mut self.animate_solves, "Animate solves").on_hover_text(
             "When a typed value, a new relation, an undo or a redo moves geometry, it eases \

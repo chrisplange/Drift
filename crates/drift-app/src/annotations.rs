@@ -87,8 +87,10 @@ impl AnnotationColors {
     /// Black on white: a sheet's annotations as they print, drawn on its paper. (The page
     /// itself is recorded in `output`'s `print_colors`, which is these: a change to either
     /// is a change to both, or a note typed on a sheet changes colour as the typing ends.)
-    pub fn paper() -> Self {
-        let black = Color32::BLACK;
+    /// `dark`: on dark paper, light on it.
+    pub(crate) fn paper(dark: bool) -> Self {
+        let ink = |v: u8| crate::sheet_paper::shown(drift_core::Rgb([v; 3]), dark);
+        let (black, white) = (ink(0), ink(0xff));
         Self {
             normal: black,
             hovered: black,
@@ -96,8 +98,8 @@ impl AnnotationColors {
             conflict: black,
             preview: black,
             driven: black,
-            text_background: Color32::WHITE,
-            glyph_background: Color32::WHITE,
+            text_background: white,
+            glyph_background: white,
         }
     }
 

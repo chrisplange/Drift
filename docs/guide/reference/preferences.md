@@ -27,6 +27,9 @@ The window's pages are listed down its left side:
 
 The light or dark theme, or follow the system. (Also **View → Appearance**.)
 
+**Sheet paper** is **White**, as sheets print, or **Match theme**, which shows them on dark paper
+while the app is dark. It changes only what you see: prints and exports are the same.
+
 ## Crosshair
 
 While a drawing or editing tool is over the canvas, Drift draws its own crosshair in place

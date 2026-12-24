@@ -2011,3 +2011,53 @@ fn a_detail_made_round_is_widened_in_every_crop() {
         );
     }
 }
+
+/// What is locked and grouped on a sheet (#805) goes with it into a copy, under the copy's
+/// ids; what is taken off is let go of, a group of one goes, and undo brings it back.
+#[test]
+fn locks_and_groups_follow_what_is_on_the_sheet() {
+    use crate::{SheetAnnotation, SheetItem};
+    let (mut doc, _, [a, _]) = plan_on_two_sheets();
+    let mut history = History::default();
+    let port = doc.tie_viewport(a, 0).unwrap();
+    let note = |x: f64| SheetAnnotation::note("NOTE", DVec2::new(x, 40.0));
+    let notes = [30.0, 60.0, 90.0].map(|x| doc.add_sheet_annotation(a, note(x)).unwrap());
+    let view = SheetItem::View(port);
+    let [one, two, three] = notes.map(SheetItem::Annotation);
+    let mut sheet = doc.sheet(a).unwrap().clone();
+    sheet.group([view, one].into());
+    sheet.group([two, three].into());
+    sheet.locked.insert(one);
+    // (Grouped again, it is in the new group alone; one left on its own is in none.)
+    sheet.group([two, view, one].into());
+    assert_eq!(sheet.groups, [[view, one, two].into()]);
+    doc.set_sheet(a, sheet);
+    let sheet = doc.sheet(a).unwrap().clone();
+    assert!(
+        [view, one, two]
+            .iter()
+            .all(|i| doc.stays_on_sheet(&sheet, *i))
+    );
+    assert!(!doc.stays_on_sheet(&sheet, three));
+    // A copy of the sheet has its own.
+    let copy = doc.add_sheet(sheet.clone());
+    let c = doc.sheet(copy).unwrap();
+    assert_eq!(
+        (c.groups.len(), c.groups[0].len(), c.locked.len()),
+        (1, 3, 1)
+    );
+    let its = c.groups[0].iter().chain(&c.locked);
+    assert!(its.clone().all(|i| c.has_item(*i) && !sheet.has_item(*i)));
+    // Its view and a note taken off: nothing is left of the group, and undo has it back.
+    doc.begin();
+    let mut off = sheet.clone();
+    off.viewports.clear();
+    doc.set_sheet(a, off);
+    assert_eq!(doc.sheet(a).unwrap().groups, [[one, two].into()]);
+    doc.remove_sheet_annotation(a, notes[0]);
+    let now = doc.sheet(a).unwrap();
+    assert!(now.groups.is_empty() && now.locked.is_empty());
+    history.push(doc.commit("Take off"));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc.sheet(a).unwrap(), &sheet);
+}

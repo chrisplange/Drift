@@ -59,6 +59,17 @@ impl Document {
                 *id = *new;
             }
         }
+        // (And what was locked or grouped is.)
+        let now = |item: &crate::SheetItem| match item {
+            crate::SheetItem::View(p) => ports.get(p).copied().map(crate::SheetItem::View),
+            crate::SheetItem::Annotation(a) => {
+                renamed.get(a).copied().map(crate::SheetItem::Annotation)
+            }
+        };
+        sheet.locked = sheet.locked.iter().filter_map(now).collect();
+        for g in &mut sheet.groups {
+            *g = g.iter().filter_map(now).collect();
+        }
         self.touch_key(Key::Sheet(id));
         self.sheets.insert(id, sheet);
         id
@@ -477,9 +488,38 @@ impl Document {
                 !matches!(a, SheetAnnotation::Dimension { measure, .. } if measure.is_degenerate())
             });
             sheet.tidy_order();
+            sheet.tidy_items();
             self.touch_key(Key::Sheet(id));
             self.sheets.insert(id, sheet);
         }
+    }
+
+    /// Whether `item` of `sheet` stays where it is and on the sheet: locked there, a cloud of
+    /// a revision that has been issued, or grouped with one of those (but for a cloud through
+    /// a view of the group, which goes where the view does).
+    pub fn stays_on_sheet(&self, sheet: &Sheet, item: crate::SheetItem) -> bool {
+        use crate::SheetItem;
+        let issued = |i: &SheetItem| {
+            let SheetItem::Annotation(a) = i else {
+                return false;
+            };
+            let a = sheet.annotations.get(a);
+            a.is_some_and(|a| self.cloud_locked(a).is_some())
+        };
+        let follows = |i: &SheetItem, group: &BTreeSet<SheetItem>| match i {
+            SheetItem::Annotation(a) => match sheet.annotations.get(a) {
+                Some(SheetAnnotation::Cloud(c)) => {
+                    c.port.is_some_and(|p| group.contains(&SheetItem::View(p)))
+                }
+                _ => false,
+            },
+            SheetItem::View(_) => false,
+        };
+        sheet.is_locked(item)
+            || issued(&item)
+            || sheet
+                .group_of(item)
+                .is_some_and(|g| g.iter().any(|i| issued(i) && !follows(i, g)))
     }
 
     pub fn remove_sheet(&mut self, id: SheetId) {

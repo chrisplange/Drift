@@ -85,7 +85,7 @@ pub use sheet_annotations::{
 };
 pub use sheets::{
     Caption, CloudShow, Detail, DetailCallout, DetailShape, FieldSet, Framing, Issue, IssueId,
-    PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, TitleBlock,
+    PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, SheetItem, TitleBlock,
     TitleFields, View, ViewFrame, ViewId, ViewNumberError, Viewport,
 };
 pub use tables::{PaperTable, TableColumn, TableSource};

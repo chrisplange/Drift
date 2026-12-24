@@ -27,6 +27,7 @@ enum Item {
 /// The fewest picks that can be lined up, and that can be spaced.
 const FEWEST: (usize, usize) = (2, 3);
 /// Why a view didn't go where it was sent.
+pub(crate) const FIXED: &str = "What is locked or grouped stays where it is";
 const HELD: &str = "a view can't leave the sheet's border, and one that fills the sheet stays";
 
 /// A note's box on the paper: its text as laid out (`layout`, on `paper`), or just where it
@@ -71,6 +72,8 @@ struct Moved {
     any: bool,
     /// A view stopped short: at the sheet's border, or because it fills the sheet.
     held: bool,
+    /// Something locked or grouped would have moved.
+    fixed: bool,
 }
 
 impl DriftApp {
@@ -212,12 +215,25 @@ impl DriftApp {
             return Some(Moved::default());
         };
         let placed = doc.placed_views(sheet);
+        // What is locked or grouped keeps its place, and so does a note that is.
+        let fast = |item: Item| {
+            let item = match item {
+                Item::View(i) => sheet.view_item(i),
+                Item::Note(a) => Some(drift_core::SheetItem::Annotation(a)),
+            };
+            item.is_some_and(|i| sheet.group_of(i).is_some() || doc.stays_on_sheet(sheet, i))
+        };
+        let mut fixed = false;
         let mut held = false;
         // How far each really goes.
         let shifts: Vec<(Item, DVec2)> = items
             .iter()
             .map(|(item, by)| {
                 let by = match item {
+                    _ if fast(*item) => {
+                        fixed |= moves(by);
+                        DVec2::ZERO
+                    }
                     Item::View(i) => placed.get(*i).map_or(DVec2::ZERO, |v| {
                         let kept = kept_on_sheet(sheet, v.frame.bounds(), *by, near);
                         held |= moves(&(kept - *by));
@@ -243,7 +259,12 @@ impl DriftApp {
             .filter_map(|(a, was)| {
                 let by = shift_of(Item::Note(*a))
                     .or_else(|| {
-                        let through = note_views(sheet, was)?;
+                        // (A scale bar goes with its view, locked or not; no other does.)
+                        let item = drift_core::SheetItem::Annotation(*a);
+                        let bar = matches!(was, SheetAnnotation::Symbol { .. })
+                            && sheet.group_of(item).is_none();
+                        let through =
+                            note_views(sheet, was).filter(|_| bar || !fast(Item::Note(*a)))?;
                         let mut each = through.iter().map(|i| shift_of(Item::View(*i)));
                         let first = each.next()??;
                         each.all(|by| by.is_some_and(|by| !moves(&(by - first))))
@@ -254,7 +275,11 @@ impl DriftApp {
             })
             .collect();
         if views.is_empty() && notes.is_empty() {
-            return Some(Moved { any: false, held });
+            return Some(Moved {
+                any: false,
+                held,
+                fixed,
+            });
         }
         let doc = &mut self.drawing.editor.doc;
         doc.begin();
@@ -266,10 +291,11 @@ impl DriftApp {
             let _ = doc.set_sheet_annotation(id, a, note);
         }
         // (A step that is refused is undone, and the editor says why.)
-        self.drawing
-            .editor
-            .commit(label)
-            .then_some(Moved { any: true, held })
+        self.drawing.editor.commit(label).then_some(Moved {
+            any: true,
+            held,
+            fixed,
+        })
     }
 
     /// Put the picked views' and notes' edges (or middles) in line with the main pick's,
@@ -292,20 +318,14 @@ impl DriftApp {
             return;
         };
         let text = match (moved.any, moved.held) {
+            _ if moved.fixed && !moved.any => FIXED.to_owned(),
+            (true, false) if moved.fixed => format!("Lined up with {with}. {FIXED}"),
             (true, false) => format!("Lined up with {with}"),
             (true, true) => format!("Lined up with {with}, as far as the sheet's border allows"),
             (false, true) => format!("Can't line them up with {with}: {HELD}"),
             (false, false) => format!("Already in line with {with}"),
         };
-        self.set_status(
-            text,
-            moved
-                == (Moved {
-                    any: false,
-                    held: true,
-                }),
-            now,
-        );
+        self.set_status(text, !moved.any && (moved.held || moved.fixed), now);
     }
 
     /// Space the picked views and notes evenly between the outermost two, across the page
@@ -330,6 +350,7 @@ impl DriftApp {
             return;
         };
         match (moved.any, moved.held) {
+            _ if moved.fixed => self.set_status(FIXED.into(), !moved.any, now),
             (true, false) => {}
             (true, true) => {
                 let text = "Spaced as far as the sheet's border allows";

@@ -378,6 +378,9 @@ impl DriftApp {
                 }
             }
             Command::Duplicate => self.duplicate_and_grab(),
+            Command::Group if self.drawing.view.sheet_preview => self.group_on_sheet(),
+            Command::Ungroup if self.drawing.view.sheet_preview => self.ungroup_on_sheet(),
+            Command::LockOnSheet(lock) => self.lock_on_sheet(lock),
             Command::Group => {
                 self.drawing.editor.make_group();
             }

@@ -369,7 +369,11 @@ impl DriftApp {
         {
             return false;
         }
-        let Some((sheet, id, t)) = self.picked_table() else {
+        let stays = |s: SheetId, id| {
+            let sheet = self.drawing.editor.doc.sheet(s);
+            sheet.is_some_and(|s| self.annotation_stays(s, id))
+        };
+        let Some((sheet, id, t)) = self.picked_table().filter(|(s, id, _)| !stays(*s, *id)) else {
             return false;
         };
         let boxes = sheet_tables::boxes(&self.drawing.editor.doc, t);

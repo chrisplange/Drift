@@ -254,6 +254,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(framings, want, "{}", at("a placement's own crop"));
+        // (54) On the first sheet the plan is locked, and grouped with a note; before, nothing.
+        for (k, (_, s)) in doc.sheets().enumerate() {
+            let set = version >= 54 && k == 0;
+            let group = s.groups.first().map_or(0, |g| g.len());
+            let seen = (s.locked.len(), s.groups.len(), group);
+            let want = if set { (1, 1, 2) } else { (0, 0, 0) };
+            assert_eq!(seen, want, "{}", at("what is locked and grouped"));
+            let plan = s.view_item(0).filter(|_| set);
+            assert_eq!(s.locked.first().copied(), plan, "{}", at("what is locked"));
+        }
         // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
@@ -1901,6 +1911,19 @@ fn fixture_drawing() -> Document {
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();
     sheet.viewports.last_mut().unwrap().framing = Some(fixture_framing());
+    // (54) And the plan locked, and grouped with the sheet's first note.
+    let plan = sheet.view_item(0).unwrap();
+    let is_note =
+        |a: &drift_core::SheetAnnotation| matches!(a, drift_core::SheetAnnotation::Note { .. });
+    let note = sheet
+        .annotations
+        .iter()
+        .find(|(_, a)| is_note(a))
+        .unwrap()
+        .0;
+    let note = drift_core::SheetItem::Annotation(*note);
+    sheet.locked.insert(plan);
+    sheet.group([plan, note].into());
     doc.set_sheet(id, sheet);
     // (54) Named styles, one for dimensions that the sheet's first follows with a
     // text height of its own, and one for notes that nothing does.

@@ -117,6 +117,8 @@ mod sheet_align;
 mod sheet_annotations;
 mod sheet_clouds;
 mod sheet_fields;
+/// Locking and grouping on a sheet (#805).
+mod sheet_groups;
 /// The sheet Inspector's rows for notes and dimensions: style, wrap, leader ends, tolerance,
 /// and several edited at once.
 mod sheet_inspector;

@@ -2656,3 +2656,65 @@ fn a_placements_own_crop_round_trips() {
         assert!(load(&saved.replace(&record, &odd)).is_err(), "{to}");
     }
 }
+
+/// What is locked and grouped on a sheet (#805) is kept, nothing is written where nothing is,
+/// and what names nothing on the sheet is let go of without a word.
+#[test]
+fn locks_and_groups_round_trip_and_forget_what_is_gone() {
+    use drift_core::{Sheet, SheetItem, View, Viewport};
+    let mut doc = Document::new();
+    let crop = drift_core::Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop, 10.0));
+    let mut sheet = Sheet::new("A-101");
+    sheet.viewports.push(Viewport::new(plan, V(200.0, 150.0)));
+    let id = doc.add_sheet(sheet);
+    let port = doc.tie_viewport(id, 0).unwrap();
+    let notes = [30.0, 60.0].map(|x| {
+        let note = SheetAnnotation::note("NOTE", V(x, 40.0));
+        doc.add_sheet_annotation(id, note).unwrap()
+    });
+    let bare = save(&doc, &Metadata::default());
+    assert!(!bare.contains("\"locked\"") && !bare.contains("\"groups\":[["));
+    let (view, one, two) = (
+        SheetItem::View(port),
+        SheetItem::Annotation(notes[0]),
+        SheetItem::Annotation(notes[1]),
+    );
+    let mut sheet = doc.sheet(id).unwrap().clone();
+    sheet.locked.insert(two);
+    sheet.group([view, one].into());
+    doc.set_sheet(id, sheet);
+    let saved = save(&doc, &Metadata::default());
+    let locked = format!(r#""locked":["{}"]"#, notes[1]);
+    let groups = format!(r#""groups":[["{port}","{}"]]"#, notes[0]);
+    assert_eq!(
+        saved.matches(&format!("{locked},{groups}")).count(),
+        1,
+        "{saved}"
+    );
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    let read = |locked_as: &str, groups_as: &str| {
+        let text = saved
+            .replace(&locked, locked_as)
+            .replace(&groups, groups_as);
+        let (doc, _) = load(&text).unwrap();
+        let sheet = doc.sheet(id).unwrap();
+        (sheet.locked.clone(), sheet.groups.clone())
+    };
+    // Gone from the sheet, of another kind, not an id at all, or named twice.
+    let (l, g) = read(r#""locked":["a999","r998","e1","","a"]"#, &groups);
+    assert!(l.is_empty());
+    assert_eq!(g, [[view, one].into()]);
+    let odd = format!(
+        r#""groups":[["{port}","a999"],["{port}","{0}","{0}"],["{0}","{1}"],[]]"#,
+        notes[0], notes[1]
+    );
+    let (l, g) = read(&locked, &odd);
+    assert_eq!(l, [two].into());
+    assert_eq!(g, [[view, one].into()]);
+}

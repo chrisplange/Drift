@@ -241,6 +241,11 @@ On the sheet:
 Cropping or sliding a view changes it on every sheet it's on, and on the canvas. To frame it
 differently on one sheet, pick it there and tick **Own crop and scale** in the **Inspector**.
 
+To keep something where it is, right-click it on the sheet and choose **Lock**. A locked view,
+note or table isn't moved, resized or deleted until you **Unlock** it; what it says or shows can
+still be changed. To move things together, pick them and choose **Group** (Ctrl+G): a click on
+one then picks them all. **Ungroup** (Ctrl+Shift+G) takes them apart.
+
 Views snap as you drag them: their edges and middles line up with other frames and the
 drawing area, and drawings at the same scale line up level or in line with each other. A
 view moved in beside others also stops where two gaps come out equal: midway between its

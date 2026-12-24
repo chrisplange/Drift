@@ -646,5 +646,8 @@ pub fn library_files(units: Units) -> Vec<LibraryFile> {
         .collect()
 }
 
+mod replace;
+pub use replace::BlockReplacement;
+
 #[cfg(test)]
 mod tests;

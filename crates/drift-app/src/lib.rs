@@ -1005,6 +1005,8 @@ pub struct DriftApp {
     block_format: app::block_files_ui::BlockFormat,
     /// A file whose block to place is being chosen.
     insert_block: Option<app::block_files_ui::InsertBlock>,
+    /// The Replace block from file… dialog.
+    replace_block: Option<app::block_files_ui::ReplaceBlock>,
     /// The library folders the Blocks tab lists (#775).
     #[cfg(not(target_arch = "wasm32"))]
     block_folders: app::block_folders::BlockFolders,
@@ -1193,9 +1195,9 @@ impl DriftApp {
             png_by_hand: false,
             png_sketch_style: Default::default(),
             cad_dialog: false,
+            export_note: None,
             cad_format: Default::default(),
             pdf_place_dialog: None,
-            export_note: None,
             show_view_crops: true,
             sheet_paper: Default::default(),
             show_hidden_annotations: false,
@@ -1229,6 +1231,7 @@ impl DriftApp {
             save_block: None,
             block_format: Default::default(),
             insert_block: None,
+            replace_block: None,
             #[cfg(not(target_arch = "wasm32"))]
             block_folders: Default::default(),
             maximize: false,

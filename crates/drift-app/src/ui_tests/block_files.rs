@@ -405,3 +405,132 @@ fn the_built_in_library_is_exported_and_used_as_a_folder() {
     h.get_by_label(&format!("{n} blocks"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Hand over `path` as the newer version of a block that was asked for.
+fn picked_version(h: &mut Harness<'static, DriftApp>, path: &Path) {
+    assert!(matches!(
+        h.state().picking,
+        Some(Picking::BlockVersion { .. })
+    ));
+    h.state().files.open_path(&path.to_owned());
+    h.run_steps(3);
+}
+
+/// Replace block from file… (#872): at once when nothing is lost, else asked first, with
+/// what is; every copy follows.
+#[test]
+fn a_block_is_replaced_from_a_file() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("replace");
+    let mut doc = trestle();
+    doc.set_draft_style(h.state().drawing.editor.doc.draft_style());
+    h.state_mut().drawing.editor = Editor::new(doc);
+    h.run();
+    let block = h.state().drawing.editor.doc.block_named("trestle").unwrap();
+    let ctx = h.ctx.clone();
+    let pick = |h: &mut Harness<'static, DriftApp>| {
+        let copy = h.state().drawing.editor.doc.instances().next().unwrap().0;
+        h.state_mut().drawing.editor.selected_instances = [copy].into();
+        h.run();
+    };
+    let before = copies(&h);
+    assert_eq!(before, [(600, 400), (900, 400)]);
+
+    // Its own file, which changes nothing: no question asked.
+    let same = write(dir.join("trestle.drift"), &trestle_file(BlockFormat::Drift));
+    pick(&mut h);
+    h.state_mut().run_command(&ctx, Command::ReplaceBlock);
+    picked_version(&mut h, &same);
+    assert!(h.state().replace_block.is_none());
+    let said = h.state().status.as_ref().unwrap().text.clone();
+    assert!(said.contains("already as in trestle.drift"), "{said}");
+
+    // A plain drawing loses the type and the width: asked first.
+    let plain = write(dir.join("line.dxf"), line_dxf(500.0).as_bytes());
+    pick(&mut h);
+    h.get_by_label("Replace from file…").click();
+    h.run();
+    picked_version(&mut h, &plain);
+    assert!(h.state().replace_block.is_some());
+    assert!(h.query_by_label("This is lost:").is_some());
+    save_png("drift_ui_replace_block.png", &mut h);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().replace_block.is_none(), "Esc closes it");
+    assert_eq!(copies(&h), before, "nothing changed");
+
+    pick(&mut h);
+    h.state_mut().run_command(&ctx, Command::ReplaceBlock);
+    picked_version(&mut h, &plain);
+    h.get_by_label("Replace").click();
+    h.run_steps(3);
+    assert!(h.state().replace_block.is_none());
+    let ed = &h.state().drawing.editor;
+    assert!(!ed.doc.block(block).unwrap().is_parametric());
+    assert_ne!(copies(&h), before);
+    assert_eq!(copies(&h)[0], copies(&h)[1], "both are the new version");
+    h.state_mut().drawing.editor.undo();
+    assert_eq!(copies(&h), before);
+
+    // A file that can't be read says so, and changes nothing.
+    let broken = write(dir.join("broken.dwg"), b"AC1032");
+    pick(&mut h);
+    h.state_mut().run_command(&ctx, Command::ReplaceBlock);
+    picked_version(&mut h, &broken);
+    assert!(h.state().status.as_ref().unwrap().error);
+    assert_eq!(copies(&h), before);
+
+    // Picked for one drawing, a file does nothing to another.
+    h.state_mut().run_command(&ctx, Command::ReplaceBlock);
+    h.state_mut().run_command(&ctx, Command::New);
+    h.run();
+    picked_version(&mut h, &plain);
+    assert!(h.state().replace_block.is_none());
+    assert!(h.state().status.as_ref().unwrap().error);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Replace file… on an underlay, in the Layers panel (#872).
+#[test]
+fn an_underlay_is_replaced_in_the_layers_panel() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("replace-underlay");
+    let text = line_dxf(500.0);
+    let read = drift_io::dxf::read(&text, 1.0).unwrap();
+    let app = h.state_mut();
+    let id = app
+        .drawing
+        .editor
+        .import_cad_underlay("site.dxf", &read, 1.0)
+        .unwrap()
+        .id;
+    app.drawing.editor.update_underlay(id, "Place", |u| {
+        u.at = DVec2::new(50.0, 60.0);
+        u.angle = 90.0;
+    });
+    app.show_panel(crate::dock::Panel::Layers);
+    h.run();
+    let was = h.state().drawing.editor.doc.underlay(id).unwrap().clone();
+    let newer = write(dir.join("site-2.dxf"), text.as_bytes());
+    h.get_by_label("Replace file…").click();
+    h.run();
+    assert!(matches!(
+        h.state().picking,
+        Some(Picking::Underlay { cad: true, .. })
+    ));
+    save_png("drift_ui_replace_underlay.png", &mut h);
+    h.state().files.open_path(&newer);
+    h.run_steps(3);
+    let now = h.state().drawing.editor.doc.underlay(id).unwrap().clone();
+    assert_eq!(
+        (now.at, now.angle, now.scale),
+        (was.at, was.angle, was.scale)
+    );
+    assert_eq!(now.source, "site-2.dxf");
+    let said = h.state().status.as_ref().unwrap().text.clone();
+    assert!(
+        said.starts_with("Replaced site.dxf with site-2.dxf"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

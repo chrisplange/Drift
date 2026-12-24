@@ -10,7 +10,49 @@ fn is_pdf(source: &str) -> bool {
     source.contains(", page")
 }
 
+/// What takes the place of a CAD drawing's underlay, and of a page's.
+pub(crate) const CAD_FILE: FileType = FileType {
+    name: "DWG or DXF drawing",
+    extensions: &["dwg", "dxf"],
+};
+pub(crate) const PAGE_FILE: FileType = FileType {
+    name: "PDF, SVG or Illustrator drawing",
+    extensions: &["pdf", "svg", "ai"],
+};
+
 impl DriftApp {
+    /// Replace file…: pick a newer version of the file underlay `id` is from.
+    pub(crate) fn pick_underlay_file(&mut self, id: UnderlayId, cad: bool) {
+        let of = self.drawing.id;
+        self.pick_file(crate::app::document::Picking::Underlay { of, id, cad });
+    }
+
+    /// Put the file picked for underlay `id` in its place, and say what came.
+    pub(crate) fn replace_underlay_file(
+        &mut self,
+        id: UnderlayId,
+        name: &str,
+        contents: &[u8],
+    ) -> Result<String, String> {
+        let was = self.drawing.editor.doc.underlay(id);
+        let was = was.map(|u| u.source.clone()).unwrap_or_default();
+        let editor = &mut self.drawing.editor;
+        let report =
+            crate::app::import_ui::reading(|| editor.replace_underlay(id, name, contents))?;
+        let page = report
+            .page
+            .filter(|(_, n)| *n > 1)
+            .map_or(String::new(), |(p, n)| format!(" (page {p} of {n})"));
+        let mut said = format!(
+            "Replaced {was} with {name}{page}, in the same place: {} curves",
+            report.curves
+        );
+        if !report.skipped.is_empty() {
+            said.push_str(&format!("; skipped {}", report.skipped));
+        }
+        Ok(said)
+    }
+
     pub(crate) fn underlay_imported(
         &mut self,
         name: &str,
@@ -349,6 +391,17 @@ impl DriftApp {
                     self.set_tool(ToolKind::MoveUnderlay);
                 }
             });
+            if let Some(cad) = drift_edit::underlays::replaceable_by_cad(u)
+                && ui
+                    .button("Replace file…")
+                    .on_hover_text(
+                        "Put a newer version of the file in its place: where it is, its scale \
+                         and turn, its page and how it looks stay as they are",
+                    )
+                    .clicked()
+            {
+                self.pick_underlay_file(id, cad);
+            }
             if ui.button("Zoom to").clicked() {
                 let b = u.bounds();
                 if !b.is_empty() {

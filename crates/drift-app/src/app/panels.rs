@@ -1137,6 +1137,7 @@ impl DriftApp {
                     None,
                     Some(C::InsertBlock),
                     Some(C::SaveBlock),
+                    Some(C::ReplaceBlock),
                     Some(C::PurgeBlocks),
                     None,
                     Some(C::CoordinateBase),

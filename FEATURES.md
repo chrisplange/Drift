@@ -28,6 +28,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Print sheets (through PDF). `crates/drift-app/src/commands.rs`
 - Export profiles for the Blender add-on. `crates/drift-io/src/profiles.rs`
 - Underlays: reference drawings placed under the sketch. `crates/drift-io/src/underlays.rs`
+- Replace file… on an underlay (Layers panel): a newer version of the file in its place, keeping position, scale, angle, color, opacity, layer, switches and a PDF's page, in one undo step (#872). A page (PDF, SVG, Illustrator) takes the place of a page, and a DWG or DXF that of a DWG or DXF. `crates/drift-edit/src/underlays.rs`, `crates/drift-app/src/app/underlays_ui.rs`
 
 ## Drawing
 - Line and polyline. `crates/drift-edit/src/tools/line.rs`
@@ -206,6 +207,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Delete a block with all its copies: Delete block… in a picked copy's Inspector or a found block's right-click menu, asking first when it has copies; one undo step (#615). `crates/drift-edit/src/blocks.rs`
 - Save block as…: a picked copy's Inspector, right-click menu or the Object menu (`WBLOCK`), or a found block's right-click menu, saves the block as a file of its own, at its base point: a `.drift` with its fills, relations, dimensions, variables, types and limits, which opens as an ordinary drawing, or a DWG or DXF of its plain shape (#775). `crates/drift-app/src/app/block_files_ui.rs`, `crates/drift-edit/src/block_files.rs`
 - Insert block from file… (File and Object menus, Blocks panel, palette `INSERT`; or drop the file and choose Insert as a block): a `.drift`, DWG or DXF comes in as a block and is placed. A file with blocks of its own asks: the whole drawing, or one of them. The same block again is the one the drawing has; another of the same name becomes `Name (2)`. One undo step (#775). `crates/drift-app/src/app/block_files_ui.rs`
+- Replace block from file… (a picked copy's Inspector and right-click menu, a found block's right-click menu, the Object menu): a newer version from a `.drift`, DWG or DXF in the block's place, under its name, in one undo step (#872). Every copy keeps its place, angle, scale and layer, whichever of the two had its base point moved. Types and copies' own values are kept by name where the new version has them; dimensions on copies stay on curves it still has. What would be lost is listed first, and a file with several blocks asks which. `crates/drift-edit/src/block_files/replace.rs`, `crates/drift-app/src/app/block_files_ui.rs`
 - Library folders (Preferences → Blocks, kept across restarts): every `.drift`, DWG and DXF in them and their subfolders (the categories) is listed in the Blocks panel beside the built-in library, types included, under the same search; click to place. A file that can't be read is left out with a note (#775). `crates/drift-app/src/app/block_folders.rs`
 - Export library… (Preferences → Blocks, File → Export): the built-in library as `.drift` files in a folder, to edit and use as a library folder; a file changed since is never overwritten. The built-in library can be hidden (#775). `crates/drift-app/src/app/block_files_ui.rs`
 - Blocks to and from files over the AI link (`blocks` ops `save_file` and `insert_file`) and in Drift script (`save chair to "chair.drift"`, `insert chair from "chair.drift"`); a script or batch that fails writes no file (#775). `crates/drift-app/src/agent/blocks.rs`, `crates/drift-app/src/agent/script/`
@@ -262,7 +264,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 
 ## Not features (don't claim)
 - Block files, limits (#775):
-  - An inserted block is a copy of the file's: it doesn't follow the file when that changes (no XREF-style links).
+  - An inserted block is a copy of the file's: it doesn't follow the file when that changes (no XREF-style links). Replace block from file… brings a newer version in when asked; Drift doesn't watch the file or say that it has changed.
   - A DWG or DXF block is its plain shape: no relations, dimensions, variables or types. A block defined in a DWG or DXF but never placed there isn't offered.
   - The AI link and Drift script place from the built-in library only, not from library folders, and pieces don't follow a room that changes size.
   - Library folders and Export library… are in the desktop app only.

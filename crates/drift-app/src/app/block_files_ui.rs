@@ -1,8 +1,8 @@
-//! Blocks to and from files (#775): Save block as…, Insert block from file…, and the
-//! built-in library written to a folder. What is in the files is `drift_edit::block_files`.
+//! Blocks to and from files (#775): Save block as…, Insert block from file…, Replace block
+//! from file… (#872), and the built-in library written to a folder. What is in the files is `drift_edit::block_files`.
 
 use drift_core::BlockId;
-use drift_edit::block_files::{self, BlockFile};
+use drift_edit::block_files::{self, BlockFile, BlockReplacement};
 
 use super::blocks_ui::{Tile, tile_rows};
 use crate::output::CadFormat;
@@ -127,6 +127,15 @@ fn drift_text(doc: &Document) -> String {
     drift_io::save(doc, &meta)
 }
 
+/// "3 copies stay where they are".
+fn in_place(copies: usize) -> String {
+    match copies {
+        0 => "It has no copies in the model".into(),
+        1 => "Its copy stays where it is".into(),
+        n => format!("Its {n} copies stay where they are"),
+    }
+}
+
 /// The blocks of a file called `name`, a bug in reading it being an error like any other.
 pub(crate) fn read_blocks(
     name: &str,
@@ -136,7 +145,190 @@ pub(crate) fn read_blocks(
     crate::app::import_ui::reading(|| BlockFile::read(name, contents, units))
 }
 
+/// The Replace block from file… dialog: which of the file's blocks takes the place of the
+/// drawing's, and what is lost by it.
+pub(crate) struct ReplaceBlock {
+    id: BlockId,
+    /// The file's name.
+    name: String,
+    file: BlockFile,
+    /// Which of its blocks.
+    which: usize,
+    plan: Result<BlockReplacement, String>,
+}
+
 impl DriftApp {
+    /// Replace block from file…, for the picked copies' block.
+    pub(crate) fn start_replace_picked_block(&mut self, now: f64) {
+        let picked = self.drawing.editor.picked_instances();
+        let Some((_, first)) = picked.first() else {
+            return;
+        };
+        if picked.iter().any(|(_, i)| i.block != first.block) {
+            self.set_status("Pick copies of one block to replace it".into(), true, now);
+            return;
+        }
+        self.start_replace_block(first.block);
+    }
+
+    /// Pick a file with a newer version of `id`.
+    pub(crate) fn start_replace_block(&mut self, id: BlockId) {
+        let of = self.drawing.id;
+        self.pick_file(crate::app::document::Picking::BlockVersion { of, id });
+    }
+
+    /// A file picked for a newer version of block `id`: it takes the block's place at once
+    /// when it holds one block and nothing is lost by it, and asks otherwise.
+    pub(crate) fn read_block_version(
+        &mut self,
+        id: BlockId,
+        name: &str,
+        contents: &[u8],
+        now: f64,
+    ) -> Result<(), String> {
+        let doc = &self.drawing.editor.doc;
+        let file = read_blocks(name, contents, doc.units())?;
+        let which = file.version_of(doc.block(id).ok_or("that block is gone")?);
+        let mut ask = ReplaceBlock {
+            id,
+            name: name.to_owned(),
+            file,
+            which,
+            plan: Err(String::new()),
+        };
+        ask.plan = self.plan_block_version(&ask);
+        if ask.file.blocks.len() == 1 {
+            let plan = ask.plan.clone()?;
+            if plan.lost.is_empty() {
+                return self.replace_block_with(&plan, name, now);
+            }
+        }
+        self.replace_block = Some(ask);
+        Ok(())
+    }
+
+    fn plan_block_version(&self, ask: &ReplaceBlock) -> Result<BlockReplacement, String> {
+        let block = ask.file.blocks.get(ask.which);
+        let block = block.ok_or("it has no such block")?;
+        crate::app::import_ui::reading(|| self.drawing.editor.plan_block_replacement(ask.id, block))
+    }
+
+    fn replace_block_with(
+        &mut self,
+        plan: &BlockReplacement,
+        file: &str,
+        now: f64,
+    ) -> Result<(), String> {
+        let changed = self.drawing.editor.replace_block_from_file(plan)?;
+        let doc = &self.drawing.editor.doc;
+        let name = doc.block(plan.id).map_or("", |b| b.name.as_str());
+        let said = if changed {
+            format!(
+                "\u{201c}{name}\u{201d} is now as in {file}: {}",
+                in_place(plan.copies)
+            )
+        } else {
+            format!("\u{201c}{name}\u{201d} is already as in {file}")
+        };
+        self.set_status(said, false, now);
+        Ok(())
+    }
+
+    /// What replacing a block comes to, before it is done.
+    pub(crate) fn replace_block_window(&mut self, ctx: &egui::Context) {
+        let Some(mut ask) = self.replace_block.take() else {
+            return;
+        };
+        let Some(block) = self.drawing.editor.doc.block(ask.id) else {
+            // (Undone, or another drawing's.)
+            return;
+        };
+        let title = format!("Replace {}", block.name);
+        // (Something else was changed meanwhile.)
+        if let Ok(plan) = &ask.plan
+            && !plan.is_of(&self.drawing.editor.doc)
+        {
+            ask.plan = self.plan_block_version(&ask);
+        }
+        let dark = ctx.global_style().visuals.dark_mode;
+        let (mut close, mut go, mut which) = (false, false, ask.which);
+        theme::dialog(ctx, "Replace block")
+            .id(egui::Id::new("replace_block"))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                close = theme::dialog_title(ui, &title, true);
+                let file = &ask.file;
+                let of = |k: usize| match file.blocks.get(k) {
+                    _ if file.whole && k == 0 => "Whole drawing",
+                    Some(b) => b.block.name.as_str(),
+                    None => "",
+                };
+                if file.blocks.len() > 1 {
+                    ui.label(format!("With, from {}:", ask.name));
+                    egui::ComboBox::from_id_salt("replace_block_with")
+                        .icon(theme::combo_icon)
+                        .width(ui.available_width())
+                        .truncate()
+                        .selected_text(of(which))
+                        .show_ui(ui, |ui| {
+                            for k in 0..file.blocks.len() {
+                                ui.selectable_value(&mut which, k, of(k));
+                            }
+                        });
+                } else {
+                    ui.label(format!("With {}.", ask.name));
+                }
+                ui.add_space(6.0);
+                match &ask.plan {
+                    Ok(plan) => {
+                        ui.label(format!("{}.", in_place(plan.copies)));
+                        if plan.lost.is_empty() {
+                            ui.label("Nothing is lost.");
+                        } else {
+                            ui.add_space(4.0);
+                            ui.label("This is lost:");
+                            for what in &plan.lost {
+                                ui.label(format!("• {what}"));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        ui.colored_label(ui.visuals().error_fg_color, format!("It can't: {e}"));
+                    }
+                }
+                if file.whole && which == 0 && !file.left_out.is_empty() {
+                    ui.add_space(4.0);
+                    theme::hint(
+                        ui,
+                        &format!("The whole drawing leaves out {}.", file.left_out.join(", ")),
+                    );
+                }
+                theme::dialog_buttons(ui, |ui| {
+                    ui.add_enabled_ui(ask.plan.is_ok() && which == ask.which, |ui| {
+                        if ui.add(theme::primary_button("Replace", dark)).clicked() {
+                            go = true;
+                        }
+                    });
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if go && let Ok(plan) = &ask.plan {
+            let now = ctx.input(|i| i.time);
+            if let Err(e) = self.replace_block_with(plan, &ask.name, now) {
+                self.set_status(format!("Could not use {}: {e}", ask.name), true, now);
+            }
+        } else if !close {
+            if which != ask.which {
+                ask.which = which;
+                ask.plan = self.plan_block_version(&ask);
+                ctx.request_repaint();
+            }
+            self.replace_block = Some(ask);
+        }
+    }
+
     /// Save block as…, for the picked copy: its block, showing what that copy does.
     pub(crate) fn start_save_picked_block(&mut self) {
         if let Some(&(_, copy)) = self.drawing.editor.picked_instances().first() {

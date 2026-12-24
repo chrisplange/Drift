@@ -72,6 +72,15 @@ pub(crate) enum Picking {
     TitleBlock,
     /// A drawing to place as a block, or for a block it holds (Insert block from file…).
     Block,
+    /// A newer version of the file underlay `id` of drawing `of` is from (Replace file…): of
+    /// a CAD drawing (`cad`) or a page.
+    Underlay {
+        of: u64,
+        id: drift_core::UnderlayId,
+        cad: bool,
+    },
+    /// A newer version of a block of drawing `of` (Replace block from file…).
+    BlockVersion { of: u64, id: drift_core::BlockId },
 }
 
 /// What a folder picker was opened for.
@@ -94,7 +103,9 @@ impl Picking {
             Picking::Font => crate::FONT_FILE,
             Picking::Patterns => crate::PAT_FILE,
             Picking::TitleBlock => crate::app::sheets_ui::TITLE_BLOCK_FILE,
-            Picking::Block => crate::app::block_files_ui::BLOCK_FILE,
+            Picking::Block | Picking::BlockVersion { .. } => crate::app::block_files_ui::BLOCK_FILE,
+            Picking::Underlay { cad: true, .. } => crate::app::underlays_ui::CAD_FILE,
+            Picking::Underlay { cad: false, .. } => crate::app::underlays_ui::PAGE_FILE,
         }
     }
 }
@@ -998,6 +1009,14 @@ impl DriftApp {
 
     /// Use a file chosen in a picker opened for `what`.
     fn use_picked(&mut self, what: Picking, name: &str, contents: Vec<u8>, now: f64) {
+        // (An id means something only in the drawing it was picked in.)
+        if let Picking::Underlay { of, .. } | Picking::BlockVersion { of, .. } = what
+            && of != self.drawing.id
+        {
+            let said = format!("{name} wasn't used: another drawing is in front now");
+            self.set_status(said, true, now);
+            return;
+        }
         let done = match what {
             Picking::Logo => self
                 .set_logo(&String::from_utf8_lossy(&contents))
@@ -1012,6 +1031,14 @@ impl DriftApp {
             Picking::Block => {
                 // (It says what it did itself: it may ask which block first.)
                 match self.use_block_file(name, &contents, now) {
+                    Ok(()) => return,
+                    Err(e) => Err(e),
+                }
+            }
+            Picking::Underlay { id, .. } => self.replace_underlay_file(id, name, &contents),
+            Picking::BlockVersion { id, .. } => {
+                // (Likewise: it asks first when something would be lost.)
+                match self.read_block_version(id, name, &contents, now) {
                     Ok(()) => return,
                     Err(e) => Err(e),
                 }
@@ -1171,6 +1198,7 @@ impl DriftApp {
                         self.file_set = None;
                     }
                     self.import_as = None;
+                    self.export_note = None;
                     // A save that failed closes nothing.
                     self.stop_closing();
                     // A recent file that has gone is dropped from the list.
@@ -1180,6 +1208,7 @@ impl DriftApp {
                 FileEvent::Cancelled => {
                     // What the picked file was to be for goes with it.
                     self.import_as = None;
+                    self.export_note = None;
                     self.picking = None;
                     if self.picking_folder.take().is_some() {
                         self.file_set = None;
@@ -1198,7 +1227,6 @@ impl DriftApp {
             self.remember(p.clone());
         }
         self.open_drawing(o.doc, o.name, o.path, o.meta, true);
-                    self.export_note = None;
         // What opening it had to change is said after what the file lost, not in its place.
         // (`status_next` is set where an old drawing takes Drift's rules.)
         let info = self.drawing.editor.out.info.take();
@@ -1208,7 +1236,6 @@ impl DriftApp {
             let all: Vec<String> = lost.into_iter().chain(more).collect();
             self.status_next = Some(all.join(" · "));
         }
-                    self.export_note = None;
     }
 
     /// Add the patterns in a `.pat` file to the document (replacing same-named ones).

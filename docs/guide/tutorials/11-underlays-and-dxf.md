@@ -72,6 +72,7 @@ Each underlay in the **Layers** panel has:
 - **Scale** (the same 1 : n menu as the import dialog, for every format), **Position**
   (X, Y) and **Angle** (with 0, 90, 180 and 270 buttons).
 - **Move…**: click a point on the underlay, then where it should go.
+- **Replace file…**: put a newer version of the file in its place (see below).
 - **Zoom to**, and **×** to delete it.
 - **Convert to geometry**: turn the underlay into lines, arcs and circles on the current
   layer, with touching ends joined, so you can edit them. Its text and pictures stay
@@ -79,6 +80,19 @@ Each underlay in the **Layers** panel has:
 
 Underlays are kept inside the `.drift` file. They never print or export, pictures
 included.
+
+### When a revised plan arrives
+
+Pick the underlay in the **Layers** panel, click **Replace file…** and choose the new file. It
+takes the old one's place in one undo step: position, scale, angle, colour, opacity, layer and
+switches stay as they are, and a PDF stays on the same page. You don't have to calibrate it again.
+
+- A page (PDF, SVG or Illustrator) takes the place of a page, and a DWG or DXF that of a DWG
+  or DXF. A page is drawn at a scale and a CAD drawing at full size, so one can't stand in for
+  the other.
+- What you drew over the old version stays where it is, since points snapped on an underlay
+  aren't tied to it. Check it against the new one.
+- If the file can't be read, or doesn't have that page, nothing changes.
 
 ## Part 2: import a DXF as geometry
 

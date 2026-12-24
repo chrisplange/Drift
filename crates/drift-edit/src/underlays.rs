@@ -143,6 +143,206 @@ pub fn place_pictures(
     }
 }
 
+/// An underlay as read from a file, at the origin.
+struct Drawn {
+    underlay: Underlay,
+    curves: usize,
+    page: Option<(u32, u32)>,
+    skipped: String,
+}
+
+/// A file's name without its extension.
+fn stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(s, _)| s)
+}
+
+fn svg_underlay(name: &str, art: &drift_io::vector::Artwork, scale: f64) -> Result<Drawn, String> {
+    let prims = drift_io::vector::outlines(art);
+    let glyphs = drift_io::vector::text_outlines(art);
+    if prims.is_empty() && glyphs.is_empty() {
+        return Err(format!("{name} has no drawing to trace over"));
+    }
+    let mut u = Underlay::new(stem(name), name, prims);
+    u.glyphs = std::sync::Arc::new(glyphs);
+    u.scale = scale;
+    let skipped: Vec<String> = art
+        .skipped
+        .iter()
+        .map(|(what, n)| format!("{n} {what}"))
+        .collect();
+    Ok(Drawn {
+        curves: u.curve_count(),
+        underlay: u,
+        page: None,
+        skipped: skipped.join(", "),
+    })
+}
+
+fn pdf_underlay(
+    name: &str,
+    bytes: &[u8],
+    page: u32,
+    scale: f64,
+    images: bool,
+) -> Result<Drawn, String> {
+    let mut read = drift_io::pdf_import::read_page(bytes, page)?;
+    if !images {
+        read.images.clear();
+    }
+    if read.prims.is_empty() && read.images.is_empty() && read.glyphs.is_empty() {
+        return Err(format!(
+            "page {page} of {name} has nothing Drift can show (no drawing, text or pictures)"
+        ));
+    }
+    let title = if read.pages > 1 {
+        page_title(name, page)
+    } else {
+        stem(name).to_owned()
+    };
+    let mut u = Underlay::new(title, format!("{name}{PAGE}{page}"), read.prims);
+    u.images = std::sync::Arc::new(read.images);
+    u.glyphs = std::sync::Arc::new(read.glyphs);
+    u.scale = MM_PER_POINT * scale;
+    // A scan, with no drawing over it, shows as it is.
+    if u.prims.is_empty() && u.glyphs.is_empty() {
+        u.opacity = 1.0;
+    }
+    let mut skipped = Vec::new();
+    if read.skipped_text > 0 {
+        skipped.push(format!(
+            "{} text run(s) in a font Drift can't draw",
+            read.skipped_text
+        ));
+    }
+    if read.skipped_images > 0 {
+        skipped.push(format!(
+            "{} image(s) Drift can't read (JPEG 2000, JBIG2 or fax)",
+            read.skipped_images
+        ));
+    }
+    Ok(Drawn {
+        curves: u.curve_count(),
+        underlay: u,
+        page: Some((page, read.pages)),
+        skipped: skipped.join(", "),
+    })
+}
+
+fn cad_underlay(
+    name: &str,
+    import: &drift_io::dxf::DxfImport,
+    scale: f64,
+) -> Result<Drawn, String> {
+    let prims = drift_io::dxf::underlay_prims(import);
+    let glyphs = drift_io::dxf::underlay_glyphs(import);
+    if prims.is_empty() && glyphs.is_empty() {
+        return Err(format!("{name} has no lines, arcs, circles or text"));
+    }
+    let mut u = Underlay::new(stem(name), name, prims);
+    u.glyphs = std::sync::Arc::new(glyphs);
+    u.scale = scale;
+    let skipped: Vec<String> = import
+        .skipped
+        .iter()
+        .map(|(k, n)| format!("{n} {k}"))
+        .collect();
+    Ok(Drawn {
+        curves: u.curve_count(),
+        underlay: u,
+        page: None,
+        skipped: skipped.join(", "),
+    })
+}
+
+/// What an underlay's source says between a PDF's name and its page.
+const PAGE: &str = ", page ";
+
+/// What an underlay of one page of a PDF of many is called.
+fn page_title(name: &str, page: u32) -> String {
+    format!("{} p{page}", stem(name))
+}
+
+/// The kinds of file an underlay is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileKind {
+    Pdf,
+    Svg,
+    Dxf,
+    Dwg,
+}
+
+impl FileKind {
+    /// By a file's name (in small letters).
+    fn of(lower: &str) -> Option<Self> {
+        Some(match lower.rsplit_once('.')?.1 {
+            "pdf" | "ai" => FileKind::Pdf,
+            "svg" => FileKind::Svg,
+            "dxf" => FileKind::Dxf,
+            "dwg" => FileKind::Dwg,
+            _ => return None,
+        })
+    }
+
+    /// Drawn at full size, not on a page.
+    fn is_cad(self) -> bool {
+        matches!(self, FileKind::Dxf | FileKind::Dwg)
+    }
+
+    /// What its underlays count in.
+    fn mm_per_unit(self) -> f64 {
+        match self {
+            FileKind::Pdf => MM_PER_POINT,
+            _ => 1.0,
+        }
+    }
+}
+
+/// Where an underlay came from, by its source.
+struct Origin {
+    kind: FileKind,
+    page: Option<u32>,
+    /// What the import called it.
+    title: String,
+}
+
+impl Origin {
+    /// None for one that isn't the drawing of a file: an import's pictures, a 3D model's
+    /// views.
+    fn of(u: &Underlay) -> Option<Self> {
+        if let Some((name, page)) = u.source.rsplit_once(PAGE)
+            && let Ok(page) = page.parse()
+        {
+            // (Numbered only when there were more pages than one, which isn't kept.)
+            let numbered = page_title(name, page);
+            return Some(Self {
+                kind: FileKind::Pdf,
+                page: Some(page),
+                title: if u.name == numbered {
+                    numbered
+                } else {
+                    stem(name).to_owned()
+                },
+            });
+        }
+        if u.prims.is_empty() && u.glyphs.is_empty() {
+            return None;
+        }
+        // (A PDF's says its page.)
+        let kind = FileKind::of(&u.source.to_ascii_lowercase()).filter(|k| *k != FileKind::Pdf)?;
+        Some(Self {
+            kind,
+            page: None,
+            title: stem(&u.source).to_owned(),
+        })
+    }
+}
+
+/// Whether [`Editor::replace_underlay`] takes a CAD drawing (`true`) or a page (`false`) in
+/// the place of `u`. `None`: neither, for it isn't one file's drawing.
+pub fn replaceable_by_cad(u: &Underlay) -> Option<bool> {
+    Origin::of(u).map(|o| o.kind.is_cad())
+}
+
 impl Editor {
     /// Re-index underlays that were added, moved or changed since the last call.
     pub fn update_underlays(&mut self) {
@@ -490,28 +690,7 @@ impl Editor {
         art: &drift_io::vector::Artwork,
         scale: f64,
     ) -> Result<UnderlayReport, String> {
-        let prims = drift_io::vector::outlines(art);
-        let glyphs = drift_io::vector::text_outlines(art);
-        if prims.is_empty() && glyphs.is_empty() {
-            return Err(format!("{name} has no drawing to trace over"));
-        }
-        let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-        let mut u = Underlay::new(stem.to_owned(), name.to_owned(), prims);
-        u.glyphs = std::sync::Arc::new(glyphs);
-        u.scale = scale;
-        let curves = u.curve_count();
-        let skipped: Vec<String> = art
-            .skipped
-            .iter()
-            .map(|(what, n)| format!("{n} {what}"))
-            .collect();
-        let id = self.add_underlay(u);
-        Ok(UnderlayReport {
-            id,
-            curves,
-            page: None,
-            skipped: skipped.join(", "),
-        })
+        Ok(self.add_drawn(svg_underlay(name, art, scale)?))
     }
 
     /// Import page `page` of a PDF as an underlay drawn at 1 : `scale` (1 for paper size), its
@@ -524,50 +703,7 @@ impl Editor {
         scale: f64,
         images: bool,
     ) -> Result<UnderlayReport, String> {
-        let mut read = drift_io::pdf_import::read_page(bytes, page)?;
-        if !images {
-            read.images.clear();
-        }
-        if read.prims.is_empty() && read.images.is_empty() && read.glyphs.is_empty() {
-            return Err(format!(
-                "page {page} of {name} has nothing Drift can show (no drawing, text or pictures)"
-            ));
-        }
-        let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-        let title = if read.pages > 1 {
-            format!("{stem} p{page}")
-        } else {
-            stem.to_owned()
-        };
-        let mut u = Underlay::new(title, format!("{name}, page {page}"), read.prims);
-        u.images = std::sync::Arc::new(read.images);
-        u.glyphs = std::sync::Arc::new(read.glyphs);
-        u.scale = MM_PER_POINT * scale;
-        // A scan, with no drawing over it, shows as it is.
-        if u.prims.is_empty() && u.glyphs.is_empty() {
-            u.opacity = 1.0;
-        }
-        let curves = u.curve_count();
-        let mut skipped = Vec::new();
-        if read.skipped_text > 0 {
-            skipped.push(format!(
-                "{} text run(s) in a font Drift can't draw",
-                read.skipped_text
-            ));
-        }
-        if read.skipped_images > 0 {
-            skipped.push(format!(
-                "{} image(s) Drift can't read (JPEG 2000, JBIG2 or fax)",
-                read.skipped_images
-            ));
-        }
-        let id = self.add_underlay(u);
-        Ok(UnderlayReport {
-            id,
-            curves,
-            page: Some((page, read.pages)),
-            skipped: skipped.join(", "),
-        })
+        Ok(self.add_drawn(pdf_underlay(name, bytes, page, scale, images)?))
     }
 
     /// A DXF or DWG drawing's curves (as read, in mm) as an underlay drawn at 1 : `scale`.
@@ -577,27 +713,97 @@ impl Editor {
         import: &drift_io::dxf::DxfImport,
         scale: f64,
     ) -> Result<UnderlayReport, String> {
-        let prims = drift_io::dxf::underlay_prims(import);
-        let glyphs = drift_io::dxf::underlay_glyphs(import);
-        if prims.is_empty() && glyphs.is_empty() {
-            return Err(format!("{name} has no lines, arcs, circles or text"));
+        Ok(self.add_drawn(cad_underlay(name, import, scale)?))
+    }
+
+    fn add_drawn(&mut self, drawn: Drawn) -> UnderlayReport {
+        let id = self.add_underlay(drawn.underlay);
+        UnderlayReport {
+            id,
+            curves: drawn.curves,
+            page: drawn.page,
+            skipped: drawn.skipped,
         }
-        let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-        let mut u = Underlay::new(stem, name, prims);
-        u.glyphs = std::sync::Arc::new(glyphs);
-        u.scale = scale;
-        let curves = u.curve_count();
-        let skipped: Vec<String> = import
-            .skipped
-            .iter()
-            .map(|(k, n)| format!("{n} {k}"))
-            .collect();
-        let id = self.add_underlay(u);
+    }
+
+    /// Put what the file called `name` holds in `bytes` in the place of underlay `id`'s
+    /// drawing (one undo step): the position, scale, turn, color, opacity, layer and switches
+    /// stay as they are, and so does the page of a PDF. Refused, with nothing changed, when
+    /// the file can't be read, or is of another kind than the underlay: a page drawn at a
+    /// scale can't stand in for a CAD drawing at full size. (Locked says where it is, so a
+    /// locked underlay takes a new drawing too.)
+    pub fn replace_underlay(
+        &mut self,
+        id: UnderlayId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<UnderlayReport, String> {
+        let old = self.doc.underlay(id).ok_or("that underlay is gone")?;
+        let was = Origin::of(old).ok_or("this underlay isn't one file's drawing")?;
+        let lower = name.to_ascii_lowercase();
+        let kind = if bytes.starts_with(b"%PDF") {
+            FileKind::Pdf
+        } else {
+            FileKind::of(&lower)
+                .filter(|k| *k != FileKind::Pdf)
+                .ok_or("an underlay is a DWG, DXF, SVG, PDF or Illustrator drawing")?
+        };
+        if kind.is_cad() != was.kind.is_cad() {
+            return Err(if kind.is_cad() {
+                "it is a CAD drawing at full size, and the underlay is a page drawn at a scale. \
+                 Import it as an underlay of its own"
+            } else {
+                "it is a page drawn at a scale, and the underlay is a CAD drawing at full size. \
+                 Import it as an underlay of its own"
+            }
+            .into());
+        }
+        let unit = self.doc.units().length.mm_per_unit();
+        let drawn = match kind {
+            FileKind::Pdf => {
+                let page = was.page.unwrap_or(1);
+                let pages = drift_io::pdf_import::page_count(bytes)?;
+                if page > pages {
+                    return Err(format!(
+                        "the underlay is page {page}, and it has {pages} page{}",
+                        if pages == 1 { "" } else { "s" }
+                    ));
+                }
+                pdf_underlay(name, bytes, page, 1.0, true)?
+            }
+            FileKind::Svg => {
+                let stem = stem(name);
+                let art = drift_io::svg_import::read(&String::from_utf8_lossy(bytes), stem)?;
+                svg_underlay(name, &art, 1.0)?
+            }
+            FileKind::Dxf => {
+                let import = drift_io::dxf::read(&drift_io::dxf::decode(bytes), unit)?;
+                cad_underlay(name, &import, 1.0)?
+            }
+            FileKind::Dwg => cad_underlay(name, &read_dwg(bytes, unit)?, 1.0)?,
+        };
+        let new = drawn.underlay;
+        let next = Underlay {
+            // (One given a name of its own keeps it.)
+            name: if old.name == was.title {
+                new.name
+            } else {
+                old.name.clone()
+            },
+            source: new.source,
+            prims: new.prims,
+            images: new.images,
+            glyphs: new.glyphs,
+            // (Drawn at the same scale, whatever the two files count in.)
+            scale: old.scale * (kind.mm_per_unit() / was.kind.mm_per_unit()),
+            ..old.clone()
+        };
+        self.update_underlay(id, "Replace underlay", |u| *u = next);
         Ok(UnderlayReport {
             id,
-            curves,
-            page: None,
-            skipped: skipped.join(", "),
+            curves: drawn.curves,
+            page: drawn.page,
+            skipped: drawn.skipped,
         })
     }
 
@@ -850,7 +1056,7 @@ pub fn read_dwg_at(
 
 #[cfg(test)]
 mod tests {
-    use drift_core::{EntityKind, RefPrim};
+    use drift_core::{Document, EntityKind, RefPrim};
     use drift_geom::SnapOptions;
 
     use super::*;
@@ -1203,5 +1409,175 @@ mod tests {
         let left = ed.doc.underlay(id).expect("the pictures stay");
         assert!(left.prims.is_empty() && left.images.len() == 1);
         assert!(picture_underlay("plan.pdf", &[], 1.0, DVec2::ZERO).is_none());
+    }
+
+    /// A PDF of `pages` pages, the `k`th (from 1) with a line `10 k` mm long, and `more` mm.
+    fn pdf(pages: usize, more: f64) -> Vec<u8> {
+        use drift_draft::page::{Drawing, Pen};
+        let pages: Vec<Drawing> = (1..=pages)
+            .map(|k| {
+                let mut d = Drawing::new(DVec2::new(200.0, 100.0));
+                let to = DVec2::new(10.0 + 10.0 * k as f64 + more, 20.0);
+                d.line("Plan", Pen::new(0.25), DVec2::new(10.0, 20.0), to);
+                d
+            })
+            .collect();
+        drift_io::pdf::write(&pages, "Plan")
+    }
+
+    fn dxf(to: f64) -> Vec<u8> {
+        format!(
+            "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n{to}\n21\n0\n\
+             0\nENDSEC\n0\nEOF\n"
+        )
+        .into_bytes()
+    }
+
+    /// Place, scale, turn and restyle underlay `id`, all of it other than an import leaves it.
+    fn set_up(ed: &mut Editor, id: UnderlayId) -> Underlay {
+        ed.update_underlay(id, "Set up", |u| {
+            u.at = DVec2::new(1234.5, -67.0);
+            u.scale *= 50.0;
+            u.angle = 30.0;
+            u.color = Some(drift_core::Rgb([200, 0, 0]));
+            u.opacity = 0.3;
+            u.snap = false;
+            u.locked = true;
+            u.order = 7;
+            u.layer = Some(drift_core::LayerId::DEFAULT);
+        });
+        ed.doc.underlay(id).unwrap().clone()
+    }
+
+    fn length(u: &Underlay) -> f64 {
+        u.shapes()
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Line { a, b } => Some(a.distance(*b)),
+                _ => None,
+            })
+            .sum()
+    }
+
+    /// `now` with what is of the file as `was` has it: what is left must be the same.
+    fn but_for_the_file(now: &Underlay, was: &Underlay) -> Underlay {
+        Underlay {
+            name: was.name.clone(),
+            source: was.source.clone(),
+            prims: was.prims.clone(),
+            images: was.images.clone(),
+            glyphs: was.glyphs.clone(),
+            ..now.clone()
+        }
+    }
+
+    #[test]
+    fn a_pdf_underlay_takes_a_newer_file_where_it_is() {
+        let mut ed = Editor::new(Document::new());
+        let id = ed
+            .import_pdf_underlay("plan-r1.pdf", &pdf(3, 0.0), 2, 1.0, true)
+            .unwrap()
+            .id;
+        let was = set_up(&mut ed, id);
+        assert!((length(&was) - 20.0 * 50.0).abs() < 0.1, "{}", length(&was));
+        let steps = ed.history.recorded();
+        let report = ed
+            .replace_underlay(id, "plan-r2.pdf", &pdf(4, 5.0))
+            .unwrap();
+        assert_eq!(report.page, Some((2, 4)), "the same page");
+        assert_eq!(ed.history.recorded(), steps + 1);
+        let now = ed.doc.underlay(id).unwrap().clone();
+        assert_eq!(but_for_the_file(&now, &was), was);
+        assert!((length(&now) - 25.0 * 50.0).abs() < 0.1, "{}", length(&now));
+        // (The line starts where it did on the drawing.)
+        let start = |u: &Underlay| u.shapes()[0].bounds().center();
+        assert!(start(&now).distance(start(&was)) < 2.5 * 50.0 + 0.1);
+        assert_eq!(
+            (now.name.as_str(), now.source.as_str()),
+            ("plan-r2 p2", "plan-r2.pdf, page 2")
+        );
+        ed.undo();
+        assert_eq!(ed.doc.underlay(id), Some(&was));
+        // One with a name of its own keeps it.
+        ed.update_underlay(id, "Name", |u| u.name = "Ground floor".into());
+        ed.replace_underlay(id, "plan-r2.pdf", &pdf(2, 5.0))
+            .unwrap();
+        assert_eq!(ed.doc.underlay(id).unwrap().name, "Ground floor");
+    }
+
+    #[test]
+    fn a_dxf_underlay_takes_a_newer_file_where_it_is() {
+        let mut ed = Editor::new(Document::new());
+        let read = drift_io::dxf::read(std::str::from_utf8(&dxf(100.0)).unwrap(), 1.0).unwrap();
+        let id = ed.import_cad_underlay("site.dxf", &read, 1.0).unwrap().id;
+        let was = set_up(&mut ed, id);
+        ed.replace_underlay(id, "site-2.DXF", &dxf(140.0)).unwrap();
+        let now = ed.doc.underlay(id).unwrap().clone();
+        assert_eq!(but_for_the_file(&now, &was), was);
+        assert!((length(&now) - 140.0 * 50.0).abs() < 1e-6);
+        assert_eq!(
+            (now.name.as_str(), now.source.as_str()),
+            ("site-2", "site-2.DXF")
+        );
+        ed.undo();
+        assert_eq!(ed.doc.underlay(id), Some(&was));
+    }
+
+    /// A page counts in points and an SVG in millimetres: drawn at 1 : 50, it stays so.
+    #[test]
+    fn a_page_of_another_kind_keeps_its_scale() {
+        let mut ed = Editor::new(Document::new());
+        let id = ed
+            .import_pdf_underlay("plan.pdf", &pdf(1, 0.0), 1, 50.0, true)
+            .unwrap()
+            .id;
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm"
+            viewBox="0 0 100 50"><line x1="10" y1="10" x2="30" y2="10" stroke="black"/></svg>"#;
+        ed.replace_underlay(id, "plan.svg", svg).unwrap();
+        let u = ed.doc.underlay(id).unwrap();
+        assert!((u.scale - 50.0).abs() < 1e-9, "{}", u.scale);
+        assert!((length(u) - 1000.0).abs() < 1e-3, "{}", length(u));
+    }
+
+    #[test]
+    fn what_cannot_take_an_underlays_place_changes_nothing() {
+        let mut ed = Editor::new(Document::new());
+        let id = ed
+            .import_pdf_underlay("plan.pdf", &pdf(3, 0.0), 3, 1.0, true)
+            .unwrap()
+            .id;
+        set_up(&mut ed, id);
+        let was = ed.doc.clone();
+        let (revision, steps) = (ed.doc.revision(), ed.history.recorded());
+        for (name, bytes, why) in [
+            ("short.pdf", pdf(2, 0.0), "page 3"),
+            ("broken.pdf", b"%PDF-1.4 and no more".to_vec(), ""),
+            ("site.dxf", dxf(10.0), "full size"),
+            ("site.dwg", b"AC1032".to_vec(), "full size"),
+            (
+                "empty.svg",
+                b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
+                "",
+            ),
+            ("photo.png", Vec::new(), ""),
+        ] {
+            let e = ed.replace_underlay(id, name, &bytes).unwrap_err();
+            assert!(e.contains(why), "{name}: {e}");
+            assert_eq!(ed.doc.revision(), revision, "{name}");
+        }
+        assert_eq!(ed.history.recorded(), steps);
+        assert_eq!(ed.doc.underlay(id), was.underlay(id));
+        // An import's pictures aren't a file's drawing to put another in the place of.
+        let mut u = Underlay::new("plan pictures", "plan.svg", Vec::new());
+        assert_eq!(replaceable_by_cad(&u), None);
+        u.source = "house.ifc".into();
+        u.prims = std::sync::Arc::new(vec![RefPrim::Line(DVec2::ZERO, DVec2::X)]);
+        assert_eq!(replaceable_by_cad(&u), None);
+        u.source = "house.dwg".into();
+        assert_eq!(replaceable_by_cad(&u), Some(true));
+        assert_eq!(
+            replaceable_by_cad(ed.doc.underlay(id).unwrap()),
+            Some(false)
+        );
     }
 }

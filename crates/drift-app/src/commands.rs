@@ -139,6 +139,8 @@ pub(crate) enum Command {
     PurgeBlocks,
     /// The block of the picked copy, saved to a file of its own (#775).
     SaveBlock,
+    /// A newer version of the picked copies' block, from a file (#872).
+    ReplaceBlock,
     /// A block from a file, to place (#775).
     InsertBlock,
     /// The built-in block library written to a folder (#775).
@@ -1755,6 +1757,16 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Copies)
         .aliases(&["WBLOCK", "W"]),
+        Spec::new(
+            "edit.replace_block",
+            C::Edit,
+            K::ReplaceBlock,
+            "Replace block from file…",
+            "A newer version of the picked copy's block, from a Drift, DWG or DXF file, in its \
+             place: every copy follows, where it is",
+        )
+        .when(When::Copies)
+        .words("update revised version swap definition redefine dwg dxf"),
         Spec::new(
             "file.insert_block",
             C::File,

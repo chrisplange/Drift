@@ -409,6 +409,7 @@ impl DriftApp {
             Command::Explode => self.drawing.editor.explode_selected(),
             Command::PurgeBlocks => self.purge_blocks(now),
             Command::SaveBlock => self.start_save_picked_block(),
+            Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
             Command::ExportLibrary => self.pick_folder(crate::app::document::FolderFor::Library),
             Command::BlockFromGroup => {

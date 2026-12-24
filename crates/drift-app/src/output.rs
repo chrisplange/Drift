@@ -1566,13 +1566,6 @@ pub fn sheet_drawing(
 ) -> Drawing {
     let mut d = uncropped_sheet(ed, patterns, painter, sheet, views, number);
     d.crop_to_windows();
-    d.sheet = Some(drift_draft::page::PageName {
-        label: match sheet.fields.number.trim() {
-            "" => number.0.to_string(),
-            n => n.to_owned(),
-        },
-        title: crate::app::sheet_editor::sheet_label(sheet),
-    });
     d
 }
 
@@ -1586,6 +1579,13 @@ pub(crate) fn uncropped_sheet(
     number: (usize, usize),
 ) -> Drawing {
     let mut d = Drawing::new(sheet.size());
+    d.sheet = Some(drift_draft::page::PageName {
+        label: match sheet.fields.number.trim() {
+            "" => number.0.to_string(),
+            n => n.to_owned(),
+        },
+        title: crate::app::sheet_editor::sheet_label(sheet),
+    });
     // The drawing's own font, for everything measured and written from here on.
     d.font = ed.drawing_font();
     drift_draft::font::set_drawing_font(d.font.clone());

@@ -708,18 +708,25 @@ to frame it to the new paper.
 ## 6. Output
 
 From **File → Export** and **File → Print…** (or the command palette). For one sheet,
-right-click it in the Sheets list or on its tab for **Export PDF…** or **Print…**:
+right-click it in the Sheets list or on its tab for **Export PDF…**,
+**Export SVG…** or **Print…**:
 
 | Output | What you get |
 |---|---|
-| **PDF…** | The sheets you choose, one page each, at true scale and true line weights. With several sheets, a dialog lists them: tick the ones to export (**All**, or **This sheet**). Each keeps its number in the set (a reissued A-102 still reads 2 / 5). Without any sheets, the drawing fitted to A3. Text stays selectable. |
-| **SVG…** | The current sheet, at true scale, in millimetres. |
+| **PDF…** | The sheets you choose, one page each, at true scale and true line weights. With several sheets, a dialog lists them: tick the ones to export (**All**, or **This sheet**). Each keeps its number in the set (a reissued A-102 still reads 2 / 5). In one PDF, with a bookmark for each sheet, or **One per sheet**, in a folder you pick. Without any sheets, the drawing fitted to A3. Text stays selectable. |
+| **SVG…** | A sheet at true scale, in millimetres. With several sheets, the same dialog, and a file for each. |
 | **DWG / DXF…** | The model at full size (not the sheets), in the drawing's units, for CAD. A dialog asks which format: **DWG** or **DXF** for AutoCAD 2018 and later (the default), or **DXF R12** for laser cutters, CNC and older software. See [About DWG and DXF](#about-dwg-and-dxf). |
 | **Model as SVG…** | The model at 1 : 1 in millimetres, with no paper, title block or border: the page fits the drawing with 5 mm all round. A named group per layer, and outlines as single joined paths, ready for Illustrator, Affinity, Inkscape, laser software or Blender. |
 | **Model as PDF…** | The same, as a one-page PDF at true size. |
 | **Print…** (Ctrl+P) | Asks which sheets as **PDF…** does, writes the PDF and opens it in your system's PDF viewer, to print from there. |
 
 Exporting never replaces your `.drift` file.
+
+The sheets you tick for **PDF…** or **SVG…** are kept in the drawing, and are ticked next time:
+**In exports**, in a sheet's **Sheet setup**, is the same choice. Printing starts from it and
+changes nothing, and **This sheet** is for once. With a file for each sheet, **File name** says
+what they are called, `{number} {name}` to start with; its menu has the sheet's other fields. If
+some of the files are there already, Drift asks before it replaces any.
 
 ### The model at 1 : 1
 
@@ -826,7 +833,7 @@ drawing's layouts come in as sheets, and each of their viewports as a view.
   and one view can be on several sheets. **Own crop and scale** frames it on one sheet alone.
 - **New sheet** makes an empty sheet with a title block; **Add a view of the whole drawing**
   lays the drawing out on it at a fitting scale.
-- PDF prints every sheet; SVG the current one; DWG and DXF the model at full size.
+- PDF and SVG export the sheets you choose, as one PDF or a file for each; DWG and DXF the model at full size.
 - **Model as SVG…** and **Model as PDF…** export the model, or the selection, at 1 : 1 with
   no sheet.
 - Each sheet prints in colour, greyscale or black & white, as its preview shows.

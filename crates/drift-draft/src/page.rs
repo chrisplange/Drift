@@ -675,6 +675,7 @@ impl Drawing {
             blocks: Vec::new(),
             layers: self.layers.clone(),
             font: self.font.clone(),
+            sheet: self.sheet.clone(),
             ..*self
         };
         let mut by_name: std::collections::HashMap<&str, &BlockDef> =

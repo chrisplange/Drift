@@ -48,6 +48,12 @@ fn said(h: &Harness<'_, DriftApp>) -> String {
     status.map(|s| s.text.clone()).unwrap_or_default()
 }
 
+/// Click the dialog's tick for a sheet (its tab says the same).
+fn tick(h: &mut Harness<'_, DriftApp>, sheet: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, sheet)
+        .click();
+}
+
 fn depth(h: &Harness<'_, DriftApp>) -> usize {
     h.state().drawing.editor.history.undo_depth()
 }
@@ -73,7 +79,7 @@ fn one_file_per_sheet_writes_files_named_by_the_pattern() {
     // All but the second, by the dialog.
     h.state_mut().export_pdf(&p);
     h.run();
-    h.get_by_label("A-102  First floor").click();
+    tick(&mut h, "A-102  First floor");
     h.run();
     h.get_by_label("One per sheet").click();
     h.run();
@@ -211,7 +217,6 @@ fn the_choice_of_sheets_is_the_drawings_and_print_leaves_it() {
     let Some((mut h, ids)) = with_sheets(&THREE) else {
         return;
     };
-    let p = painter(&h);
     let mut s = h.state().drawing.editor.doc.sheet(ids[0]).unwrap().clone();
     s.exported = false;
     let ed = &mut h.state_mut().drawing.editor;
@@ -225,13 +230,14 @@ fn the_choice_of_sheets_is_the_drawings_and_print_leaves_it() {
     h.run();
     assert_eq!(h.state().chosen_sheets(), ids[1..]);
     // Printed with others ticked: nothing is kept.
-    h.get_by_label("A-102  First floor").click();
+    tick(&mut h, "A-102  First floor");
     h.run();
     h.state_mut().drawing.output_dialog = None;
     assert_eq!((left_out(&h), depth(&h)), (vec![true, false, false], steps));
     // This sheet is for once; All, and a tick, are kept.
     h.state_mut().open_output_dialog(Output::Pdf);
     h.state_mut().show_sheet(Some(ids[1]));
+    h.run();
     h.run();
     h.get_by_label("This sheet").click();
     h.run();
@@ -248,7 +254,7 @@ fn the_choice_of_sheets_is_the_drawings_and_print_leaves_it() {
     h.state_mut().step_history(true);
     h.run();
     assert_eq!(h.state().chosen_sheets(), ids[1..]);
-    h.get_by_label("A-102  First floor").click();
+    tick(&mut h, "A-102  First floor");
     h.run();
     h.get_by_label("Cancel").click();
     h.run();

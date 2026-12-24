@@ -2006,23 +2006,6 @@ impl DriftApp {
         }
     }
 
-    /// One sheet as a PDF (keeping its number in the set). The others are left out of this
-    /// one only: the PDF dialog's choice stays as it was.
-    pub(crate) fn sheet_pdf_bytes(&mut self, painter: &egui::Painter, id: SheetId) -> Vec<u8> {
-        let others = self
-            .drawing
-            .editor
-            .doc
-            .sheets()
-            .map(|(s, _)| s)
-            .filter(|s| *s != id)
-            .collect();
-        let kept = std::mem::replace(&mut self.drawing.pdf_left_out, others);
-        let bytes = self.placed_pdf_bytes(painter, PdfPlacement::Fit);
-        self.drawing.pdf_left_out = kept;
-        bytes
-    }
-
     /// Open the chosen sheets as a PDF in the system viewer (a browser tab on the web) to
     /// print.
     fn open_to_print(&mut self, painter: &egui::Painter, placement: PdfPlacement) {

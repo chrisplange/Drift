@@ -1054,11 +1054,10 @@ mod font_tests {
                 let item = doc.get_dictionary(id).unwrap();
                 let prev = item.get(b"Prev").ok().map(|p| p.as_reference().unwrap());
                 assert_eq!(prev, last);
-                let to = item.get(b"Dest").unwrap().as_array().unwrap()[0].as_reference();
-                let page = doc
-                    .get_pages()
-                    .into_iter()
-                    .find(|(_, p)| *p == to.clone().unwrap());
+                let to = item.get(b"Dest").unwrap().as_array().unwrap()[0]
+                    .as_reference()
+                    .unwrap();
+                let page = doc.get_pages().into_iter().find(|(_, p)| *p == to);
                 marks.push((said(item.get(b"Title").unwrap()), page.unwrap().0));
                 last = Some(id);
                 next = item.get(b"Next").ok().cloned();

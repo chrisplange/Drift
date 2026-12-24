@@ -2052,8 +2052,9 @@ fn a_distance_between_wall_faces_drives_the_clear_width() {
             if (point, line) == (first, second))
     });
     assert!(held, "from the face itself");
+    // (Met to the solver's bar, a billionth of the drawing's size: 4 m here.)
     let gap = face(&s, 1).0 - face(&s, 0).0;
-    assert!((gap - 3000.0).abs() < 1e-6, "{gap}");
+    assert!((gap - 3000.0).abs() < drift_solver::BAR * 4000.0, "{gap}");
 }
 
 /// Blocks to files and back (#775): `blocks` save_file and insert_file.

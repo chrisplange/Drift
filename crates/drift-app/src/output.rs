@@ -3,7 +3,7 @@
 //! are exact (true arcs, clipped hatch lines); dimensions and notes are drawn by the same code
 //! as on screen, through a [`Recorder`](crate::annotations::Recorder).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
     Bounds, DVec2, EntityId, FillKind, LayerId, LineKind, LineType, PlacedView, Rgb, Shape, Sheet,
@@ -70,6 +70,10 @@ struct Space<'a> {
     /// Fills take nothing from the layer they say they are on: not whether it shows, nor its
     /// colour (a block as a symbol on a sheet).
     no_layer: bool,
+    /// The view is seen through the circle in `clip`, not all of it.
+    round: bool,
+    /// Grid lines that end short of where they do, at a bubble inside the view's crop.
+    grids: Option<&'a BTreeMap<EntityId, Shape>>,
 }
 
 /// What a model export is limited to: the picked curves, copies of blocks, text and fills, and
@@ -232,7 +236,10 @@ fn curve(ed: &Editor, s: &Space, fill_edges: &BTreeSet<EntityId>, id: EntityId, 
     {
         return;
     }
-    let Some(shape) = doc.shape(id) else { return };
+    let cut = s.grids.and_then(|g| g.get(&id)).copied();
+    let Some(shape) = cut.or_else(|| doc.shape(id)) else {
+        return;
+    };
     if let Some(prim) = shape_prim(s, &shape) {
         let pen = pen_for(e.style, e.appearance, layer);
         d.items.push(item(&layer.name, pen, prim, s.clip));
@@ -957,17 +964,14 @@ fn print_colors() -> AnnotationColors {
     }
 }
 
-/// Dimensions and notes, drawn through a recorder at the drawing scale and mapped onto the
-/// page.
-fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing) {
-    let doc = &ed.doc;
-    // Virtual screen: points sized for paper at 1 : n, centred on the space's world origin.
-    let pt_per_world = f64::from(PT_PER_MM) / s.n;
+/// The virtual screen a space's annotations are laid out on: points sized for paper at 1 : n,
+/// centred on its world origin.
+fn anno_space(s: &Space) -> annotations::AnnoSpace {
     let map = ScreenMap {
         rect: egui::Rect::from_center_size(Pos2::ZERO, egui::vec2(1.0, 1.0)),
         camera: Camera {
             center: s.world,
-            scale: pt_per_world,
+            scale: f64::from(PT_PER_MM) / s.n,
         },
     };
     // Laid out as on paper: text at its cap height, labels at their paper distance.
@@ -977,6 +981,44 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
     }
     // CAD model space (written with inserts) has no paper to cut text out of.
     space.knockout = !s.inserts;
+    space.window = s.world_window().map(|crop| annotations::Window {
+        crop,
+        round: s.round,
+    });
+    space
+}
+
+/// Whether annotation `id` is drawn by where it shows and the view it is in (its kind's switch
+/// and its layers apart).
+fn shows(doc: &drift_core::Document, s: &Space, id: drift_core::AnnotationId) -> bool {
+    let r = drift_core::AnnotationRef::Annotation(id);
+    doc.shown(r).sheets && s.has(doc, r)
+}
+
+/// The grid lines a view's crop would cut a bubble off, each as it is drawn there: up to its
+/// bubble, inside the crop.
+fn cut_grids(doc: &drift_core::Document, s: &Space) -> BTreeMap<EntityId, Shape> {
+    let space = anno_space(s);
+    doc.annotations()
+        .filter(|(id, _)| s.notes && shows(doc, s, *id))
+        .filter_map(|(id, a)| {
+            let drift_core::Annotation::Grid { line, .. } = a else {
+                return None;
+            };
+            let style = doc.draft_style_for(drift_core::AnnotationRef::Annotation(id));
+            let [a, b] = notes::grid_shown(doc, a, &style, &space)?.ends;
+            let cut = Shape::Line { a, b };
+            (doc.shape(*line) != Some(cut)).then_some((*line, cut))
+        })
+        .collect()
+}
+
+/// Dimensions and notes, drawn through a recorder at the drawing scale and mapped onto the
+/// page.
+fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing) {
+    let doc = &ed.doc;
+    let space = anno_space(s);
+    let (map, pt_per_world) = (&space.map, space.map.camera.scale);
     let recorder = Recorder::new(painter);
     let colors = print_colors();
     // Laid out first, so dimensions on one line are drawn as one chain (#781).
@@ -1076,10 +1118,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             _ => true,
         };
         if !shown
-            || !doc
-                .shown(drift_core::AnnotationRef::Annotation(layout.id))
-                .sheets
-            || !s.has(doc, drift_core::AnnotationRef::Annotation(layout.id))
+            || !shows(doc, s, layout.id)
             || doc
                 .annotation(layout.id)
                 .is_some_and(|a| s.leaves_out(doc, &a.shown_with()))
@@ -1211,6 +1250,8 @@ fn paper_space(hidden: &BTreeSet<LayerId>, k: f64) -> Space<'_> {
         view: None,
         only: None,
         no_layer: false,
+        round: false,
+        grids: None,
     }
 }
 
@@ -1466,6 +1507,13 @@ pub(crate) fn uncropped_sheet(
             view: Some(v.id),
             only: None,
             no_layer: false,
+            round: v.is_round(),
+            grids: None,
+        };
+        let cut = cut_grids(&ed.doc, &space);
+        let space = Space {
+            grids: Some(&cut),
+            ..space
         };
         view(ed, patterns, painter, &space, &mut d);
         if v.is_round() {
@@ -1479,7 +1527,7 @@ pub(crate) fn uncropped_sheet(
         drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
     }
     let imperial = !ed.doc.units().length.is_metric();
-    drift_draft::sheet::draw_views(sheet, views, imperial, &mut d);
+    drift_draft::sheet::draw_views(sheet, views, &ed.doc.units(), &mut d);
     // (An unreadable logo was refused when it was chosen; one from a file is skipped.)
     let logo = Some(ed.doc.logo())
         .filter(|svg| !svg.is_empty())
@@ -1547,6 +1595,8 @@ fn full_size(
         view: None,
         only: None,
         no_layer: false,
+        round: false,
+        grids: None,
     };
     view(ed, patterns, painter, &space, &mut d);
     let b = d.bounds();
@@ -1678,6 +1728,8 @@ fn model_page_for(
         view: None,
         only,
         no_layer: false,
+        round: false,
+        grids: None,
     };
     view(ed, patterns, painter, &space, &mut d);
     // Only the layers drawn on, in their order, each a group of its own.
@@ -1719,6 +1771,8 @@ pub fn view_drawing(
         view: None,
         only: None,
         no_layer: false,
+        round: false,
+        grids: None,
     };
     view(ed, patterns, painter, &space, &mut d);
     d
@@ -3226,6 +3280,166 @@ mod tests {
         layer.printable = false;
         ed.doc.set_layer(grids, layer);
         assert_eq!(rings(&mut ed).len(), 0);
+    }
+
+    /// The ends of a line on the paper, if it is drawn.
+    type DrawnLine = Option<(DVec2, DVec2)>;
+
+    /// A grid line across a plan, its bubbles as printed there: each ring's middle and radius on
+    /// the paper, and the line as it is drawn.
+    fn cropped_grid(
+        ends: (DVec2, DVec2),
+        shift: [f64; 2],
+        view: drift_core::View,
+    ) -> (Vec<(DVec2, f64)>, DrawnLine, Bounds) {
+        let mut doc = Document::new();
+        let (p, q) = (doc.add_point(ends.0), doc.add_point(ends.1));
+        let line = doc.add_line(p, q).unwrap();
+        doc.set_style(line, drift_core::LineKind::Center);
+        doc.add_annotation(drift_core::Annotation::Grid {
+            line,
+            name: "A".into(),
+            heads: [true, true],
+            shift,
+        })
+        .unwrap();
+        let mut sheet = Sheet::new("A-101");
+        sheet.title_block = drift_core::TitleBlock::None;
+        let view = doc.add_view(view);
+        sheet
+            .viewports
+            .push(drift_core::Viewport::new(view, DVec2::new(200.0, 150.0)));
+        let sheet = doc.add_sheet(sheet);
+        let mut ed = Editor::new(doc);
+        let s = ed.doc.sheet(sheet).unwrap().clone();
+        let views = ed.doc.placed_views(&s);
+        let frame = views[0].frame.bounds();
+        let patterns = PatternLibrary::default();
+        let d = sheet_drawing(&mut ed, &patterns, &painter(), &s, &views, (1, 1));
+        let rings = d.items.iter().filter_map(|i| match &i.prim {
+            Prim::Fill {
+                rings, mask: false, ..
+            } if rings.len() == 2 => {
+                let b: Bounds = rings[0].iter().map(|p| Bounds::from_point(*p)).collect();
+                Some(((b.min + b.max) * 0.5, b.size().x / 2.0))
+            }
+            _ => None,
+        });
+        let drawn = d.items.iter().find_map(|i| match &i.prim {
+            Prim::Line(a, b) if i.pen.line_type == LineType::Center => Some((*a, *b)),
+            _ => None,
+        });
+        (rings.collect(), drawn, frame)
+    }
+
+    fn crop_100(notes: bool) -> drift_core::View {
+        let crop = Bounds {
+            min: DVec2::splat(-1000.0),
+            max: DVec2::splat(1000.0),
+        };
+        let mut view = drift_core::View::new("Plan", crop, 20.0);
+        view.notes = notes;
+        view
+    }
+
+    #[test]
+    fn a_grid_bubble_moves_in_to_the_views_crop() {
+        let v = DVec2::new;
+        let far = (v(300.0, -5000.0), v(300.0, 5000.0));
+        let (rings, line, frame) = cropped_grid(far, [0.0; 2], crop_100(true));
+        assert_eq!(rings.len(), 2, "{rings:?}");
+        let r = rings[0].1;
+        // Each touches the crop's edge from inside, on the line, which stops at them.
+        let x = rings[0].0.x;
+        assert!((x - (frame.center().x + 15.0)).abs() < 0.05, "{x}");
+        assert!(
+            rings[0].0.distance(v(x, frame.min.y + r)) < 0.05,
+            "{rings:?}"
+        );
+        assert!(
+            rings[1].0.distance(v(x, frame.max.y - r)) < 0.05,
+            "{rings:?}"
+        );
+        let (a, b) = line.expect("the line");
+        assert!((a.y - (frame.min.y + 2.0 * r)).abs() < 0.05, "{a:?}");
+        assert!((b.y - (frame.max.y - 2.0 * r)).abs() < 0.05, "{b:?}");
+        // On an elbow the whole of it comes in, and the bubble keeps its distance.
+        let (rings, line, _) = cropped_grid(far, [0.0, -8.0], crop_100(true));
+        assert!(
+            rings[1].0.distance(v(x + 8.0, frame.max.y - r)) < 0.05,
+            "{rings:?}"
+        );
+        let b = line.expect("the line").1;
+        assert!((b.y - (frame.max.y - 2.5 * r - 8.0)).abs() < 0.05, "{b:?}");
+        // An end whose bubble is inside already stays there; so does its line.
+        let near = (v(300.0, -500.0), v(300.0, 5000.0));
+        let (rings, line, _) = cropped_grid(near, [0.0; 2], crop_100(true));
+        let foot = frame.center().y - 25.0;
+        assert!((rings[0].0.y - (foot - r)).abs() < 0.05, "{rings:?}");
+        assert!((line.expect("the line").0.y - foot).abs() < 1e-6);
+        // Without notes there is no bubble, and the line runs on to the crop.
+        let (rings, line, _) = cropped_grid(far, [0.0; 2], crop_100(false));
+        let (a, b) = line.expect("the line");
+        assert!(rings.is_empty());
+        assert!(
+            a.y <= frame.min.y + 1e-6 && b.y >= frame.max.y - 1e-6,
+            "{a:?} {b:?}"
+        );
+    }
+
+    #[test]
+    fn a_grid_bubble_stays_in_a_round_detail_and_on_a_slanting_line() {
+        let v = DVec2::new;
+        let mut round = crop_100(true);
+        let mut of = drift_core::Detail::new(drift_core::ViewId(99), "A");
+        of.shape = drift_core::DetailShape::Circle;
+        round.detail = Some(of);
+        let far = (v(300.0, -5000.0), v(300.0, 5000.0));
+        let (rings, _, frame) = cropped_grid(far, [0.0; 2], round);
+        let r = rings[0].1;
+        for (c, _) in &rings {
+            let off = c.distance(frame.center()) + r;
+            assert!((off - 50.0).abs() < 0.05, "{c:?} is {off} out");
+        }
+        let slant = (v(-5000.0, -4000.0), v(5000.0, 4000.0));
+        let (rings, line, frame) = cropped_grid(slant, [0.0; 2], crop_100(true));
+        let (a, b) = line.expect("the line");
+        for ((c, _), end) in rings.iter().zip([a, b]) {
+            let half = (*c - frame.center()).abs() + r;
+            assert!((half.max_element() - 50.0).abs() < 0.05, "{c:?}");
+            assert!(
+                (c.distance(end) - r).abs() < 0.05,
+                "it stands on the line's end"
+            );
+        }
+        // Set too far to one side for the crop, it comes back as far as fits.
+        let (rings, _, frame) = cropped_grid(far, [0.0, -60.0], crop_100(true));
+        let c = rings[1].0;
+        assert!(
+            c.x + r <= frame.max.x + 0.01 && c.x > frame.center().x + 16.0,
+            "{c:?}"
+        );
+        assert!((c.y + r - frame.max.y).abs() < 0.05, "{c:?}");
+        // A line outside the crop doesn't put its bubble in it.
+        let outside = (v(1010.0, -5000.0), v(1010.0, 5000.0));
+        let (rings, _, frame) = cropped_grid(outside, [0.0, 15.0], crop_100(true));
+        let seen = |c: DVec2| (c - frame.center()).abs().max_element() < 50.0;
+        assert!(!rings.iter().any(|(c, _)| seen(*c)), "{rings:?}");
+        // With room for one bubble alone, one of the two is there.
+        let mut small = crop_100(true);
+        small.size = v(2000.0, 3.0 * r * 20.0);
+        let (rings, _, frame) = cropped_grid(far, [0.0; 2], small);
+        let half = frame.size() * 0.5;
+        let whole = |c: DVec2| ((c - frame.center()).abs() + r).cmple(half + 0.01).all();
+        assert_eq!(
+            rings.iter().filter(|(c, _)| whole(*c)).count(),
+            1,
+            "{rings:?}"
+        );
+        // One that only runs along the edge, with no room for a bubble, is left alone.
+        let edge = (v(999.0, -5000.0), v(999.0, 5000.0));
+        let (_, line, frame) = cropped_grid(edge, [0.0; 2], crop_100(true));
+        assert!(line.expect("the line").1.y >= frame.max.y - 1e-6);
     }
 
     /// A solid flag prints as one filled teardrop with its label and sheet in the paper's

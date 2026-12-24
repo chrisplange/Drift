@@ -146,6 +146,7 @@ impl Editor {
         for c in constraints {
             if let Constraint::RadialGap { a, b, .. } = *c
                 && !self.centres_held_together(a, b, &all)
+                && !self.implied(Constraint::Concentric { a, b })
             {
                 all.push(Constraint::Concentric { a, b });
             }
@@ -214,6 +215,24 @@ impl Editor {
             }
         }
         false
+    }
+
+    /// Whether relation `c`, met as drawn, holds nothing the drawing doesn't already: added,
+    /// the analysis finds it redundant (two centres each fixed at one spot are concentric
+    /// already, #523). The drawing is left as it was.
+    fn implied(&mut self, c: Constraint) -> bool {
+        let analyze = |ed: &Self| drift_solver::analyze_with(&ed.doc, ed.lowering().as_deref());
+        // (As it is now: inside a script's batch it may have changed since the last sync.)
+        let base = analyze(self);
+        self.doc.begin();
+        let implied = self.doc.add_constraint(c).is_ok() && {
+            let with = analyze(self);
+            with.converged
+                && (with.dependent_equations > base.dependent_equations
+                    || with.redundant.iter().any(|r| !base.redundant.contains(r)))
+        };
+        self.doc.rollback();
+        implied
     }
 
     /// Fix geometry where it is (one undoable step), pinning only what is still free (#203):
@@ -372,7 +391,7 @@ impl Editor {
             self.sync();
             return Err(EditError::Invalid(links::TIES_PLAN.into()));
         }
-        let keep = self.kept_entity(keep, ids, &named, before);
+        let keep = self.kept_entity(keep, &named, before);
         let start = self.points_and_circles();
         let solve = |ed: &mut Self| {
             let mut error = ed.solve_new_relations(
@@ -603,6 +622,9 @@ impl Editor {
     /// sideways at one end, slid 111 mm along itself for a change of 0.1: the review of #687),
     /// the centre moves instead, as SolidWorks, Onshape and Fusion move as little as they can.
     fn went_past_the_change(&self, ids: &[ConstraintId], saved: &Geometry) -> bool {
+        if self.sized_rounds(ids).is_empty() {
+            return false;
+        }
         let was: HashMap<EntityId, DVec2> = saved.points.iter().copied().collect();
         let radius_was = |round: EntityId| match self.doc.get(round).map(|e| e.kind) {
             Some(EntityKind::Circle { .. }) => saved
@@ -629,28 +651,37 @@ impl Editor {
         let Some(change) = change else {
             return false;
         };
-        // (Measured with the bar the landing is judged by: nothing moves less than round-off.)
-        let size = was
-            .values()
-            .fold(0.0_f64, |m, p| m.max(p.abs().max_element()));
-        let bar = 1e-9 * (1.0 + size);
-        was.iter().any(|(id, p0)| {
-            self.doc
-                .point(*id)
-                .is_ok_and(|p| p.distance(*p0) > PAST_THE_CHANGE * change + bar)
-        })
+        let (most, bar) = self.most_moved(saved);
+        most > PAST_THE_CHANGE * change + bar
     }
 
-    /// After a typed radius or diameter among `ids` went past the change with its round's
-    /// centre `keep` kept ([`went_past_the_change`](Self::went_past_the_change)), and the
-    /// solve without it (in the document now) went past it too: the centre kept again, with
+    /// How far the point that moved most since `saved` moved, and the bar such moves are
+    /// judged by (nothing moves less than round-off).
+    fn most_moved(&self, saved: &Geometry) -> (f64, f64) {
+        let (mut most, mut size) = (0.0_f64, 0.0_f64);
+        for (id, p0) in &saved.points {
+            size = size.max(p0.abs().max_element());
+            if let Ok(p) = self.doc.point(*id) {
+                most = most.max(p.distance(*p0));
+            }
+        }
+        (most, 1e-9 * (1.0 + size))
+    }
+
+    /// After a typed radius or diameter among `ids` couldn't be landed with its round's
+    /// centre `keep` kept and every line's direction with it (it went past the change:
+    /// [`went_past_the_change`](Self::went_past_the_change)), and was solved without it (as
+    /// in the document now): the centre kept again, with
     /// the lines tangent to the round turning to stay so ([`Shapes::TangentsTurn`]). Kept
     /// lines keep their directions, so a round between two (a slot's end, its other end not
     /// Equal) could grow about its centre only with the other end slid far along them, and
     /// without the centre the solve slid the round itself: 108 mm for a change of 0.1 to 10
-    /// (#690). Taken where it lands with nothing past the change; else the solve without it
-    /// stands, as it is (a line flung along itself where the centre moving by the change
-    /// meets the size: the review of #687, which this leaves alone). True if taken.
+    /// (#690). Taken where it lands with nothing past the change and moves the sketch no
+    /// farther than the solve without it did; else that one stands, as it is (a line flung along
+    /// itself where the centre moving by the change meets the size: the review of #687,
+    /// which this leaves alone). The smaller move decides, not whether the solve without it
+    /// went past the change: a large size hides a slide of the same length (R20 typed 60
+    /// slid the round 119 mm, under four times the 40 it changed by: #763). True if taken.
     fn keep_centre_turning_tangents(
         &mut self,
         ids: &[ConstraintId],
@@ -659,9 +690,10 @@ impl Editor {
         degenerate_before: &[EntityId],
         saved: &Geometry,
     ) -> bool {
-        if !self.went_past_the_change(ids, saved) || self.tangent_to_sized_rounds(ids).is_empty() {
+        if self.tangent_to_sized_rounds(ids).is_empty() {
             return false;
         }
+        let (most_without, bar) = self.most_moved(saved);
         let without = self.points_and_circles();
         self.restore_geometry(saved);
         let kept = self.keep_in_place(
@@ -671,7 +703,7 @@ impl Editor {
             degenerate_before,
             saved,
             Shapes::TangentsTurn,
-        );
+        ) && self.most_moved(saved).0 <= most_without + bar;
         if !kept {
             self.restore_geometry(&without);
         }
@@ -752,13 +784,11 @@ impl Editor {
         }
     }
 
-    /// For a size typed for `c` (constraint `id`, not yet changed; none if it isn't added
-    /// yet): what can stay put (see [`typed_keep`](Self::typed_keep)), judged by the
-    /// analysis as it is now.
-    fn typed_kept_entity(&self, id: Option<ConstraintId>, c: &Constraint) -> Option<EntityId> {
+    /// For a size typed for `c` (not changed or added yet): what can stay put (see
+    /// [`typed_keep`](Self::typed_keep)), judged by the analysis as it is now.
+    fn typed_kept_entity(&self, c: &Constraint) -> Option<EntityId> {
         let named: HashSet<EntityId> = c.entities().collect();
-        let ids: Vec<ConstraintId> = id.into_iter().collect();
-        self.kept_entity(self.typed_keep(c), &ids, &named, self.analysis())
+        self.kept_entity(self.typed_keep(c), &named, self.analysis())
     }
 
     /// The solve after new constraints `ids`, naming `named`, were added (see
@@ -809,6 +839,25 @@ impl Editor {
         if let Some(k) = keep {
             named.remove(&k);
         }
+        let lowering = self.lowering();
+        // (A wall's face a relation of direction names turns its centreline, as a line it
+        // names: that keeps its length and not its direction.)
+        if let Some(l) = &lowering {
+            let turned = ids
+                .iter()
+                .filter_map(|id| l.of.get(id))
+                .flatten()
+                .filter_map(|x| match x {
+                    drift_solver::Lowered::Relation(
+                        c @ (Constraint::Parallel { .. }
+                        | Constraint::Perpendicular { .. }
+                        | Constraint::Angle { .. }),
+                    ) => Some(*c),
+                    _ => None,
+                });
+            named.extend(turned.flat_map(|c| c.entities().collect::<Vec<_>>()));
+            named.retain(|e| Some(*e) != keep);
+        }
         let kept = match shapes {
             Shapes::Kept => self.kept_shapes(&named),
             Shapes::AsBefore => self.kept_shapes_as_before(&named),
@@ -821,7 +870,6 @@ impl Editor {
             }
         };
         // (Relations on walls' faces take up the change on the centrelines they lower to.)
-        let lowering = self.lowering();
         if let Some(l) = &lowering {
             for id in ids {
                 for e in
@@ -832,6 +880,10 @@ impl Editor {
                 {
                     named.insert(e);
                 }
+            }
+            // (A face's centreline kept in place takes up none of it.)
+            if let Some(k) = keep {
+                named.remove(&k);
             }
         }
         let focus = self.params_of(named);
@@ -914,28 +966,39 @@ impl Editor {
 
     /// The active element `keep` as new constraints `ids` keep it: only when they name it and
     /// something else they name can still move. With nothing else free, keeping it can't
-    /// land, so the try is skipped: the result is today's either way. Not through walls'
-    /// faces, whose relations are lowered onto centrelines (they keep today's even split).
+    /// land, so the try is skipped: the result is today's either way. On a wall's face, whose
+    /// relations are lowered onto its centreline, that centreline is what is kept (and what
+    /// can move is the others'), so the wall stays where it is (#347).
     fn kept_entity(
         &self,
         keep: Option<EntityId>,
-        ids: &[ConstraintId],
         named: &HashSet<EntityId>,
         before: &SolveReport,
     ) -> Option<EntityId> {
-        let keep = keep.filter(|k| {
-            named.contains(k) || named.iter().any(|e| self.centre_of(*e) == Some(*k))
-        })?;
-        let lowered = self
-            .lowering()
-            .is_some_and(|l| ids.iter().any(|id| l.of.contains_key(id)));
+        let keep = keep?;
+        let faces = drift_geom::walls::lower::centrelines_of(&self.doc, named.iter().copied());
+        let held = |e: EntityId| faces.get(&e).map_or(e, |&(centre, _)| centre);
+        let keep = if named.contains(&keep) {
+            held(keep)
+        } else {
+            // (A round's centre: a curved face's is made with it, its centreline's is held.)
+            let round = named.iter().find(|e| self.centre_of(**e) == Some(keep))?;
+            match faces.get(round) {
+                Some(&(centreline, _)) => self.centre_of(centreline)?,
+                None => keep,
+            }
+        };
         let free = |e: &EntityId| {
             !matches!(
                 before.definitions.get(e),
                 Some(drift_solver::Definition::Full)
             )
         };
-        (!lowered && named.iter().any(|e| *e != keep && free(e))).then_some(keep)
+        named
+            .iter()
+            .map(|e| held(*e))
+            .any(|e| e != keep && free(&e))
+            .then_some(keep)
     }
 
     /// The centre of an arc or a circle.
@@ -1423,7 +1486,7 @@ impl Editor {
         if self.opening_dimension(id).is_some() {
             return self.set_opening_dimension(id, value, None);
         }
-        let keep = self.typed_kept_entity(Some(id), &current);
+        let keep = self.typed_kept_entity(&current);
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         let before = self.points_and_circles();
         self.doc.begin();
@@ -2283,8 +2346,11 @@ impl Editor {
     /// openings and offsets make (made again from their sources, they follow them).
     fn grown_held_rounds(&self, start: &Geometry, named: &HashSet<EntityId>) -> Vec<EntityId> {
         let owners = (self.doc.has_walls() || self.doc.has_offsets()).then(|| self.wall_owners());
+        // (A size on a curved wall's face is its centreline's: that is what it names.)
+        let faces = drift_geom::walls::lower::centrelines_of(&self.doc, named.iter().copied());
+        let centrelines: HashSet<EntityId> = faces.values().map(|(centre, _)| *centre).collect();
         self.grown_rounds(start)
-            .filter(|id| !named.contains(id))
+            .filter(|id| !named.contains(id) && !centrelines.contains(id))
             .filter(|id| owners.as_ref().is_none_or(|o| !o.generated(*id)))
             .filter(|id| {
                 !self.doc.constraints_on(*id).any(|c| {
@@ -2586,7 +2652,7 @@ impl Editor {
     pub fn resize_once(&mut self, wanted: Constraint, text: &str) -> Result<(), EditError> {
         let evaluated = self.evaluate_text(text, dimension_kind(&wanted))?;
         let c = wanted.with_value(evaluated.value);
-        let keep = self.typed_kept_entity(None, &c);
+        let keep = self.typed_kept_entity(&c);
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         let before = self.points_and_circles();
         self.doc.begin();

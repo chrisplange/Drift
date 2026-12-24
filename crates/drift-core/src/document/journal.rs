@@ -35,6 +35,7 @@ pub(super) enum Key {
     Rules,
     Project,
     Issues,
+    NamedStyles,
     Fonts,
     Sheet(SheetId),
     View(ViewId),
@@ -80,6 +81,7 @@ pub(super) enum Record {
     Rules(crate::DrawingRules),
     Project(Box<crate::Project>),
     Issues(Shared<Vec<(crate::IssueId, crate::Issue)>>),
+    NamedStyles(Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
     View(Box<View>),
@@ -134,6 +136,10 @@ impl Record {
             Record::View(v) => v.name.len() + set(&v.hidden_layers),
             Record::Variable(v) => v.name.len() + v.expr.len(),
             Record::Expression(e) => e.len(),
+            Record::NamedStyles(all) => all
+                .values()
+                .map(|s| size_of::<(crate::StyleId, crate::NamedStyle)>() + s.name.len())
+                .sum(),
             // (A copy of the whole list is made by a change of one.)
             Record::Issues(list) => list
                 .iter()
@@ -900,6 +906,7 @@ impl Document {
             Key::Rules => Some(Record::Rules(self.rules)),
             Key::Project => Some(Record::Project(Box::new(self.project.clone()))),
             Key::Issues => Some(Record::Issues(self.issues.clone())),
+            Key::NamedStyles => Some(Record::NamedStyles(self.named_styles.clone())),
             Key::Fonts => Some(Record::Fonts(self.fonts.clone())),
             Key::Sheet(id) => self
                 .sheets
@@ -1142,6 +1149,8 @@ impl Document {
             (Key::Project, _) => {}
             (Key::Issues, Some(Record::Issues(i))) => self.issues = i,
             (Key::Issues, _) => {}
+            (Key::NamedStyles, Some(Record::NamedStyles(s))) => self.named_styles = s,
+            (Key::NamedStyles, _) => {}
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
             (Key::Text(id), Some(Record::Text(t))) => {
@@ -1282,6 +1291,7 @@ impl Document {
         keys.push(Key::Rules);
         keys.push(Key::Project);
         keys.push(Key::Issues);
+        keys.push(Key::NamedStyles);
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));

@@ -2,10 +2,14 @@
 //! picked dimension's prefix, suffix and tolerance, and the Style section where picked
 //! dimensions and annotations set their own style over the drawing's.
 
+use std::collections::BTreeMap;
+
 use drift_core::{
-    AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, MarkStyle, Standard, StyleOverride,
-    Tolerance,
+    AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, MarkStyle, NamedStyle, NoteStyle,
+    Standard, StyleId, StyleOverride, Tolerance,
 };
+use drift_edit::match_props::Annotated;
+use drift_edit::named_styles::StylePick;
 
 use crate::*;
 
@@ -538,7 +542,7 @@ pub(crate) fn style_row(
                 reset = icons::button(ui, RESET, false, "Reset", |p, r, c| {
                     icons::glyph(p, r, icons::Glyph::Reset, c)
                 })
-                .on_hover_text("Back to the drawing's setting")
+                .on_hover_text("Back to the style's setting")
                 .clicked();
             });
         }
@@ -558,6 +562,15 @@ pub(crate) struct StyleRows<'a> {
     pub drawing: DraftStyle,
     /// What each picked one sets itself, over the drawing's.
     pub own: &'a [StyleOverride],
+    /// The drawing's named styles.
+    pub styles: drift_core::Shared<BTreeMap<StyleId, NamedStyle>>,
+    /// The style each could follow is one for notes, or one for the rest (`None`: some of
+    /// each are picked).
+    pub for_notes: Option<bool>,
+    /// How their text is set: each one's, in the order of `own` (`None`: it isn't a note).
+    pub notes: &'a [Option<NoteStyle>],
+    /// These are a named style's own settings, not something's that is picked.
+    pub of_style: bool,
     /// The Text height row (notes have their own, with their text).
     pub text_height: bool,
     /// The Arrows row. Not for notes alone: a note's leaders each have an end of their own,
@@ -577,8 +590,86 @@ pub(crate) struct StyleRows<'a> {
 pub(crate) struct StyleChange {
     /// The change to make to each picked one's own settings.
     pub edit: Option<StyleEdit>,
+    /// What to do about the named style they follow.
+    pub pick: Option<StylePick>,
     /// "Drawing style…" was clicked.
     pub open_settings: bool,
+}
+
+impl StyleChange {
+    /// Nothing asked for.
+    pub(crate) const NONE: Self = Self {
+        edit: None,
+        pick: None,
+        open_settings: false,
+    };
+}
+
+/// The named style of what has the settings `own`: the look it gives, or no settings at all.
+fn base_of(styles: &BTreeMap<StyleId, NamedStyle>, own: &StyleOverride) -> StyleOverride {
+    let style = own.named.and_then(|id| styles.get(&id));
+    style.map(|s| s.look).unwrap_or_default()
+}
+
+/// The menu of named styles, over the Drafting style rows: the one the picked ones follow, the
+/// others there are, and a field for the name of a new one that looks as they do.
+fn named_style_row(ui: &mut egui::Ui, rows: &StyleRows<'_>, notes: bool) -> Option<StylePick> {
+    let mut pick = None;
+    let first = rows.own.first()?.named;
+    let mixed = differ(rows.own.iter().map(|o| o.named));
+    let name = |id: Option<StyleId>| {
+        id.and_then(|id| rows.styles.get(&id))
+            .map_or("None", |s| &s.name)
+    };
+    theme::row(ui, "Named style", |ui| {
+        let typed = ui.id().with("new_named_style");
+        egui::ComboBox::from_id_salt("named_style")
+            .icon(crate::theme::combo_icon)
+            .selected_text(if mixed { "Mixed" } else { name(first) })
+            .width(ui.available_width())
+            .truncate()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                let for_these = rows.styles.iter().filter(|(_, s)| s.for_notes() == notes);
+                let all = std::iter::once(None).chain(for_these.map(|(id, _)| Some(*id)));
+                for id in all {
+                    let on = !mixed && first == id;
+                    if ui.selectable_label(on, name(id)).clicked() {
+                        if !on {
+                            pick = Some(StylePick::Follow(id));
+                        }
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let mut text: String = ui.data(|d| d.get_temp(typed)).unwrap_or_default();
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .hint_text("New from this")
+                            .desired_width(130.0),
+                    );
+                    field.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::TextEdit,
+                            true,
+                            "New style name",
+                        )
+                    });
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let named = !text.trim().is_empty();
+                    let add = ui
+                        .add_enabled(named, egui::Button::new("Add style"))
+                        .on_hover_text("A style that looks as this does, for others to follow");
+                    if named && (enter || add.clicked()) {
+                        pick = Some(StylePick::New(std::mem::take(&mut text)));
+                        ui.close();
+                    }
+                    ui.data_mut(|d| d.insert_temp(typed, text));
+                });
+            });
+    });
+    pick
 }
 
 /// Whether `values` aren't all the same.
@@ -641,10 +732,7 @@ fn head_menu(
 /// makes it theirs, marked in the accent with a reset arrow beside it. The model's Inspector
 /// and a sheet's both show these rows; each writes the change where its annotations live.
 pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange {
-    let mut change = StyleChange {
-        edit: None,
-        open_settings: false,
-    };
+    let mut change = StyleChange::NONE;
     let own = rows.own;
     let Some(first) = own.first() else {
         return change;
@@ -654,40 +742,73 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
     let Some(&shown) = all.first() else {
         return change;
     };
-    let set = |f: fn(&StyleOverride) -> bool| own.iter().any(f);
-    let overridden = own.iter().map(StyleOverride::count).max().unwrap_or(0);
+    // A setting is their own where it isn't the named style's (with none, where it is set at
+    // all), and Reset takes it back to that.
+    let set = |f: fn(&StyleOverride, &StyleOverride) -> bool| {
+        own.iter().any(|o| f(o, &base_of(&rows.styles, o)))
+    };
+    let reset = |f: fn(&mut StyleOverride, &StyleOverride)| -> Option<StyleEdit> {
+        let styles = rows.styles.clone();
+        Some(Box::new(move |o| {
+            let base = base_of(&styles, o);
+            f(o, &base);
+        }))
+    };
+    let style_of = |o: &StyleOverride| o.named.and_then(|id| rows.styles.get(&id));
+    let overridden = own
+        .iter()
+        .enumerate()
+        .map(|(k, o)| match style_of(o) {
+            Some(style) => style.own_settings(o, rows.notes.get(k).and_then(Option::as_ref)),
+            None => o.count(),
+        })
+        .max()
+        .unwrap_or(0);
     let standard = match drawing.standard {
         Standard::Iso => "ISO 129",
         Standard::Asme => "ASME Y14.5",
     };
     let edit = &mut change.edit;
-    theme::section(ui, "Drafting style");
-    // (On its own line, so it wraps in a narrow Inspector.)
-    let text = if overridden == 0 {
-        format!("The drawing's style ({standard})")
-    } else {
-        format!(
-            "The drawing's style ({standard}), {overridden} setting{} changed here",
-            if overridden == 1 { "" } else { "s" }
-        )
-    };
-    theme::hint(ui, &text);
+    let follows = first.named.filter(|_| !differ(own.iter().map(|o| o.named)));
+    let follows = follows.and_then(|id| rows.styles.get(&id));
+    if !rows.of_style {
+        theme::section(ui, "Drafting style");
+        if let Some(notes) = rows.for_notes {
+            change.pick = named_style_row(ui, rows, notes);
+        }
+        // (On its own line, so it wraps in a narrow Inspector.)
+        let of = match follows {
+            Some(s) => s.name.clone(),
+            None if own.iter().any(|o| o.named.is_some()) => "Different styles".to_owned(),
+            None => format!("The drawing's style ({standard})"),
+        };
+        let text = if overridden == 0 {
+            of
+        } else {
+            format!(
+                "{of}, {overridden} setting{} changed here",
+                if overridden == 1 { "" } else { "s" }
+            )
+        };
+        theme::hint(ui, &text);
+    }
     if rows.text_height {
         let mut v = shown.text_height;
         let mixed = varies(&all, |s| s.text_height);
-        let own_height = set(|o| o.text_height.is_some());
+        let own_height = set(|o, b| o.text_height != b.text_height);
         if style_row(ui, "Text height", own_height, |ui| {
             let w = style_menu_width(ui, own_height);
             if crate::theme::text_size(ui, w, &mut v, rows.unit, 0.5..=100.0, mixed).changed() {
                 *edit = Some(Box::new(move |o| o.text_height = Some(v)));
             }
         }) {
-            *edit = Some(Box::new(|o| o.text_height = None));
+            *edit = reset(|o, b| o.text_height = b.text_height);
         }
     }
     // With different ends there is a row for each, called as a sheet line's are.
-    let apart = rows.two_ends && set(|o| o.arrow_far.is_some());
-    let own_arrow = set(|o| o.arrow.is_some());
+    let apart = rows.two_ends && own.iter().any(|o| o.arrow_far.is_some());
+    let own_far = set(|o, b| o.arrow_far != b.arrow_far);
+    let own_arrow = set(|o, b| o.arrow != b.arrow);
     let heads: Vec<ArrowStyle> = all.iter().map(|s| s.arrow).collect();
     let name = if apart { "Start" } else { "Arrows" };
     if rows.arrows
@@ -705,33 +826,35 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
             }
         })
     {
-        *edit = Some(Box::new(|o| o.arrow = None));
+        *edit = reset(|o, b| o.arrow = b.arrow);
     }
     if rows.arrows && apart {
         let heads: Vec<ArrowStyle> = all.iter().map(|s| s.arrow_far.unwrap_or(s.arrow)).collect();
-        if style_row(ui, "End", true, |ui| {
-            if let Some(HeadChoice::Head(a)) = head_menu(ui, "own_arrow_far", true, &heads, false) {
+        if style_row(ui, "End", own_far, |ui| {
+            if let Some(HeadChoice::Head(a)) =
+                head_menu(ui, "own_arrow_far", own_far, &heads, false)
+            {
                 *edit = Some(Box::new(move |o| o.arrow_far = Some(a)));
             }
         }) {
-            *edit = Some(Box::new(|o| o.arrow_far = None));
+            *edit = reset(|o, b| o.arrow_far = b.arrow_far);
         }
     }
     let mut v = shown.arrow_size;
     let mixed = varies(&all, |s| s.arrow_size);
-    let own_size = set(|o| o.arrow_size.is_some());
+    let own_size = set(|o, b| o.arrow_size != b.arrow_size);
     if style_row(ui, "Arrow size", own_size, |ui| {
         let w = style_menu_width(ui, own_size);
         if mm_field_mixed(ui, w, &mut v, 0.5..=20.0, mixed).changed() {
             *edit = Some(Box::new(move |o| o.arrow_size = Some(v)));
         }
     }) {
-        *edit = Some(Box::new(|o| o.arrow_size = None));
+        *edit = reset(|o, b| o.arrow_size = b.arrow_size);
     }
     if rows.extension {
         let mut v = shown.extension_gap;
         let mixed = varies(&all, |s| s.extension_gap);
-        let own_gap = set(|o| o.extension_gap.is_some());
+        let own_gap = set(|o, b| o.extension_gap != b.extension_gap);
         if style_row(ui, "Ext. gap", own_gap, |ui| {
             let w = style_menu_width(ui, own_gap);
             if mm_field_mixed(ui, w, &mut v, 0.0..=10.0, mixed)
@@ -741,11 +864,11 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
                 *edit = Some(Box::new(move |o| o.extension_gap = Some(v)));
             }
         }) {
-            *edit = Some(Box::new(|o| o.extension_gap = None));
+            *edit = reset(|o, b| o.extension_gap = b.extension_gap);
         }
         let mut v = shown.extension_overshoot;
         let mixed = varies(&all, |s| s.extension_overshoot);
-        let own_past = set(|o| o.extension_overshoot.is_some());
+        let own_past = set(|o, b| o.extension_overshoot != b.extension_overshoot);
         if style_row(ui, "Ext. past", own_past, |ui| {
             let w = style_menu_width(ui, own_past);
             if mm_field_mixed(ui, w, &mut v, 0.0..=10.0, mixed)
@@ -755,30 +878,37 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
                 *edit = Some(Box::new(move |o| o.extension_overshoot = Some(v)));
             }
         }) {
-            *edit = Some(Box::new(|o| o.extension_overshoot = None));
+            *edit = reset(|o, b| o.extension_overshoot = b.extension_overshoot);
         }
     }
     if rows.numbers {
         // (A mixed tick is a dash, and a click turns it on for them all.)
         let mixed = varies(&all, |s| s.aligned_text);
         let mut aligned = shown.aligned_text && !mixed;
-        if style_row(ui, "Text", set(|o| o.aligned_text.is_some()), |ui| {
-            let tick = crate::theme::Checkbox::new(&mut aligned, "Aligned").indeterminate(mixed);
-            if ui
-                .add(tick)
-                .on_hover_text("Above the dimension line and parallel to it (ISO)")
-                .changed()
-            {
-                *edit = Some(Box::new(move |o| o.aligned_text = Some(aligned)));
-            }
-        }) {
-            *edit = Some(Box::new(|o| o.aligned_text = None));
+        if style_row(
+            ui,
+            "Text",
+            set(|o, b| o.aligned_text != b.aligned_text),
+            |ui| {
+                let tick =
+                    crate::theme::Checkbox::new(&mut aligned, "Aligned").indeterminate(mixed);
+                if ui
+                    .add(tick)
+                    .on_hover_text("Above the dimension line and parallel to it (ISO)")
+                    .changed()
+                {
+                    *edit = Some(Box::new(move |o| o.aligned_text = Some(aligned)));
+                }
+            },
+        ) {
+            *edit = reset(|o, b| o.aligned_text = b.aligned_text);
         }
         let trailing_mixed = varies(&all, |s| s.trailing_zeros);
         let leading_mixed = varies(&all, |s| s.leading_zero);
         let mut trailing = shown.trailing_zeros && !trailing_mixed;
         let mut leading = shown.leading_zero && !leading_mixed;
-        let zeros = set(|o| o.trailing_zeros.is_some() || o.leading_zero.is_some());
+        let zeros =
+            set(|o, b| o.trailing_zeros != b.trailing_zeros || o.leading_zero != b.leading_zero);
         if style_row(ui, "Zeros", zeros, |ui| {
             // Side by side, or one over the other in a narrow pane.
             let mut both = |ui: &mut egui::Ui| {
@@ -799,14 +929,14 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
                 ui.vertical(both);
             }
         }) {
-            *edit = Some(Box::new(|o| {
-                o.trailing_zeros = None;
-                o.leading_zero = None;
-            }));
+            *edit = reset(|o, b| {
+                o.trailing_zeros = b.trailing_zeros;
+                o.leading_zero = b.leading_zero;
+            });
         }
         let alt = shown.alt_units;
         let mixed = varies(&all, |s| s.alt_units);
-        let own_alt = set(|o| o.alt_units.is_some());
+        let own_alt = set(|o, b| o.alt_units != b.alt_units);
         if style_row(ui, "Dual units", own_alt, |ui| {
             egui::ComboBox::from_id_salt("own_alt_units")
                 .icon(crate::theme::combo_icon)
@@ -831,14 +961,14 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
                     }
                 });
         }) {
-            *edit = Some(Box::new(|o| o.alt_units = None));
+            *edit = reset(|o, b| o.alt_units = b.alt_units);
         }
     }
     // Colour: the drawing's, or one of its own.
     let own_color = first.color.flatten();
     let mixed = differ(own.iter().map(|o| o.color));
     let dark = ui.visuals().dark_mode;
-    let own_colour = set(|o| o.color.is_some());
+    let own_colour = set(|o, b| o.color != b.color);
     if style_row(ui, "Color", own_colour, |ui| {
         let custom = own_color.is_some();
         // (Less the swatch of a colour of its own.)
@@ -875,17 +1005,31 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
             }
         }
     }) {
-        *edit = Some(Box::new(|o| o.color = None));
+        *edit = reset(|o, b| o.color = b.color);
     }
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        if rows.of_style {
+            return;
+        }
         if overridden > 0
             && ui
                 .button("Reset all")
-                .on_hover_text("Back to the drawing's style for everything")
+                .on_hover_text("Back to the style for everything")
                 .clicked()
         {
-            *edit = Some(Box::new(|o| *o = StyleOverride::default()));
+            change.pick = Some(StylePick::Reset);
+        }
+        if let (Some(style), [_], true) = (follows, own, overridden > 0)
+            && ui
+                .button("Update style")
+                .on_hover_text(format!(
+                    "Make this how {} looks, for all that follows it",
+                    style.name
+                ))
+                .clicked()
+        {
+            change.pick = Some(StylePick::Update);
         }
         if ui
             .button("Drawing style…")
@@ -944,11 +1088,25 @@ impl DriftApp {
             AnnotationRef::Dimension(id) => doc.constraint(*id).is_some_and(has_two_ends),
             AnnotationRef::Annotation(_) => false,
         });
+        let texts: Vec<Option<NoteStyle>> = refs
+            .iter()
+            .map(|r| match r {
+                AnnotationRef::Annotation(id) => match doc.annotation(*id)? {
+                    drift_core::Annotation::Note { style, .. } => Some(*style),
+                    _ => None,
+                },
+                AnnotationRef::Dimension(_) => None,
+            })
+            .collect();
         let change = style_rows(
             ui,
             &StyleRows {
                 drawing: doc.draft_style(),
                 own: &own,
+                styles: doc.named_styles_shared(),
+                for_notes: (only_notes || !notes).then_some(only_notes),
+                notes: &texts,
+                of_style: false,
                 text_height: !notes,
                 arrows: !only_notes,
                 two_ends,
@@ -964,7 +1122,12 @@ impl DriftApp {
                 edit(&mut o);
                 self.drawing.editor.doc.set_style_override(*r, o);
             }
-            self.drawing.editor.commit("Annotation style");
+            // A value dragged is one undo step.
+            self.commit_typing("Annotation style", Some("annotation style"));
+        }
+        if let Some(pick) = change.pick {
+            let picked: Vec<Annotated> = refs.iter().map(|r| Annotated::Model(*r)).collect();
+            self.pick_named_style(ui.ctx(), &picked, &pick);
         }
         if change.open_settings {
             self.open_drawing_settings(ui.ctx());

@@ -226,6 +226,39 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.variables().count(), VARIABLES, "{}", at("variables"));
         let plain_fills = doc.fills().filter(|(id, _)| !walls.fills.contains_key(id));
         assert_eq!(plain_fills.count(), FILLS, "{}", at("fills"));
+        // (54) The plan's title, set up; before, every title is as it always was.
+        let captions: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| s.viewports.iter().map(|p| p.caption.clone()))
+            .collect();
+        for (k, caption) in captions.into_iter().enumerate() {
+            let want = if version >= 54 && k == 0 {
+                fixture_caption()
+            } else {
+                Default::default()
+            };
+            assert_eq!(caption, want, "{}", at("a view's title"));
+        }
+        // (54) Named styles, and a dimension that follows one.
+        let named: Vec<_> = doc
+            .named_styles()
+            .iter()
+            .map(|(i, s)| (*i, s.clone()))
+            .collect();
+        if version >= 54 {
+            let styles: Vec<_> = named.iter().map(|(_, s)| s.clone()).collect();
+            assert_eq!(styles, fixture_named_styles(), "{}", at("named styles"));
+            let look = first_sheet_dimension(&doc).1.look();
+            assert_eq!(look.named, Some(named[0].0), "{}", at("a followed style"));
+            assert_eq!(
+                look.text_height,
+                Some(2.5),
+                "{}",
+                at("a setting of its own")
+            );
+        } else {
+            assert!(named.is_empty(), "{}", at("named styles"));
+        }
         // (53) Marks in the model.
         let marks: Vec<Annotation> = doc
             .annotations()
@@ -988,6 +1021,59 @@ fn write_current_fixture() {
     assert_eq!(doc, fixture_drawing());
 }
 
+/// The drawing's named styles (54).
+fn fixture_named_styles() -> [drift_core::NamedStyle; 2] {
+    use drift_core::{ArrowStyle, NamedStyle, NoteFrame, NoteStyle, StyleOverride};
+    [
+        NamedStyle {
+            name: "Clear sizes".into(),
+            look: StyleOverride {
+                arrow: Some(ArrowStyle::Tick),
+                arrow_far: Some(ArrowStyle::OpenDot),
+                ..Default::default()
+            },
+            note: None,
+        },
+        NamedStyle {
+            name: "Finishes".into(),
+            look: StyleOverride {
+                color: Some(None),
+                ..Default::default()
+            },
+            note: Some(NoteStyle {
+                frame: NoteFrame::Box,
+                bold: true,
+                height: Some(3.0),
+                ..Default::default()
+            }),
+        },
+    ]
+}
+
+/// The first dimension of the first sheet's own.
+fn first_sheet_dimension(
+    doc: &Document,
+) -> (drift_core::SheetAnnotationId, drift_core::SheetAnnotation) {
+    let sheet = doc.sheets().next().expect("the fixture's sheet").1;
+    let is = |a: &drift_core::SheetAnnotation| {
+        matches!(a, drift_core::SheetAnnotation::Dimension { .. })
+    };
+    let found = sheet.annotations.iter().find(|(_, a)| is(a));
+    let (id, a) = found.expect("its dimension");
+    (*id, a.clone())
+}
+
+/// The plan's title on its sheet (54).
+fn fixture_caption() -> drift_core::Caption {
+    drift_core::Caption {
+        offset: DVec2::new(15.0, -3.5),
+        text: "Living room".into(),
+        rule: Some(75.0),
+        bar: true,
+        references: true,
+    }
+}
+
 /// The marks in the model (53): the line of the door's swing as a grid line, one bubble set
 /// aside; a level on the room's corner above another, the coordinates of a loose spot, and the
 /// slope of the door's line; a jogged section, and an elevation that looks three ways, one of
@@ -1741,6 +1827,23 @@ fn fixture_drawing() -> Document {
     for cloud in fixture_clouds(port, first) {
         doc.add_sheet_annotation(id, cloud).unwrap();
     }
+    // (54) The plan's title moved and set up.
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    sheet.viewports[0].caption = fixture_caption();
+    doc.set_sheet(id, sheet);
+    // (54) Named styles, one for dimensions that the sheet's first follows with a
+    // text height of its own, and one for notes that nothing does.
+    let [dims, notes] = fixture_named_styles();
+    let look = dims.look;
+    let dims = doc.add_named_style(dims).unwrap();
+    doc.add_named_style(notes).unwrap();
+    let (of, mut a) = first_sheet_dimension(&doc);
+    a.set_look(drift_core::StyleOverride {
+        named: Some(dims),
+        text_height: a.look().text_height,
+        ..look
+    });
+    doc.set_sheet_annotation(id, of, a).unwrap();
     // (53, last again) Marks in the model.
     for mark in fixture_marks(&doc) {
         doc.add_annotation(mark).unwrap();

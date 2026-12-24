@@ -781,3 +781,344 @@ fn an_end_size_past_the_fields_range_stays_until_it_is_typed_over() {
     assert_eq!(sizes(&h), [Some(4.0), Some(6.0)]);
     assert_eq!(depth(&h), before + 2);
 }
+
+/// The drawing's named styles (#805), by name.
+fn style_names(h: &Harness<'_, DriftApp>) -> Vec<String> {
+    let styles = h.state().drawing.editor.doc.named_styles();
+    styles.values().map(|s| s.name.clone()).collect()
+}
+
+#[test]
+fn picking_a_style_for_a_sheet_dimension_changes_its_arrows() {
+    use drift_core::NamedStyle;
+    let ticks = StyleOverride {
+        arrow: Some(ArrowStyle::Tick),
+        ..Default::default()
+    };
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        for (name, note) in [("Door sizes", None), ("Finishes", Some(Default::default()))] {
+            let style = NamedStyle {
+                name: name.into(),
+                look: ticks,
+                note,
+            };
+            p.ed.doc.add_named_style(style).unwrap();
+        }
+        vec![p.dimension()]
+    }) else {
+        return;
+    };
+    let steps = depth(&h);
+    let menu = on_row(&h, "Named style", Role::ComboBox)[0];
+    assert_eq!(menu_text(&h, menu), "None");
+    click(&mut h, menu.center());
+    assert!(
+        h.query_by_label("Finishes").is_none(),
+        "that one is for notes"
+    );
+    save_png("drift_ui_named_style_menu.png", &mut h);
+    h.get_by_label("Door sizes").click();
+    h.run();
+    h.run();
+    let now = look(&annotation(&h, &p, ids[0]));
+    assert_eq!(now.arrow, Some(ArrowStyle::Tick));
+    assert!(now.named.is_some());
+    assert_eq!(depth(&h), steps + 1, "one undo step");
+    // An arrow of its own, then the style's again.
+    let arrows = on_row(&h, "Arrows", Role::ComboBox)[0];
+    assert_eq!(menu_text(&h, arrows), "Tick");
+    choose(&mut h, arrows, "Open arrow");
+    assert_eq!(
+        look(&annotation(&h, &p, ids[0])).arrow,
+        Some(ArrowStyle::Open)
+    );
+    assert!(
+        h.query_by_label("Door sizes, 1 setting changed here")
+            .is_some()
+    );
+    save_png("drift_ui_named_style.png", &mut h);
+    h.get_by_label("Reset all").scroll_to_me();
+    h.run();
+    h.get_by_label("Reset all").click();
+    h.run();
+    assert_eq!(look(&annotation(&h, &p, ids[0])), now);
+    // Following none, it stays as it looks.
+    let menu = on_row(&h, "Named style", Role::ComboBox)[0];
+    choose(&mut h, menu, "None");
+    assert_eq!(look(&annotation(&h, &p, ids[0])), ticks);
+}
+
+#[test]
+fn a_style_made_from_one_dimension_is_changed_from_it_for_them_all() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let first = p.dimension();
+        let mut open = p.ed.doc.sheet_annotation(p.sheet, first).unwrap().clone();
+        open.set_look(StyleOverride {
+            arrow: Some(ArrowStyle::Open),
+            ..Default::default()
+        });
+        p.ed.doc.set_sheet_annotation(p.sheet, first, open).unwrap();
+        let second = p.dimension();
+        vec![first, second]
+    }) else {
+        return;
+    };
+    // A style that looks as the first does, for both.
+    let menu = on_row(&h, "Named style", Role::ComboBox)[0];
+    click(&mut h, menu.center());
+    h.get_by_label("New style name").click();
+    h.run();
+    h.event(Event::Text("Sizes".into()));
+    h.run();
+    h.get_by_label("Add style").click();
+    h.run();
+    h.run();
+    assert_eq!(style_names(&h), ["Sizes"]);
+    for id in &ids {
+        let look = look(&annotation(&h, &p, *id));
+        assert_eq!(look.arrow, Some(ArrowStyle::Open));
+        assert!(look.named.is_some());
+    }
+    // One of them changed, and the style from it: the other follows.
+    h.state_mut().pick_sheet_annotations([ids[0]].into());
+    h.run();
+    h.run();
+    let arrows = on_row(&h, "Arrows", Role::ComboBox)[0];
+    choose(&mut h, arrows, "Tick");
+    assert_eq!(
+        look(&annotation(&h, &p, ids[1])).arrow,
+        Some(ArrowStyle::Open)
+    );
+    let steps = depth(&h);
+    h.get_by_label("Update style").scroll_to_me();
+    h.run();
+    h.get_by_label("Update style").click();
+    h.run();
+    h.run();
+    assert_eq!(
+        look(&annotation(&h, &p, ids[1])).arrow,
+        Some(ArrowStyle::Tick)
+    );
+    assert_eq!(depth(&h), steps + 1);
+    assert!(
+        h.query_by_label("Update style").is_none(),
+        "nothing of its own now"
+    );
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(
+        look(&annotation(&h, &p, ids[1])).arrow,
+        Some(ArrowStyle::Open)
+    );
+}
+
+#[test]
+fn a_style_is_renamed_changed_and_deleted_in_drawing_settings() {
+    use drift_core::NamedStyle;
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let style = |name: &str| NamedStyle {
+            name: name.into(),
+            ..Default::default()
+        };
+        let id = p.ed.doc.add_named_style(style("Sizes")).unwrap();
+        p.ed.doc.add_named_style(style("Levels")).unwrap();
+        let dim = p.dimension();
+        let mut a = p.ed.doc.sheet_annotation(p.sheet, dim).unwrap().clone();
+        a.set_look(StyleOverride {
+            named: Some(id),
+            ..Default::default()
+        });
+        p.ed.doc.set_sheet_annotation(p.sheet, dim, a).unwrap();
+        vec![dim]
+    }) else {
+        return;
+    };
+    // (Nothing picked: the Inspector has no rows of the same names.)
+    h.state_mut().pick_sheet_annotations(Default::default());
+    h.state_mut().drawing.open_style = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .named_style_called("Sizes", false);
+    h.state_mut().show_drawing_settings = true;
+    h.run();
+    h.run();
+    h.get_by_label("Delete style").scroll_to_me();
+    h.run();
+    h.run();
+    save_png("drift_ui_named_styles.png", &mut h);
+    // Its arrows: what follows it takes them. (The drawing's own row is the first one.)
+    let tick = |h: &mut Harness<'_, DriftApp>| {
+        let label = h
+            .query_all_by_label("Arrows")
+            .last()
+            .expect("the row")
+            .rect();
+        let menu = h
+            .query_all(egui_kittest::kittest::by().role(Role::ComboBox))
+            .map(|n| n.rect())
+            .find(|r| (r.center().y - label.center().y).abs() < 8.0 && r.left() > label.left())
+            .expect("its menu");
+        // (A menu over a dialog fades in: more frames than `run` allows.)
+        for at in [Some(menu.center()), None] {
+            let at = at.unwrap_or_else(|| h.get_by_label("Tick").rect().center());
+            h.hover_at(at);
+            h.run_steps(12);
+            for pressed in [true, false] {
+                button(h, at, pressed);
+                h.run_steps(12);
+            }
+        }
+    };
+    tick(&mut h);
+    assert_eq!(
+        look(&annotation(&h, &p, ids[0])).arrow,
+        Some(ArrowStyle::Tick)
+    );
+    // Its name: another's is refused, a free one taken.
+    for (typed, names) in [
+        ("Levels", ["Sizes", "Levels"]),
+        ("Widths", ["Widths", "Levels"]),
+    ] {
+        h.get_by_label("Style name").scroll_to_me();
+        h.run();
+        h.get_by_label("Style name").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(typed.into()));
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        h.run();
+        assert_eq!(style_names(&h), names);
+    }
+    let steps = depth(&h);
+    h.get_by_label("Delete style").scroll_to_me();
+    h.run();
+    h.get_by_label("Delete style").click();
+    h.run();
+    assert_eq!(style_names(&h), ["Levels"]);
+    let left = look(&annotation(&h, &p, ids[0]));
+    assert_eq!((left.named, left.arrow), (None, Some(ArrowStyle::Tick)));
+    assert_eq!(depth(&h), steps + 1);
+}
+
+#[test]
+fn typing_a_style_s_size_past_a_setting_of_something_s_own_leaves_it() {
+    use drift_core::NamedStyle;
+    let sized = |h, named| StyleOverride {
+        named,
+        arrow_size: Some(h),
+        ..Default::default()
+    };
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let style = NamedStyle {
+            name: "Sizes".into(),
+            look: sized(4.0, None),
+            note: None,
+        };
+        let id = p.ed.doc.add_named_style(style).unwrap();
+        // One follows it, and one has a size of its own that the typing passes through.
+        [4.0, 2.0]
+            .map(|size| {
+                let dim = p.dimension();
+                let mut a = p.ed.doc.sheet_annotation(p.sheet, dim).unwrap().clone();
+                a.set_look(sized(size, Some(id)));
+                p.ed.doc.set_sheet_annotation(p.sheet, dim, a).unwrap();
+                dim
+            })
+            .to_vec()
+    }) else {
+        return;
+    };
+    let id = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .named_style_called("Sizes", false);
+    let id = id.expect("the style");
+    let steps = depth(&h);
+    // As its field in Drawing settings reports 2.5 typed over 4: each key at a time.
+    let ctx = h.ctx.clone();
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("a field")));
+    for size in [2.0, 2.5] {
+        let app = h.state_mut();
+        app.end_stale_typing(&ctx);
+        let mut now = app.drawing.editor.doc.named_style(id).unwrap().clone();
+        now.look.arrow_size = Some(size);
+        app.change_named_style(id, now, false, 0.0);
+    }
+    let sizes = [ids[0], ids[1]].map(|id| look(&annotation(&h, &p, id)).arrow_size);
+    assert_eq!(sizes, [Some(2.5), Some(2.0)]);
+    assert_eq!(depth(&h), steps + 1, "one undo step");
+    h.state_mut().undo();
+    let sizes = [ids[0], ids[1]].map(|id| look(&annotation(&h, &p, id)).arrow_size);
+    assert_eq!(sizes, [Some(4.0), Some(2.0)]);
+}
+
+#[test]
+fn a_line_picked_with_a_dimension_doesnt_keep_its_settings_from_being_reset() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| {
+        let line = SheetAnnotation::Line {
+            shape: drift_core::PaperShape::Polyline {
+                points: vec![V(20.0, 20.0), V(60.0, 20.0)],
+                closed: false,
+            },
+            pen: Default::default(),
+            ends: Default::default(),
+        };
+        let line = p.ed.doc.add_sheet_annotation(p.sheet, line).unwrap();
+        let dim = p.dimension();
+        let mut a = p.ed.doc.sheet_annotation(p.sheet, dim).unwrap().clone();
+        a.set_look(StyleOverride {
+            arrow: Some(ArrowStyle::Tick),
+            ..Default::default()
+        });
+        p.ed.doc.set_sheet_annotation(p.sheet, dim, a).unwrap();
+        vec![line, dim]
+    }) else {
+        return;
+    };
+    h.get_by_label("Reset all").scroll_to_me();
+    h.run();
+    h.get_by_label("Reset all").click();
+    h.run();
+    assert!(look(&annotation(&h, &p, ids[1])).is_empty());
+}
+
+#[test]
+fn a_note_s_own_text_is_told_from_a_dimension_picked_with_it() {
+    use drift_core::NamedStyle;
+    let Some((h, ..)) = picked_on_sheet(|p| {
+        let style = |name: &str, note| NamedStyle {
+            name: name.into(),
+            look: Default::default(),
+            note,
+        };
+        let notes =
+            p.ed.doc
+                .add_named_style(style("Finishes", Some(Default::default())));
+        let dim = p.dimension();
+        let note = SheetAnnotation::Note {
+            text: "Oak".into(),
+            at: V(60.0, 60.0),
+            leaders: Vec::new(),
+            style: NoteStyle {
+                bold: true,
+                ..Default::default()
+            },
+            look: StyleOverride {
+                named: notes.ok(),
+                ..Default::default()
+            },
+        };
+        let note = p.ed.doc.add_sheet_annotation(p.sheet, note).unwrap();
+        vec![dim, note]
+    }) else {
+        return;
+    };
+    let says = "Different styles, 1 setting changed here";
+    assert!(h.query_by_label(says).is_some());
+}

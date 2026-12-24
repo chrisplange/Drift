@@ -369,9 +369,16 @@ impl Document {
             .map(|(r, s)| (*r, *s))
     }
 
-    /// Set what a dimension or annotation overrides (nothing overridden is not kept).
+    /// Set what a dimension or annotation overrides (nothing overridden is not kept). One
+    /// that names a style it can't follow follows none.
     pub fn set_style_override(&mut self, r: crate::AnnotationRef, style: crate::StyleOverride) {
         if self.style_override(r) == style || !self.annotation_ref_exists(r) {
+            return;
+        }
+        let note = matches!(r, crate::AnnotationRef::Annotation(id)
+            if matches!(self.annotations.get(&id), Some(Annotation::Note { .. })));
+        let style = self.settled_look(style, note);
+        if self.style_override(r) == style {
             return;
         }
         self.touch_key(Key::Style(r));

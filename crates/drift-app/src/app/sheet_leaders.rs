@@ -228,7 +228,11 @@ impl DriftApp {
         layouts: &[SheetLayout],
     ) -> bool {
         let view = &mut self.drawing.view;
-        if view.view_drag.is_some() || view.view_box.is_some() || view.sheet_anno_drag.is_some() {
+        if view.view_drag.is_some()
+            || view.view_box.is_some()
+            || view.sheet_anno_drag.is_some()
+            || view.title_drag.is_some()
+        {
             return false;
         }
         // (Both are of the sheet they began on, and a note that is still there.)

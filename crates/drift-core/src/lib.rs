@@ -24,6 +24,7 @@ pub mod fonts;
 pub mod groups;
 pub mod layers;
 pub mod links;
+pub mod named_styles;
 pub mod offsets;
 pub mod openings;
 pub mod params;
@@ -69,6 +70,7 @@ pub use links::{
     CornerAt, GuideMade, LastingEnd, LastingStation, Link, LinkId, LinkSource, LinkedView,
     LinkedViewId, ViewPlace, ViewRange,
 };
+pub use named_styles::{NamedStyle, NamedStyleError, StyleId};
 pub use offsets::{Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};
 pub use openings::{
     Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, SizeSetId, Symbol, WallFace,
@@ -82,9 +84,9 @@ pub use sheet_annotations::{
     SheetAnnotation, SheetAnnotationId, SheetLeader, Tie,
 };
 pub use sheets::{
-    CloudShow, Detail, DetailCallout, DetailShape, FieldSet, Issue, IssueId, PaperSize, PlacedView,
-    Project, Revision, Sheet, SheetColours, SheetId, TitleBlock, TitleFields, View, ViewFrame,
-    ViewId, ViewNumberError, Viewport,
+    Caption, CloudShow, Detail, DetailCallout, DetailShape, FieldSet, Issue, IssueId, PaperSize,
+    PlacedView, Project, Revision, Sheet, SheetColours, SheetId, TitleBlock, TitleFields, View,
+    ViewFrame, ViewId, ViewNumberError, Viewport,
 };
 pub use tables::{PaperTable, TableColumn, TableSource};
 pub use texts::{SketchText, TextAlign, TextFont, TextId};

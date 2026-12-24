@@ -2340,3 +2340,159 @@ fn opening_a_drawing_keeps_its_views_switches_and_labels() {
     assert_eq!(switches(&back, on), (true, true));
     assert_eq!(back.placement(dim), Some(V(0.0, -8.0)));
 }
+
+/// A placed view's title setup (#805) is kept, nothing of it is written while it is as it
+/// always was, and an offset or a rule no title can have is refused.
+#[test]
+fn a_views_title_setup_round_trips() {
+    let mut doc = Document::new();
+    let crop = drift_core::Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let view = doc.add_view(drift_core::View::new("Plan", crop, 10.0));
+    let mut sheet = drift_core::Sheet::new("A-101");
+    let mut port = drift_core::Viewport::new(view, V(200.0, 150.0));
+    port.title = true;
+    sheet.viewports = vec![port.clone(), port];
+    sheet.viewports[1].caption = drift_core::Caption {
+        offset: V(12.5, -4.0),
+        text: "Level 0".into(),
+        rule: Some(80.0),
+        bar: true,
+        references: true,
+    };
+    doc.add_sheet(sheet);
+    let text = save(&doc, &Metadata::default());
+    let set = r#""title_offset":[12.5,-4.0],"title_text":"Level 0","title_rule":80.0,"title_bar":true,"title_references":true"#;
+    assert_eq!(text.matches(set).count(), 1, "{text}");
+    assert_eq!(
+        text.matches("title_").count() - text.matches("title_block").count(),
+        5
+    );
+    let (back, _) = load(&text).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), text);
+    for (from, to) in [
+        ("[12.5,-4.0]", "[1e999,0.0]"),
+        ("[12.5,-4.0]", "[1e9,0.0]"),
+        ("\"title_rule\":80.0", "\"title_rule\":0.0"),
+        ("\"title_rule\":80.0", "\"title_rule\":5000.0"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1);
+        assert!(load(&text.replace(from, to)).is_err(), "{to}");
+    }
+}
+
+/// The drawing's named styles and what follows them (#805) are kept; a style that isn't in the
+/// file is let go of, and what followed it looks as it did.
+#[test]
+fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
+    use drift_core::{AnnotationRef, NamedStyle};
+    let mut doc = Document::new();
+    let [a, b] = [V(0.0, 0.0), V(1000.0, 0.0)].map(|p| doc.add_point(p));
+    doc.add_line(a, b).unwrap();
+    let c = Constraint::Distance {
+        a,
+        b,
+        value: 1000.0,
+    };
+    let dim = AnnotationRef::Dimension(doc.add_constraint(c).unwrap());
+    let crop = drift_core::Bounds {
+        min: V(-100.0, -500.0),
+        max: V(1100.0, 500.0),
+    };
+    let view = doc.add_view(drift_core::View::new("Plan", crop, 10.0));
+    let mut sheet = drift_core::Sheet::new("A-101");
+    sheet.viewports = vec![drift_core::Viewport::new(view, V(200.0, 150.0))];
+    let sheet = doc.add_sheet(sheet);
+    let port = doc.tie_viewport(sheet, 0).unwrap();
+    let look = StyleOverride {
+        arrow: Some(drift_core::ArrowStyle::Tick),
+        color: Some(None),
+        ..Default::default()
+    };
+    let dims = NamedStyle {
+        name: "Door sizes".into(),
+        look,
+        note: None,
+    };
+    let notes = NamedStyle {
+        name: "Door sizes".into(),
+        look: StyleOverride::default(),
+        note: Some(NoteStyle {
+            align: drift_core::TextAlign::Right,
+            frame: NoteFrame::Box,
+            italic: true,
+            height: Some(3.5),
+            ..Default::default()
+        }),
+    };
+    let dims = doc.add_named_style(dims).unwrap();
+    let notes = doc.add_named_style(notes).unwrap();
+    let followed = StyleOverride {
+        named: Some(dims),
+        ..look
+    };
+    doc.set_style_override(dim, followed);
+    let mut on = SheetAnnotation::dimension(port, c, None);
+    on.set_look(followed);
+    let on = doc.add_sheet_annotation(sheet, on).unwrap();
+    let mut text = SheetAnnotation::Note {
+        text: "Oak".into(),
+        at: V(50.0, 50.0),
+        leaders: Vec::new(),
+        style: doc.named_style(notes).unwrap().note.unwrap(),
+        look: StyleOverride::default(),
+    };
+    // (With no other setting over the drafting style: the name alone is kept.)
+    text.set_look(StyleOverride {
+        named: Some(notes),
+        ..Default::default()
+    });
+    let text = doc.add_sheet_annotation(sheet, text).unwrap();
+    let saved = save(&doc, &Metadata::default());
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    assert_eq!(back.named_style_uses(dims), 2);
+    assert_eq!(back.named_style_uses(notes), 1);
+    // Its ids aren't handed out again.
+    let mut more = back.clone();
+    let new = more.add_sheet(drift_core::Sheet::new("A-102"));
+    assert!(new.0 > dims.0.max(notes.0));
+    // Without the list: every item as it looked, following nothing.
+    let list = saved
+        .lines()
+        .position(|l| l.contains("\"named_styles\""))
+        .expect("the list");
+    let without: String = saved
+        .lines()
+        .enumerate()
+        // (The list's own line, its two records and its end.)
+        .filter(|(k, _)| !(list..list + 4).contains(k))
+        .map(|(_, l)| format!("{l}\n"))
+        .collect();
+    let (bare, _) = load(&without).expect("a file whose styles are gone");
+    assert!(bare.named_styles().is_empty());
+    assert_eq!(bare.style_override(dim), look);
+    let kept = |id| bare.sheet_annotation(sheet, id).unwrap().clone();
+    assert_eq!(kept(on).look(), look);
+    assert!(kept(text).look().is_empty());
+    assert!(!save(&bare, &Metadata::default()).contains("named"));
+    // One of the wrong kind, or spelled as no style is, likewise.
+    for to in [format!("\"named\":\"{notes}\""), "\"named\":\"zz\"".into()] {
+        let text = saved.replace(&format!("\"named\":\"{dims}\""), &to);
+        let (odd, _) = load(&text).unwrap();
+        assert_eq!(odd.style_override(dim), look, "{to}");
+    }
+    // Two of one name, for the same things: the second gets one of its own.
+    let twice = saved.replacen("\"note\":{", "\"notes\":{", 1);
+    let (twice, _) = load(&twice).unwrap();
+    let names: Vec<_> = twice
+        .named_styles()
+        .values()
+        .map(|s| s.name.clone())
+        .collect();
+    assert_eq!(names, ["Door sizes", "Door sizes 2"]);
+}

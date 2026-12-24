@@ -670,6 +670,20 @@ impl SheetAnnotation {
         }
     }
 
+    /// Run `change` on its settings over the drafting style and, of a note, on how its text
+    /// is set.
+    pub fn restyle(&mut self, change: &dyn Fn(&mut StyleOverride, Option<&mut NoteStyle>)) {
+        match self {
+            SheetAnnotation::Note { style, look, .. } => change(look, Some(style)),
+            SheetAnnotation::Dimension { look, .. } => change(look, None),
+            SheetAnnotation::Line { .. }
+            | SheetAnnotation::Region { .. }
+            | SheetAnnotation::Symbol { .. }
+            | SheetAnnotation::Table(_)
+            | SheetAnnotation::Cloud(_) => {}
+        }
+    }
+
     /// Whether it is well formed apart from what it refers to: a dimension measures with a
     /// dimension, a leader without a viewport points at the paper, its numbers are finite, and
     /// its places on the paper are within [`PAPER_REACH`] (a model point may be anywhere).
@@ -1947,5 +1961,159 @@ mod tests {
         assert!(f.doc.add_sheet_annotation(other, bar.clone()).is_err());
         assert!(f.doc.add_sheet_annotation(sheet, bar).is_ok());
         assert!(f.doc.add_sheet_annotation(sheet, arrow(15.0)).is_ok());
+    }
+
+    /// A named style (#805): what follows it, in the model and on any sheet, takes a change of
+    /// it wherever it hasn't a setting of its own, in the one step.
+    #[test]
+    fn editing_a_named_style_restyles_every_dimension_that_uses_it() {
+        use crate::{Annotation, AnnotationRef, ArrowStyle, NamedStyle, NoteFrame};
+        let mut f = fixture();
+        let c = Constraint::Distance {
+            a: f.points[0],
+            b: f.points[1],
+            value: 100.0,
+        };
+        let model = f.step(|d| d.add_constraint(c).unwrap());
+        let on_model = AnnotationRef::Dimension(model);
+        let (port, sheet, other) = (f.port, f.sheet, f.other);
+        let mut far = f.doc.sheet(other).unwrap().clone();
+        far.viewports.push(Viewport::new(f.view, V(200.0, 150.0)));
+        f.step(|d| d.set_sheet(other, far));
+        let far_port = f.step(|d| d.tie_viewport(other, 0).unwrap());
+        let dim = |port| SheetAnnotation::dimension(port, c, None);
+        let near = f.step(|d| d.add_sheet_annotation(sheet, dim(port)).unwrap());
+        let own = f.step(|d| d.add_sheet_annotation(sheet, dim(port)).unwrap());
+        let away = f.step(|d| d.add_sheet_annotation(other, dim(far_port)).unwrap());
+        let plain = f.step(|d| d.add_sheet_annotation(other, dim(far_port)).unwrap());
+        let look = StyleOverride {
+            arrow: Some(ArrowStyle::Tick),
+            text_height: Some(2.0),
+            ..Default::default()
+        };
+        let style = NamedStyle {
+            name: " Door sizes ".into(),
+            look,
+            note: None,
+        };
+        let id = f.step(|d| d.add_named_style(style).unwrap());
+        assert_eq!(f.doc.named_style(id).unwrap().name, "Door sizes");
+        let follows = StyleOverride {
+            named: Some(id),
+            ..look
+        };
+        let set = |d: &mut Document, s, a, look| {
+            let mut on = d.sheet_annotation(s, a).unwrap().clone();
+            on.set_look(look);
+            d.set_sheet_annotation(s, a, on).unwrap();
+        };
+        f.step(|d| {
+            d.set_style_override(on_model, follows);
+            set(d, sheet, near, follows);
+            set(d, other, away, follows);
+            // One with an arrow of its own.
+            let own_arrow = StyleOverride {
+                arrow: Some(ArrowStyle::Dot),
+                ..follows
+            };
+            set(d, sheet, own, own_arrow);
+        });
+        assert_eq!(f.doc.named_style_uses(id), 4);
+        let look_of = |d: &Document, s, a| d.sheet_annotation(s, a).unwrap().look();
+        // The style changed: open arrows, its text the drawing's again, its colour red.
+        let red = Some(Some(crate::Rgb([200, 0, 0])));
+        let mut now = f.doc.named_style(id).unwrap().clone();
+        now.look.arrow = Some(ArrowStyle::Open);
+        now.look.text_height = None;
+        now.look.color = red;
+        let before = f.doc.clone();
+        f.step(|d| d.set_named_style(id, now.clone()).unwrap());
+        let want = StyleOverride {
+            named: Some(id),
+            ..now.look
+        };
+        assert_eq!(f.doc.style_override(on_model), want);
+        assert_eq!(look_of(&f.doc, sheet, near), want);
+        assert_eq!(look_of(&f.doc, other, away), want);
+        let kept = look_of(&f.doc, sheet, own);
+        assert_eq!((kept.arrow, kept.color), (Some(ArrowStyle::Dot), red));
+        assert_eq!(now.own_settings(&kept, None), 1);
+        assert!(look_of(&f.doc, other, plain).is_empty(), "it follows none");
+        assert_eq!(f.doc.draft_style_for(on_model).arrow, ArrowStyle::Open);
+        // One step back, and forward.
+        assert!(f.history.undo(&mut f.doc));
+        assert_eq!(f.doc, before);
+        assert!(f.history.redo(&mut f.doc));
+        assert_eq!(f.doc.style_override(on_model), want);
+        // A style's name is its own, among those for the same things.
+        let named = |name: &str, note| NamedStyle {
+            name: name.into(),
+            look: Default::default(),
+            note,
+        };
+        use crate::NamedStyleError as E;
+        assert_eq!(
+            f.doc.add_named_style(named("Door sizes", None)),
+            Err(E::Taken)
+        );
+        assert_eq!(f.doc.add_named_style(named("  ", None)), Err(E::Blank));
+        let text = NoteStyle {
+            bold: true,
+            wrap: Some(40.0),
+            ..Default::default()
+        };
+        let notes = f.step(|d| d.add_named_style(named("Door sizes", Some(text))).unwrap());
+        // A dimension can't follow a style for notes, nor anything one that isn't there.
+        let mut wrong = follows;
+        for id in [notes, crate::StyleId(9999)] {
+            wrong.named = Some(id);
+            f.doc.set_style_override(on_model, wrong);
+            assert_eq!(f.doc.style_override(on_model).named, None);
+            set(&mut f.doc, sheet, near, wrong);
+            assert_eq!(look_of(&f.doc, sheet, near).named, None);
+        }
+        // Notes take how their text is set, but keep the width they wrap to.
+        let note = Annotation::Note {
+            text: "Oak".into(),
+            at: V(10.0, 10.0),
+            leaders: Vec::new(),
+            style: NoteStyle {
+                bold: true,
+                wrap: Some(25.0),
+                ..Default::default()
+            },
+        };
+        let note = f.step(|d| d.add_annotation(note).unwrap());
+        let r = AnnotationRef::Annotation(note);
+        f.step(|d| {
+            let look = StyleOverride {
+                named: Some(notes),
+                ..Default::default()
+            };
+            d.set_style_override(r, look);
+        });
+        let mut now = f.doc.named_style(notes).unwrap().clone();
+        assert_eq!(now.note.unwrap().wrap, None, "a style has no width");
+        now.note = Some(NoteStyle {
+            frame: NoteFrame::Box,
+            bold: false,
+            ..Default::default()
+        });
+        f.step(|d| d.set_named_style(notes, now).unwrap());
+        let Some(Annotation::Note { style, .. }) = f.doc.annotation(note) else {
+            panic!("the note");
+        };
+        assert_eq!((style.bold, style.frame), (false, NoteFrame::Box));
+        assert_eq!(style.wrap, Some(25.0));
+        // A style deleted leaves what followed it as it looks.
+        f.step(|d| d.remove_named_style(id));
+        let left = look_of(&f.doc, other, away);
+        assert_eq!((left.named, left.arrow), (None, Some(ArrowStyle::Open)));
+        assert_eq!(f.doc.named_style_uses(id), 0);
+        assert!(f.history.undo(&mut f.doc));
+        assert_eq!(look_of(&f.doc, other, away), want);
+        while f.history.undo(&mut f.doc) {}
+        while f.history.redo(&mut f.doc) {}
+        assert!(f.doc.named_style(id).is_none());
     }
 }

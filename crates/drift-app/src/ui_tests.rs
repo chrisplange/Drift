@@ -145,6 +145,8 @@ mod types_table;
 /// The update notice and Preferences → General → Updates.
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
+/// A placed view's title, dragged and set up (#805).
+mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
 mod walls;
 mod weld;

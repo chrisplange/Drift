@@ -355,6 +355,10 @@ struct Drawing {
     scale_hint_seen: Option<([u64; 5], bool)>,
     /// The revision open in Drawing settings.
     open_issue: Option<drift_core::IssueId>,
+    /// The named style open there.
+    open_style: Option<drift_core::StyleId>,
+    /// The style a value of is being typed or dragged there, as it was when that began.
+    style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
     dimension_text: std::collections::HashMap<ConstraintId, String>,
     /// A dimension field to focus next frame (e.g. right after creating the dimension).
@@ -614,6 +618,8 @@ struct CanvasView {
     paper_grip: Option<app::sheet_draw::PaperGripDrag>,
     /// A picked table's column edge being dragged, and what of it was last right-clicked.
     table_edge: Option<app::sheet_table_ui::TableEdgeDrag>,
+    /// A placed view's title being dragged.
+    title_drag: Option<app::title_ui::TitleDrag>,
     table_part: Option<sheet_tables::TablePart>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
@@ -741,6 +747,7 @@ impl Default for CanvasView {
             paper_draw: None,
             paper_grip: None,
             table_edge: None,
+            title_drag: None,
             table_part: None,
             sheet_tool_port: None,
             focus_sheet_note: false,

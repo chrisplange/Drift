@@ -1322,6 +1322,10 @@ impl DraftStyle {
 /// follows the drawing; the standard, the scale and the mark style are the drawing's alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleOverride {
+    /// The named style it follows, if any: a change of that reaches those of these settings
+    /// that are the style's ([`crate::Document::set_named_style`]). They are all written out
+    /// here, so nothing that draws it need look the style up.
+    pub named: Option<crate::StyleId>,
     pub text_height: Option<f64>,
     pub arrow: Option<ArrowStyle>,
     /// The head at the second end, where it is not the first one's.
@@ -1346,18 +1350,23 @@ impl StyleOverride {
 
     /// How many settings are overridden.
     pub fn count(&self) -> usize {
+        self.changed_from(&Self::default())
+    }
+
+    /// How many settings aren't as `from` has them.
+    pub fn changed_from(&self, from: &Self) -> usize {
         [
-            self.text_height.is_some(),
-            self.arrow.is_some(),
-            self.arrow_far.is_some(),
-            self.arrow_size.is_some(),
-            self.extension_gap.is_some(),
-            self.extension_overshoot.is_some(),
-            self.aligned_text.is_some(),
-            self.trailing_zeros.is_some(),
-            self.leading_zero.is_some(),
-            self.alt_units.is_some(),
-            self.color.is_some(),
+            self.text_height != from.text_height,
+            self.arrow != from.arrow,
+            self.arrow_far != from.arrow_far,
+            self.arrow_size != from.arrow_size,
+            self.extension_gap != from.extension_gap,
+            self.extension_overshoot != from.extension_overshoot,
+            self.aligned_text != from.aligned_text,
+            self.trailing_zeros != from.trailing_zeros,
+            self.leading_zero != from.leading_zero,
+            self.alt_units != from.alt_units,
+            self.color != from.color,
         ]
         .into_iter()
         .filter(|b| *b)

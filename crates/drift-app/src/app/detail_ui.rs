@@ -279,7 +279,7 @@ impl DriftApp {
     }
 
     /// The callout under `pos`: the index of the view it is on, the callout and the grip.
-    fn callout_at(
+    pub(crate) fn callout_at(
         &self,
         rect: egui::Rect,
         sheet: &Sheet,

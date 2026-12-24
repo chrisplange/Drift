@@ -2530,9 +2530,11 @@ impl DriftApp {
         }
         let size = doc.view(view)?.paper_size();
         let placed = doc.placed_views(sheet);
-        let at =
-            crate::app::sheet_editor::free_spot_on_sheet(sheet, &placed, self.fit_bounds(), size)
-                .unwrap_or_else(|| crate::output::place_frame(sheet, &placed, size));
+        // (Its title is set up as this one's is.)
+        let title = crate::app::sheet_editor::copied_title(sheet, &placed, index);
+        let model = self.fit_bounds();
+        let at = crate::app::sheet_editor::free_spot_on_sheet(sheet, &placed, model, size, title)
+            .unwrap_or_else(|| crate::output::place_frame(sheet, &placed, size));
         Some((id, index, at))
     }
 
@@ -2602,6 +2604,8 @@ impl DriftApp {
             return;
         }
         port.view = view;
+        // (A title of its own said what the view before was.)
+        port.caption.text.clear();
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
         self.drawing.editor.commit("Change view");
@@ -3126,6 +3130,7 @@ impl DriftApp {
             || self.sheet_leader_input(ui, &response, rect, id, &layouts)
             || self.paper_grip_input(ui, &response, rect, &sheet, &views)
             || self.table_edge_input(ui, &response, rect, &layouts)
+            || self.title_drag_input(ui, &response, rect, id, &sheet, &views, &layouts)
         {
             self.drawing.view.sheet_anno_hover = None;
         } else if !{
@@ -4314,7 +4319,7 @@ impl DriftApp {
             // (With the ones placed so far in this loop: they take up paper too.)
             let placed = doc.placed_views(&sheet);
             let free = at.take().or_else(|| {
-                crate::app::sheet_editor::free_spot_on_sheet(&sheet, &placed, model, size)
+                crate::app::sheet_editor::free_spot_on_sheet(&sheet, &placed, model, size, None)
             });
             let spot = match free {
                 Some(spot) => spot,
@@ -4932,6 +4937,9 @@ impl DriftApp {
                         ui.end_row();
                     });
             });
+            if view.title {
+                typing |= crate::app::title_ui::caption_rows(ui, &mut view);
+            }
             // Where it is, typed: the middle of its frame, from the drawing area's lower left.
             let origin = drift_draft::sheet::drawing_area(sheet).min;
             let imperial = self.imperial();

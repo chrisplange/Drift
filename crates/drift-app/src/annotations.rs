@@ -211,10 +211,23 @@ pub fn default_offset(doc: &Document, c: &Constraint, scale: f64) -> DVec2 {
             let r = drift_solver::radius_of(doc, curve).unwrap_or(0.0);
             diagonal * (r + d)
         }
-        // Across the ring to the right, the number midway between the two circles.
+        // Across the ring, the number midway between the two circles: to the right, or on arcs
+        // through the middle of the one that turns less (so it sits on both where they run
+        // side by side, #523).
         Constraint::RadialGap { a, b, .. } => {
             let r = |id| drift_solver::radius_of(doc, id).unwrap_or(0.0);
-            DVec2::X * (r(a) + r(b)) * 0.5
+            let arc = |id| match doc.shape(id) {
+                Some(drift_core::Shape::Arc { start, sweep, .. }) => Some((start, sweep)),
+                _ => None,
+            };
+            let toward = [a, b]
+                .into_iter()
+                .filter_map(arc)
+                .min_by(|p, q| p.1.abs().total_cmp(&q.1.abs()))
+                .map_or(DVec2::X, |(start, sweep)| {
+                    DVec2::from_angle(start + sweep / 2.0)
+                });
+            toward * (r(a) + r(b)) * 0.5
         }
         Constraint::Angle { a, b, degrees } => {
             // Inside the dimensioned angle, between the lines themselves where it can be.
@@ -595,6 +608,53 @@ pub struct AnnoSpace {
     /// space, which has no paper: its background is the CAD program's own, black or white,
     /// so solid flags are drawn as rings there.
     pub knockout: bool,
+    /// What of the model is seen, through a view's crop: grid lines' bubbles come in to it.
+    pub window: Option<Window>,
+}
+
+/// The part of the model a view shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    pub crop: drift_core::Bounds,
+    /// It is the circle in `crop`, not all of it (a round detail).
+    pub round: bool,
+}
+
+impl Window {
+    /// Whether a circle of radius `r` about `p` is all in it.
+    pub fn holds(&self, p: DVec2, r: f64) -> bool {
+        let half = self.crop.size() * 0.5;
+        let off = p - (self.crop.min + self.crop.max) * 0.5;
+        // (Just touching its edge is in it.)
+        let slack = 1e-6 * half.max_element();
+        if self.round {
+            off.length() + r <= half.min_element() + slack
+        } else {
+            (off.abs() + r).cmple(half + slack).all()
+        }
+    }
+
+    /// The part of the way from `a` to `b` (0 to 1) where a circle of radius `r` about the
+    /// point is all in it, first to last.
+    pub fn run(&self, a: DVec2, b: DVec2, r: f64) -> Option<(f64, f64)> {
+        let middle = (self.crop.min + self.crop.max) * 0.5;
+        let half = self.crop.size() * 0.5 - r;
+        if half.min_element() <= 0.0 {
+            return None;
+        }
+        if !self.round {
+            return drift_core::Bounds::from_center_half_size(middle, half).clip_segment(a, b);
+        }
+        let (d, from) = (b - a, a - middle);
+        let (l2, along) = (d.length_squared(), d.dot(from));
+        let root = along * along - l2 * (from.length_squared() - half.min_element().powi(2));
+        if l2 <= 0.0 || root < 0.0 {
+            return None;
+        }
+        let t0 = ((-along - root.sqrt()) / l2).max(0.0);
+        let t1 = ((-along + root.sqrt()) / l2).min(1.0);
+        (t0 <= t1).then_some((t0, t1))
+    }
 }
 
 impl AnnoSpace {
@@ -606,6 +666,7 @@ impl AnnoSpace {
             zoom: None,
             world_per_paper: positive_scale(n),
             knockout: true,
+            window: None,
         }
     }
 
@@ -617,6 +678,7 @@ impl AnnoSpace {
             zoom: None,
             world_per_paper: positive_scale(n),
             knockout: true,
+            window: None,
         }
     }
 
@@ -640,6 +702,7 @@ impl AnnoSpace {
             }),
             world_per_paper: n,
             knockout: true,
+            window: None,
         }
     }
 
@@ -3946,6 +4009,29 @@ pub fn paint_auto_relation(
 
 #[cfg(test)]
 mod tests {
+    /// A new gap's label sits on the arcs it measures, midway between them, not off to the
+    /// right of their centre (#523): in the middle of the arc that turns less; round full
+    /// circles still to the right.
+    #[test]
+    fn a_gap_between_arcs_is_labelled_on_the_shorter_arc() {
+        let mut doc = Document::new();
+        let c = doc.add_point(DVec2::new(10.0, 20.0));
+        let mut arc = |r: f64, from: f64, to: f64| {
+            let at = |deg: f64| DVec2::new(10.0, 20.0) + DVec2::from_angle(deg.to_radians()) * r;
+            let (s, e) = (doc.add_point(at(from)), doc.add_point(at(to)));
+            doc.add_arc(c, s, e).unwrap()
+        };
+        let (a, b) = (arc(40.0, 90.0, 180.0), arc(60.0, 80.0, 270.0));
+        let gap = |a, b| Constraint::RadialGap { a, b, value: 20.0 };
+        let want = DVec2::from_angle(135f64.to_radians()) * 50.0;
+        for g in [gap(a, b), gap(b, a)] {
+            assert!(default_offset(&doc, &g, 1.0).distance(want) < 1e-9);
+        }
+        let ring = [40.0, 60.0].map(|r| doc.add_circle(c, r).unwrap());
+        let right = default_offset(&doc, &gap(ring[0], ring[1]), 1.0);
+        assert!(right.distance(DVec2::new(50.0, 0.0)) < 1e-9);
+    }
+
     #[test]
     fn dimensions_take_the_drawings_colour_or_the_canvas_default() {
         use drift_core::Rgb;

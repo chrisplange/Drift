@@ -2443,6 +2443,7 @@ impl DriftApp {
     /// Pick the view at `index` on sheet `sheet`, showing the sheet.
     pub(crate) fn pick_placed_view(&mut self, sheet: SheetId, index: usize, view: ViewId) {
         self.show_sheet(Some(sheet));
+        self.drawing.view.sheet_leader = None;
         self.drawing.view.sheet_view = index;
         self.drawing.picked_view = Some(view);
         self.drawing.views_list.let_go();
@@ -3651,7 +3652,7 @@ impl DriftApp {
                 .view_item(*i)
                 .is_some_and(|v| sheet.group_of(v).is_some())
         };
-        if picked.iter().any(grouped) && self.delete_picked_on_sheet() {
+        if picked.iter().any(grouped) && self.delete_picked_whole() {
             return;
         }
         let several = picked.len() > 1;
@@ -3956,6 +3957,7 @@ impl DriftApp {
         }
         let current = self.drawing.view.sheet_view;
         let before = adding.then(|| self.sheet_picks());
+        self.drawing.view.sheet_leader = None;
         self.pick_views(id, views, set, current);
         self.pick_sheet_annotations(notes);
         self.pick_whole_groups(before.as_ref());
@@ -4087,6 +4089,8 @@ impl DriftApp {
             });
         let primary = response.clicked_by(PointerButton::Primary);
         let before = (primary && adding).then(|| self.sheet_picks());
+        // (A leader picked before isn't what is picked now.)
+        self.drawing.view.sheet_leader = None;
         match hit {
             // Shift or Ctrl/⌘: in or out of the views picked.
             Some((index, _)) if primary && adding => {

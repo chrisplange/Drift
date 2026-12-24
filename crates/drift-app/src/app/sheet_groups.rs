@@ -172,11 +172,18 @@ impl DriftApp {
             if to.scale == was.scale {
                 (to.frame.size, to.center) = (was.frame.size, was.center);
             }
-            // (Made round, an oblong detail is as wide as it is long.)
-            if to.is_round() && !was.is_round() && was.frame.size.x != was.frame.size.y {
-                to.detail.clone_from(&was.detail);
-                (to.frame.size, to.center) = (was.frame.size, was.center);
-            }
+        }
+        // Made round, an oblong detail is as wide as it is long wherever it is on the sheet, in
+        // a crop of its own or not: so not while one of them is locked.
+        let placed = doc.placed_views(sheet);
+        let mut locked = placed.iter().enumerate().filter(|(i, v)| {
+            v.id == was.id && v.frame.size.x != v.frame.size.y && self.view_stays(sheet, *i)
+        });
+        if to.is_round() && !was.is_round() && locked.next().is_some() {
+            to.detail.clone_from(&was.detail);
+            to.frame.size = was.frame.size;
+            self.status_next = Some("Locked on this sheet: right-click it to unlock".to_owned());
+            return to;
         }
         if to != given {
             if grouped && to.frame.at != given.frame.at {

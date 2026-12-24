@@ -317,12 +317,16 @@ impl DriftApp {
                 if view.is_some_and(|(i, _)| views.contains(&i)) {
                     return None;
                 }
-                // (A scale bar goes with the view it reads, as a dimension does, locked or not.)
+                // (A scale bar goes with the view it reads, as a dimension does, locked or not:
+                // unless it is grouped, and goes where its group does.)
+                let alone = sheet
+                    .group_of(drift_core::SheetItem::Annotation(id))
+                    .is_none();
                 let reads = match a {
                     SheetAnnotation::Symbol { .. } => note_views(sheet, a),
                     _ => None,
                 };
-                let follows = reads.is_some_and(|v| v.iter().all(|i| views.contains(i)));
+                let follows = alone && reads.is_some_and(|v| v.iter().all(|i| views.contains(i)));
                 if !follows && self.annotation_stays(sheet, id) {
                     return None;
                 }
@@ -416,9 +420,9 @@ impl DriftApp {
 
     /// Delete the note, dimension or line picked, with all it is grouped with: what a Delete
     /// button is for (a leader picked on it goes with it).
-    pub(crate) fn delete_picked_whole(&mut self) {
+    pub(crate) fn delete_picked_whole(&mut self) -> bool {
         self.drawing.view.sheet_leader = None;
-        self.delete_picked_on_sheet();
+        self.delete_picked_on_sheet()
     }
 
     /// Say it if one of `ids` on `sheet` stays there: it is locked, or a cloud of a revision

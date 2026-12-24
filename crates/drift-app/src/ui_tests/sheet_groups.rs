@@ -445,6 +445,14 @@ fn a_locked_views_crop_is_held_through_its_other_placement_too() {
         v.frame.size = DVec2::splat(v.frame.size.max_element());
     });
     assert_eq!(placed(&h, p.sheet)[0], was[0]);
+    // Nor through the other placement, in a crop of its own.
+    set(&mut h, 1, &|v| v.own = true);
+    set(&mut h, 1, &|v| {
+        v.detail.as_mut().unwrap().shape = DetailShape::Circle;
+        v.frame.size = DVec2::splat(v.frame.size.max_element());
+    });
+    assert_eq!(placed(&h, p.sheet)[0], was[0]);
+    assert!(!placed(&h, p.sheet)[1].is_round());
     // Given a crop of its own while unlocked, it doesn't let go of it locked.
     let lock = |h: &mut Harness<'_, DriftApp>, on: bool| {
         let mut s = sheet(h, &p).clone();
@@ -553,4 +561,82 @@ fn a_locked_note_gets_its_words_back_after_other_steps() {
         panic!("the note");
     };
     assert_eq!((text.as_str(), look.text_height), ("NOTE", Some(5.0)));
+}
+
+/// A leader picked on a grouped note isn't what Delete takes once the group is picked by its
+/// view; and a scale bar grouped with a locked thing stays with it when its view is moved.
+#[test]
+fn a_leader_picked_before_is_let_go_of_and_a_grouped_scale_bar_stays() {
+    use drift_core::{PaperSymbol, SheetItem, SheetLeader};
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let [note, table] = notes(&mut h, &p, [V(60.0, 60.0), V(120.0, 60.0)]);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let mut s = ed.doc.sheet(p.sheet).unwrap().clone();
+    if let Some(SheetAnnotation::Note { leaders, .. }) = s.annotations.get_mut(&note) {
+        leaders.push(SheetLeader::on_paper(V(40.0, 40.0)));
+    }
+    let view = s.view_item(0).unwrap();
+    s.group([view, SheetItem::Annotation(note)].into());
+    ed.doc.set_sheet(p.sheet, s);
+    ed.commit("Group");
+    h.run();
+    let app = h.state_mut();
+    app.pick_sheet_annotation(Some(note));
+    app.pick_whole_groups(None);
+    app.drawing.view.sheet_leader = Some((note, 0));
+    let at = on_paper(&h, ON_VIEW);
+    click(&mut h, at);
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(placed(&h, p.sheet).is_empty());
+    assert_eq!(
+        sheet(&h, &p).annotations.keys().collect::<Vec<_>>(),
+        [&table]
+    );
+    h.state_mut().undo();
+    h.run();
+    // The bar and a note, grouped, the note locked.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let port = ed.doc.tie_viewport(p.sheet, 0).unwrap();
+    let bar = SheetAnnotation::Symbol {
+        what: PaperSymbol::ScaleBar { port, length: 50.0 },
+        at: V(200.0, 40.0),
+        angle: 0.0,
+    };
+    let bar = ed.doc.add_sheet_annotation(p.sheet, bar).unwrap();
+    let mut s = ed.doc.sheet(p.sheet).unwrap().clone();
+    let set = [bar, table].map(SheetItem::Annotation);
+    s.group(set.into());
+    s.locked.insert(set[1]);
+    ed.doc.set_sheet(p.sheet, s);
+    ed.commit("Bar");
+    h.run();
+    let was = (s_note(&h, &p, bar), placed(&h, p.sheet)[0].frame.at);
+    h.state_mut().pick_all_views();
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert_eq!(placed(&h, p.sheet)[0].frame.at, was.1 + V(0.0, 1.0));
+    assert_eq!(s_note(&h, &p, bar), was.0);
+    // By itself, locked, it goes with its view.
+    let mut s = sheet(&h, &p).clone();
+    s.ungroup(&set.into());
+    s.locked = [set[0]].into();
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_sheet(p.sheet, s);
+    ed.commit("Apart");
+    h.state_mut().pick_all_views();
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    let SheetAnnotation::Symbol { at, .. } = s_note(&h, &p, bar) else {
+        panic!("the bar");
+    };
+    assert_eq!(at, V(200.0, 41.0));
 }

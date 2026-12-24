@@ -604,7 +604,7 @@ impl DriftApp {
             .on_hover_text("Delete them from this sheet (Delete)")
             .clicked()
         {
-            self.delete_picked_on_sheet();
+            self.delete_picked_whole();
         } else {
             if fills {
                 self.update_drawn_on_sheet(sheet, after, "Edit sheet fills");

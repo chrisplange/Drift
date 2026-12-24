@@ -1009,6 +1009,9 @@ pub struct DriftApp {
     model_views: bool,
     #[cfg(not(target_arch = "wasm32"))]
     link: app::link_ui::Link,
+    /// The file last said to be waiting to open (see `open_waiting`).
+    #[cfg(not(target_arch = "wasm32"))]
+    waiting_file: Option<FilePath>,
 }
 
 /// Start the memory guard: past a hard limit the app ends itself rather than exhaust the
@@ -1025,11 +1028,11 @@ pub fn install_crash_log() {
 
 /// Open a file the system handed the running app (macOS sends files opened from Finder as an
 /// event, not on the command line; on Windows the Drift started for one hands it over, see
-/// [`hand_off`]): on the next frame, in a tab of its own, or in place of a new drawing nothing
-/// has been done to. Any thread.
+/// [`hand_off`]): in a tab of its own, or in place of a new drawing nothing has been done to,
+/// on the next frame, or once what Drift is asking is answered. Any thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn queue_open(path: std::path::PathBuf) {
-    log::info!("asked to open {}", path.display());
+    log::info!("asked to open {}", drift_platform::file_name(&path));
     app::document::OPEN_QUEUE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1223,6 +1226,8 @@ impl DriftApp {
             model_views: false,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            waiting_file: None,
         };
         // The blank drawing Drift starts with is a new one.
         app.drawing.from_new = true;

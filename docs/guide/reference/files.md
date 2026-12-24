@@ -59,9 +59,10 @@ its own, in the `sessions` folder of Drift's data folder. A new window takes ove
 recent session that a closed window left, and the status line says **Restored … from your
 last session**. A window opened for a file (double-clicked) takes over only that file's
 session, if one was left with unsaved changes, so you get those changes rather than the file
-as last saved; so does one opened from the file manager while Drift runs. If other windows left drawings with unsaved changes (after a crash, say), or
+as last saved; so does one opened from the file manager while Drift runs. If the file has been
+saved since, the file opens, and what was left is offered at the next start. If other windows left drawings with unsaved changes (after a crash, say), or
 sessions that can't be read, a **Drawings left open** window offers **Open them** (each in a
-window of its own), **Later** (asks again next time) or **Delete them** (asks once to be
+tab of its own), **Later** (asks again next time) or **Delete them** (asks once to be
 sure). In a browser, saving downloads the file, and the drawing is kept in the browser between visits.
 
 To install an update, close your other Drift windows first: the installer can't close them,

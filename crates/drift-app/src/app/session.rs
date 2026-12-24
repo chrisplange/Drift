@@ -110,22 +110,29 @@ fn try_lock(file: &Path) -> Option<File> {
     Some(lock)
 }
 
+/// Whether a kept session is of the file at `path`, and what to open for it: not one the file
+/// has been saved after, whose changes are older than what is in the file.
+fn stands_for(kept: &Kept, path: &Path) -> bool {
+    let saved = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    kept.path.as_deref().is_some_and(|p| same_file(p, path)) && kept.at >= saved
+}
+
 /// The newest session in `dir` with unsaved changes to the file at `path` that no running
-/// window holds.
-fn left_of(dir: &Path, path: &Path) -> Option<PathBuf> {
+/// window holds, taken over.
+fn left_of(dir: &Path, path: &Path) -> Option<(Slot, Kept)> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .map(|f| f.path())
         .filter(|f| f.extension().is_some_and(|e| e == "session"))
         .filter_map(|f| {
-            let _lock = try_lock(&f)?;
-            let kept = read(&f)?;
-            let of_it = kept.dirty && kept.path.as_deref().is_some_and(|p| same_file(p, path));
-            of_it.then_some((kept.at, f))
+            Slot::take_over(&f).filter(|(_, kept)| kept.dirty && stands_for(kept, path))
         })
-        .max()
-        .map(|(_, f)| f)
+        .max_by_key(|(_, kept)| kept.at)
 }
 
 /// Read a kept session, or the copy before it when it can't be read.
@@ -324,8 +331,9 @@ impl Window {
         });
         // Which to take over, in tab order, and which of them was in front.
         let for_file = left.iter().position(|(_, _, kept)| {
-            let path = kept.as_ref().and_then(|k| k.path.as_deref());
-            opening.zip(path).is_some_and(|(a, b)| same_file(a, b))
+            opening
+                .zip(kept.as_ref())
+                .is_some_and(|(path, kept)| stands_for(kept, path))
         });
         // (One that can't be read isn't taken over: the next autosave would replace it.
         // It's offered, to be deleted.)
@@ -716,7 +724,8 @@ impl crate::DriftApp {
         let offered = std::mem::take(&mut self.session_files.left_behind);
         let mut opened = 0;
         for (file, _) in &offered {
-            opened += usize::from(self.open_left(file));
+            let left = Slot::take_over(file);
+            opened += usize::from(left.is_some_and(|(slot, kept)| self.open_left(slot, kept)));
         }
         if opened > 0 && self.unrestored.is_none() {
             self.status_next = Some(if opened == 1 {
@@ -727,11 +736,8 @@ impl crate::DriftApp {
         }
     }
 
-    /// Open the session left behind at `file` in a tab, and go on with it. Whether it opened.
-    fn open_left(&mut self, file: &Path) -> bool {
-        let Some((slot, kept)) = Slot::take_over(file) else {
-            return false;
-        };
+    /// Open a session left behind, taken over, in a tab, and go on with it. Whether it opened.
+    fn open_left(&mut self, slot: Slot, kept: Kept) -> bool {
         let path = kept.path.map(|p| p.to_string_lossy().into_owned());
         let dir = drift_platform::crash::data_dir();
         match self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir, true) {
@@ -748,7 +754,7 @@ impl crate::DriftApp {
     /// Open the drawing of the file at `path` as a window that has gone left it, with its
     /// unsaved changes. False if none was left so: the file is to be opened.
     pub(crate) fn open_left_of(&mut self, path: &Path) -> bool {
-        let Some(file) = self
+        let Some((slot, kept)) = self
             .session_files
             .dir
             .as_deref()
@@ -756,9 +762,12 @@ impl crate::DriftApp {
         else {
             return false;
         };
-        let opened = self.open_left(&file);
+        // (Opened or not, it is this window's now, and isn't offered.)
+        self.session_files
+            .left_behind
+            .retain(|(f, _)| *f != slot.file);
+        let opened = self.open_left(slot, kept);
         if opened {
-            self.session_files.left_behind.retain(|(f, _)| *f != file);
             self.status_next = Some(format!(
                 "Opened {} with the unsaved changes it was left with",
                 self.drawing.file.name

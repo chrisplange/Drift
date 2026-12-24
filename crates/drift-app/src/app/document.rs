@@ -104,7 +104,8 @@ pub(crate) fn not_saved_non_finite(id: drift_core::EntityId) -> String {
     )
 }
 
-/// Files the system asked to open (macOS Finder), waiting for the next frame.
+/// Files the system asked to open (from Finder, or handed over by another Drift on Windows),
+/// waiting until one can be taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) static OPEN_QUEUE: std::sync::Mutex<Vec<FilePath>> = std::sync::Mutex::new(Vec::new());
 
@@ -637,20 +638,39 @@ impl DriftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_queued(&mut self) {
         self.open_waiting(&OPEN_QUEUE);
+        // (Nothing need draw a frame when what a file waits for ends: look again soon.)
+        if self.waiting_file.is_some()
+            && let Some(ctx) = WAKE.get()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 
     /// Open the files in `queue`, one at a time, for as long as one can be taken: the rest
-    /// wait there. (On Windows not for long: see [`crate::hand_off`].)
+    /// wait there, and the status line says so. (On Windows not for long: see [`crate::hand_off`].)
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_waiting(&mut self, queue: &std::sync::Mutex<Vec<FilePath>>) {
-        while self.may_take_file() {
+        loop {
+            let may = self.may_take_file();
             let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
-            if waiting.is_empty() {
+            let Some(next) = waiting.first().cloned() else {
+                self.waiting_file = None;
+                return;
+            };
+            if !may {
+                drop(waiting);
+                if self.waiting_file.as_ref() != Some(&next) {
+                    self.status_next = Some(format!(
+                        "{} opens once this is done",
+                        drift_platform::file_name(&next)
+                    ));
+                    self.waiting_file = Some(next);
+                }
                 return;
             }
-            let path = waiting.remove(0);
+            waiting.remove(0);
             drop(waiting);
-            self.open_requested(vec![path]);
+            self.open_requested(vec![next]);
         }
     }
 

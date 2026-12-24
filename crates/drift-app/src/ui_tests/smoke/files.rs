@@ -915,7 +915,16 @@ fn smoke_files_a_file_handed_over_waits_for_an_answer() {
     h.run_steps(3);
     assert_eq!(h.state().drawing.id, id, "the drawing asked about stays");
     assert_eq!(queue.lock().unwrap().len(), 1);
-    h.get_by_label("Cancel").click();
+    let said = "Handed.drift opens once this is done";
+    assert!(status(&h).contains(said), "{}", status(&h));
+    // Save, and its dialog closed without a file: nothing is closed, and it opens.
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    h.state_mut().open_waiting(&queue);
+    assert_eq!(queue.lock().unwrap().len(), 1, "the save isn't done");
+    h.state()
+        .files
+        .deliver(drift_platform::FileEvent::Cancelled);
     h.run_steps(2);
     h.state_mut().open_waiting(&queue);
     h.run_steps(3);
@@ -983,6 +992,43 @@ fn smoke_files_a_file_handed_over_opens_as_it_was_left() {
     app.open_requested(vec![file.clone()]);
     h.run_steps(3);
     assert_eq!(h.state().drawing_count(), 2);
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One left with unsaved changes before the file was last saved doesn't open in its place: its
+/// changes are older. It is kept, and one that wasn't offered here opens like any other.
+#[test]
+fn smoke_files_a_file_saved_since_opens_over_what_was_left() {
+    let dir = scratch_dir("smoke-handed-newer");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, &text).unwrap();
+    let sessions = dir.join("sessions");
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions.clone());
+    h.state_mut().restore_session(&MemoryStorage::default());
+    leave_sessions(&sessions, &[("Plan.drift", Some(&file))]);
+    let kept = sessions_in(&sessions);
+    let set = |at: std::time::SystemTime| {
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(at).unwrap();
+    };
+    let now = std::time::SystemTime::now();
+    set(now + std::time::Duration::from_secs(60));
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.file.path.as_deref(), Some(file.as_path()));
+    assert!(!h.state().is_dirty(), "the file as saved");
+    assert_eq!(sessions_in(&sessions), kept, "what was left is kept");
+    // Not saved since: with the changes, though never offered here.
+    let id = h.state().drawing.id;
+    h.state_mut().close_drawing(id);
+    set(now - std::time::Duration::from_secs(60));
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert!(h.state().is_dirty(), "with its unsaved changes");
     h.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
 }

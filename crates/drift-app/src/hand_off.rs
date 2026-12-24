@@ -9,8 +9,8 @@
 //! it runs, so one left by a Drift that crashed is known for what it is. The window used last
 //! gets the file.
 //!
-//! The one line asked is `{"protocol": "drift-open-1", "token": "…", "open": "C:\\a.drift"}`,
-//! and the answer `{"ok": true}` once Drift has taken the file to open. A Drift that doesn't
+//! The one line asked is `{"protocol": "drift-open-1", "token": "…", "open": "C:\\a.drift",
+//! "until": …}` (when the asker will soon give up, in milliseconds since 1970), and the answer `{"ok": true}` once Drift has taken the file to open. A Drift that doesn't
 //! take it in time (closing, stuck, or with a question on the screen that isn't answered) has
 //! it taken off its queue again, and the new one opens it in a window of its own.
 //!
@@ -34,6 +34,8 @@ use crate::app::document::OPEN_QUEUE;
 const PROTOCOL: &str = "drift-open-1";
 /// How long the running Drift may take to come to the file (busy with a long edit, say).
 const TAKE: Duration = Duration::from_secs(10);
+/// How long it may take to come to the question at all.
+const ASK: Duration = Duration::from_secs(8);
 /// How long a Drift just started waits for others starting before it.
 const TURN: Duration = Duration::from_secs(20);
 /// The longest line read.
@@ -143,9 +145,10 @@ fn running(dir: &Path) -> Vec<(u16, String)> {
 fn ask(port: u16, token: &str, path: &str) -> std::io::Result<bool> {
     let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&at, Duration::from_secs(1))?;
-    // (Longer than the other end takes to give up, so that both never open it.)
-    stream.set_read_timeout(Some(TAKE + Duration::from_secs(10)))?;
-    let ask = json!({ "protocol": PROTOCOL, "token": token, "open": path });
+    // (Longer than the other end may take, so that it doesn't open it after this one has.)
+    stream.set_read_timeout(Some(ASK + TAKE + Duration::from_secs(2)))?;
+    let until = now_ms() + ASK.as_millis() as u64;
+    let ask = json!({ "protocol": PROTOCOL, "token": token, "open": path, "until": until });
     writeln!(stream, "{ask}")?;
     let mut line = String::new();
     BufReader::new(stream.take(LINE)).read_line(&mut line)?;
@@ -304,7 +307,14 @@ fn answer(stream: TcpStream, token: &str, take: &impl Fn(PathBuf) -> bool) -> st
         && asked["open"]
             .as_str()
             .map(PathBuf::from)
-            .is_some_and(|p| p.is_absolute() && take(p));
+            // (It may not see what the other does: a drive mapped for one started as
+            // administrator, say. A network folder may keep it waiting for the answer.)
+            .is_some_and(|p| {
+                p.is_absolute()
+                    && p.is_file()
+                    && asked["until"].as_u64().is_some_and(|t| now_ms() <= t)
+                    && take(p)
+            });
     writeln!(writer, "{}", json!({ "ok": ok }))
 }
 
@@ -396,6 +406,26 @@ mod tests {
         drop(first);
         assert!(turns.recv().unwrap());
         next.join().unwrap();
+    }
+
+    #[test]
+    fn a_question_come_to_late_or_a_file_not_seen_is_refused() {
+        let (dir, file) = folder("late");
+        let (got, files) = mpsc::channel();
+        let l = Listener::start(&dir, move |p| got.send(p).is_ok()).unwrap();
+        let ask = |path: &Path, until: u64| -> bool {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, l.port)).unwrap();
+            let ask =
+                json!({ "protocol": PROTOCOL, "token": l.token, "open": path, "until": until });
+            writeln!(s, "{ask}").unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            line.contains("true")
+        };
+        assert!(!ask(&file, now_ms() - 1));
+        assert!(!ask(&file.with_file_name("gone.drift"), u64::MAX));
+        assert!(files.try_recv().is_err());
+        assert!(ask(&file, u64::MAX));
     }
 
     /// A file the window doesn't come to in time is off the queue: it won't open twice.

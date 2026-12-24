@@ -10,6 +10,7 @@ use std::f64::consts::TAU;
 
 use glam::DVec2;
 
+use crate::arrays::{Array, ArrayId};
 use crate::blocks::{Block, BlockId, BlockItem, Instance, InstanceId};
 use crate::constraint::Slot;
 use crate::drafting::{
@@ -30,6 +31,7 @@ use crate::units::{Kind, Units};
 use crate::walls::{Owner, Owners, PropertyDim, PropertyDimId, Wall, WallId};
 use crate::{Constraint, ConstraintId, LineKind, Shape};
 
+mod arrays;
 mod block_refs;
 mod blocks;
 mod constraints;
@@ -135,6 +137,8 @@ pub struct Document {
     openings: Shared<BTreeMap<OpeningId, Opening>>,
     /// Offsets of chains of curves, and the pieces they made (#247).
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
+    /// Arrays of curves and block copies, and the copies they made (#874).
+    arrays: Shared<BTreeMap<ArrayId, Array>>,
     linked_views: Shared<BTreeMap<LinkedViewId, LinkedView>>,
     /// Linked views' links, and the guides they made.
     links: Shared<links::Links>,
@@ -370,6 +374,7 @@ impl PartialEq for Document {
             && self.property_dims == other.property_dims
             && self.openings == other.openings
             && self.offsets == other.offsets
+            && self.arrays == other.arrays
             && self.linked_views == other.linked_views
             && self.links == other.links
     }
@@ -419,6 +424,7 @@ impl Default for Document {
             property_dims: BTreeMap::new().into(),
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),
+            arrays: BTreeMap::new().into(),
             linked_views: BTreeMap::new().into(),
             links: Shared::default(),
             constants: BTreeSet::new().into(),
@@ -518,8 +524,10 @@ impl Document {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                     self.next_wall_id = self.next_wall_id.max(next);
                 }
-                // Openings, property dimensions, offsets, links and linked views.
-                'o' | 'q' | 'x' | 'y' | 'z' => self.next_wall_id = self.next_wall_id.max(next),
+                // Openings, property dimensions, offsets, arrays, links and linked views.
+                'o' | 'q' | 'x' | 'A' | 'y' | 'z' => {
+                    self.next_wall_id = self.next_wall_id.max(next)
+                }
                 _ => {}
             }
         }
@@ -557,6 +565,7 @@ impl Document {
             'o' => self.opening(OpeningId(n)).is_some(),
             'q' => self.property_dim(PropertyDimId(n)).is_some(),
             'x' => self.offset(OffsetId(n)).is_some(),
+            'A' => self.array(ArrayId(n)).is_some(),
             'y' => self.link(LinkId(n)).is_some(),
             'z' => self.linked_view(LinkedViewId(n)).is_some(),
             'a' => self
@@ -868,7 +877,9 @@ pub fn arc_shape(center: DVec2, start: DVec2, end: DVec2) -> Shape {
 /// any id a drawing makes are a stray string, not an id.)
 fn spelled_id(id: &str) -> Option<(char, u32)> {
     let mut chars = id.chars();
-    let kind = chars.next().filter(char::is_ascii_lowercase)?;
+    let kind = chars
+        .next()
+        .filter(|c| c.is_ascii_lowercase() || *c == 'A')?;
     let digits = chars.as_str();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

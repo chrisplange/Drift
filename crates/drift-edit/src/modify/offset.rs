@@ -58,6 +58,9 @@ impl Editor {
             return Err(invalid("the offset distance must be positive"));
         }
         let (chain, closed) = self.chain(id);
+        if chain.iter().any(|(c, _)| self.array_of(*c).is_some()) {
+            return Err(invalid(crate::arrays::FOLLOWS));
+        }
         if chain.iter().any(|(c, _)| self.offset_of(*c).is_some()) {
             return Err(invalid("Detach the offset first"));
         }

@@ -497,7 +497,7 @@ impl Editor {
     /// Whether a curve is a wall's (its centreline's too) or an offset's: never one a combine
     /// may keep, change or delete.
     fn follows_something(&self, id: EntityId) -> bool {
-        self.build_at(id).is_some() || self.offset_of(id).is_some()
+        self.build_at(id).is_some() || self.offset_of(id).is_some() || self.array_of(id).is_some()
     }
 
     /// The closed shapes the curves `picked` make, each all picked, and the curves left over.

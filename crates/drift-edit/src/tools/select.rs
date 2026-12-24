@@ -2733,6 +2733,11 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
         if click_one(&mut ed.selected_instances, c, mods) {
             clear_for_copy_click(ed);
         }
+        // (An array's copy is picked, or let go, with the rest of them.)
+        match ed.array_of_copy(c) {
+            Some(a) if !ed.selected_instances.contains(&c) => ed.unpick_array(a),
+            _ => ed.expand_arrays(),
+        }
         return;
     }
     if plain {

@@ -1,0 +1,275 @@
+//! Array: set an array out on the canvas (#874), from the Array section, B there, or a drag of
+//! one of its handles. The pointer carries the base point: from the source's to the pointer is
+//! the spacing, or with Tab the whole length, the last copy landing there; round a center, the
+//! pointer is the center. B picks another base point; a value can be typed, the pointer then
+//! giving the direction. A click or Enter sets it; Esc leaves the array as it was.
+
+use super::*;
+use crate::arrays::{CanvasSet, OnCanvas};
+use drift_core::{ArrayLayout, InstanceId, Sizing};
+
+/// How near an eighth of a turn, in degrees, the pointer's direction sticks to it.
+const STICK: f64 = 3.0;
+
+#[derive(Default)]
+pub struct ArrayTool {
+    /// Where the base goes now, for the overlay.
+    from: Option<DVec2>,
+    to: Option<DVec2>,
+    picking_base: bool,
+    typed: Option<f64>,
+    /// The value being set, for the readout and the typed field.
+    set: Option<CanvasSet>,
+    readout: String,
+    /// The block copies of the array being changed: they move, so nothing snaps to them.
+    own: BTreeSet<InstanceId>,
+}
+
+impl ArrayTool {
+    /// Where the pointer puts the base: a snap, or the pointer, stuck to an eighth of a turn
+    /// from the base when it is near one.
+    fn target(p: &Pointer, base: Option<DVec2>, center: bool) -> DVec2 {
+        if let Some(s) = p.exact_snap() {
+            return s.at;
+        }
+        let at = p.pos();
+        let Some(base) = base.filter(|_| !center && !p.alt) else {
+            return at;
+        };
+        let way = at - base;
+        let degrees = way.to_angle().to_degrees();
+        let near = (degrees / 45.0).round() * 45.0;
+        if (degrees - near).abs() > STICK {
+            return at;
+        }
+        let along = drift_core::blocks::exact_rotor(near).normalize_or_zero();
+        base + along * way.dot(along)
+    }
+
+    fn follow(&mut self, p: &Pointer, ed: &mut Editor) {
+        // (Once it is set, the pointer has no more say.)
+        let Some(mut on) = ed.array_on_canvas.take_if(|on| !on.done) else {
+            return;
+        };
+        self.set = Some(on.set);
+        if let Some(a) = on.id.and_then(|id| ed.doc.array(id)) {
+            self.own = a.made.blocks.values().copied().collect();
+        }
+        self.from = ed.array_base(&on.array);
+        if self.picking_base {
+            self.to = None;
+        } else {
+            let to = Self::target(p, self.from, on.set == CanvasSet::Center);
+            on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
+            self.to = Some(to);
+            self.readout = readout(ed, &on, p);
+        }
+        ed.array_on_canvas = Some(on);
+    }
+
+    fn confirm(&mut self, ed: &mut Editor) {
+        let Some(mut on) = ed.array_on_canvas.take() else {
+            ed.out.tool_done = true;
+            return;
+        };
+        if let Err(e) = ed.array_steps(&on.array) {
+            ed.out.notice = Some(format!("Array: {e}"));
+            ed.array_on_canvas = Some(on);
+            return;
+        }
+        ed.out.tool_done = true;
+        match on.id {
+            Some(id) => {
+                let (layout, base) = (on.array.layout, on.array.base);
+                let set = ed.edit_array(id, "Array", |a| (a.layout, a.base) = (layout, base));
+                if let Err(e) = set {
+                    ed.out.notice = Some(e.to_string());
+                }
+            }
+            None => {
+                on.done = true;
+                ed.array_on_canvas = Some(on);
+            }
+        }
+    }
+}
+
+/// What the pointer has set, beside it.
+fn readout(ed: &Editor, on: &OnCanvas, p: &Pointer) -> String {
+    let length = |v: f64| p.units.format_readout(v);
+    let count = ed.array_steps(&on.array).map_or(0, |s| s.count);
+    match &on.array.layout {
+        ArrayLayout::Circular { center: [x, y], .. } => {
+            format!("Center {}, {}", length(x.value), length(y.value))
+        }
+        ArrayLayout::Linear { sizing, clear, .. } => match sizing {
+            Sizing::Spacing { spacing, .. } if on.set == CanvasSet::Spacing => {
+                let gap = if *clear { "Gap" } else { "Spacing" };
+                format!("{gap} {} · {count}", length(spacing.value))
+            }
+            Sizing::Spacing { .. } => {
+                let reach = ed.array_steps(&on.array).map_or(0.0, |s| match s.step {
+                    drift_core::Step::Move(d) => d.length() * f64::from(count.max(1) - 1),
+                    drift_core::Step::Turn { .. } => 0.0,
+                });
+                format!("Length {} · {count}", length(reach))
+            }
+            Sizing::Length { length: l, .. } | Sizing::Fill { length: l, .. } => {
+                format!("Length {} · {count}", length(l.value))
+            }
+        },
+    }
+}
+
+impl Tool for ArrayTool {
+    fn kind(&self) -> ToolKind {
+        ToolKind::Array
+    }
+
+    fn hint(&self) -> String {
+        if self.picking_base {
+            return "Click the array's base point · Esc keeps the one it has".into();
+        }
+        match self.set {
+            Some(CanvasSet::Center) => "Click the center to array round · Esc cancels",
+            Some(CanvasSet::Length) => {
+                "Click where the last copy goes, or type the length · Tab: the spacing · B: \
+                 base point · Alt: any direction · Esc cancels"
+            }
+            _ => {
+                "Click where the next copy goes, or type the spacing · Tab: the whole length · \
+                 B: base point · Alt: any direction · Esc cancels"
+            }
+        }
+        .into()
+    }
+
+    fn is_busy(&self) -> bool {
+        true
+    }
+
+    fn is_modal(&self) -> bool {
+        true
+    }
+
+    fn handle(&mut self, input: Input, ed: &mut Editor) {
+        let dragged = ed.array_on_canvas.as_ref().is_some_and(|on| on.dragged);
+        match input {
+            Input::Hover(p) | Input::Drag(p) | Input::DragStart(p, _) => self.follow(&p, ed),
+            Input::Click(p, _) if self.picking_base => {
+                if let Some(mut on) = ed.array_on_canvas.take() {
+                    on.array.base = ed.array_base_at(&on.array, p.pos());
+                    ed.array_on_canvas = Some(on);
+                }
+                self.picking_base = false;
+            }
+            Input::Click(p, _) => {
+                self.follow(&p, ed);
+                self.confirm(ed);
+            }
+            Input::DragEnd(p, _) if dragged => {
+                self.follow(&p, ed);
+                self.confirm(ed);
+            }
+            Input::Finish if !self.picking_base => self.confirm(ed),
+            _ => {}
+        }
+    }
+
+    fn cancel(&mut self, ed: &mut Editor) -> bool {
+        if std::mem::take(&mut self.picking_base) {
+            return true;
+        }
+        // (One set, on its way to being made as the tool is put down, isn't given up.)
+        if ed.array_on_canvas.as_ref().is_none_or(|on| on.done) {
+            return false;
+        }
+        ed.array_on_canvas = None;
+        ed.out.tool_done = true;
+        true
+    }
+
+    fn secondary_click(&mut self, ed: &mut Editor) {
+        self.cancel(ed);
+    }
+
+    fn key(&mut self, key: ToolKey, pointer: Option<&Pointer>, ed: &mut Editor) -> bool {
+        let Some(on) = &mut ed.array_on_canvas else {
+            return false;
+        };
+        match (key, on.set) {
+            (_, CanvasSet::Center) => return false,
+            (ToolKey::B, _) => self.picking_base = true,
+            (ToolKey::Next, CanvasSet::Spacing) => on.set = CanvasSet::Length,
+            (ToolKey::Next, CanvasSet::Length) => on.set = CanvasSet::Spacing,
+            _ => return false,
+        }
+        self.typed = None;
+        self.set = Some(on.set);
+        if let Some(p) = pointer {
+            self.follow(p, ed);
+        }
+        true
+    }
+
+    fn fields(&self) -> &'static [&'static str] {
+        match self.set {
+            _ if self.picking_base => &[],
+            Some(CanvasSet::Spacing) => &["Spacing"],
+            Some(CanvasSet::Length) => &["Length"],
+            _ => &[],
+        }
+    }
+
+    fn set_typed(&mut self, values: [Option<f64>; 2]) {
+        self.typed = values[0].filter(|v| *v > 0.0);
+    }
+
+    fn commit_typed(&mut self, pointer: &Pointer, ed: &mut Editor) {
+        self.follow(pointer, ed);
+        self.confirm(ed);
+    }
+
+    fn overlay(&self) -> Option<Overlay> {
+        Some(Overlay::Move {
+            base: self.from.filter(|_| self.set != Some(CanvasSet::Center))?,
+            to: self.to,
+        })
+    }
+
+    fn measurement(&self, _pointer: &Pointer) -> Option<String> {
+        (!self.picking_base && !self.readout.is_empty()).then(|| self.readout.clone())
+    }
+
+    fn snap_excludes(&self, ed: &Editor, id: EntityId) -> bool {
+        let of = ed.array_on_canvas.as_ref().and_then(|on| on.id);
+        of.is_some() && ed.array_of(id) == of
+    }
+
+    fn snap_excludes_copy(&self, id: InstanceId) -> bool {
+        self.own.contains(&id)
+    }
+
+    fn snap_from(&self) -> Option<DVec2> {
+        self.from.filter(|_| !self.picking_base)
+    }
+
+    fn preview_hides(&self, ed: &Editor) -> BTreeSet<EntityId> {
+        ed.array_on_canvas
+            .as_ref()
+            .and_then(|on| ed.doc.array(on.id?))
+            .map(|a| a.made.entities().collect())
+            .unwrap_or_default()
+    }
+
+    fn editor_preview(&self, ed: &Editor) -> Vec<SketchItem> {
+        let Some(on) = &ed.array_on_canvas else {
+            return Vec::new();
+        };
+        let Ok(steps) = ed.array_steps(&on.array) else {
+            return Vec::new();
+        };
+        let a = &on.array;
+        ed.array_preview(&a.source, &a.blocks, &on.riders, &steps, &a.skip)
+    }
+}

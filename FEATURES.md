@@ -63,6 +63,8 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - A corner kept for a dimension, and a fillet's centre, drawn as a muted cross until the fillet or its lines are lit. `crates/drift-edit/src/editor/muted_points.rs`
 - Join corners. `crates/drift-app/src/commands.rs`
 - Linear and circular arrays, previewed on the canvas until applied (one undo step). `crates/drift-app/src/app/arrays.rs`
+- Arrays stay arrays (#874): the copies follow their source (its shape, look, fills and roundings; block copies too), and picking a copy, or the source, shows the array's settings in the Inspector, each change one undo step. A row is sized by count and spacing, count and whole length, or the most the spacing may be and the length (Drift works out the count); a spacing is center to center or a clear gap; a ring by its center, count and angle. Every value takes units and expressions, so a variable can drive the count. Detach leaves plain copies. An array moved or turned whole takes its direction or center along. `crates/drift-core/src/arrays.rs`, `crates/drift-geom/src/arrays.rs`, `crates/drift-edit/src/arrays.rs`
+- Set an array on the canvas (#874): from its base point to the pointer is the spacing (Tab: the whole length), snapped, or typed with the pointer giving the direction; B picks another base point, which the array keeps. A picked array's handles, at its first and last copies' base points or its center, drag the same. `crates/drift-edit/src/tools/array.rs`
 - Find overlapping curves. `crates/drift-app/src/commands.rs`
 - Check sketch: gaps and short ends. `crates/drift-app/src/app/checker_ui.rs`
 - Undo / redo. `crates/drift-core/src/document/journal.rs`
@@ -260,6 +262,10 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
   - The AI link and Drift script place from the built-in library only, not from library folders, and pieces don't follow a room that changes size.
   - Library folders and Export library… are in the desktop app only.
   - The exported library has one file for each parametric family, its sizes as types; the plain blocks (doors, windows, kitchen, bath, laundry) are one file for each size.
+- Arrays, limits (#874):
+  - An array of walls, of texts or notes, of another array's copies, or made while a block is edited is plain copies, and Drift says so. So are arrays made over the AI link and by Drift script, and arrays from drawings made before.
+  - Copies are placed after the solve: a relation or driving dimension can't be put on one (Detach first), and a copy can't be edited or left out alone.
+  - An array copied, pasted or mirrored gives plain copies. There is no second direction, and no array along a path.
 - Parametric blocks, limits (#607):
   - A copy's values change sizes and positions, and a yes/no value shows or hides curves and fills that are drawn in the block (#820); they can't add curves, repeat them by a count, or choose one of several named options (a two-seat and a three-seat sofa are two blocks).
   - What a yes/no value shows is set in Drift (the Inspector's Shown in copies); the AI link and Drift script set a copy's yes/no values but not what they show. A curve or fill is shown by one value, not by several together. Of the built-in library only the kitchen cabinets and appliances use them: the restaurant tables' end chairs are still a block for each arrangement.

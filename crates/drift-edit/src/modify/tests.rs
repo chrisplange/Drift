@@ -1669,7 +1669,8 @@ fn the_array_preview_matches_the_array_and_changes_nothing() {
         ids.push(arc(&mut ed));
         let before = ed.doc.iter().count();
         let undo = ed.history.undo_depth();
-        let preview = ed.array_preview(&ids, &[], &Default::default(), &request);
+        let steps = request.steps().unwrap();
+        let preview = ed.array_preview(&ids, &[], &Default::default(), &steps, &[].into());
         assert_eq!(preview.len(), ids.len() * request.copies(), "{request:?}");
         assert!(
             preview
@@ -1695,16 +1696,12 @@ fn the_array_preview_matches_the_array_and_changes_nothing() {
             );
         }
     }
-    // A request that can't be made draws nothing.
-    let (ed, ids) = with_lines(&[(v(0.0, 0.0), v(10.0, 0.0))]);
+    // One that can't be made has no steps to draw.
     let zero = ArrayRequest::Linear {
         count: 3,
         step: DVec2::ZERO,
     };
-    assert!(
-        ed.array_preview(&ids, &[], &Default::default(), &zero)
-            .is_empty()
-    );
+    assert_eq!(zero.steps(), None);
 }
 
 /// A block with one copy (an L, asymmetric), and that copy, on a layer of its own.

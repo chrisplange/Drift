@@ -1544,6 +1544,7 @@ impl DriftApp {
             || self.opening_inspector(ui)
             || self.wall_inspector(ui)
             || self.offset_inspector(ui)
+            || self.array_inspector(ui)
             || self.mixed_inspector(ui)
             || self.annotation_inspector(ui)
             || self.text_inspector(ui)

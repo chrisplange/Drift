@@ -1282,7 +1282,8 @@ impl Editor {
         };
         // (What walls and offsets make follows its source and holds nothing: an offset's
         // round about the same centre is made again from this one.)
-        let made = (self.doc.has_walls() || self.doc.has_offsets()).then(|| self.wall_owners());
+        let made = (self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays())
+            .then(|| self.wall_owners());
         let follows = |e: EntityId| made.as_ref().is_some_and(|m| m.generated(e));
         let centre_held = self.doc.constraints_on(f.center).next().is_some()
             || self.doc.users_of(f.center).any(|e| e != arc && !follows(e))

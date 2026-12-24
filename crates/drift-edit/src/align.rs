@@ -286,6 +286,9 @@ impl Editor {
                 });
             }
         };
+        if self.array_of(id).is_some() {
+            return Err(crate::arrays::FOLLOWS.into());
+        }
         if self.offset_of(id).is_some() {
             return Err("An offset's curves follow its source: align the source".into());
         }

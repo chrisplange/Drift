@@ -323,6 +323,22 @@ impl Document {
             self.touch_key(Key::Offset(id));
             self.offsets.insert(id, o);
         }
+        // What arrays are set by.
+        let arrays: Vec<(ArrayId, Array)> = self
+            .arrays
+            .iter()
+            .filter_map(|(id, a)| {
+                let mut b = a.clone();
+                for (v, _) in b.layout.amounts_mut() {
+                    v.expr = v.expr.as_deref().map(&rename);
+                }
+                (b != *a).then_some((*id, b))
+            })
+            .collect();
+        for (id, a) in arrays {
+            self.touch_key(Key::Array(id));
+            self.arrays.insert(id, a);
+        }
         let variants: Vec<_> = self.variants.keys().copied().collect();
         for k in variants {
             let mut variant = self.variants[&k].clone();
@@ -390,6 +406,15 @@ impl Document {
                 .iter()
                 .filter(|(_, o)| o.distance_expr.as_deref().is_some_and(uses))
                 .map(|(o, _)| format!("offset {o}")),
+        );
+        users.extend(
+            self.arrays
+                .iter()
+                .filter(|(_, a)| {
+                    let mut amounts = a.layout.amounts().into_iter();
+                    amounts.any(|v| v.expr.as_deref().is_some_and(uses))
+                })
+                .map(|(a, _)| format!("array {a}")),
         );
         users
     }

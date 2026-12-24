@@ -1,0 +1,608 @@
+//! Writing arrays into a document (#874): the copies of each array's source, as entities,
+//! block copies and fills recorded by key in its [`ArrayMade`], so regenerating updates the
+//! same ones. What is unchanged isn't touched, so a commit journals only what an edit
+//! changed. Offsets ([`crate::offsets::regen`]) set the pattern.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use drift_core::{
+    Array, ArrayBase, ArrayId, ArrayMade, DVec2, Document, EntityId, EntityKind, Fill, FillId,
+    FillKind, Instance, InstanceId, Path, PathId, Placement, Shape, Steps, tolerance,
+};
+
+/// What a regeneration did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    /// Why an array isn't as asked (it keeps what it had).
+    pub notices: Vec<String>,
+    /// Curves, points and block copies that were changed, made and removed.
+    pub rebuilt: usize,
+    pub created: usize,
+    pub deleted: usize,
+}
+
+/// Regenerate every array of `doc`, inside its open transaction or outside one.
+pub fn regenerate(doc: &mut Document) -> Report {
+    let ids: BTreeSet<ArrayId> = doc.arrays().map(|(id, _)| id).collect();
+    regenerate_some(doc, &ids)
+}
+
+/// [`regenerate`] for the arrays in `ids` only. One that can't be made keeps what it had.
+pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<ArrayId>) -> Report {
+    let mut report = Report::default();
+    for &id in ids {
+        if let Some(a) = doc.array(id).cloned() {
+            regenerate_one(doc, id, a, &mut report);
+        }
+    }
+    report
+}
+
+/// The shapes an array's source is drawn with.
+fn source_shapes(doc: &Document, a: &Array) -> Vec<Shape> {
+    a.source
+        .iter()
+        .filter_map(|c| doc.shape(*c))
+        .chain(
+            a.blocks
+                .iter()
+                .flat_map(|i| doc.instance_shown(*i))
+                .map(|b| b.shape),
+        )
+        .collect()
+}
+
+/// How long `shapes` are together along the unit direction `along`.
+fn extent(shapes: &[Shape], along: DVec2) -> f64 {
+    let turned = Placement::from_axes(DVec2::ZERO, DVec2::new(along.x, -along.y), false);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for s in shapes {
+        let b = turned.shape(s).bounds();
+        lo = lo.min(b.min.x);
+        hi = hi.max(b.max.x);
+    }
+    (hi - lo).max(0.0)
+}
+
+/// The array's layout worked out for its source as it is now, or why it can't be made.
+pub fn steps(doc: &Document, a: &Array) -> Result<Steps, String> {
+    a.layout
+        .steps(|along| extent(&source_shapes(doc, a), along))
+}
+
+/// How long the array's source is along the unit direction `along`.
+pub fn source_extent(doc: &Document, a: &Array, along: DVec2) -> f64 {
+    extent(&source_shapes(doc, a), along)
+}
+
+/// The middle of the box round the array's source.
+fn middle(doc: &Document, a: &Array) -> Option<DVec2> {
+    let mut shapes = source_shapes(doc, a).into_iter().map(|s| s.bounds());
+    let first = shapes.next()?;
+    let (min, max) = shapes.fold((first.min, first.max), |(lo, hi), b| {
+        (lo.min(b.min), hi.max(b.max))
+    });
+    Some((min + max) * 0.5)
+}
+
+/// Where the array's base point is.
+pub fn base_point(doc: &Document, a: &Array) -> Option<DVec2> {
+    if let ArrayBase::Point(p) = a.base
+        && let Ok(at) = doc.point(p)
+    {
+        return Some(at);
+    }
+    let from = match a.base {
+        ArrayBase::Middle(d) => d,
+        ArrayBase::Point(_) => DVec2::ZERO,
+    };
+    Some(middle(doc, a)? + from)
+}
+
+/// The base that is at `at`: the source's point there, or how far it is from the middle.
+pub fn base_at(doc: &Document, a: &Array, at: DVec2) -> ArrayBase {
+    let near = |p: &EntityId| {
+        doc.point(*p)
+            .is_ok_and(|q| q.distance(at) <= tolerance::same(at.abs().max_element()))
+    };
+    if let Some(p) = doc
+        .defining_points(a.source.iter().copied())
+        .into_iter()
+        .find(near)
+    {
+        return ArrayBase::Point(p);
+    }
+    ArrayBase::Middle(middle(doc, a).map_or(DVec2::ZERO, |m| at - m))
+}
+
+/// The fills that go with `curves`: those whose whole outline is among them.
+fn fills_of(doc: &Document, curves: &BTreeSet<EntityId>) -> Vec<(FillId, Fill)> {
+    doc.fills()
+        .filter(|(_, f)| !f.boundary.is_empty() && f.boundary.iter().all(|c| curves.contains(c)))
+        .map(|(id, f)| (id, f.clone()))
+        .collect()
+}
+
+fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Report) {
+    // 1. The source as it is now (nothing left: the prune step takes the record).
+    a.source
+        .retain(|c| doc.get(*c).is_some_and(|e| !e.kind.is_point()));
+    a.blocks.retain(|i| doc.instance(*i).is_some());
+    if a.source.is_empty() && a.blocks.is_empty() {
+        return;
+    }
+    let steps = match steps(doc, &a) {
+        Ok(s) => s,
+        Err(e) => {
+            report
+                .notices
+                .push(format!("The array can't be made: {e}. It stays as it was"));
+            return;
+        }
+    };
+    let places: Vec<u32> = (1..steps.count).filter(|k| !a.skip.contains(k)).collect();
+    let old = std::mem::take(&mut a.made);
+    let mut new = ArrayMade::default();
+    write_curves(doc, &a, &steps, &places, &old, &mut new, report);
+    write_blocks(doc, &a, &steps, &places, &old, &mut new, report);
+    write_fills(doc, &a, &steps, &places, &old, &mut new);
+
+    // 2. The record first (so the prune step sees the copies that are there), then what has
+    // gone.
+    a.made = new;
+    let gone = Gone::between(&old, &a.made);
+    let _ = doc.set_array(id, a);
+    for f in gone.fills {
+        doc.remove_fill(f);
+    }
+    for p in gone.paths {
+        doc.remove_path(p);
+    }
+    for i in gone.blocks {
+        if doc.instance(i).is_some() {
+            doc.remove_instance(i);
+            report.deleted += 1;
+        }
+    }
+    for (points, mut gone) in [(false, gone.curves), (true, gone.points)] {
+        gone.retain(|e| doc.contains(*e) && !(points && doc.users_of(*e).next().is_some()));
+        if !gone.is_empty() {
+            report.deleted += gone.len();
+            doc.delete(gone);
+        }
+    }
+}
+
+/// What an array made and makes no more.
+struct Gone {
+    curves: Vec<EntityId>,
+    points: Vec<EntityId>,
+    blocks: Vec<InstanceId>,
+    fills: Vec<FillId>,
+    paths: Vec<PathId>,
+}
+
+impl Gone {
+    fn between(old: &ArrayMade, new: &ArrayMade) -> Self {
+        fn gone<K: Ord, V: Copy + Ord>(old: &BTreeMap<K, V>, new: &BTreeMap<K, V>) -> Vec<V> {
+            let kept: BTreeSet<V> = new.values().copied().collect();
+            old.values()
+                .copied()
+                .filter(|v| !kept.contains(v))
+                .collect()
+        }
+        Self {
+            curves: gone(&old.curves, &new.curves),
+            points: gone(&old.points, &new.points),
+            blocks: gone(&old.blocks, &new.blocks),
+            fills: gone(&old.fills, &new.fills),
+            paths: gone(&old.paths, &new.paths),
+        }
+    }
+}
+
+fn write_curves(
+    doc: &mut Document,
+    a: &Array,
+    steps: &Steps,
+    places: &[u32],
+    old: &ArrayMade,
+    new: &mut ArrayMade,
+    report: &mut Report,
+) {
+    let points: Vec<(EntityId, DVec2)> = doc
+        .defining_points(a.source.iter().copied())
+        .into_iter()
+        .filter_map(|p| Some((p, doc.point(p).ok()?)))
+        .collect();
+    for &k in places {
+        for &(p, at) in &points {
+            let at = steps.point(k, at);
+            let made = match old.points.get(&(k, p)).filter(|q| doc.contains(**q)) {
+                Some(&q) => {
+                    // (Within rounding is where it was: an arc's end is set on its circle.)
+                    let near = tolerance::same(at.abs().max_element());
+                    if doc.point(q).is_ok_and(|was| was.distance(at) > near) {
+                        let _ = doc.set_point(q, at);
+                        report.rebuilt += 1;
+                    }
+                    q
+                }
+                None => {
+                    report.created += 1;
+                    doc.add_point(at)
+                }
+            };
+            new.points.insert((k, p), made);
+        }
+        for &of in &a.source {
+            let Some(kind) = doc
+                .get(of)
+                .and_then(|e| on_points(e.kind, |p| new.points.get(&(k, p)).copied()))
+            else {
+                continue;
+            };
+            let kept = old
+                .curves
+                .get(&(k, of))
+                .copied()
+                .filter(|c| doc.contains(*c));
+            let made = match kept {
+                Some(c) => {
+                    if doc.get(c).map(|e| e.kind) != Some(kind) {
+                        let set = match kind {
+                            EntityKind::Arc { .. } => doc.set_entity_kind_exact(c, kind),
+                            _ => doc.set_entity_kind(c, kind),
+                        };
+                        report.rebuilt += usize::from(set.is_ok());
+                    }
+                    c
+                }
+                None => {
+                    let Some(c) = add_curve(doc, kind) else {
+                        continue;
+                    };
+                    report.created += 1;
+                    c
+                }
+            };
+            doc.copy_look(of, made);
+            new.curves.insert((k, of), made);
+        }
+    }
+}
+
+/// `kind` on the points `to` gives for its own.
+fn on_points(kind: EntityKind, to: impl Fn(EntityId) -> Option<EntityId>) -> Option<EntityKind> {
+    Some(match kind {
+        EntityKind::Point(_) => return None,
+        EntityKind::Line { a, b } => EntityKind::Line {
+            a: to(a)?,
+            b: to(b)?,
+        },
+        EntityKind::Circle { center, radius } => EntityKind::Circle {
+            center: to(center)?,
+            radius,
+        },
+        EntityKind::Arc { center, start, end } => EntityKind::Arc {
+            center: to(center)?,
+            start: to(start)?,
+            end: to(end)?,
+        },
+        EntityKind::Ellipse {
+            center,
+            major,
+            minor,
+        } => EntityKind::Ellipse {
+            center: to(center)?,
+            major: to(major)?,
+            minor: to(minor)?,
+        },
+        EntityKind::EllipseArc {
+            center,
+            major,
+            minor,
+            start,
+            end,
+        } => EntityKind::EllipseArc {
+            center: to(center)?,
+            major: to(major)?,
+            minor: to(minor)?,
+            start: to(start)?,
+            end: to(end)?,
+        },
+        EntityKind::Bezier { a, c1, c2, b } => EntityKind::Bezier {
+            a: to(a)?,
+            c1: to(c1)?,
+            c2: to(c2)?,
+            b: to(b)?,
+        },
+    })
+}
+
+fn add_curve(doc: &mut Document, kind: EntityKind) -> Option<EntityId> {
+    match kind {
+        EntityKind::Point(_) => return None,
+        EntityKind::Line { a, b } => doc.add_line(a, b),
+        EntityKind::Circle { center, radius } => doc.add_circle(center, radius),
+        EntityKind::Arc { center, start, end } => doc.add_arc(center, start, end),
+        EntityKind::Ellipse {
+            center,
+            major,
+            minor,
+        } => doc.add_ellipse(center, major, minor),
+        EntityKind::EllipseArc {
+            center,
+            major,
+            minor,
+            start,
+            end,
+        } => doc.add_ellipse_arc(center, major, minor, start, end),
+        EntityKind::Bezier { a, c1, c2, b } => doc.add_bezier(a, c1, c2, b),
+    }
+    .ok()
+}
+
+fn write_blocks(
+    doc: &mut Document,
+    a: &Array,
+    steps: &Steps,
+    places: &[u32],
+    old: &ArrayMade,
+    new: &mut ArrayMade,
+    report: &mut Report,
+) {
+    for &of in &a.blocks {
+        let Some(from) = doc.instance(of).copied() else {
+            continue;
+        };
+        for &k in places {
+            let turn = steps.placement(k).angle;
+            let want = Instance {
+                at: steps.point(k, from.at),
+                angle: if turn == 0.0 {
+                    from.angle
+                } else {
+                    (from.angle + turn).rem_euclid(360.0)
+                },
+                ..from
+            };
+            let made = match old
+                .blocks
+                .get(&(k, of))
+                .copied()
+                .filter(|i| doc.instance(*i).is_some())
+            {
+                Some(i) => {
+                    if doc.instance(i) != Some(&want) {
+                        report.rebuilt += 1;
+                    }
+                    i
+                }
+                None => match doc.add_instance(want) {
+                    Ok(i) => {
+                        report.created += 1;
+                        i
+                    }
+                    Err(_) => continue,
+                },
+            };
+            // (A new copy lands on the current layer: it goes on the source's.)
+            let _ = doc.set_instance(made, want);
+            new.blocks.insert((k, of), made);
+        }
+    }
+}
+
+fn write_fills(
+    doc: &mut Document,
+    a: &Array,
+    steps: &Steps,
+    places: &[u32],
+    old: &ArrayMade,
+    new: &mut ArrayMade,
+) {
+    if a.source.is_empty() {
+        return;
+    }
+    let curves: BTreeSet<EntityId> = a.source.iter().copied().collect();
+    let paths: Vec<(PathId, Path)> = doc
+        .paths()
+        .filter(|(_, p)| !p.curves.is_empty() && p.curves.iter().all(|c| curves.contains(c)))
+        .map(|(id, p)| (id, p.clone()))
+        .collect();
+    let fills = fills_of(doc, &curves);
+    for &k in places {
+        let to = |c: &EntityId| new.curves.get(&(k, *c)).copied();
+        for (of, p) in &paths {
+            let Some(on) = p.curves.iter().map(to).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            let want = Path {
+                curves: on,
+                closed: p.closed,
+            };
+            // (One the copy's fill was given is the copy's path too.)
+            let had = old
+                .paths
+                .get(&(k, *of))
+                .copied()
+                .filter(|q| doc.path(*q).is_some())
+                .or_else(|| doc.path_of(want.curves[0]));
+            let made = match had {
+                Some(q) => doc.set_path(q, want).ok().map(|()| q),
+                None => doc.add_path(want).ok(),
+            };
+            if let Some(q) = made {
+                new.paths.insert((k, *of), q);
+            }
+        }
+        let place = steps.placement(k);
+        for (of, f) in &fills {
+            let Some(mut on) = f.boundary.iter().map(to).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            on.sort_unstable();
+            let kept = old
+                .fills
+                .get(&(k, *of))
+                .copied()
+                .filter(|g| doc.fill(*g).is_some());
+            let mut want = placed_fill(f, &place);
+            want.boundary = on;
+            want.path = match f.path {
+                Some(p) => new.paths.get(&(k, p)).copied(),
+                None => kept.and_then(|g| doc.fill(g)?.path),
+            };
+            let made = kept.unwrap_or_else(|| doc.add_fill(want.clone()));
+            // (On the source's layer, at its height there.)
+            doc.set_fill(made, want);
+            new.fills.insert((k, *of), made);
+        }
+    }
+}
+
+/// `fill` as a copy put by `place` has it: its seed, and a hatch's origin and angle.
+fn placed_fill(fill: &Fill, place: &Placement) -> Fill {
+    let mut fill = fill.clone();
+    fill.seed = place.apply(fill.seed);
+    fill.last = None;
+    if let FillKind::Hatch(h) = &mut fill.kind {
+        h.origin = place.apply(h.origin);
+        if place.angle != 0.0 {
+            h.angle = (h.angle + place.angle).rem_euclid(360.0);
+        }
+    }
+    fill
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drift_core::{ArrayLayout, Sizing};
+
+    fn row(doc: &mut Document, count: f64, spacing: f64) -> ArrayId {
+        let a = doc.add_point(DVec2::ZERO);
+        let b = doc.add_point(DVec2::new(10.0, 0.0));
+        let line = doc.add_line(a, b).unwrap();
+        let center = doc.add_point(DVec2::new(5.0, 5.0));
+        let circle = doc.add_circle(center, 2.0).unwrap();
+        doc.add_array(Array {
+            source: vec![line, circle],
+            blocks: Vec::new(),
+            layout: ArrayLayout::Linear {
+                direction: 0.0.into(),
+                sizing: Sizing::Spacing {
+                    count: count.into(),
+                    spacing: spacing.into(),
+                },
+                clear: false,
+            },
+            base: ArrayBase::default(),
+            skip: BTreeSet::new(),
+            made: ArrayMade::default(),
+        })
+        .unwrap()
+    }
+
+    fn set_count(doc: &mut Document, id: ArrayId, n: f64) {
+        let mut a = doc.array(id).unwrap().clone();
+        let ArrayLayout::Linear {
+            sizing: Sizing::Spacing { count, .. },
+            ..
+        } = &mut a.layout
+        else {
+            panic!()
+        };
+        count.value = n;
+        doc.set_array(id, a).unwrap();
+    }
+
+    #[test]
+    fn copies_keep_their_ids_and_only_the_last_go() {
+        let mut doc = Document::new();
+        let id = row(&mut doc, 4.0, 50.0);
+        let r = regenerate(&mut doc);
+        assert_eq!((r.created, r.deleted), (3 * (3 + 2), 0));
+        let before = doc.array(id).unwrap().made.clone();
+        // Made again, nothing changes.
+        assert_eq!(regenerate(&mut doc), Report::default());
+        set_count(&mut doc, id, 3.0);
+        let r = regenerate(&mut doc);
+        // (The two curves; their points go with them.)
+        assert_eq!((r.created, r.rebuilt, r.deleted), (0, 0, 2));
+        assert!(
+            before
+                .points
+                .iter()
+                .all(|((k, _), p)| doc.contains(*p) == (*k < 3))
+        );
+        let now = &doc.array(id).unwrap().made;
+        assert!(now.curves.iter().all(|(k, c)| before.curves[k] == *c));
+        assert_eq!(now.curves.len(), 4);
+        // One place: the array stays, with no copies, and can grow again.
+        set_count(&mut doc, id, 1.0);
+        regenerate(&mut doc);
+        assert!(doc.array(id).unwrap().made.is_empty());
+        set_count(&mut doc, id, 2.0);
+        regenerate(&mut doc);
+        assert_eq!(doc.array(id).unwrap().made.curves.len(), 2);
+    }
+
+    #[test]
+    fn copies_follow_the_source_and_a_place_can_be_empty() {
+        let mut doc = Document::new();
+        let id = row(&mut doc, 4.0, 50.0);
+        let mut a = doc.array(id).unwrap().clone();
+        a.skip.insert(2);
+        let (line, circle) = (a.source[0], a.source[1]);
+        doc.set_array(id, a).unwrap();
+        regenerate(&mut doc);
+        let made = doc.array(id).unwrap().made.clone();
+        assert!(!made.curves.contains_key(&(2, line)));
+        let EntityKind::Circle { center, .. } = doc.get(circle).unwrap().kind else {
+            panic!()
+        };
+        doc.set_point(center, DVec2::new(6.0, 7.0)).unwrap();
+        doc.set_entity_kind(
+            circle,
+            EntityKind::Circle {
+                center,
+                radius: 3.0,
+            },
+        )
+        .unwrap();
+        regenerate(&mut doc);
+        assert_eq!(
+            doc.shape(made.curves[&(3, circle)]),
+            Some(Shape::Circle {
+                center: DVec2::new(156.0, 7.0),
+                radius: 3.0
+            })
+        );
+    }
+
+    #[test]
+    fn one_that_cant_be_made_keeps_its_copies() {
+        let mut doc = Document::new();
+        let id = row(&mut doc, 3.0, 50.0);
+        regenerate(&mut doc);
+        let made = doc.array(id).unwrap().made.clone();
+        set_count(&mut doc, id, 0.0);
+        let r = regenerate(&mut doc);
+        assert_eq!(r.notices.len(), 1);
+        assert_eq!(doc.array(id).unwrap().made, made);
+    }
+
+    #[test]
+    fn the_base_follows_the_source() {
+        let mut doc = Document::new();
+        let id = row(&mut doc, 3.0, 50.0);
+        let a = doc.array(id).unwrap().clone();
+        assert_eq!(base_point(&doc, &a), Some(DVec2::new(5.0, 3.5)));
+        let end = base_at(&doc, &a, DVec2::new(10.0, 0.0));
+        assert!(matches!(end, ArrayBase::Point(_)));
+        let off = base_at(&doc, &a, DVec2::new(7.0, 3.5));
+        assert_eq!(off, ArrayBase::Middle(DVec2::new(2.0, 0.0)));
+    }
+}

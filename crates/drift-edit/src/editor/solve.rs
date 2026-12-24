@@ -707,6 +707,10 @@ impl Editor {
         if self.follow_offsets() {
             self.refresh_driven();
         }
+        // (After the offsets: an array's source may hold one.)
+        if self.follow_arrays() {
+            self.refresh_driven();
+        }
         self.follow_paths();
         // Whatever the edit, it doesn't change what is on a locked layer: a fillet resized, a
         // corner rounded or points welded take a locked line's end with them, which the solve

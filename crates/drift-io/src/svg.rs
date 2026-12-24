@@ -1022,19 +1022,28 @@ pub(crate) mod tests {
         .unwrap();
     }
 
-    /// A paper patch over `b`, as a framed view on a sheet starts with.
-    fn patch(b: Bounds) -> Prim {
-        let c = [
+    /// A box's corners, round from the lowest left.
+    fn corners(b: Bounds) -> [DVec2; 4] {
+        [
             b.min,
             DVec2::new(b.max.x, b.min.y),
             b.max,
             DVec2::new(b.min.x, b.max.y),
-        ];
+        ]
+    }
+
+    /// `b` filled; with `mask`, in the paper's colour, as a framed view on a sheet starts.
+    fn filled(b: Bounds, mask: bool) -> Prim {
+        let c = corners(b);
         Prim::Fill {
             rings: vec![c.to_vec()],
             triangles: vec![[c[0], c[1], c[2]], [c[0], c[2], c[3]]],
-            mask: true,
+            mask,
         }
+    }
+
+    fn patch(b: Bounds) -> Prim {
+        filled(b, true)
     }
 
     /// A sheet of views, each its paper (if `paper`), a line on "Walls" and one on "Doors"
@@ -1062,14 +1071,11 @@ pub(crate) mod tests {
             }
         }
         for f in frames {
-            let Prim::Fill { rings, .. } = patch(*f) else {
-                unreachable!()
-            };
             d.push(
                 "Frame",
                 pen,
                 Prim::Polyline {
-                    points: rings[0].clone(),
+                    points: corners(*f).to_vec(),
                     closed: true,
                 },
             );
@@ -1170,20 +1176,10 @@ pub(crate) mod tests {
         let mut d = sheet_of(&[], true);
         let f = frame(10.0, 10.0);
         d.push("Frame", Pen::new(0.0), patch(f));
-        let Prim::Fill {
-            rings, triangles, ..
-        } = patch(f)
-        else {
-            unreachable!()
-        };
         d.push(
             "Floor",
             Pen::new(0.0).with_color(drift_core::Rgb([200, 200, 200])),
-            Prim::Fill {
-                rings,
-                triangles,
-                mask: false,
-            },
+            filled(f, false),
         );
         d.items.last_mut().unwrap().clip = Some(f);
         d.push(

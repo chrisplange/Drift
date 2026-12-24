@@ -168,10 +168,8 @@ impl DriftApp {
             // (Letting go of its own crop would give it the view's.)
             to.own |= was.own;
         }
-        if self.crop_stays(sheet, index) {
-            if to.scale == was.scale {
-                (to.frame.size, to.center) = (was.frame.size, was.center);
-            }
+        if to.scale == was.scale && self.crop_stays(sheet, index) {
+            (to.frame.size, to.center) = (was.frame.size, was.center);
         }
         // Made round, an oblong detail is as wide as it is long wherever it is on the sheet, in
         // a crop of its own or not: so not while one of them is locked.

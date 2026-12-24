@@ -963,6 +963,75 @@ fn smoke_files_a_file_handed_over_as_a_drawing_is_closed() {
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
+/// A file handed over while File → Open's picker is up waits for what is picked there, and for
+/// the question that raises (how a DXF comes in), though the picker has closed by then.
+#[test]
+fn smoke_files_a_file_handed_over_waits_for_what_is_picked() {
+    let Some(mut h) = harness() else { return };
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    let file = temp_file("handed-picked", "Handed.drift", text.as_bytes());
+    let _ = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
+    let id = h.state().drawing.id;
+    let queue: &'static std::sync::Mutex<_> = Box::leak(Box::new(vec![file.clone()].into()));
+    let picker = h.state().files.picker();
+    h.state_mut().open_queue = queue;
+    h.run_steps(2);
+    assert_eq!(queue.lock().unwrap().len(), 1, "the picker is up");
+    let dxf =
+        "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n50\n21\n0\n0\nENDSEC\n0\nEOF\n";
+    let opened = drift_platform::FileEvent::Opened {
+        name: "Picked.dxf".into(),
+        path: None,
+        contents: dxf.into(),
+    };
+    // (As a picker does: its answer, then it closes. One that comes too late for a frame's
+    // file events is waited for as well.)
+    h.state().files.deliver(opened);
+    drop(picker);
+    h.state_mut().open_waiting(queue);
+    assert_eq!(queue.lock().unwrap().len(), 1, "what was picked is first");
+    h.run_steps(3);
+    let app = h.state();
+    assert!(
+        app.pending_import.is_some(),
+        "how the DXF comes in is asked"
+    );
+    assert_eq!(app.drawing.id, id, "over the drawing it was picked in");
+    assert_eq!(queue.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// "Delete them" is asked about for the drawings offered then: one offered since, for a file
+/// handed over, isn't deleted by the answer.
+#[test]
+fn smoke_files_a_session_offered_while_deleting_is_asked_about_afresh() {
+    let dir = scratch_dir("smoke-handed-delete");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(&sessions, &[("Other.drift", None), ("Newest.drift", None)]);
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions.clone());
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.run();
+    h.get_by_label("Delete them").click();
+    h.run();
+    assert!(h.query_by_label_contains("This can't be undone").is_some());
+    leave_sessions(&sessions, &[("Plan.drift", Some(&file))]);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(later).unwrap();
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert_eq!(h.state().session_files.left_behind.len(), 2);
+    assert!(h.query_by_label_contains("This can't be undone").is_none());
+    assert!(h.query_by_label("Delete them").is_some(), "asked afresh");
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Files handed over aren't taken for the answer to a file picker, nor by a window that is
 /// closing; and of two to import, the second waits until the first is answered.
 #[test]

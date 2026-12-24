@@ -112,8 +112,9 @@ touches them:
 - **The installed build.** The installer, the update notice, and opening a `.drift` file by
   double-clicking it.
 - **Windows file opening.** In the installed Drift, double-click a `.drift` file with Drift
-  running behind another window, minimized, and minimized from maximized: it opens as a tab
-  and Drift comes to the front, with no menu opened in Explorer. Select several files and
+  running behind another window, the same with Drift maximized, minimized, and minimized from
+  maximized: it opens as a tab and Drift comes to the front, takes keys without a click, and
+  no menu opens in Explorer. Select several files and
   press Enter, with Drift closed and then open: one window, a tab each. With "Save changes?"
   up, the file waits for the answer, or opens in a new window after ten seconds, in view.
   Close a new drawing with changes, choose Save, cancel the dialog, then double-click a file:

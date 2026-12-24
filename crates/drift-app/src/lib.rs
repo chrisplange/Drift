@@ -1562,8 +1562,10 @@ impl eframe::App for DriftApp {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);
         }
-        // (Just before the file events, so that one taken is in front before any input of this
-        // frame is: a question that input raises is then about it, not left under it.)
+        // What has been picked or read first: it may raise a question, which files the system
+        // asks for wait for. Then those, shown at once: a question raised by this frame's input
+        // is then about the one in front, not left under it.
+        self.handle_file_events(now);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = app::document::WAKE.set(ctx.clone());

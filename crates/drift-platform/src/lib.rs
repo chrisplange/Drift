@@ -171,6 +171,12 @@ impl Files {
         Picker(self.pickers.clone())
     }
 
+    /// Whether events have arrived since the last [`Self::take_events`]. (A picker's answer is
+    /// among them by the time [`Self::picker_open`] says it has closed.)
+    pub fn has_events(&self) -> bool {
+        !self.events().is_empty()
+    }
+
     /// Hand the app `event` as if a dialog had sent it (tests).
     #[doc(hidden)]
     pub fn deliver(&self, event: FileEvent) {

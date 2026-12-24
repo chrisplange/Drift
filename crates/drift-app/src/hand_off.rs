@@ -227,14 +227,16 @@ fn taken(queue: &Mutex<Vec<PathBuf>>, path: &Path, within: Duration) -> bool {
     }
 }
 
-/// Bring the window to the front, in this order: out of the taskbar, over the other windows,
-/// and in use. Windows may refuse the focus to a program that isn't in use (Drift isn't: the
-/// file manager is), and then leaves the window where it is, behind. Put above all others for
-/// a moment and let go, it is in front of them all the same.
+/// Bring the window to the front: out of the taskbar, over the other windows, and in use. Windows
+/// may refuse the focus to a program that isn't in use (Drift isn't: the file manager is), and
+/// then leaves the window where it is, behind. Put above all others for a moment and let go, it
+/// is in front of them all the same. (The focus is asked for first too: raising a maximized
+/// window can make it look in use when it isn't, and then asking is skipped.)
 fn come_forward(ctx: &egui::Context) {
     use egui::{ViewportCommand, WindowLevel};
     for command in [
         ViewportCommand::Minimized(false),
+        ViewportCommand::Focus,
         ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
         ViewportCommand::WindowLevel(WindowLevel::Normal),
         ViewportCommand::Focus,
@@ -452,6 +454,7 @@ mod tests {
             out.viewport_commands[&egui::ViewportId::ROOT],
             [
                 ViewportCommand::Minimized(false),
+                ViewportCommand::Focus,
                 ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
                 ViewportCommand::WindowLevel(WindowLevel::Normal),
                 ViewportCommand::Focus,

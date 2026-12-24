@@ -660,6 +660,10 @@ impl DriftApp {
         let mut took = false;
         loop {
             let may = self.may_take_file();
+            // (What a picker just closed was answered comes first: it may raise a question.)
+            if may && !took && self.files.has_events() {
+                return;
+            }
             let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
             let Some(next) = waiting.first().cloned() else {
                 // (Windows: it waited too long, and the Drift started for it opens it.)

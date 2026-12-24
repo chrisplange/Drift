@@ -779,6 +779,8 @@ impl crate::DriftApp {
         for o in others {
             if !self.session_files.left_behind.contains(&o) {
                 self.session_files.left_behind.push(o);
+                // ("Delete them" was clicked for those there were: this one hasn't been seen.)
+                self.session_files.confirm_delete = false;
             }
         }
         let Some((slot, kept)) = newest else {

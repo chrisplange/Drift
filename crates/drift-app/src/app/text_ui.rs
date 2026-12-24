@@ -521,7 +521,7 @@ impl DriftApp {
         };
         let para = paragraph(&t);
         let (caret, from) = cursor.unwrap_or((0, 0));
-        let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
+        let dark = self.canvas_is_dark(&ctx);
         let colors = OverlayColors::new(dark);
         for corners in para.selection(from, caret) {
             on.add(egui::Shape::convex_polygon(

@@ -1,6 +1,6 @@
 //! A view on a sheet, entered: a double-click on a placed view shows the model canvas in the
 //! view's frame, at the view's scale, with every tool, snap and key of the model, and the
-//! rest of the sheet dimmed round it. Esc with nothing in hand, a double-click outside the
+//! rest of the sheet pale round it. Esc with nothing in hand, a double-click outside the
 //! frame or Finish goes back to the sheet, with what was picked on it.
 //!
 //! While a view is entered the app is in the model (`CanvasView::sheet_preview` is false) for
@@ -17,9 +17,12 @@ use glam::DVec2;
 use crate::app::sheets_ui::LeftSheet;
 use crate::{DriftApp, theme};
 
-/// How long the document must have stood still before the dimmed page is drawn again from
+/// How long the document must have stood still before the pale page is drawn again from
 /// it (seconds): a drag, a held arrow key or typing inside the view builds no page a frame.
 const PAGE_PAUSE: f64 = 0.15;
+
+/// How far the rest of the sheet goes towards the white of its paper round an entered view.
+const PALE: u8 = 165;
 
 /// The view that is entered, and what to put back on leaving it.
 #[derive(Clone, Debug)]
@@ -39,7 +42,7 @@ pub(crate) struct EnteredView {
     picked_view: Option<ViewId>,
     /// The model's own camera, with the fit it was keeping and the fit last shown.
     model: (Camera, Option<Bounds>, Option<Bounds>),
-    /// The last click was on the dimmed page and began a pair: a second there leaves.
+    /// The last click was on the pale page and began a pair: a second there leaves.
     outside_click: bool,
     /// The document's revision as last seen, and when it was first seen so.
     page_seen: (u64, f64),
@@ -66,6 +69,22 @@ impl DriftApp {
             .then(|| doc.view(entered.view))
             .flatten()
             .map(|view| PlacedView::new(entered.view, view, port))
+    }
+
+    /// Whether what is painted on the canvas is painted for a dark one: the app's theme, but
+    /// for a view on a sheet, which is paper in either.
+    pub(crate) fn canvas_is_dark(&self, ctx: &egui::Context) -> bool {
+        !self.in_view() && ctx.style_of(ctx.theme()).visuals.dark_mode
+    }
+
+    /// Whether the grid and the origin axes show: the model's switches, or inside a view on
+    /// a sheet, the ones for that.
+    pub(crate) fn grid_and_axes(&self) -> (bool, bool) {
+        if self.in_view() {
+            (self.view_grid, self.view_axes)
+        } else {
+            (self.show_grid, self.show_axes)
+        }
     }
 
     /// Whether a view on a sheet is entered.
@@ -291,7 +310,7 @@ impl DriftApp {
         }
     }
 
-    /// The canvas with a view entered: the page, dimmed, and the model canvas in the view's
+    /// The canvas with a view entered: the page, gone pale, and the model canvas in the view's
     /// frame. The wheel and the middle button move the paper, wherever the pointer is;
     /// inside the frame everything else is the model's; outside it a double-click leaves.
     pub(crate) fn entered_canvas(&mut self, ui: &mut egui::Ui) {
@@ -350,21 +369,27 @@ impl DriftApp {
 
         self.refresh_entered_page(ui, &painter, id, &sheet);
         self.paint_page(&painter, rect, sheet.size());
-        // (Darker in both themes: a white veil would leave white paper as it is.)
-        let veil = egui::Color32::from_black_alpha(if dark { 110 } else { 40 });
-        painter.rect_filled(rect, 0.0, veil);
+        // The paper stays white, and what is on it goes pale: the view that is worked in is
+        // what stands out, on the same page.
+        let page = egui::Rect::from_two_pos(
+            self.paper_to_preview(rect, DVec2::ZERO),
+            self.paper_to_preview(rect, sheet.size()),
+        );
+        painter.rect_filled(page, 0.0, egui::Color32::from_white_alpha(PALE));
 
         // The model canvas, clipped to the frame. A move, rotate or scale under way follows
         // the pointer over the whole canvas, and its confirming click lands anywhere.
         let response = if self.tool.is_modal() { &both } else { &inner };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         child.set_clip_rect(clip);
+        // (Drawn as on paper in either theme.)
+        *child.visuals_mut() = ui.ctx().style_of(egui::Theme::Light).visuals.clone();
         self.canvas_body(&mut child, Some(&*ui), rect, response, true);
 
         painter.rect_stroke(
             frame,
             0.0,
-            egui::Stroke::new(2.0, theme::accent(dark)),
+            egui::Stroke::new(1.0, theme::accent(dark)),
             egui::StrokeKind::Outside,
         );
         if self.finish_chip(ui.ctx(), rect, &placed) {
@@ -374,13 +399,13 @@ impl DriftApp {
         if self.tool.is_modal() {
             return;
         }
-        // A press on the dimmed page ends the text being typed, as one on the canvas does.
+        // A press on the pale page ends the text being typed, as one on the canvas does.
         if backdrop.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
         {
             self.finish_text();
         }
-        // Two clicks on the dimmed page leave; one does nothing, and nor does one that
+        // Two clicks on the pale page leave; one does nothing, and nor does one that
         // follows a click in the frame.
         if backdrop.clicked_by(egui::PointerButton::Primary) {
             let second = self.double_clicked(&backdrop)
@@ -449,7 +474,7 @@ impl DriftApp {
         preview.center = (shown.min + shown.max) * 0.5;
     }
 
-    /// The dimmed page is built again from the document once it has stood still for a
+    /// The pale page is built again from the document once it has stood still for a
     /// moment with no button down, so the sheet's other views show what was drawn.
     fn refresh_entered_page(
         &mut self,

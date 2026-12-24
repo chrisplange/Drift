@@ -1864,8 +1864,9 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub fn take(self) -> Vec<Recorded> {
-        self.items.into_inner()
+    /// What has been drawn since it was last asked.
+    pub fn take(&self) -> Vec<Recorded> {
+        self.items.take()
     }
 }
 
@@ -2081,23 +2082,7 @@ pub fn layout_dimension_own(
     let p = |id| doc.ref_point(id);
 
     let linear = |p1: Pos2, p2: Pos2| linear_shape(p1, p2, label, &style);
-    // The measured points in the sketch, and a direction square to the dimension line.
-    let measured: Option<([DVec2; 2], DVec2)> = match *c {
-        Constraint::Distance { a, b, .. } => p(a).zip(p(b)).map(|(a, b)| ([a, b], (b - a).perp())),
-        Constraint::PointLineDistance { point, line, .. } => {
-            p(point).and_then(|q| foot(doc, q, line).map(|f| ([q, f], (f - q).perp())))
-        }
-        Constraint::HorizontalDistance { a, b, .. } => {
-            p(a).zip(p(b)).map(|(a, b)| ([a, b], DVec2::Y))
-        }
-        Constraint::VerticalDistance { a, b, .. } => {
-            p(a).zip(p(b)).map(|(a, b)| ([a, b], DVec2::X))
-        }
-        Constraint::RadialGap { a, b, .. } => {
-            radial_gap_ends(doc, a, b, anchor + offset).map(|[w1, w2]| ([w1, w2], (w2 - w1).perp()))
-        }
-        _ => None,
-    };
+    let measured = measured_ends(doc, c, anchor + offset);
 
     let (shape, text_pos) = match *c {
         Constraint::Distance { a, b, .. } => linear(s(p(a)?), s(p(b)?)),
@@ -2216,6 +2201,33 @@ pub fn layout_dimension_own(
         own,
         space.world_per_paper,
     ))
+}
+
+/// The points a linear dimension measures between, in the sketch, and a direction square to its
+/// dimension line (`toward`: where its label is, which way a gap between circles is measured).
+pub(crate) fn measured_ends(
+    doc: &Document,
+    c: &Constraint,
+    toward: DVec2,
+) -> Option<([DVec2; 2], DVec2)> {
+    // Points, or lines standing for their midpoints.
+    let p = |id| doc.ref_point(id);
+    match *c {
+        Constraint::Distance { a, b, .. } => p(a).zip(p(b)).map(|(a, b)| ([a, b], (b - a).perp())),
+        Constraint::PointLineDistance { point, line, .. } => {
+            p(point).and_then(|q| foot(doc, q, line).map(|f| ([q, f], (f - q).perp())))
+        }
+        Constraint::HorizontalDistance { a, b, .. } => {
+            p(a).zip(p(b)).map(|(a, b)| ([a, b], DVec2::Y))
+        }
+        Constraint::VerticalDistance { a, b, .. } => {
+            p(a).zip(p(b)).map(|(a, b)| ([a, b], DVec2::X))
+        }
+        Constraint::RadialGap { a, b, .. } => {
+            radial_gap_ends(doc, a, b, toward).map(|[w1, w2]| ([w1, w2], (w2 - w1).perp()))
+        }
+        _ => None,
+    }
 }
 
 /// Where a gap between concentric circles `a` and `b` meets each, on the ray from their

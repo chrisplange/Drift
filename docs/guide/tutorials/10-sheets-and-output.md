@@ -805,14 +805,23 @@ DWG and DXF for AutoCAD 2018 keep the drawing as a drawing:
   colour and weight.
 - Text keeps every character as it is, in a text style per font (Drift's own fonts as Arial
   and Courier New, a system font by its name).
-- Dimensions and notes go out as the lines, arrows and text they are drawn with, on a layer
-  called **ANNOTATIONS**, so they no longer measure.
+- Dimensions are dimensions, on a layer called **ANNOTATIONS**: they look as they do in Drift,
+  and measure again as soon as they are edited. Prefix, suffix, text below, replaced text and
+  tolerances go with them. The drawing's style goes out as a dimension style called **Drift**,
+  and each named style that is used as one of its own name. What one dimension has otherwise is
+  a setting of its own over its style.
+- A dimension CAD can't hold, such as an angle between parallel lines, goes out as the lines
+  and text it is drawn with. The export says how many did.
+- Notes, levels and callouts go out as the lines, arrows and text they are drawn with, on the
+  same layer.
 - Everything is written in its stacking order, bottom first.
 
 DXF R12 has no ellipses, splines or hatches:
 
 - Ellipses and pen curves go out as polylines that stay within 0.01 mm of the curve.
 - Fills go out as solid triangles, and hatches as their lines.
+- Dimensions go out as the lines, arrows and text they are drawn with, so they no longer
+  measure.
 - Text keeps its accents and symbols (é, ½, m², “quotes”) as the escapes CAD programs read.
 - Colours are the nearest of AutoCAD's, and line weights are left out.
 - Blocks go out as blocks (BLOCK and INSERT).

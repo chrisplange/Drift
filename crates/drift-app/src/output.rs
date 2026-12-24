@@ -1126,6 +1126,8 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
     let colors = print_colors();
     // Laid out first, so dimensions on one line are drawn as one chain (#781).
     let mut dims: Vec<annotations::DimLayout> = Vec::new();
+    // The ends of those of offsets' distances, which are of no constraint.
+    let mut gaps: BTreeMap<usize, [DVec2; 2]> = BTreeMap::new();
     for (id, c) in doc.constraints() {
         // In a view of the drawing's on a sheet, by the rule the drawing has for it (as label
         // offsets from older files are read by); elsewhere (a model export, or the page a
@@ -1175,7 +1177,11 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             if s.leaves_out(doc, &pieces) {
                 continue;
             }
-            annotations::layout_gap(painter, doc, &gap, &space)
+            let layout = annotations::layout_gap(painter, doc, &gap, &space);
+            if layout.is_some() {
+                gaps.insert(dims.len(), [gap.from, gap.to]);
+            }
+            layout
         } else {
             None
         };
@@ -1190,8 +1196,22 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             }),
         )
     });
-    for layout in &dims {
+    let to_page = |p: Pos2| s.at(map.to_world(p));
+    let len = |v: f32| f64::from(v) / pt_per_world * s.k;
+    if s.cad {
+        d.dims.style = doc.draft_style();
+        d.dims.units = doc.units();
+    }
+    // (Each onto the page by itself, so CAD knows which of the items are its.)
+    for (k, layout) in dims.iter().enumerate() {
+        let from = d.items.len();
         annotations::paint_dimension(&recorder, layout, AnnotationState::Normal, &colors);
+        push_recorded(recorder.take(), &to_page, &len, s.clip, d);
+        if s.cad {
+            let items = from..d.items.len();
+            let dim = crate::cad_dims::dimension(doc, layout, gaps.get(&k).copied(), &space, items);
+            d.dims.push(dim);
+        }
     }
     for layout in notes::layout_annotations(painter, doc, &space) {
         let style =
@@ -1228,15 +1248,22 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
         {
             continue;
         }
+        let from = d.items.len();
         notes::paint_annotation(&recorder, &layout, AnnotationState::Normal, &colors, &style);
+        push_recorded(recorder.take(), &to_page, &len, s.clip, d);
+        if s.cad
+            && let Some(drift_core::Annotation::Ordinate { .. }) = doc.annotation(layout.id)
+        {
+            let items = from..d.items.len();
+            d.dims
+                .push(crate::cad_dims::ordinate(doc, &layout, &space, items));
+        }
     }
     if s.opening_marks {
         let marks = opening_marks(ed, painter, s, &space);
         notes::paint_marks(&recorder, &marks, colors.normal, colors.text_background);
+        push_recorded(recorder.take(), &to_page, &len, s.clip, d);
     }
-    let to_page = |p: Pos2| s.at(map.to_world(p));
-    let len = |v: f32| f64::from(v) / pt_per_world * s.k;
-    push_recorded(recorder.take(), &to_page, &len, s.clip, d);
     d.layer(LayerInfo {
         name: ANNOTATION_LAYER.into(),
         color: Pen::BLACK,
@@ -1800,19 +1827,47 @@ pub fn cad_file(
     painter: &egui::Painter,
     format: CadFormat,
 ) -> Result<Vec<u8>, String> {
+    cad_file_noting(ed, patterns, painter, format).map(|(bytes, _)| bytes)
+}
+
+/// [`cad_file`], and what to say of what didn't go into it as it is in the drawing.
+pub fn cad_file_noting(
+    ed: &mut Editor,
+    patterns: &PatternLibrary,
+    painter: &egui::Painter,
+    format: CadFormat,
+) -> Result<(Vec<u8>, Option<String>), String> {
     let units = drift_io::dxf::DxfUnits::of(&ed.doc.units());
     match format {
         CadFormat::DxfR12 => {
             let d = model_drawing(ed, patterns, painter);
-            Ok(drift_io::dxf::write(&d, units).into_bytes())
+            Ok((drift_io::dxf::write(&d, units).into_bytes(), None))
         }
         #[cfg(feature = "dwg")]
-        CadFormat::Dwg => drift_io::cad::write_dwg(&cad_drawing(ed, patterns, painter), units),
-        #[cfg(feature = "dwg")]
-        CadFormat::Dxf => drift_io::cad::write_dxf(&cad_drawing(ed, patterns, painter), units),
+        CadFormat::Dwg | CadFormat::Dxf => {
+            let d = cad_drawing(ed, patterns, painter);
+            let bytes = if format == CadFormat::Dwg {
+                drift_io::cad::write_dwg(&d, units)
+            } else {
+                drift_io::cad::write_dxf(&d, units)
+            }?;
+            Ok((bytes, drawn_note(d.dims.drawn)))
+        }
         #[cfg(not(feature = "dwg"))]
         _ => Err("this build of Drift writes DXF R12 only".into()),
     }
+}
+
+/// What to say of `n` dimensions that CAD has nothing to hold.
+#[cfg(feature = "dwg")]
+fn drawn_note(n: usize) -> Option<String> {
+    Some(match n {
+        0 => return None,
+        1 => "1 dimension went out as lines and text: CAD can't hold it as a dimension".into(),
+        n => {
+            format!("{n} dimensions went out as lines and text: CAD can't hold them as dimensions")
+        }
+    })
 }
 
 /// Model space at full size for CAD (DWG and DXF R2018), as [`model_drawing`] for DXF R12

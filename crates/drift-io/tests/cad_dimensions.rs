@@ -1,0 +1,498 @@
+//! DWG and DXF R2018 export: dimensions as DIMENSION entities (#871), one of each kind, read
+//! back with what they measure, say and look like.
+#![cfg(feature = "dwg")]
+
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_3};
+
+use acadrust::entities::Dimension as Cad;
+use acadrust::xdata::XDataValue;
+use acadrust::{CadDocument, DwgReader, DxfReader, EntityType};
+use drift_core::{
+    AngleFormat, ArrowStyle, DVec2, DimNote, DraftStyle, LengthFormat, Tolerance, Units,
+};
+use drift_draft::dims::{Dimension, Measures, TextPlace};
+use drift_draft::page::{Align, Drawing, Pen};
+use drift_io::cad::{write_dwg, write_dxf};
+use drift_io::dxf::DxfUnits;
+
+const LAYER: &str = "ANNOTATIONS";
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+
+fn dimension(what: Measures) -> Dimension {
+    Dimension {
+        items: 0..0,
+        what,
+        text: v(10.0, 20.0),
+        place: TextPlace::Middle,
+        note: DimNote::default(),
+        lead: "",
+        sign: "",
+        driven: false,
+        named: None,
+        style: DraftStyle::default(),
+    }
+}
+
+/// A drawing of `dims`, each drawn as a line and a word, between two lines of its own.
+fn drawing(style: DraftStyle, units: Units, dims: Vec<Dimension>) -> Drawing {
+    let mut d = Drawing::new(v(1000.0, 1000.0));
+    d.dims.style = style;
+    d.dims.units = units;
+    let pen = Pen::new(0.18);
+    d.line("Walls", pen, v(0.0, 0.0), v(500.0, 0.0));
+    for (k, mut dim) in dims.into_iter().enumerate() {
+        let from = d.items.len();
+        let y = 100.0 * k as f64;
+        d.line(LAYER, pen, v(0.0, y), v(100.0, y));
+        d.text(LAYER, pen, v(50.0, y), 3.5, Align::Left, format!("D{k}"));
+        dim.items = from..d.items.len();
+        d.dims.push(Some(dim));
+    }
+    d.line("Walls", pen, v(0.0, 900.0), v(500.0, 900.0));
+    d
+}
+
+/// Written both ways and read back.
+fn both(d: &Drawing, units: DxfUnits) -> [CadDocument; 2] {
+    let dwg = write_dwg(d, units).unwrap();
+    let dxf = write_dxf(d, units).unwrap();
+    [
+        DwgReader::from_stream(std::io::Cursor::new(dwg))
+            .read()
+            .unwrap(),
+        DxfReader::from_reader(std::io::Cursor::new(dxf))
+            .unwrap()
+            .read()
+            .unwrap(),
+    ]
+}
+
+fn dimensions(doc: &CadDocument) -> Vec<Cad> {
+    let model = doc.header.model_space_block_handle;
+    doc.entities()
+        .filter(|e| e.common().owner_handle == model)
+        .filter_map(|e| match e {
+            EntityType::Dimension(d) => Some((**d).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A dimension's own settings over its style, by code.
+fn own(d: &Cad) -> Vec<(i16, XDataValue)> {
+    let Some(record) = d.base().common.extended_data.get_record("ACAD") else {
+        return Vec::new();
+    };
+    assert_eq!(record.values[0], XDataValue::String("DSTYLE".into()));
+    let inner = &record.values[2..record.values.len() - 1];
+    inner
+        .chunks_exact(2)
+        .map(|p| match &p[0] {
+            XDataValue::Integer16(code) => (*code, p[1].clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn kinds() -> Vec<(Measures, f64)> {
+    let (o, ray) = (DVec2::ZERO, DVec2::from_angle(FRAC_PI_3) * 100.0);
+    vec![
+        (
+            Measures::Linear {
+                from: o,
+                to: v(300.0, 40.0),
+                line: v(300.0, 80.0),
+                turn: Some(0.0),
+            },
+            300.0,
+        ),
+        (
+            Measures::Linear {
+                from: o,
+                to: v(300.0, 40.0),
+                line: v(350.0, 40.0),
+                turn: Some(FRAC_PI_2),
+            },
+            40.0,
+        ),
+        (
+            Measures::Linear {
+                from: o,
+                to: v(30.0, 40.0),
+                line: v(22.0, 46.0),
+                turn: None,
+            },
+            50.0,
+        ),
+        (
+            Measures::Radius {
+                center: v(100.0, 100.0),
+                on: v(100.0, 125.0),
+            },
+            25.0,
+        ),
+        (
+            Measures::Diameter {
+                ends: [v(75.0, 100.0), v(125.0, 100.0)],
+            },
+            50.0,
+        ),
+        (
+            Measures::Angle {
+                a: [o, v(100.0, 0.0)],
+                b: [o, ray],
+                arc: v(40.0, 20.0),
+            },
+            FRAC_PI_3,
+        ),
+        (
+            Measures::Ordinate {
+                origin: o,
+                point: v(120.0, 60.0),
+                end: v(120.0, -30.0),
+                x: true,
+            },
+            120.0,
+        ),
+        (
+            Measures::Ordinate {
+                origin: o,
+                point: v(120.0, 60.0),
+                end: v(-30.0, 60.0),
+                x: false,
+            },
+            60.0,
+        ),
+    ]
+}
+
+#[test]
+fn one_of_each_kind_is_a_dimension() {
+    let dims = kinds().into_iter().map(|(w, _)| dimension(w)).collect();
+    let d = drawing(DraftStyle::default(), Units::default(), dims);
+    let inches = DxfUnits::of(&Units::architectural());
+    for units in [DxfUnits::MM, inches] {
+        for doc in both(&d, units) {
+            let back = dimensions(&doc);
+            assert_eq!(back.len(), kinds().len());
+            for (k, (dim, (what, value))) in back.iter().zip(kinds()).enumerate() {
+                let base = dim.base();
+                let angle = matches!(what, Measures::Angle { .. });
+                let want = if angle {
+                    value
+                } else {
+                    value / units.mm_per_unit
+                };
+                assert!(near(base.actual_measurement, want), "{k}: {base:?}");
+                // What a program measures itself, from the points.
+                let measured = match dim {
+                    Cad::Linear(d) => d.measurement(),
+                    Cad::Aligned(d) => d.measurement(),
+                    Cad::Radius(d) => d.measurement(),
+                    Cad::Diameter(d) => d.measurement(),
+                    Cad::Angular2Ln(d) => d.measurement_radians(),
+                    Cad::Ordinate(d) => d.measurement(),
+                    other => panic!("{k}: {other:?}"),
+                };
+                assert!(near(measured, want), "{k}: {measured} for {want}");
+                assert_eq!(base.text_override().unwrap_or(""), "", "the value alone");
+                assert_eq!(base.style_name, "Drift");
+                assert_eq!(base.common.layer, LAYER);
+                assert!(!base.text_user_positioned);
+                // Its own block of what it is drawn with (a DWG's reader numbers them).
+                assert!(base.block_name.starts_with("*D"), "{}", base.block_name);
+                let block = doc.block_records.get(&base.block_name).expect("its block");
+                let drawn: Vec<_> = block
+                    .entity_handles
+                    .iter()
+                    .filter_map(|h| doc.get_entity(*h))
+                    .filter(|e| matches!(e, EntityType::Line(_) | EntityType::Text(_)))
+                    .collect();
+                assert!(
+                    matches!(drawn[..], [EntityType::Line(_), EntityType::Text(t)]
+                        if t.value == format!("D{k}")),
+                    "{drawn:?}"
+                );
+            }
+            // The kinds, each a kind of its own.
+            assert!(matches!(
+                back[..],
+                [
+                    Cad::Linear(_),
+                    Cad::Linear(_),
+                    Cad::Aligned(_),
+                    Cad::Radius(_),
+                    Cad::Diameter(_),
+                    Cad::Angular2Ln(_),
+                    Cad::Ordinate(_),
+                    Cad::Ordinate(_),
+                ]
+            ));
+            // Nothing of them is left loose in the model, nor is anything else lost.
+            let model = doc.header.model_space_block_handle;
+            let loose = doc
+                .entities()
+                .filter(|e| e.common().owner_handle == model)
+                .filter(|e| matches!(e, EntityType::Line(_) | EntityType::Text(_)))
+                .count();
+            assert_eq!(loose, 2, "the drawing's own two lines");
+        }
+    }
+}
+
+/// The dimension style: sizes on paper, at the drawing's scale, in the file's units.
+#[test]
+fn the_style_is_the_drawings() {
+    let style = DraftStyle {
+        scale: 50.0,
+        arrow: ArrowStyle::Tick,
+        trailing_zeros: true,
+        alt_units: Some(LengthFormat::Architectural),
+        ..DraftStyle::iso()
+    };
+    let units = Units {
+        decimals: 1,
+        ..Units::metric()
+    };
+    let one = |style| Dimension {
+        style,
+        ..dimension(kinds()[0].0)
+    };
+    for doc in both(
+        &drawing(style, units, vec![one(style)]),
+        DxfUnits::of(&units),
+    ) {
+        let s = doc.dim_styles.get("Drift").expect("the style");
+        assert!(near(s.dimscale, 50.0) && near(s.dimtxt, 3.5) && near(s.dimasz, 2.5));
+        assert!(near(s.dimexo, 0.8) && near(s.dimexe, 2.0));
+        assert_eq!((s.dimtad, s.dimtih, s.dimtoh), (1, false, false));
+        assert_eq!((s.dimlunit, s.dimdec, s.dimzin), (2, 1, 0));
+        assert!(near(s.dimlfac, 1.0));
+        assert!(s.dimalt && near(s.dimaltf, 1.0 / 25.4), "{}", s.dimaltf);
+        assert_eq!(s.dimaltu, 6);
+        let tick = doc.block_records.get("_Oblique").expect("its head");
+        assert_eq!([s.dimblk1, s.dimblk2], [tick.handle; 2]);
+        // New dimensions are drawn the same.
+        assert_eq!(doc.header.current_dimstyle_name, "Drift");
+        assert!(near(doc.header.dim_scale, 50.0) && near(doc.header.dim_text_height, 3.5));
+        assert!(own(&dimensions(&doc)[0]).is_empty(), "nothing of its own");
+    }
+    // In inches, feet and inches.
+    let units = Units::architectural();
+    let asme = DraftStyle::asme();
+    for doc in both(&drawing(asme, units, vec![one(asme)]), DxfUnits::of(&units)) {
+        let s = doc.dim_styles.get("Drift").unwrap();
+        assert!(near(s.dimtxt, 0.125), "{}", s.dimtxt);
+        assert_eq!((s.dimlunit, s.dimdec, s.dimzin, s.dimfrac), (4, 4, 3, 2));
+        assert_eq!((s.dimtad, s.dimtih, s.dimtoh), (0, true, true));
+    }
+}
+
+#[test]
+fn what_is_round_the_value_goes_with_it() {
+    let of = |note: DimNote| Dimension {
+        note,
+        ..dimension(kinds()[0].0)
+    };
+    let note = DimNote::default;
+    let cases = vec![
+        (
+            of(DimNote {
+                prefix: "4×".into(),
+                suffix: "TYP {A}".into(),
+                ..note()
+            }),
+            "4× <> TYP \\{A\\}",
+        ),
+        (
+            of(DimNote {
+                below: "TO FACE".into(),
+                ..note()
+            }),
+            "<>\\XTO FACE",
+        ),
+        (
+            of(DimNote {
+                text: "EQ".into(),
+                tolerance: Tolerance::Symmetric(1.0),
+                ..note()
+            }),
+            "EQ",
+        ),
+        (
+            Dimension {
+                driven: true,
+                sign: "~",
+                ..of(note())
+            },
+            "(~<>)",
+        ),
+        (
+            of(DimNote {
+                tolerance: Tolerance::Fit("H7".into()),
+                ..note()
+            }),
+            "<> H7",
+        ),
+        (
+            Dimension {
+                lead: "Σ",
+                ..of(note())
+            },
+            "Σ<>",
+        ),
+    ];
+    let (dims, want): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
+    let d = drawing(DraftStyle::default(), Units::default(), dims);
+    for doc in both(&d, DxfUnits::MM) {
+        let said: Vec<String> = dimensions(&doc)
+            .iter()
+            .map(|d| d.base().text_override().unwrap_or("").to_owned())
+            .collect();
+        assert_eq!(said, want);
+        assert!(own(&dimensions(&doc)[2]).is_empty(), "EQ has no tolerance");
+    }
+}
+
+#[test]
+fn a_tolerance_is_the_dimensions_own() {
+    let with = |k: usize, tolerance| Dimension {
+        note: DimNote {
+            tolerance,
+            ..DimNote::default()
+        },
+        ..dimension(kinds()[k].0)
+    };
+    // In cm, to two places: tolerances are in what the value is shown in.
+    let units = Units {
+        length: LengthFormat::Centimetre,
+        decimals: 2,
+        ..Units::metric()
+    };
+    let dims = vec![
+        with(0, Tolerance::Symmetric(1.0)),
+        with(
+            0,
+            Tolerance::Deviation {
+                upper: 1.0,
+                lower: 0.25,
+            },
+        ),
+        with(
+            0,
+            Tolerance::Limits {
+                upper: 1.0,
+                lower: 0.5,
+            },
+        ),
+        with(5, Tolerance::Symmetric(0.5)),
+    ];
+    let d = drawing(DraftStyle::default(), units, dims);
+    for doc in both(&d, DxfUnits::of(&units)) {
+        let back = dimensions(&doc);
+        let has = |k: usize, code: i16| {
+            own(&back[k])
+                .into_iter()
+                .find(|(c, _)| *c == code)
+                .map(|(_, v)| v)
+        };
+        let real = |k, code| match has(k, code) {
+            Some(XDataValue::Real(v)) => (v * 1e9).round() / 1e9,
+            other => panic!("{k} {code}: {other:?}"),
+        };
+        let on = Some(XDataValue::Integer16(1));
+        // DIMTOL 71, DIMLIM 72, DIMTP 47, DIMTM 48, DIMTDEC 272.
+        assert_eq!((has(0, 71), has(0, 72)), (on.clone(), None));
+        assert_eq!((real(0, 47), real(0, 48)), (0.1, 0.1));
+        assert_eq!((real(1, 47), real(1, 48)), (0.1, 0.025));
+        assert_eq!(has(1, 272), Some(XDataValue::Integer16(3)), "all of 0.025");
+        assert_eq!((has(2, 71), has(2, 72)), (None, on.clone()));
+        assert_eq!((has(3, 71), real(3, 47)), (on.clone(), 0.5), "in degrees");
+    }
+}
+
+/// A named style is one of its own name; what a dimension has besides is its own.
+#[test]
+fn named_styles_and_own_settings() {
+    let drawing_style = DraftStyle::default();
+    let named = DraftStyle {
+        text_height: 5.0,
+        ..drawing_style
+    };
+    let dims = vec![
+        Dimension {
+            named: Some(("Big: text".into(), named)),
+            style: named,
+            ..dimension(kinds()[0].0)
+        },
+        Dimension {
+            named: Some(("Big: text".into(), named)),
+            style: DraftStyle {
+                arrow: ArrowStyle::Dot,
+                arrow_far: Some(ArrowStyle::Closed),
+                ..named
+            },
+            place: TextPlace::Off { leader: false },
+            ..dimension(kinds()[0].0)
+        },
+        Dimension {
+            style: DraftStyle {
+                angles: AngleFormat::Dms,
+                ..drawing_style
+            },
+            ..dimension(kinds()[5].0)
+        },
+    ];
+    let d = drawing(drawing_style, Units::default(), dims);
+    for doc in both(&d, DxfUnits::MM) {
+        let back = dimensions(&doc);
+        assert_eq!(back[0].base().style_name, "Big_ text");
+        assert!(near(doc.dim_styles.get("Big_ text").unwrap().dimtxt, 5.0));
+        assert!(own(&back[0]).is_empty());
+        let codes = |k: usize| {
+            own(&back[k])
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect::<Vec<_>>()
+        };
+        // DIMTMOVE and the first head; the second is the style's closed one.
+        assert_eq!(codes(1), [279, 343]);
+        assert!(back[1].base().text_user_positioned);
+        // Level text (DIMTIH, DIMTOH, DIMTAD), and degrees, minutes and seconds.
+        assert_eq!(codes(2), [73, 74, 77, 79, 179, 275]);
+    }
+}
+
+/// What CAD has nothing to hold isn't a dimension: it stays as it is drawn.
+#[test]
+fn what_measures_nothing_is_only_drawn() {
+    let flat = Measures::Angle {
+        a: [v(0.0, 0.0), v(10.0, 0.0)],
+        b: [v(0.0, 5.0), v(10.0, 5.0)],
+        arc: v(5.0, 2.0),
+    };
+    let nowhere = Measures::Linear {
+        from: v(1.0, 1.0),
+        to: v(1.0, 1.0),
+        line: v(1.0, 5.0),
+        turn: None,
+    };
+    let dims = vec![dimension(flat), dimension(nowhere), dimension(kinds()[0].0)];
+    let d = drawing(DraftStyle::default(), Units::default(), dims);
+    assert_eq!((d.dims.list.len(), d.dims.drawn), (1, 2));
+    for doc in both(&d, DxfUnits::MM) {
+        assert_eq!(dimensions(&doc).len(), 1);
+        let texts = doc
+            .entities()
+            .filter(|e| matches!(e, EntityType::Text(_)))
+            .count();
+        assert_eq!(texts, 3);
+    }
+}

@@ -6,12 +6,14 @@
 //! of joined ones as one), fills and hatches stay areas (HATCH, solid or with the pattern's
 //! own line families, so any reader draws them exactly), text is TEXT in a style per font,
 //! and blocks are BLOCK and INSERT. Layers keep their names, true colours, line types and
-//! weights; items say only what differs from their layer. Dimensions and notes come as
-//! the lines, fills and text they are drawn with.
+//! weights; items say only what differs from their layer. Dimensions are DIMENSION entities
+//! (see [`dims`]); notes come as the lines, fills and text they are drawn with.
 //!
 //! [`CadWriter`] adds one kind of thing at a time (layers, line types, text styles, blocks,
 //! entities), so other objects (walls, later) can add their own entities to the same
 //! document before it is written.
+
+pub mod dims;
 
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -120,6 +122,8 @@ pub struct CadWriter {
     block_names: BTreeMap<String, String>,
     /// Text style by font (`None`: the drawing's font).
     styles: Vec<(Option<TextFont>, String)>,
+    /// How many dimensions there are so far.
+    dimensions: usize,
 }
 
 impl CadWriter {
@@ -136,6 +140,7 @@ impl CadWriter {
             layers: LayerTable::new(cad_name, numbered),
             block_names: BTreeMap::new(),
             styles: Vec::new(),
+            dimensions: 0,
         };
         w.line_types();
         w
@@ -203,7 +208,7 @@ impl CadWriter {
             self.add_block(block);
         }
         let owner = self.doc.header.model_space_block_handle;
-        self.add_items(&d.items, owner);
+        self.add_model(&d.items, &d.dims, units.mm_per_unit, owner);
     }
 
     /// The drawing's layers, then any others its items use (in their first item's look).
@@ -284,15 +289,19 @@ impl CadWriter {
     fn add_block(&mut self, block: &BlockDef) {
         let name = Self::unique(&block.name, &self.block_names);
         self.block_names.insert(block.name.clone(), name.clone());
-        let mut record = BlockRecord::new(name);
+        if let Some(handle) = self.block_record(BlockRecord::new(name)) {
+            self.add_items(&block.items, handle);
+        }
+    }
+
+    /// Add an empty block (`None` where there is one of its name).
+    fn block_record(&mut self, mut record: BlockRecord) -> Option<Handle> {
         let handle = self.doc.allocate_handle();
         record.handle = handle;
         record.block_entity_handle = self.doc.allocate_handle();
         record.block_end_handle = self.doc.allocate_handle();
-        if self.doc.block_records.add(record).is_err() {
-            return;
-        }
-        self.add_items(&block.items, handle);
+        self.doc.block_records.add(record).ok()?;
+        Some(handle)
     }
 
     /// Entities for `items`, owned by the block record `owner` (model space or a block).
@@ -332,10 +341,11 @@ impl CadWriter {
                 line_type: LineType::Continuous,
             },
         );
-        // In a block, everything is said: what an item takes from its copy is "by block",
-        // the rest its own ("by layer" there would be layer 0's look for the copy's).
+        // On layer 0 in a block, everything is said: what an item takes from its copy is "by
+        // block", the rest its own ("by layer" there would be layer 0's look for the copy's).
         let in_block = owner != self.doc.header.model_space_block_handle;
-        let look = self.layers.looks.get(&layer).copied().filter(|_| !in_block);
+        let look = self.layers.looks.get(&layer).copied();
+        let look = look.filter(|_| !in_block || layer != "0");
         let by_block = item.pen.by_block;
         let c = entity.common_mut();
         c.owner_handle = owner;
@@ -574,6 +584,17 @@ fn outer_flag(outer: bool) -> BoundaryPathFlags {
     let mut f = BoundaryPathFlags::new();
     f.set_external(outer);
     f
+}
+
+/// A solid HATCH of one closed ring.
+fn solid_ring(ring: Vec<Vector2>) -> Hatch {
+    let mut hatch = Hatch::solid();
+    let mut path = BoundaryPath::with_flags(outer_flag(true));
+    path.add_edge(acadrust::entities::BoundaryEdge::Polyline(
+        PolylineEdge::new(ring, true),
+    ));
+    hatch.add_path(path);
+    hatch
 }
 
 /// A loop as a closed polyline with bulges (arcs over a half turn are split, so no bulge

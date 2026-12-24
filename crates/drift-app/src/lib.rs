@@ -18,6 +18,7 @@ mod anno_crowding;
 mod anno_scale_tests;
 mod annotations;
 mod app;
+mod cad_dims;
 mod canvas;
 mod colour;
 mod commands;
@@ -926,6 +927,8 @@ pub struct DriftApp {
     png_sketch_style: agent::sketch::SketchStyle,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
+    /// What to say of the export being written, once it is.
+    export_note: Option<String>,
     cad_format: output::CadFormat,
     /// Export PDF and Print with no sheets ask how to place the drawing (#245): the prompt,
     /// while open.
@@ -1192,6 +1195,7 @@ impl DriftApp {
             cad_dialog: false,
             cad_format: Default::default(),
             pdf_place_dialog: None,
+            export_note: None,
             show_view_crops: true,
             sheet_paper: Default::default(),
             show_hidden_annotations: false,

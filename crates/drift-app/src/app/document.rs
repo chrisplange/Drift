@@ -1142,7 +1142,11 @@ impl DriftApp {
                     }
                 }
                 FileEvent::Exported { name } => {
-                    self.set_status(format!("Exported {name}"), false, now);
+                    let said = match self.export_note.take() {
+                        Some(note) => format!("Exported {name}. {note}"),
+                        None => format!("Exported {name}"),
+                    };
+                    self.set_status(said, false, now);
                     #[cfg(not(target_arch = "wasm32"))]
                     self.block_folders.rescan();
                 }
@@ -1194,6 +1198,7 @@ impl DriftApp {
             self.remember(p.clone());
         }
         self.open_drawing(o.doc, o.name, o.path, o.meta, true);
+                    self.export_note = None;
         // What opening it had to change is said after what the file lost, not in its place.
         // (`status_next` is set where an old drawing takes Drift's rules.)
         let info = self.drawing.editor.out.info.take();
@@ -1203,6 +1208,7 @@ impl DriftApp {
             let all: Vec<String> = lost.into_iter().chain(more).collect();
             self.status_next = Some(all.join(" · "));
         }
+                    self.export_note = None;
     }
 
     /// Add the patterns in a `.pat` file to the document (replacing same-named ones).

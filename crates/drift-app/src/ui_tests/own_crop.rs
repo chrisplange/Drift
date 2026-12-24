@@ -122,3 +122,24 @@ fn an_own_crop_goes_with_the_view_it_is_of() {
     let port = &doc.sheet(p.sheet).unwrap().viewports[0];
     assert_eq!((port.view, port.framing), (copy, None));
 }
+
+/// Duplicate with contents puts its copy clear of a placement's own crop, however wide.
+#[test]
+fn a_copy_of_a_view_is_out_of_every_own_crop() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut own = {
+        let doc = &ed.doc;
+        doc.placed_views(doc.sheet(p.sheet).unwrap()).remove(0)
+    };
+    own.own = true;
+    own.frame.size.x = 900.0;
+    ed.doc.begin();
+    ed.doc.set_placed_view(p.sheet, 0, &own);
+    ed.commit("Own crop");
+    let made = ed.duplicate_view(p.view, None).expect("a copy");
+    let shown = own.crop();
+    assert!(ed.doc.view(made.view).unwrap().crop().min.x > shown.max.x);
+}

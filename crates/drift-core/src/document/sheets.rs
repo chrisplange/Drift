@@ -898,6 +898,7 @@ impl Document {
         };
         let view_id = port.view;
         let was = port.framing;
+        let made_round = placed.is_round() && !view.is_round();
         placed.apply(&mut view, port);
         let annotation = self.draft_style().scale;
         if let (Some(was), Some(now)) = (was, &mut port.framing) {
@@ -907,6 +908,29 @@ impl Document {
         // know framings carries each one with its own viewport.)
         if was.is_none() && placed.own {
             sheet.keep_view_numbers();
+        }
+        // A detail made round is as wide as it was long wherever it is, whichever placement
+        // it was done through.
+        let widened = |s: DVec2| DVec2::splat(s.max_element());
+        let widen = |sheet: &mut Sheet| {
+            for p in sheet.viewports.iter_mut().filter(|p| p.view == view_id) {
+                p.framing = p.framing.map(|f| crate::Framing {
+                    size: widened(f.size),
+                    ..f
+                });
+            }
+        };
+        if made_round {
+            view.size = widened(view.size);
+            widen(&mut sheet);
+            for other in self.sheets_showing(view_id) {
+                if other != id
+                    && let Some(mut s) = self.sheets.get(&other).cloned()
+                {
+                    widen(&mut s);
+                    self.set_sheet(other, s);
+                }
+            }
         }
         // A number typed for it, if the sheet has it free (one that isn't is left as it was).
         if !placed.number.trim().is_empty()

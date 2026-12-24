@@ -1977,3 +1977,37 @@ fn what_refers_to_a_view_is_seen_in_each_placements_own_crop() {
     };
     assert_eq!([outlines(&doc, a), outlines(&doc, b)], [0, 1]);
 }
+
+/// A detail made round is as wide as its rectangle was long on every sheet, whether a
+/// placement has a crop of its own or not, and whichever it was done through.
+#[test]
+fn a_detail_made_round_is_widened_in_every_crop() {
+    use crate::{Detail, DetailShape};
+    for through in [0, 1] {
+        let (mut doc, plan, sheets) = plan_on_two_sheets();
+        let mut view = doc.view(plan).unwrap().clone();
+        view.detail = Some(Detail {
+            parent: None,
+            label: "A".into(),
+            shape: DetailShape::Rectangle,
+            angle: 0.0,
+        });
+        doc.set_view(plan, view);
+        let mut own = placed_at(&doc, sheets[0], 0);
+        own.own = true;
+        own.frame.size = DVec2::new(8.0, 4.0);
+        doc.set_placed_view(sheets[0], 0, &own);
+        // As the Inspector does it.
+        let mut round = placed_at(&doc, sheets[through], 0);
+        round.detail.as_mut().unwrap().shape = DetailShape::Circle;
+        round.frame.size = DVec2::splat(round.frame.size.max_element());
+        doc.set_placed_view(sheets[through], 0, &round);
+        assert_eq!(doc.view(plan).unwrap().size, DVec2::splat(1000.0));
+        let sizes = sheets.map(|s| placed_at(&doc, s, 0).crop().size());
+        assert_eq!(
+            sizes,
+            [DVec2::splat(400.0), DVec2::splat(1000.0)],
+            "{through}"
+        );
+    }
+}

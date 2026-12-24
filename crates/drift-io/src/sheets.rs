@@ -1510,7 +1510,7 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                     if !framing.holds() {
                         return Err(bad("framing"));
                     }
-                    Some(framing).filter(|_| f.view == p.view)
+                    (f.view == p.view).then_some(framing)
                 }
                 None => None,
             };

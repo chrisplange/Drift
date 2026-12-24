@@ -148,6 +148,12 @@ impl Editor {
         for (_, v) in self.doc.views() {
             b = b.union(v.crop());
         }
+        // (And what placements with a crop of their own show.)
+        for port in self.doc.sheets().flat_map(|(_, s)| &s.viewports) {
+            if let Some(v) = self.doc.framed(port) {
+                b = b.union(v.crop());
+            }
+        }
         b
     }
 

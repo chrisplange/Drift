@@ -170,15 +170,15 @@ impl Canvas {
             .draw_pixmap(0, 0, picture.as_ref(), &paint, t, None);
     }
 
-    /// Whether any of a primitive could show in it, however far a hand strays.
-    fn sees(&self, prim: &Prim, sketch: Option<SketchStyle>) -> bool {
-        let mut b = drift_draft::page::prim_bounds(prim);
+    /// Whether any of an item could show in it, however far a hand strays.
+    fn sees(&self, it: &drift_draft::page::Item, sketch: Option<SketchStyle>) -> bool {
+        let mut b = it.bounds();
         if b.is_empty() {
             return true;
         }
         if let Prim::Text {
             at, height, text, ..
-        } = prim
+        } = &it.prim
         {
             // (Its box is a level line's: turned, or of several lines, it goes further.)
             let lines = text.lines().count() as f64;
@@ -612,7 +612,7 @@ fn draw(
         .position(|it| matches!(it.prim, Prim::Fill { mask: true, .. }))
         .unwrap_or(d.items.len());
     let seen: Vec<bool> = (d.items.iter())
-        .map(|it| !canvas.part || canvas.sees(&it.prim, sketch))
+        .map(|it| !canvas.part || canvas.sees(it, sketch))
         .collect();
     for (it, _) in (d.items[..first_mask].iter().zip(&seen)).filter(|(_, seen)| **seen) {
         if let Prim::Fill { rings, .. } = &it.prim {

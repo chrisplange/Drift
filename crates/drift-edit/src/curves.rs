@@ -81,8 +81,14 @@ impl Editor {
 
     /// Handles not showing (they're neither drawn nor picked).
     pub fn hidden_handles(&self) -> BTreeSet<EntityId> {
+        self.hidden_handles_in()
+    }
+
+    /// [`hidden_handles`](Self::hidden_handles) in the set the caller wants: hashed to look
+    /// up every entity in, which also saves sorting them.
+    pub(crate) fn hidden_handles_in<S: FromIterator<EntityId> + Extend<EntityId>>(&self) -> S {
         let shown = self.curves_showing_handles();
-        let mut hidden: BTreeSet<EntityId> = self
+        let mut hidden: S = self
             .handle_owners()
             .iter()
             .filter(|(_, (curve, _))| !shown.contains(curve))

@@ -10,7 +10,7 @@ use crate::primitives::distance;
 /// frame in a drag of a big drawing, and SipHash's guard against chosen keys is no use for
 /// ids the document hands out. (Fx's multiply, as rustc's own maps use.)
 #[derive(Clone, Copy, Default)]
-struct IdHasher(u64);
+pub struct IdHasher(u64);
 
 impl std::hash::Hasher for IdHasher {
     fn finish(&self) -> u64 {
@@ -32,8 +32,9 @@ impl std::hash::Hasher for IdHasher {
     }
 }
 
-type IdMap<V> = HashMap<EntityId, V, std::hash::BuildHasherDefault<IdHasher>>;
-type IdSet = HashSet<EntityId, std::hash::BuildHasherDefault<IdHasher>>;
+pub type IdMap<V> = HashMap<EntityId, V, std::hash::BuildHasherDefault<IdHasher>>;
+/// Entity ids looked up often: once per entity of the drawing, say (see [`IdHasher`]).
+pub type IdSet = HashSet<EntityId, std::hash::BuildHasherDefault<IdHasher>>;
 
 /// How a point entity is used by the curves around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

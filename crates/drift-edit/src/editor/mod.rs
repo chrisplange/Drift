@@ -9,7 +9,7 @@ use drift_core::{
     History, Kind, LineKind, MeasurementId, Shape, SketchItem, Units, Variable, VariableId,
     Variant, VariantId, dimension_kind,
 };
-use drift_geom::{PointRole, SceneIndex, Snap};
+use drift_geom::{IdSet, PointRole, SceneIndex, Snap};
 use drift_solver::{Definition, Param, SolveOptions, SolveReport};
 
 #[allow(

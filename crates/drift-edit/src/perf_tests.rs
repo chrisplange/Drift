@@ -1776,14 +1776,12 @@ fn perf_items_and_copy_hover() {
     assert_eq!(ed.instance_at(v(1200.0, 1200.0), 1.0), None);
 
     println!(
-        "  budgets: items 3.3 ms, on 12 layers 4.5 ms, with 1,000 picked 4.2 ms (medians), \
+        "  budgets: items 3 ms, on 12 layers 4.5 ms, with 1,000 picked 4 ms (medians), \
          handles 0.3 ms, copy hover 0.5 ms"
     );
-    // The items budgets: p90 of 8 alternated rounds, 2026-10-30, main and branch alike; the
-    // item loop (25k entities, ~100 ns each) is its own task.
-    assert!(items.2 < 3.3, "sketch items {:.2} ms (median)", items.2);
+    assert!(items.2 < 3.0, "sketch items {:.2} ms (median)", items.2);
     assert!(
-        picked.2 < 4.2,
+        picked.2 < 4.0,
         "items with 1,000 picked {:.2} ms (median)",
         picked.2
     );

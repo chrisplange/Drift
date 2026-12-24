@@ -7,10 +7,11 @@ use drift_core::{
     TitleBlockTemplate,
 };
 use drift_draft::page::Prim;
+use egui_kittest::kittest::NodeT as _;
 
 use super::issue_set::{THREE, with_sheets};
 use super::sheet_setup::{choose, focus_row};
-use super::sheets_panel::{menu_item, right_click, sheet_row_at};
+use super::sheets_panel::{click_with, menu_item, right_click, sheet_row_at};
 use super::*;
 
 fn depth(h: &Harness<'_, DriftApp>) -> usize {
@@ -328,5 +329,301 @@ fn sheets_are_grouped_from_their_menu_and_setup() {
     assert_eq!(shown, numbered(&h, "A-101"));
     // A new sheet is in the last one's group.
     h.state_mut().add_sheet();
-    assert_eq!(set(&h)[3], "Sections:A-103".replace("A-103", "A-102"));
+    assert_eq!(set(&h)[3], "Sections:A-103");
+}
+
+const CTRL: egui::Modifiers = egui::Modifiers::COMMAND;
+const SHIFT: egui::Modifiers = egui::Modifiers::SHIFT;
+
+/// Click a sheet's row with `modifiers` held (clear of any click before).
+fn pick(h: &mut Harness<'_, DriftApp>, number: &str, modifiers: egui::Modifiers) {
+    let at = sheet_row_at(h, numbered(h, number));
+    for _ in 0..4 {
+        h.step();
+    }
+    click_with(h, at, modifiers);
+    h.run();
+}
+
+fn picked(h: &Harness<'_, DriftApp>) -> Vec<String> {
+    let doc = &h.state().drawing.editor.doc;
+    let list = &h.state().drawing.sheets_list.picked;
+    let sheets = doc.sheets().filter(|(id, _)| list.contains(id));
+    sheets.map(|(_, s)| s.fields.number.clone()).collect()
+}
+
+/// Choose `item` in the right-click menu of sheet `number`'s row.
+fn from_menu(h: &mut Harness<'_, DriftApp>, number: &str, item: &str) {
+    let at = sheet_row_at(h, numbered(h, number));
+    right_click(h, at);
+    let row = menu_item(h, item, at).expect(item);
+    super::sheet_annotations::click(h, row);
+    h.run();
+    h.run();
+}
+
+/// [`three`] with the Sheets panel open and the first on the canvas.
+fn listed() -> Option<(Harness<'static, DriftApp>, Vec<SheetId>)> {
+    let (mut h, ids) = three()?;
+    h.state_mut().show_sheet(Some(ids[0]));
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.run();
+    Some((h, ids))
+}
+
+#[test]
+fn renumbering_three_sheets_is_one_undo_step() {
+    let Some((mut h, _)) = listed() else {
+        return;
+    };
+    // Picked with Shift from the one shown, which stays on the canvas.
+    pick(&mut h, "A-201", SHIFT);
+    assert_eq!(picked(&h), ["A-101", "A-102", "A-201"]);
+    assert_eq!(h.state().current_sheet(), Some(numbered(&h, "A-101")));
+    save_png("drift_ui_sheets_picked.png", &mut h);
+    let steps = depth(&h);
+    from_menu(&mut h, "A-102", "Renumber…");
+    assert!(h.query_by_label("Renumber 3 sheets").is_some());
+    h.key_press_modifiers(CTRL, Key::A);
+    h.event(Event::Text("B-09".into()));
+    h.run();
+    assert!(h.query_by_label("A-201 → B-11  Sections").is_some());
+    save_png("drift_ui_renumber.png", &mut h);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(set(&h), [":B-09", ":B-10", ":B-11"]);
+    assert_eq!(depth(&h), steps + 1);
+    let said = h.state().status.as_ref().map(|s| s.text.clone());
+    assert_eq!(said.as_deref(), Some("Renumbered 3 sheets"));
+    undo(&mut h);
+    assert_eq!(set(&h), [":A-101", ":A-102", ":A-201"]);
+    // Two of them, onto a number the third has: said, and allowed.
+    pick(&mut h, "A-201", CTRL);
+    assert_eq!(picked(&h), ["A-101", "A-102"]);
+    from_menu(&mut h, "A-102", "Renumber…");
+    h.key_press_modifiers(CTRL, Key::A);
+    h.event(Event::Text("A-200".into()));
+    h.run();
+    assert!(h.query_by_label("Another sheet is number A-201").is_some());
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert_eq!(set(&h), [":A-101", ":A-102", ":A-201"]);
+    // A plain click shows a sheet and lets go of them.
+    pick(&mut h, "A-102", egui::Modifiers::NONE);
+    assert!(picked(&h).is_empty());
+}
+
+#[test]
+fn a_duplicate_sheet_number_is_flagged() {
+    let Some((mut h, ids)) = listed() else {
+        return;
+    };
+    let flagged = |h: &Harness<'_, DriftApp>| -> Vec<String> {
+        let rows = h.query_all_by(|n| n.description().is_some_and(|d| d.starts_with("Another")));
+        rows.filter_map(|n| n.accesskit_node().description())
+            .collect()
+    };
+    assert!(flagged(&h).is_empty());
+    let number = |h: &mut Harness<'_, DriftApp>, id: SheetId, n: &str| {
+        let doc = &mut h.state_mut().drawing.editor.doc;
+        let mut s = doc.sheet(id).unwrap().clone();
+        s.fields.number = n.into();
+        doc.set_sheet(id, s);
+        h.run();
+        h.run();
+    };
+    number(&mut h, ids[1], " a-101 ");
+    assert_eq!(flagged(&h).len(), 2);
+    save_png("drift_ui_duplicate_number.png", &mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_sheet_setup(&ctx, ids[0]);
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Another sheet is number A-101").is_some());
+    number(&mut h, ids[1], "A-102");
+    assert!(h.query_by_label("Another sheet is number A-101").is_none());
+    assert!(flagged(&h).is_empty());
+    // Without numbers, none is flagged.
+    for id in &ids {
+        number(&mut h, *id, "");
+    }
+    assert!(flagged(&h).is_empty());
+}
+
+#[test]
+fn two_sheets_take_one_paper_size_from_sheet_setup() {
+    use drift_core::PaperSize;
+    let Some((mut h, ids)) = listed() else {
+        return;
+    };
+    let papers = |h: &Harness<'_, DriftApp>| {
+        ids.iter()
+            .map(|id| h.state().drawing.editor.doc.sheet(*id).unwrap().paper)
+            .collect::<Vec<_>>()
+    };
+    let label = crate::app::sheet_setup::paper_label;
+    pick(&mut h, "A-102", CTRL);
+    from_menu(&mut h, "A-101", "Set up 2 sheets…");
+    save_png("drift_ui_several_setup.png", &mut h);
+    let steps = depth(&h);
+    choose(&mut h, &label(PaperSize::A3), &label(PaperSize::A1));
+    assert_eq!(papers(&h), [PaperSize::A1, PaperSize::A1, PaperSize::A3]);
+    assert_eq!(depth(&h), steps + 1);
+    // From different ones, the size the first of them has already.
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    let mut s = doc.sheet(ids[1]).unwrap().clone();
+    s.paper = PaperSize::A4;
+    doc.set_sheet(ids[1], s);
+    h.run();
+    h.run();
+    choose(&mut h, "Mixed", &label(PaperSize::A1));
+    assert_eq!(papers(&h), [PaperSize::A1, PaperSize::A1, PaperSize::A3]);
+    assert_eq!(depth(&h), steps + 2);
+}
+
+#[test]
+fn typing_in_several_sheets_setup_is_one_undo_step() {
+    let Some((mut h, ids)) = listed() else {
+        return;
+    };
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    let mut s = doc.sheet(ids[2]).unwrap().clone();
+    s.fields.author = "Kim".into();
+    doc.set_sheet(ids[2], s);
+    pick(&mut h, "A-201", SHIFT);
+    from_menu(&mut h, "A-201", "Set up 3 sheets…");
+    let steps = depth(&h);
+    focus_row(&mut h, "Drawn by");
+    for c in ["J", "o"] {
+        h.event(Event::Text(c.into()));
+        h.run();
+    }
+    let by = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let sheets = doc.sheets().map(|(_, s)| s.fields.author.clone());
+        sheets.collect::<Vec<_>>()
+    };
+    assert_eq!(by(&h), ["Jo", "Jo", "Jo"]);
+    assert_eq!(depth(&h), steps + 1);
+    // Put in a folded group they are picked still, so the window stays, and undo follows.
+    h.state_mut().fold_sheet_group("Plans");
+    let two = [ids[0], ids[1], ids[2]];
+    h.state_mut().group_sheets(&two, "Plans");
+    h.run();
+    h.run();
+    assert_eq!(picked(&h).len(), 3);
+    assert!(h.query_by_label("3 sheets").is_some());
+    undo(&mut h);
+    undo(&mut h);
+    assert_eq!(by(&h), ["", "", "Kim"]);
+}
+
+#[test]
+fn picked_sheets_follow_a_move_and_its_undo() {
+    let Some((mut h, ids)) = listed() else {
+        return;
+    };
+    pick(&mut h, "A-102", CTRL);
+    h.state_mut().move_sheet(ids[0], 2);
+    h.run();
+    h.run();
+    assert_eq!(set(&h), [":A-102", ":A-201", ":A-101"]);
+    assert_eq!(picked(&h), ["A-102", "A-101"]);
+    undo(&mut h);
+    assert_eq!(picked(&h), ["A-101", "A-102"]);
+    // One of them deleted, the other isn't several.
+    let gone = numbered(&h, "A-102");
+    h.state_mut().delete_sheet(gone);
+    h.run();
+    h.run();
+    assert_eq!(picked(&h), ["A-101"]);
+    assert!(h.state().several_sheets().is_none());
+}
+
+#[test]
+fn the_sheets_filter_narrows_the_list_and_a_drop_lands_in_the_right_place() {
+    let sheets = [
+        ("A-1", "Ground"),
+        ("S-1", "Stair"),
+        ("A-2", "First"),
+        ("S-2", "Roof"),
+    ];
+    let Some((mut h, _)) = with_sheets(&sheets) else {
+        return;
+    };
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    pick(&mut h, "S-1", CTRL);
+    pick(&mut h, "A-2", CTRL);
+    h.state_mut().drawing.sheets_list.filter = "a-".into();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("2 of 4").is_some());
+    assert_eq!(picked(&h), ["A-2"], "one filtered away is let go of");
+    // The second row dropped over the first: before it, among all of them.
+    let y = sheet_row_at(&h, numbered(&h, "A-1")).y - 10.0;
+    let two = numbered(&h, "A-2");
+    drag_row(&mut h, two, y);
+    assert_eq!(set(&h), [":A-2", ":A-1", ":S-1", ":S-2"]);
+    // By its group, folded or not.
+    let ids = ["S-1", "S-2"].map(|n| numbered(&h, n));
+    h.state_mut().group_sheets(&ids, "Structure");
+    h.state_mut().fold_sheet_group("Structure");
+    h.state_mut().drawing.sheets_list.filter = "struct".into();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Structure, 2 sheets").is_some());
+    assert!(h.query_by_label("2 of 4").is_some());
+    h.state_mut().drawing.sheets_list.filter = "zzz".into();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("No sheets match the filter.").is_some());
+    assert!(h.query_by_label("Structure, 2 sheets").is_none());
+}
+
+#[test]
+fn a_new_sheet_never_takes_a_number_in_use() {
+    let Some((mut h, ids)) = with_sheets(&[("A-102", "One"), ("A-103", "Two"), ("A-101", "Three")])
+    else {
+        return;
+    };
+    h.state_mut().add_sheet();
+    assert_eq!(set(&h)[3], ":A-104");
+    h.state_mut().duplicate_sheet(ids[0], false);
+    assert_eq!(set(&h)[1], ":A-105");
+}
+
+#[test]
+fn a_group_is_renamed_and_moved_from_its_heading() {
+    let Some((mut h, ids)) = listed() else {
+        return;
+    };
+    h.state_mut().group_sheets(&ids[..1], "Plans");
+    h.state_mut().group_sheets(&ids[2..], "Sections");
+    h.run();
+    h.run();
+    assert_eq!(set(&h), ["Plans:A-101", ":A-102", "Sections:A-201"]);
+    let heading = |h: &mut Harness<'_, DriftApp>, name: &str, item: &str| {
+        let at = h.get_by_label(name).rect().center();
+        right_click(h, at);
+        let row = menu_item(h, item, at).expect(item);
+        super::sheet_annotations::click(h, row);
+        h.run();
+        h.run();
+    };
+    heading(&mut h, "Sections, 1 sheet", "Move earlier");
+    assert_eq!(set(&h), ["Plans:A-101", "Sections:A-201", ":A-102"]);
+    let steps = depth(&h);
+    heading(&mut h, "Sections, 1 sheet", "Rename…");
+    h.key_press_modifiers(CTRL, Key::A);
+    h.event(Event::Text("Cuts".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(set(&h), ["Plans:A-101", "Cuts:A-201", ":A-102"]);
+    assert_eq!(depth(&h), steps + 1);
 }

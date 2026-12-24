@@ -10,8 +10,17 @@ use crate::{DriftApp, theme};
 pub(crate) struct NamingGroup {
     sheets: Vec<SheetId>,
     name: String,
+    /// The group that is given another name, rather than a new one made.
+    was: Option<String>,
     /// The first frame: focus the field.
     fresh: bool,
+}
+
+/// What a group heading's menu asked for.
+pub(crate) enum HeadingChoice {
+    Rename,
+    /// Past the group after it, or before.
+    Move(bool),
 }
 
 /// What a Group menu asked for.
@@ -251,6 +260,7 @@ impl DriftApp {
                 self.drawing.naming_group = Some(NamingGroup {
                     sheets,
                     name: String::new(),
+                    was: None,
                     fresh: true,
                 });
             }
@@ -302,6 +312,28 @@ impl DriftApp {
         }
     }
 
+    /// What a group heading's menu asked for.
+    pub(crate) fn change_group(&mut self, group: &str, choice: HeadingChoice) {
+        let doc = &mut self.drawing.editor.doc;
+        match choice {
+            HeadingChoice::Rename => {
+                let theirs = doc.sheets().filter(|(_, s)| s.set_group == group);
+                self.drawing.naming_group = Some(NamingGroup {
+                    sheets: theirs.map(|(id, _)| id).collect(),
+                    name: group.to_owned(),
+                    was: Some(group.to_owned()),
+                    fresh: true,
+                });
+            }
+            HeadingChoice::Move(later) => {
+                doc.begin();
+                let went = doc.move_sheet_group(group, later);
+                self.drawing.editor.commit("Move group");
+                self.follow_sheets(&went);
+            }
+        }
+    }
+
     /// Where a group's sheets show or don't, in the Sheets list.
     pub(crate) fn sheet_group_open(&self, group: &str) -> bool {
         !self.drawing.folded_groups.contains(group)
@@ -327,7 +359,11 @@ impl DriftApp {
             .frame(theme::dialog_frame(&ctx.style_of(ctx.theme())))
             .show(ctx, |ui| {
                 ui.set_width(320.0);
-                theme::dialog_title(ui, "New group", false);
+                let (title, button) = match g.was {
+                    Some(_) => ("Rename group", "Rename"),
+                    None => ("New group", "Add"),
+                };
+                theme::dialog_title(ui, title, false);
                 let field = theme::field(
                     ui,
                     egui::TextEdit::singleline(&mut g.name)
@@ -342,7 +378,7 @@ impl DriftApp {
                 apply = named && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 theme::dialog_buttons(ui, |ui| {
                     cancel = ui.button("Cancel").clicked();
-                    let add = theme::primary_button("Add", ui.visuals().dark_mode);
+                    let add = theme::primary_button(button, ui.visuals().dark_mode);
                     apply |= ui.add_enabled(named, add).clicked();
                 });
             });

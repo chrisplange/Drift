@@ -45,6 +45,21 @@ pub(crate) fn next_sheet_number(last: Option<&str>) -> String {
     format!("{stem}{next:0digits$}")
 }
 
+/// The number after `after` that no sheet has yet.
+pub(crate) fn free_sheet_number(doc: &drift_core::Document, after: Option<&str>) -> String {
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    let taken = |n: &str| doc.sheets().any(|(_, s)| same(&s.fields.number, n));
+    let mut number = next_sheet_number(after);
+    // (Each of these is another number, so one of them is free.)
+    for _ in 0..doc.sheets().count() {
+        if !taken(&number) {
+            break;
+        }
+        number = next_sheet_number(Some(&number));
+    }
+    number
+}
+
 /// Where a placed view's drawing is on the paper: `model` (the sketch's extent) seen through
 /// the view, cut at its frame.
 pub(crate) fn drawing_extent(view: &PlacedView, model: Bounds) -> Bounds {
@@ -833,6 +848,9 @@ impl DriftApp {
         if let Some(left) = &mut self.drawing.view.left_sheet {
             left.sheet = follow(left.sheet);
         }
+        let list = &mut self.drawing.sheets_list;
+        list.picked = list.picked.iter().map(|s| follow(*s)).collect();
+        list.anchor = list.anchor.map(follow);
         let v = &mut self.drawing.view;
         if let Some((sheet, _)) = &mut v.view_set {
             *sheet = follow(*sheet);
@@ -960,14 +978,7 @@ impl DriftApp {
             return;
         };
         let at = doc.sheets().position(|(s, _)| s == id).unwrap_or(0);
-        let taken: Vec<String> = doc.sheets().map(|(_, s)| s.fields.number.clone()).collect();
-        let mut number = next_sheet_number(Some(&sheet.fields.number));
-        for _ in 0..1000 {
-            if !taken.contains(&number) {
-                break;
-            }
-            number = next_sheet_number(Some(&number));
-        }
+        let number = free_sheet_number(doc, Some(&sheet.fields.number));
         sheet.fields.number = number;
         sheet.name = format!("{} copy", sheet.name.trim());
         sheet.revisions.clear();

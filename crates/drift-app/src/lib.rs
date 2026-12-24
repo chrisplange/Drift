@@ -491,6 +491,9 @@ struct Drawing {
     picked_view: Option<drift_core::ViewId>,
     /// The Sheets panel's Views list: its filter, and the views picked in it.
     views_list: app::sheets_ui::ViewsList,
+    sheets_list: app::sheet_list_ui::SheetsList,
+    /// The Renumber dialog, while open.
+    renumber: Option<app::sheet_list_ui::Renumber>,
     /// A view placed on sheets that Delete was pressed for, waiting for a yes.
     confirm_delete_view: Option<drift_core::ViewId>,
     /// A sheet with views on it that Delete sheet was chosen for, waiting for a yes.

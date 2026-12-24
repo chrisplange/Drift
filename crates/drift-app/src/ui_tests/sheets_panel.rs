@@ -649,7 +649,7 @@ fn undo_depth(h: &Harness<'_, DriftApp>) -> usize {
 }
 
 /// Click at `at` with `modifiers` held.
-fn click_with(h: &mut Harness<'_, DriftApp>, at: Pos2, modifiers: EguiModifiers) {
+pub(super) fn click_with(h: &mut Harness<'_, DriftApp>, at: Pos2, modifiers: EguiModifiers) {
     h.hover_at(at);
     h.run();
     for pressed in [true, false] {

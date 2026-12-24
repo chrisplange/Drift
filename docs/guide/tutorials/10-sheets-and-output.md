@@ -140,12 +140,28 @@ sheet note, a table's cell or the names of exported files. **Insert field** list
 others, and a sheet index can have a column of it. The **×** beside a field takes it off the
 drawing, with every sheet's value.
 
+### Several sheets at once
+
+In the **Sheets** panel, **Shift**-click or **Ctrl**-click to pick several sheets; the one on the
+canvas stays. The filter above the list narrows it by number, name or group. Then right-click one
+of them:
+
+- **Set up 3 sheets…** opens **Sheet setup** for all of them. **Mixed** means they differ; what you
+  change goes to every one, in one undo step. Number, name, title and revisions stay each sheet's
+  own.
+- **Renumber…** counts on from the number you type under **Start at**: `A-101` gives A-101, A-102,
+  A-103. You see the old and new numbers first.
+- **Group** puts them in a group.
+
+A number that two sheets have is shown in the warning color. Drift says so but doesn't stop you.
+
 ### Groups of sheets
 
 Put sheets that belong together in a group: right-click one in the Sheets panel or on its tab,
 then **Group**, or choose its **Group** in Sheet setup. The panel shows each group under its name;
 click the name to fold it. A group's sheets are always next to each other, in the tabs and in
-print too. Drag a sheet under another name to move it to that group.
+print too. Drag a sheet under another name to move it to that group. Right-click a name to rename
+the group or move it.
 
 ## 3. Draw a view on the canvas
 

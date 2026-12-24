@@ -972,6 +972,32 @@ mod sheet_order_tests {
     }
 
     #[test]
+    fn a_group_moves_past_the_next_and_sheets_numbered_alike_are_found() {
+        let (mut doc, id) = grouped();
+        doc.move_sheet_group("B", false);
+        assert_eq!(set(&doc), ["B:3", "B:4", "A:1", "A:2", ":5"]);
+        doc.move_sheet_group("A", true);
+        assert_eq!(set(&doc), ["B:3", "B:4", ":5", "A:1", "A:2"]);
+        assert!(doc.move_sheet_group("A", true).is_empty());
+        assert!(doc.move_sheet_group("B", false).is_empty());
+        assert!(doc.move_sheet_group("C", false).is_empty());
+        for (name, number) in [
+            ("1", "A-1"),
+            ("2", " a-1 "),
+            ("3", "A-2"),
+            ("4", " "),
+            ("5", ""),
+        ] {
+            let s = id(&doc, name);
+            let mut sheet = doc.sheet(s).unwrap().clone();
+            sheet.fields.number = number.into();
+            doc.set_sheet(s, sheet);
+        }
+        let alike = [id(&doc, "1"), id(&doc, "2")].into();
+        assert_eq!(doc.sheets_numbered_alike(), alike);
+    }
+
+    #[test]
     fn a_sheet_is_put_in_a_group_and_among_its_sheets() {
         let (mut doc, id) = grouped();
         // At the edge of two groups the place is the same, and the group isn't.

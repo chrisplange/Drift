@@ -421,6 +421,7 @@ fn sheet_row(
     label: &str,
     number: &str,
     name: &str,
+    clash: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), theme::LIST_ROW),
@@ -472,7 +473,11 @@ fn sheet_row(
             painter,
             number,
             egui::FontId::proportional(theme::size::LABEL),
-            n.tertiary,
+            if clash {
+                theme::warning_color(dark)
+            } else {
+                n.tertiary
+            },
             end - x,
         );
         elided |= g.elided;
@@ -496,10 +501,16 @@ fn sheet_row(
     } else {
         elided |= !name.is_empty();
     }
-    if elided {
-        response.on_hover_text(label)
-    } else {
-        response
+    let why = clash.then(|| crate::app::sheet_list_ui::number_clash(number));
+    if let Some(why) = &why {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |n| n.set_description(why.as_str()));
+    }
+    match (elided, why) {
+        (true, Some(why)) => response.on_hover_text(format!("{label}\n{why}")),
+        (false, Some(why)) => response.on_hover_text(why),
+        (true, None) => response.on_hover_text(label),
+        (false, None) => response,
     }
 }
 
@@ -957,6 +968,9 @@ struct SheetListActions {
     headings: Vec<(String, f32, f32)>,
     /// A group's heading clicked: it folds or opens.
     fold: Option<String>,
+    /// What a heading's menu asked for, and the menu of several picked sheets.
+    group: Option<(String, crate::app::sheet_set_ui::HeadingChoice)>,
+    several: Option<crate::app::sheet_list_ui::SeveralChoice>,
     /// The sheet whose row is being dragged, and the one let go of.
     dragging: Option<SheetId>,
     dropped: Option<SheetId>,
@@ -1000,7 +1014,8 @@ impl DriftApp {
             .sheets()
             .last()
             .map(|(_, s)| s.fields.number.clone());
-        sheet.fields.number = crate::app::sheet_editor::next_sheet_number(last.as_deref());
+        let doc = &self.drawing.editor.doc;
+        sheet.fields.number = crate::app::sheet_editor::free_sheet_number(doc, last.as_deref());
         // (After the last sheet, and with it.)
         let group = self.drawing.editor.doc.sheets().last();
         sheet.set_group = group.map(|(_, s)| s.set_group.clone()).unwrap_or_default();
@@ -1124,7 +1139,19 @@ impl DriftApp {
         };
         let unmarked = self.drawing.editor.doc.unmarked_openings();
         // (The export dialog may be open beside its setup: ticked as it is set there.)
-        let exported = sheet.exported;
+        self.tick_as_exported(id, sheet.exported);
+        self.drawing.editor.doc.begin();
+        self.drawing.editor.doc.set_sheet(id, sheet);
+        if let Some((i, v)) = view {
+            self.drawing.editor.doc.set_placed_view(id, i, &v);
+        }
+        let key = format!("sheet {}", id.0);
+        self.commit_typing(label, typing.then_some(key.as_str()));
+        self.say_marked(unmarked);
+    }
+
+    /// The export dialog, if it is open, ticks sheet `id` as In exports is about to be.
+    pub(crate) fn tick_as_exported(&mut self, id: SheetId, exported: bool) {
         if self.drawing.output_dialog.is_some()
             && self.drawing.editor.doc.sheet(id).map(|s| s.exported) != Some(exported)
         {
@@ -1134,14 +1161,6 @@ impl DriftApp {
                 self.drawing.pdf_left_out.insert(id);
             }
         }
-        self.drawing.editor.doc.begin();
-        self.drawing.editor.doc.set_sheet(id, sheet);
-        if let Some((i, v)) = view {
-            self.drawing.editor.doc.set_placed_view(id, i, &v);
-        }
-        let key = format!("sheet {}", id.0);
-        self.commit_typing(label, typing.then_some(key.as_str()));
-        self.say_marked(unmarked);
     }
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
@@ -2272,29 +2291,82 @@ impl DriftApp {
         let shown_tab = self.shown_tab();
         // Rows drag to reorder (a bar shows where one would go); right-click for more.
         use crate::app::sheet_editor::sheet_menu;
+        use crate::app::sheet_list_ui::several_menu;
         let mut acts = SheetListActions::default();
         let groups: Vec<String> = {
             let sheets = self.drawing.editor.doc.sheets();
             sheets.map(|(_, s)| s.set_group.clone()).collect()
         };
         let grouped = groups.iter().any(|g| !g.is_empty());
+        // What the filter leaves (a row keeps its place among all of them).
+        let needle = self.drawing.sheets_list.filter.trim().to_lowercase();
+        let has = |t: &str| t.to_lowercase().contains(&needle);
+        let fits: Vec<bool> = sheets
+            .iter()
+            .zip(&groups)
+            .map(|((_, label, ..), group)| needle.is_empty() || has(label) || has(group))
+            .collect();
+        let matched = fits.iter().filter(|f| **f).count();
+        if sheets.len() > 1 {
+            theme::filter_field(
+                ui,
+                &mut self.drawing.sheets_list.filter,
+                "sheets_filter",
+                "Filter sheets",
+                (!needle.is_empty()).then_some((matched, sheets.len())),
+                "Sheets matching the filter",
+            );
+            if matched == 0 {
+                ui.label(egui::RichText::new("No sheets match the filter.").weak());
+            }
+        }
+        let rows_shown: Vec<SheetId> = sheets
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| {
+                // (Filtered, folded groups open.)
+                fits[*k] && (!needle.is_empty() || !grouped || self.sheet_group_open(&groups[*k]))
+            })
+            .map(|(_, (id, ..))| *id)
+            .collect();
+        self.settle_sheets_list(&rows_shown);
+        let several = self.several_sheets();
+        let alike = self.drawing.editor.doc.sheets_numbered_alike();
         for (k, (id, label, number, name)) in sheets.iter().enumerate() {
             // (A heading over each group's first, once there are groups.)
             if grouped {
                 let group = &groups[k];
-                let open = self.sheet_group_open(group);
-                if k == 0 || groups[k - 1] != *group {
-                    let count = groups[k..].iter().take_while(|g| *g == group).count();
+                let open = self.sheet_group_open(group) || !needle.is_empty();
+                let run = groups[k..].iter().take_while(|g| *g == group).count();
+                let some = fits[k..k + run].iter().any(|f| *f);
+                if (k == 0 || groups[k - 1] != *group) && some {
+                    let count = run;
                     let row = crate::app::sheet_set_ui::group_heading(ui, open, group, count);
                     acts.headings
                         .push((group.clone(), row.rect.top(), row.rect.bottom()));
                     if row.clicked() {
                         acts.fold = Some(group.clone());
                     }
+                    let last = k + run == sheets.len();
+                    row.context_menu(|ui| {
+                        use crate::app::sheet_set_ui::HeadingChoice;
+                        let mut item = |ui: &mut egui::Ui, on: bool, name: &str, c| {
+                            if ui.add_enabled(on, egui::Button::new(name)).clicked() {
+                                acts.group = Some((group.clone(), c));
+                                ui.close();
+                            }
+                        };
+                        item(ui, !group.is_empty(), "Rename…", HeadingChoice::Rename);
+                        item(ui, k > 0, "Move earlier", HeadingChoice::Move(false));
+                        item(ui, !last, "Move later", HeadingChoice::Move(true));
+                    });
                 }
                 if !open {
                     continue;
                 }
+            }
+            if !fits[k] {
+                continue;
             }
             let shown = shown_tab == Some(*id);
             // The views on it, as they nest under its row (as in a project browser).
@@ -2321,11 +2393,15 @@ impl DriftApp {
             let row = sheet_row(
                 ui,
                 shown,
-                shown && !on_view,
+                match &several {
+                    Some(picked) => picked.contains(id),
+                    None => shown && !on_view,
+                },
                 (!placed.is_empty()).then_some(open),
                 label,
                 number,
                 name,
+                alike.contains(id),
             )
             .interact(egui::Sense::drag());
             // A view dragged onto the row: one from under another sheet moves here, one from
@@ -2368,13 +2444,30 @@ impl DriftApp {
             if row.clicked() && on_chevron {
                 ui.data_mut(|d| d.insert_temp(open_id, !open));
             } else if row.clicked() {
-                self.show_sheet(Some(*id));
-                self.show_panel(crate::dock::Panel::Inspector);
+                let modifiers = ui.input(|i| i.modifiers);
+                if modifiers.shift || modifiers.command {
+                    self.pick_in_sheets_list(*id, &rows_shown, modifiers);
+                } else {
+                    self.drawing.sheets_list.picked.clear();
+                    self.drawing.sheets_list.anchor = Some(*id);
+                    self.show_sheet(Some(*id));
+                    self.show_panel(crate::dock::Panel::Inspector);
+                }
             }
             row.context_menu(|ui| {
                 let trace = self.trace_offer(*id);
                 let views = !placed.is_empty();
                 let all = self.drawing.editor.doc.sheet_groups();
+                if let Some(picked) = several.as_ref().filter(|p| p.contains(id)) {
+                    let theirs = |s: &SheetId| {
+                        let s = self.drawing.editor.doc.sheet(*s);
+                        s.is_some_and(|s| s.set_group == groups[k])
+                    };
+                    let now = picked.iter().all(theirs).then_some(groups[k].as_str());
+                    let chose = several_menu(ui, picked.len(), &all, now);
+                    acts.several = chose.or(acts.several.take());
+                    return;
+                }
                 let group = (&all[..], groups[k].as_str());
                 if let Some(m) = sheet_menu(ui, k, sheets.len(), views, trace, group) {
                     acts.chose = Some((*id, m));
@@ -2448,6 +2541,8 @@ impl DriftApp {
             spots,
             headings,
             fold,
+            group,
+            several,
             dragging,
             dropped,
             mut chose,
@@ -2458,6 +2553,12 @@ impl DriftApp {
         } = acts;
         if let Some(group) = fold {
             self.fold_sheet_group(&group);
+        }
+        if let Some((group, choice)) = group {
+            self.change_group(&group, choice);
+        }
+        if let Some(choice) = several {
+            self.choose_for_several(ui.ctx(), choice);
         }
         if let Some((sheet, index, view)) = pick_placed {
             self.pick_placed_view(sheet, index, view);

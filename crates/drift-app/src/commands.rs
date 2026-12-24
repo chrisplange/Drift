@@ -196,6 +196,7 @@ pub(crate) enum Command {
     /// Make the sheets' own revisions the drawing's.
     CollectRevisions,
     SheetSetup,
+    RenumberSheets,
     /// Lock what is picked on the sheet shown, or unlock it.
     LockOnSheet(bool),
     TracePreviousSheet,
@@ -1204,6 +1205,16 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .aliases(&["PAGESETUP"])
         .words("page paper size orientation landscape portrait plot style title block revision"),
+        Spec::new(
+            "file.renumber_sheets",
+            C::File,
+            K::RenumberSheets,
+            "Renumber sheets…",
+            "Number the sheets picked in the Sheets panel, or all of them, one after another \
+             from a number you type",
+        )
+        .when(When::Sheet)
+        .words("number sequence order"),
         Spec::new(
             "file.import",
             C::File,

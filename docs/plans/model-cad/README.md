@@ -13,6 +13,8 @@ This file is the plan. [`detail/`](detail) holds each full design and the review
 
 ## Decisions for the owner
 
+**Decided 2026-12-24:** 1 yes (T0 only, in a throwaway folder), 2 yes (M1–M4 wait), 3 whole. 4–6 are open.
+
 | # | Question | Recommendation | Needed before |
 |---|---|---|---|
 | 1 | May a session download, build and run third-party STEP crates in a throwaway folder? The auto mode check denied this during planning. | Yes, for T0 only, with no credentials in reach | T0 |

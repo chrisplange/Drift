@@ -708,7 +708,7 @@ fn placing_a_door_adds_a_row_to_the_schedule_on_the_sheet() {
     let at = on_paper(&h, V(200.0, 110.0));
     for pressed in [true, false] {
         h.hover_at(at);
-        button(&mut h, at, pressed);
+        button(&h, at, pressed);
         h.run();
     }
     h.run();

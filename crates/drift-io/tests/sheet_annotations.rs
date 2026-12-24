@@ -1208,6 +1208,7 @@ fn every_head_frame_and_attachment_round_trips() {
                     leader,
                     port: None,
                     host: None,
+                    spot: None,
                 })
                 .collect(),
             style,
@@ -1271,6 +1272,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
             leader,
             port: None,
             host: None,
+            spot: None,
         }],
         style: NoteStyle::default(),
         look,
@@ -1304,6 +1306,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
             },
             port: None,
             host: None,
+            spot: None,
         }],
         style: NoteStyle::default(),
         look: StyleOverride::default(),
@@ -1984,6 +1987,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                             },
                             port: port.map(|i| d.ports[i]),
                             host: None,
+                            spot: None,
                         }
                     },
                 )
@@ -2932,7 +2936,9 @@ fn a_leaders_host_round_trips() {
     let plain = save(&d.doc, &Metadata::default());
     assert!(!plain.contains("\"host"));
     let a = tag(&d, "{mark} {thickness} {type} {area}", &on);
+    d.doc.begin();
     let id = d.add(a);
+    d.doc.commit("Note");
     let saved = save(&d.doc, &Metadata::default());
     let named = |h: TagHost| saved.matches(&format!("\"host\":\"{h}\"")).count();
     assert!(on.iter().all(|(h, _)| named(*h) == 1), "{saved}");
@@ -2943,6 +2949,7 @@ fn a_leaders_host_round_trips() {
     assert_eq!(back, d.doc);
     let read = leaders_of(&back, d.sheet, id).unwrap();
     let hosts: Vec<_> = read.iter().filter_map(|l| l.host).collect();
+    assert_eq!(saved.matches("\"host_spot\"").count(), 2);
     assert_eq!(hosts, on.iter().map(|(h, _)| *h).collect::<Vec<_>>());
     assert_eq!(save(&back, &Metadata::default()), saved);
 }
@@ -2953,8 +2960,10 @@ fn a_leaders_host_round_trips() {
 fn a_leader_an_older_build_re_attached_lets_go_of_its_host() {
     let (mut d, on) = hosted();
     let a = tag(&d, "Oak {mark}", &on[..1]);
+    d.doc.begin();
     let id = d.add(a);
     let lone = d.add(tag(&d, "{type}", &on[2..3]));
+    d.doc.commit("Notes");
     let saved = save(&d.doc, &Metadata::default());
     let host = |text: &str, id| {
         let (doc, _) = load(text).unwrap();
@@ -2977,8 +2986,19 @@ fn a_leader_an_older_build_re_attached_lets_go_of_its_host() {
     let centre = d.doc.path(d.doc.wall(wall).unwrap().centre).unwrap().curves[0];
     let line = format!(r#""to":{{"curve":"{centre}","t":0.5}}"#);
     assert_eq!(host(&saved.replace(spot, &line), id), Some(Some(on[1].0)));
+    // The chair moved there: its tag follows it here, and nothing need be said.
+    let was = r#""at":[3000.0,2000.0]"#;
+    assert_eq!(saved.matches(was).count(), 1, "{saved}");
+    let (doc, _, notes) = load_with_notes(&saved.replace(was, r#""at":[1000.0,2000.0]"#)).unwrap();
+    let l = leaders_of(&doc, d.sheet, lone).unwrap()[0];
+    assert_eq!(l.leader.to, Anchor::Free(V(1010.0, 2000.0)));
+    assert_eq!(notes, Vec::<String>::new());
+    // The door deleted there: a note with words of its own stays, and that is said too.
+    let (doc, _, notes) =
+        load_with_notes(&saved.replace(r#""host":"o"#, r#""host":"o99"#)).unwrap();
+    assert_eq!(leaders_of(&doc, d.sheet, id), Some(vec![]));
+    assert_eq!(notes.len(), 1, "{notes:?}");
     // The chair deleted there: its tag goes, and that is said.
-    d.doc.begin();
     let TagHost::Copy(copy) = on[2].0 else {
         panic!("the copy");
     };

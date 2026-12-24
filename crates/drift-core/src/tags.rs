@@ -411,6 +411,14 @@ mod tests {
             on,
             "it was put on the spot"
         );
+        // (Seen there while it is dragged, before the edit is done.)
+        i.at = V(500.0, 50.0);
+        p.doc.set_instance(copy, i).unwrap();
+        let l = p.leaders(id).unwrap()[0];
+        let sheet = p.doc.sheet(p.sheet).unwrap();
+        let view = &p.doc.placed_views(sheet)[0];
+        let tip = p.doc.sheet_leader_tip(sheet, &l).unwrap();
+        assert!(tip.distance(view.to_paper(V(500.0, 60.0))) < 1e-9);
         let text = |k| p.doc.host_text(TagHost::Copy(copy), k, &|_| None);
         assert_eq!(text("type").as_deref(), Some("Chair"));
         p.doc.begin();
@@ -440,10 +448,56 @@ mod tests {
         let area = |_| Some(2.5e6);
         let text = p.doc.host_text(TagHost::Fill(fill), "area", &area);
         assert_eq!(text.as_deref(), Some("2.5 m²"));
+        // The fill moved: its tag points into it where it is now.
+        let mut f = p.doc.fill(fill).unwrap().clone();
+        f.seed = V(700.0, 5.0);
+        p.doc.begin();
+        p.doc.set_fill(fill, f);
+        p.doc.commit("Move");
+        assert_eq!(
+            p.leaders(id).unwrap()[0].leader.to,
+            Anchor::Free(V(700.0, 5.0))
+        );
         p.doc.begin();
         p.doc.remove_fill(fill);
         p.doc.commit("Delete");
         assert!(p.leaders(id).is_none());
+    }
+
+    /// A wall in two pieces: its tag on the first stays with the wall when that goes.
+    #[test]
+    fn a_walls_tag_moves_to_what_is_left_of_it() {
+        let mut p = plan();
+        let path = p.doc.wall(p.wall).unwrap().centre;
+        let first = p.doc.path(path).unwrap().curves[0];
+        let corner = p.doc.get(first).unwrap().kind.points().last().unwrap();
+        let end = p.doc.add_point(V(1000.0, 400.0));
+        let second = p.doc.add_line(corner, end).unwrap();
+        let both = Path {
+            curves: vec![first, second],
+            closed: false,
+        };
+        p.doc.set_path(path, both).unwrap();
+        let on = Anchor::Curve {
+            curve: first,
+            t: 0.5,
+        };
+        p.doc.begin();
+        let id = p.note("{thickness}", on, None);
+        p.doc.commit("Note");
+        p.doc.begin();
+        p.doc.delete([first]);
+        p.doc.commit("Trim");
+        assert!(p.doc.wall(p.wall).is_some());
+        let l = p.leaders(id).expect("the tag")[0];
+        assert_eq!(l.host, Some(TagHost::Wall(p.wall)));
+        assert_eq!(
+            l.leader.to,
+            Anchor::Curve {
+                curve: second,
+                t: 0.5
+            }
+        );
     }
 
     #[test]

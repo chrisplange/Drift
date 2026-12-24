@@ -3,7 +3,7 @@
 use drift_core::{Anchor, OpeningId, SheetAnnotation, SheetAnnotationId, SheetLeader, TagHost};
 use drift_edit::tags::TagKind;
 
-use super::sheet_annotations::click;
+use super::sheet_annotations::{click, drag};
 use super::sheet_tables::{add_wall, depth, on_page, on_paper, on_sheet, place_door, said, undo};
 use super::sheets_panel::right_click;
 use super::*;
@@ -190,7 +190,30 @@ fn walls_blocks_and_fills_are_tagged_and_a_deleted_doors_tag_goes() {
     };
     click(&mut h, rect.center());
     h.run();
+    h.run();
     assert!(h.query_by_label_contains("Door D01 in Plan").is_some());
+    // An area on its fill is dragged by its middle as any note is, and stays the fill's.
+    let find = |h: &Harness<'_, DriftApp>| {
+        let on = |t: &(_, String, TagHost)| t.1 == "{area}";
+        tags(h, &p).into_iter().find(on).unwrap()
+    };
+    let area = find(&h);
+    let at = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        match doc.sheet_annotation(p.sheet, area.0) {
+            Some(SheetAnnotation::Note { at, .. }) => *at,
+            _ => panic!("a note"),
+        }
+    };
+    let was = at(&h);
+    let from = on_paper(&h, was);
+    click(&mut h, from);
+    h.run();
+    drag(&mut h, from, from + egui::vec2(60.0, 40.0));
+    h.run();
+    assert!(at(&h).distance(was) > 20.0);
+    assert_eq!(find(&h).2, area.2);
+    undo(&mut h);
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
     ed.doc.remove_opening(door);

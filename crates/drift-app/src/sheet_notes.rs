@@ -729,6 +729,7 @@ fn tag_leaders(layout: &mut NoteLayout, leaders: &[SheetLeader]) {
 }
 
 /// Every annotation of `sheet` laid out on `paper`, in drawing order, as it prints.
+#[cfg(test)]
 pub fn layout_sheet_annotations(
     painter: &egui::Painter,
     doc: &Document,

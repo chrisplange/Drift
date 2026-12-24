@@ -325,7 +325,7 @@ impl Editor {
             let mut l = *l;
             l.port = to.port;
             l.leader.to = to.leader.to;
-            l.host = to.host;
+            (l.host, l.spot) = (to.host, None);
             Some(l)
         };
         // What followed a style that was changed since is as the style is now.

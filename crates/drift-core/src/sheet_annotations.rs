@@ -56,9 +56,12 @@ pub struct SheetLeader {
     pub port: Option<PortId>,
     /// The thing it points at, for the fields of the note's text to read from
     /// ([`tags`](crate::tags)); only through a viewport. On an opening with a free spot it
-    /// points at the middle of the opening, wherever that is; on a block's copy the spot
-    /// goes where the copy does.
+    /// points at the middle of the opening, wherever that is; on a block's copy or a fill
+    /// the spot goes where that does.
     pub host: Option<crate::TagHost>,
+    /// What a free spot on `host` goes by: on a block's copy, the spot in the block's own
+    /// coordinates; on a fill, the fill's seed as it was. Worked out by the document.
+    pub spot: Option<DVec2>,
 }
 
 impl SheetLeader {
@@ -68,6 +71,7 @@ impl SheetLeader {
             leader: Leader::to(Anchor::Free(at)),
             port: None,
             host: None,
+            spot: None,
         }
     }
 
@@ -77,6 +81,7 @@ impl SheetLeader {
             leader: Leader::to(to),
             port: Some(port),
             host: None,
+            spot: None,
         }
     }
 }
@@ -508,7 +513,7 @@ pub enum PaperSymbol {
 impl SheetAnnotation {
     /// Whether it is a note that says nothing but what it reads from its host, and none of
     /// its leaders has one.
-    pub(crate) fn is_spent_tag(&self) -> bool {
+    pub fn is_spent_tag(&self) -> bool {
         matches!(self, SheetAnnotation::Note { text, leaders, .. }
             if leaders.iter().all(|l| l.host.is_none()) && crate::tags::only_tag(text))
     }
@@ -564,7 +569,8 @@ impl SheetAnnotation {
                 *at = *was_at;
                 if leaders.len() == had.len() {
                     for (l, was) in leaders.iter_mut().zip(had) {
-                        (l.port, l.leader.to, l.host) = (was.port, was.leader.to, was.host);
+                        (l.port, l.leader.to) = (was.port, was.leader.to);
+                        (l.host, l.spot) = (was.host, was.spot);
                     }
                 } else {
                     leaders.clone_from(had);
@@ -1444,6 +1450,7 @@ mod tests {
             leaders.push(SheetLeader {
                 leader: Leader::to(Anchor::Point(a)),
                 host: None,
+                spot: None,
                 port: None,
             });
         }

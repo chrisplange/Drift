@@ -154,6 +154,9 @@ impl Editor {
     /// The topmost fill a view leaving out `hidden` layers draws at `p`, as the fills were
     /// last found (a wall's poché is the wall's).
     pub(crate) fn fill_seen_at(&self, p: DVec2, hidden: &BTreeSet<LayerId>) -> Option<FillId> {
+        if self.block_edit.is_some() {
+            return None;
+        }
         let shapes = self.fill_shapes_last()?;
         let owners = self.wall_owners();
         self.fills_in_order().into_iter().rev().find(|id| {
@@ -279,7 +282,7 @@ pub fn with_leader(
                 if let Some(l) = leaders.get_mut(k) {
                     l.port = to.port;
                     l.leader.to = to.leader.to;
-                    l.host = to.host;
+                    (l.host, l.spot) = (to.host, None);
                 }
             }
             None => {

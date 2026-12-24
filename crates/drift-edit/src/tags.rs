@@ -168,17 +168,6 @@ impl Editor {
                 ) else {
                     return Vec::new();
                 };
-                let mut spots: Vec<(f64, DVec2, DVec2, Anchor)> = Vec::new();
-                for (c, seg) in path.curves.iter().zip(&segs) {
-                    let length = seg.length();
-                    for t in [0.5, 0.25, 0.75] {
-                        let at = seg.at(length * t);
-                        let to = crate::labels::anchor_at(&self.doc, None, Some(*c), at);
-                        spots.push((length, at, seg.tangent(length * t).perp(), to));
-                    }
-                }
-                // (On its longest piece, in the middle if that shows and is wall.)
-                spots.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let cuts: Vec<(DVec2, f64)> = self
                     .doc
                     .openings()
@@ -186,16 +175,32 @@ impl Editor {
                     .filter_map(|(id, o)| Some((self.opening_centre(id)?, o.width / 2.0)))
                     .collect();
                 let deep = left.abs().max(right.abs());
-                let wall_there =
-                    |p: DVec2| cuts.iter().all(|(c, half)| c.distance(p) > half + deep);
-                let shows = spots.iter().filter(|(_, at, ..)| seen(*at));
-                let one = shows.clone().find(|(_, at, ..)| wall_there(*at));
-                let Some((_, at, normal, to)) = one.or_else(|| shows.clone().next()) else {
+                let clear = |p: DVec2| cuts.iter().all(|(c, half)| c.distance(p) > half + deep);
+                // In the middle of the longest stretch that shows and is wall, else of the
+                // longest that shows.
+                let pieces = || path.curves.iter().zip(&segs);
+                let longest = |fits: &dyn Fn(DVec2) -> bool| {
+                    let runs = pieces().filter_map(|(c, seg)| {
+                        let (u, long) = longest_run(seg, fits)?;
+                        Some((long, *c, seg.at(u), seg.tangent(u).perp()))
+                    });
+                    runs.reduce(|a, b| {
+                        if b.0 > a.0 + drift_core::tolerance::NEAR {
+                            b
+                        } else {
+                            a
+                        }
+                    })
+                };
+                let Some((_, curve, at, normal)) =
+                    longest(&|p| seen(p) && clear(p)).or_else(|| longest(&seen))
+                else {
                     return Vec::new();
                 };
+                let to = crate::labels::anchor_at(&self.doc, None, Some(curve), at);
                 vec![
-                    side(*at + *normal * left, *normal, *to),
-                    side(*at + *normal * right, -*normal, *to),
+                    side(at + normal * left, normal, to),
+                    side(at + normal * right, -normal, to),
                 ]
             }
             TagHost::Fill(f) => {
@@ -209,7 +214,21 @@ impl Editor {
                 let seed = self.doc.fill(f).map(|f| f.seed);
                 let spots = [Some(shape.region.centroid), seed];
                 let inside = |p: &DVec2| shape.region.contains(*p) && seen(*p);
-                let at = spots.into_iter().flatten().find(inside);
+                let at = spots.into_iter().flatten().find(inside).or_else(|| {
+                    // (Neither shows: the spot nearest the middle of what does.)
+                    let b = shape.region.bounds;
+                    let (min, max) = (b.min.max(crop.min), b.max.min(crop.max));
+                    let n = 24;
+                    let grid = (0..n * n).map(|k| {
+                        let t = DVec2::new(f64::from(k % n) + 0.5, f64::from(k / n) + 0.5);
+                        min + (max - min) * t / f64::from(n)
+                    });
+                    let middle = (min + max) * 0.5;
+                    let far = |p: &DVec2| p.distance_squared(middle);
+                    let shows = min.cmplt(max).all();
+                    grid.filter(|p| shows && inside(p))
+                        .min_by(|a, b| far(a).total_cmp(&far(b)))
+                });
                 at.map(|p| side(p, DVec2::ZERO, Anchor::Free(p)))
                     .into_iter()
                     .collect()
@@ -241,6 +260,10 @@ impl Editor {
 
     /// The things of `kind` that `v` shows.
     pub fn hosts_in(&mut self, v: &PlacedView, kind: TagKind) -> Vec<TagHost> {
+        // (A block open for editing has its fills and curves among the drawing's.)
+        if self.block_edit.is_some() {
+            return Vec::new();
+        }
         let all: Vec<TagHost> = match (kind, kind.family()) {
             (_, Some(family)) => {
                 let of = self.doc.openings().filter(|(_, o)| o.kind() == family);
@@ -365,6 +388,7 @@ fn tag(kind: TagKind, port: drift_core::PortId, host: TagHost, to: Anchor) -> Sh
             leader,
             port: Some(port),
             host: Some(host),
+            spot: None,
         }],
         style: NoteStyle {
             align: TextAlign::Center,
@@ -381,6 +405,30 @@ fn around(at: DVec2, size: DVec2) -> Bounds {
         min: at - size * 0.5,
         max: at + size * 0.5,
     }
+}
+
+/// The middle of the longest stretch of `seg` where `fits`, as far along it as that is, and
+/// how long the stretch is.
+fn longest_run(seg: &drift_geom::walls::Seg, fits: &dyn Fn(DVec2) -> bool) -> Option<(f64, f64)> {
+    const STEPS: u32 = 128;
+    let step = seg.length() / f64::from(STEPS);
+    let mut best: Option<(u32, u32)> = None;
+    let mut from = None;
+    for k in 0..=STEPS {
+        let on = k < STEPS && fits(seg.at((f64::from(k) + 0.5) * step));
+        match (on, from) {
+            (true, None) => from = Some(k),
+            (false, Some(a)) => {
+                if best.is_none_or(|(x, y)| k - a > y - x) {
+                    best = Some((a, k));
+                }
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    let (a, b) = best?;
+    Some((f64::from(a + b) / 2.0 * step, f64::from(b - a) * step))
 }
 
 /// Where a tag `size` big goes on the paper, and what its leader points at: beside the thing
@@ -568,12 +616,23 @@ mod tests {
         let mut near = v.clone();
         near.frame.size.x = 16.0;
         near.center = V(-150.0, 500.0);
-        // (To x = 250: the first door and chair, no fill's middle but the fill's own spot.)
-        assert_eq!(count(&mut ed, &near), [1, 0, 0, 1, 0, 1]);
+        // (To x = 250: the first door and chair, and an end of the wall and of the fill.)
+        assert_eq!(count(&mut ed, &near), [1, 0, 0, 1, 1, 1]);
+        near.center = V(-50.0, 900.0);
+        near.frame.size = V(4.0, 4.0);
+        assert_eq!(
+            count(&mut ed, &near),
+            [0, 0, 0, 0, 0, 1],
+            "a corner of the fill"
+        );
         let mut bare = v.clone();
         bare.fills = false;
         bare.hidden_layers.insert(LayerId::DEFAULT);
         assert_eq!(count(&mut ed, &bare), [0; 6]);
+        // Nor anything while a block is edited: what is drawn of it is only there for that.
+        let copy = ed.doc.instances().next().unwrap().0;
+        ed.edit_block(copy);
+        assert_eq!(count(&mut ed, &v), [0; 6]);
     }
 
     /// The base point of a block moved: nothing on the drawing did, and no tag's tip.
@@ -581,13 +640,19 @@ mod tests {
     fn moving_a_blocks_base_point_leaves_its_tags_where_they_are() {
         let (mut ed, sheet, port) = plan(2);
         let made = all(&mut ed, (sheet, port), TagKind::Blocks);
-        let was: Vec<_> = made.iter().map(|id| leader(&ed, sheet, *id)).collect();
+        let was: Vec<_> = made
+            .iter()
+            .map(|id| leader(&ed, sheet, *id).leader)
+            .collect();
         let copy = ed.doc.instances().next().unwrap().0;
         ed.set_base_point(copy, V(200.0, 800.0)).unwrap();
-        let now: Vec<_> = made.iter().map(|id| leader(&ed, sheet, *id)).collect();
+        let now: Vec<_> = made
+            .iter()
+            .map(|id| leader(&ed, sheet, *id).leader)
+            .collect();
         assert_eq!(now, was);
         assert!(ed.undo());
-        assert_eq!(leader(&ed, sheet, made[0]), was[0]);
+        assert_eq!(leader(&ed, sheet, made[0]).leader, was[0]);
     }
 
     /// A view duplicated with its part of the model: the copy's tags are of the copies.
@@ -605,6 +670,7 @@ mod tests {
             .flat_map(|k| all(&mut ed, (sheet, port), *k))
             .collect();
         assert_eq!(made.len(), 6);
+        // (One of a chair that isn't copied goes, and one with words of its own stays.)
         let had: Vec<_> = ed
             .doc
             .sheet(sheet)

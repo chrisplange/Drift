@@ -454,6 +454,11 @@ struct SheetLeaderRecord {
     /// don't agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_at: Option<[f64; 2]>,
+    /// What that spot goes by: on a block's copy, the spot in the block's own coordinates;
+    /// on a fill, the fill's seed when the leader was last put right. Where the copy or the
+    /// fill has gone since, the leader follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_spot: Option<[f64; 2]>,
 }
 
 /// The leaders of a sheet's notes (by the note's id and their place) whose `host` isn't what
@@ -796,6 +801,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                         Anchor::Free(p) if l.host.is_some() => Some(p.to_array()),
                         _ => None,
                     },
+                    host_spot: l.spot.filter(|_| l.host.is_some()).map(|p| p.to_array()),
                 })
                 .collect(),
             align: (style.align != TextAlign::Left).then(|| style.align.name().to_owned()),
@@ -1022,6 +1028,7 @@ fn parse_sheet_annotation(
                         port: l.port.as_deref().map(port).transpose()?,
                         // (One of a kind this build lacks is kept in the file as it is.)
                         host: l.host.as_deref().and_then(drift_core::TagHost::parse),
+                        spot: l.host_spot.map(|p| finite(&id, p)).transpose()?,
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;

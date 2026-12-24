@@ -59,6 +59,10 @@ impl DriftApp {
         let Some(s) = self.drawing.editor.doc.sheet(sheet).cloned() else {
             return;
         };
+        if self.drawing.editor.block_edit.is_some() {
+            self.set_status("Finish editing the block first".into(), true, now);
+            return;
+        }
         let painter = egui::Painter::new(
             ctx.clone(),
             egui::LayerId::background(),
@@ -79,7 +83,7 @@ impl DriftApp {
         let taken = crate::sheet_notes::layout_sheet_annotations_typing(&painter, &on, &map, None)
             .iter()
             .filter(|l| !matches!(l.shape, SheetShape::Line(_)))
-            .filter_map(|l| text_box(l))
+            .filter_map(text_box)
             .map(|r| {
                 let (a, b) = (map.to_world(r.min), map.to_world(r.max));
                 drift_core::Bounds {

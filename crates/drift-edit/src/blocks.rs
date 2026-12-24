@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
     Block, BlockId, BlockItem, Bounds, DVec2, EntityId, Fill, FillId, GroupId, Instance,
-    InstanceId, PaperSymbol, Shape, SheetAnnotation,
+    InstanceId, PaperSymbol, Shape, SheetAnnotation, TagHost,
 };
 
 use crate::editor::Editor;
@@ -636,22 +636,35 @@ impl Editor {
             .filter(|(_, i)| i.block == copy.block)
             .map(|(id, i)| (id, *i))
             .collect();
-        // (Leaders to spots on them stay where they are too, and don't go with their base.)
-        let on: BTreeSet<InstanceId> = copies.iter().map(|(id, _)| *id).collect();
-        let sheets: Vec<_> = self
-            .doc
-            .sheets()
-            .filter(|(_, s)| {
-                let mut hosts = s.annotations.values().flat_map(SheetAnnotation::hosts);
-                hosts.any(|h| matches!(h, drift_core::TagHost::Copy(i) if on.contains(&i)))
-            })
-            .map(|(id, s)| (id, s.clone()))
-            .collect();
         self.doc.begin();
         self.doc.set_block(copy.block, block);
         for (id, i) in copies {
             let at = i.apply(q);
             let _ = self.doc.set_instance(id, Instance { at, ..i });
+        }
+        // (Leaders to spots on them are kept by the block's coordinates.)
+        let of = |h: Option<TagHost>| {
+            matches!(h, Some(TagHost::Copy(i))
+                if self.doc.instance(i).is_some_and(|i| i.block == copy.block))
+        };
+        let mut sheets: Vec<_> = self
+            .doc
+            .sheets()
+            .filter(|(_, s)| {
+                s.annotations
+                    .values()
+                    .any(|a| a.hosts().any(|h| of(Some(h))))
+            })
+            .map(|(id, s)| (id, s.clone()))
+            .collect();
+        for (_, s) in &mut sheets {
+            for a in s.annotations.values_mut() {
+                if let SheetAnnotation::Note { leaders, .. } = a {
+                    for l in leaders.iter_mut().filter(|l| of(l.host)) {
+                        l.spot = l.spot.map(|p| p - q);
+                    }
+                }
+            }
         }
         for (id, s) in sheets {
             self.doc.set_sheet(id, s);

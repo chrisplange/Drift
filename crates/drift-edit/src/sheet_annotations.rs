@@ -179,6 +179,7 @@ impl Editor {
                     leader: Leader::to(t.to),
                     port,
                     host: t.host,
+                    spot: None,
                 });
             }
             ed.doc.add_sheet_annotation(
@@ -458,6 +459,7 @@ impl Editor {
                         },
                         port: Some(port),
                         host: None,
+                        spot: None,
                     })
                     .collect();
                 Some(SheetAnnotation::Note {
@@ -840,6 +842,7 @@ mod tests {
                     leaders: vec![drift_core::SheetLeader {
                         port: Some(port),
                         host: None,
+                        spot: None,
                         leader: drift_core::Leader {
                             to: drift_core::Anchor::Point(end),
                             end: drift_core::LeaderEnd::Arrow,

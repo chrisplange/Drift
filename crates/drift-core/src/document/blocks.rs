@@ -109,11 +109,10 @@ impl Document {
 
     pub fn set_instance(&mut self, id: InstanceId, i: Instance) -> Result<(), DocumentError> {
         self.check_instance(&i)?;
-        if let Some(was) = self.instances.get(&id).copied().filter(|x| *x != i) {
+        if self.instances.get(&id).is_some_and(|x| *x != i) {
             self.touch_key(Key::Instance(id));
             self.instances.insert(id, i);
             self.follow_copy(id);
-            self.tags_follow_copy(id, &was, &i);
         }
         Ok(())
     }

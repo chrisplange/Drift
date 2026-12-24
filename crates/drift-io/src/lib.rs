@@ -204,7 +204,7 @@ pub const EXTENSION: &str = "drift";
 /// and openings' marks (`mark`, `opening_marks` in `views`, `only` and `each` in a table);
 /// and how a placement prints (`colours`, `halftone` and `clear` in a sheet's `viewports`);
 /// and what is exported (`exported` on a sheet, `file_names` in `project`).
-/// 54.1 adds what a sheet note's leader points at (`host`, `host_at`).
+/// 54.1 adds what a sheet note's leader points at (`host`, `host_at`, `host_spot`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

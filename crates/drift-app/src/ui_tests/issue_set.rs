@@ -208,6 +208,10 @@ fn files_have_names_a_folder_can_hold_and_no_two_alike() {
         ["Set", "Set (2)", "Set (3)"]
     );
     assert_eq!(file_names(doc, "{number|none}", &ids[..1]), ["none"]);
+    assert_eq!(
+        file_names(doc, "{number}. ", &ids[..2]),
+        ["Sheet 1", "Sheet 2"]
+    );
     let long = file_names(doc, &"平".repeat(400), &ids[..2]);
     assert!(long.iter().all(|n| n.len() <= 200) && long[0] != long[1]);
 }
@@ -288,4 +292,82 @@ fn a_sheet_by_itself_and_a_drawing_without_sheets() {
     let pdf = h.state_mut().pdf_bytes(&p);
     let text = String::from_utf8_lossy(&pdf).into_owned();
     assert!(!text.contains("/PageLabels") && !text.contains("/Outlines"));
+}
+
+/// One sheet ticked, with a file for each, is called as the dialog says; and two names that
+/// are one file to the disk are two files all the same.
+#[cfg(unix)]
+#[test]
+fn no_sheet_is_written_over_another() {
+    let Some((mut h, ids)) = with_sheets(&THREE) else {
+        return;
+    };
+    let dir = folder("one-file");
+    let p = painter(&h);
+    let app = h.state_mut();
+    let files = app.sheet_files(&p, &ids[..2], Output::Pdf);
+    // (As on a disk to which the second's name is the first's: here, a link to it.)
+    let link = dir.join(&files[1].0);
+    std::os::unix::fs::symlink(dir.join(&files[0].0), &link).unwrap();
+    app.file_set = Some(FileSet {
+        files,
+        folder: None,
+    });
+    app.put_file_set(dir.clone(), 0.0);
+    h.run();
+    let names = files_in(&dir);
+    assert!(
+        names.contains(&"A-102 First floor (2).pdf".to_owned()),
+        "{names:?}"
+    );
+    let text = |name: &str| {
+        let pdf = std::fs::read(dir.join(name)).unwrap();
+        String::from_utf8_lossy(&pdf).into_owned()
+    };
+    assert!(text("A-101 Ground floor.pdf").contains("/Title (A-101  Ground floor)"));
+    assert!(text("A-102 First floor (2).pdf").contains("/Title (A-102  First floor)"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What is set or undone beside the open dialog shows in it, and isn't put back by Export.
+#[test]
+fn the_open_dialog_follows_the_drawing() {
+    let Some((mut h, ids)) = with_sheets(&THREE) else {
+        return;
+    };
+    let app = h.state_mut();
+    app.open_output_dialog(Output::Svg);
+    app.drawing.output_names = "{number}".into();
+    app.keep_output_choice();
+    // In exports unticked in the sheet's setup.
+    app.open_output_dialog(Output::Svg);
+    let mut s = app.drawing.editor.doc.sheet(ids[1]).unwrap().clone();
+    s.exported = false;
+    app.update_sheet(ids[1], s, None, false);
+    assert_eq!(app.chosen_sheets(), [ids[0], ids[2]]);
+    app.keep_output_choice();
+    h.run();
+    assert_eq!(left_out(&h), [false, true, false]);
+    // Both steps undone: the ticks and the pattern go back, and stay back.
+    let steps = depth(&h);
+    let app = h.state_mut();
+    app.step_history(true);
+    app.step_history(true);
+    assert_eq!(app.drawing.output_names, FILE_NAMES);
+    assert_eq!(app.chosen_sheets(), ids);
+    app.keep_output_choice();
+    assert_eq!(app.drawing.editor.doc.project().file_names, "");
+    assert_eq!(depth(&h), steps - 2);
+}
+
+/// A sheet without a number or a name has its place for a bookmark.
+#[test]
+fn a_blank_sheet_has_a_bookmark_that_says_which() {
+    let Some((mut h, _)) = with_sheets(&[("", "Plan"), ("", " ")]) else {
+        return;
+    };
+    let p = painter(&h);
+    let pdf = h.state_mut().pdf_bytes(&p);
+    let text = String::from_utf8_lossy(&pdf).into_owned();
+    assert!(text.contains("/Title (Plan)") && text.contains("/Title (Sheet 2)"));
 }

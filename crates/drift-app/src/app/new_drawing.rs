@@ -350,6 +350,7 @@ impl crate::DriftApp {
         let before = self.drawing.editor.doc.logo().to_owned();
         let sheets = self.sheets_followed();
         let views = self.views_followed();
+        let names = self.drawing.editor.doc.project().file_names.clone();
         if undo {
             self.drawing.editor.undo();
         } else {
@@ -359,6 +360,7 @@ impl crate::DriftApp {
         // (Its ticks are by the sheets' ids, which a step may have moved them between.)
         if self.drawing.output_dialog.is_some() {
             self.refill_output_dialog();
+            self.follow_file_names(&names);
         }
         self.follow_stepped_views(views);
         let after = self.drawing.editor.doc.logo();

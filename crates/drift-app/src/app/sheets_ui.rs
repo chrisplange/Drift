@@ -1116,6 +1116,17 @@ impl DriftApp {
             false => view.as_ref().and_then(numbered).unwrap_or("Edit sheet"),
         };
         let unmarked = self.drawing.editor.doc.unmarked_openings();
+        // (The export dialog may be open beside its setup: ticked as it is set there.)
+        let exported = sheet.exported;
+        if self.drawing.output_dialog.is_some()
+            && self.drawing.editor.doc.sheet(id).map(|s| s.exported) != Some(exported)
+        {
+            if exported {
+                self.drawing.pdf_left_out.remove(&id);
+            } else {
+                self.drawing.pdf_left_out.insert(id);
+            }
+        }
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
         if let Some((i, v)) = view {
@@ -1984,7 +1995,7 @@ impl DriftApp {
     fn make_output(&mut self, ctx: &egui::Context, kind: Output, placement: PdfPlacement) {
         let painter = ctx.layer_painter(egui::LayerId::background());
         match kind {
-            Output::Pdf if self.export_apart && self.chosen_sheets().len() > 1 => {
+            Output::Pdf if self.export_apart && !self.chosen_sheets().is_empty() => {
                 self.export_set(&painter, kind);
             }
             Output::Pdf => self.write_pdf(&painter, placement),

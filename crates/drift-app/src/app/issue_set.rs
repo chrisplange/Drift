@@ -7,7 +7,6 @@ use drift_core::{Sheet, SheetId};
 use drift_draft::page::Drawing;
 use eframe::egui;
 
-use crate::app::sheet_editor::sheet_label;
 use crate::app::sheets_ui::{Output, PDF_FILE, SVG_FILE};
 use crate::sheet_notes::SheetFields;
 use crate::*;
@@ -43,7 +42,8 @@ pub(crate) fn file_names(
     let name = |id: &SheetId| {
         let sheet: &Sheet = doc.sheet(*id)?;
         let filled = SheetFields::at(doc, sheet, *id).fill_cell(pattern);
-        let filled = match filled.trim() {
+        // (Dots at the end of a file's name aren't kept: there may be nothing else of it.)
+        let filled = match filled.trim().trim_end_matches(['.', ' ']) {
             "" => {
                 let place = doc.sheets().position(|(s, _)| s == *id).unwrap_or(0);
                 format!("Sheet {}", place + 1)
@@ -62,13 +62,26 @@ pub(crate) fn file_names(
         .map(|name| {
             let mut free = name.clone();
             let mut n = 2;
-            while !taken.insert(free.to_lowercase()) {
+            while !taken.insert(free.to_uppercase().to_lowercase()) {
                 free = format!("{name} ({n})");
                 n += 1;
             }
             free
         })
         .collect()
+}
+
+/// Which file `path` is on its disk, by whatever name it is called; `None` if there is none.
+#[cfg(unix)]
+fn which_file(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Which file `path` is on its disk, by whatever name it is called; `None` if there is none.
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
+fn which_file(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::canonicalize(path).ok()
 }
 
 impl DriftApp {
@@ -86,6 +99,15 @@ impl DriftApp {
         let names = &self.drawing.editor.doc.project().file_names;
         let names = if names.is_empty() { FILE_NAMES } else { names };
         self.drawing.output_names = names.to_owned();
+    }
+
+    /// The dialog's pattern of names as the drawing's is, if a step made it another than `was`.
+    pub(crate) fn follow_file_names(&mut self, was: &str) {
+        let now = &self.drawing.editor.doc.project().file_names;
+        if now != was {
+            let now = if now.is_empty() { FILE_NAMES } else { now };
+            self.drawing.output_names = now.to_owned();
+        }
     }
 
     /// The dialog's ticks as the drawing's sheets say (it was opened, or a step was undone
@@ -152,19 +174,18 @@ impl DriftApp {
     ) -> Vec<(String, Vec<u8>)> {
         let doc = &self.drawing.editor.doc;
         let names = file_names(doc, &doc.project().file_names, sheets);
-        let titles: Vec<String> = sheets
-            .iter()
-            .filter_map(|id| doc.sheet(*id))
-            .map(sheet_label)
-            .collect();
         let pages = self.pages_of(painter, sheets);
-        let made = names.into_iter().zip(titles).zip(pages);
-        made.map(|((name, title), page)| match kind {
+        let made = names.into_iter().zip(pages);
+        made.map(|(name, page)| match kind {
             Output::Svg => (
                 format!("{name}.svg"),
                 drift_io::svg::write(&page).into_bytes(),
             ),
             Output::Pdf | Output::Print => {
+                let title = page
+                    .sheet
+                    .as_ref()
+                    .map_or(String::new(), |s| s.title.clone());
                 (format!("{name}.pdf"), drift_io::pdf::write(&[page], &title))
             }
         })
@@ -235,10 +256,21 @@ impl DriftApp {
         };
         let all = files.len();
         let mut failed: Vec<(&str, std::io::Error)> = Vec::new();
+        let mut written = Vec::new();
         for (name, bytes) in &files {
             let none = drift_platform::Backup::None;
-            if let Err(e) = drift_platform::write_atomic(&folder.join(name), bytes, none) {
-                failed.push((name, e));
+            // (Two names Drift tells apart may be one to the disk, as an accent written two
+            // ways is to a Mac's: the second isn't written over the first.)
+            let mut path = folder.join(name);
+            let mut n = 2;
+            while which_file(&path).is_some_and(|f| written.contains(&f)) {
+                let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
+                path = folder.join(format!("{stem} ({n}).{ending}"));
+                n += 1;
+            }
+            match drift_platform::write_atomic(&path, bytes, none) {
+                Ok(()) => written.extend(which_file(&path)),
+                Err(e) => failed.push((name, e)),
             }
         }
         // (Every one is tried: the one a viewer holds open doesn't stop the rest.)

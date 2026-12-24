@@ -1584,7 +1584,10 @@ pub(crate) fn uncropped_sheet(
             "" => number.0.to_string(),
             n => n.to_owned(),
         },
-        title: crate::app::sheet_editor::sheet_label(sheet),
+        title: match crate::app::sheet_editor::sheet_label(sheet).trim() {
+            "" => format!("Sheet {}", number.0),
+            t => t.to_owned(),
+        },
     });
     // The drawing's own font, for everything measured and written from here on.
     d.font = ed.drawing_font();

@@ -34,6 +34,9 @@ mod edit_session_tests;
 mod export_crop_tests;
 mod flags;
 pub mod fonts;
+/// Files opened while Drift runs go to the running one (Windows).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hand_off;
 mod heads;
 mod icons;
 mod keymap;
@@ -1021,8 +1024,9 @@ pub fn install_crash_log() {
 }
 
 /// Open a file the system handed the running app (macOS sends files opened from Finder as an
-/// event, not on the command line): on the next frame, into this window if it holds a new
-/// drawing nothing has been done to, else in a window of its own. Any thread.
+/// event, not on the command line; on Windows the Drift started for one hands it over, see
+/// [`hand_off`]): on the next frame, in a tab of its own, or in place of a new drawing nothing
+/// has been done to. Any thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn queue_open(path: std::path::PathBuf) {
     log::info!("asked to open {}", path.display());
@@ -1485,6 +1489,8 @@ impl eframe::App for DriftApp {
     /// doesn't): a close request must be answered here or it goes through unasked.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_close(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        hand_off::tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

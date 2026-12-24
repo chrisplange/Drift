@@ -559,6 +559,7 @@ impl Editor {
             return Vec::new();
         }
         self.doc.begin();
+        self.let_go_of_arrays(&copies);
         let mut groups = Vec::new();
         let mut picked = BTreeSet::new();
         let mut levels = Levels::new();
@@ -998,6 +999,7 @@ impl Editor {
             return;
         }
         self.doc.begin();
+        self.let_go_of_arrays(&copies);
         let mut created = Vec::new();
         let mut levels = Levels::new();
         for id in copies {

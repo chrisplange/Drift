@@ -478,3 +478,49 @@ fn smoke_a_new_array_is_set_out_on_the_canvas() {
     assert!((top - 40.0).abs() < 1e-3, "{top}: {:?}", made.layout);
     assert_eq!(h.state().drawing.editor.doc.arrays().count(), 1);
 }
+
+/// #874: a row changed to a ring goes round its own middle, and back; one that runs backwards
+/// keeps its way when it is sized by its length.
+#[test]
+fn smoke_an_arrays_kind_changes_in_place() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-100.0, -60.0), DVec2::new(160.0, 100.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let id = {
+        let ed = &mut h.state_mut().drawing.editor;
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: drift_core::Sizing::Spacing {
+                count: 3.0.into(),
+                spacing: (-20.0).into(),
+            },
+            clear: false,
+        };
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        ed.make_array(draft).unwrap()
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let steps = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        ed.array_steps(ed.doc.array(id).unwrap()).unwrap()
+    };
+    h.get_by_label("Length").click();
+    h.run();
+    h.run();
+    let drift_core::Step::Move(d) = steps(&h).step else {
+        panic!("a row")
+    };
+    assert!(d.distance(DVec2::new(-20.0, 0.0)) < 1e-6, "{d}");
+    h.get_by_label("Circular").click();
+    h.run();
+    h.run();
+    let ring = steps(&h);
+    assert_eq!(ring.count, 3);
+    let drift_core::Step::Turn { center, .. } = ring.step else {
+        panic!("a ring")
+    };
+    assert!(center.distance(DVec2::new(-15.0, 5.0)) < 1e-3, "{center}");
+}

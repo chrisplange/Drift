@@ -145,7 +145,7 @@ fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Re
     let mut new = ArrayMade::default();
     let moved = write_curves(doc, &a, &steps, &places, &old, &mut new, report);
     write_blocks(doc, &a, &steps, &places, &old, &mut new, report);
-    write_fills(doc, &a, &steps, &places, &old, &mut new, &moved);
+    report.rebuilt += write_fills(doc, &a, &steps, &places, &old, &mut new, &moved);
 
     // 2. The record first (so the prune step sees the copies that are there), then what has
     // gone.
@@ -219,6 +219,7 @@ fn write_curves(
         .collect();
     for &k in places {
         let before = (report.rebuilt, report.created);
+        let mut looks = 0;
         for &(p, at) in &points {
             let at = steps.point(k, at);
             let made = match old.points.get(&(k, p)).filter(|q| doc.contains(**q)) {
@@ -269,12 +270,17 @@ fn write_curves(
                     c
                 }
             };
+            // (A look of its own goes back to the source's.)
+            let look = |e: EntityId| doc.get(e).map(|e| (e.style, e.layer, e.appearance));
+            let own_look = kept.is_some() && look(made) != look(of);
             doc.copy_look(of, made);
+            looks += usize::from(own_look);
             new.curves.insert((k, of), made);
         }
         if before != (report.rebuilt, report.created) {
             moved.insert(k);
         }
+        report.rebuilt += looks;
     }
     moved
 }
@@ -401,6 +407,7 @@ fn write_blocks(
     }
 }
 
+/// The fills, and the paths they fill, at each place; how many had a look of their own.
 fn write_fills(
     doc: &mut Document,
     a: &Array,
@@ -409,9 +416,10 @@ fn write_fills(
     old: &ArrayMade,
     new: &mut ArrayMade,
     moved: &BTreeSet<u32>,
-) {
+) -> usize {
+    let mut restyled = 0;
     if a.source.is_empty() {
-        return;
+        return restyled;
     }
     let curves: BTreeSet<EntityId> = a.source.iter().copied().collect();
     let paths: Vec<(PathId, Path)> = doc
@@ -479,11 +487,30 @@ fn write_fills(
                     }
                 }
             }
+            if let Some(had) = kept.and_then(|g| doc.fill(g)) {
+                restyled += usize::from(style(had) != style(&want));
+            }
             let made = kept.unwrap_or_else(|| doc.add_fill(want.clone()));
             // (On the source's layer, at its height there.)
             doc.set_fill(made, want);
             new.fills.insert((k, *of), made);
         }
+    }
+    restyled
+}
+
+/// How a fill looks, wherever it is.
+fn style(f: &Fill) -> Fill {
+    let mut kind = f.kind.clone();
+    if let FillKind::Hatch(h) = &mut kind {
+        (h.origin, h.angle) = (DVec2::ZERO, 0.0);
+    }
+    Fill {
+        layer: f.layer,
+        color: f.color,
+        opacity: f.opacity,
+        weight: f.weight,
+        ..Fill::new(Vec::new(), DVec2::ZERO, kind)
     }
 }
 

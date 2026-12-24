@@ -725,3 +725,55 @@ fn a_cut_source_keeps_its_pieces_and_stays_up_to_date() {
         assert!(up_to_date(&ed), "moved");
     }
 }
+
+#[test]
+fn exploding_the_source_or_a_copy_detaches_the_array() {
+    for (pick_source, to_groups) in [(true, false), (false, true)] {
+        let mut ed = Editor::default();
+        let ids = square(&mut ed);
+        ed.selection = ids.into_iter().collect();
+        let desk = ed.make_block("Desk").unwrap();
+        let draft = ed.array_draft(&[], &[desk], row(4.0, 50.0), ArrayBase::default());
+        let id = ed.make_array(draft).unwrap();
+        let copy = ed.doc.array(id).unwrap().made.blocks[&(1, desk)];
+        ed.selection.clear();
+        ed.selected_instances = [if pick_source { desk } else { copy }].into();
+        one_step(&mut ed, |ed| {
+            if to_groups {
+                ed.explode_to_groups();
+            } else {
+                ed.explode_selected();
+            }
+        });
+        assert!(!ed.doc.has_arrays());
+        assert_eq!((ed.doc.instances().count(), lines(&ed)), (3, 4));
+    }
+}
+
+/// A look or a fill given to a copy alone goes back to the source's, and Drift says why.
+#[test]
+fn a_look_given_to_a_copy_goes_back_with_a_notice() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.add_fill_at(v(5.0, 5.0)).unwrap();
+    let id = array(&mut ed, &ids, row(3.0, 50.0));
+    let made = ed.doc.array(id).unwrap().made.clone();
+    let before = ed.doc.clone();
+    let layer = ed.add_layer("Other");
+    ed.selection = made.curves.values().copied().collect();
+    ed.out.notice = None;
+    ed.move_selection_to_layer(layer);
+    let was = |ed: &Editor, c| ed.doc.get(c).unwrap().layer;
+    let curve = *made.curves.values().next().unwrap();
+    assert_eq!(was(&ed, curve), before.get(curve).unwrap().layer);
+    assert_eq!(ed.out.notice.as_deref(), Some(crate::arrays::FOLLOWS));
+    ed.out.notice = None;
+    let fill = *made.fills.values().next().unwrap();
+    let mut f = ed.doc.fill(fill).unwrap().clone();
+    f.opacity = 0.2;
+    ed.doc.begin();
+    ed.doc.set_fill(fill, f);
+    ed.commit("Opacity");
+    assert_eq!(ed.doc.fill(fill), before.fill(fill));
+    assert_eq!(ed.out.notice.as_deref(), Some(crate::arrays::FOLLOWS));
+}

@@ -76,8 +76,8 @@ pub(crate) struct ArrayUi {
     pub(crate) fields: ArrayFields,
     /// The base point chosen for the array being set out.
     base: ArrayBase,
-    /// The array the Inspector shows and its fields, while one is being typed into.
-    editing: Option<(ArrayId, ArrayFields)>,
+    /// The array the Inspector shows, while one of its fields is being typed into.
+    editing: Option<Editing>,
     /// Open the fold and bring it into view (Modify → Linear / Circular array).
     pub(crate) reveal: bool,
     /// The preview is on: from the Modify menu, the palette or the rail, or any change made
@@ -89,6 +89,15 @@ pub(crate) struct ArrayUi {
     preview: Option<Preview>,
     /// The frame the section was last drawn in (with something picked).
     drawn: u64,
+}
+
+/// An array's fields being typed into: good only while that array is shown, frame after
+/// frame, as it was.
+struct Editing {
+    id: ArrayId,
+    frame: u64,
+    was: ArrayFields,
+    fields: ArrayFields,
 }
 
 /// The preview's copies, and what they were worked out from.
@@ -299,7 +308,9 @@ impl DriftApp {
     fn array_layout(&self, f: &ArrayFields, shown: &[Shown]) -> Result<ArrayLayout, String> {
         let ed = &self.drawing.editor;
         let eval = |text: &str, kind| {
-            if let Some((_, _, exact)) = shown.iter().find(|(t, k, _)| t == text && *k == kind) {
+            // (The last shown are the array's own, after those worked out from its steps.)
+            let mut own = shown.iter().rev();
+            if let Some((_, _, exact)) = own.find(|(t, k, _)| t == text && *k == kind) {
                 return Ok(exact.clone());
             }
             ed.array_amount(text, kind)
@@ -334,7 +345,14 @@ impl DriftApp {
 
     /// The fields that say `layout`; what it doesn't say is worked out from what it does, so
     /// switching what a row is sized by keeps the row.
-    fn fields_of(&self, layout: &ArrayLayout, steps: Option<Steps>) -> (ArrayFields, Vec<Shown>) {
+    fn fields_of(&self, a: &Array) -> (ArrayFields, Vec<Shown>) {
+        let ed = &self.drawing.editor;
+        let (layout, steps) = (&a.layout, ed.array_steps(a).ok());
+        // Its base point at the source, at the first copy and at the last.
+        let along = steps.zip(ed.array_base(a)).map(|(s, base)| {
+            let last = s.count.saturating_sub(1).max(1);
+            (s.count, base, s.point(1, base), s.point(last, base))
+        });
         let units = self.drawing.editor.doc.units();
         let shown = std::cell::RefCell::new(Vec::new());
         let show = |text: String, kind, value: &Amount| {
@@ -360,6 +378,19 @@ impl DriftApp {
             show(text, Kind::Length, a)
         };
         let mut f = ArrayFields::default();
+        // What the other kind of array would start from: round the middle of the row, or on
+        // from the source to the ring's first copy.
+        if let Some((count, base, first, last)) = along {
+            let way = first - base;
+            f.circular_count = count.to_string();
+            let middle = (base + last) * 0.5;
+            (f.cx, f.cy) = (length(&middle.x.into()), length(&middle.y.into()));
+            f.linear_count = count.to_string();
+            f.spacing = length(&way.length().into());
+            let gaps = f64::from(count.saturating_sub(1));
+            f.length = length(&(way.length() * gaps).into());
+            f.direction = angle(&way.to_angle().to_degrees().into());
+        }
         match layout {
             ArrayLayout::Linear {
                 direction,
@@ -368,16 +399,6 @@ impl DriftApp {
             } => {
                 f.direction = angle(direction);
                 f.clear = *clear;
-                if let Some(Steps {
-                    count,
-                    step: drift_core::Step::Move(d),
-                }) = steps
-                {
-                    let gaps = f64::from(count.saturating_sub(1));
-                    f.linear_count = count.to_string();
-                    f.spacing = length(&d.length().into());
-                    f.length = length(&(d.length() * gaps).into());
-                }
                 match sizing {
                     Sizing::Spacing { count, spacing } => {
                         f.size_by = SizeBy::Spacing;
@@ -498,9 +519,10 @@ impl DriftApp {
         let Some(a) = ed.doc.array(id).cloned() else {
             return;
         };
-        let (as_is, exact) = self.fields_of(&a.layout, ed.array_steps(&a).ok());
+        let (as_is, exact) = self.fields_of(&a);
+        let frame = ui.ctx().cumulative_frame_nr();
         let mut fields = match &self.arrays.editing {
-            Some((of, f)) if *of == id => f.clone(),
+            Some(e) if e.id == id && e.was == as_is && e.frame + 1 >= frame => e.fields.clone(),
             _ => as_is.clone(),
         };
         let ed = &self.drawing.editor;
@@ -510,6 +532,18 @@ impl DriftApp {
             self.arrays.editing = None;
         } else if t.settled {
             self.arrays.editing = None;
+            // (A row that ran backwards by its spacing keeps its way when sized by its length.)
+            if fields.size_by != as_is.size_by
+                && let ArrayLayout::Linear {
+                    sizing: Sizing::Spacing { spacing, .. },
+                    direction,
+                    ..
+                } = &a.layout
+                && spacing.value < 0.0
+            {
+                fields.direction = format!("{}°", (direction.value + 180.0).rem_euclid(360.0));
+                fields.spacing = fields.spacing.trim_start_matches('-').to_owned();
+            }
             if as_is != fields {
                 let set = self.array_layout(&fields, &exact).and_then(|layout| {
                     self.drawing
@@ -521,8 +555,15 @@ impl DriftApp {
                     self.set_status(format!("Array: {e}"), true, ui.input(|i| i.time));
                 }
             }
-        } else if t.changed {
-            self.arrays.editing = Some((id, fields));
+        } else if fields != as_is {
+            self.arrays.editing = Some(Editing {
+                id,
+                frame,
+                was: as_is,
+                fields,
+            });
+        } else {
+            self.arrays.editing = None;
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -632,8 +673,7 @@ impl DriftApp {
         let Some(on) = self.drawing.editor.array_on_canvas.take() else {
             return;
         };
-        let steps = self.drawing.editor.array_steps(&on.array).ok();
-        self.arrays.fields = self.fields_of(&on.array.layout, steps).0;
+        self.arrays.fields = self.fields_of(&on.array).0;
         self.arrays.base = on.array.base;
         self.make_array(on.array.layout, now);
     }

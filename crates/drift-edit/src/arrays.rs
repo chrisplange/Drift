@@ -86,6 +86,27 @@ impl Editor {
             .map(|(id, _)| id)
     }
 
+    /// Before `copies` are exploded, inside the open transaction: the arrays they are the
+    /// source or copies of are detached, so the other copies stay, and it is said.
+    pub(crate) fn let_go_of_arrays(&mut self, copies: &[InstanceId]) {
+        let arrays: Vec<ArrayId> = self
+            .doc
+            .arrays()
+            .filter(|(_, a)| {
+                let mut blocks = a.blocks.iter().chain(a.made.blocks.values());
+                blocks.any(|i| copies.contains(i))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for id in &arrays {
+            self.doc.remove_array(*id);
+        }
+        if !arrays.is_empty() {
+            self.out
+                .inform("The array was detached: its other copies are plain now");
+        }
+    }
+
     /// Whether `id` only follows something else, an offset's source or an array's: what a trim
     /// or an extend meets there isn't joined to it, nor held on it.
     pub(crate) fn only_follows(&self, id: EntityId) -> bool {

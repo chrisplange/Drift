@@ -692,7 +692,10 @@ fn a_chance_match_is_not_taken_for_the_curve() {
     let file = circles(&[[-300.0, 0.0, 50.0], [0.0, 0.0, 20.0]]);
     let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
     assert!(plan.lost.is_empty() && !plan.may_move);
-    assert!(!ed.replace_block_from_file(&plan).unwrap(), "the same block");
+    assert!(
+        !ed.replace_block_from_file(&plan).unwrap(),
+        "the same block"
+    );
     assert!(near(ed.instance_bounds(copy).min, was.min));
     let r = drift_solver::measure(&ed.doc, ed.doc.constraint(dim).unwrap()).unwrap();
     assert!((r - 50.0).abs() < 1e-6, "{r}");

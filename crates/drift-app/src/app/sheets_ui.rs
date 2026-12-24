@@ -3187,7 +3187,9 @@ impl DriftApp {
             self.sheet_context_menus(&painter, &response, rect, id, &sheet, &views);
         }
 
-        self.paint_page(&painter, rect, size, egui::Color32::WHITE);
+        let dark_paper = self.paper_is_dark(ui.ctx());
+        let white = crate::sheet_paper::shown(drift_core::Rgb([0xff; 3]), dark_paper);
+        self.paint_page(&painter, rect, size, white);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         // As they are now: laid out again only if a drag or a tool changed the drawing since
         // (one pass a frame otherwise).
@@ -3491,10 +3493,16 @@ impl DriftApp {
             egui::Color32::from_black_alpha(60),
         );
         painter.rect_filled(page, 0.0, paper);
+        // (Dark paper on a dark desk: its edge.)
+        let dark = self.paper_is_dark(painter.ctx());
+        if dark {
+            let edge = egui::Stroke::new(1.0, crate::theme::neutrals(true).control_border);
+            painter.rect_stroke(page, 0.0, edge, egui::StrokeKind::Outside);
+        }
         let on_page = painter.with_clip_rect(page.intersect(rect));
         self.paint_trace(&on_page, to_screen, zoom);
         if let Some((_, _, d)) = &self.drawing.preview_cache {
-            crate::output::paint_drawing(&on_page, d, to_screen, zoom);
+            crate::output::paint_drawing_on(&on_page, d, to_screen, zoom, dark);
         }
     }
 

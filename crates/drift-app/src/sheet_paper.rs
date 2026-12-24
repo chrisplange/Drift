@@ -41,6 +41,9 @@ impl SheetPaper {
 /// What black is on dark paper.
 const INK: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
 
+/// The contrast with the paper that is enough for a line or a word to be seen well.
+const READS: f32 = 3.0;
+
 /// The colour `c` of a page is shown in on `dark` paper: white is the paper, black a light
 /// ink, and what is between is as far from one to the other. A colour keeps what sets it
 /// apart from grey, so red is red; a dark blue is a light one, and a pale fill is a deep one
@@ -57,11 +60,20 @@ pub(crate) fn shown(c: Rgb, dark: bool) -> Color32 {
         let (ink, paper) = (f32::from(ink), f32::from(paper));
         (ink + (paper - ink) * grey / 255.0 + v - grey).round() as u8
     };
-    Color32::from_rgb(
+    let turned = Color32::from_rgb(
         channel(r, INK.r(), paper.r()),
         channel(g, INK.g(), paper.g()),
         channel(b, INK.b(), paper.b()),
-    )
+    );
+    // Blues and violets are darker to the eye than their numbers: one that reads on white is
+    // made light enough to read here. (A pale colour, which doesn't, is left a deep one.)
+    let contrast = crate::annotations::contrast_ratio;
+    let Rgb([r, g, b]) = c;
+    let wanted = contrast(Color32::from_rgb(r, g, b), Color32::WHITE).min(READS);
+    (0..=10)
+        .map(|k| theme::mix(turned, INK, k as f32 / 10.0))
+        .find(|shown| contrast(*shown, paper) >= wanted)
+        .unwrap_or(INK)
 }
 
 impl DriftApp {
@@ -105,6 +117,17 @@ mod tests {
             crate::annotations::contrast_ratio(cream, INK) > 4.5,
             "{cream:?}"
         );
+        // Blues and violets that read on white read here, and are still blue.
+        for c in [
+            [0x63, 0x66, 0xf1],
+            [0x60, 0x60, 0xff],
+            [0x8b, 0x5c, 0xf6],
+            [0x22, 0x22, 0xff],
+        ] {
+            let to = shown(Rgb(c), true);
+            let contrast = crate::annotations::contrast_ratio(to, theme::canvas(true));
+            assert!(contrast >= READS && to.b() > to.g() + 30, "{c:?}: {to:?}");
+        }
         // White paper changes nothing.
         assert_eq!(shown(Rgb([1, 2, 3]), false), Color32::from_rgb(1, 2, 3));
     }

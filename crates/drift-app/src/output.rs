@@ -1954,6 +1954,7 @@ pub(crate) fn paint_drawing_on(
     dark: bool,
 ) {
     let d = &d.exploded();
+    let mut last = (Pen::BLACK, crate::sheet_paper::shown(Pen::BLACK, dark));
     // A painter per window the items are seen through (kept while the window is the same).
     let mut window: Option<(Bounds, egui::Painter)> = None;
     for it in drift_draft::page::without_hatches(&d.items) {
@@ -1969,7 +1970,11 @@ pub(crate) fn paint_drawing_on(
             (Some(_), Some((_, clipped))) => clipped,
             _ => painter,
         };
-        let color = crate::sheet_paper::shown(it.pen.color, dark);
+        // (Most items are of one colour with the one before.)
+        if last.0 != it.pen.color {
+            last = (it.pen.color, crate::sheet_paper::shown(it.pen.color, dark));
+        }
+        let color = last.1;
         let stroke = egui::Stroke::new((it.pen.width as f32 * px).max(0.6), color);
         let dashes: Vec<f32> = drift_draft::page::dash_pattern(it.pen.line_type)
             .iter()

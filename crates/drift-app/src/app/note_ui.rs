@@ -1212,7 +1212,7 @@ impl DriftApp {
         } else {
             self.canvas_is_dark(ctx)
         };
-        let colors = OverlayColors::new(dark);
+        let colors = OverlayColors::new(self.canvas_is_dark(ctx));
         let (to, from) = cursor.unwrap_or((count, count));
         for r in caret.selection(from, to) {
             painter.rect_filled(r, 0.0, colors.window.gamma_multiply(0.35));

@@ -11415,6 +11415,7 @@ fn saved_preferences_read_back_unchanged() {
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
     // (And views from 3D models since: off, its default.)
+    // (And what sheets' paper looks like on screen since: white, its default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
     let written = h
         .state()
@@ -11426,6 +11427,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")
+        .replace("paper=white;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,

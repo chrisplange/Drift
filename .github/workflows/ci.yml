@@ -186,11 +186,8 @@ jobs:
       - run: python3 scripts/notices.py --check
 
   # The browser build the website serves at /app/ (built and deployed by the Website workflow).
-  # Paused 2026-10-28: the wasm clippies (lint) still run on every change, and the Website
-  # workflow still builds the app. Remove `if: false` to turn it back on.
   web:
     name: Web build
-    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

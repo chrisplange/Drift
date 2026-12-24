@@ -65,11 +65,12 @@ See [T0-results.md](T0-results.md).
 
 ## Wave 1
 
-**Status, 2026-12-24:** P1 is #891 and P3 is open beside it; both wait for the 2.0.7 tag. P2 (#884) starts from `main` once #891 is merged.
+**Status, 2026-12-24:** P1 is #891 and P3 is #892; both wait for the 2.0.7 tag. P2 (#884) starts from `main` once #891 is merged.
 Its tests are already there, ignored. Two cases the builder found that P2's rules don't cover: a rod *thicker* than its hole, cut level, still hatches as a ring; and a rod
 flush with both faces of the plate puts curves on the hatch layer. Decide in P2 whether to fix them or list them as limits.
 
-**The web build is about 10 KB under its 8 MiB limit already**, so decision G and some saving in size are needed before C1, not C8.
+**Web size:** the build was about 10 KB under its 8 MiB limit. The owner chose to raise it: #893 makes it 9.5 MiB gzipped and turns the check back on (decision G).
+The hard ceiling is Cloudflare Pages' 25 MiB a file, about 9.9 MiB gzipped, so STEP's reader still has to be a separate file (C8).
 
 ### P1. Groundwork: output unchanged
 Split `tests.rs` by topic. Pull the camera-free sharp edges, circles and chain walk out of

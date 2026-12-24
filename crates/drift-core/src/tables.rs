@@ -150,13 +150,13 @@ impl TableSource {
                 ("leaf", "Leaf", 22.0),
                 ("width", "Cut width", 27.0),
                 ("height", "Cut height", 28.0),
-                ("count", "Count", 18.0),
+                ("count", "Count", 23.0),
                 ("kind", "Kind", 22.0),
             ],
             TableSource::Blocks => &[
                 ("block", "Block", 60.0),
                 ("type", "Type", 50.0),
-                ("count", "Count", 18.0),
+                ("count", "Count", 23.0),
             ],
             _ => &[],
         }

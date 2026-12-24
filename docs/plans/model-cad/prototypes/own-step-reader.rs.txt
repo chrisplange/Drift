@@ -1,0 +1,112 @@
+// Throwaway spike: minimal exact STEP B-rep reader. No dependencies, no unsafe in the reader.
+use std::collections::{HashMap,BTreeMap,HashSet};
+#[derive(Debug,Clone)] pub enum V<'a>{R(u32),N(f64),E(&'a str),S(&'a [u8]),L(Vec<V<'a>>),T(&'a str,Vec<V<'a>>),Nil,Star}
+type Ent<'a>=Vec<(&'a str,Vec<V<'a>>)>;
+struct P<'a>{b:&'a [u8],i:usize}
+impl<'a> P<'a>{
+ fn ws(&mut self){loop{while self.i<self.b.len()&&self.b[self.i].is_ascii_whitespace(){self.i+=1} if self.b[self.i..].starts_with(b"/*"){let mut j=self.i+2;while j+1<self.b.len()&&&self.b[j..j+2]!=b"*/"{j+=1} self.i=(j+2).min(self.b.len())}else{return}}}
+ fn pk(&mut self)->u8{self.ws();*self.b.get(self.i).unwrap_or(&0)}
+ fn eat(&mut self,c:u8)->Result<(),String>{if self.pk()==c{self.i+=1;Ok(())}else{Err(format!("byte {}: expected {}",self.i,c as char))}}
+ fn word(&mut self)->&'a str{self.ws();let s=self.i;while self.i<self.b.len()&&(self.b[self.i].is_ascii_alphanumeric()||b"_-!".contains(&self.b[self.i])){self.i+=1}std::str::from_utf8(&self.b[s..self.i]).unwrap_or("")}
+ fn id(&mut self)->Result<u32,String>{self.eat(b'#')?;let s=self.i;while self.i<self.b.len()&&self.b[self.i].is_ascii_digit(){self.i+=1}std::str::from_utf8(&self.b[s..self.i]).unwrap().parse().map_err(|_|format!("byte {s}: bad id"))}
+ fn args(&mut self,d:u32)->Result<Vec<V<'a>>,String>{if d>64{return Err("nesting".into())}self.eat(b'(')?;let mut v=vec![];if self.pk()==b')'{self.i+=1;return Ok(v)}loop{v.push(self.val(d+1)?);match self.pk(){b','=>self.i+=1,b')'=>{self.i+=1;return Ok(v)},_=>return Err(format!("byte {}: list",self.i))}}}
+ fn val(&mut self,d:u32)->Result<V<'a>,String>{Ok(match self.pk(){b'#'=>V::R(self.id()?),b'$'=>{self.i+=1;V::Nil}b'*'=>{self.i+=1;V::Star}b'('=>V::L(self.args(d)?),
+  b'\''=>{self.i+=1;let s=self.i;loop{match self.b.get(self.i){None=>return Err("string".into()),Some(b'\'')=>if self.b.get(self.i+1)==Some(&b'\''){self.i+=2}else{break},_=>self.i+=1}}let r=&self.b[s..self.i];self.i+=1;V::S(r)}
+  b'"'=>{self.i+=1;let s=self.i;while *self.b.get(self.i).ok_or("binary")?!=b'"'{self.i+=1}let r=&self.b[s..self.i];self.i+=1;V::S(r)}
+  b'.'=>{self.i+=1;let w=self.word();self.eat(b'.')?;V::E(w)}
+  c if c.is_ascii_digit()||c==b'-'||c==b'+'=>{let s=self.i;while self.i<self.b.len()&&b"0123456789+-.eE".contains(&self.b[self.i]){self.i+=1}V::N(std::str::from_utf8(&self.b[s..self.i]).unwrap().parse().map_err(|_|format!("byte {s}: number"))?)}
+  c if c.is_ascii_alphabetic()=>{let w=self.word();V::T(w,self.args(d)?)}
+  _=>return Err(format!("byte {}: value",self.i))})}
+}
+pub struct F<'a>{pub e:HashMap<u32,Ent<'a>>}
+pub fn parse(b:&[u8])->Result<F<'_>,String>{let mut e=HashMap::new();let mut p=P{b,i:0};
+ let mut at=b.windows(5).position(|w|w==b"DATA;"||w==b"DATA(").ok_or("no DATA section")?;
+ loop{p.i=at;while p.i<b.len()&&b[p.i]!=b';'{p.i+=1}p.i+=1;
+  while p.pk()==b'#'{let id=p.id()?;p.eat(b'=')?;let mut n:Ent=vec![];if p.pk()==b'('{p.i+=1;while p.pk()!=b')'{let w=p.word();if w.is_empty(){return Err(format!("byte {}: complex",p.i))}n.push((w,p.args(0)?))}p.i+=1}else{let w=p.word();n.push((w,p.args(0)?))}p.eat(b';')?;e.insert(id,n);}
+  let w=p.word();if w!="ENDSEC"{return Err(format!("byte {}: after data '{w}'",p.i))}p.eat(b';')?;
+  p.ws();if b[p.i..].starts_with(b"DATA"){at=p.i}else{return Ok(F{e})}}}
+type D3=[f64;3];
+fn sub(a:D3,b:D3)->D3{[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}fn add(a:D3,b:D3,k:f64)->D3{[a[0]+b[0]*k,a[1]+b[1]*k,a[2]+b[2]*k]}fn dot(a:D3,b:D3)->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}fn cr(a:D3,b:D3)->D3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}fn nm(a:D3)->f64{dot(a,a).sqrt()}fn un(a:D3)->D3{let n=nm(a);if n>0.{[a[0]/n,a[1]/n,a[2]/n]}else{a}}
+#[derive(Clone,Copy,Debug)] pub struct Fr{o:D3,x:D3,y:D3,z:D3}
+impl Fr{fn loc(&self,p:D3)->D3{let d=sub(p,self.o);[dot(d,self.x),dot(d,self.y),dot(d,self.z)]}}
+#[derive(Clone,Debug)] pub struct Bs{p:usize,c:Vec<D3>,w:Vec<f64>,k:Vec<f64>}
+impl Bs{fn at(&self,t:f64)->D3{let(p,n)=(self.p,self.c.len());let mut s=p;while s+1<n&&t>=self.k[s+1]{s+=1}let mut d:Vec<[f64;4]>=(0..=p).map(|j|{let(c,w)=(self.c[s-p+j],self.w[s-p+j]);[c[0]*w,c[1]*w,c[2]*w,w]}).collect();for r in 1..=p{for j in (r..=p).rev(){let(a,b)=(self.k[j+s-p],self.k[j+1+s-r]);let q=if b>a{(t-a)/(b-a)}else{0.};for m in 0..4{d[j][m]=(1.-q)*d[j-1][m]+q*d[j][m]}}}let r=d[p];[r[0]/r[3],r[1]/r[3],r[2]/r[3]]}
+ fn dist(&self,q:D3)->f64{let(a,b)=(self.k[self.p],self.k[self.c.len()]);let n=(self.c.len()*8).max(64);let mut best=(f64::MAX,a);for i in 0..=n{let t=a+(b-a)*i as f64/n as f64;let d=nm(sub(self.at(t),q));if d<best.0{best=(d,t)}}let mut h=(b-a)/n as f64;for _ in 0..60{for t in [(best.1-h).max(a),(best.1+h).min(b)]{let d=nm(sub(self.at(t),q));if d<best.0{best=(d,t)}}h*=0.6}best.0}}
+#[derive(Clone,Debug)] pub enum C{Line(D3,D3),Circle(Fr,f64),Ell(Fr,f64,f64),Para(Fr,f64),Hyp(Fr,f64,f64),B(Bs),Poly(Vec<D3>)}
+#[derive(Clone,Debug)] pub enum S{Plane(Fr),Cyl(Fr,f64),Cone(Fr,f64,f64),Sph(Fr,f64),Tor(Fr,f64,f64),B{nu:usize,nv:usize,rational:bool},Rev(Box<C>,D3,D3),Ext(Box<C>,D3),Off(Box<S>,f64)}
+fn ell_d(q:D3,a:f64,b:f64)->f64{let mut best=f64::MAX;let mut t0=0.;for i in 0..256{let t=i as f64*std::f64::consts::TAU/256.;let d=((q[0]-a*t.cos()).hypot(q[1]-b*t.sin())).hypot(q[2]);if d<best{best=d;t0=t}}let mut h=0.025;for _ in 0..60{for t in [t0-h,t0+h]{let d=((q[0]-a*t.cos()).hypot(q[1]-b*t.sin())).hypot(q[2]);if d<best{best=d;t0=t}}h*=0.6}best}
+impl C{fn d(&self,p:D3)->Option<f64>{Some(match self{C::Line(o,d)=>nm(cr(sub(p,*o),*d)),C::Circle(f,r)=>{let q=f.loc(p);(q[0].hypot(q[1])-r).hypot(q[2])}C::Ell(f,a,b)=>ell_d(f.loc(p),*a,*b),C::B(b)=>b.dist(p),_=>return None})}}
+impl S{fn d(&self,p:D3)->Option<f64>{Some(match self{S::Plane(f)=>f.loc(p)[2].abs(),S::Cyl(f,r)=>{let q=f.loc(p);(q[0].hypot(q[1])-r).abs()}S::Cone(f,r,a)=>{let q=f.loc(p);let rr=r+q[2]*a.tan();let h=q[0].hypot(q[1]);((h-rr)*a.cos()).abs().min(((h+rr)*a.cos()).abs())}S::Sph(f,r)=>(nm(f.loc(p))-r).abs(),S::Tor(f,a,b)=>{let q=f.loc(p);((q[0].hypot(q[1])-a).hypot(q[2])-b).abs()}
+ S::Ext(c,d)=>{// distance in the plane across d, sampled
+   if let C::Line(o,l)=&**c{let n=un(cr(*l,*d));return Some(dot(sub(p,*o),n).abs())} return None}
+ S::Rev(c,o,z)=>{if let C::Line(..)=&**c{return None} let _=(o,z);return None}
+ _=>return None})}}
+pub struct Rd<'a>{f:&'a F<'a>,len:f64,ang:f64}
+type R<T>=Result<T,String>;
+fn r(v:Option<&V>)->R<u32>{match v{Some(V::R(i))=>Ok(*i),Some(V::T(_,l))=>r(l.first()),o=>Err(format!("wanted a reference, got {o:?}"))}}
+fn n(v:Option<&V>)->R<f64>{match v{Some(V::N(x))=>Ok(*x),Some(V::T(_,l))=>n(l.first()),o=>Err(format!("wanted a number, got {o:?}"))}}
+fn l<'b,'a>(v:Option<&'b V<'a>>)->R<&'b [V<'a>]>{match v{Some(V::L(x))=>Ok(x),o=>Err(format!("wanted a list, got {o:?}"))}}
+fn tr(v:Option<&V>)->bool{matches!(v,Some(V::E("T")))}
+impl<'a> Rd<'a>{
+ fn e(&self,i:u32)->R<&'a Ent<'a>>{self.f.e.get(&i).ok_or(format!("#{i} is missing"))}
+ fn part(&self,i:u32,nme:&str)->Option<&'a [V<'a>]>{self.f.e.get(&i)?.iter().find(|x|x.0==nme).map(|x|&x.1[..])}
+ fn xyz(&self,i:u32,k:f64)->R<D3>{let e=self.e(i)?;let v=l(e[0].1.get(1))?;let g=|j:usize|->R<f64>{match v.get(j){Some(x)=>n(Some(x)),None=>Ok(0.)}};let o=[g(0)?*k,g(1)?*k,g(2)?*k];if o.iter().all(|x|x.is_finite()){Ok(o)}else{Err(format!("#{i} not finite"))}}
+ fn pt(&self,i:u32)->R<D3>{self.xyz(i,self.len)}
+ fn fr(&self,i:u32)->R<Fr>{let a=&self.e(i)?[0].1;let o=self.pt(r(a.get(1))?)?;let z=match a.get(2){Some(V::R(d))=>un(self.xyz(*d,1.)?),_=>[0.,0.,1.]};let mut x=match a.get(3){Some(V::R(d))=>self.xyz(*d,1.)?,_=>[1.,0.,0.]};x=add(x,z,-dot(x,z));if nm(x)<1e-9{x=if z[0].abs()<0.9{[1.,0.,0.]}else{[0.,1.,0.]};x=add(x,z,-dot(x,z))}let x=un(x);Ok(Fr{o,x,y:cr(z,x),z})}
+ fn knots(m:&[V],k:&[V],want:usize,i:u32)->R<Vec<f64>>{let mut o=vec![];for(a,b)in m.iter().zip(k){let c=n(Some(a))?as usize;if o.len()+c>want+1{return Err(format!("#{i} knot count"))}for _ in 0..c{o.push(n(Some(b))?)}}if o.len()!=want||o.windows(2).any(|w|w[1]<w[0]){return Err(format!("#{i} knot vector {} for {want}",o.len()))}Ok(o)}
+ fn curve(&self,i:u32,dp:u32)->R<C>{if dp>8{return Err(format!("#{i} too deep"))}let e=self.e(i)?;
+  let nms:Vec<&str>=e.iter().map(|x|x.0).collect();
+  if nms.iter().any(|x|x.starts_with("B_SPLINE_CURVE")||matches!(*x,"BEZIER_CURVE"|"QUASI_UNIFORM_CURVE"|"UNIFORM_CURVE")){
+   let simple=e.len()==1;let a=&e.iter().find(|x|x.0=="B_SPLINE_CURVE").unwrap_or(&e[0]).1;let s=simple as usize;
+   let p=n(a.get(s))?as usize;let c:Vec<D3>=l(a.get(s+1))?.iter().map(|x|self.pt(r(Some(x))?)).collect::<R<_>>()?;if p==0||p>32||c.len()<=p{return Err(format!("#{i} degree"))}
+   let w=match self.part(i,"RATIONAL_B_SPLINE_CURVE"){Some(w)=>l(w.first())?.iter().map(|x|n(Some(x))).collect::<R<Vec<_>>>()?,None=>vec![1.;c.len()]};if w.len()!=c.len()||w.iter().any(|x|*x<=0.){return Err(format!("#{i} weights"))}
+   let want=c.len()+p+1;let k=if let Some(q)=self.part(i,"B_SPLINE_CURVE_WITH_KNOTS"){let o=if simple{6}else{0};Self::knots(l(q.get(o))?,l(q.get(o+1))?,want,i)?}else if nms.contains(&"QUASI_UNIFORM_CURVE")||nms.contains(&"BEZIER_CURVE"){let step=if nms.contains(&"BEZIER_CURVE"){p}else{1};(0..want).map(|j|if j<=p{0.}else if j>=c.len(){((c.len()-1)/step.max(1)) as f64}else{((j-1)/step) as f64}).collect()}else{(0..want).map(|j|j as f64).collect()};
+   return Ok(C::B(Bs{p,c,w,k}))}
+  let(nm_,a)=(e[0].0,&e[0].1);let ln=self.len;
+  Ok(match nm_{"LINE"=>{let v=&self.e(r(a.get(2))?)?[0].1;C::Line(self.pt(r(a.get(1))?)?,un(self.xyz(r(v.get(1))?,1.)?))}
+  "CIRCLE"=>C::Circle(self.fr(r(a.get(1))?)?,n(a.get(2))?*ln),"ELLIPSE"=>C::Ell(self.fr(r(a.get(1))?)?,n(a.get(2))?*ln,n(a.get(3))?*ln),"PARABOLA"=>C::Para(self.fr(r(a.get(1))?)?,n(a.get(2))?*ln),"HYPERBOLA"=>C::Hyp(self.fr(r(a.get(1))?)?,n(a.get(2))?*ln,n(a.get(3))?*ln),
+  "SURFACE_CURVE"|"SEAM_CURVE"|"INTERSECTION_CURVE"|"TRIMMED_CURVE"=>self.curve(r(a.get(1))?,dp+1)?,"POLYLINE"=>C::Poly(l(a.get(1))?.iter().map(|x|self.pt(r(Some(x))?)).collect::<R<_>>()?),
+  o=>return Err(format!("curve {o}"))})}
+ fn surf(&self,i:u32,dp:u32)->R<S>{if dp>8{return Err(format!("#{i} too deep"))}let e=self.e(i)?;let nms:Vec<&str>=e.iter().map(|x|x.0).collect();
+  if nms.iter().any(|x|x.starts_with("B_SPLINE_SURFACE")||matches!(*x,"BEZIER_SURFACE"|"QUASI_UNIFORM_SURFACE"|"UNIFORM_SURFACE")){let a=&e.iter().find(|x|x.0=="B_SPLINE_SURFACE").unwrap_or(&e[0]).1;let s=(e.len()==1)as usize;let(pu,pv)=(n(a.get(s))?as usize,n(a.get(s+1))?as usize);let c=l(a.get(s+2))?;let nv=l(c.first())?.len();for row in c{let row=l(Some(row))?;if row.len()!=nv{return Err(format!("#{i} net"))}for q in row{self.pt(r(Some(q))?)?;}}
+   if let Some(q)=self.part(i,"B_SPLINE_SURFACE_WITH_KNOTS"){let o=if s==1{8}else{0};Self::knots(l(q.get(o))?,l(q.get(o+2))?,c.len()+pu+1,i)?;Self::knots(l(q.get(o+1))?,l(q.get(o+3))?,nv+pv+1,i)?;}
+   return Ok(S::B{nu:c.len(),nv,rational:self.part(i,"RATIONAL_B_SPLINE_SURFACE").is_some()})}
+  let(nm_,a)=(e[0].0,&e[0].1);let ln=self.len;let f=||self.fr(r(a.get(1))?);
+  Ok(match nm_{"PLANE"=>S::Plane(f()?),"CYLINDRICAL_SURFACE"=>S::Cyl(f()?,n(a.get(2))?*ln),"CONICAL_SURFACE"=>S::Cone(f()?,n(a.get(2))?*ln,n(a.get(3))?*self.ang),"SPHERICAL_SURFACE"=>S::Sph(f()?,n(a.get(2))?*ln),"TOROIDAL_SURFACE"|"DEGENERATE_TOROIDAL_SURFACE"=>S::Tor(f()?,n(a.get(2))?*ln,n(a.get(3))?*ln),
+  "SURFACE_OF_REVOLUTION"=>{let q=&self.e(r(a.get(2))?)?[0].1;S::Rev(Box::new(self.curve(r(a.get(1))?,dp+1)?),self.pt(r(q.get(1))?)?,match q.get(2){Some(V::R(d))=>un(self.xyz(*d,1.)?),_=>[0.,0.,1.]})}
+  "SURFACE_OF_LINEAR_EXTRUSION"=>{let v=&self.e(r(a.get(2))?)?[0].1;S::Ext(Box::new(self.curve(r(a.get(1))?,dp+1)?),un(self.xyz(r(v.get(1))?,1.)?))}
+  "OFFSET_SURFACE"=>S::Off(Box::new(self.surf(r(a.get(1))?,dp+1)?),n(a.get(2))?*ln),"RECTANGULAR_TRIMMED_SURFACE"=>self.surf(r(a.get(1))?,dp+1)?,
+  o=>return Err(format!("surface {o}"))})}
+ fn unit(&self,i:u32,d:u32)->R<f64>{if d>4{return Err("unit".into())}if let Some(a)=self.part(i,"CONVERSION_BASED_UNIT"){let m=self.e(r(a.last())?)?;let m=m.iter().find(|x|x.1.len()>=2).ok_or("unit")?;return Ok(n(m.1.first())?*self.unit(r(m.1.get(1))?,d+1)?)}
+  if let Some(a)=self.part(i,"SI_UNIT"){let p=match &a[a.len()-2]{V::E(p)=>*p,_=>""};return Ok(match p{"MILLI"=>1e-3,"CENTI"=>1e-2,"DECI"=>1e-1,"KILO"=>1e3,"MICRO"=>1e-6,"NANO"=>1e-9,""=>1.,o=>return Err(format!("prefix {o}"))})}Err(format!("#{i} unit"))}
+}
+pub fn read(b:&[u8])->String{let f=match parse(b){Ok(f)=>f,Err(e)=>return format!("REFUSED parse {e}")};
+ let mut out=String::new();
+ // Units: one per representation context.
+ let r0=Rd{f:&f,len:1.,ang:1.};let mut ctx:HashMap<u32,(f64,f64)>=HashMap::new();
+ for(i,e)in &f.e{if let Some(u)=e.iter().find(|x|x.0=="GLOBAL_UNIT_ASSIGNED_CONTEXT"){let(mut le,mut an)=(1.,1.);if let Ok(us)=l(u.1.last()){for x in us{if let Ok(x)=r(Some(x)){let isl=r0.part(x,"LENGTH_UNIT").is_some();let isa=r0.part(x,"PLANE_ANGLE_UNIT").is_some();if let Ok(k)=r0.unit(x,0){if isl{le=k*1e3}if isa{an=k}}}}}ctx.insert(*i,(le,an));}}
+ // Which representation holds each solid or surface model.
+ let mut roots:Vec<(u32,u32)>=vec![];let mut seen=HashSet::new();
+ for e in f.e.values(){let Some((nme,a))=e.first() else{continue};if (nme.ends_with("REPRESENTATION")||*nme=="REPRESENTATION")&&a.len()>=3{if let(Ok(it),Ok(c))=(l(a.get(1)),r(a.get(2))){for x in it{if let V::R(x)=x{if let Some(q)=f.e.get(x){if q.iter().any(|q|matches!(q.0,"MANIFOLD_SOLID_BREP"|"BREP_WITH_VOIDS"|"FACETED_BREP"|"SHELL_BASED_SURFACE_MODEL"|"FACE_BASED_SURFACE_MODEL"))&&seen.insert(*x){roots.push((*x,c))}}}}}}}
+ roots.sort();
+ let(mut faces,mut edges,mut errs)=(0usize,0usize,BTreeMap::<String,usize>::new());let mut sk:BTreeMap<&str,usize>=BTreeMap::new();let mut ck:BTreeMap<&str,usize>=BTreeMap::new();
+ let(mut chk,mut worst_s,mut worst_c,mut bad)=(0usize,0f64,0f64,0usize);let mut odd=0usize;let mut un_=BTreeMap::<String,usize>::new();
+ for(root,c)in &roots{let(le,an)=ctx.get(c).copied().unwrap_or((1.,1.));*un_.entry(format!("{le:.4}mm/{an:.4}rad")).or_default()+=1;let rd=Rd{f:&f,len:le,ang:an};
+  let e=&f.e[root];let mut shells=vec![];for(_,a)in e{for v in a{match v{V::R(x)=>shells.push(*x),V::L(q)=>for x in q{if let V::R(x)=x{shells.push(*x)}},_=>{}}}}
+  let mut uses:HashMap<u32,(u32,u32)>=HashMap::new();let mut done:HashSet<u32>=HashSet::new();let closed=!e.iter().any(|x|x.0.ends_with("BASED_SURFACE_MODEL"));
+  for s in shells{let mut s=s;for _ in 0..3{let q=rd.e(s).ok().and_then(|q|q.first());if let Some(q)=q{if q.0.starts_with("ORIENTED_"){if let Some(V::R(x))=q.1.iter().rev().find(|v|matches!(v,V::R(_))){s=*x}}}}
+   let fs=match rd.e(s).and_then(|q|l(q[0].1.get(1))){Ok(x)=>x,Err(e)=>{*errs.entry(e).or_default()+=1;continue}};
+   for x in fs{let res=(||->R<()>{let fi=r(Some(x))?;let a=&rd.e(fi)?[0].1;let sf=rd.surf(r(a.get(2))?,0)?;faces+=1;*sk.entry(match &sf{S::Plane(_)=>"plane",S::Cyl(..)=>"cylinder",S::Cone(..)=>"cone",S::Sph(..)=>"sphere",S::Tor(..)=>"torus",S::B{rational:true,..}=>"nurbs",S::B{..}=>"bspline",S::Rev(..)=>"revolution",S::Ext(..)=>"extrusion",S::Off(..)=>"offset"}).or_default()+=1;let _=tr(a.get(3));
+     for b in l(a.get(1))?{let b=&rd.e(r(Some(b))?)?[0].1;let fwd=tr(b.get(2));let lp=rd.e(r(b.get(1))?)?;if lp[0].0!="EDGE_LOOP"{if lp[0].0!="VERTEX_LOOP"{return Err(format!("loop {}",lp[0].0))}continue}
+      for oe in l(lp[0].1.get(1))?{let oe=&rd.e(r(Some(oe))?)?[0].1;let ei=r(oe.get(3))?;let ed=&rd.e(ei)?[0].1;let u=uses.entry(ei).or_default();if tr(oe.get(4))==fwd{u.0+=1}else{u.1+=1}
+       let vp=|k:usize|->R<D3>{rd.pt(r(rd.e(r(ed.get(k))?)?[0].1.get(1))?)};let pts=[vp(1)?,vp(2)?];
+       if done.insert(ei){edges+=1;let cu=rd.curve(r(ed.get(3))?,0)?;*ck.entry(match &cu{C::Line(..)=>"line",C::Circle(..)=>"circle",C::Ell(..)=>"ellipse",C::Para(..)=>"parabola",C::Hyp(..)=>"hyperbola",C::B(_)=>"bspline",C::Poly(_)=>"polyline"}).or_default()+=1;for p in pts{if let Some(d)=cu.d(p){chk+=1;if d>worst_c{worst_c=d}if d>0.02{bad+=1}}}}
+       for p in pts{if let Some(d)=sf.d(p){chk+=1;if d>worst_s{worst_s=d}if d>0.02{bad+=1}}}
+      }}Ok(())})();if let Err(e)=res{*errs.entry(e).or_default()+=1}}}
+  if closed{odd+=uses.values().filter(|u|u.0!=u.1).count()}}
+ let cnt=|s:&str|f.e.values().filter(|e|e.iter().any(|x|x.0==s)).count();
+ use std::fmt::Write;let _=write!(out,"{} ents={} roots={} units={un_:?} faces={faces} {sk:?} edges={edges} {ck:?} | vertexchecks={chk} worst_on_surface={worst_s:.1e} worst_on_curve={worst_c:.1e} over20um={bad} unpaired_edges={odd} nauo={} mapped={} errs={errs:?}",if errs.is_empty()&&!roots.is_empty(){"OK"}else if roots.is_empty(){"NOSOLID"}else{"PARTIAL"},f.e.len(),roots.len(),cnt("NEXT_ASSEMBLY_USAGE_OCCURRENCE"),cnt("MAPPED_ITEM"));out}
+#[cfg(not(target_arch="wasm32"))]
+fn main(){for p in std::env::args().skip(1){let b=std::fs::read(&p).unwrap();let t=std::time::Instant::now();let f=parse(&b).map(|f|f.e.len());let tp=t.elapsed().as_secs_f64()*1e3;let _=f;let t=std::time::Instant::now();let r=read(&b);println!("{}\t{}K\tparse {tp:.1}ms total {:.1}ms\t{r}",p.rsplit('/').next().unwrap(),b.len()/1024,t.elapsed().as_secs_f64()*1e3)}}
+#[cfg(target_arch="wasm32")] fn main(){}
+#[cfg(target_arch="wasm32")] mod w{#[unsafe(no_mangle)] pub extern "C" fn alloc(n:usize)->*mut u8{let mut v=Vec::<u8>::with_capacity(n);let p=v.as_mut_ptr();std::mem::forget(v);p} #[unsafe(no_mangle)] pub extern "C" fn run(p:*const u8,n:usize)->usize{let b=unsafe{std::slice::from_raw_parts(p,n)};super::read(b).len()}}

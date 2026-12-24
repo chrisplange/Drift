@@ -1,0 +1,151 @@
+diff -ruN -x target ../../empty/Cargo.toml h/Cargo.toml
+--- ../../empty/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/Cargo.toml	2026-12-24 15:24:44.466306584 +0000
+@@ -0,0 +1,12 @@
++[workspace]
++members=["hae","sio","trk","vca","ckr","stm","cdm"]
++resolver="3"
++[profile.release]
++lto="thin"
++[profile.web]
++inherits="release"
++opt-level="z"
++lto=true
++codegen-units=1
++panic="abort"
++strip=true
+diff -ruN -x target ../../empty/cdm/Cargo.toml h/cdm/Cargo.toml
+--- ../../empty/cdm/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/cdm/Cargo.toml	2026-12-24 15:24:44.466306584 +0000
+@@ -0,0 +1,8 @@
++[package]
++name="h_cdm"
++version="0.1.0"
++edition="2024"
++[dependencies]
++cadmpeg-codec-step="=0.7.15"
++cadmpeg-ir="=0.7.15"
++cadmpeg-core="=0.7.15"
+diff -ruN -x target ../../empty/cdm/src/main.rs h/cdm/src/main.rs
+--- ../../empty/cdm/src/main.rs	1970-01-01 00:00:00.000000000 +0000
++++ h/cdm/src/main.rs	2026-12-24 15:24:44.492064242 +0000
+@@ -0,0 +1,3 @@
++use cadmpeg_ir::{Codec,DecodeOptions}; use std::collections::BTreeMap;
++fn main(){ let p=std::env::args().nth(1).unwrap(); let b=std::fs::read(&p).unwrap(); let t=std::time::Instant::now();
++ match cadmpeg_codec_step::StepCodec::default().decode(&mut std::io::Cursor::new(b),&DecodeOptions::default()){Ok(r)=>{let ms=t.elapsed().as_secs_f64()*1e3; let g=&r.ir().geometry; let mut l:BTreeMap<String,usize>=BTreeMap::new(); for x in &r.report().losses{*l.entry(format!("{:?}:{}",x.severity,x.message.chars().take(60).collect::<String>())).or_default()+=1} println!("OK\t{ms:.1}ms\tbodies={} faces={} losses={l:?}",g.bodies.len(),g.faces.len())},Err(e)=>println!("REFUSED\t{:.1}ms\t{}",t.elapsed().as_secs_f64()*1e3,e.to_string().chars().take(200).collect::<String>())} }
+diff -ruN -x target ../../empty/ckr/Cargo.toml h/ckr/Cargo.toml
+--- ../../empty/ckr/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/ckr/Cargo.toml	2026-12-24 15:24:44.458306583 +0000
+@@ -0,0 +1,6 @@
++[package]
++name="h_ckr"
++version="0.1.0"
++edition="2024"
++[dependencies]
++cad-kernel="=0.42.2"
+diff -ruN -x target ../../empty/hae/Cargo.toml h/hae/Cargo.toml
+--- ../../empty/hae/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/hae/Cargo.toml	2026-12-24 15:24:44.430306581 +0000
+@@ -0,0 +1,6 @@
++[package]
++name="h_hae"
++version="0.1.0"
++edition="2024"
++[dependencies]
++haecceity={version="=0.7.3",default-features=false}
+diff -ruN -x target ../../empty/hae/src/main.rs h/hae/src/main.rs
+--- ../../empty/hae/src/main.rs	1970-01-01 00:00:00.000000000 +0000
++++ h/hae/src/main.rs	2026-12-24 15:24:44.472099620 +0000
+@@ -0,0 +1,16 @@
++use haecceity::{geom::{Surface,Curve},hlr};
++use std::{time::Instant,collections::BTreeMap};
++fn main(){
++ let p=std::env::args().nth(1).unwrap(); let b=std::fs::read(&p).unwrap();
++ let t=Instant::now(); let part=match haecceity::step::read_step(&b){Ok(p)=>p,Err(e)=>{println!("REFUSED\t{:.1}ms\t{e}",t.elapsed().as_secs_f64()*1e3);return}};
++ let ms=t.elapsed().as_secs_f64()*1e3;
++ let mut s:BTreeMap<String,usize>=BTreeMap::new(); for f in &part.faces{*s.entry(match &f.surface{Surface::Freeform{kind,..}=>format!("Free:{kind}"),Surface::Other{kind}=>format!("Other:{kind}"),o=>format!("{:?}",o.kind())}).or_default()+=1}
++ let mut c:BTreeMap<&str,usize>=BTreeMap::new(); for e in &part.edges{*c.entry(match e.curve{Curve::Line{..}=>"Line",Curve::Circle{..}=>"Circle",Curve::Ellipse{..}=>"Ellipse",Curve::Nurbs(_)=>"Nurbs",#[allow(unreachable_patterns)] _=>"?"}).or_default()+=1}
++ println!("OK\t{ms:.1}ms\tfaces={} edges={} solids={} unresolvedF={} E={} repairs={} {s:?} {c:?} bounds={:?}",part.faces.len(),part.edges.len(),part.solids.len(),part.unresolved_faces().len(),part.unresolved_edges().len(),part.input_repairs().len(),part.bounds().diagonal());
++ for (n,to,up) in [("front",[0.,-1.,0.],[0.,0.,1.]),("top",[0.,0.,1.],[0.,1.,0.]),("iso",[1.,-1.,1.],[0.,0.,1.])]{
++  let v=hlr::View::new(to,up).unwrap(); let t=Instant::now();
++  match hlr::project(&part,&v){Ok(r)=>{let ex=r.iter().filter(|x|x.exact.is_some()).count();println!("  HLR {n}\t{:.0}ms\tpieces={} exact={} outline={}",t.elapsed().as_secs_f64()*1e3,r.len(),ex,r.iter().filter(|x|x.class==hlr::Class::Outline).count())},Err(e)=>println!("  HLR {n}\tERR {:.0}ms {}",t.elapsed().as_secs_f64()*1e3,e.to_string().chars().take(150).collect::<String>())}
++ }
++ let c=part.bounds().centre(); let v=hlr::View::new([0.,-1.,0.],[0.,0.,1.]).unwrap(); let pl=hlr::Plane::new(c,[0.,1.,0.]).unwrap(); let t=Instant::now();
++ match hlr::project_section(&part,&v,&pl){Ok(r)=>println!("  HLR section\t{:.0}ms\tpieces={}",t.elapsed().as_secs_f64()*1e3,r.len()),Err(e)=>println!("  HLR section\tERR {}",e.to_string().chars().take(150).collect::<String>())}
++}
+diff -ruN -x target ../../empty/sio/Cargo.toml h/sio/Cargo.toml
+--- ../../empty/sio/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/sio/Cargo.toml	2026-12-24 15:24:44.442306582 +0000
+@@ -0,0 +1,6 @@
++[package]
++name="h_sio"
++version="0.1.0"
++edition="2024"
++[dependencies]
++step-io="=0.4.0"
+diff -ruN -x target ../../empty/sio/src/main.rs h/sio/src/main.rs
+--- ../../empty/sio/src/main.rs	1970-01-01 00:00:00.000000000 +0000
++++ h/sio/src/main.rs	2026-12-24 15:24:44.476122068 +0000
+@@ -0,0 +1,7 @@
++use std::{time::Instant,collections::BTreeMap}; use step_io::scene::{SurfaceKind,CurveKind};
++fn name(s:String)->String{s.split(['(',' ','{']).next().unwrap().to_string()}
++fn main(){ let p=std::env::args().nth(1).unwrap(); let b=std::fs::read(&p).unwrap(); let t=Instant::now();
++ let (m,r)=match step_io::read(&b[..]){Ok(x)=>x,Err(e)=>{println!("REFUSED\t{:.1}ms\t{e}",t.elapsed().as_secs_f64()*1e3);return}}; let ms=t.elapsed().as_secs_f64()*1e3; let sc=m.scene();
++ let mut s:BTreeMap<String,usize>=BTreeMap::new(); let mut n=0; for f in sc.all_faces(){n+=1; let k=f.surface().kind(); *s.entry(match k{SurfaceKind::Other(o)=>format!("OTHER:{o}"),k=>name(format!("{k:?}"))}).or_default()+=1}
++ let mut c:BTreeMap<String,usize>=BTreeMap::new(); for e in sc.all_edges(){let k=e.curve().kind(); *c.entry(match k{CurveKind::Other(o)=>format!("OTHER:{o}"),k=>name(format!("{k:?}"))}).or_default()+=1}
++ println!("OK\t{ms:.1}ms\tfaces={n} solids={} dropped={}/{} {s:?} {c:?} warn={}",sc.all_solids().count(),r.dropped.len(),r.entities_read,sc.warnings().len()); }
+diff -ruN -x target ../../empty/stm/Cargo.toml h/stm/Cargo.toml
+--- ../../empty/stm/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/stm/Cargo.toml	2026-12-24 15:24:44.458306583 +0000
+@@ -0,0 +1,6 @@
++[package]
++name="h_stm"
++version="0.1.0"
++edition="2024"
++[dependencies]
++stepmesh="=0.2.0"
+diff -ruN -x target ../../empty/stm/src/main.rs h/stm/src/main.rs
+--- ../../empty/stm/src/main.rs	1970-01-01 00:00:00.000000000 +0000
++++ h/stm/src/main.rs	2026-12-24 15:24:44.488048675 +0000
+@@ -0,0 +1,2 @@
++fn main(){ let p=std::env::args().nth(1).unwrap(); let b=std::fs::read(&p).unwrap(); let t=std::time::Instant::now(); let mut o=stepmesh::Options::default(); o.linear_deflection=0.05; o.max_boundary_gap=Some(0.05);
++ match stepmesh::read_step(&b,&o){Ok(m)=>println!("OK\t{:.1}ms\tsolids={} tris={}",t.elapsed().as_secs_f64()*1e3,m.solids.len(),m.solids.iter().map(|s|s.triangles.len()).sum::<usize>()),Err(e)=>println!("REFUSED\t{:.1}ms\t{e}",t.elapsed().as_secs_f64()*1e3)} }
+diff -ruN -x target ../../empty/trk/Cargo.toml h/trk/Cargo.toml
+--- ../../empty/trk/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/trk/Cargo.toml	2026-12-24 15:24:44.450306583 +0000
+@@ -0,0 +1,8 @@
++[package]
++name="h_trk"
++version="0.1.0"
++edition="2024"
++[dependencies]
++truck-stepio="=0.3.0"
++truck-topology="=0.6.0"
++truck-meshalgo="=0.4.0"
+diff -ruN -x target ../../empty/trk/src/main.rs h/trk/src/main.rs
+--- ../../empty/trk/src/main.rs	1970-01-01 00:00:00.000000000 +0000
++++ h/trk/src/main.rs	2026-12-24 15:24:44.484194777 +0000
+@@ -0,0 +1,7 @@
++use truck_stepio::r#in::*; use truck_meshalgo::prelude::*;
++fn main(){ let p=std::env::args().nth(1).unwrap(); let b=String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into_owned(); let t=std::time::Instant::now();
++ let ms=|t:&std::time::Instant|t.elapsed().as_secs_f64()*1e3;
++ let ex=match truck_stepio::r#in::ruststep::parser::parse(&b){Ok(x)=>x,Err(e)=>{println!("REFUSED\t{:.1}ms\tparse {}",ms(&t),e.to_string().replace('\n'," ").chars().take(140).collect::<String>());return}};
++ let table=Table::from_data_section(&ex.data[0]); let (mut ok,mut bad,mut faces,mut meshed)=(0,0,0,0); let mut err=String::new();
++ for s in table.shell.values(){ let declared=s.cfs_faces.len(); match table.to_compressed_shell(s){Ok(c)=>{ok+=1;faces+=c.faces.len();if c.faces.len()!=declared{err+=&format!(" lostfaces={}",declared-c.faces.len())} let m=c.robust_triangulation(0.05); meshed+=m.faces.iter().filter(|f|f.surface.is_some()).count();},Err(e)=>{bad+=1;err=e.to_string().chars().take(140).collect()}}}
++ println!("{}\t{:.1}ms\tshells ok={ok} bad={bad} faces={faces} meshedfaces={meshed} err={err}",if bad==0&&ok>0{"OK"}else{"PARTIAL"},ms(&t)); }
+diff -ruN -x target ../../empty/vca/Cargo.toml h/vca/Cargo.toml
+--- ../../empty/vca/Cargo.toml	1970-01-01 00:00:00.000000000 +0000
++++ h/vca/Cargo.toml	2026-12-24 15:24:44.455493830 +0000
+@@ -0,0 +1,6 @@
++[package]
++name="h_vca"
++version="0.1.0"
++edition="2024"
++[dependencies]
++vcad-kernel-step="=0.10.0"
+diff -ruN -x target ../../empty/vca/src/main.rs h/vca/src/main.rs
+--- ../../empty/vca/src/main.rs	1970-01-01 00:00:00.000000000 +0000
++++ h/vca/src/main.rs	2026-12-24 15:24:44.480056351 +0000
+@@ -0,0 +1,2 @@
++fn main(){ let p=std::env::args().nth(1).unwrap(); let b=std::fs::read(&p).unwrap(); let t=std::time::Instant::now();
++ match vcad_kernel_step::read_step_from_buffer_with_report(&b){Ok(r)=>println!("OK\t{:.1}ms\tsolids={} faces={} skipped={} notes={}",t.elapsed().as_secs_f64()*1e3,r.solids.len(),r.report.solids.iter().map(|s|s.total_faces).sum::<usize>(),r.report.total_skipped_faces(),r.report.solids.iter().map(|s|s.notes.len()).sum::<usize>()),Err(e)=>println!("REFUSED\t{:.1}ms\t{e}",t.elapsed().as_secs_f64()*1e3)} }

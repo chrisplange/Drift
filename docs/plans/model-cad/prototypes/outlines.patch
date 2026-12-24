@@ -1,0 +1,548 @@
+diff -ruN -x target plan-main/crates/drift-io/examples/model_views.rs exp/outlines/src/crates/drift-io/examples/model_views.rs
+--- plan-main/crates/drift-io/examples/model_views.rs	2026-12-24 15:18:02.881608004 +0000
++++ exp/outlines/src/crates/drift-io/examples/model_views.rs	2026-12-24 15:29:28.047169565 +0000
+@@ -25,6 +25,7 @@
+             set.curve_count(),
+             started.elapsed()
+         );
++        if std::env::var("LIST").is_ok() { let c = set.views[0].bounds.center(); eprintln!("center {c:?}"); for (s, i) in &set.views[0].shapes { eprintln!("  {i:?} {s:?}"); } }
+     }
+     options.sides = Side::ALL.into();
+     let set = views(&mesh, &options)?;
+@@ -117,6 +118,7 @@
+                     start,
+                     sweep,
+                 ),
++                Shape::Bezier { p } => { out += &format!("<path {look} d='M{} {}C{} {} {} {} {} {}'/>", p[0].x,p[0].y,p[1].x,p[1].y,p[2].x,p[2].y,p[3].x,p[3].y); continue; }
+                 _ => continue,
+             };
+             let points: Vec<String> = (0..=48)
+diff -ruN -x target plan-main/crates/drift-io/src/model/contour.rs exp/outlines/src/crates/drift-io/src/model/contour.rs
+--- plan-main/crates/drift-io/src/model/contour.rs	1970-01-01 00:00:00.000000000 +0000
++++ exp/outlines/src/crates/drift-io/src/model/contour.rs	2026-12-24 15:47:49.742557630 +0000
+@@ -0,0 +1,229 @@
++//! prototype: outline as the zero set of n.v over smooth corner normals, pushed out onto the surface.
++use std::collections::{BTreeMap, HashMap};
++use drift_core::{DVec2, DVec3, Shape};
++use super::arcs::Circle;
++use super::faces::Faces;
++use super::mesh::Mesh;
++use super::project::{CREASE, Camera};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub(super) enum Node { At(u32), On(u32, u32) }
++
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Point { pub at: DVec3, pub normal: DVec3, pub sag: f64 }
++
++/// Per triangle corner: smooth normal, and whether it is a point (cone tip) for this triangle.
++pub(super) fn corners(mesh: &Mesh, flat: &[DVec3], faces: &Faces, beside: &BTreeMap<(u32,u32),Vec<(usize,bool)>>) -> Vec<[(DVec3,bool);3]> {
++    let v = |i: u32| mesh.vertices[i as usize];
++    // fans: union-find over triangle corners joined across smooth edges
++    let mut up: Vec<u32> = (0..mesh.triangles.len() as u32 * 3).collect();
++    fn root(up: &mut [u32], mut i: u32) -> u32 { while up[i as usize] != i { up[i as usize] = up[up[i as usize] as usize]; i = up[i as usize]; } i }
++    let corner = |t: usize, x: u32| (t * 3 + mesh.triangles[t].iter().position(|i| *i == x).unwrap()) as u32;
++    for (&(a,b), f) in beside {
++        if let [(f, fw),(g, gw)] = f[..] && fw != gw && flat[f].dot(flat[g]) >= CREASE
++            && (faces.is_round(f) && faces.is_round(g) || faces.same(f, g)) {
++            for x in [a,b] {
++                let (p,q) = (root(&mut up, corner(f,x)), root(&mut up, corner(g,x)));
++                up[p as usize] = q;
++            }
++        }
++    }
++    let mut sum = vec![DVec3::ZERO; up.len()];
++    // where a round face runs out into a flat one, it is level with that
++    let mut level: Vec<Option<DVec3>> = vec![None; up.len()];
++    for (&(a,b), f) in beside {
++        if let [(f, fw),(g, gw)] = f[..] && fw != gw && flat[f].dot(flat[g]) >= CREASE && faces.is_round(f) != faces.is_round(g) {
++            let (r, o) = if faces.is_round(f) { (f,g) } else { (g,f) };
++            for x in [a,b] { let k = root(&mut up, corner(r,x)); level[k as usize] = Some(flat[o]); }
++        }
++    }
++    let mut around: Vec<Vec<(u32, DVec3, f64, f64)>> = vec![Vec::new(); up.len()];
++    for (t, tri) in mesh.triangles.iter().enumerate() {
++        let area = (v(tri[1])-v(tri[0])).cross(v(tri[2])-v(tri[0])).length();
++        for k in 0..3 {
++            let r = root(&mut up, (t*3+k) as u32) as usize;
++            let f = faces.of(t); let (p,q,w) = (v(tri[k]), v(tri[(k+1)%3]), v(tri[(k+2)%3])); let ang = (q-p).angle_between(w-p);
++            match around[r].iter_mut().find(|x| x.0 == f) { Some(x) => { x.2 += ang; x.3 += area }, None => around[r].push((f, flat[t], ang, area)) }
++        }
++    }
++    for (r, a) in around.iter().enumerate() {
++        let most = a.iter().map(|x| x.3).fold(0.0, f64::max);
++        let a: Vec<_> = if a.len() == 2 { a.clone() } else { a.iter().filter(|x| x.3 * 3.0 >= most).cloned().collect() };
++        sum[r] = a.iter().map(|x| x.1 * if a.len() == 2 { 1.0 } else { x.2 }).sum();
++    }
++    (0..mesh.triangles.len()).map(|t| {
++        let n: [DVec3;3] = std::array::from_fn(|k| { let r = root(&mut up, (t*3+k) as u32) as usize; level[r].unwrap_or(sum[r].normalize_or(flat[t])) });
++        std::array::from_fn(|k| {
++            let dev = |k: usize| n[k].angle_between(flat[t]);
++            (n[k], dev(k) > 1e-3 && dev(k) > 2.0 * dev((k+1)%3).max(dev((k+2)%3)))
++        })
++    }).collect()
++}
++
++pub(super) type Chain = Vec<(Point, Option<usize>)>; // node, and the triangle to the next
++
++pub(super) fn chains(mesh: &Mesh, camera: &Camera, corners: &[[(DVec3,bool);3]], on_circle: &HashMap<(u32,u32), Circle>, level: &std::collections::HashSet<(u32,u32)>, other: &dyn Fn(usize,(u32,u32)) -> Option<[DVec3;2]>) -> (Vec<Chain>, HashMap<(u32,u32), DVec3>) {
++    let side = |g: f64| if g > 1e-6 {1} else if g < -1e-6 {-1} else {0};
++    let mut drop: Vec<bool> = Vec::new();
++    let mut points: Vec<Point> = Vec::new();
++    let mut ids: BTreeMap<(Node,[i64;3]), usize> = BTreeMap::new();
++    let mut segs: BTreeMap<(usize,usize), (usize, i32)> = BTreeMap::new();
++    let mut turns = HashMap::new();
++    for (t, tri) in mesh.triangles.iter().enumerate() {
++        let n = corners[t].map(|c| c.0);
++        let g = n.map(|n| n.dot(camera.toward));
++        let mut s = g.map(side); if g.iter().all(|g| g.abs() < 1e-4) { s = [0; 3]; }
++        let tip = (0..3).find(|k| corners[t][*k].1);
++        if let Some(k) = tip { let (a,b)=(s[(k+1)%3],s[(k+2)%3]); s[k] = if a*b < 0 {0} else if a != 0 {a} else {b}; }
++        let mut hit: Vec<usize> = Vec::new();
++        let mut zeros = 0;
++        for k in 0..3 {
++            let l = (k+1)%3;
++            let mut add = |node: Node, p: Point| {
++                let key = (node, p.normal.to_array().map(|x| (x*1e4).round() as i64));
++                let id = *ids.entry(key).or_insert_with(|| { points.push(p); drop.push(matches!(node, Node::On(a,b) if level.contains(&(a,b)))); points.len()-1 });
++                if !hit.contains(&id) { hit.push(id); }
++            };
++            if s[k] == 0 { zeros += 1; let p = mesh.vertices[tri[k] as usize];
++                let nn = if tip == Some(k) { (n[l]+n[(k+2)%3]).normalize_or_zero() } else { n[k] };
++                add(Node::At(tri[k]), Point{at:p, normal:nn, sag:0.0}); }
++            if s[k]*s[l] < 0 {
++                // the same whichever triangle asks
++                let (i,j) = if tri[k] < tri[l] {(k,l)} else {(l,k)};
++                let (a,b) = (mesh.vertices[tri[i] as usize], mesh.vertices[tri[j] as usize]);
++                let x = g[i]/(g[i]-g[j]);
++                let chord = a.lerp(b,x);
++                let key = (tri[i],tri[j]);
++                let at = if let Some(c) = on_circle.get(&key) {
++                    let r = c.u.length(); c.center + (chord-c.center).normalize()*r
++                } else {
++                    let c1 = (a*2.0+b-n[i]*(b-a).dot(n[i]))/3.0; let c2=(b*2.0+a-n[j]*(a-b).dot(n[j]))/3.0; let y=1.0-x;
++                    let own = a*(y*y*y)+c1*(3.0*y*y*x)+c2*(3.0*y*x*x)+b*(x*x*x);
++                    match other(t, key) { Some(m) => both(a,b,[n[i],n[j]],m,x), None => own }
++                };
++                turns.insert(key, at);
++                add(Node::On(key.0,key.1), Point{at, normal:n[i].lerp(n[j],x).normalize(), sag: at.distance(chord)});
++            }
++        }
++        if let [a,b] = hit[..] {
++            let third: i32 = if zeros == 2 { s.iter().sum() } else { 2 };
++            let e = segs.entry((a.min(b),a.max(b))).or_insert((t, 0));
++            // an edge lying along it: drawn where the sides differ
++            e.1 = if third == 2 { 9 } else if e.1 == 0 { third*10 } else if e.1 == third*10 { 0 } else { 9 };
++        }
++    }
++    let segs: Vec<((usize,usize),usize)> = segs.into_iter().filter(|(_, (_,w))| *w != 0).map(|(k,(t,_))| (k,t)).collect();
++    let mut at: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
++    for (i,((a,b),_)) in segs.iter().enumerate() { at[*a].push(i); at[*b].push(i); }
++    let mut used = vec![false; segs.len()];
++    let mut out = Vec::new();
++    let ends = (0..segs.len()).flat_map(|i| [(i,segs[i].0.0),(i,segs[i].0.1)]).filter(|(_,p)| at[*p].len()!=2);
++    let rest = (0..segs.len()).map(|i| (i,segs[i].0.0));
++    for (first, from) in ends.chain(rest).collect::<Vec<_>>() {
++        if used[first] { continue; }
++        let mut chain: Chain = Vec::new();
++        let (mut e, mut p) = (first, from);
++        loop {
++            used[e] = true;
++            if chain.is_empty() || !drop[p] { chain.push((points[p], Some(segs[e].1))); }
++            p = if segs[e].0.0 == p { segs[e].0.1 } else { segs[e].0.0 };
++            match at[p][..] { [a,b] => e = if a==e {b} else {a}, _ => break }
++            if used[e] { break; }
++        }
++        chain.push((points[p], None));
++        out.push(chain);
++    }
++    (out, turns)
++}
++
++#[derive(Debug, Clone, Copy)]
++pub(super) struct Piece { pub from: usize, pub to: usize, pub shape: Fit }
++#[derive(Debug, Clone, Copy)]
++pub(super) enum Fit { Line, Arc{center:DVec2,r:f64}, Bezier([DVec2;4]) }
++
++/// Fit points[from..=to] (picture points and picture tangents).
++pub(super) fn fit(p: &[DVec2], tan: &[DVec2], from: usize, to: usize, tol: f64, out: &mut Vec<Piece>) {
++    let (a,b) = (p[from],p[to]);
++    let d = (b-a).normalize_or_zero();
++    if to-from==1 && p.len()==2 { out.push(Piece{from,to,shape:Fit::Line}); return; }
++    if d != DVec2::ZERO && p[from..=to].iter().all(|q| d.perp_dot(*q-a).abs() <= tol) && p[from..=to].windows(2).all(|w| (w[1]-w[0]).dot(d) >= -tol)
++        && (to-from>1 || tan[from].perp_dot(d).abs()<2e-2 && tan[to].perp_dot(d).abs()<2e-2) {
++        out.push(Piece{from,to,shape:Fit::Line}); return;
++    }
++    // an arc
++    if to-from >= 4 {
++        let closed = a.distance(b) <= tol;
++        let m = to-from;
++        let (q,r) = if closed {(p[from+m/3],p[from+2*m/3])} else {(p[from+m/2],b)};
++        let (u,v) = (q-a,r-a); let c2 = 2.0*u.perp_dot(v);
++        if c2.abs() > 1e-9*u.length()*v.length() {
++            let c = a + DVec2::new(v.y*u.length_squared()-u.y*v.length_squared(), u.x*v.length_squared()-v.x*u.length_squared())/c2;
++            let r = a.distance(c);
++            if p[from..=to].iter().all(|q| (q.distance(c)-r).abs()<=tol*0.5) && p[from..=to].windows(2).all(|w| ((w[0]-c).angle_to(w[1]-c)).abs() < 0.6) {
++                out.push(Piece{from,to,shape:Fit::Arc{center:c,r}}); return;
++            }
++        }
++    }
++    let closed = a.distance(b) <= tol;
++    if to-from < 2 && a.distance(b) <= tol { return; }
++    let mut split = from + (to-from)/2;
++    if !closed {
++        // chord length, handles by least squares, tangents known
++        let mut s = vec![0.0]; for w in p[from..=to].windows(2) { s.push(s.last().unwrap()+w[0].distance(w[1])); }
++        let len = *s.last().unwrap(); for x in &mut s { *x/=len; }
++        let (t1,t2)=(tan[from], -tan[to]);
++        let mut worst = (f64::MAX, split);
++        for _ in 0..8 {
++            let (mut c11,mut c12,mut c22,mut x1,mut x2)=(0.0,0.0,0.0,0.0,0.0);
++            for (q,&t) in p[from..=to].iter().zip(&s) {
++                let u=1.0-t; let (b1,b2)=(3.0*u*u*t,3.0*u*t*t);
++                let rest = *q - a*(u*u*u+b1) - b*(t*t*t+b2);
++                c11+=b1*b1; c22+=b2*b2; c12+=b1*b2*t1.dot(t2); x1+=b1*rest.dot(t1); x2+=b2*rest.dot(t2);
++            }
++            let det=c11*c22-c12*c12;
++            let (mut h,mut k)= if det.abs()>1e-12 {((x1*c22-x2*c12)/det,(c11*x2-c12*x1)/det)} else {(len/3.0,len/3.0)};
++            if to-from==1 || !(h>len*1e-3 && k>len*1e-3 && h<len && k<len) { h=len/3.0;k=len/3.0; }
++            let bz=[a,a+t1*h,b+t2*k,b];
++            let mut w=(0.0,split);
++            for (i,q) in p[from..=to].iter().enumerate() {
++                let e=drift_core::shape::bezier_point(&bz,s[i])-*q;
++                if i>0&&i<to-from&&e.length()>w.0 {w=(e.length(),from+i);}
++                let d1=drift_core::shape::bezier_tangent(&bz,s[i]); 
++                if i>0&&i<to-from&&d1.length_squared()>0.0 { s[i]=(s[i]-e.dot(d1)/d1.length_squared()).clamp(0.0,1.0); }
++            }
++            if w.0<=tol { out.push(Piece{from,to,shape:Fit::Bezier(bz)}); return; }
++            if w.0>worst.0*0.9 {worst=(worst.0.min(w.0),w.1);break;}
++            worst=w;
++        }
++        split=worst.1;
++        if to-from==1 { out.push(Piece{from,to,shape:Fit::Line}); return; }
++    }
++    let split = split.clamp(from+1,to-1);
++    fit(p,tan,from,split,tol,out); fit(p,tan,split,to,tol,out);
++}
++
++pub(super) fn cut(shape: &Fit, a: DVec2, b: DVec2, s: f64, t: f64) -> Option<Shape> {
++    match shape { Fit::Bezier(p) => Some(Shape::Bezier{p: drift_core::shape::bezier_piece(p,s,t)}), _ => { let _=(a,b); None } }
++}
++
++/// Where the surface over edge (i,j) of a triangle is at `depth`.
++pub(super) fn at_depth(a: DVec3, b: DVec3, na: DVec3, nb: DVec3, other: Option<[DVec3;2]>, circle: Option<&Circle>, toward: DVec3, depth: f64) -> DVec3 {
++    let s = |x: f64| if let (None, Some(m)) = (circle, other) { both(a,b,[na,nb],m,x) } else if let Some(c) = circle { c.center + (a.lerp(b,x)-c.center).normalize()*c.u.length() } else {
++        let c1 = (a*2.0+b-na*(b-a).dot(na))/3.0; let c2=(b*2.0+a-nb*(a-b).dot(nb))/3.0; let y=1.0-x;
++        a*(y*y*y)+c1*(3.0*y*y*x)+c2*(3.0*y*x*x)+b*(x*x*x) };
++    let f = |x: f64| s(x).dot(toward)-depth;
++    let (mut lo, mut hi) = (0.0,1.0); let up = f(1.0) > f(0.0);
++    for _ in 0..60 { let m=(lo+hi)*0.5; if (f(m)>0.0)==up {hi=m} else {lo=m} }
++    s((lo+hi)*0.5)
++}
++
++/// On an edge two surfaces meet in: as far out as each bulges, along neither.
++fn both(a: DVec3, b: DVec3, n: [DVec3;2], m: [DVec3;2], x: f64) -> DVec3 {
++    let y = 1.0-x; let chord = a.lerp(b,x); let e = (b-a).normalize_or_zero();
++    let out = |n: [DVec3;2]| { let c1=(a*2.0+b-n[0]*(b-a).dot(n[0]))/3.0; let c2=(b*2.0+a-n[1]*(a-b).dot(n[1]))/3.0;
++        let p=a*(y*y*y)+c1*(3.0*y*y*x)+c2*(3.0*y*x*x)+b*(x*x*x); let k=n[0].lerp(n[1],x).normalize_or_zero(); (k, (p-chord).dot(k)) };
++    let ((k,s),(l,t)) = (out(n),out(m));
++    let det = k.dot(l.cross(e));
++    if det.abs() < 0.1 { return chord; }
++    chord + (l.cross(e)*s + e.cross(k)*t)/det
++}
+diff -ruN -x target plan-main/crates/drift-io/src/model/lines.rs exp/outlines/src/crates/drift-io/src/model/lines.rs
+--- plan-main/crates/drift-io/src/model/lines.rs	2026-12-24 15:18:02.885024566 +0000
++++ exp/outlines/src/crates/drift-io/src/model/lines.rs	2026-12-24 15:29:28.039091159 +0000
+@@ -29,6 +29,7 @@
+ }
+ 
+ impl Ellipse {
++    pub fn round(center: DVec2, r: f64) -> Ellipse { Ellipse { center, major: DVec2::new(r, 0.0), minor: r } }
+     /// How `circle` looks from `flat`'s side; `None` seen edge-on, where it is a line.
+     pub fn of(circle: &Circle, flat: impl Fn(drift_core::DVec3) -> DVec2) -> Option<Ellipse> {
+         let center = flat(circle.center);
+@@ -140,6 +141,7 @@
+     lines: Vec<OnLine>,
+     line_at: HashMap<(i64, i64), Vec<usize>>,
+     ellipses: Vec<OnEllipse>,
++    pub curves: Vec<(Shape, Ink)>,
+ }
+ 
+ /// The width of a bucket of line directions (radians).
+@@ -154,6 +156,7 @@
+             lines: Vec::new(),
+             line_at: HashMap::new(),
+             ellipses: Vec::new(),
++            curves: Vec::new(),
+         }
+     }
+ 
+@@ -282,7 +285,7 @@
+     /// What there is to draw, each place once.
+     pub fn shapes(mut self) -> Vec<(Shape, Ink)> {
+         self.gather_chords();
+-        let mut out = Vec::new();
++        let mut out = std::mem::take(&mut self.curves);
+         for l in self.lines {
+             for (ink, spans) in INKS.into_iter().zip(settled(l.spans, self.tol, self.tol)) {
+                 for (s, t) in spans {
+diff -ruN -x target plan-main/crates/drift-io/src/model/mod.rs exp/outlines/src/crates/drift-io/src/model/mod.rs
+--- plan-main/crates/drift-io/src/model/mod.rs	2026-12-24 15:18:02.885024566 +0000
++++ exp/outlines/src/crates/drift-io/src/model/mod.rs	2026-12-24 15:29:28.043165457 +0000
+@@ -5,6 +5,7 @@
+ //! curves, on layers of their own, with a view of each to put on a sheet.
+ 
+ mod arcs;
++mod contour;
+ mod faces;
+ mod lines;
+ mod mesh;
+diff -ruN -x target plan-main/crates/drift-io/src/model/project.rs exp/outlines/src/crates/drift-io/src/model/project.rs
+--- plan-main/crates/drift-io/src/model/project.rs	2026-12-24 15:18:02.885024566 +0000
++++ exp/outlines/src/crates/drift-io/src/model/project.rs	2026-12-24 15:40:35.774776491 +0000
+@@ -58,16 +58,55 @@
+     let size = mesh.diagonal();
+     let mut out = Drawn::default();
+     let mut work = Linework::new(size);
+-    let section = cut.map(|depth| section(mesh, camera, depth, size));
++    let mut placed: HashMap<(u32,u32), Option<DVec3>> = HashMap::new();
++    let whole = mesh;
++    let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++    let new = env("NEW", 1.0) != 0.0;
++    let mut chains = Vec::new();
++    let mut turns = HashMap::new();
++    if new {
++        let flat = normals(whole, size);
++        let faces = super::faces::Faces::new(whole);
++        let mut beside: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
++        for (i, t) in whole.triangles.iter().enumerate() { for k in 0..3 { let (a,b)=(t[k],t[(k+1)%3]); beside.entry((a.min(b),a.max(b))).or_default().push((i,a<b)); } }
++        let corners = super::contour::corners(whole, &flat, &faces, &beside);
++        let sharp: Vec<(u32,u32)> = beside.iter().filter(|(_, f)| match f[..] { [(f,a),(g,b)] => (if a==b {-1.0} else {1.0})*flat[f].dot(flat[g]) < CREASE, _ => true }).map(|(k,_)| *k).collect();
++        let (e, c) = circled(whole, &sharp, size);
++        let on: HashMap<(u32,u32), Circle> = e.iter().filter_map(|e| Some(((e.a.min(e.b),e.a.max(e.b)), c[e.circle?]))).collect();
++        let level: HashSet<(u32,u32)> = beside.iter().filter(|(_, f)| matches!(f[..], [(f,a),(g,b)] if a!=b && flat[f].dot(flat[g]) > 1.0-5e-7)).map(|(k,_)| *k).collect();
++        let sharp_set: HashSet<(u32,u32)> = sharp.iter().copied().collect();
++        let other = |t: usize, key: (u32,u32)| -> Option<[DVec3;2]> {
++            if !sharp_set.contains(&key) { return None; }
++            let [(f,_),(g,_)] = beside[&key][..] else { return None };
++            let o = if f == t { g } else { f };
++            let n = |x: u32| corners[o][whole.triangles[o].iter().position(|i| *i==x).unwrap()].0;
++            Some([n(key.0), n(key.1)])
++        };
++        (chains, turns) = super::contour::chains(whole, camera, &corners, &on, &level, &other);
++        if let Some(depth) = cut {
++            for (&(a,b), f) in &beside {
++                let (da, db) = (whole.vertices[a as usize].dot(camera.toward)-depth, whole.vertices[b as usize].dot(camera.toward)-depth);
++                if da*db >= 0.0 { continue; }
++                // the rounder side's normals
++                let t = f.iter().map(|f| f.0).max_by_key(|t| faces.is_round(*t)).unwrap();
++                let n = |x: u32| corners[t][whole.triangles[t].iter().position(|i| *i==x).unwrap()].0;
++                let (va,vb)=(whole.vertices[a as usize],whole.vertices[b as usize]);
++                let at = if level.contains(&(a,b)) { None } else { Some(super::contour::at_depth(va,vb,n(a),n(b),other(t,(a,b)),on.get(&(a,b)),camera.toward,depth)) };
++                placed.insert((a,b), at);
++            }
++        }
++    }
++    let section = cut.map(|depth| section(mesh, camera, depth, size, &placed));
+     let mesh = section.as_ref().map_or(mesh, |s| &s.kept);
+     let capped = Outline::new(section.as_ref().map_or(&[][..], |s| &s.outline));
+     let normals = normals(mesh, size);
+-    let (edges, circles) = edges(mesh, &normals, camera, size, section.as_ref());
++    let (mut edges, circles) = edges(mesh, &normals, camera, size, section.as_ref());
+     let ellipses: Vec<Option<usize>> = circles
+         .iter()
+         .map(|c| Ellipse::of(c, |p| camera.flat(p)).map(|e| work.ellipse(e)))
+         .collect();
+     let mut front = Front::new(mesh, camera, size);
++    if new { edges.retain(|e| e.round.is_none()); }
+     let nearest = nearest(mesh, camera, &edges);
+     let mut near = Vec::new();
+     for e in edges
+@@ -75,7 +114,10 @@
+         .zip(nearest)
+         .filter_map(|(e, n)| n.then_some(e))
+     {
+-        let (a, b) = (mesh.vertices[e.a as usize], mesh.vertices[e.b as usize]);
++        let (va, vb) = (mesh.vertices[e.a as usize], mesh.vertices[e.b as usize]);
++        let via = turns.get(&(e.a.min(e.b), e.a.max(e.b))).filter(|_| e.circle.and_then(|c| ellipses[c]).is_none());
++        let halves = match via { Some(x) => vec![(va, *x), (*x, vb)], None => vec![(va, vb)] };
++        for (a, b) in halves {
+         let (p, q) = (camera.flat(a), camera.flat(b));
+         let length = p.distance(q);
+         if length <= size * 1e-6 {
+@@ -118,6 +160,103 @@
+         if hidden {
+             ink(&dark, Ink::Hidden);
+         }
++        }
++    }
++    let tolf = env("TOL", 1e-4);
++    let ring = env("RING", 1.0) as usize;
++    let near_v: Vec<Vec<u32>> = if ring > 1 { let mut v = vec![Vec::new(); whole.vertices.len()]; for t in &whole.triangles { for a in t { for b in t { v[*a as usize].push(*b); } } } v } else { Vec::new() };
++    for (ci, chain) in chains.iter().enumerate() {
++        // the section takes away what is nearer
++        let mut runs: Vec<Vec<(super::contour::Point, Option<usize>)>> = vec![Vec::new()];
++        for w in chain.windows(2) {
++            let (mut p, mut q) = (w[0].0, w[1].0);
++            if let Some(c) = cut {
++                let (dp, dq) = (p.at.dot(camera.toward) - c, q.at.dot(camera.toward) - c);
++                if dp > 0.0 && dq > 0.0 || (dp.max(dq) > 0.0 && dp.min(dq) > -size*1e-6) { if !runs.last().unwrap().is_empty() { runs.push(Vec::new()); } continue; }
++                let at = |x: f64| super::contour::Point { at: p.at.lerp(q.at, x), normal: p.normal.lerp(q.normal, x).normalize_or_zero(), sag: 0.0 };
++                let m = at((dp / (dp - dq)).clamp(0.0, 1.0));
++                if dp > 0.0 { p = m; if !runs.last().unwrap().is_empty() { runs.push(Vec::new()); } } else if dq > 0.0 { q = m; }
++            }
++            let r = runs.last_mut().unwrap();
++            if r.is_empty() { r.push((p, w[0].1)); } else { r.last_mut().unwrap().1 = w[0].1; }
++            r.push((q, None));
++        }
++        for run in runs {
++            let mut run = run;
++            // points that fall together
++            let mut i = 1; while i < run.len() { if camera.flat(run[i].0.at).distance(camera.flat(run[i-1].0.at)) <= size*1e-6 && run.len() > 2 { if i + 1 == run.len() { let k = i-1; let keep = run[i]; run.remove(i); if k > 0 { run[k] = keep; } } else { run[i-1].1 = run[i].1; run.remove(i); } } else { i += 1; } }
++            if run.len() < 2 { continue; }
++            let p: Vec<DVec2> = run.iter().map(|x| camera.flat(x.0.at)).collect();
++            if p.len() == 2 && p[0].distance(p[1]) <= size*1e-6 { continue; }
++            let mut dark = Vec::new();
++            for i in 0..p.len()-1 {
++                let (a, b) = (run[i].0, run[i+1].0);
++                let depth = (a.at.dot(camera.toward), b.at.dot(camera.toward));
++                near.clear();
++                let own = run[i].1.map(|t| whole.triangles[t]);
++                let mut set: Vec<u32> = own.iter().flatten().copied().collect();
++                for _ in 1..ring { let more: Vec<u32> = set.iter().flat_map(|v| near_v[*v as usize].iter().copied()).collect(); set.extend(more); set.sort(); set.dedup(); }
++                if front_skip(&mut front, p[i], p[i+1], depth, &mut near, |t| mesh.triangles[t].iter().any(|v| set.contains(v)) && (normals[t].dot(a.normal) > CREASE || normals[t].dot(b.normal) > CREASE)) {}
++                if cut.is_some() { capped.hides(p[i], p[i+1], &mut near); }
++                for (s,t) in joined(std::mem::take(&mut near), 1e-9) { dark.push((i as f64 + s, i as f64 + t)); }
++            }
++            let mut dark = joined(dark, 1e-6);
++            // corners: where the picture's way along turns sharply against the normal's
++            let mut tan: Vec<DVec2> = run.iter().map(|x| camera.flat(x.0.normal).normalize_or_zero().perp()).collect();
++            let mut cuts = vec![0];
++            for i in 0..p.len() {
++                let d = if i == 0 { p[1]-p[0] } else if i+1 == p.len() { p[i]-p[i-1] } else { p[i+1]-p[i-1] };
++                if d.dot(tan[i]) < 0.0 { tan[i] = -tan[i]; }
++                if i > 0 && i+1 < p.len() && (p[i]-p[i-1]).angle_to(p[i+1]-p[i]).abs() > super::arcs::WIDEST { cuts.push(i); }
++            }
++            cuts.push(p.len()-1);
++            // long straight ones apart
++            for i in 0..p.len()-1 {
++                let l = |i: usize| p[i].distance(p[i+1]);
++                let d = (p[i+1]-p[i]).normalize_or_zero();
++                let long = |j: usize| { let e=(p[j+1]-p[j]).normalize_or_zero(); l(i) > 3.0*l(j) && e.perp_dot(d).abs() > 1e-4 };
++                if (i == 0 || long(i-1)) && (i+2 >= p.len() || long(i+1)) && l(i) > size*1e-3 && (p.len() > 2) && tan[i].perp_dot(d).abs() < 1e-2 && tan[i+1].perp_dot(d).abs() < 1e-2 {
++                    cuts.push(i); cuts.push(i+1);
++                    for k in [i,i+1] { tan[k] = d; }
++                }
++            }
++            cuts.sort(); cuts.dedup();
++            let sag = { let mut s: Vec<f64> = run.iter().map(|x| x.0.sag).collect(); s.sort_by(f64::total_cmp); s[s.len()/2] };
++            let tol = (size*tolf).max(sag*env("SAG", 0.1));
++            let mut fitted = Vec::new();
++            for w in cuts.windows(2) { super::contour::fit(&p, &tan, w[0], w[1], tol, &mut fitted); }
++            let n = (p.len()-1) as f64;
++            // bits
++            let least = 0.0;
++            let scrap = size*3e-5;
++            let long = |s: f64, t: f64| { let at = |x: f64| { let i = (x as usize).min(p.len()-2); p[i].lerp(p[i+1], x-i as f64) }; at(s).distance(at((s+t)*0.5)) + at((s+t)*0.5).distance(at(t)) };
++            dark.retain(|(s,t)| t-s > least && long(*s,*t) > scrap);
++            let light: Vec<_> = less(&[(0.0,n)], &dark, 0.0).into_iter().filter(|(s,t)| long(*s,*t) > scrap).collect();
++            let dark = less(&[(0.0,n)], &light, 0.0);
++            if env("DUMP",0.0)!=0.0 { eprintln!("chain {ci} nodes {} fitted {} light {:?} dark {:?} tol {tol:.5} sag {sag:.5}", p.len(), fitted.len(), light, dark);
++              for x in &p { eprintln!("P {} {}", x.x, x.y); } }
++            for (spans, ink) in [(&light, Ink::Visible), (&dark, Ink::Hidden)] {
++                if ink == Ink::Hidden && !hidden { continue; }
++                for (s,t) in spans { for f in &fitted {
++                    let (s,t) = (s.max(f.from as f64), t.min(f.to as f64));
++                    if t - s <= 1e-9 { continue; }
++                    let at = |x: f64| { let i = (x as usize).min(p.len()-2); p[i].lerp(p[i+1], x-i as f64) };
++                    match f.shape {
++                        super::contour::Fit::Line => { let (a,b)=(p[f.from],p[f.to]); let d=b-a; let on=|q:DVec2| if d.length_squared()>0.0 {a+d*((q-a).dot(d)/d.length_squared())} else {q}; work.segment(on(at(s)), on(at(t)), ink) }
++                        super::contour::Fit::Arc{center,r} => {
++                            let k = work.ellipse(Ellipse::round(center, r));
++                            let mut x = s; while x < t { let y = (x.floor()+1.0).min(t); work.arc(k, at(x), at(y), ink); x = y; }
++                        }
++                        super::contour::Fit::Bezier(z) => {
++                            let par = |q: DVec2, end: f64| { let mut best=(f64::MAX,end); for i in 0..=64 { let u=i as f64/64.0; let d=drift_core::shape::bezier_point(&z,u).distance(q); if d<best.0 {best=(d,u);} } let mut u=best.1; for _ in 0..6 { let e=drift_core::shape::bezier_point(&z,u)-q; let d=drift_core::shape::bezier_tangent(&z,u); if d.length_squared()>0.0 {u=(u-e.dot(d)/d.length_squared()).clamp(0.0,1.0);} } u };
++                            let s0 = if s <= f.from as f64 {0.0} else {par(at(s),0.0)};
++                            let t0 = if t >= f.to as f64 {1.0} else {par(at(t),1.0)};
++                            if t0 > s0 { work.curves.push((Shape::Bezier{p: drift_core::shape::bezier_piece(&z,s0,t0)}, ink)); }
++                        }
++                    }
++                } }
++            }
++        }
+     }
+     if let Some(s) = &section {
+         for l in &s.loops {
+@@ -620,7 +759,8 @@
+     }
+ }
+ 
+-fn section(mesh: &Mesh, camera: &Camera, depth: f64, size: f64) -> Section {
++fn section(mesh: &Mesh, camera: &Camera, depth: f64, size: f64, placed: &HashMap<(u32,u32), Option<DVec3>>) -> Section {
++    let mut moved: HashMap<u32, Option<DVec3>> = HashMap::new();
+     // A vertex on the cut counts as behind it, for all its faces alike, so outlines close.
+     let over: Vec<f64> = mesh
+         .vertices
+@@ -656,7 +796,9 @@
+                 let x = (over[i] / (over[i] - over[j])).clamp(0.0, 1.0);
+                 kept.vertices
+                     .push(mesh.vertices[i].lerp(mesh.vertices[j], x));
+-                kept.vertices.len() as u32 - 1
++                let v = kept.vertices.len() as u32 - 1;
++                if let Some(p) = placed.get(&(i as u32, j as u32)) { moved.insert(v, *p); }
++                v
+             })
+         };
+         let (ab, ac) = (cut(a, b), cut(a, c));
+@@ -685,7 +827,7 @@
+         .collect();
+     let mut open = false;
+     let mut loops = Vec::new();
+-    while let Some(&first) = next.keys().next() {
++    while let Some(&first) = next.keys().find(|k| !matches!(moved.get(k), Some(None))).or(next.keys().next()) {
+         let mut points = vec![first];
+         let mut at = first;
+         while let Some(ways) = next.get_mut(&at) {
+@@ -704,7 +846,7 @@
+         if at != first {
+             open = true;
+         }
+-        let points: Vec<DVec3> = points.iter().map(|i| flat(*i).extend(0.0)).collect();
++        let points: Vec<DVec3> = { let n = points.len(); points.iter().enumerate().filter_map(|(k,i)| match moved.get(i) { None => Some(flat(*i)), Some(Some(p)) => Some(camera.flat(*p)), Some(None) if k == 0 || k + 1 == n => Some(flat(*i)), _ => None }).map(|p| p.extend(0.0)).collect() };
+         let l = outlined(straightened(points, size), size);
+         if !l.is_empty() {
+             loops.push(l);
+@@ -907,3 +1049,5 @@
+         })
+         .collect()
+ }
++
++fn front_skip(f: &mut Front, p: DVec2, q: DVec2, d: (f64,f64), out: &mut Vec<(f64,f64)>, skip: impl Fn(usize)->bool) -> bool { f.hides(p,q,d,out,skip); true }
+diff -ruN -x target plan-main/crates/drift-io/src/model/tests.rs exp/outlines/src/crates/drift-io/src/model/tests.rs
+--- plan-main/crates/drift-io/src/model/tests.rs	2026-12-24 15:18:02.885024566 +0000
++++ exp/outlines/src/crates/drift-io/src/model/tests.rs	2026-12-24 15:46:01.974781295 +0000
+@@ -717,7 +717,7 @@
+                 Shape::Line { .. } => 0,
+                 Shape::Circle { .. } => 1,
+                 Shape::Arc { .. } => 2,
+-                _ => 3,
++                _ => { eprintln!("BZ {:?} {s:?}", v.side); 3 },
+             };
+             n[kind] += 1;
+         }
+@@ -1089,3 +1089,14 @@
+         assert!(up.x.abs() < 1e-9 && up.z > 0.0, "{size}: {up}");
+     }
+ }
++#[test]
++fn proto_turns() {
++    for f in ["torus_tilt","ell64","fillet64","slant64","cone64","cyl24"] {
++        let mesh = part(&std::fs::read(format!("/tmp/claude-0/s/652631642902/scratchpad/exp/outlines/m/{f}.stl")).unwrap());
++        let mut o = all_square(); let base = census(&mesh,&o);
++        let mut found = vec![Turn::NONE]; let mut i = 0; let mut odd = 0; let mut worst: f64 = 0.0;
++        while let Some(t) = found.get(i).copied() { o.turn = t; let c = census(&mesh,&o); if c.0 != base.0 { odd += 1; eprintln!("{f} {:?} {:?}", c.0, base.0); } worst = worst.max((c.1-base.1).abs());
++            for n in [t.rolled(true),t.rolled(false),t.from_side(Side::Right)] { if !found.contains(&n) { found.push(n); } } i += 1; }
++        eprintln!("{f}: {} turns, {odd} differ in count, length {worst:e} {:?}", found.len(), base.0);
++    }
++}

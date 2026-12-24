@@ -48,6 +48,8 @@ pub(super) enum Key {
     PropertyDim(PropertyDimId),
     Opening(OpeningId),
     Offset(OffsetId),
+    LinkedView(LinkedViewId),
+    Link(LinkId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +93,8 @@ pub(super) enum Record {
     PropertyDim(PropertyDim),
     Opening(Box<Opening>),
     Offset(Box<Offset>),
+    LinkedView(Box<LinkedView>),
+    Link(Box<crate::Link>),
 }
 
 impl Record {
@@ -168,6 +172,8 @@ impl Record {
             Record::Wall(b) => size_of_val(&**b),
             Record::Opening(b) => size_of_val(&**b),
             Record::Offset(b) => size_of_val(&**b),
+            Record::LinkedView(b) => size_of_val(&**b),
+            Record::Link(b) => size_of_val(&**b),
             _ => 0,
         }
     }
@@ -407,7 +413,7 @@ impl Document {
     /// or in one that restored a saved state of the drawing.
     pub fn held_moved_in_transaction(&self) -> Option<EntityId> {
         let journal = self.journal.as_ref()?;
-        if self.restored || (self.constants.is_empty() && !self.layers.values().any(|l| l.locked)) {
+        if self.restored || (!self.has_constants() && !self.layers.values().any(|l| l.locked)) {
             return None;
         }
         let locked = |id: LayerId| {
@@ -850,6 +856,13 @@ impl Document {
                 .cloned()
                 .map(Box::new)
                 .map(Record::Offset),
+            Key::LinkedView(id) => self
+                .linked_views
+                .get(&id)
+                .copied()
+                .map(Box::new)
+                .map(Record::LinkedView),
+            Key::Link(id) => self.links.get(id).copied().map(Box::new).map(Record::Link),
         }
     }
 
@@ -1121,6 +1134,14 @@ impl Document {
             (Key::Offset(id), _) => {
                 self.offsets.remove(&id);
             }
+            (Key::LinkedView(id), Some(Record::LinkedView(v))) => {
+                self.linked_views.insert(id, *v);
+            }
+            (Key::LinkedView(id), _) => {
+                self.linked_views.remove(&id);
+            }
+            (Key::Link(id), Some(Record::Link(l))) => self.links.put(id, Some(*l)),
+            (Key::Link(id), _) => self.links.put(id, None),
         }
     }
 
@@ -1188,6 +1209,8 @@ impl Document {
         keys.extend(self.property_dims.keys().map(|id| Key::PropertyDim(*id)));
         keys.extend(self.openings.keys().map(|id| Key::Opening(*id)));
         keys.extend(self.offsets.keys().map(|id| Key::Offset(*id)));
+        keys.extend(self.linked_views.keys().map(|id| Key::LinkedView(*id)));
+        keys.extend(self.links.ids().map(Key::Link));
         keys
     }
 }

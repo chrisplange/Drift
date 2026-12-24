@@ -495,3 +495,20 @@ proptest! {
         survives(name, move || open(&text));
     }
 }
+
+/// A wall's corner named with a character of more than one byte is refused, not a crash.
+#[test]
+fn a_wall_corner_with_a_stray_character_is_refused() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v53.drift");
+    let file = std::fs::read_to_string(path).unwrap();
+    for bad in [
+        "node:w3.0@é",
+        "own:w3.0@é+",
+        "pair:w3.0@é|w3.0@end<",
+        "node:w3.0@",
+    ] {
+        let odd = file.replacen("own:w3.0@end<+", bad, 1);
+        assert_ne!(odd, file);
+        assert!(drift_io::load(&odd).is_err(), "{bad}");
+    }
+}

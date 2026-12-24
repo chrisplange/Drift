@@ -608,6 +608,53 @@ pub struct AnnoSpace {
     /// space, which has no paper: its background is the CAD program's own, black or white,
     /// so solid flags are drawn as rings there.
     pub knockout: bool,
+    /// What of the model is seen, through a view's crop: grid lines' bubbles come in to it.
+    pub window: Option<Window>,
+}
+
+/// The part of the model a view shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    pub crop: drift_core::Bounds,
+    /// It is the circle in `crop`, not all of it (a round detail).
+    pub round: bool,
+}
+
+impl Window {
+    /// Whether a circle of radius `r` about `p` is all in it.
+    pub fn holds(&self, p: DVec2, r: f64) -> bool {
+        let half = self.crop.size() * 0.5;
+        let off = p - (self.crop.min + self.crop.max) * 0.5;
+        // (Just touching its edge is in it.)
+        let slack = 1e-6 * half.max_element();
+        if self.round {
+            off.length() + r <= half.min_element() + slack
+        } else {
+            (off.abs() + r).cmple(half + slack).all()
+        }
+    }
+
+    /// The part of the way from `a` to `b` (0 to 1) where a circle of radius `r` about the
+    /// point is all in it, first to last.
+    pub fn run(&self, a: DVec2, b: DVec2, r: f64) -> Option<(f64, f64)> {
+        let middle = (self.crop.min + self.crop.max) * 0.5;
+        let half = self.crop.size() * 0.5 - r;
+        if half.min_element() <= 0.0 {
+            return None;
+        }
+        if !self.round {
+            return drift_core::Bounds::from_center_half_size(middle, half).clip_segment(a, b);
+        }
+        let (d, from) = (b - a, a - middle);
+        let (l2, along) = (d.length_squared(), d.dot(from));
+        let root = along * along - l2 * (from.length_squared() - half.min_element().powi(2));
+        if l2 <= 0.0 || root < 0.0 {
+            return None;
+        }
+        let t0 = ((-along - root.sqrt()) / l2).max(0.0);
+        let t1 = ((-along + root.sqrt()) / l2).min(1.0);
+        (t0 <= t1).then_some((t0, t1))
+    }
 }
 
 impl AnnoSpace {
@@ -619,6 +666,7 @@ impl AnnoSpace {
             zoom: None,
             world_per_paper: positive_scale(n),
             knockout: true,
+            window: None,
         }
     }
 
@@ -630,6 +678,7 @@ impl AnnoSpace {
             zoom: None,
             world_per_paper: positive_scale(n),
             knockout: true,
+            window: None,
         }
     }
 
@@ -653,6 +702,7 @@ impl AnnoSpace {
             }),
             world_per_paper: n,
             knockout: true,
+            window: None,
         }
     }
 

@@ -97,7 +97,7 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
         {
             capped.hides(p, q, &mut near);
         }
-        let scrap = (size * 1e-5 / length).min(0.4);
+        let scrap = (size * 3e-5 / length).min(0.4);
         // Bits seen or hidden for less than this are the mesh's own unevenness.
         let dark: Vec<_> = joined(std::mem::take(&mut near), size * 1e-6 / length)
             .into_iter()
@@ -163,7 +163,7 @@ fn nearest(mesh: &Mesh, camera: &Camera, edges: &[Edge]) -> Vec<bool> {
 
 /// Each triangle's normal. One too thin to have a sure one takes that of the face over its
 /// longest side.
-fn normals(mesh: &Mesh, size: f64) -> Vec<DVec3> {
+pub(super) fn normals(mesh: &Mesh, size: f64) -> Vec<DVec3> {
     let corner = |i: u32| mesh.vertices[i as usize];
     let mut thin = Vec::new();
     let mut normals: Vec<DVec3> = mesh

@@ -296,12 +296,15 @@ pub(crate) fn parse_face_key(s: &str) -> Result<FaceKey, LoadError> {
 fn parse_end_key(s: &str) -> Result<EndKey, LoadError> {
     let (head, tail) = s.split_once('@').ok_or_else(|| bad(s))?;
     let (w, seg) = head.split_once('.').ok_or_else(|| bad(s))?;
-    let d = tail.chars().last().ok_or_else(|| bad(s))?;
+    let (at, d) = [('>', Dir::Fwd), ('<', Dir::Back)]
+        .into_iter()
+        .find_map(|(c, d)| Some((tail.strip_suffix(c)?, d)))
+        .ok_or_else(|| bad(s))?;
     Ok(EndKey {
         wall: parse_wall_id(w)?,
         seg: seg.parse().map_err(|_| bad(s))?,
-        at: parse_station(&tail[..tail.len() - 1])?,
-        dir: parse_dir(d, s)?,
+        at: parse_station(at)?,
+        dir: d,
     })
 }
 

@@ -58,6 +58,15 @@ impl Param {
     pub fn point(id: EntityId) -> [Param; 2] {
         [Param::X(id), Param::Y(id)]
     }
+
+    /// The entity it is a parameter of.
+    pub fn entity(self) -> EntityId {
+        match self {
+            Param::X(id) | Param::Y(id) | Param::Radius(id) | Param::MidX(id) | Param::MidY(id) => {
+                id
+            }
+        }
+    }
 }
 
 /// Convergence tolerances: the bar every stop of a solve is measured against (see `Bar`).
@@ -1245,6 +1254,92 @@ pub fn connected_parts_with(
             });
             parts[k].push(id);
         }
+    }
+    parts
+}
+
+/// A part of a drawing cut at what no solve moves ([`parts_cut_at`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CutPart {
+    /// What is in this part and no other, in id order.
+    pub own: Vec<EntityId>,
+    /// The cut geometry it is joined or related to. In id order.
+    pub beside: Vec<EntityId>,
+    /// That, and whatever holds it where it is:
+    /// with `own`, a scope that can be solved. In id order.
+    pub touched: Vec<EntityId>,
+}
+
+/// The whole drawing in parts, as [`connected_parts_with`] splits it but never joined through
+/// `cut`: geometry no solve moves (held, or generated), so what is related to it on one side
+/// moves nothing on the other. The parts are in the order of their first ids.
+pub fn parts_cut_at(
+    doc: &Document,
+    cut: &HashSet<EntityId>,
+    lowering: Option<&Lowering>,
+) -> Vec<CutPart> {
+    let ids: Vec<EntityId> = doc.iter().map(|(id, _)| id).collect();
+    let index: HashMap<EntityId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let mut parent = UnionFind::new(ids.len());
+    // Each cut entity beside one that isn't, and the held curves that use each cut point.
+    let mut beside: Vec<(usize, EntityId)> = Vec::new();
+    let mut held_by: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+    let mut group = |parent: &mut UnionFind, ents: &[EntityId]| {
+        let free = ents.iter().filter(|e| !cut.contains(e));
+        let mut free = free.filter_map(|e| index.get(e).copied());
+        let Some(first) = free.next() else { return };
+        free.for_each(|i| {
+            parent.join(first, i);
+        });
+        beside.extend(ents.iter().filter(|e| cut.contains(e)).map(|e| (first, *e)));
+    };
+    for (id, e) in doc.iter() {
+        let points: Vec<EntityId> = e.kind.points().collect();
+        if cut.contains(&id) {
+            for p in points {
+                held_by.entry(p).or_default().push(id);
+            }
+        } else {
+            group(&mut parent, &[&[id], points.as_slice()].concat());
+        }
+    }
+    for (_, l) in lowering::relations(doc, lowering) {
+        group(&mut parent, &l.entities());
+    }
+    let mut parts: Vec<CutPart> = Vec::new();
+    let mut part_of: HashMap<usize, usize> = HashMap::new();
+    for (i, &id) in ids.iter().enumerate().filter(|(_, id)| !cut.contains(id)) {
+        let k = *part_of.entry(parent.find(i)).or_insert_with(|| {
+            parts.push(CutPart::default());
+            parts.len() - 1
+        });
+        parts[k].own.push(id);
+    }
+    for (i, e) in beside {
+        if let Some(&k) = part_of.get(&parent.find(i)) {
+            parts[k].touched.push(e);
+        }
+    }
+    for part in &mut parts {
+        // (Cut points alone: an offset's arc has its source's own centre, which is another
+        // part's.)
+        let points_of = |id: &EntityId| {
+            let points = doc.get(*id).into_iter().flat_map(|e| e.kind.points());
+            points.filter(|p| cut.contains(p))
+        };
+        // (Whatever holds a cut point holds it wherever it is reached from.)
+        let mut all: std::collections::BTreeSet<EntityId> = Default::default();
+        part.touched.sort_unstable();
+        part.touched.dedup();
+        part.beside = std::mem::take(&mut part.touched);
+        let mut ask = part.beside.clone();
+        while let Some(id) = ask.pop() {
+            if all.insert(id) {
+                ask.extend(points_of(&id));
+                ask.extend(held_by.get(&id).into_iter().flatten());
+            }
+        }
+        part.touched = all.into_iter().collect();
     }
     parts
 }

@@ -61,7 +61,10 @@ impl Editor {
         });
         match result {
             Ok(()) => {
-                self.commit(label);
+                // (What is drawn on a linked view's guides may be solved only now.)
+                if !self.commit(label) && self.doc.has_links() {
+                    return Err(self.why_undone());
+                }
                 Ok(())
             }
             Err(e) => {
@@ -69,6 +72,17 @@ impl Editor {
                 self.sync();
                 Err(e)
             }
+        }
+    }
+
+    /// Why the commit just refused was undone, from what it said, for an edit that says so
+    /// itself.
+    pub(super) fn why_undone(&mut self) -> EditError {
+        match self.out.notice.take() {
+            Some(said) if !said.ends_with(&EditError::Conflict.to_string()) => {
+                EditError::Invalid(said)
+            }
+            _ => EditError::Conflict,
         }
     }
 
@@ -376,6 +390,7 @@ impl Editor {
         }
         copy.apply_parameters().ok()?;
         let report = copy.solve_commit();
+        copy.follow_links();
         report.converged.then(|| curves(&copy.doc))
     }
 }

@@ -1,3 +1,107 @@
+# What's new in Beta 2.0.7
+
+The biggest update since November, and most of it is sheets: you can draw on them, put tables
+and symbols on them, track revisions, control how each view looks, and issue the set.
+
+**Before you update:** drawings are now file format 54. Beta 2.0.7 opens older drawings, but
+Beta 2.0.6 and earlier can't open one that 2.0.7 has saved. Everyone who shares drawings should
+update together. Keep a copy of anything you may need in an older version.
+
+## Several drawings at once
+
+- **Open drawings are tabs.** New, Open and recent files each get one. **Ctrl+Tab** switches, and
+  dragging puts them in order. Each keeps its own undo history, picks and view.
+- **Every open drawing is autosaved.** After a crash, the drawing that was in front and every
+  drawing with unsaved changes come back.
+
+## Work on the model from a sheet
+
+- **Double-click a view on a sheet to work in it**, with every tool, snap and key, on the sheet's
+  own paper. **Esc** with nothing in hand, **Finish** or a double-click outside the frame goes
+  back to the sheet, with what you had picked.
+- **Back to sheet.** After **Zoom to view** on a sheet, the rail offers the way back to it.
+- **A tool picked on a sheet stays on the sheet.** Line, Rectangle, Circle, Arc and Fill draw on
+  the paper and Drift says **Drawing on sheet**. A tool that only works in the model says so.
+- **Sheet paper** (Preferences › Interface) can match the dark theme on screen. It prints the same.
+
+## Draw and annotate on the sheet
+
+- **Lines, rectangles, circles and arcs** on the paper, with weights, line types and arrowheads.
+- **Fills, hatches and white-outs**, and **Arrange** to put things over and under each other.
+- **Symbols:** a north arrow, a scale bar that reads its view, a break line, and any block at a
+  size on paper. With a sheet shown, a click in the Blocks panel puts the block on the sheet.
+- **Tables:** a sheet index, revision list and view list that follow the drawing, schedules of
+  doors, windows and block copies, and tables you type yourself.
+- **Find and replace, Select similar and Match properties** for notes and dimensions.
+- **Dimension rows edited as one:** move a whole chain, add or remove a point, mark it EQ, or
+  switch a radius and a diameter.
+
+## Marks and dimensions
+
+- **Grid lines** with bubbles that name themselves. **Grid system…** draws a whole grid from its
+  spaces. A bubble moves in to the edge of a cropped view.
+- **Levels, coordinates and slopes** that follow what they mark.
+- **Jogged section lines**, and **elevation marks that look up to four ways**.
+- **Door and window marks**, D01 or W01, shown per view with **Opening marks**.
+- **Named styles** for dimensions and notes: change the style and everything that follows it
+  changes.
+- **Units, decimals and rounding** for one dimension or a style, and angles in degrees, minutes
+  and seconds.
+- **Ten arrowheads** everywhere, a different one at each end if you like, and new note frames.
+- **Along wall** dimensions several walls at once, in rows of openings, wall faces and overall.
+- **Annotations stay readable at any zoom** on the model. This replaces **Annotations at print
+  size**; **Zoom to print size** shows them as they print.
+
+## Control each view
+
+- **Layer looks:** give a layer its own color, weight and line type in one view, or halftone.
+  **Fills** and **Text** can be turned off per view.
+- **Own crop and scale**, **plot style**, **halftone** and **see-through** for a view on one sheet.
+- **View titles** can be moved and given their own text, rule length, scale bar and a
+  "referenced on" line.
+- **View numbers stay put** when views are added or reordered, and you can type them.
+- **Lock** things in place on a sheet, and **group** them (**Ctrl+G**).
+- **Place views exactly:** type a position or crop size, even out the gaps between views, fit the
+  frame to the drawing, or **trace** another sheet under the one you are laying out.
+- **The Views list** has a filter, and places or duplicates several views at once.
+
+## Revisions and issuing
+
+- **One list of revisions** for the drawing (Drawing settings › Revisions). Tick the sheets each is
+  on, and **Issued** locks its text.
+- **Revision clouds and tags** that belong to a revision and stay with their view.
+- **Export a set:** choose the sheets once, and get one PDF with bookmarks or a file for each,
+  named from the sheet's fields.
+- **Title block editor:** Sheet setup › Title block › **Edit…**
+
+## Drawing, walls and blocks
+
+- **Yes/no values** in parametric blocks show or hide part of a block, copy by copy.
+- **Kitchen cabinets and appliances are parametric**, with doors that open. Scripts that used the
+  old names with a size, such as `"Base cabinet 24"`, need the new ones.
+- **X and Y during a move** go along the page's axes first; press again to follow the line you
+  rest on.
+- **Typed radii and sizes between walls** move the drawing less.
+- **Two walls meeting a third at one point** now open its faces on both sides.
+- **Check sketch's Fix** updates reference dimensions and offsets in the same step.
+
+## Pictures, scripts and the AI link
+
+- **Export PNG can draw by hand:** felt pen, pencil or watercolor looks, with a live preview, and
+  white ink on a clear background for dark slides.
+- **`layers plan`** puts a scripted floor plan on proper layers in one line.
+- **The AI link follows the tab in front**, and is told when you switch drawings.
+- **Experimental:** draw views from a 3D model (OBJ or STL). Turn it on in Preferences ›
+  Experimental.
+
+## Fixed
+
+- **Printing on Windows is safer.** A drawing with a crafted name could make Windows run a command
+  when it was printed. Drift no longer passes the name to the command line.
+- **Views that overlap keep their order in an SVG.** Before, the one underneath showed through.
+
+<!-- PRs: #817 #818 #819 #821 to #849 #851 to #853 #855 to #870 #877 to #879 #881 to #883 and the SVG fix (#426, #766, #774, #798, #799, #805, #820, #846) -->
+
 # What's new in Beta 2.0.6
 
 Walls and openings get a big step forward, sheets get more editing tools, and there are new ways
@@ -29,19 +133,6 @@ a reference, and Drift says how many.
 - **Align and space** views and sheet notes together.
 - **Fields in sheet notes**: `{number}`, `{rev}`, `{scale}`, `{project}`, `{view}` and the other
   title block fields fill themselves in and follow changes.
-- **Back to sheet.** After **Zoom to view** on a sheet, the rail offers the way back to that
-  sheet, as you left it.
-- **Work on the model from a sheet.** Double-click a view on a sheet to enter it: the model
-  shows in the view's frame, at the view's scale, with the rest of the sheet dimmed, and you
-  draw and edit there with every tool, snap and key. **Esc** with nothing in hand, a
-  double-click outside the frame or **Finish** goes back to the sheet with what you had picked
-  on it; the paper stays where you zoomed it. The
-  wheel and the middle button still move the paper; **Zoom to Fit** and a middle double-click
-  show the view's frame, and **Zoom to Selection** what is picked as far as it is in the
-  frame. While inside, the model shows as the model has it: layers the view hides,
-  construction geometry and the model's own dimensions and notes are there, and go again on
-  the sheet when you finish. A double-click on a dimension, a note or a title-block field
-  still opens it, as before.
 - **Sheet setup is now a dialog** instead of a long Inspector. Annotation scale is in Drawing
   settings and the status bar.
 
@@ -823,12 +914,8 @@ version**: they ask you to update Drift. Keep a copy saved from Beta 1.6 if you 
 - **The canvas shows dimensions and notes as they print.** Dimensions, notes, leaders and
   section and elevation marks show at their printed size for the drawing's scale and zoom
   with the drawing, as in AutoCAD or Vectorworks: at 1:50, 3.5 mm text stands 175 mm high
-  in the model.
-- **They read at any zoom.** On the model, annotation text never shows smaller than 10 points
-  or larger than 40, whatever the scale; nothing you placed moves, and what prints is the
-  same. A number with no room for its text shows as a faint bar. The status bar says when
-  annotations are larger or smaller than print, and a click there (or **View → Zoom to print
-  size**) shows them as they print. This replaces **View → Annotations at print size**.
+  in the model. Zoomed far out, text too small to read shows as a faint bar. **View →
+  Annotations at print size** turns it off for the fixed screen size of before.
 - **Dashes at print length.** Dashed, hidden, centre and phantom lines show their printed
   dash lengths for the drawing scale on the canvas, never shorter than before.
 - **Text prints at its stated height.** Dimension and note text set 3.5 mm high now prints

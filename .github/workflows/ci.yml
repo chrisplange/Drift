@@ -204,8 +204,14 @@ jobs:
       - name: Build
         working-directory: apps/web
         run: trunk build --release --cargo-profile web-release --public-url /app/
-      - name: Check bundle size (budget 8 MB gzipped)
+      # Two limits: what people download, and each file as it is, since Cloudflare Pages, which
+      # serves the site, takes none over 25 MiB. The app gzips to about 40%, so they are
+      # reached at about the same size.
+      - name: Check bundle size (9.5 MiB gzipped, 24 MiB a file)
         run: |
           size=$(gzip -9 -c apps/web/dist/*.wasm | wc -c)
-          echo "WASM gzipped: $((size / 1024)) KiB" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$size" -lt $((8 * 1024 * 1024))
+          echo "WASM gzipped: $((size / 1024)) KiB of 9728" | tee -a "$GITHUB_STEP_SUMMARY"
+          largest=$(stat -c %s apps/web/dist/*.wasm | sort -n | tail -1)
+          echo "Largest WASM file: $((largest / 1024)) KiB of 24576" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$size" -lt $((9728 * 1024))
+          test "$largest" -lt $((24 * 1024 * 1024))

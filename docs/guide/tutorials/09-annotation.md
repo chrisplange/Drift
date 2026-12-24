@@ -268,6 +268,11 @@ turns blue and a reset arrow appears beside it. Everything you leave alone keeps
 the drawing, so a later change to the drawing's style still reaches it.
 
 - The reset arrow puts one setting back to the drawing's; **Reset all** puts them all back.
+- **Units**, **Decimals** and **Round to** say how its value is written, whatever the drawing is
+  in: levels in metres in a drawing in mm, say, or a size to the nearest 5 mm. **Angles** can
+  read in degrees, minutes and seconds. You still type values in the drawing's units. A
+  dimension that is rounded has a **~** before it, as does a level or a callout that a step
+  rounds.
 - **Named style** gives it a set of these under a name. Type a name in that menu to make one from
   how this looks, then pick it for others. A change of the style changes everything that follows
   it, in the model and on sheets, except what you changed on one of them yourself. Change it in

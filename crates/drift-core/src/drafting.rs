@@ -1254,6 +1254,13 @@ pub struct DraftStyle {
     pub leading_zero: bool,
     /// Also show the value in these units, in brackets.
     pub alt_units: Option<LengthFormat>,
+    /// The unit, the decimal places and the step (mm) a value is written in, where they aren't
+    /// as the drawing's units say, and how an angle is. Only a dimension's own settings: the
+    /// drawing's style never has them.
+    pub unit: Option<LengthFormat>,
+    pub decimals: Option<u8>,
+    pub round: Option<f64>,
+    pub angles: AngleFormat,
     /// The drawing scale as 1 : `scale` (drafting hatch patterns are scaled by it).
     pub scale: f64,
     /// The colour dimensions and notes are drawn in on the canvas; `None` is the theme's
@@ -1278,6 +1285,10 @@ impl DraftStyle {
             trailing_zeros: false,
             leading_zero: true,
             alt_units: None,
+            unit: None,
+            decimals: None,
+            round: None,
+            angles: AngleFormat::Decimal,
             scale: 1.0,
             color: None,
             mark: MarkStyle::Solid,
@@ -1297,6 +1308,10 @@ impl DraftStyle {
             trailing_zeros: false,
             leading_zero: true,
             alt_units: None,
+            unit: None,
+            decimals: None,
+            round: None,
+            angles: AngleFormat::Decimal,
             scale: 1.0,
             color: None,
             mark: MarkStyle::Solid,
@@ -1318,6 +1333,42 @@ impl DraftStyle {
     }
 }
 
+/// How an angle is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AngleFormat {
+    /// `45.5°`
+    #[default]
+    Decimal,
+    /// `45°30'0"`
+    Dms,
+}
+
+impl AngleFormat {
+    pub const ALL: [AngleFormat; 2] = [AngleFormat::Decimal, AngleFormat::Dms];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AngleFormat::Decimal => "Decimal degrees",
+            AngleFormat::Dms => "Degrees, minutes, seconds",
+        }
+    }
+
+    /// Its name in files.
+    pub fn key(self) -> &'static str {
+        match self {
+            AngleFormat::Decimal => "decimal",
+            AngleFormat::Dms => "dms",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == s)
+    }
+}
+
+/// The most decimal places a dimension sets for itself.
+pub const MOST_DECIMALS: u8 = 8;
+
 /// What one dimension or annotation sets for itself, over the drawing's style. Each `None`
 /// follows the drawing; the standard, the scale and the mark style are the drawing's alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1338,6 +1389,14 @@ pub struct StyleOverride {
     pub leading_zero: Option<bool>,
     /// `Some(None)`: no alternate units, whatever the drawing shows.
     pub alt_units: Option<Option<LengthFormat>>,
+    /// The unit its lengths are written in, over the drawing's.
+    pub unit: Option<LengthFormat>,
+    /// Decimal places, of a length or an angle (of its seconds, in degrees, minutes and
+    /// seconds).
+    pub decimals: Option<u8>,
+    /// Lengths are written to the nearest of this many mm.
+    pub round: Option<f64>,
+    pub angles: Option<AngleFormat>,
     /// `Some(None)`: the theme's colour, whatever the drawing's is.
     pub color: Option<Option<crate::Rgb>>,
 }
@@ -1366,6 +1425,10 @@ impl StyleOverride {
             self.trailing_zeros != from.trailing_zeros,
             self.leading_zero != from.leading_zero,
             self.alt_units != from.alt_units,
+            self.unit != from.unit,
+            self.decimals != from.decimals,
+            self.round != from.round,
+            self.angles != from.angles,
             self.color != from.color,
         ]
         .into_iter()
@@ -1388,6 +1451,10 @@ impl StyleOverride {
             trailing_zeros: self.trailing_zeros.unwrap_or(style.trailing_zeros),
             leading_zero: self.leading_zero.unwrap_or(style.leading_zero),
             alt_units: self.alt_units.unwrap_or(style.alt_units),
+            unit: self.unit.or(style.unit),
+            decimals: self.decimals.or(style.decimals),
+            round: self.round.or(style.round),
+            angles: self.angles.unwrap_or(style.angles),
             color: self.color.unwrap_or(style.color),
             ..*style
         }
@@ -1395,10 +1462,136 @@ impl StyleOverride {
 }
 
 impl DraftStyle {
+    /// `units` with this style's own unit and decimal places in place.
+    pub fn units(&self, units: &Units) -> Units {
+        Units {
+            length: self.unit.unwrap_or(units.length),
+            decimals: self.decimals.unwrap_or(units.decimals),
+            angle_decimals: self.decimals.unwrap_or(units.angle_decimals),
+            ..*units
+        }
+    }
+
+    /// `mm` to the nearest of the style's steps, if it has one.
+    fn rounded(&self, mm: f64) -> f64 {
+        match self.round {
+            Some(step) if step > 0.0 => (mm / step).round() * step + 0.0,
+            _ => mm,
+        }
+    }
+
+    /// A tolerance on a length, or a limit of one, as [`length`](Self::length) writes a value
+    /// but not to the style's step, and as finely as it takes to say what the drawing's own
+    /// units would: rounded as the value is, it could come to nothing, or to more than it is.
+    pub fn tolerance(&self, units: &Units, mm: f64) -> String {
+        let own = self.units(units);
+        if self.unit.is_none() && self.decimals.is_none() || own.is_exact(mm) {
+            return self.write(&own, mm);
+        }
+        // (Where the drawing's units would round it too, it needn't be nearer than they are.)
+        let step = units.length_step();
+        let near = if units.is_exact(mm) {
+            0.1 * step
+        } else {
+            0.5 * step
+        };
+        let finer_fractions = own.length.is_fractional().then(|| {
+            let known = crate::units::FRACTIONS.into_iter();
+            known
+                .filter(|f| *f > own.fraction)
+                .map(|fraction| Units { fraction, ..own })
+        });
+        // (What no fraction of an inch says is in decimals of one.)
+        let in_decimals = match own.length {
+            LengthFormat::Architectural | LengthFormat::FractionalInch => Units {
+                length: LengthFormat::Inch,
+                decimals: 0,
+                ..own
+            },
+            _ => own,
+        };
+        let places =
+            (in_decimals.decimals..=MOST_DECIMALS.max(in_decimals.decimals)).map(|decimals| {
+                Units {
+                    decimals,
+                    ..in_decimals
+                }
+            });
+        let says = |u: &Units| {
+            let s = u.length_step();
+            u.is_exact(mm)
+                || (!u.length.is_fractional() && ((mm / s).round() * s - mm).abs() <= near)
+        };
+        let mut all = finer_fractions.into_iter().flatten().chain(places.clone());
+        let fine = all
+            .find(says)
+            .or_else(|| places.clone().next_back())
+            .unwrap_or(own);
+        self.write(&fine, mm)
+    }
+
+    /// A tolerance on an angle, or a limit of one, likewise.
+    pub fn angle_tolerance(&self, units: &Units, degrees: f64) -> String {
+        let mut fine = *self;
+        if self.angles == AngleFormat::Decimal && !self.is_exact_angle(units, degrees) {
+            fine.decimals = self.decimals.map(|d| d.max(units.angle_decimals));
+        }
+        fine.angle(units, degrees)
+    }
+
+    /// An angle as dimensions show it under this style.
+    pub fn angle(&self, units: &Units, degrees: f64) -> String {
+        match self.angles {
+            AngleFormat::Decimal => self.units(units).format_angle(degrees),
+            AngleFormat::Dms => Units::format_dms(degrees, self.decimals.unwrap_or(0)),
+        }
+    }
+
+    /// Whether [`length`](Self::length) shows `mm` without rounding it.
+    pub fn is_exact(&self, units: &Units, mm: f64) -> bool {
+        self.units(units).is_exact(mm) && self.is_on_step(units, mm)
+    }
+
+    /// Whether `mm` is on one of the style's steps, as finely as either its own units or the
+    /// drawing's tell (always, without one).
+    fn is_on_step(&self, units: &Units, mm: f64) -> bool {
+        let to = self.rounded(mm);
+        [*units, self.units(units)]
+            .iter()
+            .all(|u| u.is_same_length(to, mm))
+    }
+
+    /// Whether [`angle`](Self::angle) shows `degrees` without rounding it.
+    pub fn is_exact_angle(&self, units: &Units, degrees: f64) -> bool {
+        match self.angles {
+            AngleFormat::Decimal => self.units(units).is_exact_angle(degrees),
+            AngleFormat::Dms => Units::is_exact_dms(degrees, self.decimals.unwrap_or(0)),
+        }
+    }
+
     /// A length as dimensions show it under this style: the document's units, with trailing
     /// zeros padded to the display precision and the leading zero dropped if the style says
     /// so (decimal formats only).
     pub fn length(&self, units: &Units, mm: f64) -> String {
+        self.write(&self.units(units), self.rounded(mm))
+    }
+
+    /// [`length`](Self::length), with a `~` before one the style's step rounds, so it isn't
+    /// taken for what it is measured as: for what isn't a dimension, whose `~` says too that
+    /// the places it is written to round it.
+    pub fn stepped_length(&self, units: &Units, mm: f64) -> String {
+        format!("{}{}", self.step_mark(units, mm), self.length(units, mm))
+    }
+
+    fn step_mark(&self, units: &Units, mm: f64) -> &'static str {
+        match self.round {
+            Some(_) if !self.is_on_step(units, mm) => "~",
+            _ => "",
+        }
+    }
+
+    /// `mm` in `units`, with this style's zeros.
+    fn write(&self, units: &Units, mm: f64) -> String {
         let text = units.format_length(mm);
         if units.length.is_fractional() {
             return text;
@@ -1433,16 +1626,17 @@ impl DraftStyle {
         match value {
             SpotValue::Level(mm) => {
                 let size = self.length(units, mm.abs());
+                let mark = self.step_mark(units, mm);
                 if size == self.length(units, 0.0) {
-                    format!("±{size}")
+                    format!("{mark}±{size}")
                 } else {
-                    format!("{}{size}", if mm < 0.0 { '-' } else { '+' })
+                    format!("{mark}{}{size}", if mm < 0.0 { '-' } else { '+' })
                 }
             }
             SpotValue::Coordinates(p) => format!(
                 "X {}\nY {}",
-                self.length(units, p.x),
-                self.length(units, p.y)
+                self.stepped_length(units, p.x),
+                self.stepped_length(units, p.y)
             ),
             SpotValue::Slope(downhill, show) => {
                 let (run, rise) = (downhill.x.abs(), downhill.y.abs());
@@ -1454,7 +1648,7 @@ impl DraftStyle {
                 let flat = rise <= run * 1e-9;
                 let upright = run <= rise * 1e-9;
                 match show {
-                    SlopeFormat::Degrees => units.format_angle(rise.atan2(run).to_degrees()),
+                    SlopeFormat::Degrees => self.angle(units, rise.atan2(run).to_degrees()),
                     _ if upright => "Vertical".into(),
                     SlopeFormat::Percent => format!("{}%", tenth(100.0 * rise / run)),
                     SlopeFormat::Ratio if flat => "Level".into(),
@@ -1469,7 +1663,14 @@ impl DraftStyle {
     pub fn alternate(&self, units: &Units, mm: f64) -> Option<String> {
         let length = self.alt_units?;
         let alt = Units { length, ..*units };
-        Some(format!("[{}]", self.length(&alt, mm)))
+        // (Its unit, places and step are of the value, not of this.)
+        let plain = Self {
+            unit: None,
+            decimals: None,
+            round: None,
+            ..*self
+        };
+        Some(format!("[{}]", plain.length(&alt, mm)))
     }
 }
 
@@ -2011,5 +2212,138 @@ mod tests {
             doc.annotation(ord),
             Some(Annotation::Ordinate { point, .. }) if *point == p
         ));
+    }
+
+    #[test]
+    fn a_dimension_rounds_to_its_own_increment_and_precision() {
+        let mm = Units::default();
+        let drawing = DraftStyle::iso();
+        let with = |own: StyleOverride| own.apply(&drawing);
+        let own = StyleOverride::default;
+        // As the drawing has it, with nothing of its own.
+        assert_eq!(drawing.length(&mm, 1234.5678), "1234.568");
+        assert!(!drawing.is_exact(&mm, 1234.5678) && drawing.is_exact(&mm, 1234.567));
+        // To two places, and to the nearest 5.
+        let two = with(StyleOverride {
+            decimals: Some(2),
+            ..own()
+        });
+        assert_eq!(two.length(&mm, 1234.5678), "1234.57");
+        assert!(!two.is_exact(&mm, 1234.567) && two.is_exact(&mm, 1234.56));
+        let fives = with(StyleOverride {
+            round: Some(5.0),
+            ..own()
+        });
+        assert_eq!(fives.length(&mm, 1232.5), "1235");
+        assert_eq!(fives.length(&mm, 1232.4), "1230");
+        assert_eq!(fives.length(&mm, -1.0), "0", "never -0");
+        assert!(!fives.is_exact(&mm, 1232.0) && fives.is_exact(&mm, 1235.0));
+        // A solved value a hair off a step is on it.
+        assert!(fives.is_exact(&mm, 1_234.999_999_99));
+        // In metres of its own, zeros kept: a level.
+        let metres = with(StyleOverride {
+            unit: Some(LengthFormat::Metre),
+            decimals: Some(3),
+            trailing_zeros: Some(true),
+            ..own()
+        });
+        assert_eq!(metres.length(&mm, 2400.0), "2.400");
+        assert_eq!(metres.spot(&mm, SpotValue::Level(2400.0)), "+2.400");
+        assert_eq!(metres.spot(&mm, SpotValue::Level(0.0)), "±0.000");
+        assert_eq!(metres.spot(&mm, SpotValue::Level(-150.0)), "-0.150");
+        // In inches of its own in a metric drawing, to the half.
+        let halves = with(StyleOverride {
+            unit: Some(LengthFormat::Architectural),
+            round: Some(12.7),
+            ..own()
+        });
+        assert_eq!(halves.length(&mm, 25.4 * 30.3), "2'-6 1/2\"");
+        // A tolerance isn't rounded to the step, nor to nothing.
+        let coarse = with(StyleOverride {
+            round: Some(50.0),
+            decimals: Some(0),
+            ..own()
+        });
+        assert_eq!(coarse.tolerance(&mm, 0.25), "0.25");
+        assert_eq!(coarse.tolerance(&mm, 2.0), "2");
+        let bare_metres = with(StyleOverride {
+            unit: Some(LengthFormat::Metre),
+            decimals: Some(1),
+            ..own()
+        });
+        assert_eq!(bare_metres.tolerance(&mm, 0.5), "0.0005");
+        assert_eq!(
+            drawing.tolerance(&mm, 0.0004),
+            "0",
+            "as it was, with nothing of its own"
+        );
+        // Nor to more than it is, in a drawing in fractions; nor to nothing in fractions.
+        let arch = Units::architectural();
+        let whole = with(StyleOverride {
+            unit: Some(LengthFormat::Millimetre),
+            decimals: Some(0),
+            ..own()
+        });
+        assert_eq!(whole.tolerance(&arch, 25.4 / 16.0), "1.6");
+        assert_eq!(whole.tolerance(&arch, 254.0 + 25.4 / 16.0), "255.6");
+        assert_eq!(whole.tolerance(&arch, 5.0), "5");
+        assert_eq!(halves.tolerance(&mm, 25.4 / 32.0), "1/32\"");
+        assert_eq!(halves.tolerance(&mm, 0.127), "0.005\"");
+        assert_ne!(halves.tolerance(&mm, 0.5), "0\"");
+        // Off a step by what the drawing's units still show, it is rounded, however big it is.
+        assert!(!fives.is_exact(&mm, 12_000.01) && fives.is_exact(&mm, 12_000.0));
+        // What isn't a dimension says so where a step rounds it, and only there.
+        assert_eq!(fives.stepped_length(&mm, 1232.0), "~1230");
+        assert_eq!(fives.stepped_length(&mm, 1230.0), "1230");
+        assert_eq!(two.stepped_length(&mm, 1234.5678), "1234.57");
+        assert_eq!(fives.spot(&mm, SpotValue::Level(2.0)), "~±0");
+        assert_eq!(fives.spot(&mm, SpotValue::Level(-2401.0)), "~-2400");
+        let at = SpotValue::Coordinates(DVec2::new(12.0, 20.0));
+        assert_eq!(fives.spot(&mm, at), "X ~10\nY 20");
+        // The second units are the value's, not rounded with it.
+        let dual = DraftStyle {
+            alt_units: Some(LengthFormat::Inch),
+            ..coarse
+        };
+        assert_eq!(dual.alternate(&mm, 30.0).as_deref(), Some("[1.181\"]"));
+        // The unit is settled first, and the style of the drawing's is left alone.
+        assert_eq!(two.angle(&mm, 33.6789), "33.68°");
+        assert_eq!(coarse.angle(&mm, 33.6789), "34°");
+        assert_eq!(coarse.angle_tolerance(&mm, 0.25), "0.25°");
+    }
+
+    #[test]
+    fn an_angle_reads_in_degrees_minutes_seconds() {
+        let mm = Units::default();
+        let style = |decimals| {
+            let own = StyleOverride {
+                angles: Some(AngleFormat::Dms),
+                decimals,
+                ..Default::default()
+            };
+            own.apply(&DraftStyle::iso())
+        };
+        let read = |v: f64| style(None).angle(&mm, v);
+        assert_eq!(read(45.5), "45°30'0\"");
+        assert_eq!(read(0.0), "0°0'0\"");
+        assert_eq!(read(33.690_067_5), "33°41'24\"");
+        // Seconds that round up carry over, minutes too.
+        assert_eq!(read(30.0 - 0.1 / 3600.0), "30°0'0\"");
+        assert_eq!(read(59.0 / 60.0 + 59.9 / 3600.0), "1°0'0\"");
+        assert_eq!(read(-12.25), "-12°15'0\"");
+        assert_eq!(read(-0.1 / 3600.0), "0°0'0\"", "never -0");
+        // Decimals are of the seconds.
+        assert_eq!(
+            style(Some(1)).angle(&mm, 1.0 / 60.0 + 59.9 / 3600.0),
+            "0°1'59.9\""
+        );
+        assert_eq!(style(Some(1)).angle(&mm, 59.99 / 3600.0), "0°1'0.0\"");
+        // Whether that is all of it, but for the noise a solve leaves.
+        assert!(style(None).is_exact_angle(&mm, 45.5));
+        assert!(style(None).is_exact_angle(&mm, 12.0 + 34.0 / 60.0 + 56.0 / 3600.0 + 1e-10));
+        assert!(!style(None).is_exact_angle(&mm, 33.690_067_5));
+        // A slope in degrees reads so too.
+        let slope = SpotValue::Slope(DVec2::new(1.0, -1.0), SlopeFormat::Degrees);
+        assert_eq!(style(None).spot(&mm, slope), "45°0'0\"");
     }
 }

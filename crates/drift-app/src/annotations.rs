@@ -1401,8 +1401,8 @@ pub fn dimension_text(c: &Constraint, units: &Units) -> String {
 fn dimension_text_styled(c: &Constraint, units: &Units, style: &DraftStyle) -> String {
     let v = c.value().unwrap_or(0.0);
     let (n, exact) = match c {
-        Constraint::Angle { .. } => (units.format_angle(v), units.is_exact_angle(v)),
-        _ => (style.length(units, v), units.is_exact(v)),
+        Constraint::Angle { .. } => (style.angle(units, v), style.is_exact_angle(units, v)),
+        _ => (style.length(units, v), style.is_exact(units, v)),
     };
     let n = if exact { n } else { format!("~{n}") };
     match c {
@@ -1439,7 +1439,7 @@ pub fn dimension_label(doc: &Document, id: Option<ConstraintId>, c: &Constraint)
 }
 
 /// [`dimension_label`], for a dimension with a style and note of its own (`own`), if any.
-fn dimension_label_own(
+pub(crate) fn dimension_label_own(
     doc: &Document,
     id: Option<ConstraintId>,
     c: &Constraint,
@@ -1457,11 +1457,12 @@ fn dimension_label_own(
     };
     let value = shown.value().unwrap_or(0.0);
     let angle = matches!(c, Constraint::Angle { .. });
+    // (A tolerance, or a limit.)
     let fmt = |v: f64| {
         if angle {
-            units.format_angle(v)
+            style.angle_tolerance(&units, v)
         } else {
-            style.length(&units, v)
+            style.tolerance(&units, v)
         }
     };
     let signed = |v: f64| {

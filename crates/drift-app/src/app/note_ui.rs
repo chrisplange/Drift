@@ -1401,6 +1401,9 @@ impl DriftApp {
             Annotation::Spot { .. } => ToolKind::Spot,
         };
         crate::app::panels::title(ui, Some(tool), a.type_name(), "");
+        // (What it says is shown as it is written, by its own settings too.)
+        let r = drift_core::AnnotationRef::Annotation(id);
+        let drawn = self.drawing.editor.doc.draft_style_for(r);
         let mut edited = a.clone();
         match &mut edited {
             Annotation::Note {
@@ -1605,7 +1608,8 @@ impl DriftApp {
                 );
             }
             Annotation::HoleCallout { curve, suffix, .. } => {
-                if let Some(t) = notes::hole_callout_text(&self.drawing.editor.doc, *curve, suffix)
+                if let Some(t) =
+                    notes::hole_callout_text(&self.drawing.editor.doc, *curve, suffix, &drawn)
                 {
                     ui.label(t);
                 }
@@ -1627,7 +1631,7 @@ impl DriftApp {
                 });
             }
             Annotation::ChamferCallout { line, .. } => {
-                if let Some(t) = notes::chamfer_text(&self.drawing.editor.doc, *line) {
+                if let Some(t) = notes::chamfer_text(&self.drawing.editor.doc, *line, &drawn) {
                     ui.label(t);
                 }
             }
@@ -1641,7 +1645,7 @@ impl DriftApp {
                     notes::ordinate_value(&self.drawing.editor.doc, *origin, *point, *axis)
                 {
                     let units = self.drawing.editor.doc.units();
-                    ui.label(self.drawing.editor.doc.draft_style().length(&units, v));
+                    ui.label(drawn.stepped_length(&units, v));
                 }
                 theme::section(ui, "Measures");
                 if let Some(x) =
@@ -1667,7 +1671,8 @@ impl DriftApp {
                 name, heads, shift, ..
             } => crate::app::grid_ui::grid_rows(ui, name, heads, shift),
             Annotation::Spot { .. } => {
-                if crate::app::spot_ui::spot_rows(ui, &self.drawing.editor.doc, &mut edited) {
+                if crate::app::spot_ui::spot_rows(ui, &self.drawing.editor.doc, &mut edited, &drawn)
+                {
                     self.pick_measured_from(ui, id);
                 }
             }

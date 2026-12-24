@@ -421,19 +421,34 @@ impl Units {
     /// True if [`format_length`](Self::format_length) shows `mm` without rounding, up to
     /// the noise a solve leaves (see [`shows_exactly`]).
     pub fn is_exact(&self, mm: f64) -> bool {
-        let step = match self.length {
+        shows_exactly(mm, self.length_step())
+    }
+
+    /// The smallest length shown (mm): one of the last decimal place, or of the fraction.
+    pub(crate) fn length_step(&self) -> f64 {
+        match self.length {
             LengthFormat::Architectural | LengthFormat::FractionalInch => {
                 MM_PER_INCH / f64::from(self.fraction)
             }
             f => 10f64.powi(-i32::from(self.decimals)) * f.mm_per_unit(),
-        };
-        shows_exactly(mm, step)
+        }
     }
 
     /// True if [`format_angle`](Self::format_angle) shows `degrees` without rounding, up to
     /// the noise a solve leaves (see [`shows_exactly`]).
     pub fn is_exact_angle(&self, degrees: f64) -> bool {
         shows_exactly(degrees, 10f64.powi(-i32::from(self.angle_decimals)))
+    }
+
+    /// The same of [`format_dms`](Self::format_dms).
+    pub fn is_exact_dms(degrees: f64, decimals: u8) -> bool {
+        let step = 10f64.powi(-i32::from(decimals.min(6)));
+        shows_exactly(degrees * 3600.0, step)
+    }
+
+    /// Whether `shown` is `mm` as far as these units tell, up to the noise a solve leaves.
+    pub(crate) fn is_same_length(&self, shown: f64, mm: f64) -> bool {
+        (shown - mm).abs() <= noise(mm, self.length_step())
     }
 
     /// An area (given in mm²) in the display unit squared.
@@ -463,6 +478,21 @@ impl Units {
             "{}°",
             trim(&format!("{:.*}", usize::from(self.angle_decimals), degrees))
         )
+    }
+
+    /// An angle in degrees, minutes and seconds: `45°30'0"`, the seconds to `decimals`
+    /// places. What rounds up carries over, so there are never 60 of anything.
+    pub fn format_dms(degrees: f64, decimals: u8) -> String {
+        let places = usize::from(decimals.min(6));
+        let scale = 10f64.powi(places as i32);
+        // (In the last place shown, as whole ones.)
+        let all = (degrees.abs() * 3600.0 * scale).round();
+        let per_minute = 60.0 * scale;
+        let minutes = (all / per_minute).floor();
+        let seconds = (all - minutes * per_minute) / scale;
+        let (whole, minutes) = ((minutes / 60.0).floor(), minutes % 60.0);
+        let sign = if degrees < 0.0 && all > 0.0 { "-" } else { "" };
+        format!("{sign}{whole:.0}°{minutes:.0}'{seconds:.places$}\"")
     }
 
     /// A value of `kind` in its stored unit (mm, degrees, plain).
@@ -550,8 +580,16 @@ fn gcd(a: i64, b: i64) -> i64 {
 /// of 100, at any precision) still shows that it is (#486).
 fn shows_exactly(value: f64, step: f64) -> bool {
     let shown = (value / step).round() * step;
-    let noise = (crate::tolerance::NEAR * value.abs().max(1.0)).min(0.01 * step);
-    (shown - value).abs() <= noise.max(1e-9 * value.abs().max(1.0))
+    (shown - value).abs() <= noise(value, step)
+}
+
+/// How far off a value may be and still be the one shown in steps of `step` (see
+/// [`shows_exactly`]).
+fn noise(value: f64, step: f64) -> f64 {
+    let size = value.abs().max(1.0);
+    (crate::tolerance::NEAR * size)
+        .min(0.01 * step)
+        .max(1e-9 * size)
 }
 
 /// The number of at most six decimals that `v` stands for, when it is only arithmetic noise

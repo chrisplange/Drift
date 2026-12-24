@@ -1489,6 +1489,7 @@ impl DriftApp {
                 if theme::dialog_title(ui, title, true) {
                     close = true;
                 }
+                let animate = self.animates();
                 let look = PngLook {
                     ground: self.png_ground,
                     sketch: self.png_sketch(),
@@ -1497,13 +1498,13 @@ impl DriftApp {
                 if wide {
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui(egui::vec2(420.0, 440.0), |ui| {
-                            ui.vertical(|ui| prompt.show_preview(ui, 440.0, look, &mut self.wheel));
+                            ui.vertical(|ui| prompt.show_preview(ui, 440.0, look, animate, &mut self.wheel));
                         });
                         ui.add_space(8.0);
                         ui.vertical(|ui| self.png_choices(ui, &mut prompt, plan));
                     });
                 } else {
-                    prompt.show_preview(ui, 228.0, look, &mut self.wheel);
+                    prompt.show_preview(ui, 228.0, look, animate, &mut self.wheel);
                     ui.add_space(6.0);
                     self.png_choices(ui, &mut prompt, plan);
                 }
@@ -3273,12 +3274,15 @@ impl DriftApp {
         if self.drawing.view.preview.zoom <= 0.0
             || response.double_clicked_by(PointerButton::Middle)
         {
+            // (Not when a sheet is first shown: there is nowhere for it to come from.)
+            self.ease_zoom();
             let fit =
                 ((rect.width() - 48.0) / size.x as f32).min((rect.height() - 48.0) / size.y as f32);
             self.drawing.view.preview.zoom = fit.max(0.05);
             self.drawing.view.preview.center = size * 0.5;
         }
         self.preview_wheel_pan(ui, response, rect);
+        self.step_zoom(ui.ctx(), true);
     }
 
     /// Zoom the paper at the pointer and pan it, with the wheel or a middle drag.
@@ -4512,6 +4516,10 @@ impl DriftApp {
     pub(crate) fn zoom_to_view(&mut self, view: ViewId) {
         // From inside a view on a sheet it is that sheet which is remembered, as it was
         // when the view was entered and as it is looked at now.
+        // (From a sheet it is another thing that shows, with nothing to ease from.)
+        if !self.paper_shown() {
+            self.ease_zoom();
+        }
         let entered = self.end_entered(crate::app::enter_view::End::ToModel);
         if let Some(v) = self.drawing.editor.doc.view(view) {
             if self.drawing.view.sheet_preview {

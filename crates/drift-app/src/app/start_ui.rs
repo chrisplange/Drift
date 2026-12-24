@@ -755,7 +755,8 @@ impl DriftApp {
         crate::theme::checkbox(ui, &mut self.animate_solves, "Animate solves").on_hover_text(
             "When a typed value, a new relation, an undo or a redo moves geometry, it eases \
              into place instead of jumping. Only the drawing moves: picking and readouts use \
-             where things are at once. Never while dragging",
+             where things are at once. Never while dragging. Zooms a click or a command asks \
+             for ease too",
         );
         if drift_platform::reduce_motion() {
             ui.label(

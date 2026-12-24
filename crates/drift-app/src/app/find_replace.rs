@@ -300,6 +300,7 @@ impl DriftApp {
                         .max(self.grid().major);
                     bounds.min -= DVec2::splat(pad * 0.5);
                     bounds.max += DVec2::splat(pad * 0.5);
+                    self.ease_zoom();
                     self.drawing.view.fit_target = Some(bounds);
                 }
                 return;

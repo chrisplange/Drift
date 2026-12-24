@@ -9,6 +9,7 @@ use drift_draft::page::Drawing;
 
 use crate::agent::raster::{self, Ground, Preview};
 use crate::agent::sketch::SketchStyle;
+use crate::zoom_ease::{Ease, Place as View};
 use crate::*;
 
 /// How far in it goes: this many screen pixels to each of the picture's.
@@ -49,15 +50,12 @@ pub(crate) struct PngPreview {
     view: Option<View>,
     /// When that last changed (s).
     moved: f64,
+    /// A zoom on its way, and what `view` is when it is there.
+    going: Option<(Ease, Option<View>)>,
 }
 
-/// The paper point in the middle (mm, as [`Preview::at`]) and points per paper mm.
-#[derive(Clone, Copy, PartialEq)]
-struct View {
-    center: DVec2,
-    scale: f64,
-}
-
+/// Where the picture is looked at: the paper point in the middle (mm, as [`Preview::at`])
+/// and points per paper mm.
 impl View {
     fn on_screen(&self, rect: egui::Rect, p: DVec2) -> egui::Pos2 {
         let q = (p - self.center) * self.scale;
@@ -66,6 +64,13 @@ impl View {
 
     fn on_paper(&self, rect: egui::Rect, p: egui::Pos2) -> DVec2 {
         self.center + points(p - rect.center()) / self.scale
+    }
+
+    /// At another scale, with what is `at` a place on screen staying there.
+    fn zoomed(&self, rect: egui::Rect, at: egui::Pos2, scale: f64) -> Self {
+        let under = self.on_paper(rect, at);
+        let center = under + (self.center - under) * self.scale / scale;
+        Self { center, scale }
     }
 }
 
@@ -149,6 +154,7 @@ impl PngPrompt {
         ui: &mut egui::Ui,
         height: f32,
         look: PngLook,
+        animate: bool,
         wheel: &mut app::view::Wheel,
     ) {
         let page = if self.whole_drawing {
@@ -168,7 +174,7 @@ impl PngPrompt {
         if let Some(page) = page {
             let of = (page, self.n, self.whole_drawing);
             preview.draw_all(ui, rect, &response, of, look);
-            preview.moved_by(ui, rect, &response, look.pen_k, wheel);
+            preview.moved_by(ui, rect, &response, (look.pen_k, animate), wheel);
             preview.draw_part(ui, rect, &response, of, look);
         }
         preview.paint(ui, rect, look.ground);
@@ -178,7 +184,7 @@ impl PngPrompt {
                 .rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
         }
         if preview.all.is_some() {
-            preview.row(ui, rect, look.pen_k);
+            preview.row(ui, rect, (look.pen_k, animate));
         }
     }
 }
@@ -245,12 +251,10 @@ impl PngPreview {
         pen_k / f64::from(ui.pixels_per_point())
     }
 
-    /// Look at it as `view` says, as near as goes: no further in than [`CLOSEST`], no further
-    /// out than all of it (or 100%), and never past its edges.
-    fn look_at(&mut self, ui: &egui::Ui, rect: egui::Rect, pen_k: f64, view: View) {
-        let (Some(fit), Some(all)) = (self.fitted(rect), &self.all) else {
-            return;
-        };
+    /// `view` as near as goes: no further in than [`CLOSEST`], no further out than all of it
+    /// (or 100%), and never past its edges. `None` for all of it.
+    fn within(&self, ui: &egui::Ui, rect: egui::Rect, pen_k: f64, view: View) -> Option<View> {
+        let (fit, all) = (self.fitted(rect)?, self.all.as_ref()?);
         let actual = Self::actual(ui, pen_k);
         let least = fit.scale.min(actual);
         let scale = view.scale.clamp(least, (actual * CLOSEST).max(fit.scale));
@@ -268,30 +272,58 @@ impl PngPreview {
             along(view.center.y, lo.y, hi.y),
         );
         let fits = (scale / fit.scale - 1.0).abs() < 1e-6;
-        let view = (!fits).then_some(View { center, scale });
-        if view != self.view {
-            self.view = view;
-            self.moved = ui.input(|i| i.time);
+        (!fits).then_some(View { center, scale })
+    }
+
+    /// Go to `to` (all of it for `None`), easing there if it is to `animate`.
+    fn go(&mut self, ui: &egui::Ui, rect: egui::Rect, to: Option<View>, animate: bool) {
+        let fit = self.fitted(rect);
+        let (Some(from), Some(end)) = (self.view.or(fit), to.or(fit)) else {
+            return;
+        };
+        if animate {
+            let now = ui.input(|i| i.time);
+            self.going = Some((Ease::new(from, end, now), to));
+        } else {
+            (self.view, self.going) = (to, None);
+            self.moved = f64::NEG_INFINITY;
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Carry on with a zoom on its way.
+    fn step(&mut self, ui: &egui::Ui) {
+        let Some((ease, to)) = self.going else {
+            return;
+        };
+        if let Some(view) = ease.at(ui.input(|i| i.time)) {
+            self.view = Some(view);
+            ui.ctx().request_repaint();
+        } else {
+            (self.view, self.going) = (to, None);
+            self.moved = f64::NEG_INFINITY;
         }
     }
 
-    /// Zoom at the pointer and move it as the canvas does (the wheel, two fingers), and with a
-    /// drag, the arrow keys, + and −; a double-click goes between all of it and 100%.
+    /// Whether a click goes back out to all of it, not in.
+    fn click_goes_out(&self) -> bool {
+        self.going.map_or(self.view, |(_, to)| to).is_some()
+    }
+
+    /// A click goes in to 100% where it is, or back out to all of it. Zoom at the pointer and
+    /// move it as the canvas does (the wheel, two fingers), and with a drag, the arrow keys,
+    /// + and −; Space and Enter click in the middle.
     fn moved_by(
         &mut self,
         ui: &egui::Ui,
         rect: egui::Rect,
         response: &egui::Response,
-        pen_k: f64,
+        (pen_k, animate): (f64, bool),
         wheel: &mut app::view::Wheel,
     ) {
+        self.step(ui);
         let Some(mut view) = self.view.or(self.fitted(rect)) else {
             return;
-        };
-        let zoomed = |view: View, at: egui::Pos2, scale: f64| {
-            let under = view.on_paper(rect, at);
-            let center = under + (view.center - under) * view.scale / scale;
-            View { center, scale }
         };
         let (mut pan, mut factor, mut at) = (egui::Vec2::ZERO, 1.0, rect.center());
         if let Some(p) = response.hover_pos() {
@@ -300,9 +332,6 @@ impl PngPreview {
         }
         if response.dragged() {
             pan += response.drag_delta();
-        }
-        if response.clicked() {
-            response.request_focus();
         }
         if response.has_focus() {
             ui.memory_mut(|m| {
@@ -323,26 +352,49 @@ impl PngPreview {
                 factor *= 1.25_f64.powf(f64::from(nearer - times(egui::Key::Minus)));
             });
         }
-        if response.double_clicked() {
-            if self.view.is_some() {
-                self.view = None;
-                return;
+        if response.clicked() {
+            response.request_focus();
+            let to = if self.click_goes_out() {
+                None
+            } else {
+                // (A picture shown nearly as big as it is, or bigger, goes in further.)
+                let fit = self.fitted(rect).map_or(view.scale, |f| f.scale);
+                let actual = Self::actual(ui, pen_k);
+                let scale = if actual > 1.5 * fit {
+                    actual
+                } else {
+                    2.0 * fit
+                };
+                let at = response.interact_pointer_pos().unwrap_or(rect.center());
+                self.within(ui, rect, pen_k, view.zoomed(rect, at, scale))
+            };
+            self.go(ui, rect, to, animate);
+        } else {
+            let moved = pan != egui::Vec2::ZERO || factor != 1.0;
+            if moved {
+                // (It takes over from a zoom on its way.)
+                self.going = None;
+                view.center -= points(pan) / view.scale;
+                view = view.zoomed(rect, at, view.scale * factor);
             }
-            at = response.interact_pointer_pos().unwrap_or(at);
-            factor = Self::actual(ui, pen_k) / view.scale;
+            // (Even when still: the picture's size, and so how far in it goes, may have
+            // changed.)
+            if self.going.is_none() && (moved || self.view.is_some()) {
+                let view = self.within(ui, rect, pen_k, view);
+                if view != self.view {
+                    self.view = view;
+                    self.moved = ui.input(|i| i.time);
+                }
+            }
         }
-        if pan != egui::Vec2::ZERO || factor != 1.0 {
-            view.center -= points(pan) / view.scale;
-            view = zoomed(view, at, view.scale * factor);
-        } else if self.view.is_none() {
-            return;
-        }
-        // (Even when still: the picture's size, and so how far in it goes, may have changed.)
-        self.look_at(ui, rect, pen_k, view);
         if response.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if response.hovered() && self.view.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        } else if response.hovered() {
+            ui.ctx().set_cursor_icon(if self.click_goes_out() {
+                egui::CursorIcon::Grab
+            } else {
+                egui::CursorIcon::ZoomIn
+            });
         }
     }
 
@@ -360,6 +412,11 @@ impl PngPreview {
             self.part = None;
             return;
         };
+        if self.going.is_some() {
+            // On the way, what there is will do: it is drawn when it gets there.
+            self.part.take_if(|p| p.differs(&look, look.pen_k));
+            return;
+        }
         let held = Self::held(ui, response);
         let pen_k = (view.scale * Self::sharpness(ui, held)).min(look.pen_k);
         let ppp = f64::from(ui.pixels_per_point());
@@ -452,25 +509,28 @@ impl PngPreview {
     }
 
     /// Under the picture: Fit and 100%, and how big it is shown.
-    fn row(&mut self, ui: &mut egui::Ui, rect: egui::Rect, pen_k: f64) {
+    fn row(&mut self, ui: &mut egui::Ui, rect: egui::Rect, (pen_k, animate): (f64, bool)) {
         ui.horizontal(|ui| {
             ui.set_height(ROW - ui.spacing().item_spacing.y);
             let fit = egui::Button::new("Fit");
-            let clicked = ui.add_enabled(self.view.is_some(), fit).clicked();
-            if clicked {
-                self.view = None;
-                ui.ctx().request_repaint();
+            if ui.add_enabled(self.view.is_some(), fit).clicked() {
+                self.go(ui, rect, None, animate);
             }
             let hint = "The picture's own pixels, one to each of the screen's";
             if ui.button("100%").on_hover_text(hint).clicked()
                 && let Some(view) = self.view.or(self.fitted(rect))
             {
                 let scale = Self::actual(ui, pen_k);
-                self.look_at(ui, rect, pen_k, View { scale, ..view });
-                ui.ctx().request_repaint();
+                let to = self.within(ui, rect, pen_k, View { scale, ..view });
+                self.go(ui, rect, to, animate);
             }
             if let Some(percent) = self.percent(ui, rect, pen_k) {
-                let text = format!("{percent:.0}%  ·  scroll to zoom, drag to move");
+                let how = if self.click_goes_out() {
+                    "click to zoom out, drag to move"
+                } else {
+                    "click or scroll to zoom in"
+                };
+                let text = format!("{percent:.0}%  ·  {how}");
                 ui.label(egui::RichText::new(text).small().weak());
             }
         });

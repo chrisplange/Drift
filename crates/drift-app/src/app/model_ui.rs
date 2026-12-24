@@ -503,7 +503,7 @@ impl DriftApp {
                 .map(|l| l.name.clone())
                 .collect()
         };
-        let animate = self.animate_solves && !drift_platform::reduce_motion();
+        let animate = self.animates();
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();

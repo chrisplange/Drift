@@ -70,6 +70,7 @@ mod update;
 mod walls_from_lines_gallery;
 #[cfg(test)]
 mod walls_gallery;
+mod zoom_ease;
 
 use std::f64::consts::TAU;
 
@@ -547,6 +548,8 @@ struct CanvasView {
     fit_target: Option<Bounds>,
     /// Last pointer position of an in-progress pan drag.
     pan_anchor: Option<egui::Pos2>,
+    /// A zoom easing into place.
+    zoom: zoom_ease::CanvasZoom,
     pointer: Option<Pointer>,
     /// Where the pointer last was on the canvas, for Move and Rotate from a menu.
     last_pointer: Option<Pointer>,
@@ -718,6 +721,7 @@ impl Default for CanvasView {
         Self {
             camera: Camera::default(),
             fit_target: None,
+            zoom: Default::default(),
             pan_anchor: None,
             pointer: None,
             last_pointer: None,

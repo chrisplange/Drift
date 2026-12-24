@@ -8,7 +8,10 @@ fn exporting() -> Option<Harness<'static, DriftApp>> {
 }
 
 fn exporting_in(w: f32, tall: f32) -> Option<Harness<'static, DriftApp>> {
-    let mut h = harness_sized(w, tall)?;
+    harness_sized(w, tall).map(export)
+}
+
+fn export(mut h: Harness<'static, DriftApp>) -> Harness<'static, DriftApp> {
     for name in ["File", "Open example", "File"] {
         h.get_by_label(name).click();
         h.run();
@@ -18,7 +21,7 @@ fn exporting_in(w: f32, tall: f32) -> Option<Harness<'static, DriftApp>> {
     h.get_by_label("PNG…").click();
     h.run();
     h.run();
-    Some(h)
+    h
 }
 
 type LookedAt = Option<(DVec2, f64, Option<f64>)>;
@@ -144,25 +147,71 @@ fn the_wheel_zooms_the_png_preview_at_the_pointer() {
     assert_eq!(looked_at(&h), None, "all of it again");
     let now = h.state().drawing.view.camera;
     assert_eq!(now.scale, camera.scale, "the canvas behind stays");
-    // A double-click goes in to 100% there, and back.
-    // (Each frame is a quarter of a second here.)
-    h.ctx
-        .options_mut(|o| o.input_options.max_double_click_delay = 0.6);
-    let click = |h: &mut Harness<'_, DriftApp>| {
-        for _ in 0..2 {
-            button(h, at, true);
-            h.step();
-            button(h, at, false);
-            h.step();
-        }
-        settle(h);
+}
+
+/// The place on paper that is `at` a place on screen.
+fn under(look: LookedAt, rect: egui::Rect, at: Pos2) -> DVec2 {
+    let (center, scale, _) = look.expect("zoomed in");
+    let q = at - rect.center();
+    center + DVec2::new(q.x.into(), q.y.into()) / scale
+}
+
+#[test]
+fn a_click_eases_the_png_preview_in_there_and_out_again() {
+    let Some(mut h) = easing_harness().map(export) else {
+        return;
     };
+    let rect = h.get_by_label("Preview").rect();
+    let own = exported(&h);
+    let at = rect.center() + egui::vec2(40.0, -25.0);
+    let click = |h: &mut Harness<'_, DriftApp>| {
+        button(h, at, true);
+        button(h, at, false);
+    };
+    h.hover_at(at);
+    settle(&mut h);
     click(&mut h);
-    let (_, scale, _) = looked_at(&h).expect("zoomed in");
+    let mut seen: Vec<LookedAt> = Vec::new();
+    for _ in 0..30 {
+        h.step();
+        if looked_at(&h).is_some() && looked_at(&h) != seen.last().copied().flatten() {
+            seen.push(looked_at(&h));
+        }
+    }
+    let (_, scale, drawn) = looked_at(&h).expect("zoomed in");
     assert!((scale - own).abs() < 1e-9, "{scale} for {own}");
-    h.run();
+    assert_eq!(drawn, Some(own), "sharp when it is there");
+    assert!(seen.len() >= 6, "it eases: {} frames", seen.len());
+    let place = under(seen[0], rect, at);
+    for pair in seen.windows(2) {
+        assert!(pair[1].unwrap().1 >= pair[0].unwrap().1, "always nearer");
+    }
+    for look in seen {
+        let off = under(look, rect, at).distance(place) * look.unwrap().1;
+        assert!(off < 0.5, "what was clicked stays under the pointer: {off}");
+    }
+    // Out again; and a click on the way turns it round.
     click(&mut h);
-    assert_eq!(looked_at(&h), None);
+    h.step();
+    h.step();
+    let (_, part_way, _) = looked_at(&h).expect("on its way");
+    assert!(part_way < own);
+    click(&mut h);
+    for _ in 0..30 {
+        h.step();
+    }
+    assert_eq!(looked_at(&h).map(|l| l.1), Some(own));
+    click(&mut h);
+    for _ in 0..30 {
+        h.step();
+    }
+    assert_eq!(looked_at(&h), None, "all of it again");
+    // With Animate solves off it goes at once.
+    h.state_mut().animate_solves = false;
+    click(&mut h);
+    h.step();
+    h.step();
+    assert_eq!(looked_at(&h).map(|l| l.1), Some(own));
 }
 
 #[test]
@@ -176,12 +225,13 @@ fn the_png_preview_zooms_in_a_narrow_window_and_by_key() {
     button(&h, rect.center(), false);
     settle(&mut h);
     let camera = h.state().drawing.view.camera;
-    for _ in 0..6 {
+    for _ in 0..2 {
         h.key_press(Key::Plus);
         h.run();
     }
     settle(&mut h);
     let (center, scale, _) = looked_at(&h).expect("zoomed in");
+    assert!((scale / exported(&h) - 1.25 * 1.25).abs() < 1e-6, "{scale}");
     h.key_press(Key::ArrowRight);
     settle(&mut h);
     let (now, _, _) = looked_at(&h).expect("zoomed in");
@@ -190,4 +240,11 @@ fn the_png_preview_zooms_in_a_narrow_window_and_by_key() {
     save_png("drift_ui_export_png_narrow.png", &mut h);
     let after = h.state().drawing.view.camera;
     assert_eq!((after.center, after.scale), (camera.center, camera.scale));
+    // Space clicks: out to all of it, and in.
+    h.key_press(Key::Space);
+    settle(&mut h);
+    assert_eq!(looked_at(&h), None);
+    h.key_press(Key::Space);
+    settle(&mut h);
+    assert!(looked_at(&h).is_some());
 }

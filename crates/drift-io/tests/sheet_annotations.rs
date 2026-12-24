@@ -3141,3 +3141,110 @@ fn a_sheet_renamed_by_an_older_build_keeps_its_group_and_values() {
     let text = saved.replace(name, r#""name":"First floor","paper""#);
     assert_eq!(sets(&load(&text).unwrap().0), sets(&doc));
 }
+
+/// What a 2.0.7 build leaves: sheets of these numbers and names, in the places of
+/// [`sheet_set`]'s, each place with the `set` it had. Read here as (number, group, phase).
+fn read_after(sheets: &[(&str, &str, usize)], from: &Document) -> Vec<(String, String, String)> {
+    let saved = save(from, &Metadata::default());
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let was = file["sheets"].as_array().unwrap().clone();
+    let now = sheets.iter().map(|(number, name, place)| {
+        let mut s = was[*place].clone();
+        s["name"] = (*name).into();
+        s["fields"]["number"] = (*number).into();
+        s
+    });
+    file["sheets"] = now.collect();
+    let (doc, _) = load(&file.to_string()).unwrap();
+    sets(&doc)
+        .into_iter()
+        .map(|(n, g, p)| (n, g, p.unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn sheets_moved_and_changed_by_an_older_build_find_their_groups_again() {
+    let doc = sheet_set();
+    let check = |doc: &Document, now: &[(&str, &str, usize)], want: &[(&str, &str, &str)]| {
+        let want: Vec<_> = want
+            .iter()
+            .map(|(n, g, p)| ((*n).to_owned(), (*g).to_owned(), (*p).to_owned()))
+            .collect();
+        assert_eq!(read_after(now, doc), want, "{now:?}");
+    };
+    // The third moved to the front, and all renumbered to match.
+    check(
+        &doc,
+        &[
+            ("A-1", "Stair", 0),
+            ("A-2", "Ground floor", 1),
+            ("A-3", "First floor", 2),
+            ("A-4", "Notes", 3),
+        ],
+        &[
+            ("A-1", "Details", "4"),
+            ("A-2", "Plans", "3"),
+            ("A-3", "Plans", ""),
+            ("A-4", "", ""),
+        ],
+    );
+    // Moved to the front and then deleted (with what that place had, the ground floor\'s); and
+    // moved there and given another name.
+    check(
+        &doc,
+        &[
+            ("A-1", "Ground floor", 1),
+            ("A-2", "First floor", 2),
+            ("A-4", "Notes", 3),
+        ],
+        &[("A-1", "", ""), ("A-2", "Plans", ""), ("A-4", "", "")],
+    );
+    check(
+        &doc,
+        &[
+            ("A-3", "Stairs", 0),
+            ("A-1", "Ground floor", 1),
+            ("A-2", "First floor", 2),
+        ],
+        &[
+            ("A-3", "Details", "4"),
+            ("A-1", "Plans", "3"),
+            ("A-2", "Plans", ""),
+        ],
+    );
+    // Given another number and another name where it is.
+    check(
+        &doc,
+        &[("B-1", "Level 0", 0), ("A-2", "First floor", 1)],
+        &[("B-1", "Plans", "3"), ("A-2", "Plans", "")],
+    );
+    // Of one name: renumbered where they are to make room, and moved.
+    let mut alike = Document::new();
+    let mut project = alike.project().clone();
+    project.custom = vec![custom("Phase", "")];
+    alike.set_project(project);
+    for number in ["1", "2", "3"] {
+        let mut s = Sheet::new("Details");
+        s.fields.number = number.into();
+        s.custom.insert("Phase".into(), number.into());
+        alike.add_sheet(s);
+    }
+    check(
+        &alike,
+        &[
+            ("1", "Details", 0),
+            ("3", "Details", 1),
+            ("4", "Details", 2),
+        ],
+        &[("1", "", "1"), ("3", "", "2"), ("4", "", "3")],
+    );
+    check(
+        &alike,
+        &[
+            ("3", "Details", 0),
+            ("1", "Details", 1),
+            ("2", "Details", 2),
+        ],
+        &[("3", "", "3"), ("1", "", "1"), ("2", "", "2")],
+    );
+}

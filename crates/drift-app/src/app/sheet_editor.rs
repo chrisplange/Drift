@@ -181,6 +181,22 @@ pub(crate) fn drop_index(spots: &[(SheetId, f32, f32)], dragged: SheetId, pointe
         .count()
 }
 
+/// Where a sheet dropped just after `before` (the row showing over it) goes among `every`
+/// other sheet, each with its group, to be in `group`: after that one, if it is in the group;
+/// else first of the group; `from`, its own place, if no other sheet is in it.
+pub(crate) fn place_in_group(
+    every: &[(SheetId, String)],
+    before: Option<SheetId>,
+    group: &str,
+    from: usize,
+) -> usize {
+    let after = every
+        .iter()
+        .position(|(s, g)| Some(*s) == before && g == group);
+    let first = || every.iter().position(|(_, g)| g == group);
+    after.map(|p| p + 1).or_else(first).unwrap_or(from)
+}
+
 /// Position `to` among the sheets `showing`, as a position among `every` sheet (some may have
 /// no tab or row): just after the one it goes after.
 pub(crate) fn place_among(every: &[SheetId], showing: &[SheetId], to: usize) -> usize {
@@ -817,6 +833,13 @@ impl DriftApp {
         if let Some(left) = &mut self.drawing.view.left_sheet {
             left.sheet = follow(left.sheet);
         }
+        let v = &mut self.drawing.view;
+        if let Some((sheet, _)) = &mut v.view_set {
+            *sheet = follow(*sheet);
+        }
+        if let Some(set) = &mut v.anno_set {
+            set.sheet = follow(set.sheet);
+        }
         self.drawing.pdf_left_out = self
             .drawing
             .pdf_left_out
@@ -825,28 +848,35 @@ impl DriftApp {
             .collect();
     }
 
-    /// The sheet traced, as it is before an undo or redo (see
-    /// [`Self::follow_stepped_sheets`]).
-    pub(crate) fn sheets_followed(&self) -> Option<(SheetId, Sheet)> {
-        let id = self.drawing.view.trace?;
-        Some((id, self.drawing.editor.doc.sheet(id)?.clone()))
-    }
-
-    /// After an undo or redo: sheets move between ids when they are put in another order
-    /// or one is added before them, and a step back moves them again. The sheet traced
-    /// (`was`, from before the step) is traced still, wherever it went.
-    pub(crate) fn follow_stepped_sheets(&mut self, was: Option<(SheetId, Sheet)>) {
-        let Some((id, sheet)) = was else {
-            return;
-        };
+    /// After an undo or redo: sheets move between ids when they are put in another order or
+    /// group, or one is added before them, and a step back moves them again. What refers to a
+    /// sheet of `was`, the drawing before the step, goes on referring to it, wherever it went.
+    pub(crate) fn follow_stepped_sheets(&mut self, was: &drift_core::Document) {
         let doc = &self.drawing.editor.doc;
-        if doc.sheet(id) == Some(&sheet) {
-            return;
+        // (Its group is what the step may have changed.)
+        let same = |a: &Sheet, b: &Sheet| {
+            let but_group = |s: &Sheet| Sheet {
+                set_group: String::new(),
+                ..s.clone()
+            };
+            a == b || a.name == b.name && but_group(a) == but_group(b)
+        };
+        let mut went = std::collections::BTreeMap::new();
+        for (id, s) in was.sheets() {
+            if doc.sheet(id).is_some_and(|now| same(now, s)) {
+                continue;
+            }
+            // (Changed where it is, not moved: no other sheet is what it was.)
+            let mut there = doc
+                .sheets()
+                .filter(|(_, now)| same(now, s))
+                .map(|(to, _)| to);
+            if let (Some(to), None) = (there.next(), there.next()) {
+                went.insert(id, to);
+            }
         }
-        // (Changed where it is, not moved: no other sheet is what it was.)
-        let mut same = doc.sheets().filter(|(_, s)| **s == sheet).map(|(s, _)| s);
-        if let (Some(to), None) = (same.next(), same.next()) {
-            self.drawing.view.trace = Some(to);
+        if !went.is_empty() {
+            self.follow_sheets(&went);
         }
     }
 

@@ -108,7 +108,20 @@ pub(crate) fn custom_rows(ui: &mut egui::Ui, custom: &[CustomField], sheet: &mut
             v => format!("{v}  · from project"),
         };
         let mut text = sheet.custom.get(&f.name).cloned().unwrap_or_default();
-        if crate::app::sheet_setup::text_row(ui, &f.name, &mut text, &hint) {
+        let mut typed = false;
+        theme::row(ui, &f.name, |ui| {
+            // (By its name: another field's undo must not be this one's.)
+            let id = ui.make_persistent_id(("own_sheet_field", &f.name));
+            typed = theme::field(
+                ui,
+                egui::TextEdit::singleline(&mut text)
+                    .id(id)
+                    .hint_text(hint)
+                    .desired_width(ui.available_width()),
+            )
+            .changed();
+        });
+        if typed {
             typing = true;
             // (Emptied, it reads the drawing's again.)
             if text.is_empty() {
@@ -137,9 +150,11 @@ impl DriftApp {
             let name = f.name.clone();
             theme::row(ui, &name, |ui| {
                 let button = 20.0 + ui.spacing().item_spacing.x;
+                let id = ui.make_persistent_id(("sheet_field", &name));
                 typing |= theme::field(
                     ui,
                     egui::TextEdit::singleline(&mut f.value)
+                        .id(id)
                         .hint_text("On every sheet")
                         .desired_width(ui.available_width() - button),
                 )
@@ -153,9 +168,11 @@ impl DriftApp {
         }
         theme::row(ui, "Add field", |ui| {
             let button = theme::button_width(ui, "Add") + ui.spacing().item_spacing.x;
+            let id = ui.make_persistent_id("new_sheet_field");
             let field = theme::field(
                 ui,
                 egui::TextEdit::singleline(&mut self.drawing.new_field)
+                    .id(id)
                     .hint_text("Phase")
                     .desired_width(ui.available_width() - button),
             );

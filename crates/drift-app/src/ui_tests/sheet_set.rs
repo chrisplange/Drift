@@ -101,10 +101,17 @@ fn a_custom_field_fills_its_token_in_the_title_block() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
     h.event(Event::Text("Phase".into()));
     h.run();
-    h.get_by_label("Add").click();
+    h.key_press(Key::Enter);
     h.run();
     h.run();
     assert_eq!(depth(&h), steps + 1);
+    // The keyboard is where the next name goes, not in the new field.
+    h.event(Event::Text("Stage".into()));
+    h.run();
+    assert_eq!(h.state().drawing.new_field, "Stage");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run();
     focus_row(&mut h, "Phase");
     for c in ["T", "wo"] {
         h.event(Event::Text(c.into()));
@@ -249,12 +256,20 @@ fn a_sheet_dropped_in_a_group_joins_it() {
     let four = numbered(&h, "4");
     drag_row(&mut h, four, y);
     let now = set(&h);
-    assert_eq!(
-        now.iter().filter(|s| s.starts_with("Plans:")).count(),
-        3,
-        "{now:?}"
-    );
+    assert_eq!(now[..3], ["Plans:4", "Plans:1", "Plans:2"]);
     assert_eq!(now[3..], ["Details:5", "Details:3"]);
+    // To the top of the group under a folded one, that group stays where it is.
+    let y = sheet_row_at(&h, numbered(&h, "5")).y - 8.0;
+    let three = numbered(&h, "3");
+    drag_row(&mut h, three, y);
+    let now = set(&h);
+    assert_eq!(now[..3], ["Plans:4", "Plans:1", "Plans:2"]);
+    assert_eq!(now[3..], ["Details:3", "Details:5"]);
+    let steps = depth(&h);
+    let first = sheet_row_at(&h, numbered(&h, "3"));
+    let three = numbered(&h, "3");
+    drag_row(&mut h, three, first.y + 3.0);
+    assert_eq!((set(&h), depth(&h)), (now, steps), "let go where it was");
 }
 
 /// Move later goes into the next group before it goes on in it; and a new group from the menu,
@@ -281,6 +296,18 @@ fn sheets_are_grouped_from_their_menu_and_setup() {
     h.run();
     h.run();
     assert_eq!(set(&h), [":A-101", ":A-102", "Sections:A-201"]);
+    // Undone and done again, the sheet shown is the one that was, wherever it goes.
+    let first = numbered(&h, "A-101");
+    h.state_mut().show_sheet(Some(first));
+    h.state_mut().group_sheets(&[first], "Sections");
+    let steps_now = depth(&h);
+    for undone in [true, false, true] {
+        h.state_mut().step_history(undone);
+        h.run();
+        let shown = h.state().current_sheet().unwrap();
+        assert_eq!(shown, numbered(&h, "A-101"), "undo: {undone}");
+    }
+    assert_eq!(depth(&h), steps_now - 1);
     let steps = depth(&h);
     h.state_mut().step_sheet(ids[1], 2);
     assert_eq!(set(&h), [":A-101", "Sections:A-102", "Sections:A-201"]);

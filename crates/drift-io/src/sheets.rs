@@ -122,27 +122,69 @@ pub(crate) struct SetRecord {
 }
 
 /// Each sheet's group and own values, by its place among `records`: those written with it,
-/// unless it holds another sheet's by now.
+/// unless a build that doesn't know them moved sheets between ids since. Then each goes to its
+/// sheet, found by its number and name, else by its name, else by its number; one whose sheet
+/// isn't there any more goes nowhere.
 pub(crate) fn sets_of(records: &[SheetRecord]) -> Vec<SheetSet> {
     let own = |r: &SheetRecord| [r.fields.number.clone(), r.name.clone()];
-    let right = |r: &SheetRecord| r.set.as_ref().is_some_and(|s| s.sheet == own(r));
-    let mut out: Vec<SheetSet> = records.iter().map(|_| Default::default()).collect();
-    for (k, r) in records.iter().enumerate() {
-        let Some(set) = &r.set else {
-            continue;
-        };
-        let to = if right(r) {
-            k
-        } else {
-            // (Its sheet went to one other; else it was renumbered or renamed where it is.)
-            let is = |(j, q): &(usize, &SheetRecord)| *j != k && own(q) == set.sheet && !right(q);
-            let mut there = records.iter().enumerate().filter(is).map(|(j, _)| j);
-            match (there.next(), there.next()) {
-                (Some(j), None) => j,
-                _ => k,
+    let sheets: Vec<[String; 2]> = records.iter().map(own).collect();
+    let sets: Vec<Option<&SetRecord>> = records.iter().map(|r| r.set.as_ref()).collect();
+    let mut to: Vec<Option<usize>> = vec![None; records.len()];
+    let mut taken = vec![false; records.len()];
+    let mut left: Vec<(usize, &SetRecord)> = Vec::new();
+    for (k, set) in sets.iter().enumerate() {
+        match set {
+            Some(set) if set.sheet == sheets[k] => (to[k], taken[k]) = (Some(k), true),
+            Some(set) => left.push((k, *set)),
+            None => {}
+        }
+    }
+    // Whether the rest are the sheets they were, only elsewhere.
+    let only_moved = left.iter().all(|(_, set)| sheets.contains(&set.sheet));
+    // The one sheet like the set's by `part`s of its number and name, if no other set is.
+    let one = |set: &SetRecord, parts: &[usize], taken: &[bool]| {
+        let like = |s: &[String; 2]| parts.iter().all(|p| s[*p] == set.sheet[*p]);
+        if parts.iter().all(|p| set.sheet[*p].trim().is_empty()) {
+            return None;
+        }
+        let several = sets.iter().flatten().filter(|s| like(&s.sheet)).count() > 1;
+        let mut there = (0..sheets.len()).filter(|j| !taken[*j] && like(&sheets[*j]));
+        let found = there.next().filter(|_| !several)?;
+        there.next().is_none().then_some(found)
+    };
+    let shared = |name: &str| sheets.iter().filter(|s| s[1] == name).count() > 1;
+    // (Renumbered where it is, among sheets of one name: its old number may be another's now.)
+    left.retain(|(k, set)| {
+        let stays = !only_moved && sheets[*k][1] == set.sheet[1] && shared(&set.sheet[1]);
+        if stays {
+            (to[*k], taken[*k]) = (Some(*k), true);
+        }
+        !stays
+    });
+    for parts in [&[0, 1][..], &[1], &[0]] {
+        left.retain(|(k, set)| {
+            let found = one(set, parts, &taken);
+            if let Some(j) = found {
+                (to[*k], taken[j]) = (Some(j), true);
             }
-        };
-        out[to] = (set.group.clone(), set.custom.clone());
+            found.is_none()
+        });
+    }
+    // One given another number and another name stays where it is, if sheets weren't moved.
+    let moved = to
+        .iter()
+        .enumerate()
+        .any(|(k, j)| j.is_some_and(|j| j != k));
+    for (k, _) in left {
+        if !moved && !taken[k] {
+            to[k] = Some(k);
+        }
+    }
+    let mut out: Vec<SheetSet> = records.iter().map(|_| Default::default()).collect();
+    for (set, j) in sets.iter().zip(to) {
+        if let (Some(set), Some(j)) = (set, j) {
+            out[j] = (set.group.clone(), set.custom.clone());
+        }
     }
     out
 }

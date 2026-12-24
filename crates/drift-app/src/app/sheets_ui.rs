@@ -2443,7 +2443,7 @@ impl DriftApp {
     /// Do what the Sheets list's rows asked for, now they are drawn, and draw the bar where a
     /// dragged sheet row would go.
     fn apply_sheet_list(&mut self, ui: &egui::Ui, acts: SheetListActions) {
-        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at, place_among};
+        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at, place_in_group};
         let SheetListActions {
             spots,
             headings,
@@ -2503,12 +2503,13 @@ impl DriftApp {
                 );
             }
             if dropped.is_some() {
-                let every: Vec<SheetId> = {
-                    let sheets = self.drawing.editor.doc.sheets();
-                    sheets.map(|(s, _)| s).filter(|s| *s != id).collect()
-                };
-                let showing = spots.iter().map(|(s, ..)| *s).filter(|s| *s != id);
-                let to = place_among(&every, &showing.collect::<Vec<_>>(), to);
+                let doc = &self.drawing.editor.doc;
+                let from = doc.sheets().position(|(s, _)| s == id).unwrap_or(0);
+                let every = doc.sheets().filter(|(s, _)| *s != id);
+                let every: Vec<_> = every.map(|(s, x)| (s, x.set_group.clone())).collect();
+                let mut showing = spots.iter().map(|(s, ..)| *s).filter(|s| *s != id);
+                let before = to.checked_sub(1).and_then(|k| showing.nth(k));
+                let to = place_in_group(&every, before, group, from);
                 self.place_sheet(id, to, group);
                 chose = None;
             }

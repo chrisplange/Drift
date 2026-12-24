@@ -120,6 +120,18 @@ fn a_plate_wound_inside_out_with_a_rod_through_it_is_hatched_solid() {
 }
 
 #[test]
+#[ignore = "#884: the sides of a hole aren't broken where the peg in it comes out"]
+fn a_peg_in_its_hole_breaks_the_lines_it_shares_with_the_plate() {
+    for plate in [plate(), inside_out()] {
+        let set = cut(&together(&[plate, rod()]), Side::SectionFront);
+        // The peg's ends and its sides, each side in three, the middle one the hole's as well;
+        // and the other three sides of the plate to each side of it.
+        assert_eq!(count(&set, Ink::Cut), 14);
+        hatches(&set, &[700.0, 700.0, 1200.0]);
+    }
+}
+
+#[test]
 fn a_plate_wound_inside_out_keeps_its_hole_blank() {
     let set = cut(&inside_out(), Side::SectionPlan);
     hatches(&set, &[6000.0 - 225.0 * PI]);

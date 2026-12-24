@@ -6,24 +6,39 @@ use std::f64::consts::TAU;
 
 use drift_core::{DVec2, DVec3, Document};
 
-use super::{HATCH_LAYER, Mesh, ViewSet, add_to_document};
+use super::{
+    CUT_LAYER, HATCH_LAYER, HIDDEN_LAYER, Ink, Mesh, VISIBLE_LAYER, ViewSet, add_to_document,
+};
 
-/// `set` in a drawing of its own, which has it as it is: every curve once, on the layer of its
-/// kind, and none besides. The hatch layer holds the hatches, one to each piece a section cuts,
-/// and nothing else: a curve there is a side of a piece that isn't one of the cut's own lines,
-/// so the importer drew it again.
+/// `set` in a drawing of its own, which has it as it is: as many curves as the set draws in each
+/// ink, on the layer of that ink, and no curves besides. (The points curves end on and turn
+/// about are entities too, and don't count.) The hatch layer holds the hatches, one to each piece
+/// a section cuts, and nothing else: a curve there is a side of a piece that isn't one of the
+/// cut's own lines, so the importer drew it again.
+#[track_caller]
 pub fn placed_ok(set: &ViewSet) -> Document {
     let mut doc = Document::new();
     doc.begin();
     let added = add_to_document(&mut doc, set, DVec2::ZERO, 1.0);
     doc.commit("Import");
-    let hatch = doc.layers().find(|(_, l)| l.name == HATCH_LAYER);
-    let hatch = hatch.map(|(id, _)| id);
+    let layer = |name: &str| doc.layers().find(|(_, l)| l.name == name).map(|(id, _)| id);
+    let hatch = layer(HATCH_LAYER);
     let on_hatch = doc.iter().filter(|(_, e)| Some(e.layer) == hatch).count();
     assert_eq!(on_hatch, 0, "curves on the hatch layer");
-    let curves = doc.iter().filter(|(_, e)| !e.kind.is_point()).count();
+    let curves = || doc.iter().filter(|(_, e)| !e.kind.is_point());
+    for (ink, name) in [
+        (Ink::Visible, VISIBLE_LAYER),
+        (Ink::Hidden, HIDDEN_LAYER),
+        (Ink::Cut, CUT_LAYER),
+    ] {
+        let drawn = set.views.iter().flat_map(|v| &v.shapes);
+        let drawn = drawn.filter(|(_, i)| *i == ink).count();
+        let on = layer(name);
+        let placed = curves().filter(|(_, e)| Some(e.layer) == on).count();
+        assert_eq!(placed, drawn, "curves on {name}");
+    }
     assert_eq!(added.report.curves, set.curve_count());
-    assert_eq!(curves, set.curve_count());
+    assert_eq!(curves().count(), set.curve_count());
     assert_eq!(added.report.skipped.len(), 0, "{:?}", added.report.skipped);
     let hatches = doc.fills().filter(|(_, f)| Some(f.layer) == hatch).count();
     let pieces: usize = set.views.iter().map(|v| v.cut.len()).sum();

@@ -26,6 +26,9 @@ pub struct BlockReplacement {
     /// The drawing it was worked out on, as it then was.
     revision: u64,
     pub copies: usize,
+    /// None of its curves is where the old version has one, so nothing says that its base
+    /// point is the same: the copies may show it in another place.
+    pub may_move: bool,
     /// What the drawing loses by it, in words.
     pub lost: Vec<String>,
 }
@@ -53,10 +56,11 @@ fn same_but_for_size(a: &Shape, b: &Shape) -> bool {
 }
 
 /// Which of `old`'s curves each of `new`'s is, by its lasting id: the same curve in the same
-/// place, else (where the file's block plainly descends from this one) the one of the same
-/// id, else the only one it can be with another size. The rest are new. A guess would leave a
-/// dimension measuring something else, so there is none.
-fn matched(old: &Block, new: &Block) -> Vec<Option<u32>> {
+/// place, else (`lasting`: the file's block has ids of its own, and plainly descends from this
+/// one) the one of the same id, else the only one it can be with another size. The rest are
+/// new. A guess would leave a dimension measuring something else, so there is none. And
+/// whether any curve is where `old` has it, by where it lies alone.
+fn matched(old: &Block, new: &Block, lasting: bool) -> (Vec<Option<u32>>, bool) {
     // Curves by where they are, near enough: the same shape is in the same cell or the next.
     let cell = |s: &Shape| {
         let c = s.bounds().center();
@@ -90,7 +94,9 @@ fn matched(old: &Block, new: &Block) -> Vec<Option<u32>> {
         .enumerate()
         .filter_map(|(k, o)| Some((k, (*o)?)))
         .collect();
-    let descends = !kept.is_empty()
+    let mut placed = !kept.is_empty();
+    let descends = lasting
+        && placed
         && old.is_parametric() == new.is_parametric()
         && kept
             .iter()
@@ -118,21 +124,55 @@ fn matched(old: &Block, new: &Block) -> Vec<Option<u32>> {
                 && left.iter().filter(|j| like(**j, *o)).count() == 1
             {
                 ids[*k] = Some(*o);
+                placed = true;
             }
         }
     }
-    ids.into_iter()
-        .map(|o| o.map(|o| old.curve_id(o)))
-        .collect()
+    let ids = ids.into_iter().map(|o| o.map(|o| old.curve_id(o)));
+    (ids.collect(), placed)
 }
 
-/// How far `new`'s curves are to move to lie on `old`'s: nothing, unless the base point was
-/// moved in one of them (Set base point, or the drawing's origin in a DWG), when most of the
-/// curves are the same but all as far off. The copies then stay where they are.
+/// Turn `new`'s lines that are lines of `old` drawn the other way to run as those do, so what
+/// is measured from an end of one stays there. (Not a parametric block's: its curves are its
+/// sketch's.)
+fn run_alike(old: &Block, new: &mut Block) {
+    if new.is_parametric() {
+        return;
+    }
+    let cell = |p: DVec2| ((p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64);
+    let mut starts: BTreeMap<(i64, i64), Vec<Shape>> = BTreeMap::new();
+    for item in &old.items {
+        if let Shape::Line { a, .. } = item.shape {
+            starts.entry(cell(a)).or_default().push(item.shape);
+        }
+    }
+    let has = |line: &Shape, a: DVec2| {
+        let (x, y) = cell(a);
+        (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+            .filter_map(|c| starts.get(&c))
+            .flatten()
+            .any(|l| same_shape(l, line))
+    };
+    for item in &mut new.items {
+        if let Shape::Line { a, b } = item.shape {
+            let back = Shape::Line { a: b, b: a };
+            if !has(&item.shape, a) && has(&back, b) {
+                item.shape = back;
+            }
+        }
+    }
+}
+
+/// How far `new`'s curves are to move to lie on `old`'s, where the base point was moved in one
+/// of them (Set base point, or the drawing's origin in a DWG): most of the curves are the same
+/// but all as far off, and none says otherwise by being where it was. Else nothing: curves
+/// moved inside an outline that stays aren't the block moved.
 fn off_by(old: &Block, new: &Block) -> DVec2 {
-    /// Curves looked at, and the fewest that must agree.
+    /// Curves looked at, the fewest that must agree, and how many ways are counted in full.
     const SAMPLE: usize = 64;
     const FEWEST: usize = 3;
+    const WAYS: usize = 8;
     let every = new.items.len().div_ceil(SAMPLE).max(1);
     let looked: Vec<Shape> = new.items.iter().step_by(every).map(|i| i.shape).collect();
     let mut votes: BTreeMap<(i64, i64), (usize, DVec2)> = BTreeMap::new();
@@ -148,9 +188,41 @@ fn off_by(old: &Block, new: &Block) -> DVec2 {
             }
         }
     }
-    let here = votes.get(&(0, 0)).map_or(0, |v| v.0);
-    match votes.into_values().max_by_key(|v| v.0) {
-        Some((n, to)) if n > here && n >= FEWEST && 2 * n >= looked.len() => to,
+    let lands = |to: DVec2| -> Vec<bool> {
+        looked
+            .iter()
+            .map(|shape| {
+                let moved = Instance::new(BlockId(0), to).apply_shape(shape);
+                old.items.iter().any(|i| same_shape(&moved, &i.shape))
+            })
+            .collect()
+    };
+    let here = lands(DVec2::ZERO);
+    if here.iter().all(|h| *h) {
+        return DVec2::ZERO;
+    }
+    // (Counted again without the cells: noise can split one way between two of them.)
+    let mut ways: Vec<(usize, DVec2)> = votes.into_values().collect();
+    ways.sort_by_key(|w| std::cmp::Reverse(w.0));
+    let mut best: Option<(usize, DVec2)> = None;
+    let mut tied = false;
+    for (_, to) in ways.into_iter().take(WAYS) {
+        let there = lands(to);
+        let n = there.iter().filter(|t| **t).count();
+        // (What is where it was must be there too, as in a grid moved by a step of it.)
+        if here.iter().zip(&there).any(|(here, there)| *here && !there) {
+            continue;
+        }
+        match best {
+            Some((_, b)) if b.distance(to) <= 2.0 * SAME => {}
+            Some((m, _)) if n < m => {}
+            Some((m, _)) if n == m => tied = true,
+            _ => (best, tied) = (Some((n, to)), false),
+        }
+    }
+    let still = here.iter().filter(|h| **h).count();
+    match best {
+        Some((n, to)) if !tied && n > still && n >= FEWEST && 2 * n >= looked.len() => to,
         _ => DVec2::ZERO,
     }
 }
@@ -167,6 +239,42 @@ fn same_variables(old: &Document, new: &Document) -> BTreeMap<VariableId, Variab
         .collect()
 }
 
+/// Those of a copy's own values (`asked`, each with its name) that `block` allows on top of
+/// its type's (`under`), and the names of the rest. All together, for one may say what another
+/// is worked out from; else as many as can be, one after another.
+fn allowed(
+    block: &Block,
+    sketch: &Document,
+    under: &BTreeMap<VariableId, String>,
+    mut asked: Vec<(String, VariableId, String)>,
+) -> (BTreeMap<VariableId, String>, Vec<String>) {
+    let fits = |own: &BTreeMap<VariableId, String>| {
+        let mut all = under.clone();
+        all.extend(own.iter().map(|(v, e)| (*v, e.clone())));
+        keep_to_limits(block, sketch, &all, under).is_ok()
+    };
+    let every = asked.iter().map(|(_, v, e)| (*v, e.clone())).collect();
+    if fits(&every) {
+        return (every, Vec::new());
+    }
+    let mut kept = BTreeMap::new();
+    loop {
+        let before = asked.len();
+        asked.retain(|(_, v, e)| {
+            let mut with = kept.clone();
+            with.insert(*v, e.clone());
+            let fits = fits(&with);
+            if fits {
+                kept = with;
+            }
+            !fits
+        });
+        if asked.len() == before {
+            return (kept, asked.into_iter().map(|(name, ..)| name).collect());
+        }
+    }
+}
+
 /// "a", "b" and "c".
 fn quoted(names: &BTreeSet<String>) -> String {
     let names: Vec<String> = names
@@ -177,6 +285,44 @@ fn quoted(names: &BTreeSet<String>) -> String {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
     }
+}
+
+/// Give `block`'s sets the ids `old` has for what they are now: a type the one of its name, a
+/// copy's own values the set they were (`now`: the set each of `old`'s became). The rest get
+/// ids `old` has nothing under, so an id never means one thing before and another after.
+/// Returns `now` in the ids given.
+fn keep_set_ids(old: &Block, block: &mut Block, mut now: BTreeMap<u32, u32>) -> BTreeMap<u32, u32> {
+    let mut ids: BTreeMap<u32, u32> = block
+        .types()
+        .into_iter()
+        .filter_map(|(id, t)| Some((id, old.type_named(&t.name)?)))
+        .collect();
+    let mut given: BTreeSet<u32> = ids.values().copied().collect();
+    for (was, to) in &now {
+        let own = *was != AS_DRAWN && *to != AS_DRAWN;
+        if own && !ids.contains_key(to) && given.insert(*was) {
+            ids.insert(*to, *was);
+        }
+    }
+    let mut next = old.free_set_id().max(block.free_set_id());
+    for id in block.sets.keys() {
+        ids.entry(*id).or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
+    }
+    let sets = std::mem::take(&mut block.sets);
+    block.sets = sets
+        .into_iter()
+        .map(|(id, mut s)| {
+            s.base = s.base.and_then(|b| ids.get(&b).copied());
+            (ids[&id], s)
+        })
+        .collect();
+    for to in now.values_mut() {
+        *to = ids.get(to).copied().unwrap_or(AS_DRAWN);
+    }
+    now
 }
 
 /// What is measured in a drawing: its dimensions and measurements, and those on its sheets.
@@ -235,7 +381,9 @@ impl Editor {
         if by != DVec2::ZERO {
             crate::blocks::shift_block(&mut block, by);
         }
-        block.set_curve_ids(old, &matched(old, &block));
+        run_alike(old, &mut block);
+        let (ids, placed) = matched(old, &block, file.lasting_ids);
+        block.set_curve_ids(old, &ids);
         let shown = if block.sets.contains_key(&file.set) {
             file.set
         } else {
@@ -259,6 +407,7 @@ impl Editor {
             sets,
             revision: self.doc.revision(),
             copies: copies.len(),
+            may_move: !placed && !copies.is_empty(),
             lost: Vec::new(),
         };
         if !self.doc.block_refs_in_use().is_empty() {
@@ -329,28 +478,22 @@ impl Editor {
                     let under = base
                         .map(|b| block.sets[&b].values.clone())
                         .unwrap_or_default();
-                    let mut kept: BTreeMap<VariableId, String> = BTreeMap::new();
+                    let name = |v| was.variable(v).map_or_else(String::new, |x| x.name.clone());
+                    let mut asked: Vec<(String, VariableId, String)> = Vec::new();
                     for (v, text) in own {
-                        let name = was.variable(v).map_or_else(String::new, |x| x.name.clone());
-                        let text = vars.get(&v).and_then(|there| {
-                            let (var, text) = value_text(is, *there, &text).ok()?;
-                            let mut all = under.clone();
-                            all.insert(*there, text.clone());
-                            keep_to_limits(block, is, &all, &under).ok()?;
+                        let there = vars.get(&v).copied();
+                        match there.and_then(|t| Some((t, value_text(is, t, &text).ok()?))) {
                             // (What it has anyway is no value of its own.)
-                            let has = under.get(there).unwrap_or(&var.expr);
-                            Some((*there, (*has != text).then_some(text)))
-                        });
-                        match text {
-                            Some((there, Some(text))) => {
-                                kept.insert(there, text);
-                            }
-                            Some((_, None)) => {}
+                            Some((t, (var, text)))
+                                if *under.get(&t).unwrap_or(&var.expr) == text => {}
+                            Some((t, (_, text))) => asked.push((name(v), t, text)),
                             None => {
-                                values.insert(name);
+                                values.insert(name(v));
                             }
                         }
                     }
+                    let (kept, refused) = allowed(block, is, &under, asked);
+                    values.extend(refused);
                     match self.set_for(block, is, base, kept) {
                         Ok(set) => set,
                         Err(_) => {
@@ -392,6 +535,7 @@ impl Editor {
         block
             .sets
             .retain(|set, s| s.is_type() || used.contains(set));
+        let now = keep_set_ids(old, block, now);
         copies
             .iter()
             .filter_map(|(c, was)| Some((*c, *now.get(was)?)).filter(|(_, to)| to != was))
@@ -421,21 +565,35 @@ impl Editor {
 }
 
 impl BlockReplacement {
-    /// Whether it was worked out on `doc` as it is now.
-    pub fn is_of(&self, doc: &Document) -> bool {
-        self.revision == doc.revision()
-    }
-
     /// Make the change in `doc` (inside the caller's transaction).
     fn write(&self, doc: &mut Document) {
         if let Some(patterns) = &self.patterns {
             doc.set_custom_patterns(patterns.clone());
         }
-        doc.set_block(self.id, self.block.clone());
+        // Dimensions on a copy are let go as soon as it doesn't show their curve. So until each
+        // copy has its new set, the block shows that under the old one too.
+        let old_sets: BTreeSet<(u32, u32)> = self
+            .sets
+            .iter()
+            .filter_map(|(c, to)| Some((doc.instance(*c)?.set, *to)))
+            .collect();
+        let mut between = self.block.clone();
+        for (was, to) in old_sets {
+            let (items, fills) = self.block.drawn(to);
+            let (items, fills) = (items.to_vec(), fills.to_vec());
+            if was == AS_DRAWN {
+                (between.items, between.fills) = (items, fills);
+            } else {
+                let set = between.sets.entry(was).or_default();
+                (set.items, set.fills) = (items, fills);
+            }
+        }
+        doc.set_block(self.id, between);
         for (copy, set) in &self.sets {
             if let Some(i) = doc.instance(*copy).copied() {
                 let _ = doc.set_instance(*copy, Instance { set: *set, ..i });
             }
         }
+        doc.set_block(self.id, self.block.clone());
     }
 }

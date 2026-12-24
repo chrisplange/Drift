@@ -92,6 +92,9 @@ switches stay as they are, and a PDF stays on the same page. You don't have to c
   the other.
 - What you drew over the old version stays where it is, since points snapped on an underlay
   aren't tied to it. Check it against the new one.
+- An underlay without pictures stays without them, and Drift says how many it left out.
+- A DWG or DXF that doesn't say its unit is read in the drawing's, and Drift says so. If the
+  drawing's unit has changed since you imported it, check the size.
 - If the file can't be read, or doesn't have that page, nothing changes.
 
 ## Part 2: import a DXF as geometry

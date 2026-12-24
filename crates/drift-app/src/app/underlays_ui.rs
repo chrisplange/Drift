@@ -50,6 +50,9 @@ impl DriftApp {
         if !report.skipped.is_empty() {
             said.push_str(&format!("; skipped {}", report.skipped));
         }
+        for what in &report.assumed {
+            said.push_str(&format!("; {what}"));
+        }
         Ok(said)
     }
 

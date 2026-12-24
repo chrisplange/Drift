@@ -50,6 +50,8 @@ pub struct UnderlayReport {
     /// For a PDF: which page, of how many.
     pub page: Option<(u32, u32)>,
     pub skipped: String,
+    /// What was taken for granted, in words for the user.
+    pub assumed: Vec<String>,
 }
 
 /// Neutral grey underlays, by theme.
@@ -256,6 +258,9 @@ fn cad_underlay(
 
 /// What an underlay's source says between a PDF's name and its page.
 const PAGE: &str = ", page ";
+
+/// What the source of what Convert to geometry leaves of an underlay ends with.
+const LEFT: &str = " (without its curves)";
 
 /// What an underlay of one page of a PDF of many is called.
 fn page_title(name: &str, page: u32) -> String {
@@ -723,6 +728,7 @@ impl Editor {
             curves: drawn.curves,
             page: drawn.page,
             skipped: drawn.skipped,
+            assumed: Vec::new(),
         }
     }
 
@@ -759,7 +765,17 @@ impl Editor {
             .into());
         }
         let unit = self.doc.units().length.mm_per_unit();
-        let drawn = match kind {
+        let mut assumed = Vec::new();
+        let mut cad = |import: &drift_io::dxf::DxfImport| {
+            if !import.says_unit {
+                assumed.push(format!(
+                    "it doesn't say its unit: read in {}",
+                    self.doc.units().length.symbol()
+                ));
+            }
+            cad_underlay(name, import, 1.0)
+        };
+        let mut drawn = match kind {
             FileKind::Pdf => {
                 let page = was.page.unwrap_or(1);
                 let pages = drift_io::pdf_import::page_count(bytes)?;
@@ -778,10 +794,19 @@ impl Editor {
             }
             FileKind::Dxf => {
                 let import = drift_io::dxf::read(&drift_io::dxf::decode(bytes), unit)?;
-                cad_underlay(name, &import, 1.0)?
+                cad(&import)?
             }
-            FileKind::Dwg => cad_underlay(name, &read_dwg(bytes, unit)?, 1.0)?,
+            FileKind::Dwg => cad(&read_dwg(bytes, unit)?)?,
         };
+        // (One without pictures may have been imported so.)
+        let pictures = drawn.underlay.images.len();
+        if pictures > 0 && old.images.is_empty() && drawn.curves > 0 {
+            drawn.underlay.images = old.images.clone();
+            assumed.push(format!(
+                "without its {pictures} picture{}, as the old one has none",
+                if pictures == 1 { "" } else { "s" }
+            ));
+        }
         let new = drawn.underlay;
         let next = Underlay {
             // (One given a name of its own keeps it.)
@@ -804,6 +829,7 @@ impl Editor {
             curves: drawn.curves,
             page: drawn.page,
             skipped: drawn.skipped,
+            assumed,
         })
     }
 
@@ -1003,6 +1029,8 @@ impl Editor {
                 id,
                 Underlay {
                     prims: std::sync::Arc::new(Vec::new()),
+                    // (No longer the file's drawing, for a newer version of it to replace.)
+                    source: format!("{}{LEFT}", u.source),
                     ..u
                 },
             );
@@ -1579,5 +1607,46 @@ mod tests {
             replaceable_by_cad(ed.doc.underlay(id).unwrap()),
             Some(false)
         );
+    }
+
+    /// What is left once an underlay's curves are geometry isn't the file's drawing any more.
+    #[test]
+    fn what_convert_leaves_is_not_replaced() {
+        let mut ed = Editor::new(Document::new());
+        let id = ed
+            .import_pdf_underlay("plan.pdf", &pdf(1, 0.0), 1, 1.0, true)
+            .unwrap()
+            .id;
+        ed.update_underlay(id, "Text", |u| {
+            let line = RefPrim::Polyline(vec![DVec2::ZERO, DVec2::X]);
+            u.glyphs = std::sync::Arc::new(vec![line]);
+        });
+        let mut u = ed.doc.underlay(id).unwrap().clone();
+        assert_eq!(replaceable_by_cad(&u), Some(false));
+        ed.convert_underlay(id);
+        assert_eq!(replaceable_by_cad(ed.doc.underlay(id).unwrap()), None);
+        // A scan, with nothing but its picture, still is one.
+        u.prims = Default::default();
+        u.glyphs = Default::default();
+        assert_eq!(replaceable_by_cad(&u), Some(false));
+    }
+
+    #[test]
+    fn a_unit_the_file_does_not_say_is_said() {
+        let mut ed = Editor::new(Document::new());
+        let read = drift_io::dxf::read(std::str::from_utf8(&dxf(100.0)).unwrap(), 1.0).unwrap();
+        assert!(!read.says_unit);
+        let id = ed.import_cad_underlay("site.dxf", &read, 1.0).unwrap().id;
+        let report = ed.replace_underlay(id, "site.dxf", &dxf(100.0)).unwrap();
+        assert_eq!(report.assumed, ["it doesn't say its unit: read in mm"]);
+        let says = String::from_utf8(dxf(100.0)).unwrap().replacen(
+            "0\nSECTION\n2\nENTITIES",
+            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES",
+            1,
+        );
+        let report = ed
+            .replace_underlay(id, "site.dxf", says.as_bytes())
+            .unwrap();
+        assert!(report.assumed.is_empty(), "{:?}", report.assumed);
     }
 }

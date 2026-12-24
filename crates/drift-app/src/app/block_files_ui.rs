@@ -136,6 +136,14 @@ fn in_place(copies: usize) -> String {
     }
 }
 
+/// What to say of the copies of a block whose new version may be drawn somewhere else.
+fn placed_as_is(copies: usize) -> String {
+    match copies {
+        1 => "its copy follows".into(),
+        n => format!("its {n} copies follow"),
+    }
+}
+
 /// The blocks of a file called `name`, a bug in reading it being an error like any other.
 pub(crate) fn read_blocks(
     name: &str,
@@ -155,6 +163,9 @@ pub(crate) struct ReplaceBlock {
     /// Which of its blocks.
     which: usize,
     plan: Result<BlockReplacement, String>,
+    /// What the plan was worked out on: the drawing's revision, and whether a block was open
+    /// for editing.
+    of: (u64, bool),
 }
 
 impl DriftApp {
@@ -195,16 +206,22 @@ impl DriftApp {
             file,
             which,
             plan: Err(String::new()),
+            of: self.plan_state(),
         };
         ask.plan = self.plan_block_version(&ask);
         if ask.file.blocks.len() == 1 {
             let plan = ask.plan.clone()?;
-            if plan.lost.is_empty() {
+            if plan.lost.is_empty() && !plan.may_move {
                 return self.replace_block_with(&plan, name, now);
             }
         }
         self.replace_block = Some(ask);
         Ok(())
+    }
+
+    fn plan_state(&self) -> (u64, bool) {
+        let ed = &self.drawing.editor;
+        (ed.doc.revision(), ed.block_edit.is_some())
     }
 
     fn plan_block_version(&self, ask: &ReplaceBlock) -> Result<BlockReplacement, String> {
@@ -225,7 +242,11 @@ impl DriftApp {
         let said = if changed {
             format!(
                 "\u{201c}{name}\u{201d} is now as in {file}: {}",
-                in_place(plan.copies)
+                if plan.may_move {
+                    placed_as_is(plan.copies)
+                } else {
+                    in_place(plan.copies)
+                }
             )
         } else {
             format!("\u{201c}{name}\u{201d} is already as in {file}")
@@ -245,10 +266,10 @@ impl DriftApp {
         };
         let title = format!("Replace {}", block.name);
         // (Something else was changed meanwhile.)
-        if let Ok(plan) = &ask.plan
-            && !plan.is_of(&self.drawing.editor.doc)
-        {
+        let now = self.plan_state();
+        if ask.of != now {
             ask.plan = self.plan_block_version(&ask);
+            ask.of = now;
         }
         let dark = ctx.global_style().visuals.dark_mode;
         let (mut close, mut go, mut which) = (false, false, ask.which);
@@ -281,7 +302,15 @@ impl DriftApp {
                 ui.add_space(6.0);
                 match &ask.plan {
                     Ok(plan) => {
-                        ui.label(format!("{}.", in_place(plan.copies)));
+                        if plan.may_move {
+                            ui.label(
+                                "None of its curves is where the old version has one, so its \
+                                 copies may show it in another place. Check where its base \
+                                 point is.",
+                            );
+                        } else {
+                            ui.label(format!("{}.", in_place(plan.copies)));
+                        }
                         if plan.lost.is_empty() {
                             ui.label("Nothing is lost.");
                         } else {

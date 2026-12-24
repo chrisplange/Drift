@@ -236,6 +236,10 @@ follows: each stays where it is, at its angle, scale and layer.
   the new version still has them. A copy of a type that is gone keeps that type's values as its
   own.
 - **Dimensions on copies** stay on the curves the new version still has.
+- **The base point** can have been moved since, in the drawing or in the file: the copies stay
+  where they are as long as most of the curves are otherwise the same. When none of the curves
+  is where it was, Drift can't tell, so it says that the copies may show the block in another
+  place and asks first.
 - If something would be lost, Drift lists it and asks first. It also asks which block you want
   when the file holds several; it starts on the one with your block's name.
 - If the file can't be read, nothing changes.

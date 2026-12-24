@@ -402,3 +402,222 @@ fn a_moved_base_point_moves_no_copy() {
         );
     }
 }
+
+/// A plain block of the lines given, from a DXF.
+fn lines(of: &[[f64; 4]]) -> BlockFile {
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for [a, b, c, d] in of {
+        text += &format!("0\nLINE\n8\n0\n10\n{a}\n20\n{b}\n11\n{c}\n21\n{d}\n");
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    BlockFile::read("plan.dxf", text.as_bytes(), units(true)).unwrap()
+}
+
+const FRAME: [[f64; 4]; 4] = [
+    [0.0, 0.0, 1000.0, 0.0],
+    [1000.0, 0.0, 1000.0, 1000.0],
+    [1000.0, 1000.0, 0.0, 1000.0],
+    [0.0, 1000.0, 0.0, 0.0],
+];
+
+/// `frame` and what is `inside` it.
+fn framed(inside: &[[f64; 4]]) -> BlockFile {
+    lines(&[&FRAME, inside].concat())
+}
+
+/// A drawing with a copy of the block in `file`.
+fn with_copy(file: &BlockFile) -> (Editor, BlockId, InstanceId) {
+    let mut ed = editor(true);
+    let (block, _) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    let copy = placed(&mut ed, block, AS_DRAWN);
+    (ed, block, copy)
+}
+
+/// The length of the copy's curve that is `line`, dimensioned.
+fn dimensioned(
+    ed: &mut Editor,
+    block: BlockId,
+    copy: InstanceId,
+    line: [f64; 4],
+) -> drift_core::ConstraintId {
+    let [a, b] = [v(line[0], line[1]), v(line[2], line[3])];
+    let blk = ed.doc.block(block).unwrap();
+    let is = |s: &Shape| same_shape(s, &Shape::Line { a, b });
+    let curve = blk.curve_id(blk.items.iter().position(|i| is(&i.shape)).unwrap());
+    let mut end = |spot| ed.doc.block_ref(BlockRef { copy, curve, spot }).unwrap();
+    let (p, q) = (end(BlockSpot::Start), end(BlockSpot::End));
+    let value = a.distance(b);
+    ed.add_dimension(Constraint::Distance { a: p, b: q, value }, None)
+        .unwrap()
+}
+
+/// A DXF's curves have no ids, only places in the file: another line in the place of one that
+/// is gone is not it.
+#[test]
+fn a_dimension_is_never_taken_to_another_curve() {
+    let shelf = [100.0, 300.0, 900.0, 300.0];
+    let (mut ed, block, copy) = with_copy(&framed(&[shelf]));
+    let dim = dimensioned(&mut ed, block, copy, shelf);
+    let file = framed(&[[700.0, 850.0, 720.0, 900.0]]);
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
+    ed.replace_block_from_file(&plan).unwrap();
+    assert!(ed.doc.constraint(dim).is_none());
+}
+
+/// Most of a block moved inside an outline that stays is not the block moved.
+#[test]
+fn curves_moved_inside_a_block_move_no_copy() {
+    let shelves = |by: f64| -> Vec<[f64; 4]> {
+        (1..9)
+            .map(|k| f64::from(k) * 100.0 + by)
+            .map(|x| [x, 100.0, x, 900.0])
+            .collect()
+    };
+    let (mut ed, block, copy) = with_copy(&framed(&shelves(0.0)));
+    let was = ed.instance_bounds(copy);
+    let file = framed(&shelves(25.0));
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert!(!plan.may_move);
+    ed.replace_block_from_file(&plan).unwrap();
+    assert_eq!(ed.instance_bounds(copy), was);
+}
+
+/// A base point moved by any step is found, a grid's own among them, and one on the edge
+/// between two ways of rounding it.
+#[test]
+fn a_base_point_moved_by_any_step_is_found() {
+    let bars: Vec<[f64; 4]> = (0..12)
+        .map(|k| f64::from(k) * 100.0)
+        .map(|x| [x, 0.0, x, 777.7 + x / 3.0])
+        .collect();
+    let same: Vec<[f64; 4]> = bars.iter().map(|b| [b[0], 0.0, b[0], 500.0]).collect();
+    for of in [&bars, &same] {
+        for k in [1.0, 7.0, 63.0, 64.0 * 100.0 / 25.4 * 0.25] {
+            let by = v(25.4 / 16.0 * k, -25.4 / 16.0 * k / 3.0);
+            let (mut ed, block, copy) = with_copy(&lines(of));
+            ed.set_base_point(copy, by).unwrap();
+            let was = ed.instance_bounds(copy);
+            // (Something else changed besides.)
+            let mut newer = of.clone();
+            newer.push([10.0, 10.0, 30.0, 40.0]);
+            let plan = ed
+                .plan_block_replacement(block, &lines(&newer).blocks[0])
+                .unwrap();
+            assert!(!plan.may_move, "{k}");
+            ed.replace_block_from_file(&plan).unwrap();
+            let now = ed.instance_bounds(copy);
+            assert!(near(now.min, was.min) && near(now.max, was.max), "{k}");
+        }
+    }
+}
+
+/// Where nothing says how the two versions lie on each other, that is said first.
+#[test]
+fn a_copy_that_may_move_is_said_to() {
+    let (mut ed, block, copies) = with_copies();
+    let file = revised(&ed, block, |there, _| deeper(there, 500.0));
+    let sure = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert!(!sure.may_move);
+    let at = ed.doc.instance(copies[2]).unwrap().apply(v(300.0, 0.0));
+    ed.set_base_point(copies[2], at).unwrap();
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert!(plan.may_move);
+}
+
+/// A block's own file, taken back, loses nothing, though its sets have other ids there: a
+/// circle only the copy's value shows keeps its dimension.
+#[test]
+fn a_shown_curve_keeps_its_dimension() {
+    let mut ed = editor(true);
+    let mut all = rectangle(&mut ed, DVec2::ZERO, 600.0, 400.0);
+    ed.doc.begin();
+    let c = ed.doc.add_point(v(500.0, 200.0));
+    let knob = ed.doc.add_circle(c, 30.0).unwrap();
+    ed.commit("Knob");
+    ed.selection = [knob].into();
+    ed.show_picked_by_new("NoKnob", false).unwrap();
+    all.push(knob);
+    ed.selection = all.into_iter().collect();
+    let copy = ed.make_block("Door").unwrap();
+    let block = ed.doc.instance(copy).unwrap().block;
+    let value = ed.copy_values()[0].variable;
+    // As drawn it is hidden; this copy shows it; and a type comes after.
+    ed.selected_instances = [copy].into();
+    ed.set_copy_value(value, "no").unwrap();
+    ed.add_type(block, "Plain", &Default::default()).unwrap();
+    let b = ed.doc.block(block).unwrap();
+    let round = b
+        .items
+        .iter()
+        .position(|i| matches!(i.shape, Shape::Circle { .. }));
+    let round = round.unwrap();
+    let set = ed.doc.instance(copy).unwrap().set;
+    assert!(b.items[round].hidden && !b.drawn(set).0[round].hidden);
+    let curve = b.curve_id(round);
+    let spot = BlockSpot::Curve;
+    let curve = ed.doc.block_ref(BlockRef { copy, curve, spot }).unwrap();
+    let dim = Constraint::Radius { curve, value: 30.0 };
+    let dim = ed.add_dimension(dim, None).unwrap();
+
+    let file = through_a_file(&block_drawing(&ed.doc, block, AS_DRAWN).unwrap(), "Door");
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert_eq!(plan.lost, Vec::<String>::new());
+    let _ = ed.replace_block_from_file(&plan).unwrap();
+    assert!(ed.doc.constraint(dim).is_some());
+    let i = ed.doc.instance(copy).unwrap();
+    assert!(!ed.doc.block(block).unwrap().drawn(i.set).0[round].hidden);
+    let text = written(&ed);
+    let back = drift_io::load(&text).unwrap().0;
+    assert_eq!(drift_io::save(&back, &Default::default()), text);
+}
+
+/// A copy's own values are allowed or not as they are together.
+#[test]
+fn values_worked_out_from_each_other_stay_together() {
+    let (mut ed, block, copies) = with_copies();
+    let sketch = ed.doc.block(block).unwrap().sketch.clone().unwrap();
+    let depth = sketch.variables().find(|(_, x)| x.name != "Width");
+    assert!(depth.is_none(), "only the width has a name");
+    ed.edit_block(copies[2]);
+    let dim = ed.doc.constraints().find(|(_, c)| c.value() == Some(400.0));
+    let dim = dim.unwrap().0;
+    ed.type_dimension_text(dim, "Depth").unwrap();
+    ed.finish_block_edit();
+    let of = |ed: &Editor, name: &str| {
+        let b = ed.doc.block(block).unwrap();
+        let sketch = b.sketch.as_ref().unwrap();
+        sketch.variables().find(|(_, x)| x.name == name).unwrap().0
+    };
+    let (w, d) = (of(&ed, "Width"), of(&ed, "Depth"));
+    ed.set_value_limit(block, w, Limit::Max, "700").unwrap();
+    ed.selected_instances = [copies[2]].into();
+    ed.set_copy_value(d, "300").unwrap();
+    ed.set_copy_value(w, "Depth * 2").unwrap();
+    assert!(near(size(&ed, copies[2]), v(600.0, 300.0)));
+    let file = revised(&ed, block, |_, _| {});
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    // (The first copy's 900 is over the new limit, and the type "Long" is what it is.)
+    ed.replace_block_from_file(&plan).unwrap();
+    assert!(near(size(&ed, copies[2]), v(600.0, 300.0)));
+    let set = ed.doc.instance(copies[2]).unwrap().set;
+    assert_eq!(ed.doc.block(block).unwrap().sets[&set].values.len(), 2);
+}
+
+/// A line drawn the other way is the same line, and its ends are where they were.
+#[test]
+fn a_line_drawn_the_other_way_keeps_its_dimension() {
+    let shelf = [100.0, 300.0, 900.0, 300.0];
+    let (mut ed, block, copy) = with_copy(&framed(&[shelf]));
+    let dim = dimensioned(&mut ed, block, copy, shelf);
+    let ends = |ed: &Editor| match *ed.doc.constraint(dim).unwrap() {
+        Constraint::Distance { a, b, .. } => (ed.doc.point(a).unwrap(), ed.doc.point(b).unwrap()),
+        _ => panic!("a distance"),
+    };
+    let was = ends(&ed);
+    let file = framed(&[[900.0, 300.0, 100.0, 300.0]]);
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert!(plan.lost.is_empty(), "{:?}", plan.lost);
+    ed.replace_block_from_file(&plan).unwrap();
+    assert_eq!(ends(&ed), was);
+}

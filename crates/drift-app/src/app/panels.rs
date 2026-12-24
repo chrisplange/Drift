@@ -2529,14 +2529,14 @@ impl DriftApp {
                         ui,
                         Glyph::Axes,
                         "Origin axes",
-                        &mut self.show_axes,
+                        self.flag(crate::commands::ViewFlag::Axes),
                         "Origin axes",
                     );
                     toggle(
                         ui,
                         Glyph::Grid,
                         "Grid",
-                        &mut self.show_grid,
+                        self.flag(crate::commands::ViewFlag::Grid),
                         &format!("Grid: {grid} spacing · {}", shortcut("'", false)),
                     );
                     theme::bar_divider(ui);

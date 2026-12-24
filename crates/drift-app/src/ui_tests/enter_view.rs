@@ -220,7 +220,7 @@ fn outside_the_frame_one_click_does_nothing_two_leave_and_finish_leaves() {
     let before = h.state().drawing.editor.doc.len();
     let outside = on_paper(&h, OUTSIDE);
 
-    // With the Line tool, a click on the dimmed page starts nothing.
+    // With the Line tool, a click on the pale page starts nothing.
     h.key_press(Key::L);
     h.run();
     click(&mut h, outside);
@@ -674,7 +674,7 @@ fn the_keys_the_inspector_and_paste_are_the_models_in_a_view() {
     assert_eq!(lines(&h), before);
     assert!(in_view(&h), "still in the view after an undo");
 
-    // A message shows over the dimmed page, where the frame does not reach.
+    // A message shows over the pale page, where the frame does not reach.
     h.state_mut().status = None;
     h.run();
     let canvas = h.state().drawing.view.canvas_rect;
@@ -850,11 +850,28 @@ fn a_view_entered_looks_right() {
         let mut view = placed_view(&h, &p);
         view.frame.size.x = 80.0;
         set_placed(&mut h, p.sheet, 0, &view, "Frame");
+        // And a thick line on the sheet itself, clear of the view.
+        let bar = drift_core::SheetAnnotation::Line {
+            shape: drift_core::PaperShape::Polyline {
+                points: vec![V(300.0, 60.0), V(360.0, 60.0)],
+                closed: false,
+            },
+            pen: drift_core::PaperPen {
+                weight: drift_core::LineWeight(211),
+                ..Default::default()
+            },
+            ends: Default::default(),
+        };
+        let doc = &mut h.state_mut().drawing.editor.doc;
+        doc.add_sheet_annotation(p.sheet, bar).unwrap();
+        h.run();
         h.run();
         // The paper as the sheet shows it, before the view is entered.
-        let far = V(350.0, 150.0);
-        let at = [on_paper(&h, far)];
-        let [paper] = pixels(&mut h, at);
+        let (far, on_bar) = (V(350.0, 150.0), V(330.0, 60.0));
+        let at = [on_paper(&h, far), on_paper(&h, on_bar)];
+        let [sheet, line] = pixels(&mut h, at);
+        assert_eq!(sheet, [0xff; 3]);
+        assert!(line[0] < 0x40, "the sheet's own line: {line:?}");
         enter(&mut h, &p);
         h.state_mut().status = None;
         h.run();
@@ -866,16 +883,27 @@ fn a_view_entered_looks_right() {
             .view_rect(h.state().drawing.view.canvas_rect, &view);
         let at = [
             on_paper(&h, far),
+            on_paper(&h, on_bar),
             on_paper(&h, V(edge + 3.0, 150.0)),
             on_paper(&h, V(edge - 3.0, 150.0)),
-            egui::pos2(frame.center().x, frame.top() - 1.0),
+            on_paper(&h, V(edge - 3.0, 170.0)),
+            egui::pos2(frame.center().x, frame.top() - 0.5),
         ];
-        let [dimmed, past, inside, outline] = pixels(&mut h, at);
-        // The page outside the frame is dimmed.
-        assert_ne!(dimmed, paper, "the page is dimmed");
-        // Just past the frame's edge, where the line would go on: the veil, not the line.
-        assert_eq!(past, dimmed, "the line stops at the frame");
-        assert_ne!(inside, dimmed, "the line shows in the frame");
+        let [outside, pale, past, inside, clear, outline] = pixels(&mut h, at);
+        // One white page, inside the frame and round it, in either theme: the white that a
+        // paper fill or the gap behind a dimension's text is painted in.
+        let paper = crate::theme::canvas(false);
+        let paper = [paper.r(), paper.g(), paper.b()];
+        assert!(paper.iter().all(|c| *c > 0xf8));
+        assert_eq!((outside, clear), (paper, paper), "the paper stays paper");
+        // What else is on the sheet goes pale; the model is drawn at full strength.
+        assert!(pale[0] > 0x80 && pale[0] < 0xf0, "{pale:?}");
+        assert!(
+            inside.iter().any(|c| *c < 0x60),
+            "the line shows: {inside:?}"
+        );
+        // Just past the frame's edge, where the line would go on: the paper, not the line.
+        assert_eq!(past, paper, "the line stops at the frame");
         // The frame is outlined, and the chip is shown.
         let accent = crate::theme::accent(dark);
         assert_eq!(outline, [accent.r(), accent.g(), accent.b()], "outlined");
@@ -1284,7 +1312,7 @@ fn find_from_inside_a_view_looks_in_the_model_and_showing_a_find_leaves() {
     assert_eq!(app.tool.kind(), ToolKind::Select);
 }
 
-/// What building the dimmed page costs: the page is built again a moment after each change
+/// What building the page costs: the page is built again a moment after each change
 /// made inside a view. The mounting plate in four views on a sheet.
 /// `cargo test -p drift-app probe_entered_page_rebuild -- --ignored --nocapture`
 #[test]
@@ -1321,4 +1349,75 @@ fn probe_entered_page_rebuild() {
         times[times.len() / 2],
         times[times.len() - 1]
     );
+}
+
+/// The grid and the origin axes are the model's: a view on a sheet shows paper until they are
+/// asked for there, and that changes nothing in the model.
+#[test]
+fn the_grid_is_off_in_a_view_until_it_is_asked_for() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    assert!(h.state().show_grid && h.state().show_axes);
+    enter(&mut h, &p);
+    assert_eq!(h.state().grid_and_axes(), (false, false));
+    let said = |h: &Harness<'_, DriftApp>| h.state().status.as_ref().map(|s| s.text.clone());
+    assert_ne!(said(&h).as_deref(), Some("Grid hidden"));
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::Quote);
+    h.run();
+    assert_eq!(h.state().grid_and_axes(), (true, false));
+    assert_eq!(said(&h).as_deref(), Some("Grid shown"));
+    h.state_mut().leave_view();
+    h.run();
+    assert_eq!(h.state().grid_and_axes(), (true, true), "the model's own");
+    assert_eq!(said(&h).as_deref(), Some("Grid shown"));
+}
+
+/// What is typed on the canvas shows on a view's paper in the dark theme: the text and its
+/// caret, and a dimension's words, are dark there and not the dark canvas's white.
+#[test]
+fn text_typed_in_a_view_shows_on_the_paper_in_the_dark_theme() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    h.ctx.set_theme(egui::Theme::Dark);
+    h.run();
+    assert!(h.state().canvas_is_dark(&h.ctx), "the model's canvas");
+    enter(&mut h, &p);
+    assert!(!h.state().canvas_is_dark(&h.ctx));
+    h.state_mut().set_tool(ToolKind::Text);
+    h.run();
+    let at = on_paper(&h, V(180.0, 170.0));
+    click(&mut h, at);
+    // (Big enough here to be typed where it is, and not in a box beside it.)
+    let ed = &mut h.state_mut().drawing.editor;
+    let (id, mut text) = ed
+        .doc
+        .texts()
+        .next()
+        .map(|(id, t)| (id, t.clone()))
+        .expect("a text");
+    text.height = 120.0;
+    ed.doc.begin();
+    ed.doc.set_text(id, text);
+    ed.commit("Height");
+    h.run();
+    h.event(Event::Text("MMMM".into()));
+    h.run();
+    h.state_mut().status = None;
+    h.run();
+    save_png("drift_ui_view_typing_dark.png", &mut h);
+    // The caret is past the letters, well clear of the crosshair where the click was.
+    let image = h.render().expect("render");
+    let ppp = h.ctx.pixels_per_point();
+    let dark = (110..140)
+        .flat_map(|x| (-30..10).map(move |y| (x, y)))
+        .filter(|(x, y)| {
+            let (px, py) = ((at.x + *x as f32) * ppp, (at.y + *y as f32) * ppp);
+            image.get_pixel(px as u32, py as u32).0[..3]
+                .iter()
+                .all(|c| *c < 0x60)
+        })
+        .count();
+    assert!(dark > 10, "{dark} dark pixels");
 }

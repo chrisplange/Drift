@@ -227,14 +227,29 @@ fn taken(queue: &Mutex<Vec<PathBuf>>, path: &Path, within: Duration) -> bool {
     }
 }
 
+/// Bring the window to the front, in this order: out of the taskbar, over the other windows,
+/// and in use. Windows may refuse the focus to a program that isn't in use (Drift isn't: the
+/// file manager is), and then leaves the window where it is, behind. Put above all others for
+/// a moment and let go, it is in front of them all the same.
+fn come_forward(ctx: &egui::Context) {
+    use egui::{ViewportCommand, WindowLevel};
+    for command in [
+        ViewportCommand::Minimized(false),
+        ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
+        ViewportCommand::WindowLevel(WindowLevel::Normal),
+        ViewportCommand::Focus,
+    ] {
+        ctx.send_viewport_cmd(command);
+    }
+    ctx.request_repaint();
+}
+
 /// Each frame, covered or minimized too: come to the front for a file handed over (it opens
 /// in the next frame that is drawn, and none is while the window is minimized), and note when
 /// this window is the one in use.
 pub(crate) fn tick(ctx: &egui::Context) {
     if HANDED.swap(false, Ordering::Relaxed) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        ctx.request_repaint();
+        come_forward(ctx);
     }
     let focused = ctx.input(|i| i.focused);
     if focused
@@ -423,6 +438,25 @@ mod tests {
         assert!(send_in(&dir, &file, NEXT));
         assert_eq!(files.try_recv().unwrap(), file);
         assert_eq!(listening(&dir), 2);
+    }
+
+    /// Over the other windows before it asks for the focus, which may be refused, and not left
+    /// there.
+    #[test]
+    fn the_window_comes_over_the_others_without_staying_there() {
+        use egui::{ViewportCommand, WindowLevel};
+        let ctx = egui::Context::default();
+        // (As for a minimized window, which isn't drawn.)
+        let out = ctx.run_logic(&egui::RawInput::default(), come_forward);
+        assert_eq!(
+            out.viewport_commands[&egui::ViewportId::ROOT],
+            [
+                ViewportCommand::Minimized(false),
+                ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
+                ViewportCommand::WindowLevel(WindowLevel::Normal),
+                ViewportCommand::Focus,
+            ]
+        );
     }
 
     #[test]

@@ -4147,6 +4147,15 @@ mod tests {
             papers(&d)[1] > last_of(&d, frames[0]),
             "it hides the one under it"
         );
+        // In an SVG too, which groups by layer: all that is seen through the first one's
+        // window, then the second one's paper, then what is seen through its own.
+        let svg = drift_io::svg::write(&d);
+        let first = svg.rfind("url(#view1)").expect("the first view");
+        let second = svg.find("url(#view2)").expect("the second view");
+        assert!(first < second, "{svg}");
+        let between = &svg[first..second];
+        let paper = between.rfind("#ffffff").expect("the second view's paper");
+        assert!(between[..paper].contains("</g>"), "{between}");
         let (d, _) = over(true);
         // Nothing of the paper's comes after what is under it, and all of both is there.
         assert_eq!(papers(&d).len(), 1);

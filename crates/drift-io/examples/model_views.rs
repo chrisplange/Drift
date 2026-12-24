@@ -1,7 +1,7 @@
 //! Draw a 3D model's views without a window: `cargo run --release -p drift-io --example
 //! model_views -- part.stl out.svg` (or `out.drift`), with every side. Prints what each took.
 
-use drift_io::model::{Ink, Mesh, Options, Side, views};
+use drift_io::model::{Faces, Ink, Lens, Mesh, Options, Seen, Shot, Side, Solid, views};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -28,6 +28,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     options.sides = Side::ALL.into();
     let set = views(&mesh, &options)?;
+    // What the dialog does as the pointer first goes over its preview, and at each change after.
+    let started = std::time::Instant::now();
+    let faces = Faces::new(&mesh);
+    let found = started.elapsed();
+    let seen = Seen::new(&mesh, &faces, &set, set.bounds().size().x / 1200.0);
+    let looked = started.elapsed() - found;
+    let count = seen.targets().count();
+    eprintln!("faces: {found:?}, seen in the views: {looked:?} ({count} to click)");
+    // And the model in 3D, at each frame it is turned.
+    let started = std::time::Instant::now();
+    let solid = Solid::new(&mesh, &faces);
+    let ready = started.elapsed();
+    let lens = Lens {
+        camera: Side::Isometric.camera(),
+        px: 320.0 / solid.radius(),
+        middle: drift_core::DVec2::splat(320.0),
+        size: [640, 640],
+    };
+    let shot = Shot::new(&mesh, &faces, &solid, &lens);
+    let shaded = started.elapsed() - ready;
+    let lines = shot.lines(&mesh, &solid, &lens).len();
+    let all = started.elapsed() - ready;
+    eprintln!("in 3D: {ready:?}, then {shaded:?} a frame, {all:?} with {lines} lines");
     for note in &set.notes {
         eprintln!("{note}");
     }

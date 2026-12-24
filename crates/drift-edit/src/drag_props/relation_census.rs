@@ -7,7 +7,8 @@
 //! cargo test --release -p drift-edit --lib drag_props::relation_census::relation_census -- --ignored --exact --nocapture
 //! ```
 //!
-//! `CENSUS_N` cases (default 4,000), drawn with their own seed, so the drag censuses' case
+//! `CENSUS_N` cases (default 4,000), then `CENSUS_GAPS` (an eighth as many) of a gap between two
+//! arcs made concentric, numbered from 1,000,000. Drawn with their own seed, so the drag censuses' case
 //! numbers stay as they are. `CENSUS_CASE` runs that case alone and prints the drawing before
 //! and after; `CENSUS_POS` adds a `P <case>` line of every point's position, to compare two
 //! builds point by point. An `S <case>` line lists the edit's second-stage endings where one
@@ -53,6 +54,9 @@ enum Add {
     /// A dimension already on the sketch (its length dimension, or else a new length dimension
     /// added at its value first) typed `factor` times what it is (`Editor::set_dimension`).
     Retype(f64),
+    /// Two arcs made Concentric, then the gap between them dimensioned at `factor` times what
+    /// it is (#523). Drawn on its own ([`gap_cases`]), so the other cases keep their numbers.
+    RadialGap(f64),
 }
 
 fn add() -> impl Strategy<Value = Add> {
@@ -217,6 +221,11 @@ fn constraint(built: &Built, add: Add, seed: u64) -> Option<(Constraint, Vec<Ent
             let value = drift_solver::radius_of(doc, arc)? * f;
             (Constraint::Radius { curve: arc, value }, vec![arc])
         }
+        // (Its value is read once the arcs are concentric: see `apply`.)
+        Add::RadialGap(_) => {
+            let (a, b) = two_of(&arcs)?;
+            (Constraint::RadialGap { a, b, value: 1.0 }, vec![a, b])
+        }
     })
 }
 
@@ -252,6 +261,28 @@ fn cases() -> impl FnMut() -> (Plan, Add, u64, bool) {
     move || strategy.new_tree(&mut runner).unwrap().current()
 }
 
+/// The number of the first gap case, past any the other cases reach.
+const GAP_CASES: usize = 1_000_000;
+
+/// The census's gap cases, numbered from [`GAP_CASES`], as [`cases`] gives the others: only
+/// sketches with two arcs to put a gap between.
+fn gap_cases() -> impl FnMut() -> (Plan, Add, u64, bool) {
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &[52u8; 32]),
+    );
+    let factor = prop_oneof![0.5..0.9, 1.1..1.8].prop_map(Add::RadialGap);
+    let strategy = (plan(true), factor, any::<u64>(), any::<bool>());
+    move || {
+        loop {
+            let case = strategy.new_tree(&mut runner).unwrap().current();
+            if case.0.sketch().is_some_and(|s| s.arcs().len() >= 2) {
+                return case;
+            }
+        }
+    }
+}
+
 /// Add `add` (made into `c`, between `picks`) as the app does: a relation or a new dimension
 /// between the picks, or the sketch's dimension retyped.
 fn apply(
@@ -283,6 +314,10 @@ fn apply(
             }
         }
         .map(|()| Vec::new())
+    } else if let (Add::RadialGap(f), Constraint::RadialGap { a, b, .. }) = (add, c) {
+        ed.add_picked_constraints("Concentric", &[Constraint::Concentric { a, b }])?;
+        let gap = drift_solver::measure(&ed.doc, &c).unwrap_or(0.0);
+        ed.add_picked_constraints(c.type_name(), &[c.with_value(gap * f)])
     } else {
         let _ = picks;
         ed.add_picked_constraints(c.type_name(), &[c])
@@ -452,14 +487,73 @@ fn no_edit_leaves_a_sliver() {
     );
 }
 
+/// Gaps typed between two arcs of a random sketch made concentric (#523): each is met as
+/// typed, the inner arc still inside, or refused with the sketch as it was.
+#[test]
+fn a_gap_between_a_sketchs_arcs_is_met_or_refused_whole() {
+    let mut next = gap_cases();
+    let mut met = 0;
+    for case in 0..60 {
+        let (plan, add, seed, active) = next();
+        let Add::RadialGap(f) = add else {
+            unreachable!()
+        };
+        let sketch = plan.sketch().expect("the case builds");
+        let Some(mut built) = Built::new(&sketch, Similarity::IDENTITY) else {
+            continue;
+        };
+        let (c, picks) = constraint(&built, add, seed).expect("the case picks");
+        let Constraint::RadialGap { a, b, .. } = c else {
+            unreachable!()
+        };
+        let ed = &mut built.ed;
+        ed.selection = picks.iter().copied().collect();
+        ed.set_active(if active { picks.last().copied() } else { None });
+        if ed
+            .add_picked_constraints("Concentric", &[Constraint::Concentric { a, b }])
+            .is_err()
+        {
+            continue;
+        }
+        let radii = |ed: &Editor| {
+            let r = |id| drift_solver::radius_of(&ed.doc, id).unwrap();
+            (r(a), r(b))
+        };
+        let (ra, rb) = radii(ed);
+        let typed = (rb - ra).abs() * f;
+        let points = |ed: &Editor| -> Vec<DVec2> {
+            ed.doc
+                .iter()
+                .filter(|(_, e)| e.kind.is_point())
+                .map(|(id, _)| ed.doc.point(id).unwrap())
+                .collect()
+        };
+        let was = points(ed);
+        match ed.add_picked_constraints("Gap", &[c.with_value(typed)]) {
+            Ok(_) => {
+                met += 1;
+                let (na, nb) = radii(ed);
+                let gap = (nb - na) * (rb - ra).signum();
+                assert!(
+                    (gap - typed).abs() < 1e-6 * typed.max(1.0),
+                    "case {case}: {gap}, not {typed} (radii {ra}, {rb} -> {na}, {nb})"
+                );
+            }
+            Err(_) => assert_eq!(points(ed), was, "case {case}: refused, but moved"),
+        }
+    }
+    assert!(met >= 15, "only {met} gaps met");
+}
+
 #[test]
 #[ignore = "census: run in release with --ignored --exact --nocapture"]
 fn relation_census() {
     let n: usize = env_or("CENSUS_N", 4_000);
-    let mut next = cases();
+    let gaps: usize = env_or("CENSUS_GAPS", n / 8);
+    let (mut next, mut next_gap) = (cases(), gap_cases());
     let mut total = drift_solver::exits::Stage2Counts::default();
-    for case in 0..n {
-        let (plan, add, seed, active) = next();
+    for case in (0..n).chain(GAP_CASES..GAP_CASES + gaps) {
+        let (plan, add, seed, active) = if case < GAP_CASES { next() } else { next_gap() };
         let only: Option<usize> = std::env::var("CENSUS_CASE")
             .ok()
             .and_then(|v| v.parse().ok());

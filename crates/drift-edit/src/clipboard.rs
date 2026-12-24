@@ -338,11 +338,13 @@ pub fn copy_into(
         .filter(|(_, o)| walls.contains_key(&o.wall))
         .map(|(_, o)| o.clone())
         .collect();
+    let marks = dst.opening_marks();
+    let mut added = Vec::new();
     for mut o in openings {
         o.wall = walls[&o.wall];
         o.made = Default::default();
         o.layer = o.layer.map(|l| layer(dst, l));
-        let _ = dst.add_opening(o);
+        added.extend(dst.add_opening_as_marked(o));
     }
     // Walls only some of whose segments were copied: walls of those.
     let mut parts = crate::walls::wall_parts(src, &|e| map.get(&e).copied());
@@ -352,7 +354,8 @@ pub fn copy_into(
             o.layer = o.layer.map(|l| layer(dst, l));
         }
     }
-    crate::walls::add_wall_parts(dst, parts);
+    added.extend(crate::walls::add_wall_parts(dst, parts));
+    dst.settle_marks(&added, &marks);
     // Offsets whose source was copied: offsets of the copies (made when committed).
     let records: Vec<drift_core::Offset> = src
         .offsets()

@@ -530,6 +530,58 @@ pub fn searchable(pdf: &[u8]) -> String {
     String::from_utf8_lossy(&inflated(pdf)).into_owned()
 }
 
+/// Say which sheets `pages` are, where they are any: each page's label is its sheet's number,
+/// and with more than one page there is a bookmark for each sheet, shown as the file opens.
+/// (The bookmarks come after every other object, so no other's place changes.)
+fn name_pages(objects: &mut Vec<Vec<u8>>, pages: &[Drawing], page_ids: &[usize]) {
+    let sheets: Vec<(usize, &drift_draft::page::PageName)> = pages
+        .iter()
+        .zip(page_ids)
+        .filter_map(|(d, id)| Some((*id, d.sheet.as_ref()?)))
+        .collect();
+    if sheets.is_empty() {
+        return;
+    }
+    let mut labels = String::new();
+    for (i, d) in pages.iter().enumerate() {
+        let _ = match &d.sheet {
+            Some(s) => write!(labels, " {i} << /P {} >>", actual_text(&s.label)),
+            None => write!(labels, " {i} << /S /D /St {} >>", i + 1),
+        };
+    }
+    let mut more = format!(" /PageLabels << /Nums [{labels} ] >>");
+    if pages.len() > 1 {
+        let root = objects.len() + 1;
+        let (first, last) = (root + 1, root + sheets.len());
+        let _ = write!(more, " /Outlines {root} 0 R /PageMode /UseOutlines");
+        objects.push(
+            format!(
+                "<< /Type /Outlines /First {first} 0 R /Last {last} 0 R /Count {} >>",
+                sheets.len()
+            )
+            .into_bytes(),
+        );
+        for (k, (page, sheet)) in sheets.iter().enumerate() {
+            let id = first + k;
+            let mut item = format!(
+                "<< /Title {} /Parent {root} 0 R /Dest [{page} 0 R /Fit]",
+                actual_text(&sheet.title)
+            );
+            if id > first {
+                let _ = write!(item, " /Prev {} 0 R", id - 1);
+            }
+            if id < last {
+                let _ = write!(item, " /Next {} 0 R", id + 1);
+            }
+            item.push_str(" >>");
+            objects.push(item.into_bytes());
+        }
+    }
+    if let Some(catalog) = objects.first_mut() {
+        *catalog = format!("<< /Type /Catalog /Pages 2 0 R{more} >>").into_bytes();
+    }
+}
+
 /// Write drawings as a PDF, one page each.
 pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
     let mut fonts = Fonts::of(pages);
@@ -578,7 +630,7 @@ pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
         }
     });
     let mut info = b"<< /Producer (Drift) /Title ".to_vec();
-    info.extend_from_slice(&pdf_string(title));
+    info.extend_from_slice(actual_text(title).as_bytes());
     info.extend_from_slice(b" >>");
     objects.push(info);
     objects.push(match &embedded {
@@ -627,6 +679,7 @@ pub fn write(pages: &[Drawing], title: &str) -> Vec<u8> {
             objects.extend(font_objects(bold, true, bold_first, &fonts.used[1]));
         }
     }
+    name_pages(&mut objects, pages, &page_ids);
     // OpenType font files in a PDF need version 1.6.
     let mut out = if regular_used || bold_used {
         b"%PDF-1.6\n%\xe2\xe3\xcf\xd3\n".to_vec()
@@ -961,5 +1014,109 @@ mod font_tests {
         let parsed = lopdf::Document::load_mem(&pdf).unwrap();
         let words = parsed.extract_text(&[1]).expect("text extraction");
         assert!(words.contains("Plate"), "{words:?}");
+    }
+
+    /// A page that is a sheet, of the words "`title`".
+    fn named(label: &str, title: &str) -> Drawing {
+        let mut d = Drawing::new(DVec2::new(297.0, 210.0));
+        let pen = Pen::new(0.25);
+        d.text("notes", pen, DVec2::splat(20.0), 3.5, Align::Left, "HERE");
+        d.sheet = Some(drift_draft::page::PageName {
+            label: label.into(),
+            title: title.into(),
+        });
+        d
+    }
+
+    /// A PDF text string as text.
+    fn said(o: &lopdf::Object) -> String {
+        let bytes = o.as_str().unwrap();
+        match bytes.strip_prefix(b"\xfe\xff") {
+            Some(wide) => {
+                let units = wide.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]));
+                String::from_utf16(&units.collect::<Vec<_>>()).unwrap()
+            }
+            None => String::from_utf8(bytes.to_vec()).unwrap(),
+        }
+    }
+
+    /// `pdf`'s bookmarks, each with the number of the page it goes to, and its pages' labels.
+    fn names_in(pdf: &[u8]) -> (Vec<(String, u32)>, Vec<String>) {
+        let doc = lopdf::Document::load_mem(pdf).expect("a valid PDF");
+        let catalog = doc.catalog().unwrap();
+        let mut marks = Vec::new();
+        if let Ok(root) = catalog.get(b"Outlines") {
+            let root = doc.get_dictionary(root.as_reference().unwrap()).unwrap();
+            let mut next = root.get(b"First").ok().cloned();
+            let mut last = None;
+            while let Some(id) = next {
+                let id = id.as_reference().unwrap();
+                let item = doc.get_dictionary(id).unwrap();
+                let prev = item.get(b"Prev").ok().map(|p| p.as_reference().unwrap());
+                assert_eq!(prev, last);
+                let to = item.get(b"Dest").unwrap().as_array().unwrap()[0]
+                    .as_reference()
+                    .unwrap();
+                let page = doc.get_pages().into_iter().find(|(_, p)| *p == to);
+                marks.push((said(item.get(b"Title").unwrap()), page.unwrap().0));
+                last = Some(id);
+                next = item.get(b"Next").ok().cloned();
+            }
+            assert_eq!(root.get(b"Last").unwrap().as_reference().ok(), last);
+            assert_eq!(
+                root.get(b"Count").unwrap().as_i64().unwrap(),
+                marks.len() as i64
+            );
+        }
+        let labels = catalog.get(b"PageLabels").ok().map(|l| {
+            let nums = l
+                .as_dict()
+                .unwrap()
+                .get(b"Nums")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            let pairs = nums.chunks(2).enumerate().map(|(i, c)| {
+                assert_eq!(c[0].as_i64().unwrap(), i as i64);
+                let d = c[1].as_dict().unwrap();
+                match d.get(b"P") {
+                    Ok(p) => said(p),
+                    Err(_) => format!("page {}", d.get(b"St").unwrap().as_i64().unwrap()),
+                }
+            });
+            pairs.collect()
+        });
+        (marks, labels.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_pdf_of_three_sheets_has_three_bookmarks_and_page_labels() {
+        let pages = [
+            named("A-101", "A-101  Ground floor"),
+            named("2", "Plān (平面)"),
+            named("S(1)", "S(1)  Details"),
+        ];
+        let pdf = write(&pages, "Hūs");
+        let (marks, labels) = names_in(&pdf);
+        let want = [
+            ("A-101  Ground floor".to_owned(), 1),
+            ("Plān (平面)".to_owned(), 2),
+            ("S(1)  Details".to_owned(), 3),
+        ];
+        assert_eq!(marks, want);
+        assert_eq!(labels, ["A-101", "2", "S(1)"]);
+        let text = searchable(&pdf);
+        assert!(text.contains("/PageMode /UseOutlines"));
+        // One sheet has its label, and no list of one; what isn't a sheet has neither.
+        let (marks, labels) = names_in(&write(&pages[..1], "One"));
+        assert_eq!((marks.len(), labels), (0, vec!["A-101".to_owned()]));
+        let plain = Drawing::new(DVec2::new(100.0, 100.0));
+        let (marks, labels) = names_in(&write(&[plain.clone(), plain.clone()], "Plain"));
+        assert!(marks.is_empty() && labels.is_empty());
+        let (marks, labels) = names_in(&write(&[plain, pages[0].clone()], "Both"));
+        assert_eq!(
+            (marks[0].1, labels),
+            (2, vec!["page 1".into(), "A-101".into()])
+        );
     }
 }

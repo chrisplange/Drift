@@ -64,6 +64,8 @@ fn dragging_a_view_title_moves_it_and_the_frame_stays() {
     assert!(moved.frame.at.x > was.frame.at.x + 10.0);
     assert_eq!(moved.caption.offset, offset);
     // And back to its usual place from the Inspector.
+    h.get_by_label("Move title back").scroll_to_me();
+    h.run();
     h.get_by_label("Move title back").click();
     h.run();
     assert_eq!(view(&h, &p).caption, Caption::default());
@@ -200,8 +202,11 @@ fn the_inspector_sets_a_title_up() {
     click(&mut h, at);
     h.run();
     for tick in ["Scale bar", "Referenced on"] {
-        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, tick)
-            .click();
+        let role = egui::accesskit::Role::CheckBox;
+        // (They may be below what shows of the Inspector.)
+        h.get_by_role_and_label(role, tick).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(role, tick).click();
         h.run();
     }
     let set = view(&h, &p).caption;

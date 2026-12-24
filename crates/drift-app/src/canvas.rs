@@ -25,8 +25,6 @@ pub struct CanvasContent<'a> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CanvasOptions {
     pub dark_mode: bool,
-    /// Over the white of a sheet's paper, rather than the canvas's own background.
-    pub paper: bool,
     pub imperial_grid: bool,
     pub grid: drift_render::GridSpec,
     pub thin_lines: bool,
@@ -69,10 +67,7 @@ impl CanvasPainter {
             images,
             groups,
         } = content;
-        let mut palette = Palette::themed(options.dark_mode);
-        if options.paper {
-            palette.background = [0xff; 4];
-        }
+        let palette = Palette::themed(options.dark_mode);
         let viewport = Viewport {
             size_px: DVec2::new(f64::from(rect.width()), f64::from(rect.height()))
                 * pixels_per_point,

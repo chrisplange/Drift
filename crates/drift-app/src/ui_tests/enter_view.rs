@@ -869,8 +869,8 @@ fn a_view_entered_looks_right() {
         // The paper as the sheet shows it, before the view is entered.
         let (far, on_bar) = (V(350.0, 150.0), V(330.0, 60.0));
         let at = [on_paper(&h, far), on_paper(&h, on_bar)];
-        let [paper, line] = pixels(&mut h, at);
-        assert_eq!(paper, [0xff; 3]);
+        let [sheet, line] = pixels(&mut h, at);
+        assert_eq!(sheet, [0xff; 3]);
         assert!(line[0] < 0x40, "the sheet's own line: {line:?}");
         enter(&mut h, &p);
         h.state_mut().status = None;
@@ -890,7 +890,11 @@ fn a_view_entered_looks_right() {
             egui::pos2(frame.center().x, frame.top() - 0.5),
         ];
         let [outside, pale, past, inside, clear, outline] = pixels(&mut h, at);
-        // One white page, inside the frame and round it, in either theme.
+        // One white page, inside the frame and round it, in either theme: the white that a
+        // paper fill or the gap behind a dimension's text is painted in.
+        let paper = crate::theme::canvas(false);
+        let paper = [paper.r(), paper.g(), paper.b()];
+        assert!(paper.iter().all(|c| *c > 0xf8));
         assert_eq!((outside, clear), (paper, paper), "the paper stays paper");
         // What else is on the sheet goes pale; the model is drawn at full strength.
         assert!(pale[0] > 0x80 && pale[0] < 0xf0, "{pale:?}");

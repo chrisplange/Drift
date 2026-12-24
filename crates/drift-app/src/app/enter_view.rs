@@ -21,7 +21,7 @@ use crate::{DriftApp, theme};
 /// it (seconds): a drag, a held arrow key or typing inside the view builds no page a frame.
 const PAGE_PAUSE: f64 = 0.15;
 
-/// How far the rest of the sheet goes towards the white of its paper round an entered view.
+/// How far the rest of the sheet goes towards the colour of its paper round an entered view.
 const PALE: u8 = 165;
 
 /// The view that is entered, and what to put back on leaving it.
@@ -368,14 +368,17 @@ impl DriftApp {
         self.drawing.view.camera = camera;
 
         self.refresh_entered_page(ui, &painter, id, &sheet);
-        self.paint_page(&painter, rect, sheet.size());
-        // The paper stays white, and what is on it goes pale: the view that is worked in is
+        // One paper inside the frame and round it: the light canvas's own white, which what the
+        // canvas hides things with (a paper fill, the gap behind a dimension's text) matches.
+        let paper = theme::canvas(false);
+        self.paint_page(&painter, rect, sheet.size(), paper);
+        // The paper stays as it is, and what is on it goes pale: the view that is worked in is
         // what stands out, on the same page.
         let page = egui::Rect::from_two_pos(
             self.paper_to_preview(rect, DVec2::ZERO),
             self.paper_to_preview(rect, sheet.size()),
         );
-        painter.rect_filled(page, 0.0, egui::Color32::from_white_alpha(PALE));
+        painter.rect_filled(page, 0.0, paper.gamma_multiply_u8(PALE));
 
         // The model canvas, clipped to the frame. A move, rotate or scale under way follows
         // the pointer over the whole canvas, and its confirming click lands anywhere.

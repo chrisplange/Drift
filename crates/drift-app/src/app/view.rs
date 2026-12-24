@@ -1565,7 +1565,6 @@ impl DriftApp {
                 imperial_grid: self.imperial(),
                 grid: self.grid_spec(),
                 thin_lines: self.thin_lines,
-                paper: entered,
                 show_grid,
                 show_axes,
                 // With annotations at print size, dashes print-length too.

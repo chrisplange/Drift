@@ -621,24 +621,26 @@ impl DriftApp {
         } else {
             Default::default()
         };
+        let on = self.paper_is_dark(&ctx);
+        let [ink, white] =
+            [0, 0xff].map(|v| crate::sheet_paper::shown(drift_core::Rgb([v; 3]), on));
         let shown = egui::Area::new(egui::Id::new("sheet_field"))
             .fixed_pos(box_rect.min)
             .constrain(false)
             .order(egui::Order::Foreground)
             .show(&ctx, |ui| {
                 ui.set_clip_rect(rect);
-                ui.painter()
-                    .rect_filled(box_rect.expand(3.0), 2.0, egui::Color32::WHITE);
+                ui.painter().rect_filled(box_rect.expand(3.0), 2.0, white);
                 ui.painter().rect_stroke(
                     box_rect.expand(3.0),
                     2.0,
                     egui::Stroke::new(1.5, accent),
                     egui::StrokeKind::Inside,
                 );
-                ui.visuals_mut().override_text_color = Some(egui::Color32::BLACK);
-                ui.visuals_mut().text_cursor.stroke.color = egui::Color32::BLACK;
+                ui.visuals_mut().override_text_color = Some(ink);
+                ui.visuals_mut().text_cursor.stroke.color = ink;
                 ui.visuals_mut().selection.bg_fill = accent.gamma_multiply(0.35);
-                ui.visuals_mut().selection.stroke.color = egui::Color32::BLACK;
+                ui.visuals_mut().selection.stroke.color = ink;
                 ui.put(
                     box_rect,
                     egui::TextEdit::singleline(&mut edit.text)

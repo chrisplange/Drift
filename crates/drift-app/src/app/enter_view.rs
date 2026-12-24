@@ -72,9 +72,13 @@ impl DriftApp {
     }
 
     /// Whether what is painted on the canvas is painted for a dark one: the app's theme, but
-    /// for a view on a sheet, which is paper in either.
+    /// for a view on a sheet, which is the sheet's paper.
     pub(crate) fn canvas_is_dark(&self, ctx: &egui::Context) -> bool {
-        !self.in_view() && ctx.style_of(ctx.theme()).visuals.dark_mode
+        if self.in_view() {
+            self.paper_is_dark(ctx)
+        } else {
+            ctx.style_of(ctx.theme()).visuals.dark_mode
+        }
     }
 
     /// Whether the grid and the origin axes show: the model's switches, or inside a view on
@@ -368,9 +372,11 @@ impl DriftApp {
         self.drawing.view.camera = camera;
 
         self.refresh_entered_page(ui, &painter, id, &sheet);
-        // One paper inside the frame and round it: the light canvas's own white, which what the
-        // canvas hides things with (a paper fill, the gap behind a dimension's text) matches.
-        let paper = theme::canvas(false);
+        // One paper inside the frame and round it: the canvas's own white (or dark, for dark
+        // paper), which what it hides things with (a paper fill, the gap behind a dimension's
+        // text) matches.
+        let dark_paper = self.paper_is_dark(ui.ctx());
+        let paper = theme::canvas(dark_paper);
         self.paint_page(&painter, rect, sheet.size(), paper);
         // The paper stays as it is, and what is on it goes pale: the view that is worked in is
         // what stands out, on the same page.
@@ -385,8 +391,10 @@ impl DriftApp {
         let response = if self.tool.is_modal() { &both } else { &inner };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         child.set_clip_rect(clip);
-        // (Drawn as on paper in either theme.)
-        *child.visuals_mut() = ui.ctx().style_of(egui::Theme::Light).visuals.clone();
+        // (Drawn as on paper: light in either theme, unless sheets are shown on dark paper.)
+        if !dark_paper {
+            *child.visuals_mut() = ui.ctx().style_of(egui::Theme::Light).visuals.clone();
+        }
         self.canvas_body(&mut child, Some(&*ui), rect, response, true);
 
         painter.rect_stroke(

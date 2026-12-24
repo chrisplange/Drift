@@ -233,9 +233,10 @@ impl DriftApp {
         let Some(c) = &self.drawing.trace_cache else {
             return;
         };
-        crate::output::paint_drawing(painter, &c.page, &to_screen, zoom);
-        let Rgb([r, g, b]) = on_paper(TINT, f64::from(c.strength.clamp(0.0, 1.0)));
-        let stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(r, g, b));
+        let dark = self.paper_is_dark(painter.ctx());
+        crate::output::paint_drawing_on(painter, &c.page, &to_screen, zoom, dark);
+        let tint = on_paper(TINT, f64::from(c.strength.clamp(0.0, 1.0)));
+        let stroke = egui::Stroke::new(1.0, crate::sheet_paper::shown(tint, dark));
         for view in &c.of.1 {
             let f = view.frame.bounds();
             if view.is_round() {

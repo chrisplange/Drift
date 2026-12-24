@@ -330,7 +330,7 @@ impl Document {
             .filter_map(|(id, a)| {
                 let mut b = a.clone();
                 for (v, _) in b.layout.amounts_mut() {
-                    v.expr = v.expr.as_deref().map(&rename);
+                    v.expr = v.expr.as_deref().map(rename);
                 }
                 (b != *a).then_some((*id, b))
             })

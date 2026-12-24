@@ -610,6 +610,8 @@ struct CanvasView {
     sheet_leader: Option<(drift_core::SheetAnnotationId, usize)>,
     sheet_leader_drag: Option<app::sheet_leaders::SheetLeaderDrag>,
     sheet_leader_aim: Option<app::sheet_leaders::SheetLeaderAim>,
+    /// The words a sheet note had when it was picked, for a locked one that is emptied.
+    note_words: Option<(drift_core::SheetAnnotationId, String)>,
     /// The chain of sheet dimensions the next clicks add a point to, or take one from.
     sheet_chain_aim: Option<app::dim_chain::ChainAim>,
     /// A detail view being called out on the sheet, and a callout being dragged.
@@ -744,6 +746,7 @@ impl Default for CanvasView {
             sheet_leader: None,
             sheet_leader_drag: None,
             sheet_leader_aim: None,
+            note_words: None,
             sheet_chain_aim: None,
             detail_draft: None,
             detail_shape: Default::default(),

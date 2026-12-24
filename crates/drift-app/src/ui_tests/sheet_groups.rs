@@ -384,3 +384,173 @@ fn a_group_stays_together_after_escape_and_double_clicks() {
         [&other]
     );
 }
+
+/// A placement that shares its crop with a locked one on the sheet keeps that crop; and what
+/// the Inspector does to a locked view's scale, shape, own crop and title keeps its place.
+#[test]
+fn a_locked_views_crop_is_held_through_its_other_placement_too() {
+    use drift_core::{Detail, DetailShape, SheetItem};
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let mut view = ed.doc.view(p.view).unwrap().clone();
+    view.detail = Some(Detail {
+        parent: None,
+        label: "A".into(),
+        shape: DetailShape::Rectangle,
+        angle: 0.0,
+    });
+    ed.doc.set_view(p.view, view);
+    let mut s = ed.doc.sheet(p.sheet).unwrap().clone();
+    let mut again = s.viewports[0].clone();
+    (again.id, again.at) = (None, V(200.0, 60.0));
+    s.viewports.push(again);
+    s.locked.insert(s.view_item(0).unwrap());
+    ed.doc.set_sheet(p.sheet, s);
+    ed.commit("Locked");
+    h.run();
+    h.run();
+    let was = placed(&h, p.sheet);
+    let set =
+        |h: &mut Harness<'_, DriftApp>, i: usize, to: &dyn Fn(&mut drift_core::PlacedView)| {
+            let on = sheet(h, &p).clone();
+            let mut v = placed(h, p.sheet)[i].clone();
+            to(&mut v);
+            h.state_mut().update_sheet(p.sheet, on, Some((i, v)), false);
+            h.run();
+        };
+    // Its other placement: the edge dragged, a width typed.
+    let at = on_paper(&h, V(200.0, 45.0));
+    click(&mut h, at);
+    h.run();
+    let edge = was[1].frame.at + V(was[1].frame.size.x * 0.5, 0.0);
+    let (a, b) = (on_paper(&h, edge), on_paper(&h, edge - V(30.0, 0.0)));
+    drag(&mut h, a, b);
+    h.run();
+    set(&mut h, 1, &|v| v.frame.size.x -= 40.0);
+    assert_eq!(placed(&h, p.sheet), was);
+    // It still moves by itself.
+    set(&mut h, 1, &|v| v.frame.at.x += 5.0);
+    assert_eq!(placed(&h, p.sheet)[1].frame.at.x, was[1].frame.at.x + 5.0);
+    // The locked one: slid, moved, its title, made round.
+    set(&mut h, 0, &|v| {
+        v.center.x += 50.0;
+        v.frame.at.y -= 10.0;
+        v.caption.offset = V(9.0, 9.0);
+    });
+    set(&mut h, 0, &|v| {
+        v.detail.as_mut().unwrap().shape = DetailShape::Circle;
+        v.frame.size = DVec2::splat(v.frame.size.max_element());
+    });
+    assert_eq!(placed(&h, p.sheet)[0], was[0]);
+    // Given a crop of its own while unlocked, it doesn't let go of it locked.
+    let lock = |h: &mut Harness<'_, DriftApp>, on: bool| {
+        let mut s = sheet(h, &p).clone();
+        let item: SheetItem = s.view_item(0).unwrap();
+        s.locked = on.then_some(item).into_iter().collect();
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        ed.doc.set_sheet(p.sheet, s);
+        ed.commit("Lock");
+    };
+    lock(&mut h, false);
+    set(&mut h, 0, &|v| {
+        v.own = true;
+        v.frame.size.x -= 40.0;
+    });
+    lock(&mut h, true);
+    let own = placed(&h, p.sheet)[0].clone();
+    set(&mut h, 0, &|v| v.own = false);
+    assert_eq!(placed(&h, p.sheet)[0], own);
+}
+
+/// What one of a group is told to do by itself: a typed place is refused, a leader picked on
+/// it goes alone, and the note picked first stays the first.
+#[test]
+fn one_of_a_group_by_itself() {
+    use drift_core::SheetLeader;
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let [g1, g2, a] = notes(&mut h, &p, [V(60.0, 60.0), V(120.0, 60.0), V(250.0, 60.0)]);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let mut s = ed.doc.sheet(p.sheet).unwrap().clone();
+    if let Some(SheetAnnotation::Note { leaders, .. }) = s.annotations.get_mut(&g1) {
+        leaders.push(SheetLeader::on_paper(V(40.0, 40.0)));
+        leaders.push(SheetLeader::on_paper(V(50.0, 40.0)));
+    }
+    s.group([g1, g2].map(drift_core::SheetItem::Annotation).into());
+    ed.doc.set_sheet(p.sheet, s);
+    ed.commit("Group");
+    h.run();
+    let app = h.state_mut();
+    app.pick_sheet_annotation(Some(a));
+    let before = app.sheet_picks();
+    app.toggle_sheet_annotation(g1);
+    app.pick_whole_groups(Some(&before));
+    assert_eq!(app.sheet_picks().1, [g1, g2, a].into());
+    assert_eq!(app.first_picked_note(), Some(a));
+    app.pick_sheet_annotation(Some(g1));
+    app.pick_whole_groups(None);
+    app.drawing.view.sheet_leader = Some((g1, 0));
+    assert!(app.delete_picked_on_sheet());
+    let s = app.drawing.editor.doc.sheet(p.sheet).unwrap();
+    assert_eq!(s.annotations.len(), 3);
+    let Some(SheetAnnotation::Note { leaders, .. }) = s.annotations.get(&g1) else {
+        panic!("the note");
+    };
+    assert_eq!(leaders.len(), 1);
+    let mut to = s.annotations[&g2].clone();
+    if let SheetAnnotation::Note { at, .. } = &mut to {
+        at.x += 30.0;
+    }
+    assert_eq!(
+        app.kept_in_place(p.sheet, g2, to.clone()),
+        s_note(&h, &p, g2)
+    );
+    // A Delete button takes the group.
+    let app = h.state_mut();
+    app.pick_sheet_annotation(Some(g2));
+    app.delete_picked_whole();
+    assert_eq!(sheet(&h, &p).annotations.keys().collect::<Vec<_>>(), [&a]);
+}
+
+fn s_note(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> SheetAnnotation {
+    sheet(h, p).annotations[&id].clone()
+}
+
+/// A locked note emptied, and then changed some other way, still has its words again.
+#[test]
+fn a_locked_note_gets_its_words_back_after_other_steps() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let [id, other] = notes(&mut h, &p, [V(90.0, 60.0), V(250.0, 60.0)]);
+    let app = h.state_mut();
+    app.pick_sheet_annotation(Some(id));
+    app.lock_on_sheet(true);
+    for size in [None, Some(5.0)] {
+        let mut a = app
+            .drawing
+            .editor
+            .doc
+            .sheet_annotation(p.sheet, id)
+            .unwrap()
+            .clone();
+        if let SheetAnnotation::Note { text, look, .. } = &mut a {
+            text.clear();
+            look.text_height = size;
+        }
+        let ed = &mut app.drawing.editor;
+        ed.set_sheet_annotation(p.sheet, id, a, "Edit sheet note")
+            .unwrap();
+    }
+    app.pick_sheet_annotation(Some(other));
+    let SheetAnnotation::Note { text, look, .. } = s_note(&h, &p, id) else {
+        panic!("the note");
+    };
+    assert_eq!((text.as_str(), look.text_height), ("NOTE", Some(5.0)));
+}

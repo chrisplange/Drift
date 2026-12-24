@@ -170,6 +170,9 @@ impl DriftApp {
     /// Pick an annotation of the sheet shown (or none: the paper).
     pub(crate) fn pick_sheet_annotation(&mut self, id: Option<SheetAnnotationId>) {
         self.drop_empty_sheet_note(id);
+        if let Some(id) = id {
+            self.remember_words(id);
+        }
         self.drawing.view.anno_set = None;
         if self.drawing.view.sheet_annotation != id {
             self.drawing.view.sheet_leader = None;
@@ -204,12 +207,10 @@ impl DriftApp {
         }
         // (A locked one stays, with the words it had.)
         if self.say_locked(sheet, &[id].into()) {
-            let typed = self.drawing.view.sheet_note_typing == Some(id);
-            let ed = &mut self.drawing.editor;
-            if typed && ed.history.undo_label() == Some("Edit sheet note text") {
-                ed.history.discard_last(1, &mut ed.doc);
-                ed.sync();
-            }
+            let last = self.drawing.editor.history.undo_label();
+            let typed = self.drawing.view.sheet_note_typing == Some(id)
+                && last == Some("Edit sheet note text");
+            self.give_words_back(sheet, id, typed);
             return;
         }
         // (By the note the step made, not by the step's name alone: the last step may have
@@ -1807,7 +1808,7 @@ impl DriftApp {
             .on_hover_text("Delete it from this sheet (Delete)")
             .clicked();
         if delete {
-            self.delete_picked_sheet_annotation();
+            self.delete_picked_whole();
         } else if a != original {
             if matches!(a, SheetAnnotation::Region { .. }) {
                 self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet fill");

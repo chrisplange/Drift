@@ -477,7 +477,7 @@ impl DriftApp {
         }
         ui.separator();
         if ui.button("Delete note").clicked() {
-            self.delete_picked_sheet_annotation();
+            self.delete_picked_whole();
             ui.close();
         }
     }

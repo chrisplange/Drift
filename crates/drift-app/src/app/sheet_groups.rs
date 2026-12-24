@@ -23,6 +23,9 @@ fn grouped_with(sheet: &Sheet, (views, notes): &SheetPicks) -> BTreeSet<SheetIte
         .collect()
 }
 
+/// Why one of a group isn't moved by itself.
+pub(crate) const GROUPED: &str = "Grouped on this sheet: ungroup it to move it by itself";
+
 impl DriftApp {
     /// The views and annotations picked on the sheet shown.
     pub(crate) fn sheet_picks(&self) -> SheetPicks {
@@ -81,9 +84,15 @@ impl DriftApp {
         }
         let placed = doc.placed_views(sheet);
         let current = self.drawing.view.sheet_view;
+        let first = self
+            .first_picked_note()
+            .or(self.picked_sheet_annotation().map(|(_, a)| a));
         let (views, notes) = picks;
-        self.pick_views(id, &placed, views, current);
+        if !(views.is_empty() && now.0.is_empty()) {
+            self.pick_views(id, &placed, views, current);
+        }
         self.pick_sheet_annotations(notes);
+        self.keep_first_note(first);
     }
 
     /// Whether something picked on the sheet shown is in a group there.
@@ -101,6 +110,116 @@ impl DriftApp {
         sheet
             .view_item(index)
             .is_some_and(|i| doc.stays_on_sheet(sheet, i))
+    }
+
+    /// Whether the crop view `index` of `sheet` shows stays: it does itself, or it shares its
+    /// crop with another placement of the view on the sheet that does. (On other sheets a
+    /// shared crop follows, as it always has: a placement with its own is out of reach.)
+    pub(crate) fn crop_stays(&self, sheet: &Sheet, index: usize) -> bool {
+        let shared = |p: &drift_core::Viewport| p.framing.is_none();
+        self.view_stays(sheet, index)
+            || sheet
+                .viewports
+                .get(index)
+                .filter(|p| shared(p))
+                .is_some_and(|p| {
+                    let others = sheet.viewports.iter().enumerate();
+                    let mut others = others.filter(|(_, o)| o.view == p.view && shared(o));
+                    others.any(|(i, _)| self.view_stays(sheet, i))
+                })
+    }
+
+    /// Say why the crop of view `index` stays (see [`Self::crop_stays`]), if it does.
+    pub(crate) fn say_crop_stays(&mut self, id: SheetId, sheet: &Sheet, index: usize) -> bool {
+        if self.say_stays(id, &([index].into(), BTreeSet::new())) {
+            return true;
+        }
+        let stays = self.crop_stays(sheet, index);
+        if stays {
+            self.status_next =
+                Some("It shares its crop with a locked view on this sheet".to_owned());
+        }
+        stays
+    }
+
+    /// `to`, what view `index` of `sheet` (sheet `id`) is to be, with what a lock holds as it
+    /// is: its place, its title's, and at the same scale its crop. One of a group keeps its
+    /// place alone, and one that shares its crop with a locked one its crop alone.
+    pub(crate) fn kept_view(
+        &mut self,
+        id: SheetId,
+        sheet: &Sheet,
+        index: usize,
+        mut to: drift_core::PlacedView,
+    ) -> drift_core::PlacedView {
+        let doc = &self.drawing.editor.doc;
+        let Some(was) = doc.placed_views(sheet).get(index).cloned() else {
+            return to;
+        };
+        let given = to.clone();
+        let stays = self.view_stays(sheet, index);
+        let item = sheet.view_item(index);
+        let grouped = !stays && item.is_some_and(|i| sheet.group_of(i).is_some());
+        if stays || grouped {
+            to.frame.at = was.frame.at;
+        }
+        if stays {
+            to.caption.offset = was.caption.offset;
+            // (Letting go of its own crop would give it the view's.)
+            to.own |= was.own;
+        }
+        if self.crop_stays(sheet, index) {
+            if to.scale == was.scale {
+                (to.frame.size, to.center) = (was.frame.size, was.center);
+            }
+            // (Made round, an oblong detail is as wide as it is long.)
+            if to.is_round() && !was.is_round() && was.frame.size.x != was.frame.size.y {
+                to.detail.clone_from(&was.detail);
+                (to.frame.size, to.center) = (was.frame.size, was.center);
+            }
+        }
+        if to != given {
+            if grouped && to.frame.at != given.frame.at {
+                self.status_next = Some(GROUPED.to_owned());
+            } else {
+                self.say_crop_stays(id, sheet, index);
+            }
+        }
+        to
+    }
+
+    /// The words a locked note is to have again if it is emptied: the ones it had when it was
+    /// last picked.
+    pub(crate) fn remember_words(&mut self, id: SheetAnnotationId) {
+        let doc = &self.drawing.editor.doc;
+        let sheet = self.current_sheet();
+        if let Some(SheetAnnotation::Note { text, .. }) =
+            sheet.and_then(|s| doc.sheet_annotation(s, id))
+            && !text.trim().is_empty()
+        {
+            self.drawing.view.note_words = Some((id, text.clone()));
+        }
+    }
+
+    /// Give note `id` of `sheet`, left without any, its words again. `typed`: emptied by the
+    /// last step, which is taken back; else it is a step of its own.
+    pub(crate) fn give_words_back(&mut self, sheet: SheetId, id: SheetAnnotationId, typed: bool) {
+        let ed = &mut self.drawing.editor;
+        if typed {
+            ed.history.discard_last(1, &mut ed.doc);
+            ed.sync();
+        }
+        let Some(mut a) = ed.doc.sheet_annotation(sheet, id).cloned() else {
+            return;
+        };
+        let words = self.drawing.view.note_words.clone();
+        if let SheetAnnotation::Note { text, .. } = &mut a
+            && text.trim().is_empty()
+            && let Some((_, words)) = words.filter(|(of, _)| *of == id)
+        {
+            *text = words;
+            let _ = ed.set_sheet_annotation(sheet, id, a, "Sheet note");
+        }
     }
 
     /// Whether annotation `a` of `sheet` does.
@@ -156,6 +275,22 @@ impl DriftApp {
         let was = s.annotations.get(&id);
         let stays = doc.stays_on_sheet(s, SheetItem::Annotation(id));
         let moved = stays && was.is_some_and(|was| to.stay_where(was));
+        // (One of a group isn't moved by itself either; its size and leaders are its own.)
+        if !stays && s.group_of(SheetItem::Annotation(id)).is_some() {
+            let held = match (was, &mut to) {
+                (Some(SheetAnnotation::Note { at: was, .. }), SheetAnnotation::Note { at, .. }) => {
+                    std::mem::replace(at, *was) != *was
+                }
+                (Some(SheetAnnotation::Table(was)), SheetAnnotation::Table(t)) => {
+                    std::mem::replace(&mut t.at, was.at) != was.at
+                }
+                _ => false,
+            };
+            if held {
+                self.status_next = Some(GROUPED.to_owned());
+            }
+            return to;
+        }
         if moved {
             self.say_stays(sheet, &(BTreeSet::new(), [id].into()));
         }

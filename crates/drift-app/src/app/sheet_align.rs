@@ -259,7 +259,12 @@ impl DriftApp {
             .filter_map(|(a, was)| {
                 let by = shift_of(Item::Note(*a))
                     .or_else(|| {
-                        let through = note_views(sheet, was).filter(|_| !fast(Item::Note(*a)))?;
+                        // (A scale bar goes with its view, locked or not; no other does.)
+                        let item = drift_core::SheetItem::Annotation(*a);
+                        let bar = matches!(was, SheetAnnotation::Symbol { .. })
+                            && sheet.group_of(item).is_none();
+                        let through =
+                            note_views(sheet, was).filter(|_| bar || !fast(Item::Note(*a)))?;
                         let mut each = through.iter().map(|i| shift_of(Item::View(*i)));
                         let first = each.next()??;
                         each.all(|by| by.is_some_and(|by| !moves(&(by - first))))

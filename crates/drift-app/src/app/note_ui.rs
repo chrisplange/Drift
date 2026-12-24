@@ -1291,11 +1291,7 @@ impl DriftApp {
             && !edit.new
             && self.say_locked(sheet, &[id].into())
         {
-            if edit.merge {
-                let ed = &mut self.drawing.editor;
-                ed.history.discard_last(1, &mut ed.doc);
-                ed.sync();
-            }
+            self.give_words_back(sheet, id, edit.merge);
             return;
         }
         if words.trim().is_empty() && (edit.new || bare) {

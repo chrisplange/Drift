@@ -1081,23 +1081,8 @@ impl DriftApp {
         view: Option<(usize, PlacedView)>,
         typing: bool,
     ) {
-        // (A locked view keeps its place and, at the same scale, its size.)
-        let view = view.map(|(i, mut v)| {
-            let was = self.drawing.editor.doc.placed_views(&sheet).get(i).cloned();
-            if let Some(was) = was.filter(|_| self.view_stays(&sheet, i)) {
-                let same = v.scale == was.scale && v.own == was.own;
-                let to = ViewFrame {
-                    at: was.frame.at,
-                    size: if same { was.frame.size } else { v.frame.size },
-                };
-                if v.frame != to || v.caption.offset != was.caption.offset {
-                    v.frame = to;
-                    v.caption.offset = was.caption.offset;
-                    self.say_stays(id, &([i].into(), Default::default()));
-                }
-            }
-            (i, v)
-        });
+        // (A locked view keeps its place, and at the same scale its crop.)
+        let view = view.map(|(i, v)| (i, self.kept_view(id, &sheet, i, v)));
         let doc = &self.drawing.editor.doc;
         let view = view.filter(|(i, v)| doc.placed_views(&sheet).get(*i) != Some(v));
         if doc.sheet(id) == Some(&sheet) && view.is_none() {
@@ -2648,6 +2633,15 @@ impl DriftApp {
             return;
         };
         if fill {
+            // (It would leave what it is grouped with, or a locked one's crop, behind.)
+            let grouped = |i: drift_core::SheetItem| sheet.group_of(i).is_some();
+            if self.say_crop_stays(id, &sheet, index) {
+                return;
+            }
+            if sheet.view_item(index).is_some_and(grouped) {
+                self.status_next = Some(crate::app::sheet_groups::GROUPED.to_owned());
+                return;
+            }
             let area = drift_draft::sheet::drawing_area(&sheet);
             view.frame = ViewFrame {
                 at: area.center(),
@@ -2725,8 +2719,7 @@ impl DriftApp {
         let Some(sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
             return;
         };
-        if self.view_stays(&sheet, index) {
-            self.say_stays(id, &([index].into(), Default::default()));
+        if self.say_crop_stays(id, &sheet, index) {
             return;
         }
         let placed = self.drawing.editor.doc.placed_views(&sheet);
@@ -3852,6 +3845,10 @@ impl DriftApp {
                 // A locked one isn't moved, nor anything by it, nor its drawing slid.
                 if self.view_stays(sheet, index) {
                     self.say_stays(id, &([index].into(), Default::default()));
+                    return;
+                }
+                // Nor is a crop changed that a locked one shares.
+                if grip != ViewGrip::Move && self.say_crop_stays(id, sheet, index) {
                     return;
                 }
                 // A move of one of several picked views takes them all along.

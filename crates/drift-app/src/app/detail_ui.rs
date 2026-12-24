@@ -430,10 +430,8 @@ impl DriftApp {
         }
         // (The outline is the detail's crop: locked on this sheet, it stays. Not where it has a
         // crop of its own there, which the outline isn't.)
-        let locked = views
-            .iter()
-            .position(|v| v.id == c.view && !v.own)
-            .filter(|i| self.view_stays(sheet, *i));
+        let locked = (0..views.len())
+            .find(|i| views[*i].id == c.view && !views[*i].own && self.view_stays(sheet, *i));
         if started
             && grip != CalloutGrip::Label
             && let Some(i) = locked

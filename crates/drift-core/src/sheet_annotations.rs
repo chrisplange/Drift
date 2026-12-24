@@ -587,7 +587,13 @@ impl SheetAnnotation {
             }
             (SheetAnnotation::Table(t), SheetAnnotation::Table(had)) => {
                 t.at = had.at;
-                if t.columns.len() == had.columns.len() {
+                // (Put in another order, each column takes its own width along.)
+                let widths = |t: &crate::PaperTable| {
+                    let mut w: Vec<f64> = t.columns.iter().map(|c| c.width).collect();
+                    w.sort_by(f64::total_cmp);
+                    w
+                };
+                if t.columns.len() == had.columns.len() && widths(t) != widths(had) {
                     for (c, was) in t.columns.iter_mut().zip(&had.columns) {
                         c.width = was.width;
                     }

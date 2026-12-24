@@ -1,0 +1,33 @@
+use haecceity::{geom::{Curve,Surface},hlr,mesh};
+use std::{collections::BTreeMap,time::Instant};
+fn hwm()->u64{std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l|l.starts_with("VmHWM")).and_then(|l|l.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0)/1024}
+fn full(p:&str,do_hlr:bool){
+ let b=std::fs::read(p).unwrap(); let mb=b.len() as f64/1048576.; let t=Instant::now();
+ let part=match haecceity::step::read_step_owned(b){Ok(p)=>p,Err(e)=>{println!("REFUSED\tsize={mb:.2}MB rss={}MB {}",hwm(),e.to_string().chars().take(260).collect::<String>());return}};
+ let read=t.elapsed().as_secs_f64(); let rr=hwm();
+ let mut s:BTreeMap<String,usize>=BTreeMap::new(); let mut radii:BTreeMap<String,usize>=BTreeMap::new();
+ for f in &part.faces{let k=match &f.surface{Surface::Freeform{kind,..}=>format!("Free:{kind}"),Surface::Other{kind}=>format!("Other:{kind}"),o=>format!("{:?}",o.kind())};
+  if k.contains("ylinder"){let d=format!("{:?}",f.surface);if let Some(i)=d.find("radius: "){*radii.entry(d[i+8..].chars().take_while(|c|c.is_ascii_digit()||*c=='.').collect()).or_default()+=1}}
+  *s.entry(k).or_default()+=1}
+ let mut c:BTreeMap<&str,usize>=BTreeMap::new(); for e in &part.edges{*c.entry(match e.curve{Curve::Line{..}=>"Line",Curve::Circle{..}=>"Circle",Curve::Ellipse{..}=>"Ellipse",Curve::Nurbs(_)=>"Nurbs",#[allow(unreachable_patterns)] _=>"?"}).or_default()+=1}
+ let dg=part.bounds().diagonal(); let t=Instant::now(); let m=part.mesh(dg*1e-3,0.3); let mt=t.elapsed().as_secs_f64();
+ let bad=m.iter().filter(|x|x.is_err()).count(); let open:usize=mesh::open_edges(&m).iter().sum(); let tris:usize=m.iter().flatten().map(|x|x.triangles.len()).sum();
+ let ce=part.bounds().centre(); let mut v=0.; for f in m.iter().flatten(){for q in &f.triangles{let [a,b,c]=q.map(|i|{let p=f.points[i];[p[0]-ce[0],p[1]-ce[1],p[2]-ce[2]]});v+=(a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0]))/6.}}
+ let ev=part.volume_centroid().map(|x|x.0);
+ println!("OK\tsize={mb:.2}MB faces={} edges={} solids={} unresF={} unresE={} repairs={} read={read:.3}s mesh={mt:.3}s tris={tris} badmesh={bad} open={open} vol={v:.6} exact={ev:?} volerr={} rssread={rr}MB rss={}MB diag={dg:.6} unit={:?} S={s:?} C={c:?} R={}",part.faces.len(),part.edges.len(),part.solids.len(),part.unresolved_faces().len(),part.unresolved_edges().len(),part.input_repairs().len(),ev.map_or("na".into(),|e|format!("{:.2e}",(v-e).abs()/e.abs().max(1e-300))),hwm(),part.declared_length_unit(),if radii.len()<9{format!("{radii:?}")}else{format!("{} kinds",radii.len())});
+ if let Some(Err(e))=m.iter().find(|x|x.is_err()){println!("  meshrefusal {:?}",e)}
+ if do_hlr{for (n,to,up) in [("front",[0.,-1.,0.],[0.,0.,1.]),("iso",[1.,-1.,1.],[0.,0.,1.])]{let w=hlr::View::new(to,up).unwrap();let t=Instant::now();match hlr::project(&part,&w){Ok(r)=>println!("  HLR {n} {:.2}s pieces={}",t.elapsed().as_secs_f64(),r.len()),Err(e)=>println!("  HLR {n} ERR {:.2}s {}",t.elapsed().as_secs_f64(),e.to_string().chars().take(160).collect::<String>())}}}
+}
+fn fuzz(files:&[String],secs:f64,seed:u64){ let mut r=seed|1; let mut rnd=move||{r^=r<<13;r^=r>>7;r^=r<<17;r};
+ let src:Vec<Vec<u8>>=files.iter().map(|f|std::fs::read(f).unwrap()).collect(); let t0=Instant::now(); let(mut n,mut ok,mut pan,mut slow)=(0u64,0u64,0u64,0f64); let mut worst=String::new();
+ std::panic::set_hook(Box::new(|i|{eprintln!("PANIC {i}")}));
+ while t0.elapsed().as_secs_f64()<secs{ let k=rnd() as usize%src.len(); let mut b=src[k].clone(); let kind=rnd()%5; let len=b.len();
+  match kind{0=>b.truncate(rnd() as usize%len),1=>for _ in 0..1+rnd()%8{let i=rnd() as usize%len;b[i]=rnd() as u8},
+   2=>{let i=rnd() as usize%len;let j=(i+rnd() as usize%200).min(len);b.drain(i..j);},
+   3=>for _ in 0..1+rnd()%6{let i=rnd() as usize%len;if let Some(j)=b[i..].iter().position(|c|c.is_ascii_digit()){b[i+j]=b'0'+(rnd()%10) as u8}},
+   _=>{let i=rnd() as usize%len;if let Some(j)=b[i..].iter().position(|c|*c==b'#'){let mut e=i+j+1;while e<len&&b[e].is_ascii_digit(){e+=1}b.splice(i+j+1..e,(rnd()%900).to_string().bytes());}}}
+  let keep=b.clone(); let t=Instant::now(); let(tx,rx)=std::sync::mpsc::channel(); let h=std::thread::Builder::new().stack_size(1<<20).spawn(move||{let r=match haecceity::step::read_step(&b){Ok(p)=>{let _=tx.send(1);let d=p.bounds().diagonal();if d.is_finite()&&d>0.{let _=p.mesh(d*1e-2,0.5);}true},Err(_)=>false};let _=tx.send(2);r}).unwrap();
+  let mut stage="read"; loop{match rx.recv_timeout(std::time::Duration::from_secs(8)){Ok(1)=>stage="mesh",Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{println!("HANG over 8 s in {stage} from {} kind {kind}",files[k]);let _=std::fs::write(format!("/tmp/steptrial/hang-{seed}-{n}.stp"),&keep);println!("FUZZ seed={seed} n={n} stopped");std::process::exit(3)},_=>break}}
+  match h.join(){Ok(o)=>ok+=o as u64,Err(_)=>{pan+=1;let _=std::fs::write(format!("/tmp/steptrial/crash-{seed}-{n}.stp"),&keep);}} let d=t.elapsed().as_secs_f64(); if d>slow{slow=d;worst=files[k].clone();let _=std::fs::write(format!("/tmp/steptrial/slow-{seed}.stp"),&keep);} n+=1}
+ println!("FUZZ seed={seed} n={n} read_ok={ok} panics={pan} slowest={slow:.2}s from {worst}"); }
+fn main(){let a:Vec<String>=std::env::args().skip(1).collect(); match a[0].as_str(){"full"=>full(&a[1],false),"hlr"=>full(&a[1],true),"fuzz"=>fuzz(&a[3..],a[1].parse().unwrap(),a[2].parse().unwrap()),_=>panic!()}}

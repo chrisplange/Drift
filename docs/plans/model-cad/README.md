@@ -1,6 +1,6 @@
 # Plan: CAD import and better views from 3D models
 
-*Planned 2026-12-24 against `ae3e0a5c`. Nothing here is built. Extends
+*Planned 2026-12-24 against `ae3e0a5c`. T0 has been run: [results](T0-results.md). Nothing else is built. Extends
 [model-views-design.md](../../model-views-design.md).*
 
 **Goal.** Import STEP with its real planes, cylinders and curves, so views, sections and dimensions
@@ -14,6 +14,9 @@ This file is the plan. [`detail/`](detail) holds each full design and the review
 ## Decisions for the owner
 
 **Decided 2026-12-24:** 1 yes (T0 only, in a throwaway folder), 2 yes (M1–M4 wait), 3 whole. 4–6 are open.
+
+**T0 came back "no-go as it stands"**: `haecceity` reads well, but its mesher hangs on a drilled ball. The proposal is to keep it for
+reading and exact geometry and add C2b, Drift's own mesher. **C2 and C2b wait for the owner's yes to that**, which also settles decision 4.
 
 | # | Question | Recommendation | Needed before |
 |---|---|---|---|
@@ -34,7 +37,7 @@ the model file's name and hash, never its path.
 | Wave | PRs | Tier | You get |
 |---|---|---|---|
 | **1** | T0 STEP trial (no PR) · P1 groundwork, then P2 overlapping sections · P3 "export STEP" messages | gated | A go or no-go on STEP; correct hatches |
-| **2** | C1 exact types, then P4 intersection lines · C2 STEP reader | gated | Lines where parts cross |
+| **2** | C1 exact types, then P4 intersection lines · C2 STEP reader, then C2b meshing its faces | gated | Lines where parts cross |
 | **3** | C3 exact outlines, C4 hidden lines (**second go/no-go**), C5 exact sections | gated | Exact drawing, not yet reachable |
 | **4** | C6a views drawn in the background, then C6b STEP on the desktop | gated | **STEP import** |
 | **5** | U1 matching, U2 records, U3a and U3b apply, U4 command, U5 notice | mixed | Dimensions survive a changed file |
@@ -57,7 +60,7 @@ the model file's name and hash, never its path.
 
 ## Wave 1
 
-### T0. STEP trial (experiment, nothing merged)
+### T0. STEP trial (experiment, nothing merged): **done**, see [T0-results.md](T0-results.md)
 Needs decision 1. Run `haecceity` 0.7.3 (default features off), `step-io` 0.4.0 and `cadmpeg-codec-step`,
 native and wasm32. `haecceity` uses `step-io` to parse, so only `cadmpeg` is an independent
 fallback. Start from `prototypes/step-trial-harness.patch`; `detail/cad-r-kernels.md` and
@@ -128,12 +131,22 @@ STL files don't change; wasm time is measured before the limit is fixed.
 ### C2. STEP reader crate, `drift-cad`
 After a "go". One adapter file names the library, pinned with `=`. Not reachable from the app yet. List the crate as gated in `tiers.txt`, and run `scripts/notices.py`.
 - Compare each part's unit with the file's. Correct the part, or refuse the file: **a silent wrong size is a failure.**
-- Recover tori from splines, and lines, circles and ellipses from spline edges. Class edges as sharp, smooth, seam or open.
+- Raise Drift's `rust-version` (the library needs more than 1.92; T0 used 1.97).
+- `declared_length_unit()` is `None` for both mixed and missing units: look at each part's to tell them apart.
+- Keep loose faces outside a solid apart: they draw, but hide nothing.
+- Recover planes, cylinders, cones, spheres and tori from splines in Drift's own code (the library's recovery missed all 70 in `as1-oc-214`), and lines, circles and ellipses from spline edges. Class edges as sharp, smooth, seam or open.
 - A STEP file holding only a mesh gets a clear message; reading those is later work.
 
 *Done when:* `as1_pair_agree`; `inch_metre_mm_same_size`; `mixed_units_right_or_refused`; `no_unit_asks`; 100 copies hold one part's
 geometry; a mirrored part is right or reported; each kind of bad entity from T0 has a test and is never dropped silently; hostile files
 return errors on a 1 MB stack.
+
+### C2b. Mesh the faces of exact models
+Added after T0. In `drift-io`, from the `Brep` types, with no use of `haecceity`'s mesher. Plane, cylinder, cone, sphere and torus with any number of holes, and
+trimmed spline faces. Neighbours share the points on their common edge. Every loop has a work limit, so a face can fail but never hang.
+
+*Done when:* a ball with one hole, two and three meshes; each solid's volume in the corpus is within 0.1% of the exact one; every face in the 12 MB and 15 MB
+assemblies meshes or is named; meshing the 12 MB one takes under 3 s native; solids that are closed in the file have closed meshes; 100,000 damaged inputs give no panic or hang.
 
 ## Wave 3
 
@@ -216,13 +229,13 @@ Cavity shading: its review found that it shades outside edges and background on 
 helper program and native SolidWorks or Fusion files.
 
 ## What hasn't been tested
-- No STEP library has been built or run. Every claim about them comes from reading their source.
+- Mirrored parts and voids in STEP files, and `cadmpeg`'s geometry. T0 lists what it covered.
 - Exact hidden lines were prototyped only on separate, simple solids.
 - The STEP test files hold few assemblies, and no offset surfaces or voids.
 
 ## Starting a wave
-> ultracode. Build wave 1 of `docs/plans/model-cad/README.md` (on branch `claude/laughing-lovelace-jo160t` if it isn't on main yet). My decisions: 1 yes, 2 yes, 3 whole. First open
+> ultracode. Build wave 1 of `docs/plans/model-cad/README.md` (on branch `claude/laughing-lovelace-jo160t` if it isn't on main yet). My decisions: 2 yes, 3 whole. T0 is done. First open
 > one issue per item with its "Done when". Give each PR its own worktree from `origin/main`, an implementer and a separate reviewer who tries
-> to break it. Open the PRs, don't merge. Run T0 in a throwaway folder and post its numbers on its issue. Stop at the end of the wave.
+> to break it. Open the PRs, don't merge. Stop at the end of the wave.
 
 For later waves, change the number and add any decisions they need. Waves 3 and 4 stop if C4 is a no-go.

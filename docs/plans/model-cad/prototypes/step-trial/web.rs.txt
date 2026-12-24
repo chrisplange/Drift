@@ -1,0 +1,4 @@
+#[unsafe(no_mangle)] pub extern "C" fn buf(n:usize)->*mut u8{let mut v=Vec::<u8>::with_capacity(n);let p=v.as_mut_ptr();std::mem::forget(v);p}
+/// read and mesh: faces, or -1 if refused; tris in OUT
+#[unsafe(no_mangle)] pub static mut OUT:[f64;3]=[0.;3];
+#[unsafe(no_mangle)] pub extern "C" fn go(p:*mut u8,n:usize)->i32{let b=unsafe{Vec::from_raw_parts(p,n,n)};match haecceity::step::read_step_owned(b){Ok(q)=>{let d=q.bounds().diagonal();let m=q.mesh(d*1e-3,0.3);unsafe{OUT=[m.iter().flatten().map(|x|x.triangles.len()).sum::<usize>() as f64,m.iter().filter(|x|x.is_err()).count() as f64,d]};q.faces.len() as i32}Err(_)=>-1}}

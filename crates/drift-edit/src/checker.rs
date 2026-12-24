@@ -411,6 +411,7 @@ impl Editor {
             return false;
         }
         self.follow_fills();
+        self.settle_array_fills();
         let tx = self.doc.commit("Fix sketch");
         if merge {
             self.history.merge_into_last(tx);

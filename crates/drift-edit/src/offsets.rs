@@ -278,6 +278,7 @@ impl Editor {
             return false;
         }
         self.index.update(&self.doc);
+        self.follow_arrays_live();
         true
     }
 

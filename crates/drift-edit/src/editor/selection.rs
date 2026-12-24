@@ -64,6 +64,8 @@ impl Editor {
         {
             return;
         }
+        // (Before the picks are taken.)
+        let arrays = self.selected_arrays();
         self.doc.begin();
         for id in std::mem::take(&mut self.selected_texts) {
             self.doc.remove_text(id);
@@ -88,12 +90,15 @@ impl Editor {
         }
         self.selected_annotation = None;
         self.annotation_picks.clear();
-        // (An array's copy keeps the source's fill, unless the array goes.)
-        let arrays = self.selected_arrays();
-        let owners = self.doc.has_arrays().then(|| self.wall_owners());
+        // (An array's copy keeps the source's fill, unless the array goes, or that fill does.)
+        let kept: BTreeSet<drift_core::FillId> = (self.doc.arrays())
+            .filter(|(id, _)| !arrays.contains(id))
+            .flat_map(|(_, a)| &a.made.fills)
+            .filter(|((_, of), _)| !self.selected_fills.contains(of))
+            .map(|(_, made)| *made)
+            .collect();
         for id in std::mem::take(&mut self.selected_fills) {
-            let of = owners.as_ref().and_then(|o| o.array_fills.get(&id));
-            if of.is_some_and(|a| !arrays.contains(a)) {
+            if kept.contains(&id) {
                 self.out.notice = Some(crate::arrays::FOLLOWS.into());
             } else {
                 self.doc.remove_fill(id);

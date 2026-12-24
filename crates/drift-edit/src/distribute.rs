@@ -511,7 +511,10 @@ impl Editor {
     fn move_objects(&mut self, objects: &[Object], shifts: &[f64], axis: Axis) -> Option<usize> {
         let arrays: Vec<_> = objects
             .iter()
-            .map(|o| self.arrays_moving_with(&o.ids, &o.instances, &self.selection))
+            .map(|o| {
+                let picked = (&self.selection, &self.selected_instances);
+                self.arrays_moving_with(&o.ids, &o.instances, picked.0, picked.1, true)
+            })
             .collect();
         let missed = self.pull_objects(objects, shifts, axis);
         for (arrays, shift) in arrays.iter().zip(shifts) {

@@ -626,8 +626,11 @@ impl Editor {
     fn make_move(&mut self, plan: &Plan) -> bool {
         let shift = plan.to - plan.from;
         let dragged: Vec<Param> = plan.points.iter().copied().flat_map(Param::point).collect();
-        let none = BTreeSet::new();
-        let arrays = self.arrays_moving_with(&plan.ids, &plan.instances, &none);
+        let going = |ed: &Self, instances: &[(InstanceId, Instance)]| {
+            let (curves, blocks) = (BTreeSet::new(), BTreeSet::new());
+            ed.arrays_moving_with(&plan.ids, instances, &curves, &blocks, true)
+        };
+        let arrays = going(self, &plan.instances);
         if shift != DVec2::ZERO {
             self.drag(&plan.ids, shift, &dragged);
         }
@@ -647,7 +650,7 @@ impl Editor {
         self.move_instances(&plan.instances, shift);
         self.place_arrays(&arrays, ArrayMotion::Move(shift));
         // (As they are now, for the turn.)
-        let arrays = self.arrays_moving_with(&plan.ids, &shifted, &none);
+        let arrays = going(self, &shifted);
         let (pivot, degrees) = (plan.to, plan.degrees);
         self.rotate_instances(&shifted, pivot, degrees);
         if degrees == 0.0 || plan.ids.is_empty() {

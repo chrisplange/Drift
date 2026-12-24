@@ -2753,6 +2753,24 @@ fn an_arrays_copies_are_not_changed_alone() {
         l => panic!("{l:?}"),
     };
     assert_eq!(center, 55.0);
+    // With something else, that goes, and the copies are said to stay.
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let c = ed.doc.add_point(drift_core::DVec2::new(0.0, 90.0));
+    let d = ed.doc.add_point(drift_core::DVec2::new(10.0, 90.0));
+    let other = ed.doc.add_line(c, d).unwrap().to_string();
+    ed.commit("Line");
+    let mixed = json!({ "op": "move", "ids": [other, copies[0]], "by": [0, 5] });
+    let out = ok(&mut s, "transform", mixed);
+    assert_eq!(
+        (&out["ids"], &out["left"]),
+        (&json!([other]), &json!([copies[0]]))
+    );
+    // A source goes with its copies, however many are named.
+    let ids = json!({ "ids": [line.to_string(), copies[0]] });
+    ok(&mut s, "delete", ids);
+    assert!(!s.editor.doc.has_arrays());
+    s.editor.undo();
     ok(&mut s, "delete", json!({ "ids": copies }));
     assert!(!s.editor.doc.has_arrays());
 }

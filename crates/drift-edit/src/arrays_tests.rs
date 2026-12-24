@@ -34,6 +34,10 @@ fn row(count: f64, spacing: f64) -> ArrayLayout {
     }
 }
 
+fn row_of_one() -> ArrayLayout {
+    row(1.0, 20.0)
+}
+
 fn ring(count: f64, x: f64, y: f64) -> ArrayLayout {
     ArrayLayout::Circular {
         center: [x.into(), y.into()],
@@ -1038,6 +1042,9 @@ fn a_row_sized_another_way_is_the_same_row() {
     let id = array(&mut ed, &ids, row);
     let filled = ed.array_sized_by(ed.doc.array(id).unwrap(), Fill).unwrap();
     assert_eq!(filled.amounts()[1].expr.as_deref(), Some("W"));
+    // One place fills no length.
+    set_layout(&mut ed, id, row_of_one());
+    assert!(ed.array_sized_by(ed.doc.array(id).unwrap(), Fill).is_err());
 }
 
 #[test]
@@ -1110,4 +1117,190 @@ fn a_copys_point_is_rooted_in_the_source() {
     let point = drift_core::LinkSource::Point(*made.points.values().next().unwrap());
     let roots = drift_geom::links::source_roots(&ed.doc, &point);
     assert!(ids.iter().all(|c| roots.contains(c)));
+}
+
+/// In an open group each thing goes by itself: the source moved or turned leaves the center.
+#[test]
+fn in_an_open_group_the_source_goes_alone() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, ring(4.0, 50.0, 0.0));
+    ed.selection.extend(ids.iter().copied());
+    let g = ed.make_group().unwrap();
+    ed.open_group = Some(g);
+    let mut alone = |edit: &dyn Fn(&mut Editor)| {
+        ed.selection = ids.iter().copied().collect();
+        edit(&mut ed);
+        assert_eq!(ring_center(&ed, id), v(50.0, 0.0));
+        assert!(up_to_date(&ed));
+    };
+    alone(&|ed| move_by(ed, &[v(20.0, 5.0)]));
+    alone(&|ed| assert_eq!(ed.nudge(v(20.0, 5.0)), Some(true)));
+    alone(&|ed| turn_by(ed, v(0.0, 0.0), 90.0));
+}
+
+/// Deleted with what they follow, copies and their fills go without a word.
+#[test]
+fn deleting_an_array_or_every_fill_says_nothing() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let fill = ed.add_fill_at(v(5.0, 5.0)).unwrap();
+    let (k, _) = hole(&mut ed, v(30.0, 5.0));
+    ed.selection = [k].into();
+    let copy = ed.make_block("Hole").unwrap();
+    let draft = ed.array_draft(&ids, &[copy], row(3.0, 50.0), ArrayBase::default());
+    let id = ed.make_array(draft).unwrap();
+    let fills = |ed: &Editor| ed.doc.fills().map(|(f, _)| f).collect();
+    // Every fill, the source's too.
+    ed.selection.clear();
+    ed.selected_instances.clear();
+    ed.selected_fills = fills(&ed);
+    ed.out.notice = None;
+    ed.delete_selection();
+    assert_eq!((ed.doc.fills().count(), ed.out.notice.clone()), (0, None));
+    ed.undo();
+    // The array by its copies, their fills picked with them.
+    let made = ed.doc.array(id).unwrap().made.clone();
+    ed.selection = made.curves.values().copied().collect();
+    ed.selected_instances = made.blocks.values().copied().collect();
+    ed.selected_fills = made.fills.values().copied().collect();
+    ed.delete_selection();
+    assert!(!ed.doc.has_arrays());
+    assert_eq!(ed.out.notice, None);
+    assert_eq!(ed.doc.fills().map(|(f, _)| f).collect::<Vec<_>>(), [fill]);
+}
+
+/// Copies are drawn where their source is: bringing it forward takes them, what is by itself
+/// passes them, and they aren't brought forward alone.
+#[test]
+fn a_source_and_its_copies_are_stacked_as_one() {
+    use crate::stack::Arrange;
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let fill = ed.add_fill_at(v(5.0, 5.0)).unwrap();
+    let id = array(&mut ed, &ids, row(4.0, 50.0));
+    let made = ed.doc.array(id).unwrap().made.clone();
+    ed.doc.begin();
+    let ps = [v(-5.0, -5.0), v(200.0, -5.0), v(200.0, 20.0), v(-5.0, 20.0)];
+    let ps = ps.map(|p| ed.doc.add_point(p));
+    for i in 0..4 {
+        ed.doc.add_line(ps[i], ps[(i + 1) % 4]).unwrap();
+    }
+    ed.commit("Round");
+    let other = ed.add_fill_at(v(30.0, 15.0)).unwrap();
+    ed.selection.clear();
+    ed.out.notice = None;
+    let order = |ed: &Editor, f| ed.doc.fill(f).unwrap().order;
+    let mut stacked = |pick, how, source_on_top: bool| {
+        ed.selected_fills = [pick].into();
+        assert!(ed.arrange(how));
+        for f in made.fills.values().chain([&fill]) {
+            assert_eq!(order(&ed, *f) > order(&ed, other), source_on_top);
+        }
+        assert_eq!(ed.out.notice, None);
+        assert!(up_to_date(&ed));
+    };
+    stacked(fill, Arrange::ToFront, true);
+    stacked(other, Arrange::ToFront, false);
+    stacked(other, Arrange::ToBack, true);
+    ed.selected_fills = made.fills.values().copied().collect();
+    assert!(!ed.arrange(Arrange::ToBack));
+    assert_eq!(ed.out.notice.as_deref(), Some(crate::arrays::FOLLOWS));
+}
+
+#[test]
+fn copies_follow_a_fillet_or_an_offset_as_it_is_dragged() {
+    let mut ed = Editor::default();
+    let mut ids = square(&mut ed);
+    let corner = ed.doc.get(ids[2]).unwrap().kind.points().next().unwrap();
+    ids.push(ed.fillet(corner, 2.0).unwrap());
+    let x = ed.offset(ids[0], 2.0, v(5.0, -5.0)).unwrap();
+    let all: Vec<EntityId> = ids.iter().copied().chain(ed.offset_curves(x)).collect();
+    let id = array(&mut ed, &all, row(3.0, 50.0));
+    let live = |ed: &Editor| {
+        let mut doc = ed.doc.clone();
+        let r = drift_geom::arrays::regenerate(&mut doc);
+        (r.rebuilt, r.created) == (0, 0)
+    };
+    ed.doc.begin();
+    assert!(ed.drag_fillet(ids[4], 4.0));
+    assert!(live(&ed), "fillet");
+    assert!(ed.drag_offset_distance(x, 6.0));
+    assert!(live(&ed), "offset");
+    assert!(ed.commit("Drag"));
+    assert!(ed.doc.array(id).is_some());
+}
+
+/// A shape's copies are whole shapes at once: rounding its tip makes room for more, and the
+/// new ones have the arc too.
+#[test]
+fn a_rounded_shapes_new_copies_are_whole_shapes() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let ps = [v(0.0, 0.0), v(20.0, 0.0), v(0.0, 10.0)].map(|p| ed.doc.add_point(p));
+    let ids = [0, 1, 2].map(|i| ed.doc.add_line(ps[i], ps[(i + 1) % 3]).unwrap());
+    let path = drift_core::Path {
+        curves: ids.to_vec(),
+        closed: true,
+    };
+    ed.doc.add_path(path).unwrap();
+    ed.commit("Triangle");
+    // (With no fill, whose following would put it right.)
+    let fill = ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: Sizing::Fill {
+            most: 1.0.into(),
+            length: 200.0.into(),
+        },
+        clear: true,
+    };
+    let id = array(&mut ed, &ids, fill);
+    let before = starts(&ed, id).len();
+    one_step(&mut ed, |ed| {
+        ed.fillet(ps[1], 2.0).unwrap();
+    });
+    let a = ed.doc.array(id).unwrap();
+    assert!(starts(&ed, id).len() > before, "more fit");
+    assert_eq!(a.made.paths.len(), starts(&ed, id).len());
+    for p in a.made.paths.values() {
+        assert_eq!(ed.doc.path(*p).unwrap().curves.len(), 4);
+    }
+    assert!(up_to_date(&ed));
+}
+
+/// On a big drawing the fills follow after the edit, in its step: the copies' with them.
+#[test]
+fn copies_fills_settle_when_the_fills_follow_later() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.add_fill_at(v(5.0, 2.0)).unwrap();
+    array(&mut ed, &ids, row(3.0, 50.0));
+    ed.selection.clear();
+    ed.doc.begin();
+    let (a, b) = (
+        ed.doc.add_point(v(-5.0, 5.0)),
+        ed.doc.add_point(v(15.0, 5.0)),
+    );
+    ed.doc.add_line(a, b).unwrap();
+    // (And a cell between crossing lines, whose fill is of an area, no shape's: they wait only
+    // for such.)
+    for (a, b) in [
+        (v(0.0, 105.0), v(30.0, 105.0)),
+        (v(0.0, 115.0), v(30.0, 115.0)),
+        (v(10.0, 100.0), v(10.0, 120.0)),
+        (v(20.0, 100.0), v(20.0, 120.0)),
+    ] {
+        let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        ed.doc.add_line(a, b).unwrap();
+    }
+    ed.commit("Lines");
+    ed.add_fill_at(v(15.0, 110.0)).unwrap();
+    ed.areas.defer = Some(true);
+    let steps = ed.history.undo_depth();
+    ed.trim_at(ids[1], v(10.0, 8.0)).unwrap();
+    assert!(ed.areas.pending.is_some(), "deferred");
+    ed.settle_areas();
+    assert_eq!(ed.history.undo_depth(), steps + 1);
+    assert_eq!(ed.doc.fills().count(), 2);
+    assert!(up_to_date(&ed));
 }

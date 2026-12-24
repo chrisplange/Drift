@@ -418,8 +418,22 @@ impl Editor {
     /// Move the picked fills and shapes in their layers' stacks (one undo step). Returns
     /// whether anything moved.
     pub fn arrange(&mut self, how: Arrange) -> bool {
-        let picked = self.arranged();
+        let mut picked = self.arranged();
+        // An array's copies are drawn where their source is: they are none of what is stacked.
+        let owners = self.doc.has_arrays().then(|| self.wall_owners());
+        let copied = |u: &Unit| {
+            owners.as_ref().is_some_and(|o| match u {
+                Unit::Fill(f) => o.array_fills.contains_key(f),
+                Unit::Curve(c) => o.array(*c).is_some(),
+                _ => false,
+            })
+        };
+        let any = !picked.is_empty();
+        picked.retain(|u| !copied(u));
         if picked.is_empty() {
+            if any {
+                self.out.notice = Some(crate::arrays::FOLLOWS.into());
+            }
             return false;
         }
         let shapes = self.fill_shapes();
@@ -465,6 +479,7 @@ impl Editor {
             if !list.iter().any(|(u, ..)| picked.contains(u)) {
                 continue;
             }
+            list.retain(|(u, ..)| !copied(u));
             list.sort_by_key(|(u, o, _)| u.key(*o));
             let moved = restack(list, &picked, how);
             if moved

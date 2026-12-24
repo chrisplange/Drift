@@ -48,8 +48,9 @@ fn arrays_among(
     ids: &[EntityId],
 ) -> Vec<drift_edit::arrays::MovingArray> {
     let picked = std::mem::replace(&mut ed.selection, ids.iter().copied().collect());
+    let blocks = std::mem::take(&mut ed.selected_instances);
     let arrays = ed.arrays_moving(ids, &[]);
-    ed.selection = picked;
+    (ed.selection, ed.selected_instances) = (picked, blocks);
     arrays
 }
 
@@ -117,6 +118,21 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
         ids
     };
     let mut result = json!({ "op": op, "ids": ids_json(&ids) });
+    // (Copies of an array whose source isn't among them stay: they aren't said to have gone.)
+    let left: Vec<EntityId> = (ids.iter().copied())
+        .filter(|id| {
+            let array = s.editor.array_of(*id).and_then(|a| s.editor.doc.array(a));
+            array.is_some_and(|a| !a.source.iter().all(|c| ids.contains(c)))
+        })
+        .collect();
+    if matches!(op, "move" | "rotate" | "scale") && !left.is_empty() && left.len() < ids.len() {
+        let gone: Vec<EntityId> = (ids.iter().copied())
+            .filter(|i| !left.contains(i))
+            .collect();
+        result["ids"] = ids_json(&gone);
+        result["left"] = ids_json(&left);
+        result["note"] = json!("an array's copies follow their source: move the source");
+    }
     match op {
         "move" => shift(s, &ids, args::vec2_at(a, "by")?)?,
         "rotate" => {
@@ -429,7 +445,14 @@ pub(super) fn delete(s: &mut Session, a: &Value) -> Res {
                     .any(|x| matches!(x, AnyId::Instance(i) if i == b))
             }))
             .collect();
-        let whole = copies.iter().all(|c| *c);
+        let source = (array.source.iter())
+            .all(|c| ids.iter().any(|x| matches!(x, AnyId::Entity(e) if e == c)))
+            && (array.blocks.iter()).all(|b| {
+                ids.iter()
+                    .any(|x| matches!(x, AnyId::Instance(i) if i == b))
+            });
+        // (With its source, an array goes whole.)
+        let whole = source || copies.iter().all(|c| *c);
         let fill =
             |x: &AnyId| matches!(x, AnyId::Fill(f) if array.made.fills.values().any(|m| m == f));
         if !whole && (copies.contains(&true) || ids.iter().any(fill)) {

@@ -712,6 +712,7 @@ impl Editor {
             self.refresh_driven();
         }
         self.follow_paths();
+        self.settle_array_paths();
         // Whatever the edit, it doesn't change what is on a locked layer: a fillet resized, a
         // corner rounded or points welded take a locked line's end with them, which the solve
         // above has no way to know (it pins locked geometry where it finds it), and so does a
@@ -734,6 +735,7 @@ impl Editor {
         let followed = self.follow_links();
         if followed.changed {
             self.follow_paths();
+            self.settle_array_paths();
         }
         let took_locked =
             followed.changed && !self.importing && self.doc.locked_moved_in_transaction().is_some();

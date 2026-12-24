@@ -597,3 +597,33 @@ fn a_grouped_array_aligns_whole() {
         );
     }
 }
+
+/// A block copy arrayed is aligned by itself: that its copies happen to be picked says
+/// nothing (#874).
+#[test]
+fn an_arrayed_block_copy_aligns_alone() {
+    use drift_core::{ArrayBase, ArrayLayout};
+    let mut ed = Editor::default();
+    let stays = line(&mut ed, v(0.0, 200.0), v(100.0, 200.0));
+    ed.selection = rect(&mut ed, v(0.0, 0.0), v(10.0, 10.0), false)
+        .into_iter()
+        .collect();
+    let desk = ed.make_block("Desk").unwrap();
+    ed.selection.clear();
+    let ring = ArrayLayout::Circular {
+        center: [50.0.into(), 0.0.into()],
+        count: 4.0.into(),
+        angle: 360.0.into(),
+    };
+    let draft = ed.array_draft(&[], &[desk], ring.clone(), ArrayBase::default());
+    let id = ed.make_array(draft).unwrap();
+    assert_eq!(ed.selected_instances.len(), 3);
+    let Some(Shape::Line { a, b }) = ed.doc.instance_items(desk).first().map(|i| i.shape) else {
+        panic!("a side")
+    };
+    let of = Source::Copy(desk);
+    let on = edge(&ed, stays);
+    ed.align(&on, &Edge { a, b, of }, FLUSH).unwrap();
+    assert!(ed.doc.instance(desk).unwrap().at.y > 100.0);
+    assert_eq!(ed.doc.array(id).unwrap().layout, ring);
+}

@@ -392,16 +392,25 @@ impl Editor {
         ids: &[EntityId],
         instances: &[(InstanceId, drift_core::Instance)],
     ) -> Vec<MovingArray> {
-        self.arrays_moving_with(ids, instances, &self.selection)
+        self.arrays_moving_with(
+            ids,
+            instances,
+            &self.selection,
+            &self.selected_instances,
+            false,
+        )
     }
 
-    /// [`arrays_moving`](Self::arrays_moving), with what goes by its groups (Align,
-    /// Distribute): the copies go along when `with`, or a group of what moves, holds them.
+    /// [`arrays_moving`](Self::arrays_moving) when the copies `curves` and `blocks` go along,
+    /// and with `by_group` (Align, Distribute, which move a group by one of its members) those
+    /// in a closed group with what moves.
     pub(crate) fn arrays_moving_with(
         &self,
         ids: &[EntityId],
         instances: &[(InstanceId, drift_core::Instance)],
-        with: &BTreeSet<EntityId>,
+        curves: &BTreeSet<EntityId>,
+        blocks: &BTreeSet<InstanceId>,
+        by_group: bool,
     ) -> Vec<MovingArray> {
         if !self.doc.has_arrays() {
             return Vec::new();
@@ -413,7 +422,12 @@ impl Editor {
                 || (self.offset_of(*c).and_then(|x| self.doc.offset(x)))
                     .is_some_and(|o| o.source.iter().all(|c| ids.contains(c)))
         };
-        let groups: BTreeSet<_> = ids.iter().filter_map(|c| self.doc.group_of(*c)).collect();
+        let mut groups: BTreeSet<_> = BTreeSet::new();
+        if by_group {
+            groups.extend(ids.iter().filter_map(|c| self.doc.group_of(*c)));
+            // (What is in the group being edited goes by itself.)
+            groups.retain(|g| self.open_group != Some(*g) && self.edit_group() != Some(*g));
+        }
         let grouped = |c: &EntityId| self.doc.group_of(*c).is_some_and(|g| groups.contains(&g));
         self.doc
             .arrays()
@@ -424,8 +438,8 @@ impl Editor {
                         .made
                         .curves
                         .values()
-                        .any(|c| with.contains(c) || grouped(c))
-                        || (a.made.blocks.values()).any(|i| self.selected_instances.contains(i)))
+                        .any(|c| curves.contains(c) || grouped(c))
+                        || (a.made.blocks.values()).any(|i| blocks.contains(i)))
             })
             .filter_map(|(id, a)| {
                 let points = self.doc.defining_points(a.source.iter().copied());
@@ -547,6 +561,28 @@ impl Editor {
         if self.doc.revision() != before {
             self.index
                 .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());
+        }
+    }
+
+    /// After the paths have followed an edit: those of the copies are the source's as they are
+    /// now (a shape's, with the arc of a corner just rounded), before the fills follow them.
+    pub(crate) fn settle_array_paths(&mut self) {
+        if !self.doc.has_arrays() || !self.doc.in_transaction() {
+            return;
+        }
+        let (_, touched) = self.doc.walls_and_paths_touched_in_transaction();
+        let which: BTreeSet<ArrayId> =
+            self.doc
+                .arrays()
+                .filter(|(_, a)| {
+                    touched.iter().filter_map(|p| self.doc.path(*p)).any(|p| {
+                        !p.curves.is_empty() && p.curves.iter().all(|c| a.source.contains(c))
+                    })
+                })
+                .map(|(id, _)| id)
+                .collect();
+        if !which.is_empty() {
+            drift_geom::arrays::regenerate_some(&mut self.doc, &which);
         }
     }
 
@@ -786,6 +822,9 @@ impl Editor {
         else {
             return Ok(a.layout.clone());
         };
+        if by == RowBy::Fill && steps.count < 2 {
+            return Err("a length to fill takes two or more: raise the count first".into());
+        }
         let along = drift_core::blocks::exact_rotor(direction.value);
         let forwards = step.dot(along) > 0.0;
         // (One that runs backwards by its spacing is turned round, for a length to be along.)

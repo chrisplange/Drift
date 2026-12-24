@@ -627,8 +627,9 @@ struct TransactionMoves<'a> {
     ed: &'a Editor,
     /// Everything the transaction touched.
     touched: Vec<EntityId>,
-    /// How far each touched point moved (None: new).
-    points: HashMap<EntityId, Option<DVec2>>,
+    /// How far each touched point moved (None: new), once anything asks for one that isn't
+    /// told by `everything` ([`point_moved`](Self::point_moved)).
+    points: std::cell::OnceCell<HashMap<EntityId, Option<DVec2>>>,
     /// How far everything touched moved, if it all moved as one (and not by nothing): then
     /// nothing touched moved otherwise.
     common: Option<DVec2>,
@@ -640,8 +641,6 @@ struct TransactionMoves<'a> {
 impl<'a> TransactionMoves<'a> {
     fn of(ed: &'a Editor) -> Self {
         let touched = ed.doc.entities_touched_in_transaction();
-        // How far each touched point moved (None: new).
-        let mut points: HashMap<EntityId, Option<DVec2>> = HashMap::new();
         // Whether everything touched moved as one (`common`, to well within rounding): every
         // touched point by it, every touched curve unchanged with all its points touched.
         // Then nothing touched moved otherwise.
@@ -649,13 +648,7 @@ impl<'a> TransactionMoves<'a> {
         let mut as_one = true;
         let mut moved_points = 0;
         for &e in &touched {
-            if let Ok(now) = ed.doc.point(e) {
-                let was = match ed.doc.entity_before_transaction(e).map(|e| e.kind) {
-                    Some(drift_core::EntityKind::Point(p)) => Some(p),
-                    _ => None,
-                };
-                let d = was.map(|was| now - was);
-                points.insert(e, d);
+            if let Some(d) = Self::looked_up(ed, e) {
                 moved_points += 1;
                 match (d, common) {
                     (None, _) => as_one = false,
@@ -687,15 +680,45 @@ impl<'a> TransactionMoves<'a> {
                 || ed.doc.iter().all(|(id, e)| {
                     e.kind.is_point()
                         || ed.index.shape(id).is_none()
-                        || e.kind.points().all(|p| points.contains_key(&p))
+                        || e.kind.points().all(|p| ed.doc.touched_in_transaction(p))
                 }));
         Self {
             ed,
             touched,
-            points,
+            points: Default::default(),
             common,
             everything,
         }
+    }
+
+    /// How far touched point `p` moved (None: new), as the drawing tells it. None: no point.
+    fn looked_up(ed: &Editor, p: EntityId) -> Option<Option<DVec2>> {
+        let now = ed.doc.point(p).ok()?;
+        let was = match ed.doc.entity_before_transaction(p).map(|e| e.kind) {
+            Some(drift_core::EntityKind::Point(was)) => Some(was),
+            _ => None,
+        };
+        Some(was.map(|was| now - was))
+    }
+
+    /// How far point `p` moved (None: new). None: the transaction didn't touch it.
+    fn point_moved(&self, p: EntityId) -> Option<Option<DVec2>> {
+        // (When everything moved as one only the fills' own curves are asked about: a list of
+        // every point of a big drawing would be made each frame for a few of them, #253.)
+        if self.everything {
+            return (self.ed.doc.touched_in_transaction(p))
+                .then(|| Self::looked_up(self.ed, p))
+                .flatten();
+        }
+        self.points
+            .get_or_init(|| {
+                self.touched
+                    .iter()
+                    .filter_map(|&e| Some((e, Self::looked_up(self.ed, e)?)))
+                    .collect()
+            })
+            .get(&p)
+            .copied()
     }
 
     /// How far an entity moved as one: its points all by the same offset, nothing else of
@@ -704,7 +727,7 @@ impl<'a> TransactionMoves<'a> {
         let doc = &self.ed.doc;
         let entity = doc.get(e)?;
         if entity.kind.is_point() {
-            return self.points.get(&e).copied().unwrap_or(Some(DVec2::ZERO));
+            return self.point_moved(e).unwrap_or(Some(DVec2::ZERO));
         }
         if doc.touched_in_transaction(e)
             && doc.entity_before_transaction(e).map(|b| b.kind) != Some(entity.kind)
@@ -713,7 +736,7 @@ impl<'a> TransactionMoves<'a> {
         }
         let mut offset = None;
         for p in entity.kind.points() {
-            let d = self.points.get(&p).copied().unwrap_or(Some(DVec2::ZERO))?;
+            let d = self.point_moved(p).unwrap_or(Some(DVec2::ZERO))?;
             match offset {
                 None => offset = Some(d),
                 Some(o) if same_offset(o, d, size) => {}
@@ -847,7 +870,7 @@ impl<'a> TransactionMoves<'a> {
         // (Points on no curve bound no area.)
         let mut shared: Option<DVec2> = None;
         for id in self.ed.doc.referenced_points() {
-            let d = self.points.get(&id).copied()??;
+            let d = self.point_moved(id)??;
             match shared {
                 None => shared = Some(d),
                 Some(o) if same_offset(o, d, d.abs().max_element()) => {}
@@ -927,9 +950,20 @@ pub(crate) struct FillShapesCache {
 pub(crate) struct SolidCurves {
     curves: Vec<(EntityId, Shape, Bounds)>,
     /// Their boxes in a tree, made once enough searches would pay for it (a drag frame makes
-    /// these afresh for one search or two).
-    boxes: std::cell::OnceCell<drift_geom::BoxIndex>,
+    /// these afresh for one search or two), or the one of the same curves before they all
+    /// moved as one ([`carrying`](Self::carrying)).
+    boxes: std::cell::OnceCell<SolidBoxes>,
     searches: std::cell::Cell<usize>,
+}
+
+/// The tree of the boxes of [`SolidCurves`].
+#[derive(Clone)]
+struct SolidBoxes {
+    tree: Rc<drift_geom::BoxIndex>,
+    /// How far the curves have moved since the tree was made.
+    shift: DVec2,
+    /// The most any of their boxes is off its box in the tree moved by `shift` (rounding).
+    slack: f64,
 }
 
 impl SolidCurves {
@@ -944,10 +978,20 @@ impl SolidCurves {
         }
     }
 
+    /// These with the tree `last` has, if they are the same curves all moved by one offset
+    /// since (to rounding), or not moved: a move of everything doesn't make it again (#370).
+    fn carrying(self, last: &Self) -> Self {
+        if let Some(boxes) = last.boxes.get().and_then(|b| b.moved_with(last, &self)) {
+            // (Just made: it has none.)
+            let _ = self.boxes.set(boxes);
+        }
+        self
+    }
+
     /// The curves whose box meets `near`, in document order.
     fn near(&self, near: &Bounds) -> Vec<&(EntityId, Shape, Bounds)> {
         self.searches.set(self.searches.get() + 1);
-        if self.searches.get() <= Self::UNTREED {
+        if self.boxes.get().is_none() && self.searches.get() <= Self::UNTREED {
             return self
                 .curves
                 .iter()
@@ -955,12 +999,64 @@ impl SolidCurves {
                 .collect();
         }
         self.boxes
-            .get_or_init(|| drift_geom::BoxIndex::new(self.curves.iter().map(|(_, _, b)| *b)))
+            .get_or_init(|| SolidBoxes {
+                tree: Rc::new(drift_geom::BoxIndex::new(
+                    self.curves.iter().map(|(_, _, b)| *b),
+                )),
+                shift: DVec2::ZERO,
+                slack: 0.0,
+            })
             .near(near)
             .into_iter()
             .map(|i| &self.curves[i])
             .filter(|(_, _, b)| b.intersects(near))
             .collect()
+    }
+}
+
+impl SolidBoxes {
+    /// The curves (by their place) whose box may meet `near`: every one that does, a few
+    /// more, in order. Looked for where they were when the tree was made.
+    fn near(&self, near: &Bounds) -> Vec<usize> {
+        if self.shift == DVec2::ZERO && self.slack == 0.0 {
+            return self.tree.near(near);
+        }
+        let size = (near.min.abs().max(near.max.abs()))
+            .max(self.shift.abs())
+            .max_element();
+        let pad = DVec2::splat(self.slack + 1e-9 * size.max(1.0));
+        self.tree.near(&Bounds {
+            min: near.min - self.shift - pad,
+            max: near.max - self.shift + pad,
+        })
+    }
+
+    /// The same tree for `now`, if its curves are those of `last` (whose tree this is) all
+    /// moved by one offset, to rounding (all the moves since the tree was made together: it
+    /// is made again before searches look much wider than they need).
+    fn moved_with(&self, last: &SolidCurves, now: &SolidCurves) -> Option<Self> {
+        if last.curves.len() != now.curves.len() {
+            return None;
+        }
+        let by = now.curves.first()?.2.min - last.curves.first()?.2.min;
+        let mut slack: f64 = self.slack;
+        for ((a, _, was), (b, _, is)) in last.curves.iter().zip(&now.curves) {
+            let off = (is.min - (was.min + by))
+                .abs()
+                .max((is.max - (was.max + by)).abs());
+            let size = (is.min.abs().max(is.max.abs())).max(by.abs()).max_element();
+            let most = 1e-9 * size.max(1.0) - self.slack;
+            // (Each side on its own: a NaN is more than any rounding.)
+            if a != b || !(off.x <= most && off.y <= most) {
+                return None;
+            }
+            slack = slack.max(self.slack + off.max_element());
+        }
+        Some(Self {
+            tree: self.tree.clone(),
+            shift: self.shift + by,
+            slack,
+        })
     }
 }
 
@@ -2867,7 +2963,7 @@ impl Editor {
         {
             return solid.clone();
         }
-        let solid = Rc::new(SolidCurves::new(
+        let solid = SolidCurves::new(
             self.doc
                 .iter()
                 .filter(|(_, e)| !e.kind.is_point() && e.style == drift_core::LineKind::Solid)
@@ -2876,7 +2972,11 @@ impl Editor {
                     Some((id, shape, shape.bounds()))
                 })
                 .collect(),
-        ));
+        );
+        let solid = Rc::new(match &*self.solid_cache.borrow() {
+            Some((_, last)) => solid.carrying(last),
+            None => solid,
+        });
         *self.solid_cache.borrow_mut() = Some((geometry, solid.clone()));
         solid
     }
@@ -4034,6 +4134,112 @@ mod tests {
         let none = ed.moved_fill_shapes(&fills, &mut kept);
         GENERAL_ONLY.set(false);
         (format!("{kept:?}"), none)
+    }
+
+    /// The solid curves of a drawing that moved as one are searched in the tree they had, and
+    /// answer as looking at every one does (#370); one that went its own way, or is gone, and
+    /// the tree is made again.
+    #[test]
+    fn solid_curves_moved_as_one_are_searched_in_the_tree_they_had() {
+        let mut seed = 7u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        // Far from the origin, where rounding is bigger.
+        let origin = DVec2::new(7.3e8, -1.1e9);
+        let mut shapes: Vec<(EntityId, Shape)> = Vec::new();
+        let mut doc = Document::new();
+        for k in 0..400 {
+            let id = doc.add_point(DVec2::ZERO);
+            let a = origin + DVec2::new(rnd(), rnd()) * 1000.0;
+            let shape = if k % 3 == 0 {
+                Shape::Circle {
+                    center: a,
+                    radius: 1.0 + rnd() * 20.0,
+                }
+            } else {
+                Shape::Line {
+                    a,
+                    b: a + DVec2::new(rnd() - 0.5, rnd() - 0.5) * 80.0,
+                }
+            };
+            shapes.push((id, shape));
+        }
+        let made = |shapes: &[(EntityId, Shape)]| {
+            SolidCurves::new(shapes.iter().map(|(id, s)| (*id, *s, s.bounds())).collect())
+        };
+        let mut check = |solid: &SolidCurves, at: DVec2| {
+            for _ in 0..200 {
+                let min = at + DVec2::new(rnd(), rnd()) * 1000.0;
+                let near = Bounds {
+                    min,
+                    max: min + DVec2::new(rnd(), rnd()) * 60.0,
+                };
+                let found: Vec<EntityId> = solid.near(&near).iter().map(|c| c.0).collect();
+                let looked: Vec<EntityId> = (solid.curves.iter())
+                    .filter(|(_, _, b)| b.intersects(&near))
+                    .map(|c| c.0)
+                    .collect();
+                assert_eq!(found, looked);
+            }
+        };
+        let mut solid = made(&shapes);
+        check(&solid, origin);
+        let tree = solid
+            .boxes
+            .get()
+            .expect("a tree, searched often")
+            .tree
+            .clone();
+        let mut at = origin;
+        for d in [
+            DVec2::new(0.1, -0.3),
+            DVec2::new(-1234.567, 1e-7),
+            DVec2::ZERO,
+            DVec2::new(3.3e5, -7.7e6),
+        ] {
+            at += d;
+            for (_, s) in &mut shapes {
+                match s {
+                    Shape::Line { a, b } => (*a, *b) = (*a + d, *b + d),
+                    Shape::Circle { center, .. } => *center += d,
+                    _ => {}
+                }
+            }
+            solid = made(&shapes).carrying(&solid);
+            let kept = solid.boxes.get().expect("carried");
+            assert!(Rc::ptr_eq(&kept.tree, &tree), "the tree made again");
+            check(&solid, at);
+        }
+        // One of them longer by no more than rounding may be out here (1e-9 of 1e9): found by
+        // looking that much wider, until those add up.
+        let mut kept = 0;
+        for _ in 0..5 {
+            if let Shape::Line { b, .. } = &mut shapes[1].1 {
+                b.x += 0.4;
+            }
+            solid = made(&shapes).carrying(&solid);
+            kept += usize::from(solid.boxes.get().is_some());
+            check(&solid, at);
+        }
+        assert!((1..5).contains(&kept), "kept {kept} times");
+        // One of them longer by more.
+        if let Shape::Line { b, .. } = &mut shapes[1].1 {
+            b.x += 5.0;
+        }
+        let other = made(&shapes).carrying(&solid);
+        assert!(other.boxes.get().is_none(), "one went its own way");
+        check(&other, at);
+        // One gone, and another in its place.
+        let last = shapes.len() - 1;
+        let gone = made(&shapes[..last]).carrying(&other);
+        assert!(gone.boxes.get().is_none(), "one is gone");
+        shapes[last].0 = doc.add_point(DVec2::ZERO);
+        let swapped = made(&shapes).carrying(&other);
+        assert!(swapped.boxes.get().is_none(), "one is another");
     }
 
     #[test]

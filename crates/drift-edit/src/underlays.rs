@@ -384,7 +384,18 @@ impl Editor {
     /// Whether the pointer may snap to an entity: its layer is snappable (for a point, the
     /// layer of a curve it belongs to, if any is).
     pub fn snappable(&self, id: EntityId) -> bool {
+        // (Asked of every point and curve near the pointer on every move: looking through the
+        // whole drawing for the curves on each point took a third of a frame on a big one,
+        // #253. With no layer kept from snapping there is nothing to look for.)
+        if self.doc.layers().all(|(_, l)| l.snappable) {
+            return true;
+        }
         let on = |e: EntityId| self.doc.layer_of(e).snappable;
+        // (Nor is there once a curve the index has on the point says yes: one no says nothing
+        // of those it leaves out, on hidden layers.)
+        if self.index.is_current(&self.doc) && self.index.users_of(id).any(on) {
+            return true;
+        }
         match self.doc.get(id) {
             Some(e) if e.kind.is_point() => {
                 let mut users = self.doc.users_of(id).peekable();
@@ -902,6 +913,54 @@ mod tests {
 
     /// A snap kind turned off gives way to the next best that is on, on an underlay as on
     /// the sketch; the origin too goes with its kind.
+    /// What may be snapped to is told without looking through the drawing (#253), and is what
+    /// looking tells: a curve by its layer, a point by the layer of any curve on it, those on
+    /// hidden layers included.
+    #[test]
+    fn what_may_be_snapped_to_is_as_looking_through_the_drawing_tells() {
+        let mut ed = Editor::new(drift_core::Document::new());
+        let layers: Vec<drift_core::LayerId> =
+            (0..4).map(|k| ed.add_layer(&format!("L{k}"))).collect();
+        ed.doc.begin();
+        let points: Vec<EntityId> = (0..40)
+            .map(|k| {
+                ed.doc
+                    .add_point(DVec2::new(f64::from(k), f64::from(k * k % 7)))
+            })
+            .collect();
+        for k in 0..60usize {
+            let (a, b) = (points[k * 7 % 37], points[(k * 11 + 1) % 37]);
+            if a != b {
+                let line = ed.doc.add_line(a, b).unwrap();
+                ed.doc.set_entity_layer(line, layers[k % 4]).unwrap();
+            }
+        }
+        for (k, p) in points.iter().enumerate() {
+            ed.doc.set_entity_layer(*p, layers[k % 3]).unwrap();
+        }
+        ed.commit("Lines");
+        // (Every way of the four layers shown or hidden, snapped to or not.)
+        for ways in 0..256u32 {
+            for (k, id) in layers.iter().enumerate() {
+                let mut l = ed.doc.layer(*id).unwrap().clone();
+                l.visible = ways >> (2 * k) & 1 == 0;
+                l.snappable = ways >> (2 * k + 1) & 1 == 0;
+                ed.update_layer(*id, l);
+            }
+            ed.sync();
+            let on = |e: EntityId| ed.doc.layer_of(e).snappable;
+            for (id, e) in ed.doc.iter() {
+                let users: Vec<EntityId> = ed.doc.users_of(id).collect();
+                let looked = if e.kind.is_point() && !users.is_empty() {
+                    users.into_iter().any(on)
+                } else {
+                    on(id)
+                };
+                assert_eq!(ed.snappable(id), looked, "{id:?}, {ways:08b}");
+            }
+        }
+    }
+
     #[test]
     fn underlay_and_origin_snaps_keep_to_the_snap_kinds() {
         let mut ed = Editor::default();

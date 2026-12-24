@@ -11,7 +11,7 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
-use drift_core::{LayerId, NoteFrame, TextAlign};
+use drift_core::{LayerId, NoteFrame, SheetItem, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use serde::{Deserialize, Serialize};
 
@@ -1329,6 +1329,32 @@ pub(crate) struct SheetRecord {
     /// The order they are drawn in, the undermost first, once one has been arranged (v53).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
+    /// What is locked on the sheet, and what is grouped there: its viewports (`r5`) and
+    /// annotations (`a7`) by id (additions, #805).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    locked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Vec<String>>,
+}
+
+fn item_key(item: &SheetItem) -> String {
+    match item {
+        SheetItem::View(p) => p.to_string(),
+        SheetItem::Annotation(a) => a.to_string(),
+    }
+}
+
+/// The things `keys` name. (One that names nothing a sheet has is passed over: it is only how
+/// they are picked, and never a reason to refuse a drawing.)
+fn parse_items(keys: &[String]) -> std::collections::BTreeSet<SheetItem> {
+    let item = |k: &String| {
+        let view = parse_prefixed(k, 'r').map(|p| SheetItem::View(PortId(p)));
+        view.or_else(|_| {
+            parse_prefixed(k, 'a').map(|a| SheetItem::Annotation(SheetAnnotationId(a)))
+        })
+        .ok()
+    };
+    keys.iter().filter_map(item).collect()
 }
 
 pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
@@ -1404,6 +1430,12 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             .map(|(id, a)| sheet_annotation_record(*id, a))
             .collect(),
         order: s.order.iter().map(ToString::to_string).collect(),
+        locked: s.locked.iter().map(item_key).collect(),
+        groups: s
+            .groups
+            .iter()
+            .map(|g| g.iter().map(item_key).collect())
+            .collect(),
     }
 }
 
@@ -1628,6 +1660,8 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             .iter()
             .map(|id| Ok(SheetAnnotationId(parse_prefixed(id, 'a')?)))
             .collect::<Result<_, LoadError>>()?,
+        locked: parse_items(&r.locked),
+        groups: r.groups.iter().map(|g| parse_items(g)).collect(),
     };
     Ok((SheetId(parse_prefixed(&r.id, 's')?), sheet, old_views))
 }

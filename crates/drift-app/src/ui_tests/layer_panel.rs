@@ -35,7 +35,7 @@ fn on_row(h: &Harness<'_, DriftApp>, name: &str, label: &str) -> Pos2 {
         .center()
 }
 
-fn click(h: &mut Harness<'_, DriftApp>, at: Pos2, modifiers: EguiModifiers) {
+pub(super) fn click(h: &mut Harness<'_, DriftApp>, at: Pos2, modifiers: EguiModifiers) {
     h.hover_at(at);
     h.run();
     h.event(Event::ModifiersChanged(modifiers));

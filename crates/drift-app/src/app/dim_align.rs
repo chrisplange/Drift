@@ -331,6 +331,11 @@ impl DriftApp {
         }
         .into_iter()
         .filter_map(|(id, offset)| {
+            // (A locked or grouped one stays.)
+            let item = drift_core::SheetItem::Annotation(id);
+            if self.annotation_stays(sheet, id) || sheet.group_of(item).is_some() {
+                return None;
+            }
             let mut a = sheet.annotations.get(&id)?.clone();
             if let SheetAnnotation::Dimension { label, .. } = &mut a {
                 *label = Some(offset);

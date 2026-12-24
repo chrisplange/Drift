@@ -103,6 +103,10 @@ impl DriftApp {
             && !gives_way(views, index, self.view_grip_at(rect, sheet, views, from, false))
         {
             self.pick_views(id, views, [index].into(), index);
+            self.pick_whole_groups(None);
+            if self.say_stays(id, &([index].into(), Default::default())) {
+                return true;
+            }
             self.drawing.view.title_drag = Some(TitleDrag {
                 sheet: id,
                 index,

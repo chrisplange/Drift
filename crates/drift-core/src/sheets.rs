@@ -988,6 +988,14 @@ pub fn scale_text(scales: impl IntoIterator<Item = f64>, imperial: bool) -> Stri
     }
 }
 
+/// Something on a sheet that can be locked or grouped there: a view placed on it, by its
+/// viewport's id, or an annotation of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SheetItem {
+    View(PortId),
+    Annotation(SheetAnnotationId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
     pub name: String,
@@ -1014,6 +1022,11 @@ pub struct Sheet {
     /// arranged; empty while they are in the order their kinds are drawn in. Read it through
     /// [`Self::drawing_order`], which places the ones made since.
     pub order: Vec<SheetAnnotationId>,
+    /// What is locked: it stays where it is and stays on the sheet, until it is unlocked.
+    /// Said by the editor alone; a view or a sheet deleted from the drawing goes all the same.
+    pub locked: BTreeSet<SheetItem>,
+    /// What is picked together. Each thing is in one at most, and each has two or more.
+    pub groups: Vec<BTreeSet<SheetItem>>,
 }
 
 impl Sheet {
@@ -1031,6 +1044,8 @@ impl Sheet {
             colours: SheetColours::Colour,
             annotations: BTreeMap::new(),
             order: Vec::new(),
+            locked: BTreeSet::new(),
+            groups: Vec::new(),
         }
     }
 
@@ -1225,7 +1240,8 @@ impl Sheet {
             }
         }
         if self.annotations.is_empty() {
-            return self.tidy_order() || changed;
+            let tidied = self.tidy_items();
+            return self.tidy_order() || tidied || changed;
         }
         let port = |p: PortId| seen.contains(&p);
         let ids: Vec<SheetAnnotationId> = self.annotations.keys().copied().collect();
@@ -1243,7 +1259,79 @@ impl Sheet {
                 }
             }
         }
-        self.tidy_order() || changed
+        let tidied = self.tidy_items();
+        self.tidy_order() || tidied || changed
+    }
+
+    /// Whether `item` is on the sheet.
+    pub fn has_item(&self, item: SheetItem) -> bool {
+        match item {
+            SheetItem::View(p) => self.port(p).is_some(),
+            SheetItem::Annotation(a) => self.annotations.contains_key(&a),
+        }
+    }
+
+    /// Viewport `index`, as something to lock or group (one without an id is neither).
+    pub fn view_item(&self, index: usize) -> Option<SheetItem> {
+        self.viewports.get(index)?.id.map(SheetItem::View)
+    }
+
+    /// The group `item` is in.
+    pub fn group_of(&self, item: SheetItem) -> Option<&BTreeSet<SheetItem>> {
+        self.groups.iter().find(|g| g.contains(&item))
+    }
+
+    /// Whether `item` is locked, or grouped with something that is.
+    pub fn is_locked(&self, item: SheetItem) -> bool {
+        self.locked.contains(&item)
+            || self
+                .group_of(item)
+                .is_some_and(|g| !g.is_disjoint(&self.locked))
+    }
+
+    /// Make `items` a group, taking them out of the ones they are in. Nothing happens with
+    /// fewer than two.
+    pub fn group(&mut self, items: BTreeSet<SheetItem>) {
+        if items.len() < 2 {
+            return;
+        }
+        for g in &mut self.groups {
+            g.retain(|i| !items.contains(i));
+        }
+        self.groups.push(items);
+        self.tidy_items();
+    }
+
+    /// Take apart every group with one of `items` in it.
+    pub fn ungroup(&mut self, items: &BTreeSet<SheetItem>) {
+        self.groups.retain(|g| g.is_disjoint(items));
+    }
+
+    /// Keep what is locked and grouped to what is on the sheet, each in one group at most,
+    /// and no group to fewer than two. Returns whether anything changed.
+    pub(crate) fn tidy_items(&mut self) -> bool {
+        if self.locked.is_empty() && self.groups.is_empty() {
+            return false;
+        }
+        let locked = std::mem::take(&mut self.locked);
+        let groups = std::mem::take(&mut self.groups);
+        let mut taken = BTreeSet::new();
+        let kept_locked = locked.iter().copied().filter(|i| self.has_item(*i));
+        let kept_locked = kept_locked.collect();
+        let mut kept_groups = Vec::new();
+        for g in &groups {
+            let kept: BTreeSet<SheetItem> = g
+                .iter()
+                .copied()
+                .filter(|i| self.has_item(*i) && !taken.contains(i))
+                .collect();
+            if kept.len() > 1 {
+                taken.extend(kept.iter().copied());
+                kept_groups.push(kept);
+            }
+        }
+        (self.locked, self.groups) = (kept_locked, kept_groups);
+        self.locked != locked || self.groups != groups
     }
 
     /// The title block template it is drawn with, if any: the one it carries, while its

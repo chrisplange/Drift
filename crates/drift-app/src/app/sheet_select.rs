@@ -277,7 +277,12 @@ impl DriftApp {
         ids.extend(sheet.annotations.iter().filter_map(|(id, a)| {
             match a {
                 SheetAnnotation::Note { .. } | SheetAnnotation::Symbol { .. } => {
+                    // (One grouped with other things goes where they do.)
                     note_views(sheet, a)
+                        .filter(|_| {
+                            let item = drift_core::SheetItem::Annotation(*id);
+                            sheet.group_of(item).is_none()
+                        })
                         .is_some_and(|through| through.iter().all(|i| views.contains(i)))
                         .then_some(*id)
                 }
@@ -297,8 +302,9 @@ impl DriftApp {
                     _ => None,
                 };
                 let view = through.and_then(|p| sheet.port(p));
-                // (An issued revision's cloud stays where it is.)
-                if view.is_some_and(|(i, _)| views.contains(&i)) || doc.cloud_locked(a).is_some() {
+                // (What is locked, and an issued revision's cloud, stays where it is.)
+                if view.is_some_and(|(i, _)| views.contains(&i)) || self.annotation_stays(sheet, id)
+                {
                     return None;
                 }
                 AnnoMove::of(doc, sheet, layouts, id)
@@ -355,19 +361,10 @@ impl DriftApp {
         true
     }
 
-    /// Say it if one of `ids` on `sheet` is a cloud of a revision that has been issued, which
-    /// isn't changed. Returns whether one is.
+    /// Say it if one of `ids` on `sheet` stays there: it is locked, or a cloud of a revision
+    /// that has been issued. Returns whether one does.
     pub(crate) fn say_locked(&mut self, sheet: SheetId, ids: &BTreeSet<SheetAnnotationId>) -> bool {
-        let doc = &self.drawing.editor.doc;
-        let issue = ids
-            .iter()
-            .filter_map(|id| doc.sheet_annotation(sheet, *id))
-            .find_map(|a| doc.cloud_locked(a));
-        let Some(issue) = issue else {
-            return false;
-        };
-        self.status_next = Some(format!("Revision {} is issued", issue.rev.trim()));
-        true
+        self.say_stays(sheet, &(BTreeSet::new(), ids.clone()))
     }
 
     /// Take annotations and views off `id` in one step, and unpick them.
@@ -378,14 +375,17 @@ impl DriftApp {
         views: &BTreeSet<usize>,
         label: &str,
     ) {
-        self.say_locked(id, ids);
-        let ed = &mut self.drawing.editor;
-        // (An issued revision's clouds stay, but go with a view that goes.)
-        let locked = |a: &SheetAnnotationId| {
-            let a = ed.doc.sheet_annotation(id, *a);
-            a.is_some_and(|a| ed.doc.cloud_locked(a).is_some())
+        self.say_stays(id, &(views.clone(), ids.clone()));
+        let Some(sheet) = self.drawing.editor.doc.sheet(id) else {
+            return;
         };
-        let ids: Vec<SheetAnnotationId> = ids.iter().copied().filter(|a| !locked(a)).collect();
+        // (What is locked stays, and an issued revision's clouds, but they go with a view that
+        // goes.)
+        let goes = |i: &usize| !self.view_stays(sheet, *i);
+        let views: BTreeSet<usize> = views.iter().copied().filter(goes).collect();
+        let goes = |a: &SheetAnnotationId| !self.annotation_stays(sheet, *a);
+        let ids: Vec<SheetAnnotationId> = ids.iter().copied().filter(goes).collect();
+        let ed = &mut self.drawing.editor;
         if ids.is_empty() && views.is_empty() {
             return;
         }
@@ -466,7 +466,10 @@ impl DriftApp {
             Some(x)
         });
         let views: Vec<usize> = views.into_iter().collect();
-        self.drawing.editor.copy_from_sheet(id, &views, items)
+        let from: Vec<SheetAnnotationId> =
+            order.iter().copied().filter(|a| ids.contains(a)).collect();
+        let copies = self.drawing.editor.copy_from_sheet(id, &views, items)?;
+        Some(copies.grouped_as(sheet, &views, &from))
     }
 
     /// Copy (or cut) the picked views, notes and dimensions of the sheet shown. Their ties are

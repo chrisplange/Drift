@@ -272,7 +272,17 @@ impl DriftApp {
             }
             return true;
         }
-        let grips = self.sheet_note_grips(layouts);
+        // (A locked note's leaders stay as they are too.)
+        let doc = &self.drawing.editor.doc;
+        let stays = self.picked_sheet_note().is_some_and(|(s, n)| {
+            let sheet = doc.sheet(s);
+            sheet.is_some_and(|s| self.annotation_stays(s, n))
+        });
+        let grips = if stays {
+            Vec::new()
+        } else {
+            self.sheet_note_grips(layouts)
+        };
         let grip_at = |p: egui::Pos2| {
             grips
                 .iter()

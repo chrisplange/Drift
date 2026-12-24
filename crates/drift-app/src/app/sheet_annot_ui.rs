@@ -544,8 +544,20 @@ impl DriftApp {
         {
             // (An issued revision's cloud isn't moved, nor anything dragged by it.)
             if self.say_locked(id, &[hit].into()) {
-                self.pick_sheet_annotation(Some(hit));
+                if !self.picked_sheet_annotations().contains(&hit) {
+                    self.pick_sheet_annotation(Some(hit));
+                    self.pick_whole_groups(None);
+                }
                 return true;
+            }
+            // One of a group takes the group along, picked or not.
+            let item = drift_core::SheetItem::Annotation(hit);
+            let sheet = self.drawing.editor.doc.sheet(id);
+            if !self.picked_sheet_annotations().contains(&hit)
+                && sheet.is_some_and(|s| s.group_of(item).is_some())
+            {
+                self.pick_sheet_annotation(Some(hit));
+                self.pick_whole_groups(None);
             }
             let layout = layouts.iter().find(|l| l.id == hit);
             let doc = &self.drawing.editor.doc;
@@ -560,6 +572,7 @@ impl DriftApp {
                 && let Some(sheet) = self.drawing.editor.doc.sheet(id)
             {
                 views = self.picked_placed(sheet);
+                views.retain(|(i, _)| !self.view_stays(sheet, *i));
                 if picked.len() > 1 || !views.is_empty() {
                     let moving: Vec<usize> = views.iter().map(|(i, _)| *i).collect();
                     annos = self.annotations_to_move(sheet, layouts, &moving);
@@ -614,6 +627,7 @@ impl DriftApp {
                     chain_drag = true;
                     annos = chain
                         .into_iter()
+                        .filter(|c| !self.annotation_stays(sheet, *c))
                         .filter_map(|c| AnnoMove::of(doc, sheet, layouts, c))
                         .collect();
                 }
@@ -761,12 +775,18 @@ impl DriftApp {
                 Some(hit) => {
                     let mods = ui.input(|i| i.modifiers);
                     if primary && (mods.shift || mods.command) {
+                        let before = self.sheet_picks();
                         self.toggle_sheet_annotation(hit);
+                        self.pick_whole_groups(Some(&before));
                         return true;
                     }
                     // A right-click on one of several picked keeps them all.
                     if primary || !self.picked_sheet_annotations().contains(&hit) {
                         self.pick_sheet_annotation(Some(hit));
+                        // (A double-click is on it alone: its text, typed.)
+                        if !self.double_clicked(response) {
+                            self.pick_whole_groups(None);
+                        }
                     }
                     // On one of a note's leaders: that leader is picked too (Delete removes it).
                     self.drawing.view.sheet_leader =
@@ -1258,6 +1278,11 @@ impl DriftApp {
     ) {
         let doc = &self.drawing.editor.doc;
         if doc.sheet_annotation(sheet, id).is_none_or(|was| *was == a) {
+            return;
+        }
+        let a = self.kept_in_place(sheet, id, a);
+        let doc = &self.drawing.editor.doc;
+        if doc.sheet_annotation(sheet, id) == Some(&a) {
             return;
         }
         let sizes = |a: &SheetAnnotation| match a {

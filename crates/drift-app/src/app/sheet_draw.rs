@@ -1049,7 +1049,10 @@ impl DriftApp {
     fn paper_grips(&self, map: &ScreenMap) -> Vec<egui::Pos2> {
         let doc = &self.drawing.editor.doc;
         self.picked_paper_item()
-            .filter(|(_, _, a)| doc.cloud_locked(a).is_none())
+            .filter(|(sheet, id, _)| {
+                let sheet = doc.sheet(*sheet);
+                sheet.is_some_and(|s| !self.annotation_stays(s, *id))
+            })
             .and_then(|(sheet, _, a)| {
                 if let SheetAnnotation::Cloud(c) = a {
                     let sheet = doc.sheet(sheet)?;

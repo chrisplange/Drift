@@ -198,7 +198,8 @@ pub const EXTENSION: &str = "drift";
 /// it in `viewports`), and named styles (`named_styles`) with the one a dimension or a note
 /// follows (`named`), and how a value is written (`unit`, `decimals`, `round`, `angles`);
 /// and how a view has layers look (`layer_looks`, `fills` and `texts` in `views`);
-/// and a placement's own crop and scale (`framing` in a sheet's `viewports`).
+/// and a placement's own crop and scale (`framing` in a sheet's `viewports`);
+/// and what is locked and grouped on a sheet (`locked` and `groups` there).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

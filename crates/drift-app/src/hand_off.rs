@@ -10,14 +10,16 @@
 //! gets the file.
 //!
 //! The one line asked is `{"protocol": "drift-open-1", "token": "…", "open": "C:\\a.drift",
-//! "until": …}` (when the asker will soon give up, in milliseconds since 1970), and the answer `{"ok": true}` once Drift has taken the file to open. A Drift that doesn't
-//! take it in time (closing, stuck, or with a question on the screen that isn't answered) has
-//! it taken off its queue again, and the new one opens it in a window of its own.
+//! "until": …}` (when the asker will soon give up, in milliseconds since 1970), and the answer
+//! `{"ok": true}` once Drift has taken the file to open. A Drift that doesn't take it in time
+//! (closing, stuck, or with a question on the screen that isn't answered) has it taken off its
+//! queue again, and the new one opens it in a window of its own. It asks another Drift only
+//! after a quick refusal, so the wait is for one of them, however many run.
 //!
 //! Several files opened at once start as many Drifts together. They take turns
 //! ([`take_turn`]), so with none running yet the first becomes the window the others find.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -36,6 +38,8 @@ const PROTOCOL: &str = "drift-open-1";
 const TAKE: Duration = Duration::from_secs(10);
 /// How long it may take to come to the question at all.
 const ASK: Duration = Duration::from_secs(8);
+/// How long asking may have taken for another Drift to be asked after a refusal.
+const NEXT: Duration = Duration::from_secs(3);
 /// How long a Drift just started waits for others starting before it.
 const TURN: Duration = Duration::from_secs(20);
 /// The longest line read.
@@ -81,22 +85,25 @@ fn turn_in(dir: &Path, wait: Duration) -> Option<Turn> {
     std::fs::create_dir_all(dir).ok()?;
     let file = lock_file(&dir.join("start.lock")).ok()?;
     let from = Instant::now();
-    while file.try_lock().is_err() {
-        if from.elapsed() >= wait {
-            return None;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(Turn(file)),
+            Err(TryLockError::WouldBlock) if from.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // (Too long, or a folder where nothing can be locked.)
+            Err(_) => return None,
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
-    Some(Turn(file))
 }
 
 /// Hand `path` to the running Drift used last. Whether one took it; if not, it is this one's
 /// to open.
 pub fn send(path: &Path) -> bool {
-    open_dir().is_some_and(|dir| send_in(&dir, path))
+    open_dir().is_some_and(|dir| send_in(&dir, path, NEXT))
 }
 
-fn send_in(dir: &Path, path: &Path) -> bool {
+fn send_in(dir: &Path, path: &Path, next: Duration) -> bool {
     // (The other Drift may have been started in another folder.)
     let Ok(path) = std::path::absolute(path) else {
         return false;
@@ -104,8 +111,10 @@ fn send_in(dir: &Path, path: &Path) -> bool {
     let Some(path) = path.to_str().filter(|_| path.is_file()) else {
         return false;
     };
+    let from = Instant::now();
     running(dir)
         .into_iter()
+        .take_while(|_| from.elapsed() < next)
         .any(|(port, token)| ask(port, &token, path).unwrap_or(false))
 }
 
@@ -149,7 +158,8 @@ fn ask(port: u16, token: &str, path: &str) -> std::io::Result<bool> {
     stream.set_read_timeout(Some(ASK + TAKE + Duration::from_secs(2)))?;
     let until = now_ms() + ASK.as_millis() as u64;
     let ask = json!({ "protocol": PROTOCOL, "token": token, "open": path, "until": until });
-    writeln!(stream, "{ask}")?;
+    // (In one write: a line end sent after it could wait for the line to be acknowledged.)
+    stream.write_all(format!("{ask}\n").as_bytes())?;
     let mut line = String::new();
     BufReader::new(stream.take(LINE)).read_line(&mut line)?;
     let answer: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -180,7 +190,7 @@ pub fn listen() {
 }
 
 /// Take no more files (the window has closed).
-pub fn stop() {
+pub(crate) fn stop() {
     LISTENER
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -315,7 +325,7 @@ fn answer(stream: TcpStream, token: &str, take: &impl Fn(PathBuf) -> bool) -> st
                     && asked["until"].as_u64().is_some_and(|t| now_ms() <= t)
                     && take(p)
             });
-    writeln!(writer, "{}", json!({ "ok": ok }))
+    writer.write_all(format!("{}\n", json!({ "ok": ok })).as_bytes())
 }
 
 #[cfg(test)]
@@ -345,23 +355,50 @@ mod tests {
     #[test]
     fn a_file_goes_to_the_running_drift_until_it_stops() {
         let (dir, file) = folder("goes");
-        assert!(!send_in(&dir, &file), "none runs");
+        assert!(!send_in(&dir, &file, NEXT), "none runs");
         let (got, files) = mpsc::channel();
         let l = Listener::start(&dir, move |p| got.send(p).is_ok()).unwrap();
-        assert!(send_in(&dir, &file));
+        assert!(send_in(&dir, &file, NEXT));
         assert_eq!(files.try_recv().unwrap(), file);
-        assert!(!send_in(&dir, &file.with_file_name("gone.drift")));
+        assert!(!send_in(&dir, &file.with_file_name("gone.drift"), NEXT));
         assert!(files.try_recv().is_err(), "a file that isn't there");
         drop(l);
         assert_eq!(listening(&dir), 0);
-        assert!(!send_in(&dir, &file));
+        assert!(!send_in(&dir, &file, NEXT));
     }
 
     #[test]
     fn one_not_taken_is_the_new_drifts_to_open() {
         let (dir, file) = folder("refused");
         let _l = Listener::start(&dir, |_| false).unwrap();
-        assert!(!send_in(&dir, &file));
+        assert!(!send_in(&dir, &file, NEXT));
+    }
+
+    /// Two Drifts run, and the one used last holds the file for a while and doesn't take it:
+    /// the other isn't waited for too. After a quick refusal it is asked.
+    #[test]
+    fn one_that_waits_is_the_only_one_waited_for() {
+        let (dir, file) = folder("one-wait");
+        let (other, _) = folder("one-wait-other");
+        let slow = Duration::from_millis(300);
+        let _last = Listener::start(&dir, move |_| {
+            std::thread::sleep(slow);
+            false
+        })
+        .unwrap();
+        // (One process has one address file in a folder: the other's is copied in.)
+        let (got, files) = mpsc::channel();
+        let o = Listener::start(&other, move |p| got.send(p).is_ok()).unwrap();
+        let held = lock_file(&dir.join("drift-0.lock")).unwrap();
+        held.try_lock().unwrap();
+        let info = json!({
+            "protocol": PROTOCOL, "port": o.port, "token": o.token, "active": 0,
+        });
+        std::fs::write(dir.join("drift-0.json"), info.to_string()).unwrap();
+        assert!(!send_in(&dir, &file, Duration::from_millis(100)));
+        assert!(files.try_recv().is_err());
+        assert!(send_in(&dir, &file, Duration::from_secs(60)));
+        assert_eq!(files.try_recv().unwrap(), file);
     }
 
     #[test]
@@ -383,7 +420,7 @@ mod tests {
             "protocol": PROTOCOL, "port": 9, "token": "x", "active": u64::MAX,
         });
         std::fs::write(dir.join("drift-0.json"), left.to_string()).unwrap();
-        assert!(send_in(&dir, &file));
+        assert!(send_in(&dir, &file, NEXT));
         assert_eq!(files.try_recv().unwrap(), file);
         assert_eq!(listening(&dir), 2);
     }

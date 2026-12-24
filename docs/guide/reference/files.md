@@ -60,10 +60,11 @@ recent session that a closed window left, and the status line says **Restored â€
 last session**. A window opened for a file (double-clicked) takes over only that file's
 session, if one was left with unsaved changes, so you get those changes rather than the file
 as last saved; so does one opened from the file manager while Drift runs. If the file has been
-saved since, the file opens, and what was left is offered at the next start. If other windows left drawings with unsaved changes (after a crash, say), or
-sessions that can't be read, a **Drawings left open** window offers **Open them** (each in a
-tab of its own), **Later** (asks again next time) or **Delete them** (asks once to be
-sure). In a browser, saving downloads the file, and the drawing is kept in the browser between visits.
+saved since, the file opens, and what was left is offered beside it. If other windows left
+drawings with unsaved changes (after a crash, say), or sessions that can't be read, a
+**Drawings left open** window offers **Open them** (each in a tab of its own), **Later** (asks
+again next time) or **Delete them** (asks once to be sure). One whose file is open, or has been
+saved since, opens as a drawing of its own, marked **(recovered)**: saving it asks where. In a browser, saving downloads the file, and the drawing is kept in the browser between visits.
 
 To install an update, close your other Drift windows first: the installer can't close them,
 so with another window open Drift says so instead of starting it.
@@ -105,8 +106,8 @@ session, so the next start is fresh.
   `.drift` files from Finder (double-click, **Open With**, or a drop on its Dock icon). With
   Drift running, the file opens there, in the window used last: in a tab of its own, or in
   place of a new drawing nothing has been done to. While Drift is asking something (whether
-  to save, say), the file waits for the answer; on Windows it opens in a new window if that
-  takes more than ten seconds.
+  to save, say), or a window to export or to save or insert a block is open, the file waits
+  for that to end; on Windows it opens in a new window if that takes more than ten seconds.
 - Opening a drawing (or starting a new one) forgets what was picked in the last one, and
   shows the model.
 

@@ -155,6 +155,21 @@ impl DriftApp {
         self.modal_open() || WINDOWS.iter().any(|id| self.window_open(id))
     }
 
+    /// A window is open that isn't modal, and is kept by the app though it is about the drawing
+    /// in front: with another in front, it would export, or put a block in, that one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn window_on_front_open(&self) -> bool {
+        [
+            "cad_export",
+            "png_export",
+            "pdf_placement",
+            "save_block",
+            "insert_block",
+        ]
+        .iter()
+        .any(|id| self.window_open(id))
+    }
+
     /// Sheet setup is the only window open. It is used beside the sheet, which shows each
     /// change as it is made, so undo and redo go on working (other windows hold them back).
     pub(crate) fn only_sheet_setup_open(&self) -> bool {

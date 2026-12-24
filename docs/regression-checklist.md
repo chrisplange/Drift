@@ -117,7 +117,8 @@ touches them:
   press Enter, with Drift closed and then open: one window, a tab each. With "Save changes?"
   up, the file waits for the answer, or opens in a new window after ten seconds, in view.
   Close a new drawing with changes, choose Save, cancel the dialog, then double-click a file:
-  it opens as a tab. With Drift started as administrator, a file on a mapped drive opens.
+  it opens as a tab. With two Drift windows that each ask something, a file opens in a third
+  within about ten seconds. With Drift started as administrator, a file on a mapped drive opens.
 - **macOS file opening.** In the installed Drift.app: Finder shows `.drift` files as Drift
   drawings with Drift's icon; double-clicking one with Drift closed starts Drift with it open;
   with Drift open on a new, untouched drawing, it opens in that window; with a drawing open,

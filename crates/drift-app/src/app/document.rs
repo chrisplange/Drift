@@ -644,7 +644,7 @@ impl DriftApp {
     /// Files the system asked Drift to open while it runs (see [`crate::queue_open`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_queued(&mut self) {
-        self.open_waiting(&OPEN_QUEUE);
+        self.open_waiting(self.open_queue);
         // (Nothing need draw a frame when what a file waits for ends: look again soon.)
         if self.waiting_file.is_some()
             && let Some(ctx) = WAKE.get()
@@ -657,11 +657,20 @@ impl DriftApp {
     /// wait there, and the status line says so. (On Windows not for long: see [`crate::hand_off`].)
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_waiting(&mut self, queue: &std::sync::Mutex<Vec<FilePath>>) {
+        let mut took = false;
         loop {
             let may = self.may_take_file();
             let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
             let Some(next) = waiting.first().cloned() else {
-                self.waiting_file = None;
+                // (Windows: it waited too long, and the Drift started for it opens it.)
+                if let Some(gone) = self.waiting_file.take()
+                    && !took
+                {
+                    self.status_next = Some(format!(
+                        "{} opens in a window of its own",
+                        drift_platform::file_name(&gone)
+                    ));
+                }
                 return;
             };
             if !may {
@@ -676,6 +685,7 @@ impl DriftApp {
                 return;
             }
             waiting.remove(0);
+            took = true;
             drop(waiting);
             self.open_requested(vec![next]);
         }
@@ -683,12 +693,13 @@ impl DriftApp {
 
     /// Whether a file the system asks for can be opened now. Not under a question, which is
     /// about the drawing in front (another one coming to the front would be answered for it),
-    /// nor while a file is being picked or read for something, or saved before closing; and
+    /// or a window that acts on that drawing, nor while a file is being picked or read for something, or saved before closing; and
     /// not in a window that is closing, which would take it along.
     #[cfg(not(target_arch = "wasm32"))]
     fn may_take_file(&self) -> bool {
         !self.quit_confirmed
             && !self.modal_open()
+            && !self.window_on_front_open()
             && self.after_save.is_none()
             && self.picking.is_none()
             && self.import_as.is_none()

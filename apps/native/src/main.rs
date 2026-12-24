@@ -107,9 +107,6 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
-    if shares {
-        drift_app::hand_off::stop();
-    }
     if let Some(started) = CONTROL.lock().ok().and_then(|mut s| s.take()) {
         drift_app::control::stop(&started);
     }

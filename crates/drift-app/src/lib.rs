@@ -1027,6 +1027,9 @@ pub struct DriftApp {
     /// The file last said to be waiting to open (see `open_waiting`).
     #[cfg(not(target_arch = "wasm32"))]
     waiting_file: Option<FilePath>,
+    /// Where files the system asks for wait: `OPEN_QUEUE`, but for tests, which run at once.
+    #[cfg(not(target_arch = "wasm32"))]
+    open_queue: &'static std::sync::Mutex<Vec<FilePath>>,
 }
 
 /// Start the memory guard: past a hard limit the app ends itself rather than exhaust the
@@ -1245,6 +1248,8 @@ impl DriftApp {
             link: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             waiting_file: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            open_queue: &app::document::OPEN_QUEUE,
         };
         // The blank drawing Drift starts with is a new one.
         app.drawing.from_new = true;
@@ -1557,6 +1562,13 @@ impl eframe::App for DriftApp {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);
         }
+        // (Just before the file events, so that one taken is in front before any input of this
+        // frame is: a question that input raises is then about it, not left under it.)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = app::document::WAKE.set(ctx.clone());
+            self.open_queued();
+        }
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1592,11 +1604,6 @@ impl eframe::App for DriftApp {
             self.set_status(text, true, now);
         }
         self.check_memory(now);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = app::document::WAKE.set(ctx.clone());
-            self.open_queued();
-        }
         #[cfg(not(target_arch = "wasm32"))]
         self.updates_tick(&ctx, now);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1787,6 +1794,8 @@ impl eframe::App for DriftApp {
 
     /// A downloaded update starts installing as Drift goes.
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        hand_off::stop();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(plan) = self.updates.on_exit.take()
             && let Err(e) = update::install::launch(&plan)

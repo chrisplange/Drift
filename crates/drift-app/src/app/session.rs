@@ -121,18 +121,25 @@ fn stands_for(kept: &Kept, path: &Path) -> bool {
     kept.path.as_deref().is_some_and(|p| same_file(p, path)) && kept.at >= saved
 }
 
-/// The newest session in `dir` with unsaved changes to the file at `path` that no running
-/// window holds, taken over.
-fn left_of(dir: &Path, path: &Path) -> Option<(Slot, Kept)> {
-    std::fs::read_dir(dir)
-        .ok()?
+/// The sessions in `dir` with unsaved changes to the file at `path` that no running window
+/// holds: the newest that stands for it, taken over, and the others, to be offered.
+fn left_of(dir: &Path, path: &Path) -> (Option<(Slot, Kept)>, Vec<Offered>) {
+    let mut left: Vec<(Slot, Kept)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|f| f.path())
         .filter(|f| f.extension().is_some_and(|e| e == "session"))
-        .filter_map(|f| {
-            Slot::take_over(&f).filter(|(_, kept)| kept.dirty && stands_for(kept, path))
-        })
-        .max_by_key(|(_, kept)| kept.at)
+        .filter_map(|f| Slot::take_over(&f))
+        .filter(|(_, k)| k.dirty && k.path.as_deref().is_some_and(|p| same_file(p, path)))
+        .collect();
+    left.sort_by_key(|(_, kept)| std::cmp::Reverse(kept.at));
+    let newest = left
+        .first()
+        .is_some_and(|(_, kept)| stands_for(kept, path))
+        .then(|| left.remove(0));
+    let others = left.into_iter().map(|(s, k)| (s.file, k.name)).collect();
+    (newest, others)
 }
 
 /// Read a kept session, or the copy before it when it can't be read.
@@ -725,7 +732,17 @@ impl crate::DriftApp {
         let mut opened = 0;
         for (file, _) in &offered {
             let left = Slot::take_over(file);
-            opened += usize::from(left.is_some_and(|(slot, kept)| self.open_left(slot, kept)));
+            opened += usize::from(left.is_some_and(|(slot, mut kept)| {
+                // Of a file that is open here, or has been saved since: a drawing of its
+                // own, so that saving it asks where and doesn't put the older over the newer.
+                let newer = |p: &PathBuf| self.tab_with_file(p).is_some() || !stands_for(&kept, p);
+                if kept.path.as_ref().is_some_and(newer) {
+                    kept.path = None;
+                    let stem = kept.name.strip_suffix(".drift").unwrap_or(&kept.name);
+                    kept.name = format!("{stem} (recovered).drift");
+                }
+                self.open_left(slot, kept)
+            }));
         }
         if opened > 0 && self.unrestored.is_none() {
             self.status_next = Some(if opened == 1 {
@@ -752,14 +769,19 @@ impl crate::DriftApp {
     }
 
     /// Open the drawing of the file at `path` as a window that has gone left it, with its
-    /// unsaved changes. False if none was left so: the file is to be opened.
+    /// unsaved changes. False if none was left so: the file is to be opened. (Changes left
+    /// before the file was last saved are offered beside it.)
     pub(crate) fn open_left_of(&mut self, path: &Path) -> bool {
-        let Some((slot, kept)) = self
-            .session_files
-            .dir
-            .as_deref()
-            .and_then(|dir| left_of(dir, path))
-        else {
+        let Some(dir) = self.session_files.dir.as_deref() else {
+            return false;
+        };
+        let (newest, others) = left_of(dir, path);
+        for o in others {
+            if !self.session_files.left_behind.contains(&o) {
+                self.session_files.left_behind.push(o);
+            }
+        }
+        let Some((slot, kept)) = newest else {
             return false;
         };
         // (Opened or not, it is this window's now, and isn't offered.)

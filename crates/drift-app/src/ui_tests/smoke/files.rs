@@ -906,12 +906,11 @@ fn smoke_files_a_file_handed_over_waits_for_an_answer() {
     let Some(mut h) = harness() else { return };
     let text = drift_io::save(&drift_core::Document::new(), &Default::default());
     let file = temp_file("handed-waits", "Handed.drift", text.as_bytes());
-    let queue = std::sync::Mutex::new(vec![file.clone()]);
+    let queue: &'static std::sync::Mutex<_> = Box::leak(Box::new(vec![file.clone()].into()));
     let _ = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
     let id = h.state().drawing.id;
     h.state_mut().request(crate::Pending::Close(id));
-    h.run_steps(2);
-    h.state_mut().open_waiting(&queue);
+    h.state_mut().open_queue = queue;
     h.run_steps(3);
     assert_eq!(h.state().drawing.id, id, "the drawing asked about stays");
     assert_eq!(queue.lock().unwrap().len(), 1);
@@ -920,18 +919,47 @@ fn smoke_files_a_file_handed_over_waits_for_an_answer() {
     // Save, and its dialog closed without a file: nothing is closed, and it opens.
     h.get_by_label("Save").click();
     h.run_steps(2);
-    h.state_mut().open_waiting(&queue);
     assert_eq!(queue.lock().unwrap().len(), 1, "the save isn't done");
     h.state()
         .files
         .deliver(drift_platform::FileEvent::Cancelled);
-    h.run_steps(2);
-    h.state_mut().open_waiting(&queue);
     h.run_steps(3);
     let app = h.state();
     assert!(queue.lock().unwrap().is_empty());
     assert_eq!(app.drawing_count(), 2);
     assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A file handed over in the very frame a drawing is closed isn't put in front of the question
+/// about it. (In real frames, on a queue of its own.)
+#[test]
+fn smoke_files_a_file_handed_over_as_a_drawing_is_closed() {
+    let Some(mut h) = harness() else { return };
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    let file = temp_file("handed-closing", "Handed.drift", text.as_bytes());
+    let _ = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
+    let id = h.state().drawing.id;
+    let queue: &'static std::sync::Mutex<Vec<_>> = Box::leak(Box::default());
+    h.state_mut().open_queue = queue;
+    queue.lock().unwrap().push(file.clone());
+    // (In that frame itself: a key press sent the usual way comes a frame later.)
+    let input = h.input_mut();
+    input.events.push(egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.step();
+    h.run_steps(4);
+    let app = h.state();
+    assert!(queue.lock().unwrap().is_empty(), "a frame takes it");
+    assert!(app.tab_of(id).is_some(), "the drawing with changes is open");
+    if app.pending.is_some() {
+        assert_eq!(app.pending, Some(crate::Pending::Close(app.drawing.id)));
+    }
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -955,8 +983,13 @@ fn smoke_files_files_handed_over_wait_their_turn() {
     app.open_waiting(&queue);
     assert_eq!(left(), 2, "closing");
     app.quit_confirmed = false;
+    app.cad_dialog = true;
     app.open_waiting(&queue);
-    assert_eq!(left(), 1);
+    assert_eq!(left(), 2, "the drawing in front is being exported");
+    app.cad_dialog = false;
+    app.show_settings = true;
+    app.open_waiting(&queue);
+    assert_eq!(left(), 1, "Preferences are about none");
     assert_eq!(app.dropped.take(), Some("a.dxf".into()));
     app.open_waiting(&queue);
     assert_eq!(app.dropped.take(), Some("b.dxf".into()));
@@ -1022,7 +1055,17 @@ fn smoke_files_a_file_saved_since_opens_over_what_was_left() {
     assert_eq!(h.state().drawing.file.path.as_deref(), Some(file.as_path()));
     assert!(!h.state().is_dirty(), "the file as saved");
     assert_eq!(sessions_in(&sessions), kept, "what was left is kept");
+    // It is offered, and opens as a drawing of its own: saved, it won't go over the file.
+    assert_eq!(h.state().session_files.left_behind.len(), 1);
+    h.get_by_label("Open them").click();
+    h.run_steps(2);
+    let recovered = &h.state().drawing;
+    assert_eq!(recovered.file.name, "Plan (recovered).drift");
+    assert!(recovered.file.path.is_none() && recovered.is_dirty());
+    let id = recovered.id;
+    h.state_mut().close_drawing(id);
     // Not saved since: with the changes, though never offered here.
+    leave_sessions(&sessions, &[("Plan.drift", Some(&file))]);
     let id = h.state().drawing.id;
     h.state_mut().close_drawing(id);
     set(now - std::time::Duration::from_secs(60));

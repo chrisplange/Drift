@@ -33,6 +33,54 @@ The dialog's preview is the sheet itself: the views are placed in a scratch draw
 places them in the real one, and drawn by the sheet renderer. A test holds the two pages to be the
 same, item by item. (Over 5,000 curves it shows only the lines.)
 
+## Choosing the front
+
+Beside the sheet is the model itself, shaded, in 3D. Drag it to turn it about (or the arrow keys;
+pinch, or Ctrl and the wheel, to go nearer). Turning it is only for looking: the views don't change.
+
+Point at a face, there or in any view on the sheet: it lights up, a line under the two says what a click
+does ("Click to make the right side the front"), and a click makes it the front. Beside that line
+are quarter turns either way, for a front that isn't upright, and **Undo** (also Ctrl+Z, and Ctrl+Shift+Z to redo) and
+**Reset**. **Make front: Top, Right, Left, Bottom, Back** does the same by keyboard, and for sides
+no view shows. The choice of Z or Y as up is gone: the file's type still sets how a model starts
+(OBJ Y up, STL Z up), and one press puts a wrong guess right.
+
+- **The way up.** What is up stays up. The top or bottom, made the front, comes round as its own view
+  shows it.
+- **Quarter turns are exact** (`turn.rs`): coordinates change places and signs, and nothing is
+  rounded, so the linework is the same all 24 ways round. A test holds that.
+- **Slanted faces work.** The face comes square to the front, then the model is rolled so the flat
+  faces beside it are level, if hardly any are. So a part filed askew comes square in one click. A part
+  that stands square already keeps its up instead: some small thing askew on it mustn't tip it over.
+- **Round faces** (`faces.rs`) have no one direction. Clicked in a flat view they stand for that view's
+  side; in the isometric view, for the side each part of them is nearest. They light up whole,
+  not facet by facet.
+- **What lights up is what is seen**: each view is looked at pixel by pixel for the nearest face. A
+  face pointed at on the sheet lights up on the model too.
+- **The model swings round** to a new front, over 0.4 s, the clicked face lit until it is nearly there,
+  while the new sheet fades in. The sheet is the new one from the first frame, so nothing waits for
+  it. Preferences → Interface → Animate solves turns the swing off, as does reduced motion in the browser.
+- **The word "Front"** lies on the ground before the front, and goes round with it.
+- **The 3D picture** (`solid.rs`, `model_3d.rs`) is made on the CPU by the same means as finding what is
+  pointed at, with its edges drawn over it as lines. No new dependency, the same on the web, and no
+  depth buffer to ask of the graphics card. 12 ms a frame for the bracket at 640 × 640, 44 ms for 500,000
+  triangles.
+- **Sections can't be clicked**: what they show is mostly the inside.
+
+Turned down:
+
+- **The sheet alone, clicked.** Built first. It works, but only the isometric view shows what shape
+  the thing is, small, and only from one side. The owner asked for a true 3D view.
+- **Clicking a whole view to make it the front.** Simpler, but no use for slanted faces, and in the
+  isometric view it would mean nothing.
+- **Arrows that spin the model.** Whether → turns the model or the looker is a coin toss. The sides'
+  names are those under the views.
+
+Limits: a flat face whose neighbors on two sides are near its size and meet it at under 31° is taken
+for a facet of a round one, as it is in the linework. A bit of line under 3/100,000 of the model's
+size (5 µm on the bracket; it was 1/100,000) is taken for the file's rounding, which shows more in
+a part filed askew.
+
 ## What was checked
 
 - Hidden lines against brute-force rays, on 40 random heaps of boxes from four sides.
@@ -44,11 +92,12 @@ same, item by item. (Over 5,000 curves it shows only the lines.)
 - Time for one view, release build, 4-core cloud machine: under 10 ms at 3,000 triangles,
   0.05 to 0.12 s at 47,160. Layers cost little: 300 finned plates (1.8 million triangles) take 1 to 5 s a
   view.
+- Finding the faces and where each is seen, as the pointer first goes over the preview (the second
+  half of it again after each change): 8 ms for
+  the bracket, 1.3 s for 500,000 triangles in ten views (which take 5 s to draw).
 
 ## What it doesn't do
 
-- **Let you pick the front.** Only which way is up. A model that faces sideways has to be turned where
-  it was made. Next: turn it in the dialog, or click the face that is the front.
 - **STEP, glTF.** STEP needs a solid-modelling kernel. glTF is a reader away.
 - **Follow the model.** A changed file is imported again, and dimensions on the old views don't
   move over. This is the biggest open question: see below.
@@ -63,6 +112,23 @@ same, item by item. (Over 5,000 curves it shows only the lines.)
   Dimensions on the sheet only measure.
 - **Work in the background.** Views are drawn on the UI thread, so a mesh of several hundred
   thousand triangles will hold the window up at each change in the dialog.
+
+## Proposed next: a live link from Blender
+
+*Asked for by the owner; not agreed or started.* Save in Blender, and the views in Drift follow. Two
+slices, in this order:
+
+1. **Update the views in place**, from any changed OBJ or STL file. This is the hard part, and a link is
+   little use without it: each save would make new views and lose the dimensions on the old ones.
+   The drawing has to remember the file, the unit, the front and which curves came from it (a file
+   format change), match new curves to old by position, and say which dimensions it couldn't keep.
+2. **The link itself**, as the Drift Profiles add-on works now the other way: files, not a socket. On
+   save the add-on writes the chosen objects, with their modifiers applied, beside the .blend; Drift
+   sees the file change and offers **Update views**, or does it by itself if asked to. The
+   add-on's file can say the unit and which way is up, so neither is guessed.
+
+Not to begin with: views that follow while a mesh is being edited. Views are drawn on the UI thread
+(see above), and half-done edits would break dimensions that the finished one keeps.
 
 ## Questions for the owner
 

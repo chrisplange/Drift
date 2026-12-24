@@ -906,6 +906,9 @@ pub struct DriftApp {
     status_next: Option<String>,
     /// An error to show in the next frame (from code that doesn't know the time).
     status_error_next: Option<String>,
+    /// What was said of files dropped in the last frame that Drift can't read, while one
+    /// dropped with them opens.
+    refused: Option<String>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
     /// The Export PNG dialog, while open.
@@ -1172,6 +1175,7 @@ impl DriftApp {
             last_hatch: None,
             status_next: None,
             status_error_next: None,
+            refused: None,
             model_annotations: true,
             png_dialog: None,
             png_mode: Default::default(),
@@ -1535,6 +1539,10 @@ impl eframe::App for DriftApp {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);
         }
+        let refused = self.refused.take();
+        let said = refused
+            .as_ref()
+            .and(self.status.as_ref().map(|s| s.text.clone()));
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1569,6 +1577,9 @@ impl eframe::App for DriftApp {
         if let Some(text) = self.status_error_next.take() {
             self.set_status(text, true, now);
         }
+        if let Some(refused) = refused {
+            self.keep_refused(refused, said.as_deref(), now);
+        }
         self.check_memory(now);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1580,24 +1591,12 @@ impl eframe::App for DriftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.link_tick(&ctx, now);
         // A sketch dropped on the window opens; another drawing asks how it comes in.
-        let (dropped, more) = ctx.input(|i| {
-            let files = &i.raw.dropped_files;
-            (files.first().map(|f| f.path().to_owned()), files.len() > 1)
+        let dropped: Vec<_> = ctx.input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_owned()).collect()
         });
-        if let Some(path) = dropped
-            && cfg!(not(target_arch = "wasm32"))
-        {
-            if more {
-                let name = path
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.set_status(
-                    format!("Several files were dropped: only {name} is opened"),
-                    false,
-                    now,
-                );
-            }
-            self.drop_file(path);
+        if !dropped.is_empty() {
+            self.drop_files(dropped, now);
         }
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();

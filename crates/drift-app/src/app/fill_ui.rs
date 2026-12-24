@@ -590,6 +590,13 @@ impl DriftApp {
         true
     }
 
+    /// Whether a click on the canvas would pick up a fill's style: the Fill tool with its
+    /// eyedropper on, or Alt held.
+    pub(crate) fn picking_up_fill_style(&self, ui: &egui::Ui) -> bool {
+        self.tool.kind() == ToolKind::Fill
+            && (self.drawing.editor.fill_eyedropper || ui.input(|i| i.modifiers.alt))
+    }
+
     fn eyedropper_button(&mut self, ui: &mut egui::Ui) {
         let on = self.drawing.editor.fill_eyedropper;
         // The eyedropper, as the colour picker's (named for assistive tech and its tooltip).

@@ -8,7 +8,7 @@ mod models;
 mod picker;
 mod prefs;
 
-pub(crate) use picker::{icon_button, paint_dropper};
+pub(crate) use picker::{icon_button, paint_dropper, paint_dropper_cursor};
 
 use drift_core::Rgb;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, vec2};

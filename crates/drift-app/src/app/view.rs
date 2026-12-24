@@ -1682,6 +1682,9 @@ impl DriftApp {
         if let Some(at) = crosshair_at {
             let color = ui.visuals().strong_text_color().gamma_multiply(0.9);
             self.crosshair.paint(&painter, at, rect, color);
+            if self.picking_up_fill_style(ui) {
+                crate::colour::paint_dropper_cursor(&painter, at, ui.visuals());
+            }
         }
         self.paint_notes(&painter, &map, &notes, dark);
         self.paint_note_grips(&painter, &notes, dark);

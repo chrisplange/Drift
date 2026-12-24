@@ -906,9 +906,9 @@ pub struct DriftApp {
     status_next: Option<String>,
     /// An error to show in the next frame (from code that doesn't know the time).
     status_error_next: Option<String>,
-    /// What was said of files dropped in the last frame that Drift can't read, while one
-    /// dropped with them opens.
-    refused: Option<String>,
+    /// What was said of files dropped in the last frame that weren't opened, and whether it
+    /// is an error, while one dropped with them opens.
+    refused: Option<(String, bool)>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
     /// The Export PNG dialog, while open.

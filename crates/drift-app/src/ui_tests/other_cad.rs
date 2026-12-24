@@ -45,6 +45,11 @@ fn message(name: &str, what: &str, from: &str, models: bool) -> String {
     )
 }
 
+/// What is said of a 3D model dropped with other files while those are off.
+fn not_on(name: &str) -> String {
+    format!("{name} wasn't opened: {}", crate::app::model_ui::OFF)
+}
+
 /// Write `contents` to a file of its own for this test, and return its path.
 fn file(test: &str, name: &str, contents: &[u8]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("drift-ui-cad-{}-{test}", std::process::id()));
@@ -190,13 +195,26 @@ fn a_drawing_dropped_with_one_drift_cant_read_still_asks_how_it_comes_in() {
     drop_files(&mut h, &[&stl, &one]);
     assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
     let status = h.state().status.as_ref().expect("a message");
-    assert_eq!(status.text, crate::app::model_ui::OFF);
+    assert_eq!(status.text, not_on("part.stl"));
     assert!(!status.error);
     h.get_by_label("Cancel").click();
     h.run_steps(2);
 
-    // None that can be read.
+    // None that can be read: the CAD file's message, whichever comes first.
     let doc = h.state().drawing.editor.doc.clone();
+    for files in [[&stl, &step], [&step, &stl]] {
+        drop_files(&mut h, &files.map(std::path::PathBuf::as_path));
+        assert_eq!(
+            error(&h),
+            format!("{refused}; 1 more file wasn't opened either")
+        );
+        assert!(h.state().dropped.is_none());
+    }
+    // The model alone says what it always has.
+    drop_file(&mut h, &stl);
+    let status = h.state().status.as_ref().expect("a message");
+    assert_eq!(status.text, crate::app::model_ui::OFF);
+    assert!(!status.error);
     drop_files(&mut h, &[&step, &rhino, &stl]);
     assert_eq!(
         error(&h),
@@ -228,6 +246,58 @@ fn a_sketch_dropped_with_one_drift_cant_read_opens_and_both_are_said() {
     let said = h.state().status.as_ref().map(|s| s.text.clone());
     assert_eq!(said.as_deref(), Some("house.drift is already open"));
     for p in [part, house] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// A 3D model passed over while those are off is no error beside a sketch either.
+#[test]
+fn a_sketch_dropped_with_a_model_while_those_are_off_opens_with_no_error() {
+    let Some(mut h) = harness() else { return };
+    let part = file("off", "part.stl", b"solid part");
+    let house = file("off", "house.drift", sketch().as_bytes());
+    drop_files(&mut h, &[&part, &house]);
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.file.name, "house.drift");
+    let status = h.state().status.as_ref().expect("a message");
+    let said = not_on("part.stl");
+    assert_eq!(status.text, format!("Opened house.drift · {said}"));
+    assert!(!status.error);
+    for p in [part, house] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// A file Drift doesn't know, dropped ahead of one it reads, doesn't keep that from opening;
+/// with none it reads, the first is tried as if dropped alone.
+#[test]
+fn a_file_drift_doesnt_know_gives_way_to_one_it_reads() {
+    let Some(mut h) = harness() else { return };
+    let notes = file("unknown", "notes.txt", b"not a drawing");
+    let step = file("unknown", "part.step", b"ISO-10303-21;");
+    let one = file("unknown", "one.DXF", line_dxf(10.0).as_bytes());
+    let house = file("unknown", "house.drift", sketch().as_bytes());
+    let refused = message("part.step", "STEP", ANY, false);
+
+    drop_files(&mut h, &[&notes, &step, &one]);
+    assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
+    assert_eq!(
+        error(&h),
+        format!("Several files were dropped: only one.DXF is opened · {refused}")
+    );
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+
+    drop_files(&mut h, &[&notes, &step]);
+    h.run_steps(2);
+    let said = error(&h);
+    assert!(said.starts_with("Could not open notes.txt: "), "{said}");
+    assert!(said.ends_with(&refused), "{said}");
+
+    drop_files(&mut h, &[&notes, &house]);
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.file.name, "house.drift");
+    for p in [notes, step, one, house] {
         let _ = std::fs::remove_file(p);
     }
 }

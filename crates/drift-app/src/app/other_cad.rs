@@ -81,59 +81,89 @@ pub(crate) fn refusal(name: &str, models: bool) -> Option<String> {
     Some(said)
 }
 
+/// Whether Drift reads the file at `path`, going by its name: a sketch, a drawing or 3D model
+/// to import, or a font or hatch pattern for the open sketch.
+fn is_read(path: &std::path::Path) -> bool {
+    let name = drift_platform::file_name(path).to_ascii_lowercase();
+    crate::app::document::is_sketch_file(path)
+        || crate::app::import_ui::importable(&name)
+        || [FONT_FILE, PAT_FILE]
+            .iter()
+            .flat_map(|t| t.extensions)
+            .any(|e| name.ends_with(&format!(".{e}")))
+}
+
 impl DriftApp {
-    /// Files were dropped on the window. The first Drift can read is opened, whatever came
-    /// before it; the status bar says which one can't be read, and what to export instead.
+    /// Files were dropped on the window, and one is opened: the first Drift reads, going by
+    /// their names, or if there is none the first it doesn't know. A CAD file it can't read
+    /// and a 3D model while those are off are passed over, and the status bar says so of one
+    /// of them: a CAD file if there is one, with what to export instead.
     pub(crate) fn drop_files(&mut self, paths: Vec<FilePath>, now: f64) {
-        let mut refused = Vec::new();
-        let mut readable = Vec::new();
-        let mut error = false;
+        let several = paths.len() > 1;
+        let mut cad = Vec::new();
+        let mut off = Vec::new();
+        let mut rest = Vec::new();
         for path in paths {
             let name = drift_platform::file_name(&path);
             if let Some(said) = refusal(&name, self.model_views) {
-                error = true;
-                refused.push(said);
+                cad.push(said);
             } else if drift_io::model::is_model(&name) && !self.model_views {
-                refused.push(model_ui::OFF.to_owned());
+                off.push(if several {
+                    format!("{name} wasn't opened: {}", model_ui::OFF)
+                } else {
+                    model_ui::OFF.to_owned()
+                });
             } else {
-                readable.push(path);
+                rest.push(path);
             }
         }
+        // (The CAD file's message says which preference to tick too.)
+        let error = !cad.is_empty();
+        let mut more = (cad.len() + off.len()).saturating_sub(1);
         if cfg!(target_arch = "wasm32") {
             // The browser gives a dropped file no path to read it by: File → Import and Open
             // take it there. What can't be read either way is still said.
             if !error {
                 return;
             }
-            readable.clear();
+            more += rest.len();
+            rest.clear();
         }
+        let open = rest.iter().find(|p| is_read(p)).or(rest.first()).cloned();
         let mut said = Vec::new();
-        if readable.len() > 1 {
-            let name = drift_platform::file_name(&readable[0]);
+        if let Some(open) = &open
+            && rest.len() > 1
+        {
+            let name = drift_platform::file_name(open);
             said.push(format!("Several files were dropped: only {name} is opened"));
         }
-        let more = refused.len().saturating_sub(1);
-        if let Some(mut first) = refused.into_iter().next() {
+        if let Some(mut first) = cad.into_iter().chain(off).next() {
             match more {
                 0 => {}
                 1 => first += "; 1 more file wasn't opened either",
                 n => first += &format!("; {n} more files weren't opened either"),
             }
             // (Reading the file that is opened may say something in the next frame.)
-            self.refused = (!readable.is_empty()).then(|| first.clone());
+            self.refused = open.is_some().then(|| (first.clone(), error));
             said.push(first);
         }
         if !said.is_empty() {
             self.set_status(said.join(" · "), error, now);
         }
-        if let Some(path) = readable.into_iter().next() {
+        if let Some(path) = open {
             self.drop_file(path);
         }
     }
 
-    /// Put `refused`, what was said of files dropped in the last frame, after what opening the
-    /// one beside them has said since, if it has said anything (`before` is what was said then).
-    pub(crate) fn keep_refused(&mut self, refused: String, before: Option<&str>, now: f64) {
+    /// Put `refused`, what was said of files dropped in the last frame and whether it is an
+    /// error, after what opening the one beside them has said since, if it has said anything
+    /// (`before` is what was said then).
+    pub(crate) fn keep_refused(
+        &mut self,
+        (refused, error): (String, bool),
+        before: Option<&str>,
+        now: f64,
+    ) {
         let Some(said) = self
             .status
             .as_ref()
@@ -141,7 +171,8 @@ impl DriftApp {
         else {
             return;
         };
+        let error = error || said.error;
         let said = format!("{} · {refused}", said.text);
-        self.set_status(said, true, now);
+        self.set_status(said, error, now);
     }
 }

@@ -468,3 +468,59 @@ fn a_constant_against_a_locked_point_is_a_conflict() {
         }
     }
 }
+
+/// Cut at what is held, two lines on one guide are two parts, each with the guide whole: a
+/// scope that can be solved by itself. So are two that only share a locked point.
+#[test]
+fn parts_are_cut_at_held_geometry() {
+    let mut doc = Document::new();
+    let guide = line(&mut doc, v(0.0, 0.0), v(0.0, 100.0));
+    let (one, two) = (
+        line(&mut doc, v(0.0, 10.0), v(30.0, 10.0)),
+        line(&mut doc, v(0.0, 50.0), v(30.0, 50.0)),
+    );
+    for l in [one, two] {
+        let (point, curve) = (l[1], guide[0]);
+        doc.add_constraint(Constraint::PointOnCurve { point, curve })
+            .unwrap();
+    }
+    // Two lines from one end of a locked line.
+    let fixed = line(&mut doc, v(200.0, 0.0), v(300.0, 0.0));
+    let far = [v(200.0, 50.0), v(250.0, 50.0)].map(|p| doc.add_point(p));
+    let hung = far.map(|p| doc.add_line(fixed[1], p).unwrap());
+    let locked = doc.add_layer(Layer {
+        locked: true,
+        ..Layer::new("Locked")
+    });
+    doc.set_entity_layer(fixed[0], locked).unwrap();
+    doc.set_constants([guide[0]]);
+    let cut: HashSet<EntityId> = doc.held_entities().into_iter().collect();
+    let parts = crate::parts_cut_at(&doc, &cut, None);
+    let sorted = |ids: &[EntityId]| {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids
+    };
+    let part = |own: &[EntityId], beside: EntityId, touched: &[EntityId]| crate::CutPart {
+        own: sorted(own),
+        beside: vec![beside],
+        touched: sorted(touched),
+    };
+    assert_eq!(
+        parts,
+        [
+            part(&one, guide[0], &guide),
+            part(&two, guide[0], &guide),
+            part(&[far[0], hung[0]], fixed[1], &fixed),
+            part(&[far[1], hung[1]], fixed[1], &fixed),
+        ]
+    );
+    for p in parts {
+        let scope: HashSet<EntityId> = p.own.into_iter().chain(p.touched).collect();
+        let options = SolveOptions {
+            scope: Some(std::rc::Rc::new(scope)),
+            ..Default::default()
+        };
+        assert!(solve(&mut doc, &options).converged);
+    }
+}

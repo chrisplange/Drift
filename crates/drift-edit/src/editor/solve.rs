@@ -66,7 +66,12 @@ impl Editor {
                 self.lowering().as_deref(),
             )
             .into_iter()
-            .map(|part| std::rc::Rc::new(part.into_iter().collect()))
+            .map(|part| part.into_iter().collect())
+            .map(|part| match self.doc.has_links() {
+                true => self.without_other_targets(part, ids),
+                false => part,
+            })
+            .map(std::rc::Rc::new)
             .collect();
         let scope: std::rc::Rc<std::collections::HashSet<EntityId>> =
             std::rc::Rc::new(parts.iter().flat_map(|p| p.iter().copied()).collect());
@@ -100,14 +105,40 @@ impl Editor {
             lowering: self.lowering(),
             ..Default::default()
         };
-        drift_solver::solve(&mut self.doc, &options)
+        let held = self.held_shapes(&dragged.iter().map(|p| p.entity()).collect());
+        let report = drift_solver::solve(&mut self.doc, &options);
+        self.keep_held_shapes(&held);
+        report
     }
 
     /// An edit's solve: the relations met, and every shape kept where they leave room (see
     /// [`kept_shapes`](Self::kept_shapes)). From geometry where the relations already hold
     /// (the commit after a drag, or after a relation's own solve) it takes no step.
+    ///
+    /// What is drawn on a linked view's guides is left out while they are about to move (see
+    /// [`solve_commit_linked`](Self::solve_commit_linked)).
     pub(crate) fn solve_commit(&mut self) -> SolveReport {
-        let kept = self.kept_shapes(&HashSet::new());
+        self.links_waiting.clear();
+        if self.doc.has_links() {
+            return self.solve_commit_linked();
+        }
+        self.solve_commit_in(None, None, &HashSet::new())
+    }
+
+    /// [`solve_commit`](Self::solve_commit) of `scope` alone (closed: see
+    /// [`SolveOptions::scope`]) and its `relations`, or of the whole drawing. The lines `turned`
+    /// aren't kept as they are.
+    pub(super) fn solve_commit_in(
+        &mut self,
+        scope: Option<std::rc::Rc<HashSet<EntityId>>>,
+        relations: Option<std::rc::Rc<drift_solver::Relations>>,
+        turned: &HashSet<EntityId>,
+    ) -> SolveReport {
+        let mut kept = self.kept_shapes(&HashSet::new());
+        for id in turned {
+            kept.directions.remove(id);
+            kept.lengths.remove(id);
+        }
         let options = SolveOptions {
             lowering: self.lowering(),
             lengths: kept.lengths,
@@ -115,6 +146,8 @@ impl Editor {
             shapes_as_before: kept.as_before,
             directions: kept.directions,
             radii: kept.radii,
+            scope,
+            relations,
             ..Default::default()
         };
         drift_solver::solve(&mut self.doc, &options)
@@ -533,6 +566,12 @@ impl Editor {
     /// coordinates, got through at 2.6e-8). Only a gap the edit left so: one the drawing's
     /// analysis already finds conflicting is the drawing's, and blocks nothing.
     fn left_a_gap_unmet(&self) -> bool {
+        // (What waits for a linked view's guides hasn't been solved yet.)
+        self.gap_unmet(|id| !self.links_waiting.contains(&id))
+    }
+
+    /// [`left_a_gap_unmet`](Self::left_a_gap_unmet), of the gaps between circles `asked` for.
+    pub(super) fn gap_unmet(&self, asked: impl Fn(EntityId) -> bool) -> bool {
         let before = &self.analysis().conflicts;
         // (A curved wall's face is made again only after the solve: until then its radius is
         // its centreline's, with its offset.)
@@ -551,7 +590,7 @@ impl Editor {
         };
         self.doc.constraints().any(|(id, c)| match *c {
             Constraint::RadialGap { a, b, value }
-                if !self.doc.is_driven(id) && !before.contains(&id) =>
+                if !self.doc.is_driven(id) && !before.contains(&id) && asked(a) =>
             {
                 match (radius(a), radius(b)) {
                     (Some(ra), Some(rb)) => {
@@ -630,6 +669,7 @@ impl Editor {
         {
             self.solve_commit()
         } else {
+            self.links_waiting.clear();
             SolveReport {
                 converged: true,
                 ..Default::default()
@@ -656,6 +696,13 @@ impl Editor {
         if !cut.is_empty() && !self.out.has_message() {
             self.out.inform(cut.notice());
         }
+        // (After the ties to walls are cut: those are none of a linked view's.)
+        if self.makes_a_tie() {
+            self.doc.rollback();
+            self.out.notice = Some(format!("{}.", links::TIES_PLAN));
+            self.sync();
+            return false;
+        }
         // (After the walls: an offset's source may be a wall's face.)
         if self.follow_offsets() {
             self.refresh_driven();
@@ -678,6 +725,24 @@ impl Editor {
             self.sync();
             return false;
         }
+        // (After the check: the guides move now, to where their sources went.)
+        let was_broken = self.broken_links().clone();
+        let followed = self.follow_links();
+        if followed.changed {
+            self.follow_paths();
+        }
+        let took_locked =
+            followed.changed && !self.importing && self.doc.locked_moved_in_transaction().is_some();
+        if followed.refused || took_locked {
+            self.doc.rollback();
+            self.out.notice = Some(if took_locked {
+                format!("{label} undone: it would change geometry on a locked layer")
+            } else {
+                format!("{label} undone: it {}", EditError::Conflict)
+            });
+            self.sync();
+            return false;
+        }
         // On a big drawing the edit is done before the areas its fills follow are found:
         // they are found on a thread, and the fills then follow in this edit's step.
         if self.defer_follow() {
@@ -689,6 +754,7 @@ impl Editor {
                 recorded: self.history.recorded(),
             });
             self.sync();
+            self.tell_links(&was_broken, followed.held);
             return true;
         }
         self.follow_fills();
@@ -704,6 +770,7 @@ impl Editor {
         self.out.far_off = self.far_off_of(tx.entities());
         self.history.push(tx);
         self.sync();
+        self.tell_links(&was_broken, followed.held);
         self.check_caches();
         true
     }
@@ -1144,6 +1211,8 @@ impl Editor {
     /// [`settle_areas`](Self::settle_areas) under an edit already begun: the edit is set
     /// aside, the last one's fills follow it, and the edit is made again over them.
     fn settle_before_open_edit(&mut self) {
+        // (A whole-sketch option being applied goes on being that.)
+        let restored = self.doc.restored_in_transaction();
         let open = self.doc.commit("");
         let mut aside = History::default();
         aside.push(open.clone());
@@ -1151,6 +1220,9 @@ impl Editor {
         self.settle_areas();
         self.doc.begin();
         self.doc.replay(&open);
+        if restored {
+            self.doc.replays_a_restore();
+        }
     }
 
     pub fn undo(&mut self) -> bool {

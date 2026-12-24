@@ -24,6 +24,9 @@ pub enum Broken {
     NoPlace,
     /// Geometry on a locked layer shares an end of the guide, and would be taken along.
     Locked,
+    /// Its view follows geometry that is drawn on the view's own guides, or on those of a view
+    /// that follows them.
+    Tied,
 }
 
 /// What a regeneration did.
@@ -31,6 +34,8 @@ pub enum Broken {
 pub struct Report {
     /// The links whose guides were left where they were, and why.
     pub broken: Vec<(LinkId, Broken)>,
+    /// The links whose guides were made or changed, by however little.
+    pub written: Vec<LinkId>,
     /// Guides that had to move by more than a rounding error.
     pub moved: usize,
     pub created: usize,
@@ -46,35 +51,101 @@ pub fn regenerate(doc: &mut Document) -> Report {
     regenerate_some(doc, &ids)
 }
 
+/// Where the guide of `link` should start and end now, or why it can't follow.
+pub fn wanted(doc: &Document, names: &Names, link: &Link) -> Result<[DVec2; 2], Broken> {
+    let view = doc.linked_view(link.view).ok_or(Broken::Gone)?;
+    let since = link.made.map(|g| g.line);
+    let p = source_place(doc, names, view, &link.source, since)?;
+    let [a, b] = view.guide_ends(p);
+    if a.is_finite() && b.is_finite() && a != b {
+        Ok([a, b])
+    } else {
+        Err(Broken::NoPlace)
+    }
+}
+
+/// Whether the guide `made` is at `ends`: to the bit (`exact`), or to a rounding error.
+pub fn in_place(doc: &Document, made: GuideMade, ends: [DVec2; 2], exact: bool) -> bool {
+    [made.a, made.b].into_iter().zip(ends).all(|(id, to)| {
+        doc.point(id).is_ok_and(|at| {
+            if exact {
+                same_bits(at, to)
+            } else {
+                near(at, to)
+            }
+        })
+    })
+}
+
+/// Whether an end of the guide `made` is held by geometry on a locked layer that shares it.
+pub fn is_blocked(doc: &Document, made: GuideMade) -> bool {
+    let locked = locked_points(doc);
+    locked.contains(&made.a) || locked.contains(&made.b)
+}
+
+fn same_bits(a: DVec2, b: DVec2) -> bool {
+    [a.x.to_bits(), a.y.to_bits()] == [b.x.to_bits(), b.y.to_bits()]
+}
+
+fn near(a: DVec2, b: DVec2) -> bool {
+    tolerance::one_place(a.x, b.x) && tolerance::one_place(a.y, b.y)
+}
+
+/// The sketch entities `source`'s place comes from, as a solve moves them: a point, an edge's
+/// curve and its points, an offset's source chain (and its own source's, for an offset of an
+/// offset). None for a wall's corner or an opening's jamb: no guide can move a wall.
+pub fn source_roots(doc: &Document, source: &LinkSource) -> BTreeSet<EntityId> {
+    let mut roots = BTreeSet::new();
+    let mut ask: Vec<EntityId> = match *source {
+        LinkSource::Point(id) => vec![id],
+        LinkSource::Edge { curve, .. } => vec![curve],
+        LinkSource::OffsetVertex { offset, at, .. } => {
+            let chain = doc.offset(offset).map(|o| o.source.clone());
+            chain.into_iter().flatten().chain([at]).collect()
+        }
+        LinkSource::Jamb { .. } | LinkSource::Corner(_) => Vec::new(),
+    };
+    while let Some(id) = ask.pop() {
+        if !roots.insert(id) {
+            continue;
+        }
+        ask.extend(doc.get(id).into_iter().flat_map(|e| e.kind.points()));
+        let from = doc
+            .offsets()
+            .filter(|(_, o)| o.made.entities().any(|m| m == id));
+        ask.extend(from.flat_map(|(_, o)| o.source.iter().copied()));
+    }
+    roots
+}
+
 /// [`regenerate`] for the links in `ids` only. A guide already in place to the bit isn't
 /// touched, so a commit journals only what an edit moved.
 pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<LinkId>) -> Report {
-    let mut report = Report::default();
-    let links: Vec<(LinkId, Link, LinkedView)> = ids
-        .iter()
-        .filter_map(|id| {
-            let l = *doc.link(*id)?;
-            Some((*id, l, *doc.linked_view(l.view)?))
-        })
-        .collect();
     // (Guides are neither walls nor offsets: making them leaves the names as they are.)
-    let names = Names::for_sources(doc, links.iter().map(|(_, l, _)| &l.source));
+    let named = ids.iter().filter_map(|id| Some(&doc.link(*id)?.source));
+    let names = Names::for_sources(doc, named);
+    regenerate_with(doc, ids, &names)
+}
+
+/// [`regenerate_some`] with the drawing's names, for a caller that has them.
+pub fn regenerate_with(doc: &mut Document, ids: &BTreeSet<LinkId>, names: &Names) -> Report {
+    let mut report = Report::default();
+    let links: Vec<(LinkId, Link)> = ids
+        .iter()
+        .filter_map(|id| Some((*id, *doc.link(*id)?)))
+        .collect();
     let locked = locked_points(doc);
-    for (id, link, view) in links {
-        let since = link.made.map(|g| g.line);
-        let ends = source_place(doc, &names, &view, &link.source, since).and_then(|p| {
-            let [a, b] = view.guide_ends(p);
-            if a.is_finite() && b.is_finite() && a != b {
-                Ok([a, b])
-            } else {
-                Err(Broken::NoPlace)
-            }
-        });
-        match (ends, link.made) {
+    for (id, link) in links {
+        match (wanted(doc, names, &link), link.made) {
             (Ok(ends), Some(made)) => {
+                let changed = std::mem::take(&mut report.changed);
                 if !place_guide(doc, made, ends, &locked, &mut report) {
                     report.broken.push((id, Broken::Locked));
                 }
+                if report.changed {
+                    report.written.push(id);
+                }
+                report.changed |= changed;
             }
             (Ok(ends), None) => {
                 if let Some(made) = make_guide(doc, ends)
@@ -89,6 +160,7 @@ pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<LinkId>) -> Report {
                         .is_ok()
                 {
                     report.created += 1;
+                    report.written.push(id);
                     report.changed = true;
                 }
             }
@@ -124,15 +196,12 @@ fn place_guide(
     locked: &HashSet<EntityId>,
     report: &mut Report,
 ) -> bool {
-    let bits = |p: DVec2| [p.x.to_bits(), p.y.to_bits()];
     let ends: Vec<(EntityId, DVec2, DVec2)> = [made.a, made.b]
         .into_iter()
         .zip(ends)
         .filter_map(|(id, to)| Some((id, doc.point(id).ok()?, to)))
-        .filter(|(_, at, to)| bits(*at) != bits(*to))
+        .filter(|(_, at, to)| !same_bits(*at, *to))
         .collect();
-    let near =
-        |a: DVec2, b: DVec2| tolerance::one_place(a.x, b.x) && tolerance::one_place(a.y, b.y);
     if ends.iter().any(|(id, ..)| locked.contains(id)) {
         return ends.iter().all(|(_, at, to)| near(*at, *to));
     }

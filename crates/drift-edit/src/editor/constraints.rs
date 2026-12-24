@@ -386,6 +386,11 @@ impl Editor {
             .filter_map(|id| self.doc.constraint(*id))
             .flat_map(|c| c.entities())
             .collect();
+        if self.makes_a_tie() {
+            self.doc.rollback();
+            self.sync();
+            return Err(EditError::Invalid(links::TIES_PLAN.into()));
+        }
         let keep = self.kept_entity(keep, &named, before);
         let start = self.points_and_circles();
         let solve = |ed: &mut Self| {
@@ -438,7 +443,9 @@ impl Editor {
             self.sync();
             return Err(error);
         }
-        self.commit(label);
+        if !self.commit(label) && self.doc.has_links() {
+            return Err(self.why_undone());
+        }
         Ok(())
     }
 
@@ -891,7 +898,8 @@ impl Editor {
         } else {
             self.params_of(carried)
         };
-        drift_solver::solve(
+        let held = self.held_shapes(&HashSet::new());
+        let report = drift_solver::solve(
             &mut self.doc,
             &SolveOptions {
                 analyze: keep.is_none(),
@@ -907,7 +915,9 @@ impl Editor {
                 rest: scope.map(|(_, rest)| rest),
                 ..Default::default()
             },
-        )
+        );
+        self.keep_held_shapes(&held);
+        report
     }
 
     /// The part of the drawing a try that keeps `keep` in place is solved over (see

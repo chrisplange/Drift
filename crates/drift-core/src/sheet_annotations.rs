@@ -525,6 +525,84 @@ impl SheetAnnotation {
     }
 
     /// Give linework or a region another shape (nothing happens to anything else).
+    /// Put it where `was` is, in the size and shape `was` has: what a locked one keeps while
+    /// its text, its looks and its rows are changed. Returns whether that changed it.
+    pub fn stay_where(&mut self, was: &SheetAnnotation) -> bool {
+        let given = self.clone();
+        match (&mut *self, was) {
+            (
+                SheetAnnotation::Note { at, leaders, .. },
+                SheetAnnotation::Note {
+                    at: was_at,
+                    leaders: had,
+                    ..
+                },
+            ) => {
+                *at = *was_at;
+                if leaders.len() == had.len() {
+                    for (l, was) in leaders.iter_mut().zip(had) {
+                        (l.port, l.leader.to) = (was.port, was.leader.to);
+                    }
+                } else {
+                    leaders.clone_from(had);
+                }
+            }
+            (
+                SheetAnnotation::Dimension {
+                    port, label, spot, ..
+                },
+                SheetAnnotation::Dimension {
+                    port: was_port,
+                    label: was_label,
+                    spot: was_spot,
+                    ..
+                },
+            ) => {
+                (*port, *label) = (*was_port, *was_label);
+                *spot = match (*spot, *was_spot) {
+                    (Some(now), Some(was)) => Some(crate::LabelSpot { at: was.at, ..now }),
+                    (_, was) => was,
+                };
+            }
+            (SheetAnnotation::Line { shape, .. }, SheetAnnotation::Line { shape: had, .. })
+            | (SheetAnnotation::Region { shape, .. }, SheetAnnotation::Region { shape: had, .. }) => {
+                shape.clone_from(had)
+            }
+            // (What it is of is all there is to a symbol: only another block is a change.)
+            (
+                SheetAnnotation::Symbol { what, at, angle },
+                SheetAnnotation::Symbol {
+                    what: had,
+                    at: was_at,
+                    angle: was_angle,
+                },
+            ) => {
+                (*at, *angle) = (*was_at, *was_angle);
+                match (what, *had) {
+                    (PaperSymbol::Block { scale, .. }, PaperSymbol::Block { scale: had, .. }) => {
+                        *scale = had;
+                    }
+                    (what, had) => *what = had,
+                }
+            }
+            (SheetAnnotation::Table(t), SheetAnnotation::Table(had)) => {
+                t.at = had.at;
+                if t.columns.len() == had.columns.len() {
+                    for (c, was) in t.columns.iter_mut().zip(&had.columns) {
+                        c.width = was.width;
+                    }
+                }
+            }
+            (SheetAnnotation::Cloud(c), SheetAnnotation::Cloud(had)) => {
+                c.ring.clone_from(&had.ring);
+                c.port = had.port;
+                c.tag = c.tag.map(|t| had.tag.unwrap_or(t));
+            }
+            _ => {}
+        }
+        *self != given
+    }
+
     pub fn set_paper_shape(&mut self, to: PaperShape) {
         match self {
             SheetAnnotation::Line { shape, .. } | SheetAnnotation::Region { shape, .. } => {

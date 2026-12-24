@@ -342,6 +342,7 @@ impl DriftApp {
     /// Delete the picked annotations, and take the views picked with them off the sheet: one
     /// step. False if no annotation is picked.
     pub(crate) fn delete_picked_on_sheet(&mut self) -> bool {
+        self.pick_whole_groups(None);
         let ids = self.picked_sheet_annotations();
         let Some(id) = self.current_sheet().filter(|_| !ids.is_empty()) else {
             return false;
@@ -476,6 +477,7 @@ impl DriftApp {
     /// to this drawing, so they stay in it; the system clipboard gets the notes' words.
     pub(crate) fn copy_on_sheet(&mut self, ctx: &egui::Context, cut: bool) {
         let now = ctx.input(|i| i.time);
+        self.pick_whole_groups(None);
         let Some((copies, (id, views, ids))) = self.sheet_copies(ctx).zip(self.copied_from_sheet())
         else {
             let text = "Pick views, notes, tables or lines on the sheet to copy";
@@ -564,6 +566,7 @@ impl DriftApp {
     /// (A view is placed again, as it is: Duplicate in its menu makes a view of its own.)
     pub(crate) fn duplicate_on_sheet(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
+        self.pick_whole_groups(None);
         let Some(copies) = self.sheet_copies(ctx) else {
             let text = "Pick views, notes, tables or lines on the sheet to duplicate";
             self.set_status(text.into(), false, now);

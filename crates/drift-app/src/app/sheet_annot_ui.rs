@@ -202,6 +202,16 @@ impl DriftApp {
         if !empty {
             return;
         }
+        // (A locked one stays, with the words it had.)
+        if self.say_locked(sheet, &[id].into()) {
+            let typed = self.drawing.view.sheet_note_typing == Some(id);
+            let ed = &mut self.drawing.editor;
+            if typed && ed.history.undo_label() == Some("Edit sheet note text") {
+                ed.history.discard_last(1, &mut ed.doc);
+                ed.sync();
+            }
+            return;
+        }
         // (By the note the step made, not by the step's name alone: the last step may have
         // placed another note.)
         let placed_last = self.drawing.view.sheet_note_placed == Some(id);
@@ -553,10 +563,10 @@ impl DriftApp {
             // One of a group takes the group along, picked or not.
             let item = drift_core::SheetItem::Annotation(hit);
             let sheet = self.drawing.editor.doc.sheet(id);
-            if !self.picked_sheet_annotations().contains(&hit)
-                && sheet.is_some_and(|s| s.group_of(item).is_some())
-            {
-                self.pick_sheet_annotation(Some(hit));
+            if sheet.is_some_and(|s| s.group_of(item).is_some()) {
+                if !self.picked_sheet_annotations().contains(&hit) {
+                    self.pick_sheet_annotation(Some(hit));
+                }
                 self.pick_whole_groups(None);
             }
             let layout = layouts.iter().find(|l| l.id == hit);
@@ -627,7 +637,11 @@ impl DriftApp {
                     chain_drag = true;
                     annos = chain
                         .into_iter()
-                        .filter(|c| !self.annotation_stays(sheet, *c))
+                        // (Not one that is locked, or that goes with a group.)
+                        .filter(|c| {
+                            let item = drift_core::SheetItem::Annotation(*c);
+                            !self.annotation_stays(sheet, *c) && sheet.group_of(item).is_none()
+                        })
                         .filter_map(|c| AnnoMove::of(doc, sheet, layouts, c))
                         .collect();
                 }

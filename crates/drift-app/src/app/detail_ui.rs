@@ -428,6 +428,19 @@ impl DriftApp {
                 self.show_panel(crate::dock::Panel::Inspector);
             }
         }
+        // (The outline is the detail's crop: locked on this sheet, it stays. Not where it has a
+        // crop of its own there, which the outline isn't.)
+        let locked = views
+            .iter()
+            .position(|v| v.id == c.view && !v.own)
+            .filter(|i| self.view_stays(sheet, *i));
+        if started
+            && grip != CalloutGrip::Label
+            && let Some(i) = locked
+        {
+            self.say_stays(id, &([i].into(), Default::default()));
+            return true;
+        }
         if started && let Some(was) = self.drawing.editor.doc.view(c.view).cloned() {
             self.drawing.view.callout_drag = Some(CalloutDrag {
                 view: c.view,

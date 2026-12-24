@@ -33,6 +33,9 @@ pub struct SheetCopies {
     styles: BTreeMap<StyleId, NamedStyle>,
     /// What was grouped among them, by place in `views` and in `items`.
     groups: Vec<(Vec<usize>, Vec<usize>)>,
+    /// What stays locked, by place in `items`: of what is moved to another sheet (a copy
+    /// isn't locked).
+    locked: Vec<usize>,
 }
 
 impl SheetCopies {
@@ -103,6 +106,8 @@ pub struct FittedCopies {
     pub left: usize,
     /// What was grouped, by place in `views` and in `items`.
     groups: Vec<(Vec<usize>, Vec<usize>)>,
+    /// What stays locked, by place in `items`.
+    locked: Vec<usize>,
 }
 
 /// `a` moved whole by `by` (paper mm), as part of a group: a note with its leaders' paper
@@ -223,6 +228,7 @@ impl Editor {
         let copies = SheetCopies {
             styles,
             groups: Vec::new(),
+            locked: Vec::new(),
             from: sheet,
             views,
             items,
@@ -425,6 +431,7 @@ impl Editor {
             items,
             left,
             groups,
+            locked: now_at(&items_from, &copies.locked),
         })
     }
 
@@ -499,8 +506,10 @@ impl Editor {
         }
         // What was grouped is, among the copies.
         if let Some(mut s) = self.doc.sheet(sheet).cloned()
-            && !fitted.groups.is_empty()
+            && !(fitted.groups.is_empty() && fitted.locked.is_empty())
         {
+            let locked = fitted.locked.iter().filter_map(|k| *ids.get(*k)?);
+            s.locked.extend(locked.map(SheetItem::Annotation));
             for (views, items) in &fitted.groups {
                 let views = views
                     .iter()
@@ -540,15 +549,27 @@ impl Editor {
     ) -> Option<usize> {
         let source = self.doc.sheet(from).filter(|_| from != to)?;
         // (In the order they are drawn, which they keep on the other sheet.)
-        let own = annotations_of_views(source, &[index]);
+        // (A locked note stays; what is on the view itself goes with it, locked or not.)
+        let mut own = annotations_of_views(source, &[index]);
+        own.retain(|a| {
+            !matches!(
+                source.annotations.get(a),
+                Some(SheetAnnotation::Note { .. })
+            ) || !self.doc.stays_on_sheet(source, SheetItem::Annotation(*a))
+        });
         let mut ids = source.drawing_order();
         ids.retain(|id| own.contains(id));
         let items = ids
             .iter()
             .filter_map(|id| source.annotations.get(id).cloned());
-        let copies =
+        let mut copies =
             self.copy_from_sheet(from, &[index], items)?
                 .grouped_as(source, &[index], &ids);
+        let is_locked = |a: &SheetAnnotationId| {
+            let item = SheetItem::Annotation(*a);
+            source.locked.contains(&item)
+        };
+        copies.locked = (0..ids.len()).filter(|k| is_locked(&ids[*k])).collect();
         let fitted = self.fit_sheet_copies(&copies, to, by, reach)?;
         if fitted.views.is_empty() {
             return None;
@@ -1331,5 +1352,31 @@ mod tests {
             .unwrap();
         assert_eq!(made.annotations.len(), 1);
         assert!(ed.doc.sheet(sheets[2]).unwrap().groups.is_empty());
+    }
+
+    /// A view moved to another sheet leaves a locked note where it is; a locked dimension
+    /// through the view goes with it, and is locked there.
+    #[test]
+    fn a_moved_view_leaves_a_locked_note_and_takes_its_dimensions_lock() {
+        let (mut ed, sheets, [dim, note]) = setup();
+        let mut s = ed.doc.sheet(sheets[0]).unwrap().clone();
+        if let Some(SheetAnnotation::Note { leaders, .. }) = s.annotations.get_mut(&note) {
+            leaders.truncate(1);
+        }
+        s.locked = [dim, note].map(SheetItem::Annotation).into();
+        ed.doc.set_sheet(sheets[0], s);
+        ed.move_viewport_to_sheet(sheets[0], 0, sheets[2], DVec2::ZERO, 2.0)
+            .unwrap();
+        let from = ed.doc.sheet(sheets[0]).unwrap();
+        assert_eq!(from.annotations.keys().collect::<Vec<_>>(), [&note]);
+        assert_eq!(from.locked, [SheetItem::Annotation(note)].into());
+        let to = ed.doc.sheet(sheets[2]).unwrap();
+        let there: BTreeSet<SheetItem> = to
+            .annotations
+            .keys()
+            .copied()
+            .map(SheetItem::Annotation)
+            .collect();
+        assert_eq!((there.len(), &to.locked), (1, &there));
     }
 }

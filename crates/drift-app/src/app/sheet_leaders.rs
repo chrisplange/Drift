@@ -89,6 +89,9 @@ impl DriftApp {
     }
 
     pub(crate) fn remove_sheet_leader(&mut self, sheet: SheetId, id: SheetAnnotationId, k: usize) {
+        if self.say_locked(sheet, &[id].into()) {
+            return;
+        }
         self.drawing.view.sheet_leader = None;
         if let Some(a) = self.drawing.editor.doc.sheet_annotation(sheet, id) {
             let a = without_leader(a, k);
@@ -107,6 +110,9 @@ impl DriftApp {
         leader: Option<usize>,
         now: f64,
     ) {
+        if self.say_locked(sheet, &[id].into()) {
+            return;
+        }
         self.ensure_select_tool();
         self.drawing.view.sheet_leader_aim = Some(SheetLeaderAim { sheet, id, leader });
         let what = match leader {
@@ -208,6 +214,9 @@ impl DriftApp {
         label: &str,
         now: f64,
     ) {
+        if self.say_locked(sheet, &[id].into()) {
+            return;
+        }
         if let Err(e) = self
             .drawing
             .editor
@@ -451,7 +460,9 @@ impl DriftApp {
             }
         }
         if count > 1 && ui.button("Remove all leaders").clicked() {
-            if let Some(a) = self.drawing.editor.doc.sheet_annotation(sheet, id).cloned() {
+            if !self.say_locked(sheet, &[id].into())
+                && let Some(a) = self.drawing.editor.doc.sheet_annotation(sheet, id).cloned()
+            {
                 let mut a = a;
                 if let SheetAnnotation::Note { leaders, .. } = &mut a {
                     leaders.clear();

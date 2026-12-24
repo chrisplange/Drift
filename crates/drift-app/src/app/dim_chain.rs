@@ -302,6 +302,7 @@ impl DriftApp {
     ) {
         self.pick_sheet_annotation(Some(first));
         self.pick_sheet_annotations(chain.into_iter().collect());
+        self.pick_whole_groups(None);
     }
 
     /// EQ on the picked dimension's chain: "EQ" in place of every one's value, or (when
@@ -536,6 +537,11 @@ impl DriftApp {
         paper: DVec2,
         now: f64,
     ) {
+        // (A point changes the dimensions beside it, and may take one off: not a locked one.)
+        if self.say_locked(aim.sheet, &chain.iter().copied().collect()) {
+            self.drawing.view.sheet_chain_aim = None;
+            return;
+        }
         let reach = self.sheet_reach();
         let zoom = f64::from(self.drawing.view.preview.zoom);
         let ed = &mut self.drawing.editor;

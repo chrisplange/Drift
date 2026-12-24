@@ -1090,8 +1090,9 @@ impl DriftApp {
                     at: was.frame.at,
                     size: if same { was.frame.size } else { v.frame.size },
                 };
-                if v.frame != to {
+                if v.frame != to || v.caption.offset != was.caption.offset {
                     v.frame = to;
+                    v.caption.offset = was.caption.offset;
                     self.say_stays(id, &([i].into(), Default::default()));
                 }
             }
@@ -3609,6 +3610,7 @@ impl DriftApp {
     /// Move what is picked on the current sheet by `paper` millimetres (arrow keys), views kept
     /// inside the drawing area: one undo step.
     pub(crate) fn nudge_on_sheet(&mut self, ctx: &egui::Context, paper: DVec2) {
+        self.pick_whole_groups(None);
         let Some(id) = self.current_sheet() else {
             return;
         };
@@ -3645,6 +3647,7 @@ impl DriftApp {
 
     /// Take the picked views off sheet `id` (they stay in the model): one undo step.
     pub(crate) fn remove_picked_views(&mut self, id: SheetId) {
+        self.pick_whole_groups(None);
         let Some(mut sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
             return;
         };
@@ -3844,8 +3847,8 @@ impl DriftApp {
                 // is grouped with.)
                 if !self.picked_views(sheet).contains(&index) {
                     self.pick_views(id, views, [index].into(), index);
-                    self.pick_whole_groups(None);
                 }
+                self.pick_whole_groups(None);
                 // A locked one isn't moved, nor anything by it, nor its drawing slid.
                 if self.view_stays(sheet, index) {
                     self.say_stays(id, &([index].into(), Default::default()));
@@ -3882,6 +3885,7 @@ impl DriftApp {
                 };
                 self.pick_views(id, views, set, index);
                 self.pick_sheet_annotations(notes);
+                self.pick_whole_groups(None);
                 self.drawing.view.view_drag = Some(ViewDrag {
                     sheet: id,
                     index,

@@ -86,6 +86,14 @@ impl DriftApp {
         self.pick_sheet_annotations(notes);
     }
 
+    /// Whether something picked on the sheet shown is in a group there.
+    pub(crate) fn picked_in_group(&self) -> bool {
+        let sheet = self
+            .current_sheet()
+            .and_then(|id| self.drawing.editor.doc.sheet(id));
+        sheet.is_some_and(|s| !grouped_with(s, &self.sheet_picks()).is_empty())
+    }
+
     /// Whether view `index` of `sheet` stays where it is (see
     /// [`drift_core::Document::stays_on_sheet`]).
     pub(crate) fn view_stays(&self, sheet: &Sheet, index: usize) -> bool {
@@ -145,18 +153,9 @@ impl DriftApp {
         let Some(s) = doc.sheet(sheet) else {
             return to;
         };
-        if !doc.stays_on_sheet(s, SheetItem::Annotation(id)) {
-            return to;
-        }
-        let moved = match (s.annotations.get(&id), &mut to) {
-            (Some(SheetAnnotation::Note { at: was, .. }), SheetAnnotation::Note { at, .. }) => {
-                std::mem::replace(at, *was) != *was
-            }
-            (Some(SheetAnnotation::Table(was)), SheetAnnotation::Table(t)) => {
-                std::mem::replace(&mut t.at, was.at) != was.at
-            }
-            _ => false,
-        };
+        let was = s.annotations.get(&id);
+        let stays = doc.stays_on_sheet(s, SheetItem::Annotation(id));
+        let moved = stays && was.is_some_and(|was| to.stay_where(was));
         if moved {
             self.say_stays(sheet, &(BTreeSet::new(), [id].into()));
         }
@@ -200,6 +199,7 @@ impl DriftApp {
 
     /// Do `to` with the things picked on the sheet shown, as one undo step.
     fn on_picked_items(&mut self, label: &str, to: impl Fn(&mut Sheet, BTreeSet<SheetItem>)) {
+        self.pick_whole_groups(None);
         let Some((id, _, (views, notes))) = self.picked_items() else {
             return;
         };
@@ -239,9 +239,18 @@ impl DriftApp {
         self.on_picked_items(label, |sheet, items| {
             if lock {
                 sheet.locked.extend(items);
-            } else {
-                sheet.locked.retain(|i| !items.contains(i));
+                return;
             }
+            // (With all they are grouped with, whether it can be picked now or not: one that
+            // stayed locked would hold them still.)
+            let with: BTreeSet<SheetItem> = items
+                .iter()
+                .filter_map(|i| sheet.group_of(*i))
+                .flatten()
+                .chain(&items)
+                .copied()
+                .collect();
+            sheet.locked.retain(|i| !with.contains(i));
         });
     }
 

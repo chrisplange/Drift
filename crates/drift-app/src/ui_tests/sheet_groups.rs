@@ -248,3 +248,139 @@ fn grouped_notes_are_boxed_copied_and_ungrouped() {
     };
     assert_eq!((at, text.as_str()), (before, "MOVED"));
 }
+
+/// Nothing in the Inspector or the menus gets round a lock: what is locked keeps its place,
+/// its size and its leaders while the rest of it is changed.
+#[test]
+fn a_lock_holds_whatever_way_a_change_comes() {
+    use drift_core::{PaperSymbol, PaperTable, SheetItem, SheetLeader, TableSource};
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let mut note = SheetAnnotation::note("LEAD", V(60.0, 60.0));
+    if let SheetAnnotation::Note { leaders, .. } = &mut note {
+        leaders.push(SheetLeader::on_paper(V(40.0, 40.0)));
+    }
+    let table = SheetAnnotation::Table(PaperTable::new(TableSource::Typed, V(300.0, 80.0)));
+    let arrow = SheetAnnotation::Symbol {
+        what: PaperSymbol::NorthArrow { size: 20.0 },
+        at: V(350.0, 200.0),
+        angle: 0.0,
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ids = [
+        note,
+        table,
+        arrow,
+        SheetAnnotation::note("BARE", V(120.0, 40.0)),
+    ]
+    .map(|a| ed.doc.add_sheet_annotation(p.sheet, a).unwrap());
+    let mut s = ed.doc.sheet(p.sheet).unwrap().clone();
+    s.locked.extend(ids.map(SheetItem::Annotation));
+    ed.doc.set_sheet(p.sheet, s);
+    ed.commit("Locked");
+    h.run();
+    h.run();
+    let [lead, table, arrow, bare] = ids;
+    let was = sheet(&h, &p).annotations.clone();
+    let app = h.state_mut();
+    // A table's place and widths, and a symbol's size and angle, as the Inspector writes them;
+    // a heading typed along with them stays typed.
+    let mut t = was[&table].clone();
+    if let SheetAnnotation::Table(t) = &mut t {
+        t.at.x += 25.0;
+        t.columns[0].width += 9.0;
+        t.title = "Doors".into();
+    }
+    let turned = SheetAnnotation::Symbol {
+        what: PaperSymbol::NorthArrow { size: 45.0 },
+        at: V(10.0, 10.0),
+        angle: 30.0,
+    };
+    app.update_drawn_on_sheet(p.sheet, vec![(table, t), (arrow, turned)], "Edit table");
+    let doc = &app.drawing.editor.doc;
+    let (Some(SheetAnnotation::Table(now)), SheetAnnotation::Table(before)) =
+        (doc.sheet_annotation(p.sheet, table), &was[&table])
+    else {
+        panic!("a table");
+    };
+    assert_eq!((now.at, &now.columns), (before.at, &before.columns));
+    assert_eq!(now.title, "Doors");
+    assert_eq!(doc.sheet_annotation(p.sheet, arrow), Some(&was[&arrow]));
+    // Its leader, picked and deleted, aimed anew, or taken off by the menu.
+    app.pick_sheet_annotation(Some(lead));
+    app.drawing.view.sheet_leader = Some((lead, 0));
+    assert!(app.delete_picked_on_sheet());
+    app.aim_sheet_leader(p.sheet, lead, Some(0), 0.0);
+    assert!(app.drawing.view.sheet_leader_aim.is_none());
+    let doc = &app.drawing.editor.doc;
+    assert_eq!(doc.sheet_annotation(p.sheet, lead), Some(&was[&lead]));
+    // Emptied, a note without leaders has its words again.
+    app.pick_sheet_annotation(Some(bare));
+    h.run();
+    let at = on_paper(&h, V(120.0, 40.0));
+    super::sheet_annotations::double_click(&mut h, at);
+    h.run();
+    assert!(h.state().typing_sheet_note());
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    h.run();
+    h.key_press(Key::Backspace);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert!(!h.state().typing_sheet_note());
+    assert_eq!(sheet(&h, &p).annotations.get(&bare), Some(&was[&bare]));
+    // The view moved to another sheet leaves the locked note behind.
+    h.state_mut().move_view_to_sheet(p.sheet, 0, p.other);
+    h.run();
+    assert_eq!(sheet(&h, &p).annotations.len(), 4);
+    assert_eq!(placed(&h, p.other).len(), 1);
+}
+
+/// A group is let go of whole, and never pulled apart by what only one of it was picked for.
+#[test]
+fn a_group_stays_together_after_escape_and_double_clicks() {
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let [note, other] = notes(&mut h, &p, [V(90.0, 60.0), V(250.0, 60.0)]);
+    let at = on_paper(&h, ON_VIEW);
+    click(&mut h, at);
+    h.run();
+    h.state_mut().pick_sheet_annotations([note].into());
+    h.run();
+    run(&mut h, Command::Group);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().sheet_picks(), Default::default());
+    // One of it alone picked (its text was typed): the arrows move them all.
+    let was = (placed(&h, p.sheet)[0].frame.at, place(&h, &p, note));
+    h.state_mut().pick_sheet_annotation(Some(note));
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    let up = V(0.0, 1.0);
+    let now = (placed(&h, p.sheet)[0].frame.at, place(&h, &p, note));
+    assert_eq!(now, (was.0 + up, was.1 + up));
+    // Unlocked by any one of it, nothing is left locked.
+    let mut s = sheet(&h, &p).clone();
+    s.locked.extend(s.groups[0].clone());
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_sheet(p.sheet, s);
+    ed.commit("Lock");
+    h.state_mut().pick_sheet_annotation(Some(note));
+    h.run();
+    run(&mut h, Command::LockOnSheet(false));
+    assert!(sheet(&h, &p).locked.is_empty());
+    h.state_mut().pick_sheet_annotation(Some(note));
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(placed(&h, p.sheet).is_empty());
+    assert_eq!(
+        sheet(&h, &p).annotations.keys().collect::<Vec<_>>(),
+        [&other]
+    );
+}

@@ -27,7 +27,7 @@ enum Item {
 /// The fewest picks that can be lined up, and that can be spaced.
 const FEWEST: (usize, usize) = (2, 3);
 /// Why a view didn't go where it was sent.
-const FIXED: &str = "What is locked or grouped stays where it is";
+pub(crate) const FIXED: &str = "What is locked or grouped stays where it is";
 const HELD: &str = "a view can't leave the sheet's border, and one that fills the sheet stays";
 
 /// A note's box on the paper: its text as laid out (`layout`, on `paper`), or just where it

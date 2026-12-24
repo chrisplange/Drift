@@ -125,3 +125,77 @@ fn a_sheet_eases_to_a_zoom_that_is_clicked_but_not_when_it_is_first_shown() {
     assert!(eased(&seen), "{seen:?}");
     assert!(near(paper(h.state()), fitted));
 }
+
+#[test]
+fn a_view_left_on_its_way_is_where_it_was_going_when_it_is_back() {
+    let Some(mut h) = opened() else { return };
+    let ctx = h.ctx.clone();
+    // (The sheet first, so it is fitted; and the model again.)
+    h.state_mut().run_command(&ctx, Command::SheetPreview);
+    h.run();
+    let sheet = h.state().drawing.view.active_sheet;
+    let fitted = paper(h.state());
+    h.state_mut().show_sheet(None);
+    h.run();
+    let was = model(h.state());
+    h.get_by_label("Zoom in").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    let part_way = model(h.state());
+    assert!(part_way > was && part_way < was * 1.25, "{part_way}");
+    h.state_mut().show_sheet(sheet);
+    h.run();
+    assert!(near(model(h.state()), was * 1.25), "{}", model(h.state()));
+    // The sheet, left the same way.
+    h.get_by_label("Zoom in").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    let zoom = paper(h.state());
+    assert!(zoom > fitted && zoom < fitted * 1.25, "{zoom} of {fitted}");
+    h.state_mut().show_sheet(None);
+    h.run();
+    assert!(near(paper(h.state()), fitted * 1.25));
+}
+
+#[test]
+fn the_zoom_read_out_goes_with_the_view() {
+    let Some(mut h) = opened() else { return };
+    h.state_mut().zoom_to_percent(400.0);
+    watch(&mut h, model);
+    assert!(h.query_by_label("400%").is_some());
+    h.get_by_label("Zoom in").click();
+    let mut last = 400.0;
+    for _ in 0..25 {
+        h.step();
+        let shown = (400..=500).find(|p| h.query_by_label(&format!("{p}%")).is_some());
+        let shown = f64::from(shown.expect("a percentage on the way"));
+        // (Never there ahead of the view, and back.)
+        assert!(shown >= last, "{shown}% after {last}%");
+        last = shown;
+    }
+    assert_eq!(last, 500.0);
+}
+
+#[test]
+fn zoom_to_fit_fits_the_sheet_shown() {
+    let Some(mut h) = opened() else { return };
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::SheetPreview);
+    h.run();
+    let fitted = paper(h.state());
+    let camera = h.state().drawing.view.camera;
+    h.get_by_label("Zoom in").click();
+    watch(&mut h, paper);
+    h.state_mut().run_command(&ctx, Command::ZoomToFit);
+    h.step();
+    let seen = watch(&mut h, paper);
+    assert!(eased(&seen), "{seen:?}");
+    assert!(near(paper(h.state()), fitted));
+    assert_eq!(
+        h.state().drawing.view.camera,
+        camera,
+        "not the model behind"
+    );
+}

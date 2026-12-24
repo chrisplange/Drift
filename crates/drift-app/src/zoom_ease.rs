@@ -134,13 +134,30 @@ impl DriftApp {
         if zoom.asked.is_some_and(|(p, _)| p == paper) {
             return;
         }
-        let running = zoom.running.take().filter(|r| r.paper == paper);
         let here = self.view_place(paper);
+        self.land_zoom();
         self.drawing.view.zoom.asked = here.map(|p| (paper, p));
-        if let Some(r) = running
-            && here == Some(r.shown)
+    }
+
+    /// Put a view still on its way where it is going, now: what shows is about to change to
+    /// another, or it is to go on from there.
+    pub(crate) fn land_zoom(&mut self) {
+        if let Some(r) = self.drawing.view.zoom.running.take()
+            && self.view_place(r.paper) == Some(r.shown)
         {
-            self.put_view(paper, r.ease.to);
+            self.put_view(r.paper, r.ease.to);
+        }
+    }
+
+    /// The scale of the view shown (the model's, or the paper's), as last seen: not yet the
+    /// one a command has just asked for.
+    pub(crate) fn shown_scale(&self) -> f64 {
+        let paper = self.paper_shown();
+        let view = &self.drawing.view;
+        match view.zoom.asked {
+            Some((of, from)) if of == paper => from.scale,
+            _ if paper => f64::from(view.preview.zoom),
+            _ => view.camera.scale,
         }
     }
 
@@ -148,6 +165,10 @@ impl DriftApp {
     /// a frame, when all that moves it has.
     pub(crate) fn step_zoom(&mut self, ctx: &egui::Context, paper: bool) {
         let asked = self.drawing.view.zoom.asked.take();
+        if (self.drawing.view.zoom.running.as_ref()).is_some_and(|r| r.paper != paper) {
+            // (The other was left while it was on its way.)
+            self.land_zoom();
+        }
         let running = self.drawing.view.zoom.running.take();
         let Some(to) = self.view_place(paper) else {
             return;
@@ -162,7 +183,7 @@ impl DriftApp {
                 ease: Ease::new(from, to, now),
                 shown: from,
             }
-        } else if let Some(r) = running.filter(|r| r.paper == paper) {
+        } else if let Some(r) = running {
             r
         } else {
             return;

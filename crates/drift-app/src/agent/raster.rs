@@ -1008,10 +1008,28 @@ pub(crate) struct Preview {
 }
 
 impl Preview {
+    /// The size of what is drawn in all of a picture, without the clear pixels round it (mm).
+    pub fn drawn(&self) -> DVec2 {
+        self.size() - DVec2::splat(f64::from(2 * PAD_PX) / self.pen_k)
+    }
+
     /// Its width and height on paper (mm).
     pub fn size(&self) -> DVec2 {
         DVec2::new(self.pixmap.width().into(), self.pixmap.height().into()) / self.pen_k
     }
+}
+
+/// Pixels per paper mm of the picture [`model_picture`] makes at an exact width or height
+/// (`size`, not reduced), as near as `drawn`, all that is drawn as measured (paper mm), says.
+/// Before drawing, [`png_plan`] goes by text's boxes and knows nothing of what a hand adds.
+pub(crate) fn exact_pen_k(size: PngSize, drawn: DVec2) -> Option<f64> {
+    let pad = f64::from(2 * PAD_PX);
+    let (px, mm) = match size {
+        PngSize::Width(w) => (w, drawn.x),
+        PngSize::Height(h) => (h, drawn.y),
+        PngSize::Auto | PngSize::Ppi(_) => return None,
+    };
+    (mm > 0.0 && f64::from(px) > pad).then(|| (f64::from(px) - pad) / mm)
 }
 
 /// Pixels per paper mm that make a page's picture no more than `most` pixels.
@@ -1492,6 +1510,31 @@ mod tests {
         // Off the page there is nothing.
         let off = [DVec2::splat(500.0), DVec2::splat(600.0)];
         assert!(preview_part(&d, 1.0, 9.0, off, false, None).is_none());
+    }
+
+    #[test]
+    fn an_exact_size_is_worked_out_from_what_is_drawn() {
+        let looks = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
+        let d = square_page();
+        let mut furthest = 0.0_f64;
+        for sketch in [None].into_iter().chain(looks) {
+            for (n, size) in [
+                (1.0, PngSize::Width(1200)),
+                (10.0, PngSize::Width(1200)),
+                (10.0, PngSize::Height(700)),
+            ] {
+                let (_, ppi) = model_picture(&d, n, size, Ground::Clear, sketch).unwrap();
+                let made = ppi / INCH;
+                let k = fitting(&d, n, DVec2::new(840.0, 824.0), sketch);
+                let drawn = preview(&d, n, k, false, sketch).unwrap().drawn();
+                let near = exact_pen_k(size, drawn).unwrap() / made;
+                assert!((near - 1.0).abs() < 0.01, "{sketch:?} {n} {size:?}: {near}");
+                let planned = png_plan(&d, n, size).unwrap().pen_k / made;
+                furthest = furthest.max((planned - 1.0).abs());
+            }
+        }
+        assert!(furthest > 0.05, "the plan alone is not enough: {furthest}");
+        assert_eq!(exact_pen_k(PngSize::Auto, DVec2::ONE), None);
     }
 
     #[test]

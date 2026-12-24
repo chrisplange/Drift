@@ -7,7 +7,7 @@
 
 use drift_draft::page::Drawing;
 
-use crate::agent::raster::{self, Ground, Preview};
+use crate::agent::raster::{self, Ground, PngSize, Preview};
 use crate::agent::sketch::SketchStyle;
 use crate::zoom_ease::{Ease, Place as View};
 use crate::*;
@@ -31,12 +31,14 @@ pub(crate) struct PngPrompt {
     pub preview: PngPreview,
 }
 
-/// What the picture is drawn like: on what, how by hand, and its pixels per paper mm.
+/// What the picture is drawn like: on what, how by hand, and its pixels per paper mm (as
+/// planned, for one of an `exact` width or height: it is known once what is drawn is measured).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct PngLook {
     pub ground: Ground,
     pub sketch: Option<SketchStyle>,
     pub pen_k: f64,
+    pub exact: Option<PngSize>,
 }
 
 /// The picture as it is looked at.
@@ -44,6 +46,8 @@ pub(crate) struct PngLook {
 pub(crate) struct PngPreview {
     /// All of it, as big as fits.
     all: Option<Shown>,
+    /// How big what is drawn is (paper mm), once measured.
+    drawn: Option<DVec2>,
     /// The part looked at, when it isn't all shown.
     part: Option<Shown>,
     /// Where it is looked at; all of it when `None`.
@@ -52,6 +56,9 @@ pub(crate) struct PngPreview {
     moved: f64,
     /// A zoom on its way, and what `view` is when it is there.
     going: Option<(Ease, Option<View>)>,
+    /// How often a part has been drawn.
+    #[cfg(test)]
+    pub parts_drawn: usize,
 }
 
 /// Where the picture is looked at: the paper point in the middle (mm, as [`Preview::at`])
@@ -86,6 +93,8 @@ struct Shown {
     /// Where it is on paper (mm).
     lo: DVec2,
     hi: DVec2,
+    /// What it was to show, for a part: more than it is, past the page's edges.
+    area: [DVec2; 2],
     /// Its pixels show as squares.
     squares: bool,
 }
@@ -107,6 +116,7 @@ impl Shown {
             texture: ui.ctx().load_texture("png_preview", image, options),
             lo: p.at,
             hi: p.at + p.size(),
+            area: [p.at, p.at + p.size()],
             squares,
         }
     }
@@ -118,11 +128,10 @@ impl Shown {
             || self.look.pen_k > finest
     }
 
-    /// Whether it has all there is of the picture (`all`) from `lo` to `hi`.
-    fn covers(&self, [lo, hi]: [DVec2; 2], all: &Self) -> bool {
+    /// Whether it has all there is of the picture from `lo` to `hi`.
+    fn covers(&self, [lo, hi]: [DVec2; 2]) -> bool {
         let near = DVec2::splat(1.0 / self.look.pen_k);
-        let (lo, hi) = (lo.max(all.lo), hi.min(all.hi));
-        (self.lo - near).cmple(lo).all() && (self.hi + near).cmpge(hi).all()
+        (self.area[0] - near).cmple(lo).all() && (self.area[1] + near).cmpge(hi).all()
     }
 
     /// Paint it; where it went.
@@ -153,7 +162,7 @@ impl PngPrompt {
         &mut self,
         ui: &mut egui::Ui,
         height: f32,
-        look: PngLook,
+        mut look: PngLook,
         animate: bool,
         wheel: &mut app::view::Wheel,
     ) {
@@ -174,6 +183,7 @@ impl PngPrompt {
         if let Some(page) = page {
             let of = (page, self.n, self.whole_drawing);
             preview.draw_all(ui, rect, &response, of, look);
+            look.pen_k = preview.pen_k(&look);
             preview.moved_by(ui, rect, &response, (look.pen_k, animate), wheel);
             preview.draw_part(ui, rect, &response, of, look);
         }
@@ -205,6 +215,13 @@ impl PngPreview {
         }
     }
 
+    /// Pixels per paper mm of the picture that is exported.
+    fn pen_k(&self, look: &PngLook) -> f64 {
+        let measured =
+            (look.exact.zip(self.drawn)).and_then(|(size, drawn)| raster::exact_pen_k(size, drawn));
+        measured.unwrap_or(look.pen_k)
+    }
+
     /// Draw all of the picture again if its look has changed.
     fn draw_all(
         &mut self,
@@ -220,16 +237,27 @@ impl PngPreview {
             return;
         }
         let most = points(rect.size()) * Self::sharpness(ui, held);
-        let pen_k = raster::fitting(page, n, most, look.sketch).min(look.pen_k);
-        let stale = self
-            .all
-            .as_ref()
-            .is_none_or(|a| a.differs(&look, look.pen_k) || (!held && a.look.pen_k != pen_k));
+        let fitting = raster::fitting(page, n, most, look.sketch);
+        let finest = self.pen_k(&look);
+        let stale = self.all.as_ref().is_none_or(|a| {
+            a.differs(&look, finest) || (!held && a.look.pen_k != fitting.min(finest))
+        });
         if stale {
             let white_ink = look.ground == Ground::WhiteInk;
-            let drawn = raster::preview(page, n, pen_k, white_ink, look.sketch).ok();
+            let draw = |pen_k| raster::preview(page, n, pen_k, white_ink, look.sketch).ok();
+            let mut p = None;
+            if look.exact.is_some() {
+                // (Always measured as big as fits, whatever size is asked for: so a size
+                // doesn't change what it is worked out from.)
+                p = draw(fitting);
+                self.drawn = p.as_ref().map(Preview::drawn);
+            }
+            let pen_k = fitting.min(self.pen_k(&look));
+            if p.as_ref().is_none_or(|p| p.pen_k != pen_k) {
+                p = draw(pen_k);
+            }
             let look = PngLook { pen_k, ..look };
-            self.all = drawn.map(|p| Shown::new(ui, whole_drawing, look, &p, false));
+            self.all = p.map(|p| Shown::new(ui, whole_drawing, look, &p, false));
             if held {
                 ui.ctx().request_repaint();
             }
@@ -305,9 +333,30 @@ impl PngPreview {
         }
     }
 
-    /// Whether a click goes back out to all of it, not in.
-    fn click_goes_out(&self) -> bool {
-        self.going.map_or(self.view, |(_, to)| to).is_some()
+    /// Where a click `at` a place on screen goes, and whether that is nearer: back to all of
+    /// it, or in from there. `None` when it is as near as it goes already.
+    fn click(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        pen_k: f64,
+        at: egui::Pos2,
+    ) -> Option<(Option<View>, bool)> {
+        let fit = self.fitted(rect)?;
+        if let Some(from) = self.going.map_or(self.view, |(_, to)| to) {
+            // (A small picture at 100% is smaller than one that fits.)
+            return Some((None, from.scale < fit.scale));
+        }
+        // (A picture shown nearly as big as it is, or bigger, goes in further.)
+        let actual = Self::actual(ui, pen_k);
+        let scale = if actual > 1.5 * fit.scale {
+            actual
+        } else {
+            2.0 * fit.scale
+        };
+        let from = self.view.unwrap_or(fit);
+        let to = self.within(ui, rect, pen_k, from.zoomed(rect, at, scale))?;
+        Some((Some(to), true))
     }
 
     /// A click goes in to 100% where it is, or back out to all of it. Zoom at the pointer and
@@ -354,21 +403,10 @@ impl PngPreview {
         }
         if response.clicked() {
             response.request_focus();
-            let to = if self.click_goes_out() {
-                None
-            } else {
-                // (A picture shown nearly as big as it is, or bigger, goes in further.)
-                let fit = self.fitted(rect).map_or(view.scale, |f| f.scale);
-                let actual = Self::actual(ui, pen_k);
-                let scale = if actual > 1.5 * fit {
-                    actual
-                } else {
-                    2.0 * fit
-                };
-                let at = response.interact_pointer_pos().unwrap_or(rect.center());
-                self.within(ui, rect, pen_k, view.zoomed(rect, at, scale))
-            };
-            self.go(ui, rect, to, animate);
+            let at = response.interact_pointer_pos().unwrap_or(rect.center());
+            if let Some((to, _)) = self.click(ui, rect, pen_k, at) {
+                self.go(ui, rect, to, animate);
+            }
         } else {
             let moved = pan != egui::Vec2::ZERO || factor != 1.0;
             if moved {
@@ -390,11 +428,11 @@ impl PngPreview {
         if response.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.hovered() {
-            ui.ctx().set_cursor_icon(if self.click_goes_out() {
-                egui::CursorIcon::Grab
-            } else {
-                egui::CursorIcon::ZoomIn
-            });
+            match self.click(ui, rect, pen_k, at) {
+                Some((_, true)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ZoomIn),
+                Some((_, false)) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
+                None => {}
+            }
         }
     }
 
@@ -408,7 +446,7 @@ impl PngPreview {
         (page, n, whole_drawing): (&Drawing, f64, bool),
         look: PngLook,
     ) {
-        let (Some(view), Some(all)) = (self.view, &self.all) else {
+        let Some(view) = self.view else {
             self.part = None;
             return;
         };
@@ -421,11 +459,16 @@ impl PngPreview {
         let pen_k = (view.scale * Self::sharpness(ui, held)).min(look.pen_k);
         let ppp = f64::from(ui.pixels_per_point());
         let squares = view.scale * ppp >= 2.0 * pen_k;
-        let half = points(rect.size()) / 2.0 / view.scale;
-        let shown = [view.center - half, view.center + half];
+        // (No bigger than a texture can be.)
+        let most = ui.input(|i| i.max_texture_side) as f64 / 2.0 - 1.0;
+        let around = |more: f64| {
+            let half = points(rect.size()) / 2.0 / view.scale * more;
+            let half = half.min(DVec2::splat(most / pen_k));
+            [view.center - half, view.center + half]
+        };
         let still = ui.input(|i| i.time) - self.moved;
         let stale = self.part.as_ref().is_none_or(|p| {
-            let elsewhere = p.look.pen_k != pen_k || p.squares != squares || !p.covers(shown, all);
+            let elsewhere = p.look.pen_k != pen_k || p.squares != squares || !p.covers(around(1.0));
             if elsewhere && !held && still < REST {
                 let wait = std::time::Duration::from_secs_f64(REST - still);
                 ui.ctx().request_repaint_after(wait);
@@ -435,14 +478,19 @@ impl PngPreview {
         if !stale {
             return;
         }
-        // Some more all round, to move into; no bigger than a texture can be.
-        let most = ui.input(|i| i.max_texture_side) as f64 / 2.0 - 1.0;
-        let half = (half * 1.5).min(DVec2::splat(most / pen_k));
-        let area = [view.center - half, view.center + half];
+        // Some more all round, to move into.
+        let area = around(1.5);
+        #[cfg(test)]
+        {
+            self.parts_drawn += 1;
+        }
         let white_ink = look.ground == Ground::WhiteInk;
         self.part = raster::preview_part(page, n, pen_k, area, white_ink, look.sketch).map(|p| {
             let look = PngLook { pen_k, ..look };
-            Shown::new(ui, whole_drawing, look, &p, squares)
+            Shown {
+                area,
+                ..Shown::new(ui, whole_drawing, look, &p, squares)
+            }
         });
     }
 
@@ -525,12 +573,12 @@ impl PngPreview {
                 self.go(ui, rect, to, animate);
             }
             if let Some(percent) = self.percent(ui, rect, pen_k) {
-                let how = if self.click_goes_out() {
-                    "click to zoom out, drag to move"
-                } else {
-                    "click or scroll to zoom in"
+                let how = match self.click(ui, rect, pen_k, rect.center()) {
+                    Some((_, true)) => "  ·  click or scroll to zoom in",
+                    Some((_, false)) => "  ·  click to zoom out, drag to move",
+                    None => "",
                 };
-                let text = format!("{percent:.0}%  ·  {how}");
+                let text = format!("{percent:.0}%{how}");
                 ui.label(egui::RichText::new(text).small().weak());
             }
         });

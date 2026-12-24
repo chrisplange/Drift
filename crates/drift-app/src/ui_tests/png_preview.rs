@@ -48,12 +48,115 @@ fn wheel(h: &mut Harness<'_, DriftApp>, by: f32) {
     settle(h);
 }
 
-/// Pixels per paper mm of the picture that would be exported.
+/// Pixels per paper mm of the picture that is exported.
 fn exported(h: &Harness<'_, DriftApp>) -> f64 {
-    let prompt = h.state().png_dialog.as_ref().expect("the dialog");
+    let app = h.state();
+    let prompt = app.png_dialog.as_ref().expect("the dialog");
     let page = prompt.whole.as_ref().expect("a drawing");
-    let plan = crate::agent::raster::png_plan(page, prompt.n, h.state().png_size());
-    plan.expect("something drawn").pen_k
+    let (size, ground, sketch) = (app.png_size(), app.png_ground, app.png_sketch());
+    if app.png_mode == crate::app::sheets_ui::PngMode::Auto {
+        // (As planned: no need to draw it.)
+        return crate::agent::raster::png_plan(page, prompt.n, size)
+            .expect("something drawn")
+            .pen_k;
+    }
+    let made = crate::agent::raster::model_picture(page, prompt.n, size, ground, sketch);
+    made.expect("a picture").1 / 25.4
+}
+
+/// Within what measuring a picture as big as the preview tells.
+fn about(a: f64, b: f64) -> bool {
+    (a / b - 1.0).abs() < 0.01
+}
+
+fn parts_drawn(h: &Harness<'_, DriftApp>) -> usize {
+    let prompt = h.state().png_dialog.as_ref().expect("the dialog");
+    prompt.preview.parts_drawn
+}
+
+/// The example at 1:50, where its page is hardly bigger than what is drawn.
+fn exporting_at_1_50() -> Option<Harness<'static, DriftApp>> {
+    let mut h = harness()?;
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label("Open example").click();
+    h.run();
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    let mut style = doc.draft_style();
+    style.scale = 50.0;
+    doc.set_draft_style(style);
+    h.run();
+    h.get_by_label("File").click();
+    h.run();
+    h.get_by_label_contains("Export").click();
+    h.run();
+    h.get_by_label("PNG…").click();
+    settle(&mut h);
+    Some(h)
+}
+
+#[test]
+fn the_png_preview_is_not_drawn_again_while_nothing_changes() {
+    let Some(mut h) = exporting_at_1_50() else {
+        return;
+    };
+    let rect = h.get_by_label("Preview").rect();
+    h.get_by_label("100%").click();
+    settle(&mut h);
+    assert!(parts_drawn(&h) > 0);
+    // Into each corner, past the page's edges, and still there.
+    for way in [egui::vec2(1.0, 1.0), egui::vec2(-1.0, -1.0)] {
+        for _ in 0..30 {
+            let from = rect.center() - way * 150.0;
+            h.hover_at(from);
+            button(&h, from, true);
+            h.hover_at(from + way * 300.0);
+            button(&h, from + way * 300.0, false);
+            h.run();
+        }
+        settle(&mut h);
+        let before = (looked_at(&h), parts_drawn(&h));
+        for i in 0..10 {
+            h.hover_at(rect.center() + egui::vec2(i as f32 * 3.0, 0.0));
+            h.step();
+        }
+        assert_eq!((looked_at(&h), parts_drawn(&h)), before, "{way}");
+    }
+}
+
+#[test]
+fn a_png_smaller_than_its_preview_says_which_way_a_click_goes() {
+    let Some(mut h) = exporting() else { return };
+    let rect = h.get_by_label("Preview").rect();
+    let click = |h: &mut Harness<'_, DriftApp>| {
+        button(h, rect.center(), true);
+        button(h, rect.center(), false);
+        settle(h);
+    };
+    h.hover_at(rect.center());
+    h.state_mut().png_px = 300;
+    h.get_by_label("Width").click();
+    settle(&mut h);
+    // At 100% it is smaller than what fits: a click makes it bigger.
+    h.get_by_label("100%").click();
+    settle(&mut h);
+    let (_, small, _) = looked_at(&h).expect("at 100%");
+    assert!(about(small, exported(&h)));
+    assert!(h.query_by_label_contains("to zoom in").is_some());
+    click(&mut h);
+    assert_eq!(looked_at(&h), None);
+    // And another goes in from there.
+    assert!(h.query_by_label_contains("to zoom in").is_some());
+    click(&mut h);
+    assert!(looked_at(&h).expect("zoomed in").1 > 2.0 * small);
+    assert!(h.query_by_label_contains("to zoom out").is_some());
+    click(&mut h);
+    // One so small that all of it is as near as it goes says nothing of clicks.
+    h.state_mut().png_px = 40;
+    settle(&mut h);
+    assert!(h.query_by_label_contains("to zoom").is_none());
+    click(&mut h);
+    assert_eq!(looked_at(&h), None);
 }
 
 #[test]
@@ -102,7 +205,9 @@ fn the_png_preview_zooms_to_the_pictures_own_pixels_and_moves() {
     let small = exported(&h);
     assert!(small < own);
     let (_, still, drawn) = looked_at(&h).expect("zoomed in");
-    assert_eq!((still, drawn), (scale, Some(small)));
+    assert_eq!(still, scale);
+    let drawn = drawn.expect("a part");
+    assert!(about(drawn, small), "{drawn} for {small}");
     save_png("drift_ui_export_png_zoomed_small.png", &mut h);
 
     h.get_by_label("Fit").click();

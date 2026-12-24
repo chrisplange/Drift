@@ -1494,6 +1494,7 @@ impl DriftApp {
                     ground: self.png_ground,
                     sketch: self.png_sketch(),
                     pen_k: plan.map_or(1.0, |p| p.pen_k),
+                    exact: plan.filter(|p| !p.reduced).map(|_| self.png_size()),
                 };
                 if wide {
                     ui.horizontal_top(|ui| {
@@ -4517,7 +4518,9 @@ impl DriftApp {
         // From inside a view on a sheet it is that sheet which is remembered, as it was
         // when the view was entered and as it is looked at now.
         // (From a sheet it is another thing that shows, with nothing to ease from.)
-        if !self.paper_shown() {
+        if self.paper_shown() {
+            self.land_zoom();
+        } else {
             self.ease_zoom();
         }
         let entered = self.end_entered(crate::app::enter_view::End::ToModel);

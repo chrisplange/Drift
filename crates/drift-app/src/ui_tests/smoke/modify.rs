@@ -524,3 +524,87 @@ fn smoke_an_arrays_kind_changes_in_place() {
     };
     assert!(center.distance(DVec2::new(-15.0, 5.0)) < 1e-3, "{center}");
 }
+
+/// #874: with two arrays of one source, each one's fields take typing; and in feet and inches
+/// a value shown rounded stays exact when another changes.
+#[test]
+fn smoke_two_arrays_of_one_source_are_typed_into_apart() {
+    // (Tall enough to show both arrays' settings.)
+    let Some(mut h) = harness_sized(1280.0, 1600.0) else {
+        return;
+    };
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let center = DVec2::new(1000.4, 1000.0);
+    let ids = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.set_units(drift_core::Units::architectural());
+        let row = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: drift_core::Sizing::Spacing {
+                count: 3.0.into(),
+                spacing: 20.0.into(),
+            },
+            clear: false,
+        };
+        let ring = drift_core::ArrayLayout::Circular {
+            center: [center.x.into(), center.y.into()],
+            count: 4.0.into(),
+            angle: 360.0.into(),
+        };
+        let ids = [row, ring].map(|layout| {
+            let draft = ed.array_draft(&sides, &[], layout, Default::default());
+            ed.make_array(draft).unwrap()
+        });
+        ed.selection = sides.iter().copied().collect();
+        ids
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let steps = |h: &Harness<'_, DriftApp>, k: usize| {
+        let ed = &h.state().drawing.editor;
+        ed.array_steps(ed.doc.array(ids[k]).unwrap()).unwrap()
+    };
+    for (k, count) in [(0, "7"), (1, "9")] {
+        h.get_all_by_label("Count").nth(k).unwrap().click();
+        h.run();
+        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+        type_text(&mut h, count);
+        h.key_press(Key::Enter);
+        h.run();
+        h.run();
+        assert_eq!(steps(&h, k).count.to_string(), count, "{}", status(&h));
+    }
+    let drift_core::Step::Turn { center: now, .. } = steps(&h, 1).step else {
+        panic!("a ring")
+    };
+    assert_eq!(now, center);
+}
+
+/// #874: Apply while a new array is being set on the canvas makes it once, and puts the tool
+/// down.
+#[test]
+fn smoke_apply_ends_setting_on_the_canvas() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-20.0, -40.0), DVec2::new(160.0, 60.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    h.state_mut().drawing.editor.selection = sides.iter().copied().collect();
+    h.state_mut().show_panel(Panel::Inspector);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::Array(false));
+    h.run();
+    h.run();
+    h.get_by_label("Set on canvas").click();
+    h.run();
+    h.run();
+    h.get_by_label("Apply").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    assert_eq!(lines(&h), 12);
+    click_world(&mut h, DVec2::new(100.0, 40.0));
+    h.run();
+    assert_eq!(lines(&h), 12);
+    assert_eq!(h.state().drawing.editor.doc.arrays().count(), 1);
+}

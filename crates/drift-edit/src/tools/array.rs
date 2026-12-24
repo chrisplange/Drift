@@ -51,6 +51,7 @@ impl ArrayTool {
         let Some(mut on) = ed.array_on_canvas.take_if(|on| !on.done) else {
             return;
         };
+        self.as_it_is(&mut on, ed);
         self.set = Some(on.set);
         if let Some(a) = on.id.and_then(|id| ed.doc.array(id)) {
             self.own = a.made.blocks.values().copied().collect();
@@ -67,11 +68,25 @@ impl ArrayTool {
         ed.array_on_canvas = Some(on);
     }
 
+    /// The array being changed as it is in the drawing now (its count typed meanwhile, say),
+    /// but for the base point picked.
+    fn as_it_is(&self, on: &mut OnCanvas, ed: &Editor) {
+        if let Some(a) = on.id.and_then(|id| ed.doc.array(id)) {
+            let base = on.array.base;
+            on.array = a.clone();
+            on.array.base = base;
+        }
+    }
+
     fn confirm(&mut self, ed: &mut Editor) {
         let Some(mut on) = ed.array_on_canvas.take() else {
             ed.out.tool_done = true;
             return;
         };
+        self.as_it_is(&mut on, ed);
+        if let Some(to) = self.to {
+            on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
+        }
         if let Err(e) = ed.array_steps(&on.array) {
             ed.out.notice = Some(format!("Array: {e}"));
             ed.array_on_canvas = Some(on);

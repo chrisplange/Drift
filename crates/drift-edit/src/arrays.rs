@@ -39,6 +39,14 @@ pub enum ArrayMotion {
     Turn { pivot: DVec2, degrees: f64 },
 }
 
+/// What a row is sized by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowBy {
+    Spacing,
+    Length,
+    Fill,
+}
+
 /// What the pointer sets of an array on the canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanvasSet {
@@ -93,21 +101,24 @@ impl Editor {
     /// Before `copies` are exploded, inside the open transaction: the arrays they are the
     /// source or copies of are detached, so the other copies stay, and it is said.
     pub(crate) fn let_go_of_arrays(&mut self, copies: &[InstanceId]) {
-        let arrays: Vec<ArrayId> = self
-            .doc
-            .arrays()
-            .filter(|(_, a)| {
-                let mut blocks = a.blocks.iter().chain(a.made.blocks.values());
-                blocks.any(|i| copies.contains(i))
-            })
-            .map(|(id, _)| id)
-            .collect();
+        let mut left = false;
+        let mut arrays: Vec<ArrayId> = Vec::new();
+        for (id, a) in self.doc.arrays() {
+            let mut blocks = a.blocks.iter().chain(a.made.blocks.values());
+            if blocks.clone().any(|i| copies.contains(i)) {
+                arrays.push(id);
+                left |= !a.made.curves.is_empty() || !blocks.all(|i| copies.contains(i));
+            }
+        }
         for id in &arrays {
             self.doc.remove_array(*id);
         }
         if !arrays.is_empty() {
-            self.out
-                .inform("The array was detached: its other copies are plain now");
+            self.out.inform(if left {
+                "The array was detached: its other copies are plain now"
+            } else {
+                "The array was detached"
+            });
         }
     }
 
@@ -724,7 +735,15 @@ impl Editor {
         let _ = self.doc.set_array(id, a);
         let ok = self.commit(label);
         if ok && picked {
+            let doc = &self.doc;
+            self.selected_instances
+                .retain(|i| doc.instance(*i).is_some());
             self.pick_array(id);
+            // (With no copies left to pick, its source shows its settings.)
+            if let Some(a) = self.doc.array(id).filter(|a| a.made.is_empty()) {
+                self.selection.extend(&a.source);
+                self.selected_instances.extend(&a.blocks);
+            }
         }
         Ok(ok)
     }
@@ -750,6 +769,61 @@ impl Editor {
     /// An array's layout worked out: how many places, and the step between them.
     pub fn array_steps(&self, a: &Array) -> Result<Steps, String> {
         drift_geom::arrays::steps(&self.doc, a)
+    }
+
+    /// Row `a`'s layout sized `by` something else: the same places. A value that means the same
+    /// either way keeps its expression.
+    pub fn array_sized_by(&self, a: &Array, by: RowBy) -> Result<ArrayLayout, String> {
+        let steps = self.array_steps(a)?;
+        let (
+            ArrayLayout::Linear {
+                direction,
+                sizing,
+                clear,
+            },
+            drift_core::Step::Move(step),
+        ) = (&a.layout, steps.step)
+        else {
+            return Ok(a.layout.clone());
+        };
+        let along = drift_core::blocks::exact_rotor(direction.value);
+        let forwards = step.dot(along) > 0.0;
+        // (One that runs backwards by its spacing is turned round, for a length to be along.)
+        let turned = || ((direction.value + 180.0) * 1e9).round() / 1e9;
+        let direction = if forwards {
+            direction.clone()
+        } else {
+            turned().rem_euclid(360.0).into()
+        };
+        let own = if *clear {
+            drift_geom::arrays::source_extent(&self.doc, a, along)
+        } else {
+            0.0
+        };
+        let gap = drift_core::Amount::from(step.length() - own);
+        let gaps = f64::from(steps.count.saturating_sub(1).max(1));
+        let whole = drift_core::Amount::from(step.length() * gaps);
+        let places = drift_core::Amount::from(f64::from(steps.count));
+        let (count, spacing, length) = match sizing {
+            Sizing::Spacing { count, spacing } if forwards => {
+                (count.clone(), spacing.clone(), whole)
+            }
+            Sizing::Spacing { count, .. } => (count.clone(), gap, whole),
+            Sizing::Length { count, length } => (count.clone(), gap, length.clone()),
+            Sizing::Fill { length, .. } => (places, gap, length.clone()),
+        };
+        Ok(ArrayLayout::Linear {
+            direction,
+            clear: *clear && by != RowBy::Length,
+            sizing: match by {
+                RowBy::Spacing => Sizing::Spacing { count, spacing },
+                RowBy::Length => Sizing::Length { count, length },
+                RowBy::Fill => Sizing::Fill {
+                    most: spacing,
+                    length,
+                },
+            },
+        })
     }
 
     // ----- On the canvas -----------------------------------------------------------------

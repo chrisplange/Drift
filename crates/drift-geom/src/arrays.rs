@@ -271,7 +271,10 @@ fn write_curves(
                 }
             };
             // (A look of its own goes back to the source's.)
-            let look = |e: EntityId| doc.get(e).map(|e| (e.style, e.layer, e.appearance));
+            let look = |e: EntityId| {
+                doc.get(e)
+                    .map(|e| (e.style, e.layer, e.appearance, e.order))
+            };
             let own_look = kept.is_some() && look(made) != look(of);
             doc.copy_look(of, made);
             looks += usize::from(own_look);
@@ -487,6 +490,8 @@ fn write_fills(
                     }
                 }
             }
+            // (One deleted by itself comes back.)
+            restyled += usize::from(kept.is_none() && old.fills.contains_key(&(k, *of)));
             if let Some(had) = kept.and_then(|g| doc.fill(g)) {
                 restyled += usize::from(style(had) != style(&want));
             }
@@ -507,6 +512,7 @@ fn style(f: &Fill) -> Fill {
     }
     Fill {
         layer: f.layer,
+        order: f.order,
         color: f.color,
         opacity: f.opacity,
         weight: f.weight,

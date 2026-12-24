@@ -12,7 +12,7 @@ use drift_core::{
     Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayLayout, EntityId, InstanceId, Sizing,
     SketchItem, Steps, TextId,
 };
-use drift_edit::arrays::{CanvasSet, OnCanvas};
+use drift_edit::arrays::{CanvasSet, OnCanvas, RowBy};
 
 use crate::*;
 
@@ -76,8 +76,8 @@ pub(crate) struct ArrayUi {
     pub(crate) fields: ArrayFields,
     /// The base point chosen for the array being set out.
     base: ArrayBase,
-    /// The array the Inspector shows, while one of its fields is being typed into.
-    editing: Option<Editing>,
+    /// The arrays the Inspector shows, while one of their fields is being typed into.
+    editing: std::collections::BTreeMap<ArrayId, Editing>,
     /// Open the fold and bring it into view (Modify → Linear / Circular array).
     pub(crate) reveal: bool,
     /// The preview is on: from the Modify menu, the palette or the rail, or any change made
@@ -94,7 +94,6 @@ pub(crate) struct ArrayUi {
 /// An array's fields being typed into: good only while that array is shown, frame after
 /// frame, as it was.
 struct Editing {
-    id: ArrayId,
     frame: u64,
     was: ArrayFields,
     fields: ArrayFields,
@@ -164,8 +163,19 @@ impl ArrayUi {
 /// The picks an array copies: curves, block copies, and the texts and notes picked with them.
 type Picks = (Vec<EntityId>, Vec<InstanceId>, drift_edit::picks::Riders);
 
-/// What a field shows for a value: its text, which rounds, and the value itself.
-type Shown = (String, Kind, Amount);
+/// The values an array's fields show, exactly (their text rounds): its own, and for what its
+/// layout doesn't say, what that comes to.
+#[derive(Clone, Default)]
+struct Exact {
+    linear_count: Amount,
+    spacing: Amount,
+    length: Amount,
+    direction: Amount,
+    circular_count: Amount,
+    angle: Amount,
+    cx: Amount,
+    cy: Amount,
+}
 
 /// What was done in an array's fields.
 #[derive(Default)]
@@ -303,128 +313,128 @@ impl DriftApp {
         (ids, instances, ed.riders())
     }
 
-    /// The fields worked out as a layout, or what's wrong with the first that isn't. A field
-    /// left as one of `shown` shows it is that value exactly, not the rounded one it reads.
-    fn array_layout(&self, f: &ArrayFields, shown: &[Shown]) -> Result<ArrayLayout, String> {
+    /// The fields worked out as a layout, or what's wrong with the first that isn't. With what
+    /// they showed (`shown`), a field left as it was is its value exactly, not the rounded one
+    /// it reads.
+    fn array_layout(
+        &self,
+        f: &ArrayFields,
+        shown: Option<&(ArrayFields, Exact)>,
+    ) -> Result<ArrayLayout, String> {
         let ed = &self.drawing.editor;
-        let eval = |text: &str, kind| {
-            // (The last shown are the array's own, after those worked out from its steps.)
-            let mut own = shown.iter().rev();
-            if let Some((_, _, exact)) = own.find(|(t, k, _)| t == text && *k == kind) {
-                return Ok(exact.clone());
+        let value = |text: fn(&ArrayFields) -> &String, exact: fn(&Exact) -> &Amount, kind| {
+            let text_now = text(f);
+            if let Some((was, values)) = shown
+                && text(was) == text_now
+            {
+                return Ok(exact(values).clone());
             }
-            ed.array_amount(text, kind)
-                .map_err(|e| format!("\"{text}\": {e}"))
+            ed.array_amount(text_now, kind)
+                .map_err(|e| format!("\"{text_now}\": {e}"))
         };
+        let count = || value(|f| &f.linear_count, |x| &x.linear_count, Kind::Number);
+        let spacing = || value(|f| &f.spacing, |x| &x.spacing, Kind::Length);
+        let length = || value(|f| &f.length, |x| &x.length, Kind::Length);
         Ok(match f.mode {
             ArrayMode::Linear => ArrayLayout::Linear {
-                direction: eval(&f.direction, Kind::Angle)?,
+                direction: value(|f| &f.direction, |x| &x.direction, Kind::Angle)?,
                 sizing: match f.size_by {
                     SizeBy::Spacing => Sizing::Spacing {
-                        count: eval(&f.linear_count, Kind::Number)?,
-                        spacing: eval(&f.spacing, Kind::Length)?,
+                        count: count()?,
+                        spacing: spacing()?,
                     },
                     SizeBy::Length => Sizing::Length {
-                        count: eval(&f.linear_count, Kind::Number)?,
-                        length: eval(&f.length, Kind::Length)?,
+                        count: count()?,
+                        length: length()?,
                     },
                     SizeBy::Fill => Sizing::Fill {
-                        most: eval(&f.spacing, Kind::Length)?,
-                        length: eval(&f.length, Kind::Length)?,
+                        most: spacing()?,
+                        length: length()?,
                     },
                 },
                 clear: f.clear && f.size_by != SizeBy::Length,
             },
             ArrayMode::Circular => ArrayLayout::Circular {
-                center: [eval(&f.cx, Kind::Length)?, eval(&f.cy, Kind::Length)?],
-                count: eval(&f.circular_count, Kind::Number)?,
-                angle: eval(&f.angle, Kind::Angle)?,
+                center: [
+                    value(|f| &f.cx, |x| &x.cx, Kind::Length)?,
+                    value(|f| &f.cy, |x| &x.cy, Kind::Length)?,
+                ],
+                count: value(|f| &f.circular_count, |x| &x.circular_count, Kind::Number)?,
+                angle: value(|f| &f.angle, |x| &x.angle, Kind::Angle)?,
             },
         })
     }
 
-    /// The fields that say `layout`; what it doesn't say is worked out from what it does, so
-    /// switching what a row is sized by keeps the row.
-    fn fields_of(&self, a: &Array) -> (ArrayFields, Vec<Shown>) {
+    /// The fields that say array `a`'s layout, and the values they show. What the layout
+    /// doesn't say is where the other kind of array would start from: round the middle of the
+    /// row, or on from the source to the ring's first copy.
+    fn fields_of(&self, a: &Array) -> (ArrayFields, Exact) {
         let ed = &self.drawing.editor;
-        let (layout, steps) = (&a.layout, ed.array_steps(a).ok());
-        // Its base point at the source, at the first copy and at the last.
-        let along = steps.zip(ed.array_base(a)).map(|(s, base)| {
-            let last = s.count.saturating_sub(1).max(1);
-            (s.count, base, s.point(1, base), s.point(last, base))
-        });
-        let units = self.drawing.editor.doc.units();
-        let shown = std::cell::RefCell::new(Vec::new());
-        let show = |text: String, kind, value: &Amount| {
-            shown.borrow_mut().push((text.clone(), kind, value.clone()));
-            text
+        let mut x = Exact {
+            angle: 360.0.into(),
+            ..Exact::default()
         };
-        let plain = |v: f64| {
-            let s = format!("{:.6}", v);
-            s.trim_end_matches('0').trim_end_matches('.').to_owned()
-        };
-        let number = |a: &Amount| {
-            let text = a.expr.clone().unwrap_or_else(|| plain(a.value));
-            show(text, Kind::Number, a)
-        };
-        let angle = |a: &Amount| {
-            let text = a.expr.clone();
-            let text = text.unwrap_or_else(|| format!("{}°", plain(a.value)));
-            show(text, Kind::Angle, a)
-        };
-        let length = |a: &Amount| {
-            let text = a.expr.clone();
-            let text = text.unwrap_or_else(|| units.format_readout(a.value));
-            show(text, Kind::Length, a)
-        };
-        let mut f = ArrayFields::default();
-        // What the other kind of array would start from: round the middle of the row, or on
-        // from the source to the ring's first copy.
-        if let Some((count, base, first, last)) = along {
-            let way = first - base;
-            f.circular_count = count.to_string();
-            let middle = (base + last) * 0.5;
-            (f.cx, f.cy) = (length(&middle.x.into()), length(&middle.y.into()));
-            f.linear_count = count.to_string();
-            f.spacing = length(&way.length().into());
-            let gaps = f64::from(count.saturating_sub(1));
-            f.length = length(&(way.length() * gaps).into());
-            f.direction = angle(&way.to_angle().to_degrees().into());
+        if let (Ok(s), Some(base)) = (ed.array_steps(a), ed.array_base(a)) {
+            let gaps = s.count.saturating_sub(1).max(1);
+            let way = s.point(1, base) - base;
+            let middle = (base + s.point(gaps, base)) * 0.5;
+            x.linear_count = f64::from(s.count).into();
+            x.circular_count = x.linear_count.clone();
+            x.spacing = way.length().into();
+            x.length = (way.length() * f64::from(gaps)).into();
+            x.direction = way.to_angle().to_degrees().into();
+            (x.cx, x.cy) = (middle.x.into(), middle.y.into());
         }
-        match layout {
+        let mut f = ArrayFields::default();
+        match &a.layout {
             ArrayLayout::Linear {
                 direction,
                 sizing,
                 clear,
             } => {
-                f.direction = angle(direction);
+                x.direction = direction.clone();
                 f.clear = *clear;
-                match sizing {
+                match sizing.clone() {
                     Sizing::Spacing { count, spacing } => {
                         f.size_by = SizeBy::Spacing;
-                        (f.linear_count, f.spacing) = (number(count), length(spacing));
+                        (x.linear_count, x.spacing) = (count, spacing);
                     }
-                    Sizing::Length { count, length: l } => {
+                    Sizing::Length { count, length } => {
                         f.size_by = SizeBy::Length;
-                        (f.linear_count, f.length) = (number(count), length(l));
+                        (x.linear_count, x.length) = (count, length);
                     }
-                    Sizing::Fill { most, length: l } => {
+                    Sizing::Fill { most, length } => {
                         f.size_by = SizeBy::Fill;
-                        (f.spacing, f.length) = (length(most), length(l));
+                        (x.spacing, x.length) = (most, length);
                     }
                 }
             }
             ArrayLayout::Circular {
-                center: [x, y],
+                center: [cx, cy],
                 count,
-                angle: a,
+                angle,
             } => {
                 f.mode = ArrayMode::Circular;
-                (f.cx, f.cy) = (length(x), length(y));
-                (f.circular_count, f.angle) = (number(count), angle(a));
+                (x.cx, x.cy) = (cx.clone(), cy.clone());
+                (x.circular_count, x.angle) = (count.clone(), angle.clone());
             }
         }
-        (f, shown.into_inner())
+        let units = ed.doc.units();
+        let plain = |v: f64| {
+            let s = format!("{v:.6}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        };
+        let text = |a: &Amount, shown: &dyn Fn(f64) -> String| {
+            a.expr.clone().unwrap_or_else(|| shown(a.value))
+        };
+        let length = |a: &Amount| text(a, &|v| units.format_readout(v));
+        let angle = |a: &Amount| text(a, &|v| format!("{}°", plain(v)));
+        f.linear_count = text(&x.linear_count, &plain);
+        f.circular_count = text(&x.circular_count, &plain);
+        (f.spacing, f.length) = (length(&x.spacing), length(&x.length));
+        (f.direction, f.angle) = (angle(&x.direction), angle(&x.angle));
+        (f.cx, f.cy) = (length(&x.cx), length(&x.cy));
+        (f, x)
     }
 
     /// Whether the preview is on the canvas now, with its picks still picked (so Enter
@@ -442,7 +452,11 @@ impl DriftApp {
     /// Make the array, as one undo step, and end the preview. What can't be an array that
     /// follows its source (walls, texts) is copied, and says so.
     pub(crate) fn apply_array(&mut self, now: f64) {
-        match self.array_layout(&self.arrays.fields, &[]) {
+        // (Being set on the canvas: this is instead of the click there.)
+        if self.tool.kind() == ToolKind::Array {
+            self.set_tool(ToolKind::Select);
+        }
+        match self.array_layout(&self.arrays.fields, None) {
             Ok(layout) => self.make_array(layout, now),
             Err(e) => self.set_status(format!("Array: {e}"), true, now),
         }
@@ -519,51 +533,48 @@ impl DriftApp {
         let Some(a) = ed.doc.array(id).cloned() else {
             return;
         };
-        let (as_is, exact) = self.fields_of(&a);
+        let shown = self.fields_of(&a);
+        let as_is = shown.0.clone();
         let frame = ui.ctx().cumulative_frame_nr();
-        let mut fields = match &self.arrays.editing {
-            Some(e) if e.id == id && e.was == as_is && e.frame + 1 >= frame => e.fields.clone(),
+        // (Another drawing's array, or one not shown a moment ago, has its own.)
+        self.arrays.editing.retain(|_, e| e.frame + 1 >= frame);
+        let mut fields = match self.arrays.editing.get(&id) {
+            Some(e) if e.was == as_is => e.fields.clone(),
             _ => as_is.clone(),
         };
         let ed = &self.drawing.editor;
         let bad = |text: &str, kind| ed.array_amount(text, kind).err().map(|e| e.to_string());
         let t = array_fields(ui, &mut fields, &bad);
-        if t.esc {
-            self.arrays.editing = None;
-        } else if t.settled {
-            self.arrays.editing = None;
-            // (A row that ran backwards by its spacing keeps its way when sized by its length.)
-            if fields.size_by != as_is.size_by
-                && let ArrayLayout::Linear {
-                    sizing: Sizing::Spacing { spacing, .. },
-                    direction,
-                    ..
-                } = &a.layout
-                && spacing.value < 0.0
-            {
-                fields.direction = format!("{}°", (direction.value + 180.0).rem_euclid(360.0));
-                fields.spacing = fields.spacing.trim_start_matches('-').to_owned();
+        self.arrays.editing.remove(&id);
+        if t.settled && !t.esc && as_is != fields {
+            // (Sized another way, the row stays the row it is.)
+            let resized = fields.mode == as_is.mode && fields.size_by != as_is.size_by;
+            let layout = if resized {
+                let by = match fields.size_by {
+                    SizeBy::Spacing => RowBy::Spacing,
+                    SizeBy::Length => RowBy::Length,
+                    SizeBy::Fill => RowBy::Fill,
+                };
+                self.drawing.editor.array_sized_by(&a, by)
+            } else {
+                self.array_layout(&fields, Some(&shown))
+            };
+            let set = layout.and_then(|layout| {
+                self.drawing
+                    .editor
+                    .edit_array(id, "Array", |a| a.layout = layout)
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(e) = set {
+                self.set_status(format!("Array: {e}"), true, ui.input(|i| i.time));
             }
-            if as_is != fields {
-                let set = self.array_layout(&fields, &exact).and_then(|layout| {
-                    self.drawing
-                        .editor
-                        .edit_array(id, "Array", |a| a.layout = layout)
-                        .map_err(|e| e.to_string())
-                });
-                if let Err(e) = set {
-                    self.set_status(format!("Array: {e}"), true, ui.input(|i| i.time));
-                }
-            }
-        } else if fields != as_is {
-            self.arrays.editing = Some(Editing {
-                id,
+        } else if !t.settled && !t.esc && fields != as_is {
+            let typing = Editing {
                 frame,
                 was: as_is,
                 fields,
-            });
-        } else {
-            self.arrays.editing = None;
+            };
+            self.arrays.editing.insert(id, typing);
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -776,7 +787,7 @@ impl DriftApp {
         // The preview: the fields as they are, or as they last worked out.
         let ed = &self.drawing.editor;
         let good = self
-            .array_layout(&self.arrays.fields, &[])
+            .array_layout(&self.arrays.fields, None)
             .and_then(|layout| {
                 let draft = ed.array_draft(&ids, &instances, layout, ArrayBase::default());
                 let steps = ed.array_steps(&draft)?;
@@ -819,7 +830,7 @@ impl DriftApp {
 
     /// Set out a new array of the picks on the canvas, from the fields as they are.
     fn new_array_on_canvas(&mut self, (ids, instances, riders): Picks, now: f64) {
-        let layout = match self.array_layout(&self.arrays.fields, &[]) {
+        let layout = match self.array_layout(&self.arrays.fields, None) {
             Ok(l) => l,
             Err(e) => {
                 self.set_status(format!("Array: {e}"), true, now);

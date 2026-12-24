@@ -1464,6 +1464,13 @@ impl Editor {
     /// leaves the other copies as they are.
     pub fn make_unique(&mut self) -> Option<BlockId> {
         let copies = self.picked_instances();
+        if copies
+            .iter()
+            .any(|(id, _)| self.array_of_copy(*id).is_some())
+        {
+            self.out.notice = Some(crate::arrays::FOLLOWS.into());
+            return None;
+        }
         let (_, first) = copies.first()?;
         let old = first.block;
         if copies.iter().any(|(_, i)| i.block != old) {

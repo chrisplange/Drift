@@ -2713,3 +2713,46 @@ fn a_reference_reads_what_it_measures() {
     assert_eq!(dimension["driven"], true, "{v}");
     assert_eq!(dimension["value"].as_f64(), Some(0.0), "{v}");
 }
+
+/// #874: some of an array's copies aren't deleted or moved by themselves, and it is said;
+/// all of them are, and the array moves with its source.
+#[test]
+fn an_arrays_copies_are_not_changed_alone() {
+    let mut s = Session::default();
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(drift_core::DVec2::new(0.0, 0.0));
+    let b = ed.doc.add_point(drift_core::DVec2::new(10.0, 0.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    let layout = drift_core::ArrayLayout::Circular {
+        center: [50.0.into(), 0.0.into()],
+        count: 3.0.into(),
+        angle: 360.0.into(),
+    };
+    let draft = ed.array_draft(&[line], &[], layout, Default::default());
+    let id = ed.make_array(draft).unwrap();
+    let copies: Vec<String> = (ed.array_pick_set(id).iter())
+        .map(|c| c.to_string())
+        .collect();
+    let before = s.editor.doc.clone();
+    let one = json!({ "ids": [copies[0]] });
+    assert!(err(&mut s, "delete", one).contains("follow their source"));
+    let moved = json!({ "op": "move", "ids": copies, "by": [5, 0] });
+    assert!(err(&mut s, "transform", moved).contains("follow their source"));
+    assert!(s.editor.doc == before);
+    let mut all = copies.clone();
+    all.push(line.to_string());
+    ok(
+        &mut s,
+        "transform",
+        json!({ "op": "move", "ids": all, "by": [5, 0] }),
+    );
+    let center = match &s.editor.doc.array(id).unwrap().layout {
+        drift_core::ArrayLayout::Circular { center, .. } => center[0].value,
+        l => panic!("{l:?}"),
+    };
+    assert_eq!(center, 55.0);
+    ok(&mut s, "delete", json!({ "ids": copies }));
+    assert!(!s.editor.doc.has_arrays());
+}

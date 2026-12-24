@@ -88,8 +88,16 @@ impl Editor {
         }
         self.selected_annotation = None;
         self.annotation_picks.clear();
+        // (An array's copy keeps the source's fill, unless the array goes.)
+        let arrays = self.selected_arrays();
+        let owners = self.doc.has_arrays().then(|| self.wall_owners());
         for id in std::mem::take(&mut self.selected_fills) {
-            self.doc.remove_fill(id);
+            let of = owners.as_ref().and_then(|o| o.array_fills.get(&id));
+            if of.is_some_and(|a| !arrays.contains(a)) {
+                self.out.notice = Some(crate::arrays::FOLLOWS.into());
+            } else {
+                self.doc.remove_fill(id);
+            }
         }
         // Picked openings go (their walls close up), not their walls.
         let mut kept_out: BTreeSet<EntityId> = BTreeSet::new();

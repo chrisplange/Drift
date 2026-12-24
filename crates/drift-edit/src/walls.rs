@@ -265,7 +265,9 @@ impl Editor {
             Op::Cut | Op::Round | Op::Construction if copy => {
                 Some(crate::arrays::FOLLOWS.to_owned())
             }
-            Op::MakeWalls if copy => Some("Detach the array first".to_owned()),
+            Op::MakeWalls if self.array_in_the_way(ids.iter().copied()).is_some() => self
+                .array_in_the_way(ids.iter().copied())
+                .map(str::to_owned),
             Op::Move if only_copies => Some(crate::arrays::FOLLOWS.to_owned()),
             Op::Cut if generated => {
                 Some("Wall faces follow the wall: trim its centreline, or Explode it".to_owned())

@@ -53,8 +53,17 @@ fn arrays_among(
     arrays
 }
 
+/// Refused when `ids` only follow something else: an array's copies, an offset's pieces.
+fn movable(s: &mut Session, ids: &[EntityId]) -> Result<(), String> {
+    if s.editor.guard_owned(ids, drift_edit::walls::Op::Move) {
+        return Ok(());
+    }
+    Err(s.editor.out.notice.take().unwrap_or_default())
+}
+
 /// Move `ids` by `delta`, their constraints pulling what's attached.
 fn shift(s: &mut Session, ids: &[EntityId], delta: DVec2) -> Result<(), String> {
+    movable(s, ids)?;
     let ed = &mut s.editor;
     let arrays = arrays_among(ed, ids);
     ed.doc.begin();
@@ -111,6 +120,7 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
     match op {
         "move" => shift(s, &ids, args::vec2_at(a, "by")?)?,
         "rotate" => {
+            movable(s, &ids)?;
             let degrees = args::f64_(a, "angle")?;
             let ed = &mut s.editor;
             let about = match args::opt_vec2(a, "about")? {
@@ -141,6 +151,7 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
             }
         }
         "scale" => {
+            movable(s, &ids)?;
             let factor = match a.get("factor") {
                 Some(Value::Array(_)) => args::vec2_at(a, "factor")?,
                 _ => DVec2::splat(args::f64_(a, "factor")?),
@@ -408,6 +419,25 @@ pub(super) fn delete(s: &mut Session, a: &Value) -> Res {
         .map(|v| args::any_id(doc, v))
         .collect::<Result<_, _>>()?;
     let ed = &mut s.editor;
+    // Part of an array's copies would only come back.
+    for (id, array) in ed.doc.arrays() {
+        let (curves, blocks) = (array.made.curves.values(), array.made.blocks.values());
+        let copies: Vec<bool> = curves
+            .map(|c| ids.iter().any(|x| matches!(x, AnyId::Entity(e) if e == c)))
+            .chain(blocks.map(|b| {
+                ids.iter()
+                    .any(|x| matches!(x, AnyId::Instance(i) if i == b))
+            }))
+            .collect();
+        let whole = copies.iter().all(|c| *c);
+        let fill =
+            |x: &AnyId| matches!(x, AnyId::Fill(f) if array.made.fills.values().any(|m| m == f));
+        if !whole && (copies.contains(&true) || ids.iter().any(fill)) {
+            return Err(format!(
+                "array {id}'s copies follow their source: delete all of them, or edit the source"
+            ));
+        }
+    }
     // (An opening in a wall that goes too goes with it.)
     let openings: Vec<_> = ids
         .iter()

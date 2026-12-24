@@ -959,3 +959,155 @@ fn a_grouped_array_distributes_whole() {
     assert!((source - shift).distance(v(0.0, 0.0)) < 1e-6);
     assert!(up_to_date(&ed));
 }
+
+#[test]
+fn walls_from_lines_or_curves_leave_an_array_alone() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let mut line = |y: f64| {
+        let (a, b) = (ed.doc.add_point(v(0.0, y)), ed.doc.add_point(v(3000.0, y)));
+        ed.doc.add_line(a, b).unwrap()
+    };
+    let pair = [line(0.0), line(100.0)];
+    ed.commit("Lines");
+    let layout = ArrayLayout::Linear {
+        direction: 90.0.into(),
+        sizing: Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: 2000.0.into(),
+        },
+        clear: false,
+    };
+    let id = array(&mut ed, &pair, layout);
+    let copies: Vec<EntityId> = ed.array_pick_set(id).into_iter().collect();
+    let before = ed.doc.clone();
+    for picked in [&pair[..], &copies] {
+        assert!(ed.walls_from_lines(picked).unwrap_err().contains("array"));
+        assert!(ed.walls_from_curves(picked).unwrap_err().contains("array"));
+        assert!(ed.doc == before);
+    }
+}
+
+/// Sized by something else, a row keeps its places, whichever way it runs.
+#[test]
+fn a_row_sized_another_way_is_the_same_row() {
+    use crate::arrays::RowBy::{Fill, Length, Spacing};
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.add_variable("W", "20 mm", Kind::Length).unwrap();
+    let amount = |ed: &Editor, t: &str| ed.array_amount(t, Kind::Length).unwrap();
+    let spaced = |spacing: drift_core::Amount, clear: bool| ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: Sizing::Spacing {
+            count: 4.0.into(),
+            spacing,
+        },
+        clear,
+    };
+    let filled = |clear: bool| ArrayLayout::Linear {
+        direction: 30.0.into(),
+        sizing: Sizing::Fill {
+            most: 30.0.into(),
+            length: 100.0.into(),
+        },
+        clear,
+    };
+    let rows = [
+        spaced(20.0.into(), false),
+        spaced((-20.0).into(), false),
+        spaced(5.0.into(), true),
+        spaced((-4.0).into(), true),
+        spaced(amount(&ed, "W"), false),
+        spaced(amount(&ed, "-W - (10 mm)"), false),
+        filled(false),
+        filled(true),
+    ];
+    for row in rows {
+        let id = array(&mut ed, &ids, row.clone());
+        let before = starts(&ed, id);
+        for by in [Length, Fill, Spacing, Fill, Length, Spacing] {
+            let layout = ed.array_sized_by(ed.doc.array(id).unwrap(), by).unwrap();
+            ed.edit_array(id, "Array", |a| a.layout = layout).unwrap();
+            assert!(near(&starts(&ed, id), &before), "{row:?} by {by:?}");
+        }
+        ed.selection = ed.array_pick_set(id);
+        ed.delete_selection();
+    }
+    // An expression that still says the same thing stays.
+    let row = spaced(amount(&ed, "W"), false);
+    let id = array(&mut ed, &ids, row);
+    let filled = ed.array_sized_by(ed.doc.array(id).unwrap(), Fill).unwrap();
+    assert_eq!(filled.amounts()[1].expr.as_deref(), Some("W"));
+}
+
+#[test]
+fn a_copys_fill_stays_and_bringing_it_forward_says_why_not() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.add_fill_at(v(5.0, 5.0)).unwrap();
+    let id = array(&mut ed, &ids, row(3.0, 50.0));
+    let fill = *ed
+        .doc
+        .array(id)
+        .unwrap()
+        .made
+        .fills
+        .values()
+        .next()
+        .unwrap();
+    let (before, steps) = (ed.doc.clone(), ed.history.undo_depth());
+    ed.selection.clear();
+    ed.selected_fills = [fill].into();
+    ed.out.notice = None;
+    ed.delete_selection();
+    assert!(ed.doc == before && ed.history.undo_depth() == steps);
+    assert_eq!(ed.out.notice.as_deref(), Some(crate::arrays::FOLLOWS));
+    // With the array, it goes.
+    ed.selection = ed.array_pick_set(id);
+    ed.selected_fills = [fill].into();
+    ed.delete_selection();
+    assert_eq!((ed.doc.has_arrays(), ed.doc.fills().count()), (false, 1));
+}
+
+/// The tool sets what the pointer does; what else changed meanwhile stays.
+#[test]
+fn the_array_tool_keeps_a_count_changed_meanwhile() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(3.0, 20.0));
+    let mut tool = on_canvas(&mut ed, id, CanvasSet::Spacing, false);
+    tool.handle(Input::Hover(pointer(v(35.0, 5.0))), &mut ed);
+    set_layout(&mut ed, id, row(6.0, 20.0));
+    tool.handle(Input::Finish, &mut ed);
+    assert_eq!(starts(&ed, id).len(), 5);
+    assert_eq!(spacing(&ed, id), 30.0);
+}
+
+#[test]
+fn a_copy_isnt_made_unique_and_a_lone_place_leaves_the_source_picked() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.selection = ids.iter().copied().collect();
+    let desk = ed.make_block("Desk").unwrap();
+    ed.selection.clear();
+    let draft = ed.array_draft(&[], &[desk], row(3.0, 50.0), ArrayBase::default());
+    let id = ed.make_array(draft).unwrap();
+    let before = ed.doc.clone();
+    assert_eq!(ed.make_unique(), None);
+    assert!(ed.doc == before);
+    set_layout(&mut ed, id, row(1.0, 50.0));
+    assert_eq!(ed.selected_instances, [desk].into());
+    assert_eq!(ed.arrays_by_source(), [id].into());
+}
+
+/// A point of a copy comes from the source, for what is linked to it.
+#[test]
+fn a_copys_point_is_rooted_in_the_source() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(3.0, 50.0));
+    let made = &ed.doc.array(id).unwrap().made;
+    let point = drift_core::LinkSource::Point(*made.points.values().next().unwrap());
+    let roots = drift_geom::links::source_roots(&ed.doc, &point);
+    assert!(ids.iter().all(|c| roots.contains(c)));
+}

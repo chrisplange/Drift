@@ -921,6 +921,8 @@ fn a_models_dimension_is_moved_onto_the_sheet_from_its_right_click_menu() {
     // The view's Inspector moves the rest (the note) with one button.
     h.state_mut().drawing.view.sheet_pick = SheetPick::View;
     h.run();
+    h.get_by_label("Move onto sheet").scroll_to_me();
+    h.run();
     h.get_by_label("Move onto sheet").click();
     h.run();
     h.run();

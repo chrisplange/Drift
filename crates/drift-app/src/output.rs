@@ -4147,7 +4147,7 @@ mod tests {
             v.size = DVec2::splat(60.0);
             v.detail = Some(drift_core::Detail {
                 shape: drift_core::DetailShape::Circle,
-                ..drift_core::Detail::new(ViewId(1), "A".into())
+                ..drift_core::Detail::new(drift_core::ViewId(1), "A")
             });
         };
         let page =

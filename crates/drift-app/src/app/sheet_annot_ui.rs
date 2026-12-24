@@ -170,6 +170,9 @@ impl DriftApp {
     /// Pick an annotation of the sheet shown (or none: the paper).
     pub(crate) fn pick_sheet_annotation(&mut self, id: Option<SheetAnnotationId>) {
         self.drop_empty_sheet_note(id);
+        if let Some(id) = id {
+            self.remember_words(id);
+        }
         self.drawing.view.anno_set = None;
         if self.drawing.view.sheet_annotation != id {
             self.drawing.view.sheet_leader = None;
@@ -200,6 +203,14 @@ impl DriftApp {
                 if text.trim().is_empty() && leaders.is_empty()
         );
         if !empty {
+            return;
+        }
+        // (A locked one stays, with the words it had.)
+        if self.say_locked(sheet, &[id].into()) {
+            let last = self.drawing.editor.history.undo_label();
+            let typed = self.drawing.view.sheet_note_typing == Some(id)
+                && last == Some("Edit sheet note text");
+            self.give_words_back(sheet, id, typed);
             return;
         }
         // (By the note the step made, not by the step's name alone: the last step may have
@@ -248,31 +259,37 @@ impl DriftApp {
     /// How many of the model's notes and dimensions the picked view shows: what **Move** and
     /// **Copy onto sheet** would bring.
     pub(crate) fn view_annotation_count(&self) -> usize {
-        self.picked_port()
-            .map_or(0, |(_, port)| self.view_bringable(port.view).len())
+        self.picked_port_view()
+            .map_or(0, |view| self.view_bringable(&view).len())
+    }
+
+    /// The picked view on the sheet, as it is placed there.
+    fn picked_port_view(&self) -> Option<drift_core::PlacedView> {
+        let (sheet, port) = self.picked_port()?;
+        let doc = &self.drawing.editor.doc;
+        let sheet = doc.sheet(sheet)?;
+        let port = sheet.viewports.get(port.index_on(sheet)?)?;
+        Some(drift_core::PlacedView::new(
+            port.view,
+            doc.view(port.view)?,
+            port,
+        ))
     }
 
     /// Whether `view` leaves the model's notes and dimensions off because it is at a scale
     /// other than the annotation scale, which they are laid out for (#426): both its switches off,
     /// at another scale.
-    pub(crate) fn view_off_scale(&self, view: drift_core::ViewId) -> bool {
-        let doc = &self.drawing.editor.doc;
-        doc.view(view).is_some_and(|v| {
-            !v.dimensions
-                && !v.notes
-                && !drift_core::sheets::same_scale(v.scale, doc.draft_style().scale)
-        })
+    pub(crate) fn view_off_scale(&self, view: &drift_core::PlacedView) -> bool {
+        let annotation = self.drawing.editor.doc.draft_style().scale;
+        !view.dimensions && !view.notes && !drift_core::sheets::same_scale(view.scale, annotation)
     }
 
     /// What Move and Copy onto sheet bring from `view`: the model's notes and dimensions it
     /// shows, or, for a view that leaves them off at another scale ([`Self::view_off_scale`]),
     /// those it would show.
-    fn view_bringable(&self, view: drift_core::ViewId) -> Vec<drift_core::AnnotationRef> {
-        if self.view_off_scale(view) {
-            self.drawing.editor.view_could_show(view)
-        } else {
-            self.drawing.editor.view_shows(view)
-        }
+    fn view_bringable(&self, view: &drift_core::PlacedView) -> Vec<drift_core::AnnotationRef> {
+        let could = self.view_off_scale(view);
+        self.drawing.editor.placed_shows(view, could)
     }
 
     /// Bring onto the sheet everything of the model's that the picked view shows (or, at
@@ -282,7 +299,10 @@ impl DriftApp {
         let Some((sheet, port)) = self.picked_port() else {
             return;
         };
-        let items = self.view_bringable(port.view);
+        let Some(view) = self.picked_port_view() else {
+            return;
+        };
+        let items = self.view_bringable(&view);
         self.bring_onto_sheet(sheet, port, &items, how);
     }
 
@@ -325,7 +345,7 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         self.drawing.view.sheet_model_hit = sheet_notes::port_at(doc, sheet, map.to_world(pos))
             .and_then(|(index, view)| {
-                let shown = self.drawing.editor.view_shows(view.id);
+                let shown = self.drawing.editor.placed_shows(&view, false);
                 let hit = sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)?;
                 Some((SheetPort::of(sheet, index)?, hit))
             });
@@ -392,7 +412,7 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         let map = self.paper_map(rect);
         let hit = sheet_notes::port_at(doc, sheet, map.to_world(pos)).and_then(|(_, view)| {
-            let shown = self.drawing.editor.view_shows(view.id);
+            let shown = self.drawing.editor.placed_shows(&view, false);
             sheet_notes::model_annotation_at(painter, doc, &map, &view, &shown, pos)
         });
         match hit {
@@ -428,8 +448,8 @@ impl DriftApp {
         // A view that leaves the model's annotations off at another scale only brings copies:
         // a move would take them off the views that do show them (#426).
         let off_scale = self
-            .picked_port()
-            .is_some_and(|(_, port)| self.view_off_scale(port.view));
+            .picked_port_view()
+            .is_some_and(|view| self.view_off_scale(&view));
         let ways: &[(ToSheet, &str)] = if off_scale {
             &[(ToSheet::Copy, "Bring")]
         } else {
@@ -535,8 +555,20 @@ impl DriftApp {
         {
             // (An issued revision's cloud isn't moved, nor anything dragged by it.)
             if self.say_locked(id, &[hit].into()) {
-                self.pick_sheet_annotation(Some(hit));
+                if !self.picked_sheet_annotations().contains(&hit) {
+                    self.pick_sheet_annotation(Some(hit));
+                    self.pick_whole_groups(None);
+                }
                 return true;
+            }
+            // One of a group takes the group along, picked or not.
+            let item = drift_core::SheetItem::Annotation(hit);
+            let sheet = self.drawing.editor.doc.sheet(id);
+            if sheet.is_some_and(|s| s.group_of(item).is_some()) {
+                if !self.picked_sheet_annotations().contains(&hit) {
+                    self.pick_sheet_annotation(Some(hit));
+                }
+                self.pick_whole_groups(None);
             }
             let layout = layouts.iter().find(|l| l.id == hit);
             let doc = &self.drawing.editor.doc;
@@ -551,6 +583,7 @@ impl DriftApp {
                 && let Some(sheet) = self.drawing.editor.doc.sheet(id)
             {
                 views = self.picked_placed(sheet);
+                views.retain(|(i, _)| !self.view_stays(sheet, *i));
                 if picked.len() > 1 || !views.is_empty() {
                     let moving: Vec<usize> = views.iter().map(|(i, _)| *i).collect();
                     annos = self.annotations_to_move(sheet, layouts, &moving);
@@ -605,6 +638,11 @@ impl DriftApp {
                     chain_drag = true;
                     annos = chain
                         .into_iter()
+                        // (Not one that is locked, or that goes with a group.)
+                        .filter(|c| {
+                            let item = drift_core::SheetItem::Annotation(*c);
+                            !self.annotation_stays(sheet, *c) && sheet.group_of(item).is_none()
+                        })
                         .filter_map(|c| AnnoMove::of(doc, sheet, layouts, c))
                         .collect();
                 }
@@ -752,12 +790,18 @@ impl DriftApp {
                 Some(hit) => {
                     let mods = ui.input(|i| i.modifiers);
                     if primary && (mods.shift || mods.command) {
+                        let before = self.sheet_picks();
                         self.toggle_sheet_annotation(hit);
+                        self.pick_whole_groups(Some(&before));
                         return true;
                     }
                     // A right-click on one of several picked keeps them all.
                     if primary || !self.picked_sheet_annotations().contains(&hit) {
                         self.pick_sheet_annotation(Some(hit));
+                        // (A double-click is on it alone: its text, typed.)
+                        if !self.double_clicked(response) {
+                            self.pick_whole_groups(None);
+                        }
                     }
                     // On one of a note's leaders: that leader is picked too (Delete removes it).
                     self.drawing.view.sheet_leader =
@@ -1249,6 +1293,11 @@ impl DriftApp {
     ) {
         let doc = &self.drawing.editor.doc;
         if doc.sheet_annotation(sheet, id).is_none_or(|was| *was == a) {
+            return;
+        }
+        let a = self.kept_in_place(sheet, id, a);
+        let doc = &self.drawing.editor.doc;
+        if doc.sheet_annotation(sheet, id) == Some(&a) {
             return;
         }
         let sizes = |a: &SheetAnnotation| match a {
@@ -1759,7 +1808,7 @@ impl DriftApp {
             .on_hover_text("Delete it from this sheet (Delete)")
             .clicked();
         if delete {
-            self.delete_picked_sheet_annotation();
+            self.delete_picked_whole();
         } else if a != original {
             if matches!(a, SheetAnnotation::Region { .. }) {
                 self.update_drawn_on_sheet(sheet, vec![(id, a)], "Edit sheet fill");

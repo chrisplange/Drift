@@ -865,6 +865,7 @@ impl DriftApp {
                     && q.title == p.title
                     && q.border == p.border
                     && q.caption == p.caption
+                    && q.framing == p.framing
             };
             let k = (0..now.len()).find(|k| !taken.contains(k) && now.get(*k).is_some_and(like));
             if let Some(k) = k {
@@ -1296,13 +1297,9 @@ impl DriftApp {
                 let imperial = self.imperial();
                 let laid_out = drift_core::sheets::scale_label(drawing_scale, imperial);
                 let here = drift_core::sheets::scale_label(v.scale, imperial);
-                let off_scale = self.view_off_scale(v.id);
-                let crowds = self
-                    .drawing
-                    .editor
-                    .doc
-                    .view(v.id)
-                    .is_some_and(|view| view.annotated_off_scale(drawing_scale));
+                let off_scale = self.view_off_scale(v);
+                let crowds = (v.dimensions || v.notes)
+                    && !drift_core::sheets::same_scale(v.scale, drawing_scale);
                 if count > 0 {
                     use drift_edit::sheet_annotations::ToSheet;
                     ui.add_space(12.0);

@@ -53,7 +53,7 @@ does the last command or tool again, as in AutoCAD.
 | Ctrl+Shift+V | **Paste in place** | Where it was copied from |
 | Del / Backspace | **Delete selection** | Delete the selection, or the picked relation or dimension |
 | Alt+C | **Toggle construction** | Make the picked curves construction geometry, or geometry again (with a drawing tool: draw construction geometry) |
-| Ctrl+G | **Group** | Group the picked curves; double-click a group to enter it |
+| Ctrl+G | **Group** | Group the picked curves (double-click a group to enter it), or on a sheet what is picked there, to pick and move together |
 | Ctrl+Shift+G | **Ungroup** | Ungroup the picked groups |
 | Shift+D | **Duplicate** | Copy the selection in place, then move the copy |
 | F2 | **Rename block or group…** | Rename the picked group, or the block of the picked copies |

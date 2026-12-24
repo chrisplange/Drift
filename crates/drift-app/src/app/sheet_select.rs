@@ -229,6 +229,17 @@ impl DriftApp {
         });
     }
 
+    /// `first` is the note picked first of those picked now, if it is one of them.
+    pub(crate) fn keep_first_note(&mut self, first: Option<SheetAnnotationId>) {
+        let doc = &self.drawing.editor.doc;
+        if let Some(set) = &mut self.drawing.view.anno_set
+            && let Some(first) = first.filter(|a| set.ids.contains(a))
+            && let Some(SheetAnnotation::Note { .. }) = doc.sheet_annotation(set.sheet, first)
+        {
+            set.first_note = Some(first);
+        }
+    }
+
     /// The note picked first of the annotations picked, while they are.
     pub(crate) fn first_picked_note(&self) -> Option<SheetAnnotationId> {
         let set = self.drawing.view.anno_set.as_ref()?;
@@ -277,7 +288,12 @@ impl DriftApp {
         ids.extend(sheet.annotations.iter().filter_map(|(id, a)| {
             match a {
                 SheetAnnotation::Note { .. } | SheetAnnotation::Symbol { .. } => {
+                    // (One grouped with other things goes where they do.)
                     note_views(sheet, a)
+                        .filter(|_| {
+                            let item = drift_core::SheetItem::Annotation(*id);
+                            sheet.group_of(item).is_none()
+                        })
                         .is_some_and(|through| through.iter().all(|i| views.contains(i)))
                         .then_some(*id)
                 }
@@ -297,8 +313,21 @@ impl DriftApp {
                     _ => None,
                 };
                 let view = through.and_then(|p| sheet.port(p));
-                // (An issued revision's cloud stays where it is.)
-                if view.is_some_and(|(i, _)| views.contains(&i)) || doc.cloud_locked(a).is_some() {
+                // (What is locked, and an issued revision's cloud, stays where it is.)
+                if view.is_some_and(|(i, _)| views.contains(&i)) {
+                    return None;
+                }
+                // (A scale bar goes with the view it reads, as a dimension does, locked or not:
+                // unless it is grouped, and goes where its group does.)
+                let alone = sheet
+                    .group_of(drift_core::SheetItem::Annotation(id))
+                    .is_none();
+                let reads = match a {
+                    SheetAnnotation::Symbol { .. } => note_views(sheet, a),
+                    _ => None,
+                };
+                let follows = alone && reads.is_some_and(|v| v.iter().all(|i| views.contains(i)));
+                if !follows && self.annotation_stays(sheet, id) {
                     return None;
                 }
                 AnnoMove::of(doc, sheet, layouts, id)
@@ -336,6 +365,11 @@ impl DriftApp {
     /// Delete the picked annotations, and take the views picked with them off the sheet: one
     /// step. False if no annotation is picked.
     pub(crate) fn delete_picked_on_sheet(&mut self) -> bool {
+        // (A leader picked on a grouped note goes by itself, as on any other.)
+        if self.delete_leader_in_group() {
+            return true;
+        }
+        self.pick_whole_groups(None);
         let ids = self.picked_sheet_annotations();
         let Some(id) = self.current_sheet().filter(|_| !ids.is_empty()) else {
             return false;
@@ -355,19 +389,46 @@ impl DriftApp {
         true
     }
 
-    /// Say it if one of `ids` on `sheet` is a cloud of a revision that has been issued, which
-    /// isn't changed. Returns whether one is.
-    pub(crate) fn say_locked(&mut self, sheet: SheetId, ids: &BTreeSet<SheetAnnotationId>) -> bool {
-        let doc = &self.drawing.editor.doc;
-        let issue = ids
-            .iter()
-            .filter_map(|id| doc.sheet_annotation(sheet, *id))
-            .find_map(|a| doc.cloud_locked(a));
-        let Some(issue) = issue else {
+    /// The leader picked on a note, if all that is picked is that note and its group.
+    fn delete_leader_in_group(&mut self) -> bool {
+        let Some((note, k)) = self.drawing.view.sheet_leader else {
             return false;
         };
-        self.status_next = Some(format!("Revision {} is issued", issue.rev.trim()));
+        let (views, notes) = self.sheet_picks();
+        let doc = &self.drawing.editor.doc;
+        let Some((id, sheet)) = self.current_sheet().and_then(|s| Some((s, doc.sheet(s)?))) else {
+            return false;
+        };
+        let item = drift_core::SheetItem::Annotation;
+        let Some(group) = sheet.group_of(item(note)) else {
+            return false;
+        };
+        let has = match sheet.annotations.get(&note) {
+            Some(SheetAnnotation::Note { leaders, .. }) => k < leaders.len(),
+            _ => false,
+        };
+        let with = views
+            .iter()
+            .all(|i| sheet.view_item(*i).is_some_and(|v| group.contains(&v)))
+            && notes.iter().all(|a| group.contains(&item(*a)));
+        if !has || !with || !notes.contains(&note) {
+            return false;
+        }
+        self.remove_sheet_leader(id, note, k);
         true
+    }
+
+    /// Delete the note, dimension or line picked, with all it is grouped with: what a Delete
+    /// button is for (a leader picked on it goes with it).
+    pub(crate) fn delete_picked_whole(&mut self) -> bool {
+        self.drawing.view.sheet_leader = None;
+        self.delete_picked_on_sheet()
+    }
+
+    /// Say it if one of `ids` on `sheet` stays there: it is locked, or a cloud of a revision
+    /// that has been issued. Returns whether one does.
+    pub(crate) fn say_locked(&mut self, sheet: SheetId, ids: &BTreeSet<SheetAnnotationId>) -> bool {
+        self.say_stays(sheet, &(BTreeSet::new(), ids.clone()))
     }
 
     /// Take annotations and views off `id` in one step, and unpick them.
@@ -378,14 +439,17 @@ impl DriftApp {
         views: &BTreeSet<usize>,
         label: &str,
     ) {
-        self.say_locked(id, ids);
-        let ed = &mut self.drawing.editor;
-        // (An issued revision's clouds stay, but go with a view that goes.)
-        let locked = |a: &SheetAnnotationId| {
-            let a = ed.doc.sheet_annotation(id, *a);
-            a.is_some_and(|a| ed.doc.cloud_locked(a).is_some())
+        self.say_stays(id, &(views.clone(), ids.clone()));
+        let Some(sheet) = self.drawing.editor.doc.sheet(id) else {
+            return;
         };
-        let ids: Vec<SheetAnnotationId> = ids.iter().copied().filter(|a| !locked(a)).collect();
+        // (What is locked stays, and an issued revision's clouds, but they go with a view that
+        // goes.)
+        let goes = |i: &usize| !self.view_stays(sheet, *i);
+        let views: BTreeSet<usize> = views.iter().copied().filter(goes).collect();
+        let goes = |a: &SheetAnnotationId| !self.annotation_stays(sheet, *a);
+        let ids: Vec<SheetAnnotationId> = ids.iter().copied().filter(goes).collect();
+        let ed = &mut self.drawing.editor;
         if ids.is_empty() && views.is_empty() {
             return;
         }
@@ -446,7 +510,17 @@ impl DriftApp {
         let views = self.picked_views(sheet);
         let mut ids = self.picked_sheet_annotations();
         let indices: Vec<usize> = views.iter().copied().collect();
-        ids.extend(annotations_of_views(sheet, &indices));
+        // (A note grouped with other things goes with them, not with its view, as when the
+        // view is moved.)
+        ids.extend(
+            annotations_of_views(sheet, &indices)
+                .into_iter()
+                .filter(|a| {
+                    let item = drift_core::SheetItem::Annotation(*a);
+                    !matches!(sheet.annotations.get(a), Some(SheetAnnotation::Note { .. }))
+                        || sheet.group_of(item).is_none()
+                }),
+        );
         (!views.is_empty() || !ids.is_empty()).then_some((id, views, ids))
     }
 
@@ -466,13 +540,17 @@ impl DriftApp {
             Some(x)
         });
         let views: Vec<usize> = views.into_iter().collect();
-        self.drawing.editor.copy_from_sheet(id, &views, items)
+        let from: Vec<SheetAnnotationId> =
+            order.iter().copied().filter(|a| ids.contains(a)).collect();
+        let copies = self.drawing.editor.copy_from_sheet(id, &views, items)?;
+        Some(copies.grouped_as(sheet, &views, &from))
     }
 
     /// Copy (or cut) the picked views, notes and dimensions of the sheet shown. Their ties are
     /// to this drawing, so they stay in it; the system clipboard gets the notes' words.
     pub(crate) fn copy_on_sheet(&mut self, ctx: &egui::Context, cut: bool) {
         let now = ctx.input(|i| i.time);
+        self.pick_whole_groups(None);
         let Some((copies, (id, views, ids))) = self.sheet_copies(ctx).zip(self.copied_from_sheet())
         else {
             let text = "Pick views, notes, tables or lines on the sheet to copy";
@@ -561,6 +639,7 @@ impl DriftApp {
     /// (A view is placed again, as it is: Duplicate in its menu makes a view of its own.)
     pub(crate) fn duplicate_on_sheet(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
+        self.pick_whole_groups(None);
         let Some(copies) = self.sheet_copies(ctx) else {
             let text = "Pick views, notes, tables or lines on the sheet to duplicate";
             self.set_status(text.into(), false, now);

@@ -260,13 +260,11 @@ impl DriftApp {
             annotations::AnnoSpace::canvas(map, style.scale, style.text_height)
         };
         // Inside a view, its crop.
-        let entered = self.drawing.view.entered_view.as_ref();
-        space.window = entered
-            .and_then(|e| self.drawing.editor.doc.view(e.view))
-            .map(|v| annotations::Window {
-                crop: v.crop(),
-                round: v.is_round(),
-            });
+        let entered = self.entered_placed();
+        space.window = entered.map(|v| annotations::Window {
+            crop: v.crop(),
+            round: v.is_round(),
+        });
         space
     }
 
@@ -1685,6 +1683,9 @@ impl DriftApp {
         if let Some(at) = crosshair_at {
             let color = ui.visuals().strong_text_color().gamma_multiply(0.9);
             self.crosshair.paint(&painter, at, rect, color);
+            if self.picking_up_fill_style(ui) {
+                crate::colour::paint_dropper_cursor(&painter, at, ui.visuals());
+            }
         }
         self.paint_notes(&painter, &map, &notes, dark);
         self.paint_note_grips(&painter, &notes, dark);

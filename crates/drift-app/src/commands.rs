@@ -193,6 +193,8 @@ pub(crate) enum Command {
     /// Make the sheets' own revisions the drawing's.
     CollectRevisions,
     SheetSetup,
+    /// Lock what is picked on the sheet shown, or unlock it.
+    LockOnSheet(bool),
     TracePreviousSheet,
     StopTracing,
     /// Put a symbol on the sheet shown.
@@ -408,6 +410,10 @@ pub(crate) enum When {
     ConstructionTarget,
     TwoCurves,
     Grouped,
+    /// Something picked on the sheet shown that isn't locked.
+    LockableOnSheet,
+    /// Something that is.
+    LockedOnSheet,
     ConvertibleGroup,
     Copies,
     /// Copies of one parametric block picked (and nothing else).
@@ -490,6 +496,10 @@ impl When {
             When::Selection => selection,
             When::Curves => curves,
             When::ConstructionTarget => curves || app.tool.kind().draws_curves(),
+            When::TwoCurves if app.drawing.view.sheet_preview => app.sheet_holds()[0],
+            When::Grouped if app.drawing.view.sheet_preview => app.sheet_holds()[1],
+            When::LockableOnSheet => app.sheet_holds()[2],
+            When::LockedOnSheet => app.sheet_holds()[3],
             When::TwoCurves => ed.selection.len() >= 2,
             When::Grouped => ed.selection.iter().any(|id| ed.doc.group_of(*id).is_some()),
             When::ConvertibleGroup => ed.convertible_group().is_some(),
@@ -562,7 +572,9 @@ impl When {
             }
             When::Curves => "Pick some curves first",
             When::ConstructionTarget => "Pick some curves, or take a drawing tool",
-            When::TwoCurves => "Pick two or more curves",
+            When::TwoCurves => "Pick two or more things",
+            When::LockableOnSheet => "Pick something on a sheet",
+            When::LockedOnSheet => "Pick something locked on a sheet",
             When::Grouped => "Pick something in a group",
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
@@ -1396,6 +1408,27 @@ fn table() -> Vec<Spec> {
         .guard(Guard::Idle)
         .when(When::ViewOnSheet),
         Spec::new(
+            "edit.lock_on_sheet",
+            C::Edit,
+            K::LockOnSheet(true),
+            "Lock on sheet",
+            "Keep what is picked where it is on the sheet: it isn't moved, resized or taken off \
+             until it is unlocked",
+        )
+        .menu("Lock")
+        .guard(Guard::Idle)
+        .when(When::LockableOnSheet),
+        Spec::new(
+            "edit.unlock_on_sheet",
+            C::Edit,
+            K::LockOnSheet(false),
+            "Unlock on sheet",
+            "Let what is picked on the sheet move again",
+        )
+        .menu("Unlock")
+        .guard(Guard::Idle)
+        .when(When::LockedOnSheet),
+        Spec::new(
             "edit.construction",
             C::Edit,
             K::Construction,
@@ -1410,7 +1443,8 @@ fn table() -> Vec<Spec> {
             C::Edit,
             K::Group,
             "Group",
-            "Group the picked curves; double-click a group to enter it",
+            "Group the picked curves (double-click a group to enter it), or on a sheet what is \
+             picked there, to pick and move together",
         )
         .keys(const { &[cmd(Key::G)] })
         .global()

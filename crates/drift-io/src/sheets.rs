@@ -11,7 +11,7 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
-use drift_core::{LayerId, NoteFrame, TextAlign};
+use drift_core::{LayerId, NoteFrame, SheetItem, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use serde::{Deserialize, Serialize};
 
@@ -346,6 +346,18 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
     Ok((id, view))
 }
 
+/// A placement's own crop and scale. It names the view it was made for: a build that passes it
+/// over may since have put another in that place, which it isn't for.
+#[derive(Debug, Serialize, Deserialize)]
+struct FramingRecord {
+    view: String,
+    scale: f64,
+    center: [f64; 2],
+    size: [f64; 2],
+    dimensions: bool,
+    notes: bool,
+}
+
 /// A view placed on a sheet.
 #[derive(Debug, Serialize, Deserialize)]
 struct ViewportRecord {
@@ -363,6 +375,9 @@ struct ViewportRecord {
     /// Its number on the sheet, kept (51.2). Absent: by its place among the sheet's views.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     number: Option<String>,
+    /// Its own crop and scale (an addition, #805). Absent: the view's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    framing: Option<FramingRecord>,
     /// How far its title is from its usual spot (paper mm). This and the four after it are an
     /// addition (#805): absent, the title is as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1314,6 +1329,32 @@ pub(crate) struct SheetRecord {
     /// The order they are drawn in, the undermost first, once one has been arranged (v53).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
+    /// What is locked on the sheet, and what is grouped there: its viewports (`r5`) and
+    /// annotations (`a7`) by id (additions, #805).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    locked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Vec<String>>,
+}
+
+fn item_key(item: &SheetItem) -> String {
+    match item {
+        SheetItem::View(p) => p.to_string(),
+        SheetItem::Annotation(a) => a.to_string(),
+    }
+}
+
+/// The things `keys` name. (One that names nothing a sheet has is passed over: it is only how
+/// they are picked, and never a reason to refuse a drawing.)
+fn parse_items(keys: &[String]) -> std::collections::BTreeSet<SheetItem> {
+    let item = |k: &String| {
+        let view = parse_prefixed(k, 'r').map(|p| SheetItem::View(PortId(p)));
+        view.or_else(|_| {
+            parse_prefixed(k, 'a').map(|a| SheetItem::Annotation(SheetAnnotationId(a)))
+        })
+        .ok()
+    };
+    keys.iter().filter_map(item).collect()
 }
 
 pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
@@ -1343,6 +1384,14 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
                 border: p.border,
                 id: p.id.map(|id| id.to_string()),
                 number: p.number.clone(),
+                framing: p.framing.map(|f| FramingRecord {
+                    view: p.view.to_string(),
+                    scale: f.scale,
+                    center: f.center.to_array(),
+                    size: f.size.to_array(),
+                    dimensions: f.dimensions,
+                    notes: f.notes,
+                }),
                 title_offset: (p.caption.offset != DVec2::ZERO)
                     .then(|| p.caption.offset.to_array()),
                 title_text: p.caption.text.clone(),
@@ -1381,6 +1430,12 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             .map(|(id, a)| sheet_annotation_record(*id, a))
             .collect(),
         order: s.order.iter().map(ToString::to_string).collect(),
+        locked: s.locked.iter().map(item_key).collect(),
+        groups: s
+            .groups
+            .iter()
+            .map(|g| g.iter().map(item_key).collect())
+            .collect(),
     }
 }
 
@@ -1430,6 +1485,7 @@ impl OldView {
             id: None,
             number: None,
             caption: Default::default(),
+            framing: None,
         };
         (view, port)
     }
@@ -1474,6 +1530,22 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             if !at.is_finite() {
                 return Err(LoadError::NonFinite(r.id.clone()));
             }
+            let framing = match &p.framing {
+                Some(f) => {
+                    let framing = drift_core::Framing {
+                        scale: f.scale,
+                        center: DVec2::from_array(f.center),
+                        size: DVec2::from_array(f.size),
+                        dimensions: f.dimensions,
+                        notes: f.notes,
+                    };
+                    if !framing.holds() {
+                        return Err(bad("framing"));
+                    }
+                    (f.view == p.view).then_some(framing)
+                }
+                None => None,
+            };
             Ok(Viewport {
                 view: ViewId(parse_prefixed(&p.view, 'w')?),
                 at,
@@ -1487,6 +1559,7 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                 // when the sheet is settled: that view is numbered by its place again.)
                 number: p.number.clone(),
                 caption: parse_caption(&r.id, p)?,
+                framing,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1587,6 +1660,8 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             .iter()
             .map(|id| Ok(SheetAnnotationId(parse_prefixed(id, 'a')?)))
             .collect::<Result<_, LoadError>>()?,
+        locked: parse_items(&r.locked),
+        groups: r.groups.iter().map(|g| parse_items(g)).collect(),
     };
     Ok((SheetId(parse_prefixed(&r.id, 's')?), sheet, old_views))
 }

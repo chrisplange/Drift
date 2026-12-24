@@ -87,7 +87,8 @@ fn a_detail_is_called_out_and_placed_in_one_step() {
     let sheet = doc.sheet(p.sheet).unwrap();
     assert_eq!(sheet.viewports.len(), 2);
     assert!(sheet.viewports[1].at.distance(V(330.0, 60.0)) < 1.0);
-    assert_eq!(doc.detail_callouts(sheet, p.view).len(), 1);
+    let parent = &doc.placed_views(sheet)[0];
+    assert_eq!(doc.detail_callouts(sheet, parent).len(), 1);
     assert_eq!(h.state().drawing.picked_view, Some(id));
     assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
     h.state_mut().drawing.editor.undo();
@@ -154,7 +155,8 @@ fn dragging_a_callout_moves_and_resizes_its_detail() {
     off.viewports.truncate(1);
     doc.begin();
     doc.set_sheet(p.sheet, off);
-    assert!(doc.detail_callouts(&sheet, p.view).is_empty());
+    let parent = &doc.placed_views(&sheet)[0];
+    assert!(doc.detail_callouts(&sheet, parent).is_empty());
     doc.set_sheet(p.sheet, sheet);
     doc.remove_view(p.view);
     assert_eq!(doc.view(id).unwrap().detail.as_ref().unwrap().parent, None);

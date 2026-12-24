@@ -1284,6 +1284,16 @@ impl DriftApp {
                 Some(drift_core::SheetAnnotation::Note { leaders, .. }) if leaders.is_empty()
             ),
         };
+        // A locked note stays on the sheet: emptied, it has its words again.
+        if let NoteTarget::Sheet(sheet, id) = edit.target
+            && words.trim().is_empty()
+            && bare
+            && !edit.new
+            && self.say_locked(sheet, &[id].into())
+        {
+            self.give_words_back(sheet, id, edit.merge);
+            return;
+        }
         if words.trim().is_empty() && (edit.new || bare) {
             let ed = &mut self.drawing.editor;
             if let NoteTarget::Model(id) = edit.target

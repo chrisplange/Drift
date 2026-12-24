@@ -186,3 +186,48 @@ fn choosing_a_group_does_not_move_the_picker() {
         assert_eq!(h.get_by_label("Eyedropper").rect(), before, "{tab}");
     }
 }
+
+/// The pixels shown in each quadrant round `at`, off the crosshair's lines: upper right,
+/// upper left, lower left, lower right.
+fn quadrants(h: &mut Harness<'_, DriftApp>, at: Pos2) -> [Vec<[u8; 4]>; 4] {
+    let image = h.render().expect("render");
+    [(1, -1), (-1, -1), (-1, 1), (1, 1)].map(|(sx, sy)| {
+        (3..24)
+            .flat_map(|x| (3..24).map(move |y| (x * sx, y * sy)))
+            .map(|(dx, dy)| {
+                let (x, y) = (at.x as i32 + dx, at.y as i32 + dy);
+                image.get_pixel(x as u32, y as u32).0
+            })
+            .collect()
+    })
+}
+
+/// While a click would pick up a fill's style, the crosshair has the eyedropper in its upper
+/// right quadrant, and nowhere else; with Alt held too.
+#[test]
+fn the_crosshair_shows_the_fill_tools_eyedropper() {
+    let Some(mut h) = app_at([1280.0, 800.0], 1.0) else {
+        return;
+    };
+    h.state_mut().set_tool(ToolKind::Fill);
+    h.run();
+    let at = h.state().drawing.view.canvas_rect.center() + egui::vec2(-217.0, 131.0);
+    h.hover_at(at);
+    h.run();
+    let plain = quadrants(&mut h, at);
+    h.state_mut().drawing.editor.fill_eyedropper = true;
+    h.run();
+    let armed = quadrants(&mut h, at);
+    let changed = std::iter::zip(&plain[0], &armed[0]).filter(|(a, b)| a != b);
+    assert!(changed.count() > 40);
+    assert!(plain[1..] == armed[1..], "only the upper right quadrant");
+    // Put away, it goes; holding Alt brings it back.
+    h.state_mut().drawing.editor.fill_eyedropper = false;
+    h.run();
+    let off = quadrants(&mut h, at);
+    assert!(plain == off);
+    h.event(Event::ModifiersChanged(EguiModifiers::ALT));
+    h.run();
+    let alt = quadrants(&mut h, at);
+    assert!(armed == alt);
+}

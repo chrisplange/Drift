@@ -306,15 +306,15 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
   **Height**, **Dimensions** and **Notes** then move down here and change this sheet only;
   dragging its edges does too. Its name, layers and the rest stay shared. Untick it to go
   back to the view's crop and scale.
-- **Prints:** **Title** and **Border**; **Halftone**, which prints all of it at half strength; and
-  **See-through**, which leaves out its own paper, so a view or a traced sheet under it shows.
-- **Plot style:** **As sheet**, or colors, grays or black and white for this view alone.
 - **Shows:** which view this placement shows. Pick another and it takes this one's place,
   where it is on the paper, with the same title and border settings; the sheet's notes and
   dimensions through it stay on what they point at. The menu marks the views already **on
   this sheet**, and with many views has a search.
 - **Prints:** **Title** prints its name, with the scale beneath it, under the view;
   **Border** prints the frame's outline.
+  **Halftone** prints all of it at half strength. **See-through** leaves out its own paper, so a
+  view or a traced sheet under it shows (an SVG doesn't keep the order of views that overlap).
+- **Plot style:** **As sheet**, or colors, grays or black and white for this view alone.
 - **The title**, once it is ticked, can be dragged on the sheet: the view stays, and the title
   goes on following it. **Title text** replaces the view's name on this sheet, **Rule** gives the
   line a length of its own, and **Under it** adds a **Scale bar** and the sheets the view is **Referenced on**.

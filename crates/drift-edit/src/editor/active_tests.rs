@@ -733,3 +733,154 @@ fn zz_probe_349() {
         }
     }
 }
+
+/// A wall 10 thick along `curve`, as drawn; its left and right faces.
+fn wall_along(ed: &mut Editor, curve: EntityId) -> drift_core::WallId {
+    let path = ed
+        .doc
+        .add_path(drift_core::Path {
+            curves: vec![curve],
+            closed: false,
+        })
+        .unwrap();
+    let mut w = drift_core::Wall::new(path, 10.0, ed.doc.current_layer());
+    w.justify = drift_core::Justify::Centre;
+    ed.doc.add_wall(w).unwrap()
+}
+
+fn face(ed: &Editor, wall: drift_core::WallId, part: drift_core::Part) -> EntityId {
+    let made = &ed.doc.wall(wall).unwrap().made;
+    *made.curves.iter().find(|(k, _)| k.part == part).unwrap().1
+}
+
+/// #347: a relation between two walls' faces keeps the active one's wall exactly where it
+/// is, whichever is picked last, and the other turns; with none active both turn, as before.
+#[test]
+fn a_relation_on_faces_keeps_the_active_wall() {
+    use drift_core::Part;
+    for (label, want) in [("Parallel", 0.0), ("Perpendicular", 1.0)] {
+        for active in [Some(0), Some(1), None] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let up = label == "Perpendicular";
+            let a = line(&mut ed, v(0.0, 0.0), v(100.0, 0.0));
+            let b = if up {
+                line(&mut ed, v(0.0, 60.0), v(10.0, 160.0))
+            } else {
+                line(&mut ed, v(0.0, 60.0), v(100.0, 70.0))
+            };
+            let walls = [wall_along(&mut ed, a.0), wall_along(&mut ed, b.0)];
+            ed.commit("Walls");
+            let faces = walls.map(|w| face(&ed, w, Part::Left));
+            let was = [a, b].map(|l| [at(&ed, l.1), at(&ed, l.2)]);
+            let order = if active == Some(0) {
+                [faces[1], faces[0]]
+            } else {
+                faces
+            };
+            relate(&mut ed, &order, active.is_some(), label).unwrap();
+            let now = [a, b].map(|l| [at(&ed, l.1), at(&ed, l.2)]);
+            let (u, w) = (direction(&ed, a.1, a.2), direction(&ed, b.1, b.2));
+            assert!((u.perp_dot(w).abs() - want).abs() < 1e-9, "{label}");
+            for i in 0..2 {
+                assert_eq!(
+                    now[i] == was[i],
+                    active == Some(i),
+                    "{label}, active {active:?}: wall {i} {:?} -> {:?}",
+                    was[i],
+                    now[i]
+                );
+            }
+            // The other wall keeps its length.
+            for (n, w) in now.iter().zip(&was) {
+                let (l0, l1) = (w[0].distance(w[1]), n[0].distance(n[1]));
+                assert!(
+                    (l0 - l1).abs() < 1e-3 * l0,
+                    "{label} {active:?}: {l0} -> {l1}"
+                );
+            }
+        }
+    }
+}
+
+/// #347: a held wall can't turn, so the active one does, as before.
+#[test]
+fn a_fixed_wall_leaves_the_active_wall_to_turn() {
+    use drift_core::Part;
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let a = line(&mut ed, v(0.0, 0.0), v(100.0, 0.0));
+    let b = line(&mut ed, v(0.0, 60.0), v(100.0, 70.0));
+    let walls = [wall_along(&mut ed, a.0), wall_along(&mut ed, b.0)];
+    ed.commit("Walls");
+    fix(&mut ed, &[a.1, a.2]);
+    let faces = walls.map(|w| face(&ed, w, Part::Left));
+    relate(&mut ed, &faces, true, "Parallel").unwrap();
+    assert_eq!([at(&ed, a.1), at(&ed, a.2)], [v(0.0, 0.0), v(100.0, 0.0)]);
+    assert!(direction(&ed, b.1, b.2).y.abs() < 1e-9);
+}
+
+/// #523: a gap dimensioned between two curved walls' facing faces drives them: typed, the
+/// inner wall stays and the clear gap is as typed; one with no room for a wall is refused,
+/// the walls as they were.
+#[test]
+fn a_gap_between_curved_walls_drives_them() {
+    use drift_core::Part;
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let mut arc = |r: f64| {
+        let c = ed.doc.add_point(v(0.0, 0.0));
+        let s = ed.doc.add_point(v(r, 0.0));
+        let e = ed.doc.add_point(v(0.0, r));
+        let arc = ed.doc.add_arc(c, s, e).unwrap();
+        (arc, wall_along(&mut ed, arc))
+    };
+    let (inner, outer) = (arc(100.0), arc(200.0));
+    ed.commit("Walls");
+    // (Counter-clockwise: a wall's right face is its outer one.)
+    let (fa, fb) = (
+        face(&ed, inner.1, Part::Right),
+        face(&ed, outer.1, Part::Left),
+    );
+    let gap = ed
+        .add_dimension(
+            Constraint::RadialGap {
+                a: fa,
+                b: fb,
+                value: 90.0,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(!ed.doc.is_driven(gap), "it drives");
+    assert!((ed.dimension_value(gap).unwrap() - 90.0).abs() < 1e-9);
+    let r = |ed: &Editor, id| drift_solver::radius_of(&ed.doc, id).unwrap();
+    ed.set_dimension(gap, 120.0).unwrap();
+    assert!((ed.dimension_value(gap).unwrap() - 120.0).abs() < 1e-6);
+    assert!(
+        (r(&ed, inner.0) - 100.0).abs() < 1e-6,
+        "{}",
+        r(&ed, inner.0)
+    );
+    assert!(
+        (r(&ed, outer.0) - 230.0).abs() < 1e-6,
+        "{}",
+        r(&ed, outer.0)
+    );
+    assert!(ed.analysis().conflicts.is_empty());
+    // The outer wall sized: a gap that leaves the inner wall no room is refused.
+    ed.add_constraints(
+        "Radius",
+        &[Constraint::Radius {
+            curve: outer.0,
+            value: 230.0,
+        }],
+    )
+    .unwrap();
+    for typed in [225.0, 230.0, 400.0] {
+        assert!(ed.set_dimension(gap, typed).is_err(), "{typed} taken");
+        assert!((r(&ed, inner.0) - 100.0).abs() < 1e-6, "{typed}");
+    }
+    ed.set_dimension(gap, 150.0).unwrap();
+    assert!((r(&ed, inner.0) - 70.0).abs() < 1e-6, "{}", r(&ed, inner.0));
+}

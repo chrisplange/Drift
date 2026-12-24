@@ -17,6 +17,7 @@
 //! | Point on a face | signed offset (an arc face: on the concentric circle) |
 //! | Radius or diameter of an arc face | the centreline arc's, less the offset |
 //! | Concentric with an arc face | concentric with the centreline arc |
+//! | Gap between arc faces, or one and a centreline arc | the centreline arcs' gap, the offsets taken off |
 //! | Anything on a corner or end edge, or else on a face | refused ([`lower_constraint`]) |
 //!
 //! Teed ends of walls that relations hold are lowered too, as the end's point on the host's
@@ -342,8 +343,59 @@ fn lower_one(w: &mut Walls<'_>, c: &Constraint) -> Option<Result<Vec<Lowered>, &
                 _ => refused,
             }
         }
+        // The outer's radius less the inner's: the centrelines', each with its face's offset.
+        Constraint::RadialGap { a, b, value } => {
+            let arc = |id: EntityId, w: &mut Walls<'_>| match w.is(id) {
+                Is::Face(f) if !f.line => Some((f.centre, f.offset)),
+                Is::Face(_) => None,
+                _ => Some((id, 0.0)),
+            };
+            let (Some((ca, oa)), Some((cb, ob))) = (arc(a, w), arc(b, w)) else {
+                return refused;
+            };
+            if ca == cb {
+                return Some(Err(ACROSS));
+            }
+            // (Thick walls near each other: the outer face's centreline can be the inner one,
+            // or the same size.)
+            let gap = value + oa - ob;
+            rel(if gap > 0.0 {
+                Constraint::RadialGap {
+                    a: ca,
+                    b: cb,
+                    value: gap,
+                }
+            } else if gap < 0.0 {
+                Constraint::RadialGap {
+                    a: cb,
+                    b: ca,
+                    value: -gap,
+                }
+            } else {
+                Constraint::Equal { a: ca, b: cb }
+            })
+        }
         _ => refused,
     }
+}
+
+/// Those of `ids` that are faces of walls, each with the centreline curve it is held through
+/// and its offset from it (an arc's: its radius less the centreline's, by the wall's record).
+pub fn centrelines_of(
+    doc: &Document,
+    ids: impl IntoIterator<Item = EntityId>,
+) -> HashMap<EntityId, (EntityId, f64)> {
+    // (Nothing to look up, no walls gone through: this runs in every edit.)
+    let mut ids = ids.into_iter().peekable();
+    if !doc.has_walls() || ids.peek().is_none() {
+        return HashMap::new();
+    }
+    let mut w = Walls::new(doc);
+    ids.filter_map(|id| match w.is(id) {
+        Is::Face(f) => Some((id, (f.centre, f.offset))),
+        _ => None,
+    })
+    .collect()
 }
 
 /// What a relation naming walls' generated geometry is lowered to: None when it names none;

@@ -489,6 +489,38 @@ fn a_teed_end_of_a_held_wall_stays_on_its_host() {
     );
 }
 
+/// Two walls' ends on one point of a held host are held on it once: a second row would only
+/// repeat the first.
+#[test]
+fn ends_sharing_a_point_on_a_host_are_lowered_once() {
+    let mut doc = Document::new();
+    let (host, ph) = wall(
+        &mut doc,
+        &[v(0.0, 0.0), v(2000.0, 0.0)],
+        100.0,
+        Justify::Centre,
+    );
+    let (up, pu) = wall(
+        &mut doc,
+        &[v(1000.0, 0.0), v(1000.0, 1000.0)],
+        100.0,
+        Justify::Centre,
+    );
+    let (down, pd) = wall(
+        &mut doc,
+        &[v(1000.0, 0.0), v(1000.0, -1000.0)],
+        100.0,
+        Justify::Centre,
+    );
+    doc.merge_points(pd[0], pu[0]).unwrap();
+    regenerate(&mut doc);
+    for w in [up, down] {
+        assert_eq!(doc.wall(w).unwrap().ends[0].tee, Some((host, 0)));
+    }
+    fix(&mut doc, ph[0]);
+    assert_eq!(lower(&doc).extra.len(), 1);
+}
+
 /// A curved wall round (0, 0), a quarter turn from +x to +y, its centreline at radius `r`
 /// and `t` thick; its centreline.
 fn curved(doc: &mut Document, r: f64, t: f64) -> (WallId, EntityId) {

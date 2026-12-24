@@ -319,7 +319,18 @@ pub(crate) fn icon_button(
 /// An eyedropper, for picking up a colour or a style: in outline, its nozzle at the lower
 /// left, the tube, the collar across it and the bulb at the upper right.
 pub(crate) fn paint_dropper(p: &egui::Painter, r: Rect, c: Color32) {
-    let s = Stroke::new(1.3, c);
+    stroke_dropper(p, r, Stroke::new(1.3, c));
+}
+
+/// The eyedropper beside a crosshair centred on `at`, while a click would pick something up:
+/// in the upper right quadrant, its nozzle towards the centre. Haloed, to show on any colour.
+pub(crate) fn paint_dropper_cursor(p: &egui::Painter, at: Pos2, visuals: &egui::Visuals) {
+    let r = Rect::from_center_size(at + vec2(12.0, -12.0), vec2(16.0, 16.0));
+    stroke_dropper(p, r, Stroke::new(4.0, visuals.extreme_bg_color));
+    stroke_dropper(p, r, Stroke::new(1.3, visuals.strong_text_color()));
+}
+
+fn stroke_dropper(p: &egui::Painter, r: Rect, s: Stroke) {
     // Along the dropper (lower left to upper right) and across it, in points.
     let k = r.width() / 14.0 * 0.86;
     let along = vec2(1.0, -1.0) * std::f32::consts::FRAC_1_SQRT_2 * k;
@@ -1237,6 +1248,7 @@ fn dropper(ctx: &egui::Context) -> Option<Rgb> {
             });
             if let (Some(pos), Some(image)) = (resp.hover_pos(), &d.image) {
                 loupe(ui, pos, image, ppp, screen);
+                paint_dropper_cursor(ui.painter(), pos, ui.visuals());
             }
             if resp.clicked()
                 && let (Some(pos), Some(image)) = (resp.interact_pointer_pos(), &d.image)
@@ -1267,7 +1279,8 @@ fn loupe(ui: &egui::Ui, pos: Pos2, image: &egui::ColorImage, ppp: f32, screen: R
         origin.x = pos.x - 18.0 - side;
     }
     if origin.y + side + 22.0 > screen.bottom() {
-        origin.y = pos.y - 18.0 - side - 22.0;
+        // (Clear of the eyedropper drawn at the pointer.)
+        origin.y = pos.y - 28.0 - side - 22.0;
     }
     let frame = Rect::from_min_size(origin, vec2(side, side));
     let p = ui.painter();

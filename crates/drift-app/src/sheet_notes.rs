@@ -5,12 +5,14 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::rc::Rc;
 
 use drift_core::{
-    AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, PlacedView, Sheet,
-    SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TitleFields,
+    AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, Owners, PlacedView, Sheet,
+    SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost, TitleFields,
 };
 use drift_draft::sheet::sheet_token;
+use drift_edit::tags::TagAreas;
 use eframe::egui::{self, Pos2};
 
 use crate::annotations::{
@@ -371,6 +373,10 @@ pub struct SheetFields<'a> {
     /// Which of the drawing's sheets it is, where that is known.
     id: Option<SheetId>,
     reads: OnceCell<SheetReads<'a>>,
+    /// Which wall or opening the drawing's geometry belongs to, for the first note that asks.
+    owners: OnceCell<Owners>,
+    /// The areas of the fills its notes write one of.
+    areas: Rc<TagAreas>,
 }
 
 impl<'a> SheetFields<'a> {
@@ -382,6 +388,8 @@ impl<'a> SheetFields<'a> {
             sheet,
             id: Some(id),
             reads: OnceCell::new(),
+            owners: OnceCell::new(),
+            areas: Rc::default(),
         }
     }
 
@@ -394,11 +402,36 @@ impl<'a> SheetFields<'a> {
             sheet,
             id: None,
             reads: OnceCell::new(),
+            owners: OnceCell::new(),
+            areas: Rc::default(),
         }
+    }
+
+    /// With what `{area}` reads ([`drift_edit::editor::Editor::tag_areas`]).
+    pub fn with_areas(self, areas: Rc<TagAreas>) -> Self {
+        Self { areas, ..self }
     }
 
     pub fn doc(&self) -> &'a Document {
         self.doc
+    }
+
+    /// What leader `l` points at, as a thing: what its geometry belongs to, else what it
+    /// was put on.
+    pub fn host(&self, l: &SheetLeader) -> Option<TagHost> {
+        l.port?;
+        let of = l.leader.to.entity().and_then(|e| {
+            let owners = self.owners.get_or_init(|| self.doc.wall_owners());
+            drift_core::tags::host_in(owners, e)
+        });
+        of.or(l.host)
+    }
+
+    /// What the first of `leaders` on something that has field `key` reads for it.
+    pub fn host_reads(&self, key: &str, leaders: &[SheetLeader]) -> Option<String> {
+        let area = |f| self.areas.get(&f).copied();
+        let mut hosts = leaders.iter().filter_map(|l| self.host(l));
+        hosts.find_map(|h| self.doc.host_text(h, key, &area))
     }
 
     fn reads(&self) -> &SheetReads<'a> {
@@ -418,6 +451,9 @@ impl<'a> SheetFields<'a> {
     /// ...), and `{view}`, `{view_scale}` and `{view_number}` from the view the first of
     /// `leaders` into a view points into.
     ///
+    /// - `{mark}`, `{type}`, `{thickness}`, `{area}` and the rest of
+    ///   [`drift_core::tags::TOKENS`] read from the first door, wall, block or fill that
+    ///   `leaders` point at and that has one.
     /// - An empty field writes its stand-in (`{client|TBC}`), or nothing.
     /// - A view's field in a note with no leader into a view writes its stand-in
     ///   (`{view|-}`), or stays as written.
@@ -462,6 +498,7 @@ impl<'a> SheetFields<'a> {
                     .as_ref()
                     .map(|v| drift_core::sheets::scale_label(v.scale, imperial)),
                 "view_number" => view.as_ref().map(|v| v.number.clone()),
+                t if drift_core::tags::is_token(t) => self.host_reads(t, leaders),
                 "sheet" | "sheet_no" | "sheets" => reads.place.and_then(|place| {
                     sheet_token(
                         token,
@@ -576,7 +613,7 @@ pub fn layout_sheet_annotation_as(
             } else {
                 on.fill(text, leaders)
             };
-            let layout = notes::layout_note(
+            let mut layout = notes::layout_note(
                 painter,
                 AnnotationId(id.0),
                 &text,
@@ -586,6 +623,7 @@ pub fn layout_sheet_annotation_as(
                 font,
                 space.sizing,
             );
+            tag_leaders(&mut layout, leaders);
             Some(SheetLayout {
                 id,
                 shape: SheetShape::Note(space.note_to_screen(layout)),
@@ -637,6 +675,55 @@ pub fn layout_sheet_annotation_as(
                 space: paper_space(paper),
                 style,
             })
+        }
+    }
+}
+
+/// The leaders of a tag, among a note's as laid out: on the very thing it reads, as an area
+/// on its fill is, it needs no line; and a plain line to a framed tag ends where it comes to
+/// the frame, whichever side that is.
+fn tag_leaders(layout: &mut NoteLayout, leaders: &[SheetLeader]) {
+    let Some(text) = layout.text.as_ref().map(|t| (t.rect, t.center)) else {
+        return;
+    };
+    let ring = match layout.frame {
+        drift_core::NoteFrame::None => Vec::new(),
+        _ if !layout.outline.is_empty() => layout.outline.clone(),
+        _ => {
+            let r = text.0.expand(notes::FRAME_ROOM);
+            vec![
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ]
+        }
+    };
+    for (path, l) in layout.leaders.iter_mut().zip(leaders) {
+        let Some(tip) = path.points.first().copied().filter(|_| l.host.is_some()) else {
+            continue;
+        };
+        if text.0.contains(tip) || notes::in_polygon(&ring, tip) {
+            path.points.truncate(1);
+            (path.bend, path.shoulder, path.curve) = (None, None, None);
+            continue;
+        }
+        let plain = l.leader.end == drift_core::LeaderEnd::None
+            && !l.leader.shoulder
+            && l.leader.shape == LeaderShape::Straight
+            && l.leader.attach == drift_core::Attach::Middle;
+        let to = text.1 - tip;
+        let sides = ring.iter().zip(ring.iter().cycle().skip(1));
+        let meets = sides.filter_map(|(a, b)| {
+            let (side, from) = (*b - *a, *a - tip);
+            let d = to.x * side.y - to.y * side.x;
+            let t = (from.x * side.y - from.y * side.x) / d;
+            let u = (from.x * to.y - from.y * to.x) / d;
+            (d != 0.0 && (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
+        });
+        if let Some(t) = meets.min_by(f32::total_cmp).filter(|_| plain) {
+            path.landing = tip + to * t;
+            path.points = vec![tip, path.landing];
         }
     }
 }
@@ -916,6 +1003,127 @@ pub(crate) mod tests {
     /// The annotation layer's words, in the order they are written.
     fn words(d: &Drawing) -> Vec<String> {
         texts(d).into_iter().map(|t| t.0).collect()
+    }
+
+    /// The plan with a wall 50 thick across the view and a door in it, their lines made.
+    fn with_door() -> (Plan, drift_core::OpeningId, drift_core::WallId) {
+        let mut p = plan();
+        let doc = &mut p.ed.doc;
+        doc.begin();
+        let ends = [V(-400.0, 200.0), V(1400.0, 200.0)].map(|at| doc.add_point(at));
+        let line = doc.add_line(ends[0], ends[1]).unwrap();
+        let path = drift_core::Path {
+            curves: vec![line],
+            closed: false,
+        };
+        let path = doc.add_path(path).unwrap();
+        let wall = drift_core::Wall::new(path, 50.0, drift_core::LayerId::DEFAULT);
+        let wall = doc.add_wall(wall).unwrap();
+        let mut o = drift_core::Opening::new(wall, 0, 300.0);
+        o.symbol = drift_core::Symbol::Library {
+            family: "door.single".into(),
+            type_name: String::new(),
+        };
+        let door = doc.add_opening(o).unwrap();
+        assert!(p.ed.commit("Wall"));
+        (p, door, wall)
+    }
+
+    /// A note of `text` on the plan with a leader to `to`, made in a step as a tool makes it.
+    fn pointing(p: &mut Plan, text: &str, to: Anchor) -> SheetAnnotationId {
+        let mut a = SheetAnnotation::note(text, V(300.0, 220.0));
+        if let SheetAnnotation::Note { leaders, .. } = &mut a {
+            leaders.push(SheetLeader::through(p.port, to));
+        }
+        p.ed.doc.begin();
+        let id = p.ed.doc.add_sheet_annotation(p.sheet, a).unwrap();
+        p.ed.commit("Note");
+        id
+    }
+
+    #[test]
+    fn a_note_pointing_at_a_door_writes_its_mark_and_follows_a_change() {
+        let (mut p, door, _) = with_door();
+        let arc = {
+            let made = &p.ed.doc.opening(door).unwrap().made;
+            let mut curves = made.curves.values().copied();
+            let is_arc = |e: &drift_core::EntityId| {
+                matches!(p.ed.doc.shape(*e), Some(drift_core::Shape::Arc { .. }))
+            };
+            curves.find(is_arc).expect("its swing")
+        };
+        let Some(drift_core::Shape::Arc { start, .. }) = p.ed.doc.shape(arc) else {
+            panic!("an arc");
+        };
+        let to = Anchor::Curve {
+            curve: arc,
+            t: start,
+        };
+        let id = pointing(&mut p, "Door {mark} {height|as built}", to);
+        assert_eq!(words(&p.page(p.sheet)), ["Door D01 as built"]);
+        let set = |p: &mut Plan, f: &dyn Fn(&mut drift_core::Opening)| {
+            let mut o = p.ed.doc.opening(door).unwrap().clone();
+            f(&mut o);
+            p.ed.doc.begin();
+            p.ed.doc.set_opening(door, o).unwrap();
+            assert!(p.ed.commit("Door"));
+        };
+        set(&mut p, &|o| o.mark = Some("D07".into()));
+        assert_eq!(words(&p.page(p.sheet)), ["Door D07 as built"]);
+        // Without a swing it points at the door's middle, and still reads it.
+        set(&mut p, &|o| {
+            o.symbol = drift_core::Symbol::Library {
+                family: "door.pocket".into(),
+                type_name: String::new(),
+            };
+        });
+        assert!(p.ed.doc.get(arc).is_none(), "its swing went");
+        assert_eq!(words(&p.page(p.sheet)), ["Door D07 as built"]);
+        let Some(SheetAnnotation::Note { leaders, .. }) = p.ed.doc.sheet_annotation(p.sheet, id)
+        else {
+            panic!("the note");
+        };
+        assert_eq!(leaders[0].leader.to, Anchor::Free(V(500.0, 200.0)));
+        // A field its door hasn't got stays as written, or writes its stand-in.
+        let on = SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap());
+        assert_eq!(on.fill("{thickness} {area|-}", leaders), "{thickness} -");
+        assert_eq!(on.fill("{mark}", &[]), "{mark}");
+    }
+
+    #[test]
+    fn a_note_reads_a_blocks_type_a_walls_thickness_and_a_fills_area() {
+        let (mut p, _, wall) = with_door();
+        let centre = p.ed.doc.path(p.ed.doc.wall(wall).unwrap().centre).unwrap();
+        let to = Anchor::Curve {
+            curve: centre.curves[0],
+            t: 0.1,
+        };
+        pointing(&mut p, "{thickness} thick", to);
+        assert_eq!(words(&p.page(p.sheet)), ["50 thick"]);
+        // A square room, and a leader dropped in it.
+        let doc = &mut p.ed.doc;
+        let at = [
+            V(0.0, -400.0),
+            V(400.0, -400.0),
+            V(400.0, -100.0),
+            V(0.0, -100.0),
+        ];
+        let c = at.map(|q| doc.add_point(q));
+        let sides = (0..4).map(|i| doc.add_line(c[i], c[(i + 1) % 4]).unwrap());
+        let sides: Vec<_> = sides.collect();
+        let fill = drift_core::Fill::new(sides, V(200.0, -250.0), drift_core::FillKind::Solid);
+        let fill = doc.add_fill(fill);
+        p.ed.sync();
+        p.ed.fill_shapes();
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let v = p.ed.doc.placed_views(&sheet).remove(0);
+        let spot =
+            p.ed.sheet_spot(&sheet, v.to_paper(V(200.0, -250.0)), 1.0, true);
+        assert_eq!(spot.host, Some(TagHost::Fill(fill)));
+        let note = SheetAnnotation::note("{area}", V(300.0, 240.0));
+        let note = drift_edit::sheet_leaders::with_leader(&note, None, &spot, &sheet);
+        p.ed.doc.add_sheet_annotation(p.sheet, note).unwrap();
+        assert_eq!(words(&p.page(p.sheet)), ["50 thick", "0.12 m²"]);
     }
 
     #[test]

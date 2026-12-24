@@ -18,7 +18,7 @@ const V: fn(f64, f64) -> DVec2 = DVec2::new;
 
 /// The app showing the plan's sheet: a 1:10 view whose frame is from (100, 100) to
 /// (300, 200) on the paper, with what `add` put in it.
-fn on_sheet(add: impl FnOnce(&mut Plan)) -> Option<(Harness<'static, DriftApp>, Plan)> {
+pub(super) fn on_sheet(add: impl FnOnce(&mut Plan)) -> Option<(Harness<'static, DriftApp>, Plan)> {
     let mut h = harness()?;
     let mut p = plan();
     add(&mut p);
@@ -40,7 +40,7 @@ fn typed() -> PaperTable {
     PaperTable::new(TableSource::Typed, V(30.0, 280.0))
 }
 
-fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
+pub(super) fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
     let app = h.state();
     let rect = app.drawing.view.canvas_rect;
     let d = (p - app.drawing.view.preview.center) * f64::from(app.drawing.view.preview.zoom);
@@ -93,11 +93,11 @@ fn cell(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId, at: (usize, 
     sheet_tables::boxes(&h.state().drawing.editor.doc, &t).cells[at.0][at.1].center()
 }
 
-fn depth(h: &Harness<'_, DriftApp>) -> usize {
+pub(super) fn depth(h: &Harness<'_, DriftApp>) -> usize {
     h.state().drawing.editor.history.undo_depth()
 }
 
-fn undo(h: &mut Harness<'_, DriftApp>) {
+pub(super) fn undo(h: &mut Harness<'_, DriftApp>) {
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
     h.run();
 }
@@ -618,7 +618,7 @@ fn a_column_is_dragged_by_its_grip_to_another_place() {
 }
 
 /// Put a wall 3 m long along the view's middle in the plan's model.
-fn add_wall(p: &mut Plan) {
+pub(super) fn add_wall(p: &mut Plan) {
     let doc = &mut p.ed.doc;
     let ends = [V(-400.0, 200.0), V(1400.0, 200.0)].map(|at| doc.add_point(at));
     let line = doc.add_line(ends[0], ends[1]).unwrap();
@@ -631,7 +631,7 @@ fn add_wall(p: &mut Plan) {
     doc.add_wall(wall).unwrap();
 }
 
-fn on_page(h: &Harness<'_, DriftApp>) -> Vec<String> {
+pub(super) fn on_page(h: &Harness<'_, DriftApp>) -> Vec<String> {
     let page = &h
         .state()
         .drawing
@@ -645,12 +645,12 @@ fn on_page(h: &Harness<'_, DriftApp>) -> Vec<String> {
         .collect()
 }
 
-fn said(h: &Harness<'_, DriftApp>) -> String {
+pub(super) fn said(h: &Harness<'_, DriftApp>) -> String {
     let status = h.state().status.as_ref();
     status.map(|s| s.text.clone()).unwrap_or_default()
 }
 
-fn place_door(h: &mut Harness<'_, DriftApp>, at: f64) -> drift_core::OpeningId {
+pub(super) fn place_door(h: &mut Harness<'_, DriftApp>, at: f64) -> drift_core::OpeningId {
     let ed = &mut h.state_mut().drawing.editor;
     let wall = ed.doc.walls().next().unwrap().0;
     ed.prefs.opening.family = "door.single".into();

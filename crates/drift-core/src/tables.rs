@@ -544,31 +544,34 @@ impl Document {
         rows
     }
 
-    fn opening_rows(&self, shown: OpeningsShown, each: bool, keys: &[&str]) -> Vec<Vec<String>> {
-        let units = self.units();
+    /// What a schedule or a tag writes of an opening for `key`: empty for what it hasn't got.
+    pub fn opening_cell(&self, o: &crate::Opening, key: &str) -> String {
         let size = |v: f64| {
             if v > 0.0 {
-                units.format_length(v)
+                self.units().format_length(v)
             } else {
                 String::new()
             }
         };
-        let cell = |row: &[&crate::Opening], key: &str| {
-            let Some(o) = row.first() else {
-                return String::new();
-            };
-            match key {
-                "mark" => marks_text(row.iter().filter_map(|o| o.mark.as_deref())),
-                "type" => o.type_text(),
-                // (Only a door or a window has something in it.)
-                "leaf" if o.kind() == FamilyKind::Opening => String::new(),
-                "leaf" => size(o.leaf),
-                "width" => size(o.width),
-                "height" => size(o.height),
-                "count" => row.len().to_string(),
-                "kind" => o.kind().label().to_owned(),
-                _ => String::new(),
-            }
+        match key {
+            "mark" => o.mark.clone().unwrap_or_default(),
+            "type" => o.type_text(),
+            // (Only a door or a window has something in it.)
+            "leaf" if o.kind() == FamilyKind::Opening => String::new(),
+            "leaf" => size(o.leaf),
+            "width" => size(o.width),
+            "height" => size(o.height),
+            "kind" => o.kind().label().to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn opening_rows(&self, shown: OpeningsShown, each: bool, keys: &[&str]) -> Vec<Vec<String>> {
+        let cell = |row: &[&crate::Opening], key: &str| match (key, row.first()) {
+            (_, None) => String::new(),
+            ("mark", _) => marks_text(row.iter().filter_map(|o| o.mark.as_deref())),
+            ("count", _) => row.len().to_string(),
+            (_, Some(o)) => self.opening_cell(o, key),
         };
         self.opening_groups(shown, each)
             .iter()

@@ -133,6 +133,8 @@ mod sheet_setup;
 /// Symbols on a sheet's paper: north arrow, scale bar, break line and blocks.
 mod sheet_symbols;
 mod sheet_tables;
+/// Tags on a sheet (#805).
+mod sheet_tags;
 mod sheets_panel;
 /// The frame: the top bar, the options bar and the status bar.
 mod shell;

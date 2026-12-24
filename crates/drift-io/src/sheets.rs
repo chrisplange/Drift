@@ -1,7 +1,7 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
 //! (format 45; linework on the paper from 52, filled areas from 53).
 
-use drift_core::{BlockId, FillKind, FillStyle, PaperSymbol};
+use drift_core::{Anchor, BlockId, FillKind, FillStyle, PaperSymbol};
 use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
     TitleBlock, TitleFields,
@@ -446,6 +446,41 @@ struct SheetLeaderRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<String>,
     leader: LeaderRecord,
+    /// What it points at, as a thing (54.1): an opening, a wall, a block's copy or a fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    /// Beside `host` when the leader points at a spot: that spot again. A build that doesn't
+    /// know `host` carries both along when it points the leader elsewhere, and then they
+    /// don't agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_at: Option<[f64; 2]>,
+}
+
+/// The leaders of a sheet's notes (by the note's id and their place) whose `host` isn't what
+/// they point at any more: a build that doesn't know it pointed them at another spot.
+pub(crate) fn moved_leaders(r: &SheetRecord) -> Vec<(SheetAnnotationId, usize)> {
+    let mut out = Vec::new();
+    for a in &r.annotations {
+        let SheetAnnotationRecord::Note { id, leaders, .. } = a else {
+            continue;
+        };
+        let Ok(note) = parse_prefixed(id, 'a').map(SheetAnnotationId) else {
+            continue;
+        };
+        for (k, l) in leaders.iter().enumerate().filter(|(_, l)| l.host.is_some()) {
+            let spot = match crate::drafting::parse_leader(id, &l.leader) {
+                Ok(leader) => match leader.to {
+                    Anchor::Free(p) => Some(p.to_array()),
+                    _ => continue,
+                },
+                Err(_) => None,
+            };
+            if l.port.is_none() || spot != l.host_at {
+                out.push((note, k));
+            }
+        }
+    }
+    out
 }
 
 /// What a sheet dimension measures (v45): a dimension's `type` and the entities it is on,
@@ -756,6 +791,11 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 .map(|l| SheetLeaderRecord {
                     port: l.port.map(|p| p.to_string()),
                     leader: crate::drafting::leader_record(&l.leader),
+                    host: l.host.map(|h| h.to_string()),
+                    host_at: match l.leader.to {
+                        Anchor::Free(p) if l.host.is_some() => Some(p.to_array()),
+                        _ => None,
+                    },
                 })
                 .collect(),
             align: (style.align != TextAlign::Left).then(|| style.align.name().to_owned()),
@@ -980,6 +1020,8 @@ fn parse_sheet_annotation(
                     Ok(SheetLeader {
                         leader: crate::drafting::parse_leader(&id, &l.leader)?,
                         port: l.port.as_deref().map(port).transpose()?,
+                        // (One of a kind this build lacks is kept in the file as it is.)
+                        host: l.host.as_deref().and_then(drift_core::TagHost::parse),
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;

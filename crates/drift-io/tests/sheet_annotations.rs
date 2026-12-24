@@ -3,6 +3,7 @@
 //! older files open as they were, a file an older build edited is repaired on reading
 //! (`docs/file-format.md` rule 3), and a bad record is refused rather than half-read.
 
+use drift_core::TagHost;
 use drift_core::{
     Anchor, ArrowStyle, Bounds, Constraint, DVec2, DimNote, Document, EntityId, Leader, LeaderEnd,
     LeaderShape, NoteFrame, NoteStyle, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
@@ -1203,7 +1204,11 @@ fn every_head_frame_and_attachment_round_trips() {
             at: V(50.0, 50.0),
             leaders: leaders
                 .into_iter()
-                .map(|leader| SheetLeader { leader, port: None })
+                .map(|leader| SheetLeader {
+                    leader,
+                    port: None,
+                    host: None,
+                })
                 .collect(),
             style,
             look: StyleOverride::default(),
@@ -1262,7 +1267,11 @@ fn a_bad_leader_size_or_attach_is_refused() {
     d.add(SheetAnnotation::Note {
         text: "S".into(),
         at: V(50.0, 50.0),
-        leaders: vec![SheetLeader { leader, port: None }],
+        leaders: vec![SheetLeader {
+            leader,
+            port: None,
+            host: None,
+        }],
         style: NoteStyle::default(),
         look,
     });
@@ -1294,6 +1303,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
                 ..leader
             },
             port: None,
+            host: None,
         }],
         style: NoteStyle::default(),
         look: StyleOverride::default(),
@@ -1973,6 +1983,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                                 attach: drift_core::Attach::ALL[*attach],
                             },
                             port: port.map(|i| d.ports[i]),
+                            host: None,
                         }
                     },
                 )
@@ -2854,4 +2865,138 @@ fn a_sheet_left_out_of_export_round_trips() {
     let out: Vec<bool> = back.sheets().map(|(_, s)| s.exported).collect();
     assert_eq!(out, [true, false]);
     assert_eq!(save(&back, &Metadata::default()), saved);
+}
+
+/// [`drawing`] with a wall that has a door in it, a copy of a block and a fill, and what
+/// there is to point at of each: the host, and where the leader goes.
+fn hosted() -> (Drawing, Vec<(TagHost, Anchor)>) {
+    let mut d = drawing();
+    let doc = &mut d.doc;
+    let ends = [V(0.0, -300.0), V(4000.0, -300.0)].map(|p| doc.add_point(p));
+    let line = doc.add_line(ends[0], ends[1]).unwrap();
+    let path = drift_core::Path {
+        curves: vec![line],
+        closed: false,
+    };
+    let path = doc.add_path(path).unwrap();
+    let layer = drift_core::LayerId::DEFAULT;
+    let wall = doc.add_wall(drift_core::Wall::new(path, 100.0, layer));
+    let wall = wall.unwrap();
+    let door = drift_core::Opening::new(wall, 0, 900.0);
+    let door = doc.add_opening(door).unwrap();
+    drift_geom::walls::regenerate(doc);
+    let block = doc.add_block(Block {
+        name: "Chair".into(),
+        ..Block::default()
+    });
+    let copy = drift_core::Instance::new(block, V(3000.0, 2000.0));
+    let copy = doc.add_instance(copy).unwrap();
+    let fill = drift_core::Fill::new(d.lines.clone(), V(3000.0, 200.0), FillKind::Solid);
+    let fill = doc.add_fill(fill);
+    let on = vec![
+        (TagHost::Opening(door), Anchor::Free(V(2000.0, -300.0))),
+        (
+            TagHost::Wall(wall),
+            Anchor::Curve {
+                curve: line,
+                t: 0.25,
+            },
+        ),
+        (TagHost::Copy(copy), Anchor::Free(V(3010.0, 2000.0))),
+        (TagHost::Fill(fill), Anchor::Free(V(3000.0, 200.0))),
+    ];
+    (d, on)
+}
+
+fn tag(d: &Drawing, text: &str, on: &[(TagHost, Anchor)]) -> SheetAnnotation {
+    let mut a = SheetAnnotation::note(text, V(50.0, 50.0));
+    if let SheetAnnotation::Note { leaders, .. } = &mut a {
+        leaders.extend(on.iter().map(|(host, to)| SheetLeader {
+            host: Some(*host),
+            ..SheetLeader::through(d.ports[0], *to)
+        }));
+    }
+    a
+}
+
+fn leaders_of(doc: &Document, sheet: SheetId, id: SheetAnnotationId) -> Option<Vec<SheetLeader>> {
+    match doc.sheet_annotation(sheet, id)? {
+        SheetAnnotation::Note { leaders, .. } => Some(leaders.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_leaders_host_round_trips() {
+    let (mut d, on) = hosted();
+    let plain = save(&d.doc, &Metadata::default());
+    assert!(!plain.contains("\"host"));
+    let a = tag(&d, "{mark} {thickness} {type} {area}", &on);
+    let id = d.add(a);
+    let saved = save(&d.doc, &Metadata::default());
+    let named = |h: TagHost| saved.matches(&format!("\"host\":\"{h}\"")).count();
+    assert!(on.iter().all(|(h, _)| named(*h) == 1), "{saved}");
+    // (The spot again, beside those on one.)
+    assert_eq!(saved.matches("\"host_at\"").count(), 3);
+    let (back, _, notes) = load_with_notes(&saved).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(back, d.doc);
+    let read = leaders_of(&back, d.sheet, id).unwrap();
+    let hosts: Vec<_> = read.iter().filter_map(|l| l.host).collect();
+    assert_eq!(hosts, on.iter().map(|(h, _)| *h).collect::<Vec<_>>());
+    assert_eq!(save(&back, &Metadata::default()), saved);
+}
+
+/// A build that doesn't know hosts carries both fields along: when it points the leader at
+/// another spot or thing, or takes away what it was on, what they say no longer holds.
+#[test]
+fn a_leader_an_older_build_re_attached_lets_go_of_its_host() {
+    let (mut d, on) = hosted();
+    let a = tag(&d, "Oak {mark}", &on[..1]);
+    let id = d.add(a);
+    let lone = d.add(tag(&d, "{type}", &on[2..3]));
+    let saved = save(&d.doc, &Metadata::default());
+    let host = |text: &str, id| {
+        let (doc, _) = load(text).unwrap();
+        leaders_of(&doc, d.sheet, id).map(|l| l[0].host)
+    };
+    assert_eq!(host(&saved, id), Some(Some(on[0].0)));
+    let spot = r#""to":{"at":[2000.0,-300.0]}"#;
+    assert_eq!(saved.matches(spot).count(), 1, "{saved}");
+    let moved = saved.replace(spot, r#""to":{"at":[900.0,900.0]}"#);
+    assert_eq!(host(&moved, id), Some(None));
+    // From geometry to a spot: there was no second field.
+    let one = r#","host_at":[2000.0,-300.0]"#;
+    assert_eq!(host(&saved.replace(one, ""), id), Some(None));
+    // Onto other geometry: what that belongs to.
+    let line = format!(r#""to":{{"curve":"{}","t":0.5}}"#, d.lines[0]);
+    assert_eq!(host(&saved.replace(spot, &line), id), Some(None));
+    let TagHost::Wall(wall) = on[1].0 else {
+        panic!("the wall");
+    };
+    let centre = d.doc.path(d.doc.wall(wall).unwrap().centre).unwrap().curves[0];
+    let line = format!(r#""to":{{"curve":"{centre}","t":0.5}}"#);
+    assert_eq!(host(&saved.replace(spot, &line), id), Some(Some(on[1].0)));
+    // The chair deleted there: its tag goes, and that is said.
+    d.doc.begin();
+    let TagHost::Copy(copy) = on[2].0 else {
+        panic!("the copy");
+    };
+    let gone = saved.replace(&format!(r#""host":"{copy}""#), r#""host":"i999""#);
+    let (doc, _, notes) = load_with_notes(&gone).unwrap();
+    assert!(leaders_of(&doc, d.sheet, lone).is_none());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+}
+
+#[test]
+fn a_host_of_a_newer_kind_is_kept() {
+    let (mut d, on) = hosted();
+    let a = tag(&d, "Oak {mark}", &on[2..3]);
+    let id = d.add(a);
+    let saved = save(&d.doc, &Metadata::default());
+    let newer = saved.replace(&format!("\"host\":\"{}\"", on[2].0), "\"host\":\"m3\"");
+    assert_ne!(newer, saved);
+    let (doc, meta) = load(&newer).unwrap();
+    assert_eq!(leaders_of(&doc, d.sheet, id).unwrap()[0].host, None);
+    assert!(save(&doc, &meta).contains("\"host\":\"m3\""));
 }

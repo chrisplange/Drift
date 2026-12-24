@@ -636,11 +636,25 @@ impl Editor {
             .filter(|(_, i)| i.block == copy.block)
             .map(|(id, i)| (id, *i))
             .collect();
+        // (Leaders to spots on them stay where they are too, and don't go with their base.)
+        let on: BTreeSet<InstanceId> = copies.iter().map(|(id, _)| *id).collect();
+        let sheets: Vec<_> = self
+            .doc
+            .sheets()
+            .filter(|(_, s)| {
+                let mut hosts = s.annotations.values().flat_map(SheetAnnotation::hosts);
+                hosts.any(|h| matches!(h, drift_core::TagHost::Copy(i) if on.contains(&i)))
+            })
+            .map(|(id, s)| (id, s.clone()))
+            .collect();
         self.doc.begin();
         self.doc.set_block(copy.block, block);
         for (id, i) in copies {
             let at = i.apply(q);
             let _ = self.doc.set_instance(id, Instance { at, ..i });
+        }
+        for (id, s) in sheets {
+            self.doc.set_sheet(id, s);
         }
         // Its symbols on sheets stay where they are on the paper too.
         let symbols: Vec<_> = self

@@ -1125,6 +1125,11 @@ impl Editor {
         self.out.fill_changes.extend(changes);
     }
 
+    /// The fills' regions as they were last found, if they have been.
+    pub(crate) fn fill_shapes_last(&self) -> Option<&BTreeMap<FillId, FillShape>> {
+        Some(&self.fill_shapes.as_ref()?.shapes)
+    }
+
     /// Every fill's region, as of the current document revision.
     pub fn fill_shapes(&mut self) -> Rc<BTreeMap<FillId, FillShape>> {
         let revision = self.doc.revision();

@@ -9,7 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use drift_core::{Anchor, Bounds, DVec2, EntityId, SheetAnnotation, SheetId, ViewId, Viewport};
+use drift_core::{
+    Anchor, Bounds, DVec2, EntityId, FillId, SheetAnnotation, SheetId, TagHost, ViewId, Viewport,
+};
 
 use crate::clipboard::{Copied, Picked};
 use crate::editor::Editor;
@@ -349,6 +351,26 @@ impl Editor {
                             return true;
                         }
                         l.port = Some(port);
+                        // (What geometry belongs to is found again when this is committed.)
+                        l.host = l.host.and_then(|h| match (h, l.leader.to) {
+                            (_, Anchor::Point(_) | Anchor::Curve { .. }) => None,
+                            (TagHost::Copy(i), _) => {
+                                copied.copies.get(&i).copied().map(TagHost::Copy)
+                            }
+                            (TagHost::Opening(_), Anchor::Free(at)) => {
+                                self.opening_at(at + offset).map(TagHost::Opening)
+                            }
+                            (TagHost::Fill(f), _) => {
+                                let seed = self.doc.fill(f)?.seed + offset;
+                                let of = |f: &FillId| {
+                                    let f = self.doc.fill(*f);
+                                    f.is_some_and(|f| f.seed.distance(seed) < 1e-6)
+                                };
+                                let mut fills = copied.fills.iter().copied();
+                                fills.find(of).map(TagHost::Fill)
+                            }
+                            (TagHost::Wall(_), _) => None,
+                        });
                         match &mut l.leader.to {
                             Anchor::Free(p) => {
                                 *p += offset;
@@ -520,6 +542,7 @@ mod tests {
                         t: 0.5,
                     }),
                     port: Some(port),
+                    host: None,
                 }],
                 style: Default::default(),
                 look: Default::default(),

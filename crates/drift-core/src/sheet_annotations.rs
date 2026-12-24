@@ -54,6 +54,11 @@ impl std::fmt::Display for PortId {
 pub struct SheetLeader {
     pub leader: Leader,
     pub port: Option<PortId>,
+    /// The thing it points at, for the fields of the note's text to read from
+    /// ([`tags`](crate::tags)); only through a viewport. On an opening with a free spot it
+    /// points at the middle of the opening, wherever that is; on a block's copy the spot
+    /// goes where the copy does.
+    pub host: Option<crate::TagHost>,
 }
 
 impl SheetLeader {
@@ -62,6 +67,7 @@ impl SheetLeader {
         Self {
             leader: Leader::to(Anchor::Free(at)),
             port: None,
+            host: None,
         }
     }
 
@@ -70,6 +76,7 @@ impl SheetLeader {
         Self {
             leader: Leader::to(to),
             port: Some(port),
+            host: None,
         }
     }
 }
@@ -499,6 +506,22 @@ pub enum PaperSymbol {
 }
 
 impl SheetAnnotation {
+    /// Whether it is a note that says nothing but what it reads from its host, and none of
+    /// its leaders has one.
+    pub(crate) fn is_spent_tag(&self) -> bool {
+        matches!(self, SheetAnnotation::Note { text, leaders, .. }
+            if leaders.iter().all(|l| l.host.is_none()) && crate::tags::only_tag(text))
+    }
+
+    /// What its leaders point at, as things.
+    pub fn hosts(&self) -> impl Iterator<Item = crate::TagHost> {
+        let leaders = match self {
+            SheetAnnotation::Note { leaders, .. } => leaders.as_slice(),
+            _ => &[],
+        };
+        leaders.iter().filter_map(|l| l.host)
+    }
+
     /// The block it draws, if it is a symbol made of one.
     pub fn block(&self) -> Option<BlockId> {
         match self {
@@ -541,7 +564,7 @@ impl SheetAnnotation {
                 *at = *was_at;
                 if leaders.len() == had.len() {
                     for (l, was) in leaders.iter_mut().zip(had) {
-                        (l.port, l.leader.to) = (was.port, was.leader.to);
+                        (l.port, l.leader.to, l.host) = (was.port, was.leader.to, was.host);
                     }
                 } else {
                     leaders.clone_from(had);
@@ -1420,6 +1443,7 @@ mod tests {
         if let SheetAnnotation::Note { leaders, .. } = &mut note {
             leaders.push(SheetLeader {
                 leader: Leader::to(Anchor::Point(a)),
+                host: None,
                 port: None,
             });
         }

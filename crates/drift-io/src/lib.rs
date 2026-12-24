@@ -204,6 +204,7 @@ pub const EXTENSION: &str = "drift";
 /// and openings' marks (`mark`, `opening_marks` in `views`, `only` and `each` in a table);
 /// and how a placement prints (`colours`, `halftone` and `clear` in a sheet's `viewports`);
 /// and what is exported (`exported` on a sheet, `file_names` in `project`).
+/// 54.1 adds what a sheet note's leader points at (`host`, `host_at`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -2690,6 +2691,7 @@ fn read_sheets(
     let mut sheets_as_read = Vec::new();
     for r in records {
         let id_text = r.id.clone();
+        let moved = sheets::moved_leaders(&r);
         let (id, sheet, old) = sheets::parse_sheet(r)?;
         if doc.sheet(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
@@ -2712,13 +2714,19 @@ fn read_sheets(
                 r.issue = None;
             }
         }
-        let repaired = doc.settle_sheet(&mut sheet) || sheet.revisions != before.revisions;
+        // (What its leaders point at, first: a tag of what is gone goes, and is said.)
+        let gone = doc.settle_read_hosts(&mut sheet, &moved);
+        let hosted = sheet.clone();
+        let repaired = doc.settle_sheet(&mut sheet)
+            || sheet.revisions != before.revisions
+            || hosted.annotations != before.annotations;
         if repaired {
-            let changed = before
+            let changed = hosted
                 .annotations
                 .iter()
                 .filter(|(a, was)| sheet.annotations.get(a) != Some(was))
-                .count();
+                .count()
+                + gone;
             if changed > 0 {
                 said.push(format!(
                     "Sheet {}: {changed} annotation{} tied to a view, geometry, a block or a \

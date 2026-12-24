@@ -624,7 +624,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                54.. => 13,
+                54.. => 13 + usize::from((version, addition) >= (54, 1)),
                 53 => 12,
                 45.. => 2,
                 _ => 0,
@@ -635,6 +635,14 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         if version >= 53 {
             // (53) Heads, frames and leader settings.
             let own = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
+            // (54.1) A tag on the door.
+            let tags: Vec<_> = own().filter(|a| a.hosts().next().is_some()).collect();
+            if (version, addition) >= (54, 1) {
+                let port = doc.sheets().next().unwrap().1.viewports[0].id.unwrap();
+                assert_eq!(tags, [&fixture_tag(&doc, port)], "{}", at("the tag"));
+            } else {
+                assert!(tags.is_empty(), "{}", at("tags"));
+            }
             // A sheet index with a row typed after its own, on a sheet left out of it.
             let table = own().find_map(|a| match a {
                 drift_core::SheetAnnotation::Table(t) => Some(t),
@@ -685,10 +693,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 .collect();
             assert_eq!(kinds, [(true, false), (false, true)], "{}", at("regions"));
             let sheet = doc.sheets().next().unwrap().1;
-            let top = sheet
-                .drawing_order()
-                .pop()
-                .and_then(|id| sheet.annotations.get(&id));
+            // (All there was before the tag of 54.1, which came after.)
+            let order = sheet.drawing_order().into_iter().rev();
+            let mut order = order.filter_map(|id| sheet.annotations.get(&id));
+            let top = order.find(|a| a.hosts().next().is_none());
             assert!(
                 matches!(
                     top,
@@ -2010,7 +2018,26 @@ fn fixture_drawing() -> Document {
     doc.add_sheet_annotation(id, schedule).unwrap();
     // (54) And a linked view of what is drawn above.
     add_linked_view(&mut doc);
+    // (54.1) A tag on the door, last of all.
+    let port = doc.sheet(id).unwrap().viewports[0].id.unwrap();
+    doc.add_sheet_annotation(id, fixture_tag(&doc, port))
+        .unwrap();
     doc
+}
+
+/// The door's mark, in a ring with a line to the middle of the door (54.1).
+fn fixture_tag(doc: &Document, port: drift_core::PortId) -> drift_core::SheetAnnotation {
+    let door = doc.openings().next().unwrap().0;
+    let to = drift_core::Anchor::Free(doc.opening_middle(door).unwrap());
+    let mut a = drift_core::SheetAnnotation::note("{mark}", DVec2::new(250.0, 250.0));
+    if let drift_core::SheetAnnotation::Note { leaders, style, .. } = &mut a {
+        style.frame = drift_core::NoteFrame::Circle;
+        leaders.push(drift_core::SheetLeader {
+            host: Some(drift_core::TagHost::Opening(door)),
+            ..drift_core::SheetLeader::through(port, to)
+        });
+    }
+    a
 }
 
 /// A linked view (54) from an elevation mark: a link to each kind of source, one of them made

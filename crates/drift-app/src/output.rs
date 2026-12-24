@@ -1257,6 +1257,7 @@ fn sheet_annotations(
     patterns: &PatternLibrary,
     painter: &egui::Painter,
     sheet: &Sheet,
+    areas: std::rc::Rc<drift_edit::tags::TagAreas>,
     d: &mut Drawing,
 ) {
     if sheet.annotations.is_empty() {
@@ -1281,9 +1282,9 @@ fn sheet_annotations(
             d.items.push(item(ANNOTATION_LAYER, pen, prim, None));
         }
     };
-    let on = crate::sheet_notes::SheetFields::of(doc, sheet);
+    let on = crate::sheet_notes::SheetFields::of(doc, sheet).with_areas(areas);
     // (Laid out together, so dimensions on one line are drawn as one chain.)
-    for layout in crate::sheet_notes::layout_sheet_annotations(painter, doc, sheet, &paper) {
+    for layout in crate::sheet_notes::layout_sheet_annotations_typing(painter, &on, &paper, None) {
         match sheet.annotations.get(&layout.id) {
             Some(SheetAnnotation::Line { shape, pen, ends }) => {
                 lines(
@@ -1677,7 +1678,8 @@ pub(crate) fn uncropped_sheet(
         logo.as_ref(),
         &mut d,
     );
-    sheet_annotations(ed, patterns, painter, sheet, &mut d);
+    let areas = ed.tag_areas(sheet);
+    sheet_annotations(ed, patterns, painter, sheet, areas, &mut d);
     // The rest in the sheet's colours: what the preview shows is what prints.
     d.set_colours_after(views_end, sheet.colours);
     d.fade_halftones();

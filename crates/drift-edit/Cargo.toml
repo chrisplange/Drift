@@ -37,6 +37,8 @@ ablate = ["drift-solver/ablate"]
 workspace = true
 
 [dev-dependencies]
+# The made-up 3D models and `placed_ok` (`model::test_models`), to measure what sections hatch.
+drift-io = { workspace = true, features = ["test-support"] }
 # The solver's exit counters, for the drag census (test builds only).
 drift-solver = { workspace = true, features = ["exit-counts"] }
 proptest = "1"

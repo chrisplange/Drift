@@ -128,3 +128,15 @@ pub fn shaft(steps: &[(f64, f64)], top: f64, n: u32) -> Mesh {
     }
     m.welded()
 }
+
+/// Parts in one mesh as a file would have them: where they share a corner, one vertex.
+pub fn together(parts: &[Mesh]) -> Mesh {
+    let mut all = Mesh::default();
+    for part in parts {
+        let first = all.vertices.len() as u32;
+        all.vertices.extend(&part.vertices);
+        all.triangles
+            .extend(part.triangles.iter().map(|t| t.map(|i| i + first)));
+    }
+    all.welded()
+}

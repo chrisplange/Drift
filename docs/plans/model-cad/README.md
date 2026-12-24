@@ -14,6 +14,8 @@ This file is the plan. [`detail/`](detail) holds each full design and the review
 ## Decisions for the owner
 
 **Decided 2026-12-24:** the STEP trial (done), M1–M4 wait, and overlapping solids are each drawn whole in a section.
+A to F below are all **yes, as recommended**. Only G is open.
+The report for D is written: [haecceity-report.md](haecceity-report.md). It hasn't been sent.
 
 | # | Question | Recommendation | Needed before |
 |---|---|---|---|
@@ -22,7 +24,7 @@ This file is the plan. [`detail/`](detail) holds each full design and the review
 | C | For R1, use the library's mesher with a small patch, and write Drift's own (C2b) only if real files need it? | Yes. A few changed lines cured the hang found in T0. The cost is carrying a patched copy until the author takes the fix, some faces that won't mesh, and big files staying slow | C2 |
 | D | Report the hang to the library's author? | Yes. Nothing has been sent | C2 |
 | E | A STEP file with one unreadable shape: refuse it all, or draw the rest? | Refuse, naming the shape, in R1. That is what the library does, except for offset surfaces | C2 |
-| F | PLAN.md lists 3D as not in v1. Is this much import work in scope? | Yes, as import for drawings only; add a line to PLAN.md | Wave 2 |
+| F | PLAN.md lists 3D as not in v1. Is this much import work in scope? | Yes, as import for drawings only. PLAN.md now says so | Wave 2 |
 | G | Turn the paused Web build CI job back on (`if: false` in `ci.yml`)? | Yes, before C8. Without it nothing checks the 8 MiB limit | C8 |
 
 Defaults taken unless you object: intersection lines are always on and share the Model edges layer;
@@ -244,4 +246,4 @@ helper program and native SolidWorks or Fusion files.
 > its "Done when". Then build P1 and P3, each in its own worktree from `origin/main`, with an implementer and a separate reviewer who tries to break it. Open those two PRs, then **stop
 > and tell me**. Don't merge, and don't stack P2 on P1: start P2 from `origin/main` once I say P1 is merged.
 
-For later waves, change the names, give your decisions, and keep the stop at every "→".
+For later waves, change the names and keep the stop at every "→".

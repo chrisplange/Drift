@@ -38,7 +38,8 @@ Technical illustration is the frame. Every feature gets one test: does it make s
 drawing faster without slowing the others?
 
 **Non-goals (v1)**
-- 3D, extrusions and assemblies.
+- 3D, extrusions and assemblies. Importing 3D models (STEP, OBJ, STL) to make 2D drawings from is in scope;
+  modelling in 3D isn't.
 - Real-time collaboration (the document model should not preclude it later).
 - Raster or paint tools.
 - Full GD&T authoring (basic feature-control frames are post-v1).

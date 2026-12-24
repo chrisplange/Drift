@@ -54,6 +54,7 @@ mod picks;
 mod sheet_clouds;
 mod sheet_lines;
 mod sheet_notes;
+mod sheet_paper;
 mod sheet_symbols;
 mod sheet_tables;
 mod soak;
@@ -923,6 +924,8 @@ pub struct DriftApp {
     pdf_place_dialog: Option<app::sheets_ui::PlacePrompt>,
     /// Show views' crops and names on the canvas (View → View crops).
     show_view_crops: bool,
+    /// What sheets' paper looks like on screen.
+    sheet_paper: sheet_paper::SheetPaper,
     /// Dimensions and annotations hidden on the canvas are drawn (faded) and can be picked.
     show_hidden_annotations: bool,
     /// Temporary dimensions show on a picked curve (a preference).
@@ -1179,6 +1182,7 @@ impl DriftApp {
             cad_format: Default::default(),
             pdf_place_dialog: None,
             show_view_crops: true,
+            sheet_paper: Default::default(),
             show_hidden_annotations: false,
             show_temp_dims: true,
             show_quick_bar: true,

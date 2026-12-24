@@ -272,6 +272,11 @@ impl DocumentColours {
         for (_, t) in doc.texts() {
             add(t.appearance.color);
         }
+        for (_, v) in doc.views() {
+            for look in v.layer_looks.values() {
+                add(look.color);
+            }
+        }
     }
 
     /// Leave the colours for this pass's pickers: brought up to date first while a picker is
@@ -423,6 +428,18 @@ fn line_type_combo(
     by_layer: bool,
     width: f32,
 ) -> bool {
+    line_type_menu(ui, id, value, by_layer, by_layer, width)
+}
+
+/// [`line_type_combo`], with None (no stroke) among them only if `none`.
+pub(crate) fn line_type_menu(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut Option<LineType>,
+    by_layer: bool,
+    none: bool,
+    width: f32,
+) -> bool {
     let text = value.map_or("By layer", LineType::label);
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
@@ -439,7 +456,7 @@ fn line_type_combo(
                     .changed();
             }
             // A curve's own (never a layer's): no stroke.
-            if by_layer {
+            if none {
                 changed |= ui
                     .selectable_value(value, Some(LineType::None), LineType::None.label())
                     .on_hover_text("Not drawn or printed; still bounds areas, snaps and solves")

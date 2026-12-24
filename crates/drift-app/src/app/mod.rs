@@ -33,6 +33,7 @@ pub(crate) mod import_ui;
 mod keyboard;
 pub(crate) mod keymap_ui;
 mod layer_guard;
+pub(crate) mod layer_looks_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
 pub(crate) mod mark_grips;

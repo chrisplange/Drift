@@ -2543,3 +2543,62 @@ fn a_dimensions_units_round_trip() {
     assert_eq!(odd.style_override(dim), want);
     assert!(load(&save(&odd, &Metadata::default())).is_ok());
 }
+
+/// How a view has layers look, and what it leaves out (#805), are kept; nothing is written of
+/// them as they always were, and a look for a layer that isn't there is let go of.
+#[test]
+fn a_views_layer_looks_round_trip() {
+    use drift_core::{LayerLook, LineType, LineWeight, Rgb};
+    let mut doc = Document::new();
+    let layer = doc.add_layer(drift_core::Layer::new("Walls"));
+    let crop = drift_core::Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let plain = doc.add_view(drift_core::View::new("Plan", crop, 10.0));
+    let bare = save(&doc, &Metadata::default());
+    for field in ["layer_looks", "fills", "texts"] {
+        assert!(!bare.contains(&format!("\"{field}\":")), "{field}");
+    }
+    let mut view = doc.view(plain).unwrap().clone();
+    let look = LayerLook {
+        color: Some(Rgb([0, 150, 0])),
+        weight: Some(LineWeight(70)),
+        line_type: Some(LineType::Dashed),
+        halftone: true,
+    };
+    view.layer_looks.insert(layer, look);
+    (view.fills, view.texts) = (false, false);
+    doc.set_view(plain, view);
+    let saved = save(&doc, &Metadata::default());
+    let set = format!(
+        r##""layer_looks":[{{"layer":"{layer}","color":"#009600","weight":0.7,"linetype":"dashed","halftone":true}}],"fills":false,"texts":false"##
+    );
+    assert_eq!(saved.matches(&set).count(), 1, "{saved}");
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    // Of a layer that isn't there, or that sets nothing: none.
+    let record = format!(
+        r##"{{"layer":"{layer}","color":"#009600","weight":0.7,"linetype":"dashed","halftone":true}}"##
+    );
+    for to in [
+        r##"{"layer":"l999","halftone":true}"##.to_owned(),
+        format!(r##"{{"layer":"{layer}"}}"##),
+        format!(r##"{{"layer":"{layer}","linetype":"none"}}"##),
+    ] {
+        let (odd, _) = load(&saved.replace(&record, &to)).unwrap();
+        assert!(odd.view(plain).unwrap().layer_looks.is_empty(), "{to}");
+    }
+    // A colour or a weight no layer has is refused, as a layer's is.
+    for (from, to) in [
+        ("#009600", "green"),
+        (
+            "\"weight\":0.7,\"linetype\"",
+            "\"weight\":-1.0,\"linetype\"",
+        ),
+    ] {
+        assert_eq!(saved.matches(from).count(), 1);
+        assert!(load(&saved.replace(from, to)).is_err(), "{to}");
+    }
+}

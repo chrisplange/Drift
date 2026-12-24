@@ -65,7 +65,7 @@ pub use drafting::{
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
-pub use layers::{Appearance, Layer, LayerId, LineType, LineWeight, Rgb};
+pub use layers::{Appearance, Layer, LayerId, LayerLook, LineType, LineWeight, Rgb};
 pub use links::{
     CornerAt, GuideMade, LastingEnd, LastingStation, Link, LinkId, LinkSource, LinkedView,
     LinkedViewId, ViewPlace, ViewRange,

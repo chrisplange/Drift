@@ -276,7 +276,7 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Width** and **Height:** the size of its crop in the model, in the drawing's units. Type
   one and the frame grows or shrinks about its middle, as far as the edge of the drawing
   area (a round detail has a **Diameter**).
-- **Shows:** **Dimensions**, **Notes** and **Construction**. **Construction** puts the view's construction geometry on the sheet as thin, light grey
+- **Shows:** **Dimensions**, **Notes**, **Construction**, **Fills** (with hatches) and **Text**. **Construction** puts the view's construction geometry on the sheet as thin, light grey
   dashed lines (off to start with). It prints and exports to PDF and SVG as the preview
   shows it, in the sheet's **Colours**. Points and an import's fill edges stay out.
 - **Layers:** reads **All layers** (**All visible layers** when some are hidden in the
@@ -286,6 +286,9 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
   many layers a search box finds one. Dimensions and notes on nothing but that layer's
   geometry go with it. A layer hidden or set not to print in the **Layers** panel is greyed
   out here: it's off in every view.
+- **Layer looks:** **Add layer look** gives a layer a color, weight or line type of its own in
+  this view, or **Halftone**, which prints everything on it at half strength: a plan behind a
+  ceiling layout, say. What you don't set follows the layer, and **Reset** puts it all back.
 - **Model canvas:** **Show crop** shows its crop and name on the model canvas (they never
   print).
 - **Referenced by:** the marks that point at the view, when there are any.

@@ -6,7 +6,7 @@ use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
     TitleBlock, TitleFields,
 };
-use drift_core::{CloudShow, PaperTable, RevisionCloud, TableColumn, TableSource};
+use drift_core::{CloudShow, OpeningsShown, PaperTable, RevisionCloud, TableColumn, TableSource};
 use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
@@ -193,6 +193,10 @@ pub(crate) struct ViewRecord {
     fills: bool,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     texts: bool,
+    /// The marks of doors, windows and openings, in the view: written only when shown (an
+    /// addition, #805).
+    #[serde(default, skip_serializing_if = "is_false")]
+    opening_marks: bool,
     /// Set for a detail view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<DetailRecord>,
@@ -252,6 +256,7 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
             .collect(),
         fills: v.fills,
         texts: v.texts,
+        opening_marks: v.opening_marks,
         detail: v.detail.as_ref().map(|d| DetailRecord {
             parent: d.parent.map(|p| p.to_string()),
             label: d.label.clone(),
@@ -341,6 +346,7 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         layer_looks,
         fills: r.fills,
         texts: r.texts,
+        opening_marks: r.opening_marks,
         detail,
     };
     Ok((id, view))
@@ -378,6 +384,15 @@ struct ViewportRecord {
     /// Its own crop and scale (an addition, #805). Absent: the view's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     framing: Option<FramingRecord>,
+    /// How it prints, where that isn't as the sheet (additions, #805): the colours it is in (a
+    /// sheet's own keys), at half strength, and without paper of its own to cover what is
+    /// under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colours: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    halftone: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    clear: bool,
     /// How far its title is from its usual spot (paper mm). This and the four after it are an
     /// addition (#805): absent, the title is as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -604,6 +619,13 @@ enum SheetAnnotationRecord {
         /// Its text's height (paper mm); left out while it is the drafting style's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f64>,
+        /// An opening schedule's (additions, #805): which it lists (`doors`, `windows`; left
+        /// out for all, and one this build doesn't know lists all), and whether each has a
+        /// row of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        each: bool,
     },
     /// A revision cloud (v53): its corners (model mm seen through viewport `port`, or paper mm
     /// without one), the drawing's revision it is for, the middle of its tag (paper mm from
@@ -900,6 +922,8 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             header: t.header,
             title: t.title.clone(),
             height: t.text_height,
+            only: (t.openings != OpeningsShown::All).then(|| t.openings.key().into()),
+            each: t.each,
         },
         SheetAnnotation::Cloud(c) => SheetAnnotationRecord::Cloud {
             id: id.to_string(),
@@ -1204,6 +1228,8 @@ fn parse_sheet_annotation(
             header,
             title,
             height,
+            only,
+            each,
         } => {
             let bad = |field| LoadError::InvalidField {
                 id: id.clone(),
@@ -1224,6 +1250,11 @@ fn parse_sheet_annotation(
                 header,
                 title,
                 text_height: height,
+                openings: only
+                    .as_deref()
+                    .and_then(OpeningsShown::parse)
+                    .unwrap_or_default(),
+                each,
             };
             if let Some(field) = t.fault() {
                 return Err(bad(field));
@@ -1392,6 +1423,9 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
                     dimensions: f.dimensions,
                     notes: f.notes,
                 }),
+                colours: p.colours.map(|c| c.key().into()),
+                halftone: p.halftone,
+                clear: p.clear,
                 title_offset: (p.caption.offset != DVec2::ZERO)
                     .then(|| p.caption.offset.to_array()),
                 title_text: p.caption.text.clone(),
@@ -1486,6 +1520,9 @@ impl OldView {
             number: None,
             caption: Default::default(),
             framing: None,
+            colours: None,
+            halftone: false,
+            clear: false,
         };
         (view, port)
     }
@@ -1560,6 +1597,12 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                 number: p.number.clone(),
                 caption: parse_caption(&r.id, p)?,
                 framing,
+                colours: match &p.colours {
+                    Some(key) => Some(SheetColours::parse(key).ok_or_else(|| bad("colours"))?),
+                    None => None,
+                },
+                halftone: p.halftone,
+                clear: p.clear,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

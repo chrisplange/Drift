@@ -414,6 +414,7 @@ mod tests {
             layer_looks: Default::default(),
             fills: true,
             texts: true,
+            opening_marks: false,
             title: false,
             border: false,
             port: None,
@@ -422,6 +423,9 @@ mod tests {
             referenced_on: Vec::new(),
             detail: None,
             own: false,
+            colours: None,
+            halftone: false,
+            clear: false,
         }
     }
 

@@ -866,6 +866,7 @@ impl DriftApp {
                     && q.border == p.border
                     && q.caption == p.caption
                     && q.framing == p.framing
+                    && (q.colours, q.halftone, q.clear) == (p.colours, p.halftone, p.clear)
             };
             let k = (0..now.len()).find(|k| !taken.contains(k) && now.get(*k).is_some_and(like));
             if let Some(k) = k {

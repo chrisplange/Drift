@@ -662,7 +662,7 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 8);
+    assert_eq!(seen, 6);
 }
 
 #[test]
@@ -2098,6 +2098,8 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 header: *header,
                 title: title.clone(),
                 text_height: *height,
+                openings: drift_core::OpeningsShown::All,
+                each: false,
             })
         }
         Made::Symbol {
@@ -2717,4 +2719,113 @@ fn locks_and_groups_round_trip_and_forget_what_is_gone() {
     let (l, g) = read(&locked, &odd);
     assert_eq!(l, [two].into());
     assert_eq!(g, [[view, one].into()]);
+}
+
+/// Openings' marks, a view that shows them and a schedule of doors one by one (#805) are
+/// kept, and nothing is written where they are as they start; a mark no opening can have is
+/// let go of, and one two of them have is kept.
+#[test]
+fn opening_marks_and_schedules_round_trip() {
+    use drift_core::{LayerId, Opening, OpeningsShown, Path, View, Viewport, Wall};
+    let mut doc = Document::new();
+    let (a, b) = (doc.add_point(V(0.0, 0.0)), doc.add_point(V(9000.0, 0.0)));
+    let line = doc.add_line(a, b).unwrap();
+    let path = Path {
+        curves: vec![line],
+        closed: false,
+    };
+    let path = doc.add_path(path).unwrap();
+    let wall = doc
+        .add_wall(Wall::new(path, 150.0, LayerId::DEFAULT))
+        .unwrap();
+    let ids = [0, 1].map(|_| doc.add_opening(Opening::new(wall, 0, 900.0)).unwrap());
+    let crop = drift_core::Bounds {
+        min: V(0.0, -1000.0),
+        max: V(9000.0, 1000.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop, 50.0));
+    let mut sheet = drift_core::Sheet::new("A-101");
+    sheet.viewports.push(Viewport::new(plan, V(200.0, 150.0)));
+    let sheet = doc.add_sheet(sheet);
+    let mut t = PaperTable::new(TableSource::Openings, V(30.0, 280.0));
+    let id = doc
+        .add_sheet_annotation(sheet, SheetAnnotation::Table(t.clone()))
+        .unwrap();
+    let plain = save(&doc, &Metadata::default());
+    for field in ["\"opening_marks\"", "\"only\"", "\"each\""] {
+        assert!(!plain.contains(field), "{field}");
+    }
+    assert!(plain.contains(r#""mark":"O01""#) && plain.contains(r#""mark":"O02""#));
+    let mut view = doc.view(plan).unwrap().clone();
+    view.opening_marks = true;
+    doc.set_view(plan, view);
+    t.show_openings(OpeningsShown::Doors);
+    t.each = true;
+    doc.set_sheet_annotation(sheet, id, SheetAnnotation::Table(t))
+        .unwrap();
+    let saved = save(&doc, &Metadata::default());
+    assert!(saved.contains(r#""opening_marks":true"#));
+    assert!(saved.contains(r#""only":"doors","each":true"#), "{saved}");
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    let marks = |text: &str| {
+        let (doc, _, notes) = load_with_notes(text).unwrap();
+        let marks = ids.map(|o| doc.opening(o).unwrap().mark.clone());
+        (marks, notes.len())
+    };
+    let first = r#""mark":"O01""#;
+    let twice = saved.replace(first, r#""mark":"O02""#);
+    let o2 = Some("O02".to_owned());
+    assert_eq!(marks(&twice), ([o2.clone(), o2.clone()], 0));
+    for bad in ["  ", "a mark that is far too long"] {
+        let odd = saved.replace(first, &format!(r#""mark":"{bad}""#));
+        assert_eq!(marks(&odd), ([None, o2.clone()], 1));
+    }
+    // Of a newer Drift's: it lists them all.
+    let newer = saved.replace(r#""only":"doors""#, r#""only":"skylights""#);
+    let (doc, _) = load(&newer).unwrap();
+    let Some(SheetAnnotation::Table(t)) = doc.sheet_annotation(sheet, id) else {
+        panic!("the table");
+    };
+    assert_eq!((t.openings, t.each), (OpeningsShown::All, true));
+}
+
+/// How a placement prints (#805) is kept, nothing is written for one that prints as its sheet,
+/// and colours no sheet has are refused.
+#[test]
+fn a_placements_plot_style_round_trips() {
+    use drift_core::{SheetColours, View, Viewport};
+    let mut doc = Document::new();
+    let crop = drift_core::Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop, 10.0));
+    let mut sheet = drift_core::Sheet::new("A-101");
+    for x in [100.0, 250.0] {
+        sheet.viewports.push(Viewport::new(plan, V(x, 150.0)));
+    }
+    let id = doc.add_sheet(sheet);
+    let plain = save(&doc, &Metadata::default());
+    for field in ["colours", "halftone", "clear"] {
+        assert!(!plain.contains(&format!("\"{field}\":")), "{field}");
+    }
+    for (colours, key) in SheetColours::ALL
+        .into_iter()
+        .zip(["colour", "greyscale", "mono"])
+    {
+        let mut placed = doc.placed_views(doc.sheet(id).unwrap()).remove(1);
+        (placed.colours, placed.halftone, placed.clear) = (Some(colours), true, true);
+        doc.set_placed_view(id, 1, &placed);
+        assert_eq!(doc.sheet(id).unwrap().viewports[0].colours, None);
+        let saved = save(&doc, &Metadata::default());
+        let record = format!(r#""colours":"{key}","halftone":true,"clear":true"#);
+        assert_eq!(saved.matches(&record).count(), 1, "{saved}");
+        let (back, _) = load(&saved).unwrap();
+        assert_eq!(back, doc);
+        assert_eq!(save(&back, &Metadata::default()), saved);
+        let odd = saved.replace(&record, r#""colours":"sepia""#);
+        assert!(load(&odd).is_err());
+    }
 }

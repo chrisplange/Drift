@@ -355,6 +355,10 @@ struct Drawing {
     scale_hint_seen: Option<([u64; 5], bool)>,
     /// The revision open in Drawing settings.
     open_issue: Option<drift_core::IssueId>,
+    /// The named style open there.
+    open_style: Option<drift_core::StyleId>,
+    /// The style a value of is being typed or dragged there, as it was when that began.
+    style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
     dimension_text: std::collections::HashMap<ConstraintId, String>,
     /// A dimension field to focus next frame (e.g. right after creating the dimension).

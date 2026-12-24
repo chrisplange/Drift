@@ -195,7 +195,8 @@ pub const EXTENSION: &str = "drift";
 /// Breaking: `reader` is 53 too; 54 = linked views: `linked_views` (where a view's source is
 /// looked at from, where it is drawn, and its range) and `links` (a source and the guide that
 /// follows it), and how a placed view's title is set up (`title_offset` and the fields after
-/// it in `viewports`). Breaking: `reader` is 54 too.
+/// it in `viewports`), and named styles (`named_styles`) with the one a dimension or a note
+/// follows (`named`). Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
 /// a file's `"reader"`. A reader refuses a file only when its `reader` is above the reader's
@@ -1119,6 +1120,9 @@ struct FileRecord {
     /// Dimensions and annotations with settings of their own over the drafting style.
     #[serde(default)]
     styles: Vec<drafting::StyleRecord>,
+    /// The styles they can follow, by name.
+    #[serde(default)]
+    named_styles: Vec<drafting::NamedStyleRecord>,
     /// Imported hatch patterns, as `.pat` text.
     #[serde(default)]
     patterns: Option<String>,
@@ -1522,6 +1526,8 @@ struct FileOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     shown: Vec<drafting::ShownRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    named_styles: Vec<drafting::NamedStyleRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     styles: Vec<drafting::StyleRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     views: Vec<sheets::ViewRecord>,
@@ -1723,6 +1729,11 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
         shown: shown_refs
             .into_iter()
             .map(|r| drafting::shown_record(r, doc.shown(r), doc.only_in(r)))
+            .collect(),
+        named_styles: doc
+            .named_styles()
+            .iter()
+            .map(drafting::named_style_record)
             .collect(),
         styles: doc
             .style_overrides()
@@ -1975,6 +1986,14 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     check_entity_layers(&doc)?;
     drafting::insert_all(&mut doc, file.fills, file.annotations)?;
+    // (Before what follows them: a style that isn't there is let go of.)
+    for r in file.named_styles {
+        let (id, style) = drafting::parse_named_style(r)?;
+        if doc.named_style(id).is_some() {
+            return Err(LoadError::DuplicateId(id.to_string()));
+        }
+        doc.insert_named_style(id, style);
+    }
     let only_in = read_shown_and_styles(&mut doc, file.shown, file.styles)?;
     if let Some(p) = file.patterns {
         doc.set_custom_patterns(p);

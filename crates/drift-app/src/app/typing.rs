@@ -23,19 +23,24 @@ pub(crate) struct FieldTyping {
 }
 
 impl DriftApp {
+    /// Whether a change of `key` made now joins the run of typing that made the last undo step,
+    /// `label`.
+    pub(crate) fn typing_goes_on(&self, label: &str, key: &str) -> bool {
+        let history = &self.drawing.editor.history;
+        self.drawing.field_typing.as_ref().is_some_and(|t| {
+            t.key == key
+                && t.depth == history.undo_depth()
+                && t.recorded == history.recorded()
+                && history.undo_label() == Some(label)
+        })
+    }
+
     /// Close the open step as `label`. With `key` (what is being typed or dragged), it joins
     /// the last undo step when that came from the same run of typing about the same thing.
     pub(crate) fn commit_typing(&mut self, label: &str, key: Option<&str>) {
+        let continuing = key.is_some_and(|key| self.typing_goes_on(label, key));
         let ed = &mut self.drawing.editor;
         let tx = ed.doc.commit(label);
-        let continuing = key.is_some_and(|key| {
-            self.drawing.field_typing.as_ref().is_some_and(|t| {
-                t.key == key
-                    && t.depth == ed.history.undo_depth()
-                    && t.recorded == ed.history.recorded()
-                    && ed.history.undo_label() == Some(label)
-            })
-        });
         if continuing {
             ed.history.merge_into_last(tx);
         } else {

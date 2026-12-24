@@ -265,10 +265,9 @@ pub fn copy_into(
             drift_core::AnnotationRef::Dimension(copy),
             src.shown(drift_core::AnnotationRef::Dimension(id)),
         );
-        dst.set_style_override(
-            drift_core::AnnotationRef::Dimension(copy),
-            src.style_override(drift_core::AnnotationRef::Dimension(id)),
-        );
+        let mut look = src.style_override(drift_core::AnnotationRef::Dimension(id));
+        dst.bring_style(src, &mut look, None);
+        dst.set_style_override(drift_core::AnnotationRef::Dimension(copy), look);
         if src.is_driven(id) {
             let _ = dst.set_driven(copy, true);
         }
@@ -377,7 +376,10 @@ pub fn copy_into(
         }
     }
     // Block copies, bringing their blocks along (matched by name) into another document.
-    let dims = crate::block_dims::dimensions_on(src, &picked.instances);
+    let mut dims = crate::block_dims::dimensions_on(src, &picked.instances);
+    for d in &mut dims {
+        dst.bring_style(src, &mut d.style, None);
+    }
     let mut blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
     for &id in &picked.instances {
         let Some(mut i) = src.instance(id).copied() else {
@@ -450,6 +452,12 @@ pub fn copy_into(
         let mut copy = on.mapped(&|p| p + offset);
         // A copy of a section or elevation mark is a mark of its own, not the view's.
         copy.unlink(&|_| true);
+        let mut look = src.style_override(AnnotationRef::Annotation(id));
+        let note = match &mut copy {
+            Annotation::Note { style, .. } => Some(style),
+            _ => None,
+        };
+        dst.bring_style(src, &mut look, note);
         let Ok(made) = dst.add_annotation(copy) else {
             continue;
         };
@@ -458,7 +466,7 @@ pub fn copy_into(
             AnnotationRef::Annotation(made),
         );
         dst.set_shown(to, src.shown(from));
-        dst.set_style_override(to, src.style_override(from));
+        dst.set_style_override(to, look);
         out.annotations.push(made);
     }
     out
@@ -1090,5 +1098,71 @@ mod tests {
             panic!("a height");
         };
         assert!((height - 240.0).abs() < 1e-9, "{height}");
+    }
+
+    /// A named style (#805) goes along to another drawing; one there of the same name is the
+    /// one that is followed.
+    #[test]
+    fn what_is_pasted_follows_the_style_of_that_name_here_or_brings_its_own() {
+        use drift_core::{ArrowStyle, NamedStyle, StyleOverride};
+        let style = |arrow| NamedStyle {
+            name: "Sizes".into(),
+            look: StyleOverride {
+                arrow: Some(arrow),
+                ..Default::default()
+            },
+            note: None,
+        };
+        let mut from = sketch();
+        let id = from.doc.add_named_style(style(ArrowStyle::Tick)).unwrap();
+        let refs: Vec<AnnotationRef> = from
+            .doc
+            .constraints()
+            .filter(|(_, c)| c.is_dimension())
+            .map(|(id, _)| AnnotationRef::Dimension(id))
+            .collect();
+        assert!(!refs.is_empty(), "a dimension to copy");
+        for r in &refs {
+            from.doc.set_style_override(
+                *r,
+                StyleOverride {
+                    named: Some(id),
+                    text_height: Some(9.0),
+                    arrow: Some(ArrowStyle::Tick),
+                    ..Default::default()
+                },
+            );
+        }
+        from.select_all();
+        let text = from.copy_selection().unwrap();
+        let pasted = |to: &Editor| {
+            let looks: Vec<_> = to.doc.style_overrides().map(|(_, l)| l).collect();
+            assert_eq!(looks.len(), refs.len());
+            looks[0]
+        };
+        // A drawing without it: its own comes, whatever ids are taken there.
+        let mut to = Editor::default();
+        for _ in 0..5 {
+            to.doc.add_sheet(drift_core::Sheet::new("Spare"));
+        }
+        to.paste(&text, None).unwrap();
+        let look = pasted(&to);
+        let here = to.doc.named_style_called("Sizes", false);
+        assert!(here.is_some() && look.named == here);
+        assert_eq!(look.arrow, Some(ArrowStyle::Tick));
+        // Pasted again, it isn't brought twice.
+        to.paste(&text, None).unwrap();
+        assert_eq!(to.doc.named_styles().len(), 1);
+        // One with a style of that name: it looks as that says, but for what was its own.
+        let mut to = Editor::default();
+        let here = to.doc.add_named_style(style(ArrowStyle::Open)).unwrap();
+        to.paste(&text, None).unwrap();
+        let look = pasted(&to);
+        assert_eq!(
+            (look.named, look.arrow),
+            (Some(here), Some(ArrowStyle::Open))
+        );
+        assert_eq!(look.text_height, Some(9.0));
+        assert_eq!(to.doc.named_styles().len(), 1);
     }
 }

@@ -42,7 +42,7 @@ drawing faster without slowing the others?
 - Real-time collaboration (the document model should not preclude it later).
 - Raster or paint tools.
 - Full GD&T authoring (basic feature-control frames are post-v1).
-- BIM: no storeys, wall types or building data. Rooms as named areas, and schedules of what is
+- BIM: no building stories, wall types or building data. Rooms as named areas, and schedules of what is
   drawn, are in the plan (#805 W21, W32).
 - Illustration-art features: no brushes, effects or other Adobe Illustrator-style features.
   Gradient fills are in the plan (#758).

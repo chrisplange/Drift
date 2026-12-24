@@ -410,12 +410,13 @@ impl Document {
         }
     }
 
-    /// Whether a constraint or a pinned measurement names entity `id`.
+    /// Whether a constraint, a pinned measurement or a link's source names entity `id`.
     pub fn is_named(&self, id: EntityId) -> bool {
         self.constraints
             .values()
             .chain(self.measurements.values())
             .any(|c| c.entities().any(|e| e == id))
+            || self.is_link_source(id)
     }
 
     /// Every point that defines the given entities (points themselves included).

@@ -1,17 +1,22 @@
 //! Drawing views from a 3D model (drift-releases#35, a prototype): File → Import of an OBJ or
 //! STL file asks which views to draw, shows the sheet they make, and brings them in as curves
-//! with a view of each, on that sheet if wanted, all in one undo step.
+//! with a view of each, on that sheet if wanted, all in one undo step. Beside the sheet is the
+//! model in 3D; clicking a face in either makes it the front.
 
 use std::collections::BTreeSet;
 
 use drift_core::{Document, Sheet, SheetId, TitleBlock, ViewId, Viewport};
 use drift_draft::page::Drawing;
-use drift_io::model::{self, Angle, Ink, Mesh, Options, Side, Up, ViewSet};
+use drift_io::model::{
+    self, Angle, Faces, Ink, Mesh, Options, Seen, Side, Solid, Target, Turn, ViewSet,
+};
 
 use eframe::egui::Color32;
 
 use crate::app::import_ui::{ImportAs, reading};
+use crate::app::model_3d::{Model3d, Subject, pointed_at};
 use crate::app::sheets_ui::ImportSummary;
+use crate::icons::Glyph;
 use crate::*;
 
 /// A model waiting for its dialog.
@@ -27,6 +32,21 @@ pub(crate) struct PendingModel {
     /// The page they make, and what it was made with (no page if they have too many lines to
     /// make it each time, or it couldn't be made).
     page: Option<(Options, bool, Option<Page>)>,
+    faces: Faces,
+    /// Which of them is seen where, and what that was made with: the options, and how much of
+    /// the views is a pixel.
+    seen: Option<(Options, f64, Seen)>,
+    /// How the model was turned before each change to that, the latest last.
+    turns: Vec<Turn>,
+    /// And before each of those was undone, for redoing.
+    undone: Vec<Turn>,
+    /// The model in 3D.
+    solid: Model3d,
+    /// What the pointer was over in the sheet, for the model to light up too.
+    over: Option<Target>,
+    /// Where the preview was drawn last.
+    #[cfg(test)]
+    shown: Option<Shown>,
     /// How tall the dialog was drawn last.
     tall: f32,
 }
@@ -37,6 +57,29 @@ struct Page {
     drawing: Drawing,
     paper: bool,
     names: Vec<(DVec2, &'static str)>,
+    /// Where the middle of the views is on it, and their scale (1 : `scale`).
+    middle: DVec2,
+    scale: f64,
+}
+
+/// Where the preview shows the views: their middle, and its place and pixels to a millimetre.
+#[derive(Clone, Copy)]
+struct Shown {
+    middle: DVec2,
+    at: egui::Pos2,
+    px: f64,
+}
+
+impl Shown {
+    fn place(&self, p: DVec2) -> egui::Pos2 {
+        let d = (p - self.middle) * self.px;
+        self.at + egui::vec2(d.x as f32, -d.y as f32)
+    }
+
+    fn found(&self, p: egui::Pos2) -> DVec2 {
+        let d = p - self.at;
+        self.middle + DVec2::new(f64::from(d.x), -f64::from(d.y)) / self.px
+    }
 }
 
 impl PendingModel {
@@ -47,6 +90,63 @@ impl PendingModel {
             _ => reading(|| model::views(&self.mesh, &self.options)),
         };
         &self.drawn.insert((self.options.clone(), views)).1
+    }
+
+    /// Turn the model another way, which can be undone.
+    fn turn_to(&mut self, turn: Turn) {
+        if turn != self.options.turn {
+            self.turns.push(self.options.turn);
+            self.undone.clear();
+            self.options.turn = turn;
+        }
+    }
+
+    fn undo_turn(&mut self) {
+        if let Some(turn) = self.turns.pop() {
+            self.undone.push(self.options.turn);
+            self.options.turn = turn;
+        }
+    }
+
+    fn redo_turn(&mut self) {
+        if let Some(turn) = self.undone.pop() {
+            self.turns.push(self.options.turn);
+            self.options.turn = turn;
+        }
+    }
+
+    /// The face seen at `p` in the views, and where it shows. `step` is a pixel's worth of them.
+    fn pointed(&mut self, p: DVec2, step: f64) -> Option<(Target, Vec<drift_core::Bounds>)> {
+        let made = self.seen.as_ref();
+        if !made.is_some_and(|(o, s, _)| (o, s) == (&self.options, &step)) {
+            let set = self.views().as_ref().ok()?.clone();
+            let seen = reading(|| Ok(Seen::new(&self.mesh, &self.faces, &set, step)));
+            self.seen = Some((self.options.clone(), step, seen.unwrap_or_default()));
+        }
+        let (.., seen) = self.seen.as_ref()?;
+        let target = seen.at(p)?;
+        Some((target, seen.shown(&target)))
+    }
+
+    /// Make a face the front.
+    fn face(&mut self, target: &Target) {
+        self.turn_to(target.faced(&self.faces, &self.options.turn));
+    }
+
+    /// Where a view is on the screen.
+    #[cfg(test)]
+    pub(crate) fn view_shown(&self, side: Side) -> Option<egui::Rect> {
+        let (_, set) = self.drawn.as_ref()?;
+        let view = set.as_ref().ok()?.views.iter().find(|v| v.side == side)?;
+        let shown = self.shown?;
+        let (min, max) = (view.bounds.min, view.bounds.max);
+        Some(egui::Rect::from_two_pos(shown.place(min), shown.place(max)))
+    }
+
+    /// Where the model is shown in 3D.
+    #[cfg(test)]
+    pub(crate) fn solid_shown(&self) -> egui::Rect {
+        self.solid.rect
     }
 
     #[cfg(test)]
@@ -246,8 +346,14 @@ impl DriftApp {
             self.set_status(format!("Could not import {name}: {why}"), true, now);
             return;
         }
-        match reading(|| Mesh::read(name, bytes)) {
-            Ok(mesh) => {
+        let read = || {
+            let mesh = Mesh::read(name, bytes)?;
+            let faces = Faces::new(&mesh);
+            let solid = Solid::new(&mesh, &faces);
+            Ok((mesh, faces, solid))
+        };
+        match reading(read) {
+            Ok((mesh, faces, solid)) => {
                 let mut options = Options::new(name);
                 options.angle = self.new_drawing.projection;
                 self.pending_model = Some(PendingModel {
@@ -258,6 +364,14 @@ impl DriftApp {
                     sheet: true,
                     drawn: None,
                     page: None,
+                    faces,
+                    seen: None,
+                    turns: Vec::new(),
+                    undone: Vec::new(),
+                    solid: Model3d::new(solid),
+                    over: None,
+                    #[cfg(test)]
+                    shown: None,
                     tall: 0.0,
                 });
             }
@@ -340,11 +454,11 @@ impl DriftApp {
         let mut ed = Editor::new(doc);
         let mut sheet = ed.doc.sheet(id).cloned().unwrap_or_else(|| Sheet::new(""));
         let mut names = Vec::new();
+        let middle = drift_draft::sheet::view_area(&sheet).center();
         if !pending.sheet {
             for port in &mut sheet.viewports {
                 port.title = false;
             }
-            let middle = drift_draft::sheet::view_area(&sheet).center();
             names.extend(set.views.iter().map(|v| {
                 let under = DVec2::new(v.bounds.center().x, v.bounds.min.y);
                 let at = middle + (under - set.bounds().center()) / added.scale;
@@ -364,6 +478,8 @@ impl DriftApp {
             drawing,
             paper: pending.sheet,
             names,
+            middle,
+            scale: added.scale,
         }
     }
 
@@ -387,13 +503,14 @@ impl DriftApp {
                 .map(|l| l.name.clone())
                 .collect()
         };
+        let animate = self.animate_solves && !drift_platform::reduce_motion();
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();
         let modal = egui::Modal::new(egui::Id::new("model_import"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width((window.x - 64.0).clamp(280.0, 620.0));
+                ui.set_width((window.x - 64.0).clamp(280.0, 860.0));
                 theme::dialog_title(ui, &format!("Drawing views from {}", pending.name), false);
                 // The preview takes what a small window has left; past that, all but the title
                 // and the buttons scrolls.
@@ -408,8 +525,9 @@ impl DriftApp {
                     // to its height bit by bit.)
                     .min_scrolled_height(most)
                     .show(ui, |ui| {
-                        ready = preview(ui, &mut pending, (window.y - 480.0).clamp(140.0, 380.0));
-                        ui.add_space(8.0);
+                        let tall = (window.y - 480.0).clamp(140.0, 380.0);
+                        ready = previews(ui, &mut pending, tall, animate);
+                        ui.add_space(6.0);
                         about(ui, &mut pending, units);
                         for name in &off {
                             let amber = theme::amber(ui.visuals().dark_mode);
@@ -435,6 +553,20 @@ impl DriftApp {
                     }
                 });
             });
+        // (Not while a number is being typed: that has an undo of its own.)
+        if !ctx.text_edit_focused() {
+            use egui::{Key, Modifiers};
+            // (Redo first: undo's keys are also in it.)
+            let redo = ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y)
+            });
+            if redo {
+                pending.redo_turn();
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                pending.undo_turn();
+            }
+        }
         // It takes a few frames to find its height: drawn until it has, or its buttons would
         // move from under the first click.
         let tall = modal.response.rect.height();
@@ -582,6 +714,21 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
         .num_columns(2)
         .spacing([14.0, 8.0])
         .show(ui, |ui| {
+            ui.label("Make front");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for side in [Side::Top, Side::Right, Side::Left, Side::Bottom, Side::Back] {
+                    let button = followed(ui.button(side.label()));
+                    let name = format!("Make {} the front", side_name(side));
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
+                    });
+                    if button.on_hover_text(&name).clicked() {
+                        pending.turn_to(pending.options.turn.from_side(side));
+                    }
+                }
+            });
+            ui.end_row();
             ui.spacing_mut().item_spacing.x = 14.0;
             let options = &mut pending.options;
             ui.label("Views");
@@ -612,18 +759,19 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
             });
             ui.end_row();
             ui.label("File's unit");
-            ui.horizontal_wrapped(|ui| {
-                for (label, _, mm) in UNITS {
-                    followed(theme::radio_value(ui, &mut options.unit_mm, mm, label))
-                        .on_hover_text("OBJ and STL files don't say what unit they are in");
-                }
-            });
-            ui.end_row();
-            ui.label("Up in the file");
-            ui.horizontal(|ui| {
-                followed(theme::radio_value(ui, &mut options.up, Up::Z, "Z"));
-                followed(theme::radio_value(ui, &mut options.up, Up::Y, "Y"));
-            });
+            let named = |name: &str| format!("{}{}", name[..1].to_uppercase(), &name[1..]);
+            let now = UNITS.iter().find(|(.., mm)| *mm == options.unit_mm);
+            let menu = egui::ComboBox::from_id_salt("model_unit")
+                .icon(theme::combo_icon)
+                .selected_text(now.map_or_else(String::new, |(_, name, _)| named(name)))
+                .show_ui(ui, |ui| {
+                    for (symbol, name, mm) in UNITS {
+                        let label = format!("{} ({symbol})", named(name));
+                        ui.selectable_value(&mut options.unit_mm, mm, label);
+                    }
+                });
+            followed(menu.response)
+                .on_hover_text("OBJ and STL files don't say what unit they are in");
             ui.end_row();
         });
     ui.add_space(4.0);
@@ -669,15 +817,78 @@ fn side_box(ui: &mut egui::Ui, sides: &mut BTreeSet<Side>, side: Side, label: &s
     }
 }
 
-/// The views as they will be: on their sheet, or as they lie in the drawing. Whether there is
-/// anything to bring in.
-fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> bool {
+/// What a side of the model is called in a sentence.
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Top => "the top",
+        Side::Bottom => "the bottom",
+        Side::Left => "the left side",
+        Side::Right => "the right side",
+        Side::Back => "the back",
+        _ => "this side",
+    }
+}
+
+/// The model in 3D and the views as they will be, side by side, and what turns it under them.
+/// Whether there is anything to bring in.
+fn previews(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32, animate: bool) -> bool {
+    let mut ready = false;
+    let mut over = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let size = egui::vec2((ui.available_width() * 0.4).round(), height);
+        // (Its size as it would be in the file's units; none if the views can't be drawn.)
+        let unit = pending.options.unit_mm;
+        let half = pending
+            .views()
+            .as_ref()
+            .map_or(drift_core::DVec3::ZERO, |set| set.size * 0.5 / unit);
+        let subject = Subject {
+            mesh: &pending.mesh,
+            faces: &pending.faces,
+            turn: pending.options.turn,
+            half,
+            lit: pending.over,
+            animate,
+        };
+        let pointed = pending.solid.show(ui, size, &subject);
+        over = pointed.over;
+        let on_sheet;
+        (ready, on_sheet) = preview(ui, pending, height);
+        if pending.over != on_sheet {
+            pending.over = on_sheet;
+            ui.ctx().request_repaint();
+        }
+        if let Some(target) = pointed.over
+            && pointed.clicked
+        {
+            pending.face(&target);
+            ui.ctx().request_repaint();
+        }
+        over = over.or(on_sheet);
+    });
+    let said = match over.map(|target| target.side) {
+        Some(Some(Side::Front)) => "This is the front".to_owned(),
+        Some(Some(side)) => format!("Click to make {} the front", side_name(side)),
+        Some(None) => "Click to make this slanted face the front".to_owned(),
+        None => "Click a face to make it the front".to_owned(),
+    };
+    ui.add_space(4.0);
+    turning(ui, pending, &said, animate);
+    ready
+}
+
+/// The views as they will be: on their sheet, or as they lie in the drawing. A face clicked in
+/// one becomes the front. Whether there is anything to bring in, and what the pointer is over.
+fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool, Option<Target>) {
     let size = egui::vec2(ui.available_width(), height);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // (The keyboard has the buttons for it: a stop here would do nothing.)
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::CLICK);
+    let dark = ui.visuals().dark_mode;
     let ink = ui.visuals().text_color();
     let faint = ui.visuals().weak_text_color();
     let painter = ui.painter_at(rect);
-    let back = if ui.visuals().dark_mode {
+    let back = if dark {
         ui.visuals().extreme_bg_color
     } else {
         ui.visuals().faint_bg_color
@@ -688,30 +899,166 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> bool {
         let middle = egui::Align2::CENTER_CENTER;
         painter.text(rect.center(), middle, text, font, color);
     };
-    match pending.views() {
+    let (ready, clickable) = match pending.views() {
         Ok(set) if set.views.is_empty() => {
             say("Tick a view to draw", faint);
-            return false;
+            (false, false)
         }
-        Ok(_) => {}
+        Ok(set) => (true, set.views.iter().any(|v| !v.side.is_section())),
         Err(e) => {
             say(e, ui.visuals().error_fg_color);
-            return false;
+            (false, false)
+        }
+    };
+    let mut over = None;
+    if ready {
+        let middle = pending
+            .views()
+            .as_ref()
+            .map_or(DVec2::ZERO, |set| set.bounds().center());
+        let shown = if let Some((.., Some(page))) = &pending.page {
+            page.paint(ui, &painter, rect, middle)
+        } else if let Ok(set) = pending.views() {
+            sketch(&painter, rect, set, ink, faint)
+        } else {
+            return (false, None);
+        };
+        #[cfg(test)]
+        {
+            pending.shown = Some(shown);
+        }
+        if let Some(p) = pointed_at(&response).filter(|_| clickable) {
+            let step = 1.0 / (shown.px * f64::from(ui.ctx().pixels_per_point()));
+            over = pending.pointed(shown.found(p), step);
+        }
+        if let Some((target, boxes)) = &over
+            && target.side != Some(Side::Front)
+        {
+            // (On the paper it is on white, whatever the theme.)
+            let paper = matches!(&pending.page, Some((.., Some(page))) if page.paper);
+            let color = theme::accent(dark && !paper).gamma_multiply(0.35);
+            painter.add(highlight(boxes, &shown, color));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                pending.face(target);
+                ui.ctx().request_repaint();
+            }
         }
     }
-    if let Some((.., Some(page))) = &pending.page {
-        page.paint(ui, &painter, rect);
-    } else if let Ok(set) = pending.views() {
-        sketch(&painter, rect, set, ink, faint);
+    // A new drawing comes up out of the paper as the model swings round to it.
+    let shows = pending.solid.unveiled(ui.input(|i| i.time)) as f32;
+    if shows < 1.0 {
+        let paper = matches!(&pending.page, Some((.., Some(page))) if page.paper);
+        let color = if paper { Color32::WHITE } else { back };
+        let page = if paper {
+            page_rect(pending, rect)
+        } else {
+            rect
+        };
+        painter.rect_filled(page, 0.0, color.gamma_multiply(1.0 - shows));
     }
-    true
+    (ready, over.map(|(target, _)| target))
+}
+
+/// Under the preview: what a click there does, and the buttons that turn the front upright and
+/// take turns back.
+fn turning(ui: &mut egui::Ui, pending: &mut PendingModel, said: &str, animate: bool) {
+    let usual = Turn::usual(&pending.name);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 26.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // (From the right, so the last of them comes first.)
+            let turn = pending.options.turn;
+            let reset = ui.add_enabled(
+                turn != usual || pending.solid.is_moved(),
+                egui::Button::new("Reset"),
+            );
+            if followed(reset)
+                .on_hover_text("Turn it back to how the file has it")
+                .clicked()
+            {
+                pending.turn_to(usual);
+                pending.solid.go_home(ui.input(|i| i.time), animate);
+                ui.ctx().request_repaint();
+            }
+            let keys = if cfg!(target_os = "macos") {
+                "⌘Z"
+            } else {
+                "Ctrl+Z"
+            };
+            let undo = ui.add_enabled(!pending.turns.is_empty(), egui::Button::new("Undo"));
+            undo.widget_info(|| {
+                let on = !pending.turns.is_empty();
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, on, "Undo turn")
+            });
+            if followed(undo)
+                .on_hover_text(format!("Take back the last turn ({keys})"))
+                .clicked()
+            {
+                pending.undo_turn();
+            }
+            for (label, glyph, clockwise) in [
+                ("Turn clockwise", Glyph::TurnCw, true),
+                ("Turn counterclockwise", Glyph::TurnCcw, false),
+            ] {
+                let button = icons::button(ui, 26.0, false, label, |p, r, c| {
+                    icons::glyph(p, r, glyph, c);
+                });
+                if followed(button)
+                    .on_hover_text(format!("{label}, a quarter, seen from the front"))
+                    .clicked()
+                {
+                    pending.turn_to(turn.rolled(clockwise));
+                }
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(said).weak()).truncate());
+            });
+        },
+    );
+}
+
+/// The place a face shows, tinted.
+fn highlight(boxes: &[drift_core::Bounds], shown: &Shown, color: Color32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    for b in boxes {
+        let rect = egui::Rect::from_two_pos(shown.place(b.min), shown.place(b.max));
+        mesh.add_colored_rect(rect, color);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// Where the sheet's paper is in the preview.
+fn page_rect(pending: &PendingModel, rect: egui::Rect) -> egui::Rect {
+    match &pending.page {
+        Some((.., Some(page))) => {
+            let (px, size) = (page.px(rect), page.drawing.size);
+            let size = egui::vec2(size.x as f32, size.y as f32) * px;
+            egui::Rect::from_center_size(rect.center(), size)
+        }
+        _ => rect,
+    }
 }
 
 impl Page {
-    fn paint(&self, ui: &egui::Ui, painter: &egui::Painter, rect: egui::Rect) {
+    /// Pixels to a millimetre of it, shown in `rect`.
+    fn px(&self, rect: egui::Rect) -> f32 {
+        let (size, room) = (self.drawing.size, rect.shrink(10.0));
+        (room.width() / size.x as f32).min(room.height() / size.y as f32)
+    }
+
+    /// Paint it, and say where that puts the views, whose middle is `middle`.
+    fn paint(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        middle: DVec2,
+    ) -> Shown {
         let size = self.drawing.size;
-        let room = rect.shrink(10.0);
-        let px = (room.width() / size.x as f32).min(room.height() / size.y as f32);
+        let px = self.px(rect);
         let at = |p: DVec2| {
             let d = p - size * 0.5;
             rect.center() + egui::vec2(d.x as f32, -d.y as f32) * px
@@ -745,19 +1092,32 @@ impl Page {
             let color = ui.visuals().weak_text_color();
             painter.text(below, egui::Align2::CENTER_TOP, name, font, color);
         }
+        Shown {
+            middle,
+            at: at(self.middle),
+            px: f64::from(px) / self.scale,
+        }
     }
 }
 
 /// The views' lines alone, for a model with too many to make its page at each change.
-fn sketch(painter: &egui::Painter, rect: egui::Rect, set: &ViewSet, ink: Color32, faint: Color32) {
+fn sketch(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    set: &ViewSet,
+    ink: Color32,
+    faint: Color32,
+) -> Shown {
     let all = set.bounds();
     let room = rect.shrink(14.0);
     let k = (f64::from(room.width()) / all.size().x.max(1e-9))
         .min(f64::from(room.height()) / all.size().y.max(1e-9));
-    let at = |p: DVec2| {
-        let d = (p - all.center()) * k;
-        rect.center() + egui::vec2(d.x as f32, -d.y as f32)
+    let shown = Shown {
+        middle: all.center(),
+        at: rect.center(),
+        px: k,
     };
+    let at = |p: DVec2| shown.place(p);
     for (shape, kind) in set.views.iter().flat_map(|v| &v.shapes) {
         let points: Vec<egui::Pos2> = match *shape {
             Shape::Line { a, b } => vec![at(a), at(b)],
@@ -797,6 +1157,7 @@ fn sketch(painter: &egui::Painter, rect: egui::Rect, set: &ViewSet, ink: Color32
             }
         }
     }
+    shown
 }
 
 /// Points along an ellipse.

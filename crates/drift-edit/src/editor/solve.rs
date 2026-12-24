@@ -421,10 +421,21 @@ impl Editor {
             .filter(|(id, _)| !self.doc.is_driven(*id))
             .flat_map(|(_, c)| c.entities().collect::<Vec<_>>())
             .collect();
+        // (A relation on a wall's face reaches the centreline it is lowered to, not what the
+        // face is joined to: faces are made again, never solved.)
+        let lowering = self.lowering();
+        let seeds: Vec<EntityId> = seeds
+            .into_iter()
+            .chain(
+                lowering
+                    .iter()
+                    .flat_map(|l| l.of.values().flatten().flat_map(|x| x.entities())),
+            )
+            .collect();
         let reach = std::rc::Rc::new(if seeds.is_empty() {
             HashSet::new()
         } else {
-            drift_solver::connected_with(&self.doc, seeds, self.lowering().as_deref())
+            drift_solver::connected_with(&self.doc, seeds, lowering.as_deref())
         });
         *self.related_reach.borrow_mut() = Some((make_up, reach.clone()));
         reach
@@ -523,14 +534,26 @@ impl Editor {
     /// analysis already finds conflicting is the drawing's, and blocks nothing.
     fn left_a_gap_unmet(&self) -> bool {
         let before = &self.analysis().conflicts;
+        // (A curved wall's face is made again only after the solve: until then its radius is
+        // its centreline's, with its offset.)
+        let faces = drift_geom::walls::lower::centrelines_of(
+            &self.doc,
+            self.doc
+                .constraints()
+                .filter(|(_, c)| matches!(c, Constraint::RadialGap { .. }))
+                .flat_map(|(_, c)| c.entities().collect::<Vec<_>>()),
+        );
+        let radius = |id: EntityId| match faces.get(&id) {
+            Some(&(centre, offset)) => {
+                drift_solver::radius_of(&self.doc, centre).map(|r| r + offset)
+            }
+            None => drift_solver::radius_of(&self.doc, id),
+        };
         self.doc.constraints().any(|(id, c)| match *c {
             Constraint::RadialGap { a, b, value }
                 if !self.doc.is_driven(id) && !before.contains(&id) =>
             {
-                match (
-                    drift_solver::radius_of(&self.doc, a),
-                    drift_solver::radius_of(&self.doc, b),
-                ) {
+                match (radius(a), radius(b)) {
                     (Some(ra), Some(rb)) => {
                         let extent = crate::labels::center_of(&self.doc, a)
                             .map_or(0.0, |c| c.abs().max_element())

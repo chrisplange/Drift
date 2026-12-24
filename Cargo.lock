@@ -1291,6 +1291,7 @@ dependencies = [
  "log",
  "memory-stats",
  "pollster 1.0.1",
+ "raw-window-handle",
  "rfd",
  "wasm-bindgen",
  "wasm-bindgen-futures",

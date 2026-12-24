@@ -28,6 +28,10 @@ const WINDOWS: &[&str] = &[
     "Preferences",
 ];
 
+/// How long the system's file picker is open before the drawing says it is waiting for it, in
+/// seconds: longer than one normally takes to appear.
+const PICKER_NOTICE_S: f64 = 2.0;
+
 /// Put the window with the title `id` in front of the others (it may be open behind one).
 pub(crate) fn bring_to_front(ctx: &egui::Context, id: &str) {
     ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new(id)));
@@ -212,10 +216,23 @@ impl DriftApp {
     }
 
     /// While the system's file picker is open, the drawing waits for it: its answer opens a
-    /// file over the document or saves it, so nothing may change underneath. (The picker has
-    /// no parent window, so it can end up behind Drift's.)
-    fn picker_notice(&self, ctx: &egui::Context) {
+    /// file over the document or saves it, so nothing may change underneath. Input stops at
+    /// once, but the notice saying so waits [`PICKER_NOTICE_S`]: shown straight away, it would
+    /// flash up before every picker and make opening one feel slow.
+    fn picker_notice(&mut self, ctx: &egui::Context) {
         if !self.files.picker_open() {
+            self.picker_since = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let left = PICKER_NOTICE_S - (now - *self.picker_since.get_or_insert(now));
+        if left > 0.0 {
+            egui::Modal::new(egui::Id::new("file picker"))
+                .backdrop_color(egui::Color32::TRANSPARENT)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |_| {});
+            ctx.set_cursor_icon(egui::CursorIcon::Progress);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
             return;
         }
         egui::Modal::new(egui::Id::new("file picker"))

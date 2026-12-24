@@ -636,8 +636,35 @@ impl DriftApp {
     /// Files the system asked Drift to open while it runs (see [`crate::queue_open`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_queued(&mut self) {
-        let queued = std::mem::take(&mut *OPEN_QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
-        self.open_requested(queued);
+        self.open_waiting(&OPEN_QUEUE);
+    }
+
+    /// Open the files in `queue`, one at a time, for as long as one can be taken: the rest
+    /// wait there. (On Windows not for long: see [`crate::hand_off`].)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_waiting(&mut self, queue: &std::sync::Mutex<Vec<FilePath>>) {
+        while self.may_take_file() {
+            let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
+            if waiting.is_empty() {
+                return;
+            }
+            let path = waiting.remove(0);
+            drop(waiting);
+            self.open_requested(vec![path]);
+        }
+    }
+
+    /// Whether a file the system asks for can be opened now. Not under a question, which is
+    /// about the drawing in front (another one coming to the front would be answered for it),
+    /// nor while a file is being picked or read for something, or saved before closing; and
+    /// not in a window that is closing, which would take it along.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn may_take_file(&self) -> bool {
+        !self.quit_confirmed
+            && !self.modal_open()
+            && self.after_save.is_none()
+            && self.picking.is_none()
+            && self.import_as.is_none()
     }
 
     /// The drawing in front is a new one nothing has been done to yet: the next drawing
@@ -665,10 +692,14 @@ impl DriftApp {
     }
 
     /// Open files the system asked for, each in a tab of its own (one that is open already
-    /// comes to the front instead).
+    /// comes to the front instead). One left with unsaved changes by a window that has gone
+    /// opens with them, as it does in a window started for it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_requested(&mut self, paths: Vec<FilePath>) {
         for path in paths {
+            if self.tab_with_file(&path).is_none() && self.open_left_of(&path) {
+                continue;
+            }
             self.open_file(path);
         }
     }

@@ -899,6 +899,94 @@ fn smoke_files_files_handed_over_open_in_tabs() {
     let _ = std::fs::remove_dir_all(first.parent().unwrap());
 }
 
+/// A file handed over while a drawing's unsaved changes are asked about waits for the answer:
+/// in front, it would be the one the question names, and "Don't save" would close the other.
+#[test]
+fn smoke_files_a_file_handed_over_waits_for_an_answer() {
+    let Some(mut h) = harness() else { return };
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    let file = temp_file("handed-waits", "Handed.drift", text.as_bytes());
+    let queue = std::sync::Mutex::new(vec![file.clone()]);
+    let _ = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
+    let id = h.state().drawing.id;
+    h.state_mut().request(crate::Pending::Close(id));
+    h.run_steps(2);
+    h.state_mut().open_waiting(&queue);
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.id, id, "the drawing asked about stays");
+    assert_eq!(queue.lock().unwrap().len(), 1);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    h.state_mut().open_waiting(&queue);
+    h.run_steps(3);
+    let app = h.state();
+    assert!(queue.lock().unwrap().is_empty());
+    assert_eq!(app.drawing_count(), 2);
+    assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Files handed over aren't taken for the answer to a file picker, nor by a window that is
+/// closing; and of two to import, the second waits until the first is answered.
+#[test]
+fn smoke_files_files_handed_over_wait_their_turn() {
+    let Some(mut h) = harness() else { return };
+    let queue = std::sync::Mutex::new(vec!["a.dxf".into(), "b.dxf".into()]);
+    let left = || queue.lock().unwrap().len();
+    let app = h.state_mut();
+    let picker = app.files.picker();
+    app.open_waiting(&queue);
+    assert_eq!(left(), 2, "a picker is open");
+    drop(picker);
+    app.pick_file(crate::app::document::Picking::Logo);
+    app.open_waiting(&queue);
+    assert_eq!(left(), 2, "the file picked is on its way");
+    app.picking = None;
+    app.quit_confirmed = true;
+    app.open_waiting(&queue);
+    assert_eq!(left(), 2, "closing");
+    app.quit_confirmed = false;
+    app.open_waiting(&queue);
+    assert_eq!(left(), 1);
+    assert_eq!(app.dropped.take(), Some("a.dxf".into()));
+    app.open_waiting(&queue);
+    assert_eq!(app.dropped.take(), Some("b.dxf".into()));
+}
+
+/// A file handed over that a window which has gone left with unsaved changes opens with
+/// them, whether they were offered here or not, and is offered no more.
+#[test]
+fn smoke_files_a_file_handed_over_opens_as_it_was_left() {
+    let dir = scratch_dir("smoke-handed-left");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(
+        &sessions,
+        &[("Plan.drift", Some(&file)), ("Other.drift", None)],
+    );
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions.clone());
+    h.state_mut().restore_session(&MemoryStorage::default());
+    assert_eq!(h.state().drawing.file.name, "Other.drift");
+    assert_eq!(h.state().session_files.left_behind.len(), 1);
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+    assert!(app.is_dirty(), "with its unsaved changes");
+    assert!(!app.drawing.editor.doc.is_empty());
+    assert!(app.session_files.left_behind.is_empty());
+    // Again: it is open, and comes to the front as it is.
+    app.open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert_eq!(h.state().drawing_count(), 2);
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Opening drawing B forgets what was picked, typed and shown of drawing A: ids in A name
 /// other things (or nothing) in B.
 #[test]

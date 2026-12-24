@@ -10,9 +10,9 @@
 //! gets the file.
 //!
 //! The one line asked is `{"protocol": "drift-open-1", "token": "…", "open": "C:\\a.drift"}`,
-//! and the answer `{"ok": true}` once Drift has taken the file to open. Exactly one of the two
-//! opens it: a Drift that doesn't take it in time (closing, or stuck) has it taken back, and
-//! the new one opens its own window.
+//! and the answer `{"ok": true}` once Drift has taken the file to open. A Drift that doesn't
+//! take it in time (closing, stuck, or with a question on the screen that isn't answered) has
+//! it taken off its queue again, and the new one opens it in a window of its own.
 //!
 //! Several files opened at once start as many Drifts together. They take turns
 //! ([`take_turn`]), so with none running yet the first becomes the window the others find.
@@ -99,7 +99,7 @@ fn send_in(dir: &Path, path: &Path) -> bool {
     let Ok(path) = std::path::absolute(path) else {
         return false;
     };
-    let Some(path) = path.to_str() else {
+    let Some(path) = path.to_str().filter(|_| path.is_file()) else {
         return false;
     };
     running(dir)
@@ -159,7 +159,7 @@ fn ask(port: u16, token: &str, path: &str) -> std::io::Result<bool> {
 struct Listener {
     file: PathBuf,
     /// Held (locked) for as long as it listens.
-    _lock: File,
+    lock: Option<File>,
     port: u16,
     token: String,
     stop: Arc<AtomicBool>,
@@ -189,7 +189,12 @@ pub fn stop() {
 fn take(path: PathBuf) -> bool {
     HANDED.store(true, Ordering::Relaxed);
     crate::queue_open(path.clone());
-    taken(&OPEN_QUEUE, &path, TAKE)
+    let taken = taken(&OPEN_QUEUE, &path, TAKE);
+    if !taken {
+        // (A window that was stuck doesn't come up later, over the one that opened it.)
+        HANDED.store(false, Ordering::Relaxed);
+    }
+    taken
 }
 
 /// Whether `path` leaves `queue` in time; if not, it is taken off it.
@@ -239,7 +244,7 @@ impl Listener {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let this = Self {
             file: dir.join(format!("{name}.json")),
-            _lock: lock,
+            lock: Some(lock),
             port: listener.local_addr()?.port(),
             token: random_token(),
             stop: Arc::default(),
@@ -279,6 +284,8 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.file);
+        drop(self.lock.take());
+        let _ = std::fs::remove_file(self.file.with_extension("lock"));
         self.stop.store(true, Ordering::Relaxed);
         // (Wakes the thread from its wait for a connection, to see that.)
         let at = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
@@ -297,7 +304,7 @@ fn answer(stream: TcpStream, token: &str, take: &impl Fn(PathBuf) -> bool) -> st
         && asked["open"]
             .as_str()
             .map(PathBuf::from)
-            .is_some_and(|p| p.is_absolute() && p.is_file() && take(p));
+            .is_some_and(|p| p.is_absolute() && take(p));
     writeln!(writer, "{}", json!({ "ok": ok }))
 }
 
@@ -316,11 +323,12 @@ mod tests {
         (dir.join("open"), file)
     }
 
-    fn json_files(dir: &Path) -> usize {
+    /// The files of listening Drifts in `dir`: two each.
+    fn listening(dir: &Path) -> usize {
         std::fs::read_dir(dir)
             .unwrap()
             .flatten()
-            .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
+            .filter(|f| f.file_name().to_string_lossy().starts_with("drift-"))
             .count()
     }
 
@@ -335,7 +343,7 @@ mod tests {
         assert!(!send_in(&dir, &file.with_file_name("gone.drift")));
         assert!(files.try_recv().is_err(), "a file that isn't there");
         drop(l);
-        assert_eq!(json_files(&dir), 0);
+        assert_eq!(listening(&dir), 0);
         assert!(!send_in(&dir, &file));
     }
 
@@ -367,7 +375,7 @@ mod tests {
         std::fs::write(dir.join("drift-0.json"), left.to_string()).unwrap();
         assert!(send_in(&dir, &file));
         assert_eq!(files.try_recv().unwrap(), file);
-        assert_eq!(json_files(&dir), 1);
+        assert_eq!(listening(&dir), 2);
     }
 
     #[test]
@@ -375,12 +383,19 @@ mod tests {
         let (dir, _) = folder("turns");
         let first = turn_in(&dir, Duration::ZERO).unwrap();
         assert!(turn_in(&dir, Duration::from_millis(50)).is_none());
+        let (got, turns) = mpsc::channel();
         let next = {
             let dir = dir.clone();
-            std::thread::spawn(move || turn_in(&dir, Duration::from_secs(20)).is_some())
+            std::thread::spawn(move || {
+                let turn = turn_in(&dir, Duration::from_secs(20));
+                got.send(turn.is_some()).unwrap();
+            })
         };
+        let early = turns.recv_timeout(Duration::from_millis(200));
+        assert!(early.is_err(), "it waits while the first has its turn");
         drop(first);
-        assert!(next.join().unwrap());
+        assert!(turns.recv().unwrap());
+        next.join().unwrap();
     }
 
     /// A file the window doesn't come to in time is off the queue: it won't open twice.

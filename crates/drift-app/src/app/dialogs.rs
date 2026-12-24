@@ -35,7 +35,7 @@ pub(crate) fn bring_to_front(ctx: &egui::Context, id: &str) {
 
 impl DriftApp {
     /// A modal prompt is up (it takes the keyboard and closes itself on Esc).
-    fn modal_open(&self) -> bool {
+    pub(crate) fn modal_open(&self) -> bool {
         self.pending.is_some()
             || self.drawing.editor.out.pending_driven.is_some()
             || self.drawing.swap_prompt.is_some()

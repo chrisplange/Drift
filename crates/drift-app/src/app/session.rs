@@ -110,6 +110,24 @@ fn try_lock(file: &Path) -> Option<File> {
     Some(lock)
 }
 
+/// The newest session in `dir` with unsaved changes to the file at `path` that no running
+/// window holds.
+fn left_of(dir: &Path, path: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|f| f.path())
+        .filter(|f| f.extension().is_some_and(|e| e == "session"))
+        .filter_map(|f| {
+            let _lock = try_lock(&f)?;
+            let kept = read(&f)?;
+            let of_it = kept.dirty && kept.path.as_deref().is_some_and(|p| same_file(p, path));
+            of_it.then_some((kept.at, f))
+        })
+        .max()
+        .map(|(_, f)| f)
+}
+
 /// Read a kept session, or the copy before it when it can't be read.
 pub(crate) fn read(session: &Path) -> Option<Kept> {
     let parse = |path: &Path| -> Option<Kept> {
@@ -698,19 +716,7 @@ impl crate::DriftApp {
         let offered = std::mem::take(&mut self.session_files.left_behind);
         let mut opened = 0;
         for (file, _) in &offered {
-            let Some((slot, kept)) = Slot::take_over(file) else {
-                continue;
-            };
-            let path = kept.path.map(|p| p.to_string_lossy().into_owned());
-            let dir = drift_platform::crash::data_dir();
-            match self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir, true) {
-                Ok(()) => {
-                    self.session_files.attach(self.drawing.id, slot);
-                    opened += 1;
-                }
-                Err(true) => self.session_files.hold(slot),
-                Err(false) => slot.close(),
-            }
+            opened += usize::from(self.open_left(file));
         }
         if opened > 0 && self.unrestored.is_none() {
             self.status_next = Some(if opened == 1 {
@@ -719,6 +725,46 @@ impl crate::DriftApp {
                 format!("Opened {opened} drawings as they were left")
             });
         }
+    }
+
+    /// Open the session left behind at `file` in a tab, and go on with it. Whether it opened.
+    fn open_left(&mut self, file: &Path) -> bool {
+        let Some((slot, kept)) = Slot::take_over(file) else {
+            return false;
+        };
+        let path = kept.path.map(|p| p.to_string_lossy().into_owned());
+        let dir = drift_platform::crash::data_dir();
+        match self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir, true) {
+            Ok(()) => {
+                self.session_files.attach(self.drawing.id, slot);
+                return true;
+            }
+            Err(true) => self.session_files.hold(slot),
+            Err(false) => slot.close(),
+        }
+        false
+    }
+
+    /// Open the drawing of the file at `path` as a window that has gone left it, with its
+    /// unsaved changes. False if none was left so: the file is to be opened.
+    pub(crate) fn open_left_of(&mut self, path: &Path) -> bool {
+        let Some(file) = self
+            .session_files
+            .dir
+            .as_deref()
+            .and_then(|dir| left_of(dir, path))
+        else {
+            return false;
+        };
+        let opened = self.open_left(&file);
+        if opened {
+            self.session_files.left_behind.retain(|(f, _)| *f != file);
+            self.status_next = Some(format!(
+                "Opened {} with the unsaved changes it was left with",
+                self.drawing.file.name
+            ));
+        }
+        opened
     }
 
     /// The window offering the sessions left behind with unsaved changes: to open each in a

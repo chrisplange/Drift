@@ -68,50 +68,68 @@ impl Mesh {
     /// With vertices at the same place made one, and triangles without area on them dropped.
     pub(super) fn welded(&self) -> Mesh {
         let (lo, _) = self.bounds();
-        let tol = (self.diagonal() * WELD).max(f64::MIN_POSITIVE);
-        let cell = |v: DVec3| ((v - lo) / (tol * 2.0)).floor();
-        let key = |c: DVec3| [c.x as i64, c.y as i64, c.z as i64];
-        let mut cells: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
-        let mut vertices: Vec<DVec3> = Vec::new();
+        let mut joiner = Joiner::new(lo, self.diagonal() * WELD);
         let mut to: Vec<Option<u32>> = vec![None; self.vertices.len()];
         let mut triangles = Vec::with_capacity(self.triangles.len());
         for t in &self.triangles {
             let t = t.map(|i| {
                 let i = i as usize;
-                if let Some(at) = to[i] {
-                    return at;
-                }
-                let v = self.vertices[i];
-                let c = cell(v);
-                let near = (0..27).find_map(|n| {
-                    let step = DVec3::new(
-                        f64::from(n % 3 - 1),
-                        f64::from(n / 3 % 3 - 1),
-                        f64::from(n / 9 - 1),
-                    );
-                    cells
-                        .get(&key(c + step))?
-                        .iter()
-                        .copied()
-                        .find(|k| vertices[*k as usize].distance(v) <= tol)
-                });
-                let at = near.unwrap_or_else(|| {
-                    vertices.push(v);
-                    let at = (vertices.len() - 1) as u32;
-                    cells.entry(key(c)).or_default().push(at);
-                    at
-                });
-                to[i] = Some(at);
-                at
+                *to[i].get_or_insert_with(|| joiner.join(self.vertices[i]))
             });
             if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
                 triangles.push(t);
             }
         }
         Mesh {
-            vertices,
+            vertices: joiner.points,
             triangles,
         }
+    }
+}
+
+/// Makes points at the same place one.
+pub(super) struct Joiner {
+    /// How far apart points at the same place may be.
+    tol: f64,
+    lo: DVec3,
+    cells: HashMap<[i64; 3], Vec<u32>>,
+    /// The points there are, in the order they came.
+    pub points: Vec<DVec3>,
+}
+
+impl Joiner {
+    /// For points from `lo` up: those within `tol` of one there already are taken for it.
+    pub fn new(lo: DVec3, tol: f64) -> Self {
+        Self {
+            tol: tol.max(f64::MIN_POSITIVE),
+            lo,
+            cells: HashMap::new(),
+            points: Vec::new(),
+        }
+    }
+
+    /// Which point `v` is: one there already, or a new one.
+    pub fn join(&mut self, v: DVec3) -> u32 {
+        let c = ((v - self.lo) / (self.tol * 2.0)).floor();
+        let key = |c: DVec3| [c.x as i64, c.y as i64, c.z as i64];
+        let near = (0..27).find_map(|n| {
+            let step = DVec3::new(
+                f64::from(n % 3 - 1),
+                f64::from(n / 3 % 3 - 1),
+                f64::from(n / 9 - 1),
+            );
+            self.cells
+                .get(&key(c + step))?
+                .iter()
+                .copied()
+                .find(|k| self.points[*k as usize].distance(v) <= self.tol)
+        });
+        near.unwrap_or_else(|| {
+            self.points.push(v);
+            let at = (self.points.len() - 1) as u32;
+            self.cells.entry(key(c)).or_default().push(at);
+            at
+        })
     }
 }
 

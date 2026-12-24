@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use drift_core::{DVec2, DVec3, Shape};
 
 use super::arcs::{Circle, runs, start_at_arc_end, start_at_corner};
+use super::edges::{circled, sharp};
 use super::lines::{Ellipse, Ink, Linework, joined, less};
 use super::mesh::Mesh;
 
@@ -215,112 +216,35 @@ fn edges(
     size: f64,
     section: Option<&Section>,
 ) -> (Vec<Edge>, Vec<Circle>) {
-    // Each edge's faces, and whether the face runs along it from the lower vertex. (Ordered,
-    // so the same model always makes the same drawing.)
-    let mut faces: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
-    for (i, t) in mesh.triangles.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            faces
-                .entry((a.min(b), a.max(b)))
-                .or_default()
-                .push((i, a < b));
+    let side = |n: DVec3| {
+        let d = n.dot(camera.toward);
+        if d > 1e-6 {
+            1
+        } else if d < -1e-6 {
+            -1
+        } else {
+            0
         }
-    }
-    let mut sharp = Vec::new();
+    };
     let mut round = Vec::new();
-    for (&(a, b), faces) in &faces {
-        match faces[..] {
-            [(f, fwd), (g, gwd)] => {
-                let n = normals[f];
-                // (Faces wound opposite ways, as sloppy files have them.)
-                let m = if fwd == gwd { -normals[g] } else { normals[g] };
-                if n.dot(m) < CREASE {
-                    sharp.push((a, b));
-                } else {
-                    let side = |n: DVec3| {
-                        let d = n.dot(camera.toward);
-                        if d > 1e-6 {
-                            1
-                        } else if d < -1e-6 {
-                            -1
-                        } else {
-                            0
-                        }
-                    };
-                    if side(n) != side(m) {
-                        round.push(Edge {
-                            a,
-                            b,
-                            round: Some([n, m]),
-                            circle: None,
-                        });
-                    }
-                }
+    let sharp = sharp(
+        mesh,
+        normals,
+        // The cut's own outline is drawn as such.
+        |a, b| section.is_some_and(|s| s.on_cut(a) && s.on_cut(b)),
+        |a, b, [n, m]| {
+            if side(n) != side(m) {
+                round.push(Edge {
+                    a,
+                    b,
+                    round: Some([n, m]),
+                    circle: None,
+                });
             }
-            // The cut's own outline is drawn as such.
-            [_] if section.is_some_and(|s| s.on_cut(a) && s.on_cut(b)) => {}
-            _ => sharp.push((a, b)),
-        }
-    }
-    let (mut edges, circles) = circled(mesh, &sharp, size);
-    edges.extend(round);
-    (edges, circles)
-}
-
-/// The sharp edges, with the circles that runs of them go round.
-fn circled(mesh: &Mesh, sharp: &[(u32, u32)], size: f64) -> (Vec<Edge>, Vec<Circle>) {
-    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (i, (a, b)) in sharp.iter().enumerate() {
-        at.entry(*a).or_default().push(i);
-        at.entry(*b).or_default().push(i);
-    }
-    let mut circle_of: Vec<Option<usize>> = vec![None; sharp.len()];
-    let mut circles = Vec::new();
-    let mut used = vec![false; sharp.len()];
-    // From where chains end first, then what is left: closed ones.
-    let ends = (0..sharp.len()).flat_map(|i| [(i, sharp[i].0), (i, sharp[i].1)]);
-    let ends = ends.filter(|(_, v)| at.get(v).is_some_and(|e| e.len() != 2));
-    let rest = (0..sharp.len()).map(|i| (i, sharp[i].0));
-    for (first, from) in ends.chain(rest) {
-        if used[first] {
-            continue;
-        }
-        let mut chain = Vec::new();
-        let mut points = vec![from];
-        let (mut e, mut v) = (first, from);
-        loop {
-            used[e] = true;
-            chain.push(e);
-            v = if sharp[e].0 == v {
-                sharp[e].1
-            } else {
-                sharp[e].0
-            };
-            points.push(v);
-            match at.get(&v).map(Vec::as_slice) {
-                Some([a, b]) => e = if *a == e { *b } else { *a },
-                _ => break,
-            }
-            if used[e] {
-                break;
-            }
-        }
-        let closed = points.len() > 3 && points.first() == points.last();
-        let mut points: Vec<DVec3> = points.iter().map(|i| mesh.vertices[*i as usize]).collect();
-        if closed {
-            let start = start_at_arc_end(&mut points, size);
-            let edges = chain.len();
-            chain.rotate_left(start % edges);
-        }
-        for run in runs(&points, size) {
-            circles.push(run.circle);
-            for e in &chain[run.first..run.first + run.edges] {
-                circle_of[*e] = Some(circles.len() - 1);
-            }
-        }
-    }
-    let edges = sharp
+        },
+    );
+    let (circle_of, circles) = circled(&mesh.vertices, &sharp, size);
+    let mut edges: Vec<Edge> = sharp
         .iter()
         .zip(circle_of)
         .map(|((a, b), circle)| Edge {
@@ -330,6 +254,7 @@ fn circled(mesh: &Mesh, sharp: &[(u32, u32)], size: f64) -> (Vec<Edge>, Vec<Circ
             circle,
         })
         .collect();
+    edges.extend(round);
     (edges, circles)
 }
 

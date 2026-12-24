@@ -421,6 +421,7 @@ mod tests {
             caption: Default::default(),
             referenced_on: Vec::new(),
             detail: None,
+            own: false,
         }
     }
 

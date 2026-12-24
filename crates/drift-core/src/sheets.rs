@@ -1,6 +1,7 @@
 //! Sheets: a paper size and a drawing scale, a view of the sketch, a title block and a
 //! revision table.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -542,7 +543,7 @@ pub fn same_scale(a: f64, b: f64) -> bool {
 
 /// A view of the model: a named crop rectangle in model space, at a scale. It is drawn on
 /// the canvas and placed on sheets (several, if need be); reframing it changes every sheet
-/// it is on.
+/// it is on, but where a placement has a [`Framing`] of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     /// Its title (`Plan`, `Detail A`), written under it on a sheet; may be empty.
@@ -659,7 +660,8 @@ impl View {
 }
 
 /// A view placed on a sheet (a viewport): which view, where its middle is on the paper, and
-/// how it is labelled there. Its size on the paper is the view's crop at the view's scale.
+/// how it is labelled there. Its size on the paper is the view's crop at the view's scale, or
+/// its own ([`Self::framing`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Viewport {
     pub view: ViewId,
@@ -682,6 +684,59 @@ pub struct Viewport {
     pub number: Option<String>,
     /// How its title is set up, where it has one.
     pub caption: Caption,
+    /// Its own crop and scale, where they aren't the view's.
+    pub framing: Option<Framing>,
+}
+
+/// A placement's own crop and scale, and the switches that go by its scale. The rest of what
+/// it shows is the view's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Framing {
+    /// 1 : `scale`.
+    pub scale: f64,
+    /// The middle of the crop (world mm).
+    pub center: DVec2,
+    /// The crop's size (world mm).
+    pub size: DVec2,
+    pub dimensions: bool,
+    pub notes: bool,
+}
+
+impl Framing {
+    /// Whether a frame can be drawn by it.
+    pub fn holds(&self) -> bool {
+        self.scale.is_finite()
+            && self.scale > 0.0
+            && self.center.is_finite()
+            && self.size.is_finite()
+            && self.size.min_element() > 0.0
+    }
+
+    /// With its switches as a new view's are at its scale (see [`View::annotated_for`]).
+    #[must_use]
+    pub(crate) fn annotated_for(mut self, drawing_scale: f64) -> Self {
+        let on = same_scale(self.scale, drawing_scale);
+        (self.dimensions, self.notes) = (on, on);
+        self
+    }
+
+    /// Whether its switches weren't set by hand (see [`View::has_default_switches`]).
+    pub(crate) fn has_default_switches(&self, drawing_scale: f64) -> bool {
+        *self == self.annotated_for(drawing_scale)
+    }
+
+    /// What takes `was`'s place, as [`Document::set_view`](crate::Document::set_view) has it
+    /// for a view: a new scale brings the switches along while they aren't set by hand.
+    pub(crate) fn after(self, was: &Self, drawing_scale: f64) -> Self {
+        if !same_scale(was.scale, self.scale)
+            && was.has_default_switches(drawing_scale)
+            && (self.dimensions, self.notes) == (was.dimensions, was.notes)
+        {
+            self.annotated_for(drawing_scale)
+        } else {
+            self
+        }
+    }
 }
 
 /// How a placed view's title is set up; as it is by default, a title is under the frame's
@@ -713,7 +768,19 @@ impl Viewport {
             id: None,
             number: None,
             caption: Caption::default(),
+            framing: None,
         }
+    }
+
+    /// `view`, which it shows, as it shows it: in its own crop and scale if it has them.
+    pub fn framed<'a>(&self, view: &'a View) -> Cow<'a, View> {
+        let Some(f) = &self.framing else {
+            return Cow::Borrowed(view);
+        };
+        let mut view = view.clone();
+        (view.scale, view.center, view.size) = (f.scale, f.center, f.size);
+        (view.dimensions, view.notes) = (f.dimensions, f.notes);
+        Cow::Owned(view.settled())
     }
 }
 
@@ -798,10 +865,14 @@ pub struct PlacedView {
     pub referenced_on: Vec<String>,
     /// Set for a detail view.
     pub detail: Option<Detail>,
+    /// Whether its crop, scale, `dimensions` and `notes` are this placement's own, rather
+    /// than the view's (see [`Viewport::framing`]).
+    pub own: bool,
 }
 
 impl PlacedView {
     pub fn new(id: ViewId, view: &View, port: &Viewport) -> Self {
+        let view = port.framed(view);
         Self {
             id,
             name: view.name.clone(),
@@ -825,6 +896,16 @@ impl PlacedView {
             caption: port.caption.clone(),
             referenced_on: Vec::new(),
             detail: view.detail.clone(),
+            own: port.framing.is_some(),
+        }
+    }
+
+    /// Its crop in world mm.
+    pub fn crop(&self) -> Bounds {
+        let half = self.frame.size * self.scale * 0.5;
+        Bounds {
+            min: self.center - half,
+            max: self.center + half,
         }
     }
 
@@ -845,14 +926,27 @@ impl PlacedView {
         self.center + (paper - self.frame.at) * self.scale
     }
 
-    /// `view` and `port` changed to match this.
+    /// `view` and `port` changed to match this. With a crop and scale of its own, the view's
+    /// stay as they are; and so they do as it lets go of its own, to go by them again.
     pub fn apply(&self, view: &mut View, port: &mut Viewport) {
         view.name.clone_from(&self.name);
-        view.scale = self.scale;
-        view.center = self.center;
-        view.size = self.frame.size * self.scale;
-        view.dimensions = self.dimensions;
-        view.notes = self.notes;
+        let size = self.frame.size * self.scale;
+        let had = port.framing.take().is_some();
+        if self.own {
+            port.framing = Some(Framing {
+                scale: self.scale,
+                center: self.center,
+                size,
+                dimensions: self.dimensions,
+                notes: self.notes,
+            });
+        } else if !had {
+            view.scale = self.scale;
+            view.center = self.center;
+            view.size = size;
+            view.dimensions = self.dimensions;
+            view.notes = self.notes;
+        }
         view.construction = self.construction;
         view.hidden_layers.clone_from(&self.hidden_layers);
         view.layer_looks.clone_from(&self.layer_looks);

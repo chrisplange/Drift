@@ -214,7 +214,7 @@ impl Editor {
             .views
             .iter()
             .filter_map(|CopiedPort(p)| {
-                let half = self.doc.view(p.view)?.paper_size() * 0.5;
+                let half = self.doc.framed(p)?.paper_size() * 0.5;
                 Some(Bounds {
                     min: p.at - half,
                     max: p.at + half,
@@ -352,7 +352,7 @@ impl Editor {
                             Some((i, p)) => {
                                 // (With its view copied too it is on the same of the model.)
                                 if !views.contains(&i) {
-                                    let scale = doc.view(p.view)?.scale;
+                                    let scale = doc.framed(p)?.scale;
                                     c.ring.iter_mut().for_each(|q| *q += by * scale);
                                 }
                                 c.port = Some(p.id?);

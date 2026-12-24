@@ -1569,6 +1569,8 @@ fn a_view_at_another_scale_offers_to_bring_the_models_annotations_onto_the_sheet
     );
     assert!(h.query_by_label("Move onto sheet").is_none());
     let before = depth(&h);
+    h.get_by_label("Bring onto sheet").scroll_to_me();
+    h.run();
     h.get_by_label("Bring onto sheet").click();
     h.run();
     h.run();

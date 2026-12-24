@@ -2221,7 +2221,7 @@ impl DriftApp {
                         .iter()
                         .enumerate()
                         .filter_map(|(i, port)| {
-                            let v = doc.view(port.view)?;
+                            let v = doc.framed(port)?;
                             let scale = scale_label(v.scale, self.imperial());
                             Some((i, port.view, v.title().to_owned(), scale))
                         })
@@ -2525,10 +2525,8 @@ impl DriftApp {
         let id = on?;
         let sheet = doc.sheet(id)?;
         let index = self.current_view(sheet);
-        if sheet.viewports.get(index)?.view != view {
-            return None;
-        }
-        let size = doc.view(view)?.paper_size();
+        let port = sheet.viewports.get(index).filter(|p| p.view == view)?;
+        let size = doc.framed(port)?.paper_size();
         let placed = doc.placed_views(sheet);
         // (Its title is set up as this one's is.)
         let title = crate::app::sheet_editor::copied_title(sheet, &placed, index);
@@ -2606,6 +2604,8 @@ impl DriftApp {
         port.view = view;
         // (A title of its own said what the view before was.)
         port.caption.text.clear();
+        // (And a crop of its own was of what that showed.)
+        port.framing = None;
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
         self.drawing.editor.commit("Change view");
@@ -2696,7 +2696,7 @@ impl DriftApp {
     /// [`Self::view_drawn_box`]) with [`FIT_MARGIN`] around: the drawing stays where it is
     /// on the paper, at its scale, and each side of the frame closes in on it. No side ever
     /// moves out, so nothing the crop cuts off comes back and the view never grows over its
-    /// neighbours. The crop is the view's, so every sheet showing it follows, as when a
+    /// neighbours. The crop is the view's (or the placement's own), so every sheet showing it follows, as when a
     /// handle is dragged. One undo step.
     pub(crate) fn fit_frame_to_drawing(
         &mut self,
@@ -4387,7 +4387,7 @@ impl DriftApp {
             return;
         };
         let view = port.view;
-        let by = doc.view(view).map_or(DVec2::ZERO, |v| {
+        let by = doc.framed(port).map_or(DVec2::ZERO, |v| {
             let area = drift_draft::sheet::drawing_area(target);
             let half = v.paper_size().min(area.size()) * 0.5;
             port.at.max(area.min + half).min(area.max - half) - port.at
@@ -4875,35 +4875,8 @@ impl DriftApp {
             );
             typing |= view_name_row(ui, &mut view.name);
             typing |= self.detail_label_row(ui, &mut view);
-            theme::row(ui, "Scale", |ui| {
-                self.scale_menu(ui, "sheet_scale", &mut view.scale);
-            });
-            // A new scale keeps the crop in the model: the frame on the paper grows or shrinks.
-            if view.scale != original.scale {
-                view.frame.size = original.frame.size * original.scale / view.scale;
-            }
-            // Its crop's size in the model, typed: the frame grows or shrinks about its middle.
-            // It stops at the drawing area's edge, as a dragged handle does (a view put
-            // outside the border on purpose, at the paper's edge).
-            let units = self.drawing.editor.doc.units();
-            let mut crop = view.frame.size * view.scale;
-            let least = MIN_FRAME * view.scale;
-            let most = typed_room(sheet, original.frame) * 2.0 * view.scale;
-            if view.is_round() {
-                let tip = "How wide a circle of the model this detail shows";
-                let most = most.min_element();
-                if model_size_row(ui, "Diameter", &mut crop.x, (least, most), units, tip) {
-                    view.frame.size = DVec2::splat(crop.x / view.scale);
-                    typing = true;
-                }
-            } else {
-                let tip = "How much of the model its crop takes in";
-                let wide = model_size_row(ui, "Width", &mut crop.x, (least, most.x), units, tip);
-                let high = model_size_row(ui, "Height", &mut crop.y, (least, most.y), units, tip);
-                if wide || high {
-                    view.frame.size = crop / view.scale;
-                    typing = true;
-                }
+            if !original.own {
+                typing |= self.view_crop_rows(ui, sheet, original, &mut view);
             }
             // What the view draws, in two even columns.
             theme::row(ui, "Shows", |ui| {
@@ -4911,11 +4884,10 @@ impl DriftApp {
                     .num_columns(2)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        crate::theme::checkbox(ui, &mut view.dimensions, "Dimensions")
-                            .on_hover_text("Dimensions and ordinates, in this view");
-                        crate::theme::checkbox(ui, &mut view.notes, "Notes")
-                            .on_hover_text("Notes and callouts, in this view");
-                        ui.end_row();
+                        // (With a scale of its own, a placement has its own of these two.)
+                        if !original.own {
+                            annotation_switches(ui, &mut view);
+                        }
                         crate::theme::checkbox(ui, &mut view.construction, "Construction")
                             .on_hover_text(CONSTRUCTION_TIP);
                         crate::theme::checkbox(ui, &mut view.fills, "Fills")
@@ -4943,7 +4915,22 @@ impl DriftApp {
             }
             // How this sheet shows it.
             theme::section(ui, "On this sheet");
-            self.placed_view_row(ui, sheet, original.id, swap);
+            self.placed_view_row(ui, sheet, original, swap);
+            theme::row(ui, "Crop", |ui| {
+                crate::theme::checkbox(ui, &mut view.own, "Own crop and scale").on_hover_text(
+                    "Frame the view differently on this sheet, leaving its other sheets as \
+                     they are. Off, it goes back to the view's",
+                );
+            });
+            if original.own {
+                typing |= self.view_crop_rows(ui, sheet, original, &mut view);
+                theme::row(ui, "Shows", |ui| {
+                    egui::Grid::new("own_view_show")
+                        .num_columns(2)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| annotation_switches(ui, &mut view));
+                });
+            }
             self.view_number_row(ui, sheet, picked, &mut view);
             theme::row(ui, "Prints", |ui| {
                 egui::Grid::new("placed_view_show")
@@ -5002,6 +4989,49 @@ impl DriftApp {
                 )
                 .weak(),
             );
+        }
+        typing
+    }
+
+    /// The rows of a placed view's scale and the size of its crop (whether it is the view's or
+    /// this placement's own). Whether one is being typed.
+    fn view_crop_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        sheet: &Sheet,
+        original: &PlacedView,
+        view: &mut PlacedView,
+    ) -> bool {
+        let mut typing = false;
+        theme::row(ui, "Scale", |ui| {
+            self.scale_menu(ui, "sheet_scale", &mut view.scale);
+        });
+        // A new scale keeps the crop in the model: the frame on the paper grows or shrinks.
+        if view.scale != original.scale {
+            view.frame.size = original.frame.size * original.scale / view.scale;
+        }
+        // Its crop's size in the model, typed: the frame grows or shrinks about its middle.
+        // It stops at the drawing area's edge, as a dragged handle does (a view put
+        // outside the border on purpose, at the paper's edge).
+        let units = self.drawing.editor.doc.units();
+        let mut crop = view.frame.size * view.scale;
+        let least = MIN_FRAME * view.scale;
+        let most = typed_room(sheet, original.frame) * 2.0 * view.scale;
+        if view.is_round() {
+            let tip = "How wide a circle of the model this detail shows";
+            let most = most.min_element();
+            if model_size_row(ui, "Diameter", &mut crop.x, (least, most), units, tip) {
+                view.frame.size = DVec2::splat(crop.x / view.scale);
+                typing = true;
+            }
+        } else {
+            let tip = "How much of the model its crop takes in";
+            let wide = model_size_row(ui, "Width", &mut crop.x, (least, most.x), units, tip);
+            let high = model_size_row(ui, "Height", &mut crop.y, (least, most.y), units, tip);
+            if wide || high {
+                view.frame.size = crop / view.scale;
+                typing = true;
+            }
         }
         typing
     }
@@ -5075,14 +5105,16 @@ impl DriftApp {
         &self,
         ui: &mut egui::Ui,
         sheet: &Sheet,
-        shows: ViewId,
+        placed: &PlacedView,
         swap: &mut Option<ViewId>,
     ) {
         let doc = &self.drawing.editor.doc;
+        let shows = placed.id;
         let views: Vec<(ViewId, String, String)> = doc
             .views()
             .map(|(id, v)| {
-                let scale = scale_label(v.scale, self.imperial());
+                let scale = if id == shows { placed.scale } else { v.scale };
+                let scale = scale_label(scale, self.imperial());
                 let here = sheet.viewports.iter().any(|p| p.view == id);
                 let label = if here && id != shows {
                     format!("{} \u{b7} {scale} \u{b7} on this sheet", v.title())
@@ -5350,6 +5382,15 @@ impl crate::Drawing {
             None => &mut self.editor,
         }
     }
+}
+
+/// The Dimensions and Notes switches of a placed view, a row of the grid they are in.
+fn annotation_switches(ui: &mut egui::Ui, view: &mut PlacedView) {
+    crate::theme::checkbox(ui, &mut view.dimensions, "Dimensions")
+        .on_hover_text("Dimensions and ordinates, in this view");
+    crate::theme::checkbox(ui, &mut view.notes, "Notes")
+        .on_hover_text("Notes and callouts, in this view");
+    ui.end_row();
 }
 
 #[cfg(test)]

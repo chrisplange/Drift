@@ -2602,3 +2602,57 @@ fn a_views_layer_looks_round_trip() {
         assert!(load(&saved.replace(from, to)).is_err(), "{to}");
     }
 }
+
+/// A placement's own crop and scale (#805) is kept, nothing is written for one without, and
+/// one made for another view (an older Drift having put this one there) is let go of.
+#[test]
+fn a_placements_own_crop_round_trips() {
+    use drift_core::{Framing, View, Viewport};
+    let mut doc = Document::new();
+    let crop = drift_core::Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop, 10.0));
+    let other = doc.add_view(View::new("Other", crop, 10.0));
+    let mut sheet = drift_core::Sheet::new("A-101");
+    for x in [100.0, 250.0] {
+        sheet.viewports.push(Viewport::new(plan, V(x, 150.0)));
+    }
+    let id = doc.add_sheet(sheet);
+    assert!(!save(&doc, &Metadata::default()).contains("framing"));
+    let framing = Framing {
+        scale: 5.0,
+        center: V(250.0, 300.0),
+        size: V(400.0, 200.0),
+        dimensions: true,
+        notes: false,
+    };
+    let mut sheet = doc.sheet(id).unwrap().clone();
+    sheet.viewports[1].framing = Some(framing);
+    doc.set_sheet(id, sheet);
+    let saved = save(&doc, &Metadata::default());
+    let record = format!(
+        r#""framing":{{"view":"{plan}","scale":5.0,"center":[250.0,300.0],"size":[400.0,200.0],"dimensions":true,"notes":false}}"#
+    );
+    assert_eq!(saved.matches(&record).count(), 1, "{saved}");
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    let framings = |text: &str| -> Vec<Option<Framing>> {
+        let (doc, _) = load(text).unwrap();
+        let (_, sheet) = doc.sheets().next().unwrap();
+        sheet.viewports.iter().map(|p| p.framing).collect()
+    };
+    assert_eq!(framings(&saved), [None, Some(framing)]);
+    let theirs = record.replace(&plan.to_string(), &other.to_string());
+    assert_eq!(framings(&saved.replace(&record, &theirs)), [None, None]);
+    for (from, to) in [
+        (r#""scale":5.0"#, r#""scale":0.0"#),
+        ("[400.0,200.0]", "[400.0,-1.0]"),
+    ] {
+        let odd = record.replace(from, to);
+        assert_ne!(odd, record);
+        assert!(load(&saved.replace(&record, &odd)).is_err(), "{to}");
+    }
+}

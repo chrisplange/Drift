@@ -592,7 +592,10 @@ impl DimensionTool {
         // (A sheet's labels are kept in paper mm, through the row's view.)
         let sheet_scale = run
             .on
-            .and_then(|(_, port)| ed.doc.view(port.view))
+            .and_then(|(sheet, port)| {
+                let sheet = ed.doc.sheet(sheet)?;
+                ed.doc.framed(sheet.viewports.get(port.index_on(sheet)?)?)
+            })
             .map(|v| v.scale)
             .filter(|n| n.is_finite() && *n > 0.0)
             .unwrap_or(1.0);

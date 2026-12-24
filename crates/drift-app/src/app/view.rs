@@ -260,13 +260,11 @@ impl DriftApp {
             annotations::AnnoSpace::canvas(map, style.scale, style.text_height)
         };
         // Inside a view, its crop.
-        let entered = self.drawing.view.entered_view.as_ref();
-        space.window = entered
-            .and_then(|e| self.drawing.editor.doc.view(e.view))
-            .map(|v| annotations::Window {
-                crop: v.crop(),
-                round: v.is_round(),
-            });
+        let entered = self.entered_placed();
+        space.window = entered.map(|v| annotations::Window {
+            crop: v.crop(),
+            round: v.is_round(),
+        });
         space
     }
 

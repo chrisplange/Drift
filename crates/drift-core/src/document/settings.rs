@@ -135,5 +135,22 @@ impl Document {
             self.touch_key(Key::View(id));
             self.views.insert(id, v);
         }
+        // And the placements with a scale of their own.
+        let mut sheets: Vec<(crate::SheetId, crate::Sheet)> = Vec::new();
+        for (id, sheet) in &self.sheets {
+            let mut now = sheet.clone();
+            for f in now.viewports.iter_mut().filter_map(|p| p.framing.as_mut()) {
+                if f.has_default_switches(was) {
+                    *f = f.annotated_for(style.scale);
+                }
+            }
+            if now != *sheet {
+                sheets.push((*id, now));
+            }
+        }
+        for (id, sheet) in sheets {
+            self.touch_key(Key::Sheet(id));
+            self.sheets.insert(id, sheet);
+        }
     }
 }

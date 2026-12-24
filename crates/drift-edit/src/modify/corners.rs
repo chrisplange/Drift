@@ -1258,6 +1258,7 @@ impl Editor {
             self.solve(&dragged);
         }
         self.index.update(&self.doc);
+        self.follow_arrays_live();
         ok
     }
 

@@ -110,16 +110,21 @@ impl Document {
         (copies, fills)
     }
 
-    /// Take out the arrays with nothing left to copy, or whose copies were deleted: see
-    /// [`prune_arrays`](Self::prune_arrays), which runs when curves are deleted. For edits
-    /// that took block copies out.
+    /// Take out the arrays with nothing left to copy, with their copies, and those whose
+    /// copies were all deleted. Once an edit is done: in the middle of one, what took a
+    /// curve's place may still be on its way.
     pub fn settle_arrays(&mut self) {
-        self.prune_arrays();
+        self.prune_arrays_if(true);
+    }
+
+    /// The arrays whose copies were all deleted go as curves are deleted.
+    pub(super) fn prune_arrays(&mut self) {
+        self.prune_arrays_if(false);
     }
 
     /// Arrays whose source is all gone, or whose copies are all gone (the array was
     /// deleted), go with whatever they still hold (and come back with it on undo).
-    pub(super) fn prune_arrays(&mut self) {
+    fn prune_arrays_if(&mut self, done: bool) {
         if self.arrays.is_empty() {
             return;
         }
@@ -138,7 +143,7 @@ impl Document {
                         .blocks
                         .values()
                         .any(|i| self.instances.contains_key(i));
-                !source || !copies
+                (done && !source) || !copies
             })
             .map(|(id, _)| *id)
             .collect();

@@ -418,6 +418,7 @@ impl Editor {
         }
         let ok = !self.new_conflicts(&report);
         self.index.update_moved(&self.doc, scope.iter().copied());
+        self.follow_arrays_live();
         ok
     }
 

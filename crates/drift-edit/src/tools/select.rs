@@ -288,7 +288,9 @@ impl Grab {
         if step == DVec2::ZERO {
             return;
         }
-        if self.ids.is_empty() || ed.drag(&self.ids, step, &self.dragged()) {
+        if self.ids.is_empty()
+            || ed.drag_with_arrays(&self.ids, step, &self.dragged(), &self.arrays)
+        {
             ed.slide_openings(&self.slides, offset);
             ed.move_instances(&self.instances, offset);
             ed.place_arrays(&self.arrays, ArrayMotion::Move(offset));
@@ -898,11 +900,12 @@ impl SelectTool {
         } else {
             grab.dragged()
         };
-        if !grab.ids.is_empty() && !ed.drag(&grab.ids, offset, &dragged) {
+        if !grab.ids.is_empty() && !ed.drag_with_arrays(&grab.ids, offset, &dragged, &grab.arrays) {
             // Too far for one solve (constraints pull the rest along): go in steps.
             const STEPS: u32 = 16;
             for _ in 0..STEPS {
-                ed.drag(&grab.ids, offset / f64::from(STEPS), &dragged);
+                let step = offset / f64::from(STEPS);
+                ed.drag_with_arrays(&grab.ids, step, &dragged, &grab.arrays);
             }
         }
         ed.slide_openings(&grab.slides, offset);
@@ -2491,7 +2494,7 @@ fn area_pick(
 ) {
     let rect = area.bounds();
     let filter = ed.prefs.pick_filter;
-    let found = area_found(ed, area, crossing);
+    let mut found = area_found(ed, area, crossing);
     let mode = BoxMode::of(mods);
     let toggle = mode == BoxMode::Toggle;
     // A box picks no active element (none was picked last).
@@ -2504,9 +2507,19 @@ fn area_pick(
     // or texts, its own fills.)
     let scoped = ed.edit_scope().is_some();
     if filter.blocks() && !scoped {
-        let copies = ed.instances_in_area(area, crossing);
+        let mut copies: BTreeSet<_> = ed.instances_in_area(area, crossing).into_iter().collect();
         any |= !copies.is_empty();
         if toggle {
+            // (An array goes whole: its curves, and its block copies.)
+            let arrays: BTreeSet<_> = (found.iter().filter_map(|c| ed.array_of(*c)))
+                .chain(copies.iter().filter_map(|i| ed.array_of_copy(*i)))
+                .collect();
+            for a in arrays.iter().filter_map(|id| ed.doc.array(*id)) {
+                copies.extend(a.made.blocks.values());
+                found.extend(a.made.curves.values());
+            }
+            found.sort_unstable();
+            found.dedup();
             toggle_each(&mut ed.selected_instances, copies);
         } else {
             ed.selected_instances.extend(copies);

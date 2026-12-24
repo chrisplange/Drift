@@ -762,6 +762,7 @@ impl Editor {
             return true;
         }
         self.follow_fills();
+        self.settle_array_fills();
         self.carry_hatches();
         let tx = self.doc.commit(label);
         debug_assert!(
@@ -901,6 +902,7 @@ impl Editor {
             self.solve(&dragged);
         }
         self.index.update(&self.doc);
+        self.follow_arrays_live();
         ok
     }
 
@@ -1184,6 +1186,7 @@ impl Editor {
             let label = tx.label.clone();
             self.doc.reopen(tx);
             self.follow_fills();
+            self.settle_array_fills();
             self.carry_hatches();
             let tx = self.doc.commit(label);
             self.history.put_back(tx);

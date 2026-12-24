@@ -777,3 +777,185 @@ fn a_look_given_to_a_copy_goes_back_with_a_notice() {
     assert_eq!(ed.doc.fill(fill), before.fill(fill));
     assert_eq!(ed.out.notice.as_deref(), Some(crate::arrays::FOLLOWS));
 }
+
+/// An offset's pieces in the source go with what the offset is of.
+#[test]
+fn an_array_with_an_offset_in_it_goes_whole() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let x = ed.offset(ids[0], 2.0, v(5.0, -5.0)).unwrap();
+    let all: Vec<EntityId> = ids.iter().copied().chain(ed.offset_curves(x)).collect();
+    let id = array(&mut ed, &all, ring(4.0, 50.0, 0.0));
+    let pick = |ed: &mut Editor| {
+        ed.selection = all.iter().copied().chain(ed.array_pick_set(id)).collect();
+    };
+    pick(&mut ed);
+    move_by(&mut ed, &[v(20.0, 5.0)]);
+    assert!(ring_center(&ed, id).distance(v(70.0, 5.0)) < 1e-9);
+    pick(&mut ed);
+    assert_eq!(ed.nudge(v(10.0, 0.0)), Some(true));
+    assert!(ring_center(&ed, id).distance(v(80.0, 5.0)) < 1e-9);
+    pick(&mut ed);
+    turn_by(&mut ed, v(0.0, 0.0), 90.0);
+    assert!(ring_center(&ed, id).distance(v(-5.0, 80.0)) < 1e-9);
+    assert!(up_to_date(&ed));
+}
+
+/// A fill that comes to end at a curve outside the source goes from the copies in that step,
+/// and it is said.
+#[test]
+fn a_fill_the_copies_cant_have_goes_at_once() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.add_fill_at(v(5.0, 2.0)).unwrap();
+    array(&mut ed, &ids, row(3.0, 50.0));
+    ed.selection.clear();
+    ed.doc.begin();
+    let (a, b) = (
+        ed.doc.add_point(v(-5.0, 5.0)),
+        ed.doc.add_point(v(15.0, 5.0)),
+    );
+    ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    (ed.out.notice, ed.out.info) = (None, None);
+    one_step(&mut ed, |ed| {
+        ed.trim_at(ids[1], v(10.0, 8.0)).unwrap();
+        assert!(up_to_date(ed));
+        assert_eq!(ed.doc.fills().count(), 1);
+        assert!(ed.out.has_message(), "said");
+    });
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let opened = Editor::new(drift_io::load(&text).unwrap().0);
+    assert_eq!(opened.doc.fills().count(), 1);
+    assert_eq!(opened.out.notice, None);
+}
+
+/// A rounding that uses up the source's lines leaves the array with the arc.
+#[test]
+fn a_corner_rounded_all_the_way_keeps_the_array() {
+    for both in [true, false] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let ps = [v(20.0, 0.0), v(0.0, 0.0), v(0.0, 20.0)].map(|p| ed.doc.add_point(p));
+        let l = [
+            ed.doc.add_line(ps[0], ps[1]).unwrap(),
+            ed.doc.add_line(ps[1], ps[2]).unwrap(),
+        ];
+        ed.commit("L");
+        let id = array(&mut ed, &l[..if both { 2 } else { 1 }], row(3.0, 50.0));
+        one_step(&mut ed, |ed| {
+            let arc = ed.fillet(ps[1], 20.0).unwrap();
+            assert_eq!(ed.doc.array(id).unwrap().source, [arc]);
+        });
+        assert_eq!(ed.doc.array(id).unwrap().made.curves.len(), 2);
+        assert!(up_to_date(&ed));
+    }
+}
+
+/// The base point turns with the array, so its handles stay on the copies.
+#[test]
+fn the_base_point_turns_with_the_array() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let base = ArrayBase::Middle(v(5.0, 0.0));
+    let draft = ed.array_draft(&ids, &[], row(3.0, 20.0), base);
+    let id = ed.make_array(draft).unwrap();
+    ed.selection.extend(ids.iter().copied());
+    // The middle of the right side, at (10, 5), is now the middle of the top one.
+    turn_by(&mut ed, v(0.0, 0.0), 90.0);
+    let a = ed.doc.array(id).unwrap();
+    assert!(ed.array_base(a).unwrap().distance(v(-5.0, 10.0)) < 1e-9);
+}
+
+/// A turn that relations keep the source out of leaves the center where it is.
+#[test]
+fn a_turn_held_back_leaves_the_center() {
+    let mut ed = Editor::default();
+    let (k, c) = hole(&mut ed, v(50.0, 0.0));
+    ed.doc.begin();
+    let line = [v(-100.0, 0.0), v(100.0, 0.0)].map(|p| ed.doc.add_point(p));
+    let l = ed.doc.add_line(line[0], line[1]).unwrap();
+    for (point, at) in line.into_iter().zip([v(-100.0, 0.0), v(100.0, 0.0)]) {
+        let fix = drift_core::Constraint::Fix { point, at };
+        ed.doc.add_constraint(fix).unwrap();
+    }
+    let on = drift_core::Constraint::PointOnCurve { point: c, curve: l };
+    ed.doc.add_constraint(on).unwrap();
+    ed.commit("Rail");
+    let id = array(&mut ed, &[k], ring(4.0, 0.0, 0.0));
+    ed.selection.insert(k);
+    turn_by(&mut ed, v(20.0, 0.0), 30.0);
+    let at = ed.doc.point(c).unwrap();
+    assert!(
+        at.x < 49.0 && at.y.abs() < 1e-6,
+        "slid along the rail: {at}"
+    );
+    assert_eq!(ring_center(&ed, id), v(0.0, 0.0));
+    assert!(up_to_date(&ed));
+}
+
+#[test]
+fn copies_follow_a_radius_or_a_scale_as_it_is_dragged() {
+    let mut ed = Editor::default();
+    let (k, c) = hole(&mut ed, v(0.0, 0.0));
+    let id = array(&mut ed, &[k], row(3.0, 50.0));
+    let copy = ed.doc.array(id).unwrap().made.curves[&(1, k)];
+    let radius = |ed: &Editor, c| match ed.doc.shape(c) {
+        Some(Shape::Circle { radius, .. }) => radius,
+        s => panic!("{s:?}"),
+    };
+    ed.doc.begin();
+    assert!(ed.drag_radius(k, 5.0));
+    assert_eq!(radius(&ed, copy), 5.0);
+    assert!(ed.scale_geometry(&[k], &[c].into(), v(0.0, 0.0), DVec2::splat(2.0), false));
+    assert_eq!(radius(&ed, copy), 10.0);
+}
+
+/// A Ctrl box takes or lets go of an array whole, whichever of its copies it covers.
+#[test]
+fn a_ctrl_box_picks_an_array_whole() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(3.0, 50.0));
+    ed.selection.clear();
+    let mods = crate::tools::Modifiers {
+        command: true,
+        ..Default::default()
+    };
+    let drag = |ed: &mut Editor| {
+        let mut tool = ToolKind::Select.create();
+        tool.handle(Input::DragStart(pointer(v(45.0, -5.0)), mods), ed);
+        tool.handle(Input::Drag(pointer(v(65.0, 15.0))), ed);
+        tool.handle(Input::DragEnd(pointer(v(65.0, 15.0)), mods), ed);
+    };
+    drag(&mut ed);
+    assert_eq!(ed.selected_arrays(), [id].into());
+    drag(&mut ed);
+    assert!(ed.selection.is_empty());
+}
+
+/// In a group with its copies, an array goes whole by Align and Distribute too.
+#[test]
+fn a_grouped_array_distributes_whole() {
+    let mut ed = Editor::default();
+    let (k, _) = hole(&mut ed, v(0.0, 0.0));
+    let others = [-100.0, 300.0].map(|x| hole(&mut ed, v(x, 0.0)).0);
+    let id = array(&mut ed, &[k], ring(4.0, 0.0, 10.0));
+    ed.selection.insert(k);
+    ed.make_group().unwrap();
+    ed.selection.extend(others);
+    let before = ring_center(&ed, id);
+    let done = ed.distribute(
+        crate::distribute::Axis::Horizontal,
+        crate::distribute::Spacing::Centers,
+    );
+    assert!(done.is_ok());
+    let shift = ring_center(&ed, id) - before;
+    let source = match ed.doc.shape(k) {
+        Some(Shape::Circle { center, .. }) => center,
+        s => panic!("{s:?}"),
+    };
+    assert!(shift.x > 50.0, "{shift}");
+    assert!((source - shift).distance(v(0.0, 0.0)) < 1e-6);
+    assert!(up_to_date(&ed));
+}

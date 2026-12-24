@@ -24,8 +24,12 @@ pub(crate) const FOLLOWS: &str =
 pub struct MovingArray {
     id: ArrayId,
     layout: ArrayLayout,
-    /// The middle of its source.
+    /// The middle of its source, and where its source's points and block copies are.
     middle: DVec2,
+    points: Vec<(EntityId, DVec2)>,
+    blocks: Vec<(InstanceId, DVec2)>,
+    base: ArrayBase,
+    base_at: DVec2,
 }
 
 /// How arrays are moved whole.
@@ -213,12 +217,21 @@ impl Editor {
         if !self.doc.has_arrays() || !self.doc.in_transaction() {
             return false;
         }
-        self.doc.settle_arrays();
         let touched: HashSet<EntityId> = self
             .doc
             .entities_touched_in_transaction()
             .into_iter()
             .collect();
+        // (One whose curves an edit used up, a corner rounded all the way, has what took their
+        // place, before those with nothing left go.)
+        let used_up: Vec<ArrayId> = (self.doc.arrays())
+            .filter(|(_, a)| a.source.iter().any(|c| !self.doc.contains(*c)))
+            .map(|(id, _)| id)
+            .collect();
+        for id in used_up {
+            self.adopt_pieces(id, &touched);
+        }
+        self.doc.settle_arrays();
         let records: HashSet<ArrayId> = self
             .doc
             .arrays_touched_in_transaction()
@@ -235,7 +248,8 @@ impl Editor {
         let mut which = BTreeSet::new();
         // (Moved or changed by themselves, copies go back where their source puts them.)
         let mut own = BTreeSet::new();
-        for (id, a) in self.doc.arrays() {
+        let going = &self.arrays_going;
+        for (id, a) in self.doc.arrays().filter(|(id, _)| !going.contains(id)) {
             // (A block copy's size, for a clear gap, changes with its block.)
             let sized =
                 !a.blocks.is_empty() && matches!(a.layout, ArrayLayout::Linear { clear: true, .. });
@@ -367,79 +381,199 @@ impl Editor {
         ids: &[EntityId],
         instances: &[(InstanceId, drift_core::Instance)],
     ) -> Vec<MovingArray> {
+        self.arrays_moving_with(ids, instances, &self.selection)
+    }
+
+    /// [`arrays_moving`](Self::arrays_moving), with what goes by its groups (Align,
+    /// Distribute): the copies go along when `with`, or a group of what moves, holds them.
+    pub(crate) fn arrays_moving_with(
+        &self,
+        ids: &[EntityId],
+        instances: &[(InstanceId, drift_core::Instance)],
+        with: &BTreeSet<EntityId>,
+    ) -> Vec<MovingArray> {
         if !self.doc.has_arrays() {
             return Vec::new();
         }
         let ids: HashSet<EntityId> = ids.iter().copied().collect();
+        // (An offset's piece in the source goes when what the offset is of does.)
+        let goes = |c: &EntityId| {
+            ids.contains(c)
+                || (self.offset_of(*c).and_then(|x| self.doc.offset(x)))
+                    .is_some_and(|o| o.source.iter().all(|c| ids.contains(c)))
+        };
+        let groups: BTreeSet<_> = ids.iter().filter_map(|c| self.doc.group_of(*c)).collect();
+        let grouped = |c: &EntityId| self.doc.group_of(*c).is_some_and(|g| groups.contains(&g));
         self.doc
             .arrays()
             .filter(|(_, a)| {
-                a.source.iter().all(|c| ids.contains(c))
+                a.source.iter().all(goes)
                     && (a.blocks.iter()).all(|b| instances.iter().any(|(i, _)| i == b))
-                    && (a.made.curves.values().any(|c| self.selection.contains(c))
+                    && (a
+                        .made
+                        .curves
+                        .values()
+                        .any(|c| with.contains(c) || grouped(c))
                         || (a.made.blocks.values()).any(|i| self.selected_instances.contains(i)))
             })
             .filter_map(|(id, a)| {
+                let points = self.doc.defining_points(a.source.iter().copied());
+                let at = |i: &InstanceId| Some((*i, self.doc.instance(*i)?.at));
                 Some(MovingArray {
                     id,
                     layout: a.layout.clone(),
                     middle: drift_geom::arrays::middle(&self.doc, a)?,
+                    points: points
+                        .into_iter()
+                        .filter_map(|p| Some((p, self.doc.point(p).ok()?)))
+                        .collect(),
+                    blocks: a.blocks.iter().filter_map(at).collect(),
+                    base: a.base,
+                    base_at: self.array_base(a)?,
                 })
             })
             .collect()
     }
 
+    /// [`drag`](Self::drag) as a move that takes the arrays `moving` whole does: their copies
+    /// are made once a frame, when [`place_arrays`](Self::place_arrays) puts them.
+    pub(crate) fn drag_with_arrays(
+        &mut self,
+        ids: &[EntityId],
+        step: DVec2,
+        dragged: &[drift_solver::Param],
+        moving: &[MovingArray],
+    ) -> bool {
+        self.arrays_going = moving.iter().map(|m| m.id).collect();
+        let went = self.drag(ids, step, dragged);
+        self.arrays_going.clear();
+        went
+    }
+
+    /// Whether the source of `was` is where `to` takes it.
+    fn array_landed(&self, was: &MovingArray, to: impl Fn(DVec2) -> DVec2) -> bool {
+        let near = |now: Option<DVec2>, at: DVec2| {
+            let at = to(at);
+            now.is_some_and(|p| p.distance(at) <= 1e-6 * at.abs().max_element().max(1.0))
+        };
+        (was.points.iter()).all(|(p, at)| near(self.doc.point(*p).ok(), *at))
+            && (was.blocks.iter()).all(|(i, at)| near(self.doc.instance(*i).map(|i| i.at), *at))
+    }
+
     /// Take the arrays of a move or turn in progress (`moving`, as they were when it began)
-    /// along by `motion`, the whole way so far: a row's direction and a ring's center. The
-    /// copies then follow, those of block copies too, which a drag moves after its curves.
-    /// Call inside the open transaction, after the curves and block copies are where they go.
+    /// along by `motion`, the whole way so far: a row's direction, a ring's center and the
+    /// base point. The copies then follow, those of block copies too, which a drag moves after
+    /// its curves. Call inside the open transaction, after the curves and block copies are
+    /// where they go.
     pub fn place_arrays(&mut self, moving: &[MovingArray], motion: ArrayMotion) {
         if !self.doc.has_arrays() {
             return;
+        }
+        // (A turn leaves offsets for its commit: one in a source is wanted where it goes.)
+        if !moving.is_empty() {
+            self.follow_offsets();
         }
         for was in moving {
             let Some(mut a) = self.doc.array(was.id).cloned() else {
                 continue;
             };
             a.layout = was.layout.clone();
-            // (A move its relations held back takes the center only as far as the source went.)
-            let motion = match motion {
+            a.base = was.base;
+            let middle = drift_geom::arrays::middle(&self.doc, &a).unwrap_or(was.middle);
+            // (Held back by relations, a move takes the center only as far as the source went,
+            // and a turn that didn't take the source round leaves the array as it was.)
+            let to_center: Option<Box<dyn Fn(DVec2) -> DVec2>> = match motion {
                 ArrayMotion::Move(d) => {
-                    let went = drift_geom::arrays::middle(&self.doc, &a).map(|m| m - was.middle);
-                    ArrayMotion::Move(went.filter(|w| w.distance(d) > 1e-6).unwrap_or(d))
+                    let went = middle - was.middle;
+                    let d = if went.distance(d) > 1e-6 { went } else { d };
+                    Some(Box::new(move |p| p + d))
                 }
-                turn => turn,
+                ArrayMotion::Turn { pivot, degrees } => {
+                    let rotor = drift_core::blocks::exact_rotor(degrees);
+                    let turn = move |p: DVec2| pivot + rotor.rotate(p - pivot);
+                    self.array_landed(was, turn)
+                        .then(|| Box::new(turn) as Box<dyn Fn(DVec2) -> DVec2>)
+                }
             };
-            match (&mut a.layout, motion) {
-                (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
-                    if degrees != 0.0 =>
-                {
-                    *direction = (((direction.value + degrees) * 1e9).round() / 1e9).into();
+            if let Some(to) = to_center {
+                match (&mut a.layout, motion) {
+                    (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
+                        if degrees != 0.0 =>
+                    {
+                        *direction = (((direction.value + degrees) * 1e9).round() / 1e9).into();
+                    }
+                    (ArrayLayout::Linear { .. }, _) => {}
+                    (ArrayLayout::Circular { center, .. }, _) => {
+                        let c = to(DVec2::new(center[0].value, center[1].value));
+                        // (A coordinate that stays keeps its expression.)
+                        for (v, to) in center.iter_mut().zip(c.to_array()) {
+                            if (to - v.value).abs() > 1e-9 {
+                                *v = to.into();
+                            }
+                        }
+                    }
                 }
-                (ArrayLayout::Linear { .. }, _) => {}
-                (ArrayLayout::Circular { center, .. }, motion) => {
-                    let c = DVec2::new(center[0].value, center[1].value);
-                    let to = match motion {
-                        ArrayMotion::Move(d) => c + d,
-                        ArrayMotion::Turn { pivot, degrees } => {
-                            pivot + drift_core::blocks::exact_rotor(degrees).rotate(c - pivot)
-                        }
-                    };
-                    // (A coordinate that stays keeps its expression.)
-                    for (v, to) in center.iter_mut().zip(to.to_array()) {
-                        if (to - v.value).abs() > 1e-9 {
-                            *v = to.into();
-                        }
+                if let ArrayBase::Middle(from) = was.base {
+                    let off = to(was.base_at) - middle;
+                    if off.distance(from) > 1e-6 {
+                        a.base = ArrayBase::Middle(off);
                     }
                 }
             }
             let _ = self.doc.set_array(was.id, a);
+        }
+        self.follow_arrays_live();
+    }
+
+    /// Make the arrays again in a drag that has moved or sized their source another way than
+    /// [`drag`](Self::drag) does, and tell the index.
+    pub(crate) fn follow_arrays_live(&mut self) {
+        if !self.doc.has_arrays() {
+            return;
         }
         let before = self.doc.revision();
         self.follow_arrays();
         if self.doc.revision() != before {
             self.index
                 .update_moved_with_curves(&self.doc, self.doc.entities_touched_in_transaction());
+        }
+    }
+
+    /// After the fills have followed an edit: a source's fill that now takes in a curve from
+    /// outside the source (or no longer does) is no longer (or is now) one its copies can
+    /// have. In the same step, and said, not left for the next edit or for opening the file.
+    pub(crate) fn settle_array_fills(&mut self) {
+        if !self.doc.has_arrays() || !self.doc.in_transaction() {
+            return;
+        }
+        let (_, touched) = self.doc.copies_and_fills_touched_in_transaction();
+        if touched.is_empty() {
+            return;
+        }
+        let which: BTreeSet<ArrayId> = self
+            .doc
+            .arrays()
+            .filter(|(_, a)| {
+                a.made.fills.keys().any(|(_, f)| touched.contains(f))
+                    || a.made.fills.values().any(|f| touched.contains(f))
+                    || touched.iter().any(|f| self.fills_source(*f, a))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let filled = |ed: &Self| -> usize {
+            let arrays = which.iter().filter_map(|id| ed.doc.array(*id));
+            // (Those whose own fill is still there: one deleted takes its copies' with it.)
+            arrays
+                .flat_map(|a| a.made.fills.keys())
+                .filter(|(_, f)| ed.doc.fill(*f).is_some())
+                .count()
+        };
+        let before = filled(self);
+        drift_geom::arrays::regenerate_some(&mut self.doc, &which);
+        if filled(self) < before && !self.out.has_message() {
+            self.out.inform(
+                "The copies lost a fill: the source's now ends at a curve that isn't in the array",
+            );
         }
     }
 

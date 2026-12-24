@@ -350,6 +350,8 @@ pub struct Editor {
     pub selected_instances: BTreeSet<drift_core::InstanceId>,
     /// The array being set out on the canvas, while the Array tool is in hand (#874).
     pub array_on_canvas: Option<crate::arrays::OnCanvas>,
+    /// The arrays the drag frame going on leaves to be placed after it.
+    pub(crate) arrays_going: BTreeSet<drift_core::ArrayId>,
     pub hovered_instance: Option<drift_core::InstanceId>,
     /// A block being edited in place.
     pub block_edit: Option<crate::blocks::BlockEdit>,

@@ -11,6 +11,7 @@ use drift_core::{
 };
 use drift_solver::Param;
 
+use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
 use crate::editor::{Editor, is_quarter_turn};
 
@@ -625,6 +626,8 @@ impl Editor {
     fn make_move(&mut self, plan: &Plan) -> bool {
         let shift = plan.to - plan.from;
         let dragged: Vec<Param> = plan.points.iter().copied().flat_map(Param::point).collect();
+        let none = BTreeSet::new();
+        let arrays = self.arrays_moving_with(&plan.ids, &plan.instances, &none);
         if shift != DVec2::ZERO {
             self.drag(&plan.ids, shift, &dragged);
         }
@@ -641,12 +644,19 @@ impl Editor {
                 )
             })
             .collect();
-        self.rotate_instances(&shifted, plan.to, plan.degrees);
-        if plan.degrees == 0.0 || plan.ids.is_empty() {
+        self.move_instances(&plan.instances, shift);
+        self.place_arrays(&arrays, ArrayMotion::Move(shift));
+        // (As they are now, for the turn.)
+        let arrays = self.arrays_moving_with(&plan.ids, &shifted, &none);
+        let (pivot, degrees) = (plan.to, plan.degrees);
+        self.rotate_instances(&shifted, pivot, degrees);
+        if degrees == 0.0 || plan.ids.is_empty() {
+            self.follow_arrays_live();
             return true;
         }
         let dims = self.level_dimensions(&plan.ids, &plan.points);
         let (ok, removed) = self.rotate_geometry(&plan.ids, &plan.points, plan.to, plan.degrees);
+        self.place_arrays(&arrays, ArrayMotion::Turn { pivot, degrees });
         if ok && is_quarter_turn(plan.degrees) {
             self.restore_after_rotation(&removed, plan.degrees);
         } else if ok && !removed.is_empty() {

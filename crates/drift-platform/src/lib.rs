@@ -515,6 +515,7 @@ mod web {
             Some("svg") => "image/svg+xml",
             Some("dxf") => "application/dxf",
             Some("dwg") => "image/vnd.dwg",
+            Some("zip") => "application/zip",
             _ => "application/json",
         }
     }

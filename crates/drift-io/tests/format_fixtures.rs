@@ -277,6 +277,23 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(styles, want, "{}", at("a placement's plot style"));
+        // (54) Its first sheet left out of exports, and its files' names; before, neither.
+        let out: Vec<bool> = doc.sheets().map(|(_, s)| !s.exported).collect();
+        let left = version >= 54;
+        assert_eq!(
+            out.iter().filter(|o| **o).count(),
+            usize::from(left),
+            "{}",
+            at("exports")
+        );
+        assert_eq!(
+            out.first().copied().unwrap_or(false),
+            left,
+            "{}",
+            at("exports")
+        );
+        let names = if left { "{number}_{rev}" } else { "" };
+        assert_eq!(doc.project().file_names, names, "{}", at("files' names"));
         // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
@@ -1944,6 +1961,7 @@ fn fixture_drawing() -> Document {
     // (54) The plan's title moved and set up.
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();
+    sheet.exported = false;
     let last = sheet.viewports.last_mut().unwrap();
     last.framing = Some(fixture_framing());
     last.colours = Some(drift_core::SheetColours::Greyscale);
@@ -1983,6 +2001,10 @@ fn fixture_drawing() -> Document {
     for mark in fixture_marks(&doc) {
         doc.add_annotation(mark).unwrap();
     }
+    // (54) What its sheets' files are called.
+    let mut project = doc.project().clone();
+    project.file_names = "{number}_{rev}".into();
+    doc.set_project(project);
     // (54) A schedule of the doors, one by one.
     let schedule = drift_core::SheetAnnotation::Table(fixture_schedule());
     doc.add_sheet_annotation(id, schedule).unwrap();

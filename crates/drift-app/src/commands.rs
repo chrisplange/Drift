@@ -1216,7 +1216,8 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportPdf,
             "Export PDF…",
-            "Every sheet at true scale (or the drawing fitted to A3)",
+            "The sheets you choose at true scale, in one file or one each (or the drawing \
+             fitted to A3)",
         )
         .menu("PDF…")
         .aliases(&["EXPORTPDF", "PLOT"]),
@@ -1225,7 +1226,7 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportSvg,
             "Export SVG…",
-            "The current sheet",
+            "The sheets you choose, a file each",
         )
         .menu("SVG…"),
         Spec::new(

@@ -1566,6 +1566,13 @@ pub fn sheet_drawing(
 ) -> Drawing {
     let mut d = uncropped_sheet(ed, patterns, painter, sheet, views, number);
     d.crop_to_windows();
+    d.sheet = Some(drift_draft::page::PageName {
+        label: match sheet.fields.number.trim() {
+            "" => number.0.to_string(),
+            n => n.to_owned(),
+        },
+        title: crate::app::sheet_editor::sheet_label(sheet),
+    });
     d
 }
 
@@ -1945,6 +1952,13 @@ impl PdfPlacement {
     }
 }
 
+/// Pages made up to print a drawing without sheets are no sheets of its.
+pub(crate) fn unnamed(pages: &mut [Drawing]) {
+    for d in pages {
+        d.sheet = None;
+    }
+}
+
 /// Every sheet of the document as a page; with no sheets, as `placement` says: one A3 sheet
 /// titled `title` with the drawing fitted on it (as the app prints), or the drawing at 1 : 1
 /// on a page of its own size (an empty drawing gets the A3 sheet either way).
@@ -1964,7 +1978,8 @@ pub fn sheet_pages(
         .sheets()
         .map(|(_, s)| (s.clone(), doc.placed_views(s)))
         .collect();
-    if sheets.is_empty() {
+    let none = sheets.is_empty();
+    if none {
         let mut sheet = Sheet::new("Sheet 1");
         if doc.project().name.trim().is_empty() {
             sheet.fields.title = title.to_owned();
@@ -1975,11 +1990,15 @@ pub fn sheet_pages(
         sheets.push((sheet, vec![placed]));
     }
     let count = sheets.len();
-    sheets
+    let mut pages: Vec<Drawing> = sheets
         .iter()
         .enumerate()
         .map(|(i, (s, views))| sheet_drawing(ed, patterns, painter, s, views, (i + 1, count)))
-        .collect()
+        .collect();
+    if none {
+        unnamed(&mut pages);
+    }
+    pages
 }
 
 /// A PDF's first page as read back: its size (mm) and the lengths of its straight strokes

@@ -437,6 +437,17 @@ pub struct Drawing {
     pub blocks: Vec<BlockDef>,
     /// The font its text is set in (`None`: the standard look, Liberation Sans in the app).
     pub font: Option<std::rc::Rc<crate::font::DrawingFont>>,
+    /// The sheet it is, for formats that say so of a page (PDF).
+    pub sheet: Option<PageName>,
+}
+
+/// What a page that is a sheet is known by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageName {
+    /// Its number, or its place in the set while it has none.
+    pub label: String,
+    /// Its number and name.
+    pub title: String,
 }
 
 impl Drawing {

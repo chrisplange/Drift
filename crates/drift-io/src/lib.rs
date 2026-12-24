@@ -94,6 +94,7 @@ pub mod title_blocks;
 mod underlays;
 pub mod vector;
 mod walls;
+pub mod zip;
 
 use preds::{is_true, yes};
 

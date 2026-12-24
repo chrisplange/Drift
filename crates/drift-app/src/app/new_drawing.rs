@@ -356,6 +356,10 @@ impl crate::DriftApp {
             self.drawing.editor.redo();
         }
         self.follow_stepped_sheets(sheets);
+        // (Its ticks are by the sheets' ids, which a step may have moved them between.)
+        if self.drawing.output_dialog.is_some() {
+            self.refill_output_dialog();
+        }
         self.follow_stepped_views(views);
         let after = self.drawing.editor.doc.logo();
         if after != before {

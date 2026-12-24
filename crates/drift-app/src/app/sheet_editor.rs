@@ -140,6 +140,9 @@ pub(crate) fn sheet_menu(
     if ui.button("Export PDF…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Pdf));
     }
+    if ui.button("Export SVG…").clicked() {
+        chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Svg));
+    }
     if ui.button("Print…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Print));
     }

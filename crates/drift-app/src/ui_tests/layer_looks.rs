@@ -25,7 +25,7 @@ fn choose(h: &mut Harness<'_, DriftApp>, row: &str, item: &str) {
         .query_all_by_label(item)
         .map(|n| n.rect().center())
         .filter(|at| !menu.contains(*at))
-        .last()
+        .max_by(|a, b| a.y.total_cmp(&b.y))
         .unwrap_or_else(|| panic!("{item}"));
     click(h, at);
     h.run();

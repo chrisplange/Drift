@@ -143,3 +143,48 @@ fn a_copy_of_a_view_is_out_of_every_own_crop() {
     let shown = own.crop();
     assert!(ed.doc.view(made.view).unwrap().crop().min.x > shown.max.x);
 }
+
+/// How a placement prints is set in its Inspector, a step each, for this sheet's alone; a copy
+/// of the view prints as it does.
+#[test]
+fn a_placements_plot_style_is_set_in_its_inspector() {
+    use drift_core::SheetColours;
+    let Some((mut h, p)) = on_sheet() else {
+        return;
+    };
+    let at = on_paper(&h, V(200.0, 175.0));
+    click(&mut h, at);
+    h.run();
+    let steps = depth(&h);
+    for name in ["Halftone", "See-through"] {
+        h.get_by_role_and_label(Role::CheckBox, name).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(Role::CheckBox, name).click();
+        h.run();
+        h.run();
+    }
+    let label = h.get_by_label("Plot style").rect();
+    let menu = h
+        .query_all(egui_kittest::kittest::by().role(Role::ComboBox))
+        .map(|n| n.rect())
+        .find(|r| (r.center().y - label.center().y).abs() < 8.0)
+        .expect("the menu");
+    click(&mut h, menu.center());
+    h.get_by_label("Grayscale").click();
+    h.run();
+    h.run();
+    let style = |v: &PlacedView| (v.colours, v.halftone, v.clear);
+    let want = (Some(SheetColours::Greyscale), true, true);
+    assert_eq!(style(&on(&h, p.sheet)), want);
+    assert_eq!(depth(&h), steps + 3, "a step each");
+    save_png("drift_ui_view_plot_style.png", &mut h);
+    let app = h.state_mut();
+    app.copy_view(p.view, Some(p.sheet), false);
+    let copy = placed(&h, p.sheet).remove(1);
+    assert!(copy.id != p.view);
+    assert_eq!(style(&copy), want);
+    h.state_mut().undo();
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(style(&on(&h, p.sheet)), (None, true, true));
+}

@@ -5015,6 +5015,46 @@ impl DriftApp {
                         crate::theme::checkbox(ui, &mut view.border, "Border")
                             .on_hover_text("Print the frame's outline");
                         ui.end_row();
+                        crate::theme::checkbox(ui, &mut view.halftone, "Halftone")
+                            .on_hover_text("All of it at half strength, on this sheet");
+                        // (Paper is what a round detail's corners are hidden by, and a view
+                        // that fills the sheet has none.)
+                        let round = view.is_round();
+                        let fills =
+                            drift_draft::sheet::fills_drawing_area(sheet, view.frame.bounds());
+                        let mut clear = view.clear && !round;
+                        let r = ui.add_enabled(
+                            !round && !fills,
+                            crate::theme::Checkbox::new(&mut clear, "See-through"),
+                        );
+                        if r.changed() {
+                            view.clear = clear;
+                        }
+                        r.on_hover_text(
+                            "What is under it on the sheet shows through it. White-outs and \
+                             paper fills in it still hide what is under them",
+                        )
+                        .on_disabled_hover_text(if round {
+                            "Not for a round detail"
+                        } else {
+                            "It fills the sheet, and hides nothing"
+                        });
+                        ui.end_row();
+                    });
+            });
+            theme::row(ui, "Plot style", |ui| {
+                let name = |c: Option<drift_core::SheetColours>| {
+                    c.map_or("As sheet", |c| theme::us(c.label()))
+                };
+                egui::ComboBox::from_id_salt("view_plot_style")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(name(view.colours))
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        let all = drift_core::SheetColours::ALL.map(Some);
+                        for c in std::iter::once(None).chain(all) {
+                            ui.selectable_value(&mut view.colours, c, name(c));
+                        }
                     });
             });
             if view.title {

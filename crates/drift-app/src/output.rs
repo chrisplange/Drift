@@ -1584,8 +1584,10 @@ pub(crate) fn uncropped_sheet(
     drift_draft::font::set_drawing_font(d.font.clone());
     for v in views {
         let frame = v.frame.bounds();
-        if !drift_draft::sheet::fills_drawing_area(sheet, frame) {
-            // A framed view is a piece of paper of its own: it covers what is under it.
+        let first = d.items.len();
+        if !(drift_draft::sheet::fills_drawing_area(sheet, frame) || v.clear && !v.is_round()) {
+            // A framed view is a piece of paper of its own: it covers what is under it (unless
+            // it is see-through).
             let c = [
                 frame.min,
                 DVec2::new(frame.max.x, frame.min.y),
@@ -1641,7 +1643,14 @@ pub(crate) fn uncropped_sheet(
         }
         let callouts = ed.doc.detail_callouts(sheet, v);
         drift_draft::sheet::draw_callouts(v, &callouts, &mut d);
+        // In its own colours, or the sheet's; and all of it in halftone, if it is.
+        let its = d.items.get_mut(first..).unwrap_or_default();
+        drift_draft::page::recolour(its, v.colours.unwrap_or(sheet.colours));
+        for item in its.iter_mut().filter(|_| v.halftone) {
+            item.pen.halftone = true;
+        }
     }
+    let views_end = d.items.len();
     let imperial = !ed.doc.units().length.is_metric();
     drift_draft::sheet::draw_views(sheet, views, &ed.doc.units(), &mut d);
     // (An unreadable logo was refused when it was chosen; one from a file is skipped.)
@@ -1659,8 +1668,8 @@ pub(crate) fn uncropped_sheet(
         &mut d,
     );
     sheet_annotations(ed, patterns, painter, sheet, &mut d);
-    // In the sheet's colours: what the preview shows is what prints.
-    d.set_colours(sheet.colours);
+    // The rest in the sheet's colours: what the preview shows is what prints.
+    d.set_colours_after(views_end, sheet.colours);
     d.fade_halftones();
     d
 }
@@ -3715,6 +3724,15 @@ mod tests {
         colours: SheetColours,
         set: impl Fn(&mut View, [LayerId; 2]),
     ) -> (Drawing, [Bounds; 2]) {
+        two_ports(colours, set, |_| {})
+    }
+
+    /// [`two_views`], with the views as `place` sets them on the sheet.
+    fn two_ports(
+        colours: SheetColours,
+        set: impl Fn(&mut View, [LayerId; 2]),
+        place: impl Fn(&mut [Viewport]),
+    ) -> (Drawing, [Bounds; 2]) {
         let mut doc = Document::new();
         let mut walls = Layer::new("Walls");
         walls.color = Some(Rgb([200, 0, 0]));
@@ -3770,6 +3788,7 @@ mod tests {
             let port = Viewport::new(id, DVec2::new(x, 150.0));
             sheet.viewports.push(port);
         }
+        place(&mut sheet.viewports);
         doc.add_sheet(sheet.clone());
         let views = doc.placed_views(&sheet);
         let frames = [0, 1].map(|k| views[k].frame.bounds());
@@ -4002,5 +4021,136 @@ mod tests {
             });
             assert!(marked(&d).is_empty(), "{what}");
         }
+    }
+
+    /// `d`'s items that aren't in a view: the sheet's own.
+    fn around(d: &Drawing) -> Vec<&Item> {
+        d.items.iter().filter(|i| i.clip.is_none()).collect()
+    }
+
+    #[test]
+    fn one_view_greyscale_beside_one_in_colour_on_a_colour_sheet() {
+        let titled = |ports: &mut [Viewport]| ports.iter_mut().for_each(|p| p.title = true);
+        for sheet in SheetColours::ALL {
+            let (plain, frames) = two_ports(sheet, |_, _| {}, titled);
+            for own in SheetColours::ALL {
+                let (d, _) = two_ports(
+                    sheet,
+                    |_, _| {},
+                    |ports| {
+                        titled(ports);
+                        ports[0].colours = Some(own);
+                    },
+                );
+                // As a sheet in those colours has it; the other view, titles and all else as
+                // they were.
+                let (want, _) = two_ports(own, |_, _| {}, titled);
+                for layer in ["Walls", "Doors"] {
+                    assert_eq!(seen(&d, layer, frames[0]), seen(&want, layer, frames[0]));
+                    assert_eq!(seen(&d, layer, frames[1]), seen(&plain, layer, frames[1]));
+                }
+                assert_eq!(around(&d), around(&plain), "{sheet:?} {own:?}");
+                assert!(d == plain || own != sheet);
+            }
+        }
+        let greys = |d: &Drawing, frame| {
+            let of = seen(d, "Walls", frame);
+            of.iter()
+                .all(|i| i.pen.color.0.iter().all(|c| *c == i.pen.color.0[0]))
+        };
+        let (d, frames) = two_ports(
+            SheetColours::Colour,
+            |_, _| {},
+            |ports| {
+                ports[0].colours = Some(SheetColours::Greyscale);
+            },
+        );
+        assert!(greys(&d, frames[0]) && !greys(&d, frames[1]));
+    }
+
+    #[test]
+    fn a_halftone_view_is_at_half_strength_once() {
+        for colours in SheetColours::ALL {
+            let layer_too = |v: &mut View, [walls, _]: [LayerId; 2]| {
+                v.layer_looks.insert(walls, look(|l| l.halftone = true));
+            };
+            let (plain, frames) = two_views(colours, |_, _| {});
+            let half = |ports: &mut [Viewport]| ports[0].halftone = true;
+            let (d, _) = two_ports(colours, |_, _| {}, half);
+            let (both, _) = two_ports(colours, layer_too, half);
+            assert_eq!(d, both, "a layer that is halftone too isn't halved again");
+            for layer in ["Walls", "Doors"] {
+                let (was, now) = (seen(&plain, layer, frames[0]), seen(&d, layer, frames[0]));
+                assert_eq!(was.len(), now.len());
+                for (a, b) in was.iter().zip(&now) {
+                    assert_eq!(b.pen.color, on_paper(a.pen.color, 0.5));
+                }
+                assert_eq!(seen(&d, layer, frames[1]), seen(&plain, layer, frames[1]));
+            }
+        }
+    }
+
+    /// The paper of framed views on `d`, by where each comes among its items.
+    fn papers(d: &Drawing) -> Vec<usize> {
+        let paper = |i: &Item| {
+            let mask = matches!(i.prim, Prim::Fill { mask: true, .. });
+            mask && i.layer == drift_draft::sheet::FRAME_LAYER
+        };
+        (0..d.items.len()).filter(|k| paper(&d.items[*k])).collect()
+    }
+
+    #[test]
+    fn a_clear_view_shows_the_view_under_it() {
+        // The second a little over the first.
+        let over = |clear: bool| {
+            two_ports(
+                SheetColours::Colour,
+                |_, _| {},
+                move |ports| {
+                    ports[1].at = ports[0].at + DVec2::new(15.0, 10.0);
+                    ports[1].clear = clear;
+                },
+            )
+        };
+        let last_of = |d: &Drawing, frame: Bounds| {
+            let its = |i: &Item| i.clip == Some(frame);
+            d.items.iter().rposition(its).unwrap()
+        };
+        let (d, frames) = over(false);
+        assert_eq!(papers(&d).len(), 2);
+        assert!(
+            papers(&d)[1] > last_of(&d, frames[0]),
+            "it hides the one under it"
+        );
+        let (d, _) = over(true);
+        // Nothing of the paper's comes after what is under it, and all of both is there.
+        assert_eq!(papers(&d).len(), 1);
+        assert!(papers(&d)[0] < last_of(&d, frames[0]));
+        for frame in frames {
+            assert_eq!(
+                seen(&d, "Walls", frame).len(),
+                seen(&d, "Walls", frames[0]).len()
+            );
+        }
+        // Its white-out still hides what is under it.
+        let white = |i: &&Item| matches!(i.prim, Prim::Fill { mask: true, .. });
+        assert_eq!(
+            seen(&d, "Walls", frames[1])
+                .into_iter()
+                .filter(white)
+                .count(),
+            1
+        );
+        // A round detail keeps its paper, which hides its corners.
+        let round = |v: &mut View, _: [LayerId; 2]| {
+            v.size = DVec2::splat(60.0);
+            v.detail = Some(drift_core::Detail {
+                shape: drift_core::DetailShape::Circle,
+                ..drift_core::Detail::new(ViewId(1), "A".into())
+            });
+        };
+        let page =
+            |clear: bool| two_ports(SheetColours::Colour, round, move |p| p[0].clear = clear).0;
+        assert_eq!(page(true), page(false));
     }
 }

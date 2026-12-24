@@ -384,6 +384,15 @@ struct ViewportRecord {
     /// Its own crop and scale (an addition, #805). Absent: the view's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     framing: Option<FramingRecord>,
+    /// How it prints, where that isn't as the sheet (additions, #805): the colours it is in (a
+    /// sheet's own keys), at half strength, and without paper of its own to cover what is
+    /// under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colours: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    halftone: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    clear: bool,
     /// How far its title is from its usual spot (paper mm). This and the four after it are an
     /// addition (#805): absent, the title is as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1414,6 +1423,9 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
                     dimensions: f.dimensions,
                     notes: f.notes,
                 }),
+                colours: p.colours.map(|c| c.key().into()),
+                halftone: p.halftone,
+                clear: p.clear,
                 title_offset: (p.caption.offset != DVec2::ZERO)
                     .then(|| p.caption.offset.to_array()),
                 title_text: p.caption.text.clone(),
@@ -1508,6 +1520,9 @@ impl OldView {
             number: None,
             caption: Default::default(),
             framing: None,
+            colours: None,
+            halftone: false,
+            clear: false,
         };
         (view, port)
     }
@@ -1582,6 +1597,12 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                 number: p.number.clone(),
                 caption: parse_caption(&r.id, p)?,
                 framing,
+                colours: match &p.colours {
+                    Some(key) => Some(SheetColours::parse(key).ok_or_else(|| bad("colours"))?),
+                    None => None,
+                },
+                halftone: p.halftone,
+                clear: p.clear,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

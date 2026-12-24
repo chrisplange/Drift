@@ -2790,3 +2790,42 @@ fn opening_marks_and_schedules_round_trip() {
     };
     assert_eq!((t.openings, t.each), (OpeningsShown::All, true));
 }
+
+/// How a placement prints (#805) is kept, nothing is written for one that prints as its sheet,
+/// and colours no sheet has are refused.
+#[test]
+fn a_placements_plot_style_round_trips() {
+    use drift_core::{SheetColours, View, Viewport};
+    let mut doc = Document::new();
+    let crop = drift_core::Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop, 10.0));
+    let mut sheet = drift_core::Sheet::new("A-101");
+    for x in [100.0, 250.0] {
+        sheet.viewports.push(Viewport::new(plan, V(x, 150.0)));
+    }
+    let id = doc.add_sheet(sheet);
+    let plain = save(&doc, &Metadata::default());
+    for field in ["colours", "halftone", "clear"] {
+        assert!(!plain.contains(&format!("\"{field}\":")), "{field}");
+    }
+    for (colours, key) in SheetColours::ALL
+        .into_iter()
+        .zip(["colour", "greyscale", "mono"])
+    {
+        let mut placed = doc.placed_views(doc.sheet(id).unwrap()).remove(1);
+        (placed.colours, placed.halftone, placed.clear) = (Some(colours), true, true);
+        doc.set_placed_view(id, 1, &placed);
+        assert_eq!(doc.sheet(id).unwrap().viewports[0].colours, None);
+        let saved = save(&doc, &Metadata::default());
+        let record = format!(r#""colours":"{key}","halftone":true,"clear":true"#);
+        assert_eq!(saved.matches(&record).count(), 1, "{saved}");
+        let (back, _) = load(&saved).unwrap();
+        assert_eq!(back, doc);
+        assert_eq!(save(&back, &Metadata::default()), saved);
+        let odd = saved.replace(&record, r#""colours":"sepia""#);
+        assert!(load(&odd).is_err());
+    }
+}

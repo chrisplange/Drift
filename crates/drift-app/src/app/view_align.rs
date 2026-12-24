@@ -423,6 +423,9 @@ mod tests {
             referenced_on: Vec::new(),
             detail: None,
             own: false,
+            colours: None,
+            halftone: false,
+            clear: false,
         }
     }
 

@@ -241,7 +241,9 @@ impl Document {
                                     || old.at == p.at
                                         && old.title == p.title
                                         && old.border == p.border
-                                        && old.framing == p.framing)
+                                        && old.framing == p.framing
+                                        && (old.colours, old.halftone, old.clear)
+                                            == (p.colours, p.halftone, p.clear))
                         })
                     };
                     let k = match here {

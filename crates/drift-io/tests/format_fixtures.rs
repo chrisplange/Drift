@@ -264,6 +264,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let plan = s.view_item(0).filter(|_| set);
             assert_eq!(s.locked.first().copied(), plan, "{}", at("what is locked"));
         }
+        // (54) The detail's plot style on the sheet; before, every view prints as its sheet.
+        let styles: Vec<_> = doc
+            .sheets()
+            .flat_map(|(_, s)| s.viewports.iter().map(|p| (p.colours, p.halftone, p.clear)))
+            .filter(|p| *p != (None, false, false))
+            .collect();
+        let greyscale = Some(drift_core::SheetColours::Greyscale);
+        let want = if version >= 54 {
+            vec![(greyscale, true, true)]
+        } else {
+            vec![]
+        };
+        assert_eq!(styles, want, "{}", at("a placement's plot style"));
         // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
@@ -1931,7 +1944,10 @@ fn fixture_drawing() -> Document {
     // (54) The plan's title moved and set up.
     let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
     sheet.viewports[0].caption = fixture_caption();
-    sheet.viewports.last_mut().unwrap().framing = Some(fixture_framing());
+    let last = sheet.viewports.last_mut().unwrap();
+    last.framing = Some(fixture_framing());
+    last.colours = Some(drift_core::SheetColours::Greyscale);
+    (last.halftone, last.clear) = (true, true);
     // (54) And the plan locked, and grouped with the sheet's first note.
     let plan = sheet.view_item(0).unwrap();
     let is_note =

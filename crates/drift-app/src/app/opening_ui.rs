@@ -151,7 +151,7 @@ impl DriftApp {
             Some((o, f, t)) if *o == id && *f == FIELD => t.clone(),
             _ => current.to_owned(),
         };
-        let mut commit = false;
+        let mut done = false;
         theme::row(ui, "Mark", |ui| {
             let field = egui::TextEdit::singleline(&mut text)
                 .char_limit(MARK_LENGTH)
@@ -162,12 +162,16 @@ impl DriftApp {
             if r.changed() {
                 self.drawing.opening_text = Some((id, FIELD, text.clone()));
             }
-            commit = r.lost_focus() && text != current;
+            done = r.lost_focus();
         });
-        if !commit {
+        if !done {
             return;
         }
+        // (Whatever was typed: kept, it would come back over a mark changed since.)
         self.drawing.opening_text = None;
+        if text == current {
+            return;
+        }
         // (Esc leaves the field too: with the mark as it was.)
         let left = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let Some(mark) = checked_mark(&text).filter(|_| !left) else {
@@ -189,6 +193,10 @@ impl DriftApp {
     /// Say it if some of the `before` openings that had no mark have one now.
     pub(crate) fn say_marked(&mut self, before: usize) {
         let now = self.drawing.editor.doc.unmarked_openings();
+        if now < before {
+            // (A block being edited is drawn on sheets from a copy, which hasn't got them.)
+            self.drawing.finished_preview = None;
+        }
         match before.saturating_sub(now) {
             0 => {}
             1 => self.status_next = Some("Marked 1 opening".to_owned()),

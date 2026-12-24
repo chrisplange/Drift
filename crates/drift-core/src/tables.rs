@@ -513,7 +513,9 @@ impl Document {
     /// The openings of a schedule, those on one row together: doors, then windows, then the
     /// rest, by their marks.
     fn opening_groups(&self, shown: OpeningsShown, each: bool) -> Vec<Vec<&crate::Opening>> {
-        let size = |v: f64| (v * 100.0).round() as i64;
+        // (To a millionth first: an odd eighth of an inch is right between two hundredths, and
+        // what is worked out to be one falls a hair to either side.)
+        let size = |v: f64| ((v * 1e6).round() / 1e4).round() as i64;
         let mut rows: BTreeMap<OpeningRow, Vec<&crate::Opening>> = BTreeMap::new();
         for (id, o) in self.openings().filter(|(_, o)| shown.has(o)) {
             let (family, type_name) = match &o.symbol {
@@ -1069,6 +1071,14 @@ mod tests {
         assert_eq!(rows(&doc, &t)[1][0], "D05, D9, D100");
         assert_eq!(rows(&doc, &t)[1][3], "4");
         assert_eq!(doc.next_mark(FamilyKind::Door), "D101");
+        // Two at an odd eighth of an inch, worked out differently, are of one size.
+        for leaf in [841.375, 841.374_999_999_999_9] {
+            let mut o = single(leaf);
+            o.width = 892.175;
+            doc.add_opening(o).unwrap();
+        }
+        assert_eq!(rows(&doc, &t).last().unwrap()[0], "O01");
+        assert!(rows(&doc, &t).iter().any(|r| r[0] == "D101, D102"));
     }
 
     #[test]

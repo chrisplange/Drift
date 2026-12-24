@@ -193,10 +193,43 @@ impl Document {
         if !o.mark.as_deref().is_some_and(free) {
             o.mark = Some(self.next_mark(o.kind()));
         }
+        self.add_opening_as_marked(o)
+    }
+
+    /// The marks openings have.
+    pub fn opening_marks(&self) -> std::collections::BTreeSet<String> {
+        self.openings
+            .values()
+            .filter_map(|o| o.mark.clone())
+            .collect()
+    }
+
+    /// [`Self::add_opening`], with the mark it says or none: for several added together, whose
+    /// marks [`Self::settle_marks`] then sees to.
+    pub fn add_opening_as_marked(&mut self, o: Opening) -> Result<OpeningId, DocumentError> {
+        self.check_opening(&o)?;
         let id = OpeningId(self.next_wall());
         self.touch_key(Key::Opening(id));
         self.openings.insert(id, o);
         Ok(id)
+    }
+
+    /// After openings were added together ([`Self::add_opening_as_marked`]): each of `added`
+    /// keeps its mark unless one of those there `before` has it, two of them with one mark
+    /// included, and only then do the rest get the next ones.
+    pub fn settle_marks(
+        &mut self,
+        added: &[OpeningId],
+        before: &std::collections::BTreeSet<String>,
+    ) {
+        let taken = |o: &Opening| o.mark.as_ref().is_none_or(|m| before.contains(m));
+        for id in added {
+            let Some(mut o) = self.openings.get(id).filter(|o| taken(o)).cloned() else {
+                continue;
+            };
+            o.mark = Some(self.next_mark(o.kind()));
+            let _ = self.set_opening(*id, o);
+        }
     }
 
     /// The mark a new opening of `kind` gets: one on from the highest there is, `D01` first.

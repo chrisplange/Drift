@@ -1074,8 +1074,8 @@ fn cut_grids(doc: &drift_core::Document, s: &Space) -> BTreeMap<EntityId, Shape>
         .collect()
 }
 
-/// The marks of the openings the view draws: each in a ring on the side of its wall away from
-/// the way it swings, upright and as big as a section mark's on the paper.
+/// The marks of the openings the view draws: each in a ring on the side of its wall it doesn't
+/// swing to, clear of its sill, upright and as big as a section mark's on the paper.
 fn opening_marks(
     ed: &Editor,
     painter: &egui::Painter,
@@ -1088,7 +1088,9 @@ fn opening_marks(
     let window = s.world_window();
     let mut marks = Vec::new();
     for (id, o) in doc.openings() {
-        let (Some(mark), Some(frame)) = (&o.mark, ed.opening_frame(id)) else {
+        let (Some(mark), Some(frame), Some((edge, out))) =
+            (&o.mark, ed.opening_frame(id), ed.opening_side(id))
+        else {
             continue;
         };
         // (On the layer it is drawn on: its own, or its wall's.)
@@ -1097,8 +1099,7 @@ fn opening_marks(
         if !drawn.is_some_and(|(id, layer)| s.draws(id, layer)) {
             continue;
         }
-        let across = |t: f64| frame.point(DVec2::new(frame.width * 0.5, t));
-        let middle = across(frame.thickness * 0.5);
+        let middle = frame.point(DVec2::new(frame.width, frame.thickness) * 0.5);
         let seen = window.is_none_or(|w| {
             let half = w.size().x * 0.5;
             let inside = middle.cmpge(w.min).all() && middle.cmple(w.max).all();
@@ -1107,9 +1108,10 @@ fn opening_marks(
         if !seen {
             continue;
         }
-        let edge = space.map.to_screen(across(frame.thickness));
-        let out = (edge - space.map.to_screen(across(0.0))).normalized();
-        crate::flags::ring(painter, edge + out * (1.4 * r), mark, font, &mut marks);
+        // (The screen's y runs down.)
+        let out = egui::vec2(out.x as f32, -out.y as f32) * (1.4 * r);
+        let at = space.map.to_screen(edge) + out;
+        crate::flags::ring(painter, at, mark, font, &mut marks);
     }
     marks
 }
@@ -3960,6 +3962,20 @@ mod tests {
             doc.set_opening(id, o).unwrap();
         });
         assert!(marked(&up)[0].0.y < 148.0);
+        // A casement's sash swings out past the other face: its mark is on the room's side.
+        let below = |family: &str| {
+            let d = door_page(50.0, |doc, _| {
+                let (id, mut o) = doc.openings().next().map(|(i, o)| (i, o.clone())).unwrap();
+                o.symbol = drift_core::Symbol::Library {
+                    family: family.into(),
+                    type_name: String::new(),
+                };
+                doc.set_opening(id, o).unwrap();
+            });
+            marked(&d)[0].0.y < 150.0
+        };
+        assert!(below("window.casement") && below("window.casement-pair"));
+        assert!(!below("door.double") && !below("opening.cased"));
         // Not with the switch off, out of the crop, or on a layer the view or the drawing
         // leaves out.
         let layer = |doc: &Document| doc.walls().next().unwrap().1.layer;

@@ -736,6 +736,19 @@ fn placing_a_door_adds_a_row_to_the_schedule_on_the_sheet() {
     h.state_mut().undo();
     h.run();
     assert_eq!(mark(&h, other), "D02");
+    // Typing that comes back to the mark there is leaves nothing behind.
+    h.state_mut().drawing.opening_text = Some((other, 4, "D02".into()));
+    h.run();
+    let label = h.get_by_label("Mark").rect();
+    let field = h
+        .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput))
+        .find(|n| (n.rect().center().y - label.center().y).abs() < 8.0)
+        .expect("the field");
+    field.focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().drawing.opening_text, None);
 }
 
 /// Openings from before there were marks get them with the switch or the schedule, in that

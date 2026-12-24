@@ -469,6 +469,8 @@ pub fn lower(doc: &Document) -> Lowering {
     };
     let walls: Vec<(WallId, drift_core::Wall)> =
         doc.walls().map(|(id, x)| (id, x.clone())).collect();
+    // (Ends that share a point and tee into one wall are held on it once.)
+    let mut teed: HashSet<(EntityId, EntityId)> = HashSet::new();
     for (id, wall) in &walls {
         let Ok((_, points, closed)) = centreline(doc, wall) else {
             continue;
@@ -488,6 +490,7 @@ pub fn lower(doc: &Document) -> Lowering {
             if let Some((host, k)) = end.tee
                 && (is_held(*id) || is_held(host))
                 && let Some(&(curve, _)) = w.centre(host).and_then(|c| c.get(usize::from(k)))
+                && teed.insert((point, curve))
             {
                 out.extra
                     .push(Lowered::Relation(Constraint::PointOnCurve { point, curve }));

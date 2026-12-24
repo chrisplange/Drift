@@ -512,7 +512,9 @@ One function, `drift_geom::walls::node(ends) -> Vec<Corner>`, covers every case:
 ### 3.3 Cleanup rules
 
 1. **What joins.** Ends join when the centrelines share the point (L, n-way), or when `tee` or
-   `against` is set. An X forms between crossing walls of the same cluster key when both have
+   `against` is set. Ends of several walls that share one point tee together into a wall whose
+   centreline runs through that point (#799); a shared corner that only lies inside another
+   wall, off its centreline, stays a corner. An X forms between crossing walls of the same cluster key when both have
    `cross` on. An end with `join = false` stays capped and overlaps whatever it meets, and
    Arrange decides the look. `cross` is per wall, because a mid-segment crossing has no end to
    hang "Don't join" on.

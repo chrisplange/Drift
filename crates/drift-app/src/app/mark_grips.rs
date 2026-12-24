@@ -6,7 +6,7 @@ use drift_core::{Annotation, AnnotationId, Document, GRID_SHIFT_MAX, SPOT_REACH,
 use drift_edit::labels::line_ends;
 use eframe::egui::{self, PointerButton};
 
-use crate::annotations::{AnnoSpace, PT_PER_MM};
+use crate::annotations::AnnoSpace;
 use crate::notes::{Mark, NoteLayout, in_polygon};
 use crate::overlay::ScreenMap;
 use crate::*;
@@ -88,7 +88,7 @@ impl MarkDrag {
     ) -> Annotation {
         let mut a = self.was.clone();
         // Points on screen to a paper mm.
-        let mm = PT_PER_MM * space.zoom.map_or(1.0, |z| z.k);
+        let mm = space.placed_mm() * space.zoom.map_or(1.0, |z| z.k);
         let by = at - self.from;
         match (self.grip, &mut a) {
             (MarkGrip::Bubble(end), Annotation::Grid { line, shift, .. }) => {

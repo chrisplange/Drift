@@ -333,7 +333,7 @@ impl DriftApp {
         } else {
             let at = r.center();
             dims.iter().any(|d| {
-                d.text_rect
+                d.label_rect()
                     .expand(crate::annotations::TEXT_REACH)
                     .contains(at)
             }) || notes.iter().any(|l| l.hit(at))

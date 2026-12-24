@@ -241,7 +241,9 @@ impl Document {
                                     || old.at == p.at
                                         && old.title == p.title
                                         && old.border == p.border
-                                        && old.framing == p.framing)
+                                        && old.framing == p.framing
+                                        && (old.colours, old.halftone, old.clear)
+                                            == (p.colours, p.halftone, p.clear))
                         })
                     };
                     let k = match here {
@@ -363,6 +365,7 @@ impl Document {
             return Err(DocumentError::Degenerate("sheet annotation: no such sheet"));
         };
         self.validate_sheet_annotation(&s, &a)?;
+        self.mark_for(None, &a);
         let id = SheetAnnotationId(self.next_drafting());
         s.annotations.insert(id, Self::kept(a));
         // (Arranged already: it is given its place among them now, so taking another away
@@ -390,9 +393,18 @@ impl Document {
             return Ok(());
         };
         self.validate_sheet_annotation(&s, &a)?;
+        self.mark_for(s.annotations.get(&id), &a);
         s.annotations.insert(id, Self::kept(a));
         self.set_sheet(sheet, s);
         Ok(())
+    }
+
+    /// Give openings without a mark one if `now`, taking the place of `was`, lists them.
+    fn mark_for(&mut self, was: Option<&SheetAnnotation>, now: &SheetAnnotation) {
+        let lists = |a: &SheetAnnotation| matches!(a, SheetAnnotation::Table(t) if t.source == crate::TableSource::Openings);
+        if lists(now) && !was.is_some_and(lists) {
+            self.mark_openings();
+        }
     }
 
     pub fn remove_sheet_annotation(&mut self, sheet: SheetId, id: SheetAnnotationId) {
@@ -939,6 +951,10 @@ impl Document {
         let view_id = port.view;
         let was = port.framing;
         let made_round = placed.is_round() && !view.is_round();
+        // (Marks shown for the first time: what has none gets one.)
+        if placed.opening_marks && !view.opening_marks {
+            self.mark_openings();
+        }
         placed.apply(&mut view, port);
         let annotation = self.draft_style().scale;
         if let (Some(was), Some(now)) = (was, &mut port.framing) {

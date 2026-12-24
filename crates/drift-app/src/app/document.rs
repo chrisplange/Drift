@@ -82,6 +82,9 @@ pub(crate) enum FolderFor {
     /// One more library folder (Preferences → Blocks).
     #[cfg(not(target_arch = "wasm32"))]
     Blocks,
+    /// The files of a set of sheets, written there.
+    #[cfg(not(target_arch = "wasm32"))]
+    Set,
 }
 
 impl Picking {
@@ -1162,6 +1165,8 @@ impl DriftApp {
                     Some(FolderFor::Library) => self.export_library(&path, now),
                     #[cfg(not(target_arch = "wasm32"))]
                     Some(FolderFor::Blocks) => self.block_folders.add(path),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(FolderFor::Set) => self.put_file_set(path, now),
                     #[cfg(target_arch = "wasm32")]
                     Some(FolderFor::Library) => drop(path),
                     None => {}
@@ -1169,6 +1174,9 @@ impl DriftApp {
                 FileEvent::Failed(message) => {
                     // (A file that was to be picked for something couldn't be read.)
                     self.picking = None;
+                    if self.picking_folder.take().is_some() {
+                        self.file_set = None;
+                    }
                     self.import_as = None;
                     // A save that failed closes nothing.
                     self.stop_closing();
@@ -1180,7 +1188,9 @@ impl DriftApp {
                     // What the picked file was to be for goes with it.
                     self.import_as = None;
                     self.picking = None;
-                    self.picking_folder = None;
+                    if self.picking_folder.take().is_some() {
+                        self.file_set = None;
+                    }
                     // Save was the answer to "Save changes?" and its picker was closed:
                     // nothing is closed after all, and what was answered is asked again.
                     self.stop_closing();

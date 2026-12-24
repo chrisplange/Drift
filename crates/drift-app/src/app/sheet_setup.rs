@@ -252,6 +252,8 @@ fn sheet_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
         "Whether the drawing's sheet indexes, and its revision and view lists, take this sheet \
          in",
     );
+    theme::checkbox(ui, &mut sheet.exported, "In exports")
+        .on_hover_text("Whether Export and Print start with this sheet ticked");
     typing
 }
 

@@ -402,6 +402,9 @@ pub struct Project {
     pub address: String,
     pub company: String,
     pub fields: FieldSet,
+    /// What the files of sheets exported one by one are called, with the sheets' `{fields}`;
+    /// empty for their numbers and names.
+    pub file_names: String,
 }
 
 /// Common sheet statuses, offered when setting one.
@@ -574,6 +577,8 @@ pub struct View {
     pub fills: bool,
     /// Show the model's text (the Text tool's) in this view on sheets.
     pub texts: bool,
+    /// Show the marks of the doors, windows and openings in this view on sheets.
+    pub opening_marks: bool,
     /// Set for a detail view.
     pub detail: Option<Detail>,
 }
@@ -593,6 +598,7 @@ impl View {
             layer_looks: BTreeMap::new(),
             fills: true,
             texts: true,
+            opening_marks: false,
             detail: None,
         }
     }
@@ -686,6 +692,13 @@ pub struct Viewport {
     pub caption: Caption,
     /// Its own crop and scale, where they aren't the view's.
     pub framing: Option<Framing>,
+    /// The colours it prints in; `None` is the sheet's.
+    pub colours: Option<SheetColours>,
+    /// All of it at half strength.
+    pub halftone: bool,
+    /// Its own paper isn't drawn, so what is under it on the sheet shows. (Never of a round
+    /// detail, whose paper is what hides its corners.)
+    pub clear: bool,
 }
 
 /// A placement's own crop and scale, and the switches that go by its scale. The rest of what
@@ -769,6 +782,9 @@ impl Viewport {
             number: None,
             caption: Caption::default(),
             framing: None,
+            colours: None,
+            halftone: false,
+            clear: false,
         }
     }
 
@@ -850,6 +866,7 @@ pub struct PlacedView {
     pub layer_looks: BTreeMap<LayerId, LayerLook>,
     pub fills: bool,
     pub texts: bool,
+    pub opening_marks: bool,
     pub title: bool,
     pub border: bool,
     /// The viewport's id, if the sheet's annotations name it (not changed by [`Self::apply`]).
@@ -868,6 +885,10 @@ pub struct PlacedView {
     /// Whether its crop, scale, `dimensions` and `notes` are this placement's own, rather
     /// than the view's (see [`Viewport::framing`]).
     pub own: bool,
+    /// How it prints here (see [`Viewport::colours`] and the two after it).
+    pub colours: Option<SheetColours>,
+    pub halftone: bool,
+    pub clear: bool,
 }
 
 impl PlacedView {
@@ -889,6 +910,7 @@ impl PlacedView {
             layer_looks: view.layer_looks.clone(),
             fills: view.fills,
             texts: view.texts,
+            opening_marks: view.opening_marks,
             title: port.title,
             border: port.border,
             port: port.id,
@@ -897,6 +919,9 @@ impl PlacedView {
             referenced_on: Vec::new(),
             detail: view.detail.clone(),
             own: port.framing.is_some(),
+            colours: port.colours,
+            halftone: port.halftone,
+            clear: port.clear,
         }
     }
 
@@ -953,11 +978,15 @@ impl PlacedView {
         view.layer_looks.retain(|_, look| !look.is_empty());
         view.fills = self.fills;
         view.texts = self.texts;
+        view.opening_marks = self.opening_marks;
         view.detail.clone_from(&self.detail);
         port.at = self.frame.at;
         port.title = self.title;
         port.border = self.border;
         port.caption.clone_from(&self.caption);
+        port.colours = self.colours;
+        port.halftone = self.halftone;
+        port.clear = self.clear;
     }
 
     /// What its title on the sheet says: its own text, or its name.
@@ -1003,6 +1032,8 @@ pub struct Sheet {
     pub portrait: bool,
     /// Whether tables list it (a sheet index, a revision list, a view list).
     pub listed: bool,
+    /// Whether it is among the sheets exported and printed, until they are chosen anew.
+    pub exported: bool,
     /// The views placed on the sheet, in drawing order.
     pub viewports: Vec<Viewport>,
     pub title_block: TitleBlock,
@@ -1036,6 +1067,7 @@ impl Sheet {
             paper: PaperSize::A3,
             portrait: false,
             listed: true,
+            exported: true,
             viewports: Vec::new(),
             title_block: TitleBlock::Modern,
             template: None,

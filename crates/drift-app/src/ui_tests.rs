@@ -54,6 +54,8 @@ mod hostile_values;
 mod import;
 /// The Inspector's first row is the Layer, for every kind of pick (#300).
 mod inspector_layer;
+/// Exporting a set of sheets (#805).
+mod issue_set;
 /// Assignable keys and presets (#499).
 mod keymap;
 /// A dimension's value dragged off its line (#780).

@@ -476,8 +476,13 @@ struct Drawing {
     /// Add view was started with that sheet on the canvas: the sheet is shown again after.
     /// Started from the model (the Sheets panel), the canvas stays on the model.
     add_view_back_to_sheet: bool,
-    /// Sheets left out of the PDF and print (chosen in the output dialog, for this session).
+    /// Sheets left out of the PDF, SVG or print being made: as the drawing keeps them, until
+    /// others are ticked in the output dialog.
     pdf_left_out: std::collections::BTreeSet<drift_core::SheetId>,
+    /// Those ticked there are for this once, and aren't kept (This sheet).
+    output_once: bool,
+    /// The pattern of the files' names, as it is typed there.
+    output_names: String,
     /// The output dialog choosing the sheets for a PDF or print, while open.
     output_dialog: Option<app::sheets_ui::Output>,
     /// The title block template editor, while open.
@@ -990,6 +995,10 @@ pub struct DriftApp {
     picking: Option<app::document::Picking>,
     /// What the folder picker open now was opened for.
     picking_folder: Option<app::document::FolderFor>,
+    /// Files made and waiting for their folder.
+    file_set: Option<app::issue_set::FileSet>,
+    /// Sheets are exported as PDFs one by one, rather than in one.
+    export_apart: bool,
     /// The Save block as… dialog.
     save_block: Option<app::block_files_ui::SaveBlock>,
     /// The format blocks were last saved in.
@@ -1215,6 +1224,8 @@ impl DriftApp {
             import_new: None,
             picking: None,
             picking_folder: None,
+            file_set: None,
+            export_apart: false,
             save_block: None,
             block_format: Default::default(),
             insert_block: None,

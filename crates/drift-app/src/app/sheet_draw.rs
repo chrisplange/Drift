@@ -745,6 +745,7 @@ impl DriftApp {
         make: impl FnOnce(&mut drift_core::Document) -> Option<SheetAnnotation>,
     ) {
         let ed = &mut self.drawing.editor;
+        let unmarked = ed.doc.unmarked_openings();
         ed.doc.begin();
         let Some(line) = make(&mut ed.doc) else {
             ed.doc.rollback();
@@ -756,6 +757,7 @@ impl DriftApp {
                 ed.commit(draft.kind.step());
                 self.pick_sheet_annotation(Some(id));
                 self.show_panel(crate::dock::Panel::Inspector);
+                self.say_marked(unmarked);
             }
             Err(e) => {
                 ed.doc.rollback();

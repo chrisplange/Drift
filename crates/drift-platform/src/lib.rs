@@ -451,17 +451,42 @@ pub fn file_name(path: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
+/// `name` with nothing in it that a command line reads as more than a name: letters, digits,
+/// spaces, `-`, `_` and `.` as they are, and anything else as `_`. (Windows opens a file
+/// through its command interpreter, where a sheet or a drawing called `a&b` would be two
+/// commands.)
+#[cfg(not(target_arch = "wasm32"))]
+fn plain_name(name: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.');
+    let name: String = name
+        .chars()
+        .map(|c| if plain(c) { c } else { '_' })
+        .collect();
+    // (Nor one that begins as an option does, or as a hidden file.)
+    format!(
+        "{}{name}",
+        if name.starts_with(['-', '.']) {
+            "_"
+        } else {
+            ""
+        }
+    )
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn open_native(name: &str, contents: &[u8]) -> FileEvent {
     let dir = std::env::temp_dir().join("drift");
-    let path = dir.join(name);
+    let file = plain_name(name);
+    let path = dir.join(&file);
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, contents)) {
         return FileEvent::Failed(format!("could not write {}: {e}", path.display()));
     }
     #[cfg(target_os = "windows")]
     let launched = std::process::Command::new("cmd")
         .args(["/C", "start", ""])
-        .arg(&path)
+        // (By its name alone, from its folder: that one's path may hold anything.)
+        .arg(&file)
+        .current_dir(&dir)
         .spawn();
     #[cfg(target_os = "macos")]
     let launched = std::process::Command::new("open").arg(&path).spawn();
@@ -515,6 +540,7 @@ mod web {
             Some("svg") => "image/svg+xml",
             Some("dxf") => "application/dxf",
             Some("dwg") => "image/vnd.dwg",
+            Some("zip") => "application/zip",
             _ => "application/json",
         }
     }
@@ -570,6 +596,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_file_opened_by_the_system_has_a_plain_name() {
+        for (name, plain) in [
+            ("A-101 Ground floor.pdf", "A-101 Ground floor.pdf"),
+            ("Plan&calc&.pdf", "Plan_calc_.pdf"),
+            ("%PATH%^|<>\"'`$(x);,=!.pdf", "_PATH__________x_____.pdf"),
+            ("Plān 平面.pdf", "Plān 平面.pdf"),
+            ("-e.pdf", "_-e.pdf"),
+            ("..\\..\\x/y.pdf", "_.._.._x_y.pdf"),
+        ] {
+            assert_eq!(plain_name(name), plain);
+        }
     }
 
     #[test]

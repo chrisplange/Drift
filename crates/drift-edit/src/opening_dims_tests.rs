@@ -527,3 +527,59 @@ fn a_second_dimension_between_the_same_ends_only_measures() {
     // As a relation among several, it is refused outright.
     assert!(ed.add_constraints("Distance", &[again]).is_err());
 }
+
+/// The marks of the openings, in the order they were made.
+fn marks(ed: &Editor) -> Vec<String> {
+    let marks = ed.doc.openings().map(|(_, o)| o.mark.clone());
+    marks.map(Option::unwrap_or_default).collect()
+}
+
+/// Two walls, each with a door, marked as said.
+fn two_doors(as_marked: [Option<&str>; 2]) -> Editor {
+    let mut ed = editor();
+    for (y, mark) in [0.0, 3000.0].into_iter().zip(as_marked) {
+        let w = run(&mut ed, &[v(0.0, y), v(4000.0, y)]);
+        let id = ed.place_opening(w, 0, 1000.0).expect("a door");
+        ed.edit_openings(&[id], "Mark", |o| o.mark = mark.map(Into::into));
+    }
+    ed
+}
+
+fn all(ed: &mut Editor) {
+    ed.selection = ed.doc.iter().map(|(id, _)| id).collect();
+}
+
+/// Cut and pasted together (#805), openings keep the marks no other has, whatever order they
+/// come in; a mark typed for two of them too.
+#[test]
+fn openings_cut_and_pasted_together_keep_their_marks() {
+    let cut = |as_marked: [Option<&str>; 2]| {
+        let mut ed = two_doors(as_marked);
+        all(&mut ed);
+        let was = ed.cut_fragment().expect("the walls");
+        assert_eq!(ed.doc.openings().count(), 0);
+        (ed, was)
+    };
+    for (as_marked, back) in [
+        ([Some("D01"), Some("D02")], ["D01", "D02"]),
+        // One from before there were marks doesn't take the other's.
+        ([None, Some("D01")], ["D02", "D01"]),
+        ([Some("A"), Some("A")], ["A", "A"]),
+    ] {
+        let (mut ed, was) = cut(as_marked);
+        ed.paste_fragment(&was, None).unwrap();
+        assert_eq!(marks(&ed), back);
+    }
+    // A door made meanwhile has the first's: that one alone gets another.
+    let (mut ed, was) = cut([Some("D01"), Some("D02")]);
+    let w = run(&mut ed, &[v(0.0, 6000.0), v(4000.0, 6000.0)]);
+    ed.place_opening(w, 0, 1000.0).expect("a door");
+    ed.paste_fragment(&was, None).unwrap();
+    assert_eq!(marks(&ed), ["D01", "D03", "D02"]);
+    // Copied, with the originals there, each has one of its own.
+    let mut ed = two_doors([Some("D01"), Some("D02")]);
+    all(&mut ed);
+    let copy = ed.copy_fragment().expect("the walls");
+    ed.paste_fragment(&copy, Some(v(2000.0, 9000.0))).unwrap();
+    assert_eq!(marks(&ed), ["D01", "D02", "D03", "D04"]);
+}

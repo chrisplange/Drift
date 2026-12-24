@@ -121,6 +121,170 @@ pub enum Symbol {
     Void,
 }
 
+/// What a family is, for the tool bar's lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FamilyKind {
+    Door,
+    Window,
+    /// An opening with no leaf (a cased opening).
+    Opening,
+}
+
+impl FamilyKind {
+    /// What the marks of its kind begin with.
+    pub fn letter(self) -> char {
+        match self {
+            FamilyKind::Door => 'D',
+            FamilyKind::Window => 'W',
+            FamilyKind::Opening => 'O',
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FamilyKind::Door => "Door",
+            FamilyKind::Window => "Window",
+            FamilyKind::Opening => "Opening",
+        }
+    }
+}
+
+/// A family of hosted symbols.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Family {
+    /// Its id, stored in drawings: `door.single`.
+    pub id: &'static str,
+    /// Named as the library names its blocks: `Door – Single Swing`.
+    pub name: &'static str,
+    pub kind: FamilyKind,
+}
+
+/// Every hosted family, in the order the tool bar lists them.
+pub const FAMILIES: &[Family] = &[
+    Family {
+        id: "door.single",
+        name: "Door – Single Swing",
+        kind: FamilyKind::Door,
+    },
+    Family {
+        id: "door.double",
+        name: "Door – Double Swing",
+        kind: FamilyKind::Door,
+    },
+    Family {
+        id: "door.french",
+        name: "Door – French",
+        kind: FamilyKind::Door,
+    },
+    Family {
+        id: "door.pocket",
+        name: "Door – Pocket",
+        kind: FamilyKind::Door,
+    },
+    Family {
+        id: "door.bypass",
+        name: "Door – Bypass Closet",
+        kind: FamilyKind::Door,
+    },
+    Family {
+        id: "door.bifold",
+        name: "Door – Bifold",
+        kind: FamilyKind::Door,
+    },
+    Family {
+        id: "door.exterior",
+        name: "Door – Exterior",
+        kind: FamilyKind::Door,
+    },
+    Family {
+        id: "opening.cased",
+        name: "Cased Opening",
+        kind: FamilyKind::Opening,
+    },
+    Family {
+        id: "window.double-hung",
+        name: "Window – Double Hung",
+        kind: FamilyKind::Window,
+    },
+    Family {
+        id: "window.single-hung",
+        name: "Window – Single Hung",
+        kind: FamilyKind::Window,
+    },
+    Family {
+        id: "window.casement",
+        name: "Window – Casement",
+        kind: FamilyKind::Window,
+    },
+    Family {
+        id: "window.casement-pair",
+        name: "Window – Casement Pair",
+        kind: FamilyKind::Window,
+    },
+    Family {
+        id: "window.slider",
+        name: "Window – Slider",
+        kind: FamilyKind::Window,
+    },
+    Family {
+        id: "window.fixed",
+        name: "Window – Fixed",
+        kind: FamilyKind::Window,
+    },
+];
+
+/// The family of an id.
+pub fn family(id: &str) -> Option<&'static Family> {
+    FAMILIES.iter().find(|f| f.id == id)
+}
+
+/// The most characters a mark has.
+pub const MARK_LENGTH: usize = 16;
+
+/// `text` as a mark: trimmed, without control characters. `None` if there is nothing of it, or
+/// it is longer than [`MARK_LENGTH`].
+pub fn checked_mark(text: &str) -> Option<String> {
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    let text = text.trim();
+    (!text.is_empty() && text.chars().count() <= MARK_LENGTH).then(|| text.to_owned())
+}
+
+/// A mark's digits at its end, and what is before them: `D`, `07` of `D07`.
+fn mark_parts(mark: &str) -> (&str, &str) {
+    let before = mark.trim_end_matches(|c: char| c.is_ascii_digit());
+    (before, &mark[before.len()..])
+}
+
+/// How marks sort: by what is before their number, then by the number, so D2 comes before D10.
+pub(crate) fn mark_order(mark: &str) -> (String, u64, &str) {
+    let (before, digits) = mark_parts(mark);
+    (before.to_uppercase(), digits.parse().unwrap_or(0), mark)
+}
+
+/// Marks as a list reads: in order, each once, three or more on end as a run (`D01–D04, D07`).
+pub fn marks_text<'a>(marks: impl IntoIterator<Item = &'a str>) -> String {
+    let mut marks: Vec<&str> = marks.into_iter().collect();
+    marks.sort_by_cached_key(|m| mark_order(m));
+    marks.dedup();
+    let next = |a: &str, b: &str| {
+        let ((x, m), (y, n)) = (mark_parts(a), mark_parts(b));
+        let number = |d: &str| d.parse::<u64>().ok();
+        x == y && number(m).and_then(|m| m.checked_add(1)) == number(n) && !n.is_empty()
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = marks.as_slice();
+    while let Some(first) = rest.first() {
+        let run = 1 + rest.windows(2).take_while(|w| next(w[0], w[1])).count();
+        let (these, after) = rest.split_at(run);
+        match these.last() {
+            Some(last) if run > 2 => out.push(format!("{first}\u{2013}{last}")),
+            _ => out.extend(these.iter().map(|m| (*m).to_owned())),
+        }
+        rest = after;
+    }
+    out.join(", ")
+}
+
 /// What an opening's symbol made, by key: its curves in the order the family draws them,
 /// and their points (`curve × 3 + n`: a line's two ends, an arc's centre, start and end).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -165,6 +329,9 @@ pub struct Opening {
     pub jamb_depth: Option<f64>,
     /// None: the wall's layer.
     pub layer: Option<LayerId>,
+    /// What it is called on the drawings and in schedules: `D01`. None: one placed before
+    /// there were marks, until it is given one.
+    pub mark: Option<String>,
     pub made: OpeningMade,
 }
 
@@ -185,7 +352,50 @@ impl Opening {
             jamb_width: None,
             jamb_depth: None,
             layer: None,
+            mark: None,
             made: OpeningMade::default(),
+        }
+    }
+
+    /// Its family, if it is one this build knows.
+    pub fn family(&self) -> Option<&'static Family> {
+        match &self.symbol {
+            Symbol::Library { family: id, .. } => family(id),
+            Symbol::Void => None,
+        }
+    }
+
+    /// What type it is, in a schedule: `Single Swing – 3′0″ × 6′8″` (what kind it is, its mark
+    /// says).
+    pub fn type_text(&self) -> String {
+        let Symbol::Library {
+            family: id,
+            type_name,
+        } = &self.symbol
+        else {
+            return "Opening".to_owned();
+        };
+        let name = self.family().map_or(id.as_str(), |f| {
+            let kind = f.name.split_once(" \u{2013} ");
+            kind.map_or(f.name, |(_, name)| name)
+        });
+        match type_name.trim() {
+            "" => name.to_owned(),
+            t => format!("{name} \u{2013} {t}"),
+        }
+    }
+
+    /// Whether it is a door, a window or neither (one of a family this build doesn't know, by
+    /// how its id begins).
+    pub fn kind(&self) -> FamilyKind {
+        match &self.symbol {
+            Symbol::Void => FamilyKind::Opening,
+            Symbol::Library { family: id, .. } => match family(id) {
+                Some(f) => f.kind,
+                None if id.starts_with("door.") => FamilyKind::Door,
+                None if id.starts_with("window.") => FamilyKind::Window,
+                None => FamilyKind::Opening,
+            },
         }
     }
 

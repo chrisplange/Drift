@@ -142,6 +142,68 @@ impl DriftApp {
         theme::bar_caption(ui, "Space");
     }
 
+    /// The row where an opening's mark is typed: taken when the typing ends, as one undo step.
+    /// Nothing typed, or more than a mark holds, leaves it as it was.
+    fn opening_mark_row(&mut self, ui: &mut egui::Ui, id: OpeningId, current: &str) {
+        use drift_core::openings::{MARK_LENGTH, checked_mark};
+        const FIELD: u8 = 4;
+        let mut text = match &self.drawing.opening_text {
+            Some((o, f, t)) if *o == id && *f == FIELD => t.clone(),
+            _ => current.to_owned(),
+        };
+        let mut done = false;
+        theme::row(ui, "Mark", |ui| {
+            let field = egui::TextEdit::singleline(&mut text)
+                .char_limit(MARK_LENGTH)
+                .desired_width(ui.available_width());
+            let r = crate::theme::field(ui, field).on_hover_text(
+                "What it is called in schedules, and on sheets in views that show Opening marks",
+            );
+            if r.changed() {
+                self.drawing.opening_text = Some((id, FIELD, text.clone()));
+            }
+            done = r.lost_focus();
+        });
+        if !done {
+            return;
+        }
+        // (Whatever was typed: kept, it would come back over a mark changed since.)
+        self.drawing.opening_text = None;
+        if text == current {
+            return;
+        }
+        // (Esc leaves the field too: with the mark as it was.)
+        let left = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let Some(mark) = checked_mark(&text).filter(|_| !left) else {
+            return;
+        };
+        let ed = &mut self.drawing.editor;
+        ed.edit_openings(&[id], "Opening mark", |o| o.mark = Some(mark.clone()));
+        let has = |o: &drift_core::Opening| o.mark.as_deref() == Some(mark.as_str());
+        let times = ed.doc.openings().filter(|(_, o)| has(o)).count();
+        if times > 1 {
+            let times = match times {
+                2 => "twice".to_owned(),
+                n => format!("{n} times"),
+            };
+            self.status_next = Some(format!("{mark} is used {times}"));
+        }
+    }
+
+    /// Say it if some of the `before` openings that had no mark have one now.
+    pub(crate) fn say_marked(&mut self, before: usize) {
+        let now = self.drawing.editor.doc.unmarked_openings();
+        if now < before {
+            // (A block being edited is drawn on sheets from a copy, which hasn't got them.)
+            self.drawing.finished_preview = None;
+        }
+        match before.saturating_sub(now) {
+            0 => {}
+            1 => self.status_next = Some("Marked 1 opening".to_owned()),
+            n => self.status_next = Some(format!("Marked {n} openings")),
+        }
+    }
+
     /// The Inspector for picked openings. False when no opening is picked.
     pub(crate) fn opening_inspector(&mut self, ui: &mut egui::Ui) -> bool {
         let openings: Vec<OpeningId> = self
@@ -177,6 +239,7 @@ impl DriftApp {
         );
         theme::section(ui, "Opening");
         if openings.len() == 1 {
+            self.opening_mark_row(ui, first, op.mark.as_deref().unwrap_or(""));
             let offset_now = self
                 .drawing
                 .editor

@@ -1108,7 +1108,7 @@ const FIELD_INK: (&str, Rgb) = ("Standard", Rgb([17, 17, 20]));
 const LABEL_INK: (&str, Rgb) = ("Gray", Rgb([110, 110, 118]));
 
 /// A text with a menu of the sheet's fields, which writes one at the caret.
-fn tokens_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
+pub(crate) fn tokens_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
     theme::row(ui, label, |ui| {
         let id = ui.make_persistent_id(("title_block_text", label));
         let menu = theme::ROW_HEIGHT + ui.spacing().item_spacing.x;

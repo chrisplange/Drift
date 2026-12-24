@@ -2829,3 +2829,29 @@ fn a_placements_plot_style_round_trips() {
         assert!(load(&odd).is_err());
     }
 }
+
+/// A sheet left out of what is exported, and what sheets' files are called (#805), are kept,
+/// and nothing is written for a drawing that says neither.
+#[test]
+fn a_sheet_left_out_of_export_round_trips() {
+    let mut doc = Document::new();
+    let ids = ["Plan", "Draft"].map(|n| doc.add_sheet(drift_core::Sheet::new(n)));
+    let plain = save(&doc, &Metadata::default());
+    assert!(!plain.contains("exported") && !plain.contains("file_names"));
+    let mut sheet = doc.sheet(ids[1]).unwrap().clone();
+    sheet.exported = false;
+    doc.set_sheet(ids[1], sheet);
+    let mut project = doc.project().clone();
+    project.file_names = "{project_number}-{number}".into();
+    doc.set_project(project);
+    let saved = save(&doc, &Metadata::default());
+    assert_eq!(saved.matches(r#""exported":false"#).count(), 1, "{saved}");
+    assert!(saved.contains(r#""file_names":"{project_number}-{number}""#));
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back, doc);
+    // (Drawings are compared without their projects.)
+    assert_eq!(back.project(), doc.project());
+    let out: Vec<bool> = back.sheets().map(|(_, s)| s.exported).collect();
+    assert_eq!(out, [true, false]);
+    assert_eq!(save(&back, &Metadata::default()), saved);
+}

@@ -57,6 +57,9 @@ pub(crate) struct ProjectRecord {
     /// `architectural`; left out for mechanical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fields: Option<String>,
+    /// What sheets' files are called (an addition, #805): `{number} {name}` where left out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    file_names: String,
 }
 
 pub(crate) fn project_record(p: &Project) -> Option<ProjectRecord> {
@@ -67,6 +70,7 @@ pub(crate) fn project_record(p: &Project) -> Option<ProjectRecord> {
         address: p.address.clone(),
         company: p.company.clone(),
         fields: (p.fields != FieldSet::Mechanical).then(|| p.fields.key().into()),
+        file_names: p.file_names.clone(),
     })
 }
 
@@ -85,6 +89,7 @@ pub(crate) fn parse_project(r: ProjectRecord) -> Result<Project, LoadError> {
         address: r.address,
         company: r.company,
         fields,
+        file_names: r.file_names,
     })
 }
 
@@ -1327,6 +1332,9 @@ pub(crate) struct SheetRecord {
     /// Whether tables list it (v53); written only when they don't.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     listed: bool,
+    /// Whether it is exported with the set (an addition, #805); written only when it isn't.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    exported: bool,
     /// Before v18 a sheet had one view, written as these four fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale: Option<f64>,
@@ -1400,6 +1408,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
         },
         portrait: s.portrait,
         listed: s.listed,
+        exported: s.exported,
         scale: None,
         center: None,
         dimensions: None,
@@ -1668,6 +1677,7 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
         paper,
         portrait: r.portrait,
         listed: r.listed,
+        exported: r.exported,
         viewports,
         title_block,
         template,

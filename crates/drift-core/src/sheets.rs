@@ -402,6 +402,9 @@ pub struct Project {
     pub address: String,
     pub company: String,
     pub fields: FieldSet,
+    /// What the files of sheets exported one by one are called, with the sheets' `{fields}`;
+    /// empty for their numbers and names.
+    pub file_names: String,
 }
 
 /// Common sheet statuses, offered when setting one.
@@ -1029,6 +1032,8 @@ pub struct Sheet {
     pub portrait: bool,
     /// Whether tables list it (a sheet index, a revision list, a view list).
     pub listed: bool,
+    /// Whether it is among the sheets exported and printed, until they are chosen anew.
+    pub exported: bool,
     /// The views placed on the sheet, in drawing order.
     pub viewports: Vec<Viewport>,
     pub title_block: TitleBlock,
@@ -1062,6 +1067,7 @@ impl Sheet {
             paper: PaperSize::A3,
             portrait: false,
             listed: true,
+            exported: true,
             viewports: Vec::new(),
             title_block: TitleBlock::Modern,
             template: None,

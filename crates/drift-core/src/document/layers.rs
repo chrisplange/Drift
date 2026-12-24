@@ -169,13 +169,14 @@ impl Document {
         let views: Vec<ViewId> = self
             .views
             .iter()
-            .filter(|(_, v)| v.hidden_layers.contains(&id))
+            .filter(|(_, v)| v.hidden_layers.contains(&id) || v.layer_looks.contains_key(&id))
             .map(|(vid, _)| *vid)
             .collect();
         for v in views {
             self.touch_key(Key::View(v));
             if let Some(x) = self.views.get_mut(&v) {
                 x.hidden_layers.remove(&id);
+                x.layer_looks.remove(&id);
             }
         }
         if self.current_layer == id {

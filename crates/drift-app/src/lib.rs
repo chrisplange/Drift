@@ -359,6 +359,8 @@ struct Drawing {
     open_issue: Option<drift_core::IssueId>,
     /// The named style open there.
     open_style: Option<drift_core::StyleId>,
+    /// The layer whose look in a view is open in that view's Inspector.
+    open_look: Option<(drift_core::ViewId, drift_core::LayerId)>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.

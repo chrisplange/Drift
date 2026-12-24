@@ -74,6 +74,38 @@ struct Space<'a> {
     round: bool,
     /// Grid lines that end short of where they do, at a bubble inside the view's crop.
     grids: Option<&'a BTreeMap<EntityId, Shape>>,
+    /// How the view has some layers look (`None`: every one as it is).
+    looks: Option<&'a Looks>,
+    /// Whether fills and hatches, and the model's text, are drawn.
+    fills: bool,
+    texts: bool,
+}
+
+/// The layers a view has look otherwise than they do, as they look in it.
+#[derive(Debug)]
+struct Looks {
+    layers: BTreeMap<LayerId, drift_core::Layer>,
+    /// Those drawn in halftone.
+    halftone: BTreeSet<LayerId>,
+}
+
+impl Looks {
+    fn of(doc: &drift_core::Document, view: &PlacedView) -> Option<Self> {
+        if view.layer_looks.is_empty() {
+            return None;
+        }
+        let looks = view.layer_looks.iter();
+        Some(Self {
+            layers: looks
+                .clone()
+                .filter_map(|(id, look)| Some((*id, look.on(doc.layer(*id)?))))
+                .collect(),
+            halftone: looks
+                .filter(|(_, l)| l.halftone)
+                .map(|(id, _)| *id)
+                .collect(),
+        })
+    }
 }
 
 /// What a model export is limited to: the picked curves, copies of blocks, text and fills, and
@@ -160,6 +192,19 @@ impl Space<'_> {
         layer.visible && layer.printable && !self.hidden.contains(&id)
     }
 
+    /// `layer` as it looks here.
+    fn look<'b>(&'b self, id: LayerId, layer: &'b drift_core::Layer) -> &'b drift_core::Layer {
+        self.looks.and_then(|l| l.layers.get(&id)).unwrap_or(layer)
+    }
+
+    /// `pen`, for something on layer `id`.
+    fn on_layer(&self, id: LayerId, pen: Pen) -> Pen {
+        Pen {
+            halftone: self.looks.is_some_and(|l| l.halftone.contains(&id)),
+            ..pen
+        }
+    }
+
     /// Whether a dimension or annotation is drawn in this view.
     fn has(&self, doc: &drift_core::Document, r: drift_core::AnnotationRef) -> bool {
         let entities = || match r {
@@ -229,7 +274,7 @@ fn curve(ed: &Editor, s: &Space, fill_edges: &BTreeSet<EntityId>, id: EntityId, 
     {
         return;
     }
-    let layer = doc.layer_of(id);
+    let layer = s.look(e.layer, doc.layer_of(id));
     if !s.draws(e.layer, layer)
         || s.only.is_some_and(|o| !o.entities.contains(&id))
         || !stroked(e.appearance, layer)
@@ -241,7 +286,7 @@ fn curve(ed: &Editor, s: &Space, fill_edges: &BTreeSet<EntityId>, id: EntityId, 
         return;
     };
     if let Some(prim) = shape_prim(s, &shape) {
-        let pen = pen_for(e.style, e.appearance, layer);
+        let pen = s.on_layer(e.layer, pen_for(e.style, e.appearance, layer));
         d.items.push(item(&layer.name, pen, prim, s.clip));
     }
 }
@@ -265,16 +310,20 @@ fn geometry(ed: &Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing) 
 /// Sketch text (all of it, or `on` one layer): as text, line by line in its own font, each
 /// line from its own start (so nothing downstream needs to measure it to align it).
 fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
+    if !s.texts {
+        return;
+    }
     let doc = &ed.doc;
     for (id, t) in doc.texts().filter(|(_, t)| on.is_none_or(|l| t.layer == l)) {
         let Some(layer) = doc.layer(t.layer) else {
             continue;
         };
+        let layer = s.look(t.layer, layer);
         if !s.draws(t.layer, layer) || s.only.is_some_and(|o| !o.texts.contains(&id)) {
             continue;
         }
         ed.ensure_text_font(&t.font, t.bold);
-        let pen = pen_for(LineKind::Solid, t.appearance, layer);
+        let pen = s.on_layer(t.layer, pen_for(LineKind::Solid, t.appearance, layer));
         let paragraph = drift_draft::outline::sketch_paragraph(t);
         for (line, start) in paragraph.lines() {
             let line = line.trim_end().to_owned();
@@ -315,6 +364,7 @@ fn copies(
         let Some(layer) = doc.layer(copy.layer) else {
             continue;
         };
+        let layer = s.look(copy.layer, layer);
         if !s.draws(copy.layer, layer) || s.only.is_some_and(|o| !o.instances.contains(&id)) {
             continue;
         }
@@ -490,7 +540,7 @@ fn copy_curves(
             continue;
         }
         if let Some(prim) = shape_prim(s, &copy.apply_shape(&it.shape)) {
-            let pen = pen_for(it.style, it.appearance, layer);
+            let pen = s.on_layer(copy.layer, pen_for(it.style, it.appearance, layer));
             d.items.push(item(&layer.name, pen, prim, s.clip));
         }
     }
@@ -515,6 +565,7 @@ fn under_curves(
         let Some(layer) = ed.doc.layer(copy.layer) else {
             continue;
         };
+        let layer = s.look(copy.layer, layer);
         if s.draws(copy.layer, layer) && s.only.is_none_or(|o| o.instances.contains(&id)) {
             copy_curves(ed, s, id, layer, true, d);
         }
@@ -696,8 +747,12 @@ fn fill(
     region: &drift_geom::regions::Region,
     d: &mut Drawing,
 ) {
+    if !s.fills {
+        return;
+    }
     // (A symbol on a sheet is on none.)
-    let layer = ed.doc.layer(fill.layer).filter(|_| !s.no_layer).cloned();
+    let layer = ed.doc.layer(fill.layer).filter(|_| !s.no_layer);
+    let layer = layer.map(|l| s.look(fill.layer, l).clone());
     if layer.as_ref().is_some_and(|l| !s.draws(fill.layer, l)) {
         return;
     }
@@ -713,6 +768,7 @@ fn fill(
     };
     // Only the part the view shows (#345): the limit counts what will be drawn, so a big
     // hatch seen in part isn't a tint. The window still crops it (#258).
+    let from = d.items.len();
     paint_area(
         patterns,
         &style,
@@ -721,6 +777,9 @@ fn fill(
         &layer_name,
         d,
     );
+    for it in &mut d.items[from..] {
+        it.pen = s.on_layer(fill.layer, it.pen);
+    }
 }
 
 /// `region` (in `s`'s world) filled in `style`, whose colour is worked out already (`None`:
@@ -1112,7 +1171,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
                         .filter(|e| e.style != LineKind::Construction || s.construction)
                         .and_then(|e| Some((e, doc.layer(e.layer)?)))
                         .is_some_and(|(e, layer)| {
-                            s.draws(e.layer, layer) && stroked(e.appearance, layer)
+                            s.draws(e.layer, layer) && stroked(e.appearance, s.look(e.layer, layer))
                         })
             }
             _ => true,
@@ -1252,6 +1311,9 @@ fn paper_space(hidden: &BTreeSet<LayerId>, k: f64) -> Space<'_> {
         no_layer: false,
         round: false,
         grids: None,
+        looks: None,
+        fills: true,
+        texts: true,
     }
 }
 
@@ -1491,6 +1553,7 @@ pub(crate) fn uncropped_sheet(
                 },
             );
         }
+        let looks = Looks::of(&ed.doc, v);
         let space = Space {
             world: v.center,
             page: frame.center(),
@@ -1509,6 +1572,9 @@ pub(crate) fn uncropped_sheet(
             no_layer: false,
             round: v.is_round(),
             grids: None,
+            looks: looks.as_ref(),
+            fills: v.fills,
+            texts: v.texts,
         };
         let cut = cut_grids(&ed.doc, &space);
         let space = Space {
@@ -1545,6 +1611,7 @@ pub(crate) fn uncropped_sheet(
     sheet_annotations(ed, patterns, painter, sheet, &mut d);
     // In the sheet's colours: what the preview shows is what prints.
     d.set_colours(sheet.colours);
+    d.fade_halftones();
     d
 }
 
@@ -1597,6 +1664,9 @@ fn full_size(
         no_layer: false,
         round: false,
         grids: None,
+        looks: None,
+        fills: true,
+        texts: true,
     };
     view(ed, patterns, painter, &space, &mut d);
     let b = d.bounds();
@@ -1730,6 +1800,9 @@ fn model_page_for(
         no_layer: false,
         round: false,
         grids: None,
+        looks: None,
+        fills: true,
+        texts: true,
     };
     view(ed, patterns, painter, &space, &mut d);
     // Only the layers drawn on, in their order, each a group of its own.
@@ -1773,6 +1846,9 @@ pub fn view_drawing(
         no_layer: false,
         round: false,
         grids: None,
+        looks: None,
+        fills: true,
+        texts: true,
     };
     view(ed, patterns, painter, &space, &mut d);
     d
@@ -3576,6 +3652,187 @@ mod tests {
             let dxf = drift_io::dxf::write(&d, drift_io::dxf::DxfUnits::of(&ed.doc.units()));
             assert!(dxf.contains("SOLID"));
             assert!(!dxf.contains("\n 62\n255\n") && !dxf.contains("\n62\n255\n"));
+        }
+    }
+
+    /// The page of one sheet in `colours` with two views of the same model side by side, the
+    /// first set up by `set`. On `Walls` (red, 0.35 mm): a plain line, one blue of its own, a
+    /// text, a solid fill, a white-out and a copy of a block; on `Doors`, a line.
+    fn two_views(
+        colours: SheetColours,
+        set: impl Fn(&mut View, [LayerId; 2]),
+    ) -> (Drawing, [Bounds; 2]) {
+        let mut doc = Document::new();
+        let mut walls = Layer::new("Walls");
+        walls.color = Some(Rgb([200, 0, 0]));
+        walls.weight = drift_core::LineWeight(35);
+        let layers = [doc.add_layer(walls), doc.add_layer(Layer::new("Doors"))];
+        // (What isn't a curve is made on the current layer.)
+        doc.set_current_layer(layers[0]).unwrap();
+        line(&mut doc, [0.0, 0.0], [100.0, 0.0], layers[0]);
+        let own = line(&mut doc, [0.0, 10.0], [100.0, 10.0], layers[0]);
+        let blue = Appearance {
+            color: Some(Rgb([0, 0, 220])),
+            ..Default::default()
+        };
+        doc.set_appearance(own, blue).unwrap();
+        line(&mut doc, [0.0, 20.0], [100.0, 20.0], layers[1]);
+        doc.add_text(SketchText::new("WALL", DVec2::new(0.0, 30.0), 5.0));
+        for (x, kind) in [(0.0, FillKind::Solid), (30.0, FillKind::Paper)] {
+            let c = [[x, 40.0], [x + 20.0, 40.0], [x + 20.0, 60.0], [x, 60.0]];
+            let edges = (0..4)
+                .map(|i| line(&mut doc, c[i], c[(i + 1) % 4], layers[0]))
+                .collect();
+            doc.add_fill(Fill::new(edges, DVec2::new(x + 10.0, 50.0), kind));
+        }
+        let block = drift_core::Block {
+            name: "Post".into(),
+            items: vec![drift_core::BlockItem {
+                shape: Shape::Circle {
+                    center: DVec2::ZERO,
+                    radius: 3.0,
+                },
+                style: LineKind::Solid,
+                appearance: Appearance::default(),
+                under: false,
+                hidden: false,
+            }],
+            ..Default::default()
+        };
+        let block = doc.add_block(block);
+        doc.add_instance(drift_core::Instance::new(block, DVec2::new(80.0, 50.0)))
+            .unwrap();
+        let crop = Bounds {
+            min: DVec2::new(-10.0, -10.0),
+            max: DVec2::new(110.0, 70.0),
+        };
+        let mut sheet = Sheet::new("A-101");
+        sheet.colours = colours;
+        for (k, x) in [100.0, 260.0].into_iter().enumerate() {
+            let mut view = View::new("Plan", crop, 1.0);
+            if k == 0 {
+                set(&mut view, layers);
+            }
+            let id = doc.add_view(view);
+            let port = Viewport::new(id, DVec2::new(x, 150.0));
+            sheet.viewports.push(port);
+        }
+        doc.add_sheet(sheet.clone());
+        let views = doc.placed_views(&sheet);
+        let frames = [0, 1].map(|k| views[k].frame.bounds());
+        let mut ed = Editor::new(doc);
+        let patterns = PatternLibrary::default();
+        let d = sheet_drawing(&mut ed, &patterns, &painter(), &sheet, &views, (1, 1));
+        (d, frames)
+    }
+
+    /// What of `layer` is drawn in the view framed by `frame`.
+    fn seen<'a>(d: &'a Drawing, layer: &str, frame: Bounds) -> Vec<&'a Item> {
+        d.items
+            .iter()
+            .filter(|i| i.layer == layer && i.clip == Some(frame))
+            .collect()
+    }
+
+    fn look(set: impl Fn(&mut drift_core::LayerLook)) -> drift_core::LayerLook {
+        let mut look = drift_core::LayerLook::default();
+        set(&mut look);
+        look
+    }
+
+    #[test]
+    fn a_view_draws_a_layer_in_its_own_colour_and_another_view_does_not() {
+        let (plain, frames) = two_views(SheetColours::Colour, |_, _| {});
+        let green = Rgb([0, 150, 0]);
+        let (d, _) = two_views(SheetColours::Colour, |v, [walls, _]| {
+            let its = look(|l| {
+                l.color = Some(green);
+                l.weight = Some(drift_core::LineWeight(70));
+                l.line_type = Some(LineType::Dashed);
+            });
+            v.layer_looks.insert(walls, its);
+        });
+        let red = Rgb([200, 0, 0]);
+        let of = |items: &[&Item], c: Rgb| items.iter().filter(|i| i.pen.color == c).count();
+        let (was, now) = (
+            seen(&plain, "Walls", frames[0]),
+            seen(&d, "Walls", frames[0]),
+        );
+        assert!(was.len() >= 12, "{}", was.len());
+        assert_eq!(was.len(), now.len());
+        // Whatever was the layer's red is green: its lines, text, fill and block copy. The
+        // line blue of its own stays blue, and the white-out white.
+        assert!(of(&was, red) >= 11);
+        assert_eq!((of(&now, red), of(&now, green)), (0, of(&was, red)));
+        assert_eq!(of(&now, Rgb([0, 0, 220])), 1);
+        let whites = |items: &[&Item]| {
+            let mask = |i: &&&Item| matches!(i.prim, Prim::Fill { mask: true, .. });
+            items.iter().filter(mask).count()
+        };
+        assert_eq!((whites(&was), whites(&now)), (1, 1));
+        let lines = now.iter().filter(|i| matches!(i.prim, Prim::Line(..)));
+        for i in lines {
+            assert_eq!((i.pen.width, i.pen.line_type), (0.7, LineType::Dashed));
+        }
+        // The other layer, and the other view, are as they were.
+        assert_eq!(
+            seen(&d, "Doors", frames[0]),
+            seen(&plain, "Doors", frames[0])
+        );
+        for layer in ["Walls", "Doors"] {
+            assert_eq!(seen(&d, layer, frames[1]), seen(&plain, layer, frames[1]));
+        }
+    }
+
+    #[test]
+    fn a_halftoned_layer_prints_grey() {
+        for colours in [
+            SheetColours::Colour,
+            SheetColours::Greyscale,
+            SheetColours::BlackWhite,
+        ] {
+            let (plain, frames) = two_views(colours, |_, _| {});
+            let (d, _) = two_views(colours, |v, [walls, doors]| {
+                for layer in [walls, doors] {
+                    v.layer_looks.insert(layer, look(|l| l.halftone = true));
+                }
+            });
+            for layer in ["Walls", "Doors"] {
+                let (was, now) = (seen(&plain, layer, frames[0]), seen(&d, layer, frames[0]));
+                assert_eq!(was.len(), now.len());
+                for (a, b) in was.iter().zip(&now) {
+                    // Each colour as printed, half way to the paper: a white-out stays white.
+                    assert_eq!(b.pen.color, on_paper(a.pen.color, 0.5), "{colours:?}");
+                    assert_eq!(b.pen.width, a.pen.width);
+                }
+                assert_eq!(seen(&d, layer, frames[1]), seen(&plain, layer, frames[1]));
+            }
+            // Black is a mid grey, on a black and white sheet too.
+            let door = seen(&d, "Doors", frames[0])[0].pen.color;
+            assert_eq!(door, Rgb([128; 3]), "{colours:?}");
+            assert!(d.items.iter().all(|i| !i.pen.halftone), "none left to do");
+        }
+    }
+
+    #[test]
+    fn a_view_without_fills_or_text_leaves_out_those_alone() {
+        let (plain, frames) = two_views(SheetColours::Colour, |_, _| {});
+        let fill = |i: &&Item| matches!(i.prim, Prim::Fill { .. });
+        let text = |i: &&Item| matches!(i.prim, Prim::Text { .. });
+        for (fills, texts) in [(false, true), (true, false), (false, false)] {
+            let (d, _) = two_views(SheetColours::Colour, |v, _| {
+                (v.fills, v.texts) = (fills, texts);
+            });
+            let was = seen(&plain, "Walls", frames[0]);
+            let kept: Vec<&Item> = was
+                .into_iter()
+                .filter(|i| (fills || !fill(i)) && (texts || !text(i)))
+                .collect();
+            assert_eq!(seen(&d, "Walls", frames[0]), kept, "{fills} {texts}");
+            assert_eq!(
+                seen(&d, "Walls", frames[1]),
+                seen(&plain, "Walls", frames[1])
+            );
         }
     }
 }

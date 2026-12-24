@@ -226,7 +226,7 @@
     {"id":"h52","name":"Levels","look":{"trailing_zeros":true,"unit":"m","decimals":3,"angles":"dms"}}
   ],
   "views": [
-    {"id":"w12","name":"Plan","scale":50.0,"center":[2100.0,1500.0],"size":[5200.0,4000.0]},
+    {"id":"w12","name":"Plan","scale":50.0,"center":[2100.0,1500.0],"size":[5200.0,4000.0],"layer_looks":[{"layer":"l0","color":"#0060a0","weight":0.5,"linetype":"dashed","halftone":true}],"texts":false},
     {"id":"w36","name":"Detail A","scale":20.0,"center":[3600.0,2400.0],"size":[900.0,600.0],"detail":{"parent":"w12","label":"A","shape":"rectangle","angle":0.5}}
   ],
   "sheets": [

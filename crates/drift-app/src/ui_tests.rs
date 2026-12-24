@@ -62,6 +62,8 @@ mod label_off_line;
 mod lasso;
 /// Picking an object shows its layer, or makes it current (drift-releases#19).
 mod layer_guard;
+/// How a view has a layer look (#805).
+mod layer_looks;
 mod layer_on_pick;
 /// The Layers panel's swatches, line cell, picked rows and filter.
 mod layer_panel;

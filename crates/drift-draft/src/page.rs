@@ -21,7 +21,13 @@ pub struct Pen {
     /// a piece of a cropped item carries how far along the whole item it starts (#258), so
     /// its dashes fall where the whole item's did. 0 for anything uncut.
     pub dash_offset: f64,
+    /// Drawn at half strength on the paper, whatever colour it comes to be in: until
+    /// [`Drawing::fade_halftones`] has made it so.
+    pub halftone: bool,
 }
+
+/// How strong halftone is.
+const HALFTONE: f64 = 0.5;
 
 /// The parts of a block item's pen that are its copy's (CAD's "by block"): the pen's own
 /// value is only the look of one copy, for formats that don't keep blocks.
@@ -42,6 +48,7 @@ impl Pen {
             line_type: LineType::Continuous,
             by_block: ByBlock::default(),
             dash_offset: 0.0,
+            halftone: false,
         }
     }
 
@@ -58,6 +65,7 @@ impl Pen {
             },
             by_block: ByBlock::default(),
             dash_offset: self.dash_offset,
+            halftone: self.halftone || copy.halftone,
         }
     }
 
@@ -612,6 +620,20 @@ impl Drawing {
         }
         for layer in &mut self.layers {
             layer.color = colours.map(layer.color, false);
+        }
+    }
+
+    /// What is drawn in halftone at its half strength: once its colours are the sheet's
+    /// ([`set_colours`](Self::set_colours)), or black would be made black again. Masks are
+    /// the paper's white, which stays white.
+    pub fn fade_halftones(&mut self) {
+        let items = self
+            .items
+            .iter_mut()
+            .chain(self.blocks.iter_mut().flat_map(|b| b.items.iter_mut()));
+        for item in items.filter(|i| i.pen.halftone) {
+            item.pen.color = on_paper(item.pen.color, HALFTONE);
+            item.pen.halftone = false;
         }
     }
 

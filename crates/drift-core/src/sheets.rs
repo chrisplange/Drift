@@ -8,7 +8,7 @@ use glam::DVec2;
 
 use crate::sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId};
 use crate::title_template::TitleBlockTemplate;
-use crate::{Bounds, LayerId, Rgb};
+use crate::{Bounds, LayerId, LayerLook, Rgb};
 
 /// Stable identifier of a sheet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -566,6 +566,13 @@ pub struct View {
     /// Layers left out of this view on sheets and in exports (Revit's visibility/graphics),
     /// whatever their visibility in the model.
     pub hidden_layers: BTreeSet<LayerId>,
+    /// How some layers look in this view on sheets, where that isn't as they do in the
+    /// drawing. (One with nothing set isn't kept.)
+    pub layer_looks: BTreeMap<LayerId, LayerLook>,
+    /// Show fills and hatches in this view on sheets.
+    pub fills: bool,
+    /// Show the model's text (the Text tool's) in this view on sheets.
+    pub texts: bool,
     /// Set for a detail view.
     pub detail: Option<Detail>,
 }
@@ -582,6 +589,9 @@ impl View {
             construction: false,
             crop_visible: true,
             hidden_layers: BTreeSet::new(),
+            layer_looks: BTreeMap::new(),
+            fills: true,
+            texts: true,
             detail: None,
         }
     }
@@ -769,6 +779,10 @@ pub struct PlacedView {
     pub construction: bool,
     /// Layers this view leaves out.
     pub hidden_layers: BTreeSet<LayerId>,
+    /// How some layers look in it.
+    pub layer_looks: BTreeMap<LayerId, LayerLook>,
+    pub fills: bool,
+    pub texts: bool,
     pub title: bool,
     pub border: bool,
     /// The viewport's id, if the sheet's annotations name it (not changed by [`Self::apply`]).
@@ -801,6 +815,9 @@ impl PlacedView {
             notes: view.notes,
             construction: view.construction,
             hidden_layers: view.hidden_layers.clone(),
+            layer_looks: view.layer_looks.clone(),
+            fills: view.fills,
+            texts: view.texts,
             title: port.title,
             border: port.border,
             port: port.id,
@@ -838,6 +855,10 @@ impl PlacedView {
         view.notes = self.notes;
         view.construction = self.construction;
         view.hidden_layers.clone_from(&self.hidden_layers);
+        view.layer_looks.clone_from(&self.layer_looks);
+        view.layer_looks.retain(|_, look| !look.is_empty());
+        view.fills = self.fills;
+        view.texts = self.texts;
         view.detail.clone_from(&self.detail);
         port.at = self.frame.at;
         port.title = self.title;

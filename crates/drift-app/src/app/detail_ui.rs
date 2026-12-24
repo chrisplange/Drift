@@ -255,7 +255,9 @@ impl DriftApp {
         // It shows what its parent does, but not the model's dimensions and notes, which its
         // outline would cut.
         view.hidden_layers.clone_from(&parent.hidden_layers);
+        view.layer_looks.clone_from(&parent.layer_looks);
         view.construction = parent.construction;
+        (view.fills, view.texts) = (parent.fills, parent.texts);
         view.dimensions = false;
         view.notes = false;
         view.detail = Some(Detail {

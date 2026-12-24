@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use drift_core::{PaperSize, Sheet, SheetColours, SheetId, TitleBlock};
+use drift_core::{PaperSize, Sheet, SheetColours, SheetId, TitleBlock, TitleBlockTemplate};
 use eframe::egui;
 
 use crate::app::sheet_editor::{next_sheet_number, sheet_label};
@@ -111,6 +111,11 @@ fn mixed_menu<T: PartialEq + Clone>(
     chosen
 }
 
+/// Where it is kept that one of the texts of several sheets has the keyboard.
+fn typing_id() -> egui::Id {
+    egui::Id::new("several_sheets_typing")
+}
+
 /// A text of several sheets whose own are `values`: what was typed for all of them, if
 /// something was.
 fn mixed_text(ui: &mut egui::Ui, label: &str, values: &[String], hint: &str) -> Option<String> {
@@ -118,16 +123,19 @@ fn mixed_text(ui: &mut egui::Ui, label: &str, values: &[String], hint: &str) -> 
     let hint = if now.is_none() { MIXED } else { hint };
     let mut text = now.unwrap_or_default();
     let mut typed = false;
+    let salt = ui.id();
     theme::row(ui, label, |ui| {
-        let id = ui.make_persistent_id(("several_text", label));
-        typed = theme::field(
+        let field = theme::field(
             ui,
             egui::TextEdit::singleline(&mut text)
-                .id(id)
+                .id(salt.with(("several_text", label)))
                 .hint_text(hint)
                 .desired_width(ui.available_width()),
-        )
-        .changed();
+        );
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(typing_id(), true));
+        }
+        typed = field.changed();
     });
     typed.then_some(text)
 }
@@ -209,19 +217,23 @@ fn several_rows(
         edit = Some((Box::new(move |s| s.colours = c), false));
     }
     theme::section(ui, "Title block");
-    // (A template they all have shows by its name; choosing a built-in one lets it go.)
-    let mut styles: Vec<(Result<TitleBlock, String>, String)> = TitleBlock::ALL
+    // (A template they all have shows by its name; choosing a built-in one lets it go. Two of
+    // one name can still be different ones.)
+    type Style = Result<TitleBlock, TitleBlockTemplate>;
+    let mut styles: Vec<(Style, String)> = TitleBlock::ALL
         .map(|t| (Ok(t), t.label().to_owned()))
         .to_vec();
-    let now: Vec<Result<TitleBlock, String>> = sheets
-        .iter()
-        .map(|s| {
-            s.template()
-                .map_or(Ok(s.title_block), |t| Err(t.name.clone()))
-        })
-        .collect();
-    if let Some(Err(name)) = shared(&now) {
-        styles.insert(0, (Err(name.clone()), name));
+    let of = |s: &&Sheet| -> Style {
+        s.template()
+            .map_or(Ok(s.title_block), |t| Err(TitleBlockTemplate::clone(t)))
+    };
+    let now: Vec<Style> = sheets.iter().map(of).collect();
+    if let Some(Err(t)) = shared(&now) {
+        let name = match t.name.trim() {
+            "" => "Template".to_owned(),
+            _ => t.name.clone(),
+        };
+        styles.insert(0, (Err(t), name));
     }
     if let Some(Ok(t)) = mixed_menu(ui, "Style", &styles, &now) {
         edit = Some((Box::new(move |s| s.set_title_block(t)), false));
@@ -256,7 +268,11 @@ fn several_rows(
     for f in &project.custom {
         let own = |s: &&Sheet| s.custom.get(&f.name).cloned().unwrap_or_default();
         let values: Vec<String> = sheets.iter().map(own).collect();
-        if let Some(t) = mixed_text(ui, &f.name, &values, &from_project(&f.value)) {
+        // (Apart from the rows above, one of which may have its name.)
+        let typed = ui.push_id("own_sheet_field", |ui| {
+            mixed_text(ui, &f.name, &values, &from_project(&f.value))
+        });
+        if let Some(t) = typed.inner {
             let name = f.name.clone();
             edit = Some((
                 Box::new(move |s| {
@@ -286,7 +302,9 @@ impl DriftApp {
     ) {
         let on = self.shown_tab().filter(|s| shown.contains(s));
         let list = &mut self.drawing.sheets_list;
-        if list.picked.is_empty() {
+        // (One alone shows as none: the sheet on the canvas is what is picked then.)
+        if list.picked.len() < 2 {
+            list.picked.clear();
             list.picked.extend(on);
             list.anchor = on.or(Some(id));
         }
@@ -376,12 +394,30 @@ impl DriftApp {
         } else {
             "Edit sheets"
         };
-        self.commit_typing(label, typing.then_some("several sheets"));
+        let key = format!("sheets {ids:?}");
+        self.commit_typing(label, typing.then_some(key.as_str()));
     }
 
     /// Sheet setup for the sheets picked in the Sheets list: what they can share, `Mixed`
     /// where they differ. It closes when fewer than two are picked.
     pub(crate) fn several_setup_window(&mut self, ctx: &egui::Context) {
+        // Undo in one of its texts is the drawing's: the text's own would put what the box
+        // showed (nothing, where the sheets differ) on all of them.
+        if ctx
+            .data_mut(|d| d.remove_temp::<bool>(typing_id()))
+            .is_some()
+        {
+            use egui::{Key, Modifiers};
+            let redo = ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y)
+            });
+            if redo {
+                self.step_history(false);
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                self.step_history(true);
+            }
+        }
         let Some(ids) = self.several_sheets() else {
             self.drawing.sheets_list.setup = false;
             self.show_sheet_setup = false;
@@ -412,7 +448,7 @@ impl DriftApp {
                     .max_height(room)
                     .min_scrolled_height(room)
                     .show(ui, |ui| {
-                        ui.push_id("several_sheets", |ui| {
+                        ui.push_id(("several_sheets", &ids), |ui| {
                             ui.set_max_width(ui.available_width() - 10.0);
                             edit = several_rows(ui, &sheets, &project, &groups, &mut group);
                         });

@@ -418,9 +418,7 @@ fn sheet_row(
     shown: bool,
     selected: bool,
     open: Option<bool>,
-    label: &str,
-    number: &str,
-    name: &str,
+    (label, number, name): (&str, &str, &str),
     clash: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
@@ -2307,7 +2305,7 @@ impl DriftApp {
             .map(|((_, label, ..), group)| needle.is_empty() || has(label) || has(group))
             .collect();
         let matched = fits.iter().filter(|f| **f).count();
-        if sheets.len() > 1 {
+        if sheets.len() > 1 || !needle.is_empty() {
             theme::filter_field(
                 ui,
                 &mut self.drawing.sheets_list.filter,
@@ -2398,9 +2396,7 @@ impl DriftApp {
                     None => shown && !on_view,
                 },
                 (!placed.is_empty()).then_some(open),
-                label,
-                number,
-                name,
+                (label, number, name),
                 alike.contains(id),
             )
             .interact(egui::Sense::drag());
@@ -2610,8 +2606,18 @@ impl DriftApp {
                 let every: Vec<_> = every.map(|(s, x)| (s, x.set_group.clone())).collect();
                 let mut showing = spots.iter().map(|(s, ..)| *s).filter(|s| *s != id);
                 let before = to.checked_sub(1).and_then(|k| showing.nth(k));
-                let to = place_in_group(&every, before, group, from);
-                self.place_sheet(id, to, group);
+                // (Let go in its own gap among the rows, it stays: what the filter hides there
+                // is no reason to move.)
+                let own = spots.iter().position(|(s, ..)| *s == id);
+                let over = own
+                    .and_then(|k| k.checked_sub(1))
+                    .and_then(|k| spots.get(k));
+                let stays = over.map(|(s, ..)| *s) == before
+                    && doc.sheet(id).is_some_and(|s| s.set_group == group);
+                if !stays {
+                    let to = place_in_group(&every, before, group, from);
+                    self.place_sheet(id, to, group);
+                }
                 chose = None;
             }
         }

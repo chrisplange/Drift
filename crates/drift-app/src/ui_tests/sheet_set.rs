@@ -568,6 +568,17 @@ fn the_sheets_filter_narrows_the_list_and_a_drop_lands_in_the_right_place() {
     let two = numbered(&h, "A-2");
     drag_row(&mut h, two, y);
     assert_eq!(set(&h), [":A-2", ":A-1", ":S-1", ":S-2"]);
+    // Let go where it was, it stays there, whatever the filter hides between.
+    let stair = numbered(&h, "S-1");
+    h.state_mut().move_sheet(stair, 1);
+    h.run();
+    h.run();
+    let (now, steps) = (set(&h), depth(&h));
+    assert_eq!(now, [":A-2", ":S-1", ":A-1", ":S-2"]);
+    let row = sheet_row_at(&h, numbered(&h, "A-1"));
+    let one = numbered(&h, "A-1");
+    drag_row(&mut h, one, row.y + 3.0);
+    assert_eq!((set(&h), depth(&h)), (now, steps));
     // By its group, folded or not.
     let ids = ["S-1", "S-2"].map(|n| numbered(&h, n));
     h.state_mut().group_sheets(&ids, "Structure");
@@ -582,6 +593,97 @@ fn the_sheets_filter_narrows_the_list_and_a_drop_lands_in_the_right_place() {
     h.run();
     assert!(h.query_by_label("No sheets match the filter.").is_some());
     assert!(h.query_by_label("Structure, 2 sheets").is_none());
+    // With one sheet left the filter is there still, to clear.
+    for n in ["A-1", "A-2", "S-1"] {
+        let id = numbered(&h, n);
+        h.state_mut().delete_sheet(id);
+    }
+    h.run();
+    h.run();
+    assert!(h.query_by_label("0 of 1").is_some());
+}
+
+/// Undo in a text of several sheets is the drawing's: each has its own back.
+#[test]
+fn undo_in_a_mixed_text_gives_each_sheet_its_own_back() {
+    let Some((mut h, ids)) = listed() else {
+        return;
+    };
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    let mut project = doc.project().clone();
+    project.custom.push(drift_core::CustomField {
+        name: "Drawn by".into(),
+        value: String::new(),
+    });
+    doc.set_project(project);
+    for (id, by) in ids.iter().zip(["Kim", "Jo"]) {
+        let mut s = doc.sheet(*id).unwrap().clone();
+        s.fields.author = by.into();
+        doc.set_sheet(*id, s);
+    }
+    pick(&mut h, "A-102", CTRL);
+    from_menu(&mut h, "A-101", "Set up 2 sheets…");
+    let by = |h: &Harness<'_, DriftApp>| {
+        let of = |id: &SheetId| {
+            let s = h.state().drawing.editor.doc.sheet(*id).unwrap();
+            (s.fields.author.clone(), s.custom.len())
+        };
+        [of(&ids[0]), of(&ids[1])]
+    };
+    let was = by(&h);
+    // (The first of the two rows of that name: the field of your own is below it.)
+    let row = h
+        .get_all_by_label("Drawn by")
+        .map(|n| n.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap();
+    let at = egui::pos2(row.right() + 160.0, row.center().y);
+    super::sheet_annotations::click(&mut h, at);
+    h.event(Event::Text("x".into()));
+    h.run();
+    h.run();
+    assert_eq!(by(&h), [("x".to_owned(), 0), ("x".to_owned(), 0)]);
+    h.key_press_modifiers(CTRL, Key::Z);
+    h.run();
+    h.run();
+    assert_eq!(by(&h), was);
+    // Esc closes it for good.
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().show_sheet_setup && !h.state().drawing.sheets_list.setup);
+}
+
+/// Sheets alike but for their numbers, renumbered and undone: none has moved.
+#[test]
+fn undoing_a_renumber_leaves_the_sheet_shown_and_the_picks() {
+    let alike = [("1", "Plan"), ("3", "Plan"), ("4", "Plan"), ("5", "Plan")];
+    let Some((mut h, ids)) = with_sheets(&alike) else {
+        return;
+    };
+    h.state_mut().show_sheet(Some(ids[2]));
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.state_mut().drawing.sheets_list.picked = ids[1..].iter().copied().collect();
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::RenumberSheets);
+    h.run();
+    h.key_press_modifiers(CTRL, Key::A);
+    h.event(Event::Text("2".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(set(&h), [":1", ":2", ":3", ":4"]);
+    for undone in [true, false] {
+        h.state_mut().step_history(undone);
+        h.run();
+        assert_eq!(h.state().current_sheet(), Some(ids[2]));
+        assert_eq!(h.state().drawing.sheets_list.picked.len(), 3);
+    }
 }
 
 #[test]

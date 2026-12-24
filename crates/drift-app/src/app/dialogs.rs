@@ -146,7 +146,10 @@ impl DriftApp {
                 // (With changes made, it asks first.)
                 self.drawing.title_block_editor.take_if(|e| e.may_close());
             }
-            "Sheet setup" => self.show_sheet_setup = false,
+            "Sheet setup" => {
+                self.show_sheet_setup = false;
+                self.drawing.sheets_list.setup = false;
+            }
             "Preferences" => self.show_settings = false,
             _ => {}
         }

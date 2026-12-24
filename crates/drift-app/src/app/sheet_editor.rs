@@ -879,6 +879,20 @@ impl DriftApp {
             };
             a == b || a.name == b.name && but_group(a) == but_group(b)
         };
+        // (Sheets only given other numbers are where they were, however alike they are.)
+        let but_number = |s: &Sheet| {
+            let mut s = s.clone();
+            s.fields.number.clear();
+            s
+        };
+        let renumbered = was.sheets().count() == doc.sheets().count()
+            && was.sheets().all(|(id, s)| {
+                let now = doc.sheet(id);
+                now.is_some_and(|now| now == s || but_number(now) == but_number(s))
+            });
+        if renumbered {
+            return;
+        }
         let mut went = std::collections::BTreeMap::new();
         for (id, s) in was.sheets() {
             if doc.sheet(id).is_some_and(|now| same(now, s)) {

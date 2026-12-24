@@ -695,6 +695,7 @@ impl SheetAnnotation {
                 look.arrow_size,
                 look.extension_gap,
                 look.extension_overshoot,
+                look.round,
             ]
             .into_iter()
             .flatten()

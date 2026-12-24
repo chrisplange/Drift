@@ -679,6 +679,26 @@ fn eq_marks_every_link() {
     run_command(&mut h, Command::ChainEq);
     assert_eq!(note(&h, ids[1]).text, "EQ");
     assert_eq!(note(&h, overall).below, "CLEAR");
+    // What EQ writes there is in the overall's own units (#805).
+    h.state_mut().undo();
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        let mut a = ed.doc.sheet_annotation(p.sheet, overall).unwrap().clone();
+        a.set_look(drift_core::StyleOverride {
+            unit: Some(drift_core::LengthFormat::Metre),
+            decimals: Some(3),
+            trailing_zeros: Some(true),
+            ..Default::default()
+        });
+        if let SheetAnnotation::Dimension { note, .. } = &mut a {
+            note.below.clear();
+        }
+        ed.set_sheet_annotation(p.sheet, overall, a, "Units")
+            .unwrap();
+    }
+    h.run();
+    run_command(&mut h, Command::ChainEq);
+    assert_eq!(note(&h, overall).below, "4 \u{d7} 0.250");
 }
 
 #[test]

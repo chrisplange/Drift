@@ -480,7 +480,12 @@ pub fn centre_items(
 }
 
 /// The text of a hole callout: `4× Ø6 THRU` (counting visible circles of the same size).
-pub fn hole_callout_text(doc: &Document, curve: EntityId, suffix: &str) -> Option<String> {
+pub fn hole_callout_text(
+    doc: &Document,
+    curve: EntityId,
+    suffix: &str,
+    style: &DraftStyle,
+) -> Option<String> {
     let (_, r) = centre(doc, curve)?;
     let same = doc
         .iter()
@@ -493,7 +498,7 @@ pub fn hole_callout_text(doc: &Document, curve: EntityId, suffix: &str) -> Optio
         })
         .count();
     let units = doc.units();
-    let d = doc.draft_style().length(&units, 2.0 * r);
+    let d = style.stepped_length(&units, 2.0 * r);
     let count = if same > 1 {
         format!("{same}× ")
     } else {
@@ -509,7 +514,7 @@ pub fn hole_callout_text(doc: &Document, curve: EntityId, suffix: &str) -> Optio
 
 /// The text of a chamfer callout: `2 × 45°` for equal legs, else `2 × 3`. Legs are measured
 /// to the corner the chamfer cuts (where the lines on either side would meet).
-pub fn chamfer_text(doc: &Document, line: EntityId) -> Option<String> {
+pub fn chamfer_text(doc: &Document, line: EntityId, style: &DraftStyle) -> Option<String> {
     let EntityKind::Line { a, b } = doc.get(line)?.kind else {
         return None;
     };
@@ -528,8 +533,7 @@ pub fn chamfer_text(doc: &Document, line: EntityId) -> Option<String> {
             })
     };
     let units = doc.units();
-    let style = doc.draft_style();
-    let len = |v: f64| style.length(&units, v);
+    let len = |v: f64| style.stepped_length(&units, v);
     let legs = match (neighbour(a, pa), neighbour(b, pb)) {
         (Some(ua), Some(ub)) => {
             // Extend both neighbours backwards to their crossing (the cut-off corner).
@@ -1160,9 +1164,10 @@ pub fn layout_annotations(
                 lay_out_spot(painter, doc, *what, at, s(p), by, text, font, &mut layout);
             }
             Annotation::HoleCallout { curve, at, suffix } => {
-                let (Some((c, r)), Some(text)) =
-                    (centre(doc, *curve), hole_callout_text(doc, *curve, suffix))
-                else {
+                let (Some((c, r)), Some(text)) = (
+                    centre(doc, *curve),
+                    hole_callout_text(doc, *curve, suffix, &style),
+                ) else {
                     continue;
                 };
                 let t = place_text(painter, text, s(c + *at), 0.0, font);
@@ -1173,7 +1178,8 @@ pub fn layout_annotations(
                 layout.text = Some(t);
             }
             Annotation::ChamferCallout { line, at } => {
-                let (Some((p, q)), Some(text)) = (line_ends(doc, *line), chamfer_text(doc, *line))
+                let (Some((p, q)), Some(text)) =
+                    (line_ends(doc, *line), chamfer_text(doc, *line, &style))
                 else {
                     continue;
                 };
@@ -1201,7 +1207,7 @@ pub fn layout_annotations(
                 let text = if v.abs() < 1e-12 {
                     "0".to_owned()
                 } else {
-                    style.length(&units, v)
+                    style.stepped_length(&units, v)
                 };
                 let (end, angle) = match axis {
                     OrdinateAxis::X => (DVec2::new(p.x, o.y + at), -std::f32::consts::FRAC_PI_2),
@@ -1536,10 +1542,13 @@ mod tests {
         let c = doc.add_point(DVec2::new(40.0, 0.0));
         let big = doc.add_circle(c, 5.0).unwrap();
         assert_eq!(
-            hole_callout_text(&doc, circles[0], "THRU").as_deref(),
+            hole_callout_text(&doc, circles[0], "THRU", &doc.draft_style()).as_deref(),
             Some("3× Ø6 THRU")
         );
-        assert_eq!(hole_callout_text(&doc, big, "").as_deref(), Some("Ø10"));
+        assert_eq!(
+            hole_callout_text(&doc, big, "", &doc.draft_style()).as_deref(),
+            Some("Ø10")
+        );
     }
 
     /// The one marker of `what` at the middle of a line from `a` to `b`, laid out on a 1:10
@@ -1636,9 +1645,15 @@ mod tests {
         doc.add_line(p[0], p[1]).unwrap();
         let chamfer = doc.add_line(p[1], p[2]).unwrap();
         doc.add_line(p[2], p[3]).unwrap();
-        assert_eq!(chamfer_text(&doc, chamfer).as_deref(), Some("2 × 45°"));
+        assert_eq!(
+            chamfer_text(&doc, chamfer, &doc.draft_style()).as_deref(),
+            Some("2 × 45°")
+        );
         doc.set_point(p[2], DVec2::new(0.0, 3.0)).unwrap();
-        assert_eq!(chamfer_text(&doc, chamfer).as_deref(), Some("2 × 3"));
+        assert_eq!(
+            chamfer_text(&doc, chamfer, &doc.draft_style()).as_deref(),
+            Some("2 × 3")
+        );
     }
 
     fn painter() -> egui::Painter {

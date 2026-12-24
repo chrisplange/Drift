@@ -563,6 +563,9 @@ impl DriftApp {
                             if crate::app::drafting_ui::has_two_ends(measure))
                     }),
                     numbers: dimensions,
+                    lengths: dimensions && measured.iter().any(|(angle, _)| !angle),
+                    angles: dimensions && measured.iter().any(|(angle, _)| *angle),
+                    units,
                     extension: dimensions,
                     unit: units.text_size_unit(),
                 },

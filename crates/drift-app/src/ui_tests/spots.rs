@@ -241,3 +241,43 @@ fn spots_for_review() {
     h.run();
     save_png("drift_spots.png", &mut h);
 }
+
+/// The owner's levels in metres (#805): a named style in metres, followed by a level.
+#[test]
+fn a_level_reads_in_the_metres_of_the_style_it_follows() {
+    use drift_core::{AnnotationRef, LengthFormat, NamedStyle, StyleOverride};
+    let Some((mut h, _)) = section() else { return };
+    h.state_mut().switch_tool(ToolKind::Spot);
+    h.run();
+    click_world(&mut h, DVec2::new(0.0, 24.0));
+    click_world(&mut h, DVec2::new(15.0, 30.0));
+    let id = spots(&h)[0].0;
+    let style = NamedStyle {
+        name: "Levels".into(),
+        look: StyleOverride {
+            unit: Some(LengthFormat::Metre),
+            decimals: Some(3),
+            trailing_zeros: Some(true),
+            ..Default::default()
+        },
+        note: None,
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let style = ed.doc.add_named_style(style).unwrap();
+    ed.commit("Style");
+    let r = AnnotationRef::Annotation(id);
+    let picked = [drift_edit::match_props::Annotated::Model(r)];
+    let pick = drift_edit::named_styles::StylePick::Follow(Some(style));
+    assert_eq!(ed.pick_named_style(&picked, &pick), Ok(true));
+    h.run();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    let text = crate::notes::spot_text(doc, &spots(&h)[0].1, &doc.draft_style_for(r));
+    assert_eq!(text.as_deref(), Some("+0.024"));
+    // The Inspector says what is drawn, and has the rows to change it by.
+    assert!(h.query_by_label("+0.024").is_some());
+    for row in ["Units", "Round to", "Zeros"] {
+        assert!(h.query_by_label(row).is_some(), "{row}");
+    }
+}

@@ -256,6 +256,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 "{}",
                 at("a setting of its own")
             );
+            let places = (look.decimals, look.round);
+            assert_eq!(places, (Some(1), Some(0.5)), "{}", at("its own places"));
         } else {
             assert!(named.is_empty(), "{}", at("named styles"));
         }
@@ -1022,7 +1024,7 @@ fn write_current_fixture() {
 }
 
 /// The drawing's named styles (54).
-fn fixture_named_styles() -> [drift_core::NamedStyle; 2] {
+fn fixture_named_styles() -> [drift_core::NamedStyle; 3] {
     use drift_core::{ArrowStyle, NamedStyle, NoteFrame, NoteStyle, StyleOverride};
     [
         NamedStyle {
@@ -1046,6 +1048,17 @@ fn fixture_named_styles() -> [drift_core::NamedStyle; 2] {
                 height: Some(3.0),
                 ..Default::default()
             }),
+        },
+        NamedStyle {
+            name: "Levels".into(),
+            look: StyleOverride {
+                unit: Some(drift_core::LengthFormat::Metre),
+                decimals: Some(3),
+                trailing_zeros: Some(true),
+                angles: Some(drift_core::AngleFormat::Dms),
+                ..Default::default()
+            },
+            note: None,
         },
     ]
 }
@@ -1833,14 +1846,18 @@ fn fixture_drawing() -> Document {
     doc.set_sheet(id, sheet);
     // (54) Named styles, one for dimensions that the sheet's first follows with a
     // text height of its own, and one for notes that nothing does.
-    let [dims, notes] = fixture_named_styles();
+    let [dims, notes, levels] = fixture_named_styles();
     let look = dims.look;
     let dims = doc.add_named_style(dims).unwrap();
     doc.add_named_style(notes).unwrap();
+    doc.add_named_style(levels).unwrap();
     let (of, mut a) = first_sheet_dimension(&doc);
     a.set_look(drift_core::StyleOverride {
         named: Some(dims),
         text_height: a.look().text_height,
+        // (To a place and a step of its own.)
+        decimals: Some(1),
+        round: Some(0.5),
         ..look
     });
     doc.set_sheet_annotation(id, of, a).unwrap();

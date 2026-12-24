@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use drift_core::{
-    AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, MarkStyle, NamedStyle, NoteStyle,
-    Standard, StyleId, StyleOverride, Tolerance,
+    AngleFormat, AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, MOST_DECIMALS, MarkStyle,
+    NamedStyle, NoteStyle, Standard, StyleId, StyleOverride, Tolerance, Units,
 };
 use drift_edit::match_props::Annotated;
 use drift_edit::named_styles::StylePick;
@@ -578,8 +578,14 @@ pub(crate) struct StyleRows<'a> {
     pub arrows: bool,
     /// Each of them has two ends (dimensions, none of them a radius): the heads can differ.
     pub two_ends: bool,
-    /// The rows for what shows a number: Text, Zeros and Dual units.
+    /// The rows for a dimension's text: Text and Dual units.
     pub numbers: bool,
+    /// The rows for how a length is written, if they are of lengths: Units, Decimals, Round to and Zeros.
+    pub lengths: bool,
+    /// The rows for how an angle is, if some are of angles: Decimals and Angles.
+    pub angles: bool,
+    /// The drawing's units.
+    pub units: Units,
     /// The rows for extension lines.
     pub extension: bool,
     /// The unit text sizes are shown in.
@@ -903,6 +909,11 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
         ) {
             *edit = reset(|o, b| o.aligned_text = b.aligned_text);
         }
+    }
+    if rows.lengths || rows.angles {
+        value_rows(ui, rows, &all, edit);
+    }
+    if rows.lengths {
         let trailing_mixed = varies(&all, |s| s.trailing_zeros);
         let leading_mixed = varies(&all, |s| s.leading_zero);
         let mut trailing = shown.trailing_zeros && !trailing_mixed;
@@ -934,6 +945,8 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
                 o.leading_zero = b.leading_zero;
             });
         }
+    }
+    if rows.numbers {
         let alt = shown.alt_units;
         let mixed = varies(&all, |s| s.alt_units);
         let own_alt = set(|o, b| o.alt_units != b.alt_units);
@@ -1042,6 +1055,167 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
     change
 }
 
+/// The steps offered to round a length to (mm), for a drawing in metric or in inches.
+fn steps(metric: bool) -> Vec<f64> {
+    let inch = drift_core::units::MM_PER_INCH;
+    if metric {
+        vec![0.5, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0]
+    } else {
+        [0.125, 0.25, 0.5, 1.0, 3.0, 6.0, 12.0]
+            .map(|v| v * inch)
+            .to_vec()
+    }
+}
+
+/// The Drafting style rows for how a value is written: its unit, decimal places and step, and
+/// how an angle is.
+fn value_rows(
+    ui: &mut egui::Ui,
+    rows: &StyleRows<'_>,
+    all: &[DraftStyle],
+    edit: &mut Option<StyleEdit>,
+) {
+    let Some(shown) = all.first() else {
+        return;
+    };
+    let own = |f: fn(&StyleOverride, &StyleOverride) -> bool| {
+        rows.own.iter().any(|o| f(o, &base_of(&rows.styles, o)))
+    };
+    let reset = |f: fn(&mut StyleOverride, &StyleOverride)| -> Option<StyleEdit> {
+        let styles = rows.styles.clone();
+        Some(Box::new(move |o| {
+            let base = base_of(&styles, o);
+            f(o, &base);
+        }))
+    };
+    let in_decimals = |s: &&DraftStyle| !s.units(&rows.units).length.is_fractional();
+    if rows.lengths {
+        let own_unit = own(|o, b| o.unit != b.unit);
+        let mixed = varies(all, |s| s.unit);
+        let name = |u: Option<LengthFormat>| u.map_or("Drawing's", LengthFormat::label);
+        if style_row(ui, "Units", own_unit, |ui| {
+            egui::ComboBox::from_id_salt("own_unit")
+                .icon(crate::theme::combo_icon)
+                .selected_text(if mixed { "Mixed" } else { name(shown.unit) })
+                .width(style_menu_width(ui, own_unit))
+                .show_ui(ui, |ui| {
+                    let known = LengthFormat::METRIC
+                        .into_iter()
+                        .chain(LengthFormat::IMPERIAL);
+                    for u in std::iter::once(None).chain(known.map(Some)) {
+                        let on = !mixed && shown.unit == u;
+                        if ui.selectable_label(on, name(u)).clicked() {
+                            *edit = Some(Box::new(move |o| o.unit = u));
+                        }
+                    }
+                });
+        }) {
+            *edit = reset(|o, b| o.unit = b.unit);
+        }
+    }
+    // (A length in fractions of an inch has none.)
+    if rows.angles || all.iter().any(|s| in_decimals(&s)) {
+        let places = |s: &DraftStyle| {
+            let u = s.units(&rows.units);
+            match (rows.lengths, s.angles) {
+                (true, _) => u.decimals,
+                (false, AngleFormat::Decimal) => u.angle_decimals,
+                (false, AngleFormat::Dms) => s.decimals.unwrap_or(0),
+            }
+        };
+        let own_places = own(|o, b| o.decimals != b.decimals);
+        // (A length and an angle have different ones of the drawing's: it says whose they are.)
+        let both = rows.lengths && rows.angles;
+        let mixed = if both {
+            varies(all, |s| s.decimals)
+        } else {
+            varies(all, places)
+        };
+        let drawings = both && shown.decimals.is_none();
+        let mut n = places(all.iter().find(in_decimals).unwrap_or(shown));
+        if style_row(ui, "Decimals", own_places, |ui| {
+            let mut field = egui::DragValue::new(&mut n)
+                .speed(0.05)
+                .range(0..=MOST_DECIMALS);
+            if mixed {
+                field = field.custom_formatter(|_, _| "Mixed".to_owned());
+            } else if drawings {
+                field = field.custom_formatter(|_, _| "Drawing's".to_owned());
+            }
+            let w = style_menu_width(ui, own_places);
+            if crate::theme::drag_sized(ui, w, field).changed() {
+                *edit = Some(Box::new(move |o| o.decimals = Some(n)));
+            }
+        }) {
+            *edit = reset(|o, b| o.decimals = b.decimals);
+        }
+    }
+    if rows.lengths {
+        let own_step = own(|o, b| o.round != b.round);
+        let mixed = varies(all, |s| s.round);
+        let name = |step: Option<f64>| match step {
+            None => "Not rounded".to_owned(),
+            Some(mm) => {
+                // (To places enough to say what it is.)
+                let mut units = Units {
+                    fraction: 64,
+                    ..rows.units
+                };
+                while !units.is_exact(mm) && units.decimals < MOST_DECIMALS {
+                    units.decimals += 1;
+                }
+                let mark = match units.length.is_metric() {
+                    true => format!(" {}", units.length.symbol()),
+                    // (In inches and feet the number has it.)
+                    false => String::new(),
+                };
+                format!("Nearest {}{mark}", units.format_length(mm))
+            }
+        };
+        if style_row(ui, "Round to", own_step, |ui| {
+            egui::ComboBox::from_id_salt("own_step")
+                .icon(crate::theme::combo_icon)
+                .selected_text(if mixed {
+                    "Mixed".to_owned()
+                } else {
+                    name(shown.round)
+                })
+                .width(style_menu_width(ui, own_step))
+                .show_ui(ui, |ui| {
+                    let known = steps(rows.units.length.is_metric());
+                    for step in std::iter::once(None).chain(known.into_iter().map(Some)) {
+                        let on = !mixed && shown.round == step;
+                        if ui.selectable_label(on, name(step)).clicked() {
+                            *edit = Some(Box::new(move |o| o.round = step));
+                        }
+                    }
+                });
+        }) {
+            *edit = reset(|o, b| o.round = b.round);
+        }
+    }
+    if rows.angles {
+        let own_angles = own(|o, b| o.angles != b.angles);
+        let mixed = varies(all, |s| s.angles);
+        if style_row(ui, "Angles", own_angles, |ui| {
+            egui::ComboBox::from_id_salt("own_angles")
+                .icon(crate::theme::combo_icon)
+                .selected_text(if mixed { "Mixed" } else { shown.angles.label() })
+                .width(style_menu_width(ui, own_angles))
+                .show_ui(ui, |ui| {
+                    for a in AngleFormat::ALL {
+                        let on = !mixed && shown.angles == a;
+                        if ui.selectable_label(on, a.label()).clicked() {
+                            *edit = Some(Box::new(move |o| o.angles = Some(a)));
+                        }
+                    }
+                });
+        }) {
+            *edit = reset(|o, b| o.angles = b.angles);
+        }
+    }
+}
+
 impl DriftApp {
     /// The Drafting style section for the picked dimensions and annotations: [`style_rows`],
     /// written to the drawing's own table of what each sets itself.
@@ -1081,6 +1255,31 @@ impl DriftApp {
             }
             AnnotationRef::Dimension(_) => false,
         });
+        // What each writes: a length, an angle, or neither.
+        let writes = |r: &AnnotationRef| -> (bool, bool) {
+            use drift_core::{Annotation, Constraint, SlopeFormat, SpotKind};
+            match r {
+                AnnotationRef::Dimension(id) => {
+                    let angle = matches!(doc.constraint(*id), Some(Constraint::Angle { .. }));
+                    (!angle, angle)
+                }
+                AnnotationRef::Annotation(id) => match doc.annotation(*id) {
+                    Some(
+                        Annotation::Ordinate { .. }
+                        | Annotation::HoleCallout { .. }
+                        | Annotation::ChamferCallout { .. },
+                    ) => (true, false),
+                    Some(Annotation::Spot { what, .. }) => match what {
+                        SpotKind::Slope { show } => (false, *show == SlopeFormat::Degrees),
+                        SpotKind::Level { .. } | SpotKind::Coordinates { .. } => (true, false),
+                    },
+                    _ => (false, false),
+                },
+            }
+        };
+        let write = refs.iter().all(|r| writes(r) != (false, false));
+        let lengths = write && refs.iter().any(|r| writes(r).0);
+        let angles = write && refs.iter().any(|r| writes(r).1);
         let extension = refs
             .iter()
             .all(|r| matches!(r, AnnotationRef::Dimension(_)));
@@ -1111,6 +1310,9 @@ impl DriftApp {
                 arrows: !only_notes,
                 two_ends,
                 numbers,
+                lengths,
+                angles,
+                units: doc.units(),
                 extension,
                 unit: doc.units().text_size_unit(),
             },

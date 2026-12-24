@@ -1,0 +1,83 @@
+diff -ru cargo/registry/src/index.crates.io-1949cf8c6b5b557f/haecceity-0.7.3/src/mesh.rs rev/haecceity/src/mesh.rs
+--- cargo/registry/src/index.crates.io-1949cf8c6b5b557f/haecceity-0.7.3/src/mesh.rs	2006-07-24 01:21:28.000000000 +0000
++++ rev/haecceity/src/mesh.rs	2026-12-24 17:58:46.557202971 +0000
+@@ -318,7 +318,7 @@
+     /// stood on is first divided at an edge sample inside it, in both its faces, and the faces
+     /// meshed again (unless that makes either face's boundary cross itself).
+     pub fn mesh(&self, deflection: f64, angular: f64) -> Vec<Result<FaceMesh, MeshRefusal>> {
+-        let mut mesher = match PartMesher::new(self, deflection, angular) {
++    let mut mesher = match PartMesher::new(self, deflection, angular) {
+             Ok(m) => m,
+             Err(refusal) => return vec![Err(refusal); self.faces.len()],
+         };
+@@ -1630,7 +1630,7 @@
+                     let (a, b) = (uv[i]?, uv[j]?);
+                     let (su, sv) = setup.scale;
+                     let length = ((b.0 - a.0) * su).hypot((b.1 - a.1) * sv);
+-                    Some(length.round().clamp(1.0, 1e4) as usize)
++                    Some(length.round().clamp(1.0, 64.0) as usize)
+                 })
+                 .max()
+                 .unwrap_or(1);
+@@ -1772,6 +1772,15 @@
+         FACE_MESHINGS.with(|n| n.set(n.get() + 1));
+         let part = self.part;
+         let edges = part.face_edges(face);
++        if !std::env::args().any(|a| a == "nofix")
++            && part.seam_sphere(face)
++            && part.faces[face].loops.len() > 1
++            && let Surface::Sphere { radius, .. } = part.faces[face].surface
++        {
++            let q = std::f64::consts::FRAC_PI_2;
++            return sphere_grid(&part.faces[face], radius, -q, q, self.deflection, self.angular)
++                .map(|m| (m, Vec::new(), Chords::default()));
++        }
+         self.setup(face);
+         for &e in &edges {
+             self.plan(e, level(e));
+@@ -2367,6 +2376,9 @@
+         *polygon = sampled;
+     }
+ 
++    if std::env::args().any(|a| a == "dbg") && polygons.iter().map(Vec::len).sum::<usize>() > 5000 {
++        eprintln!("BIG face {face} loops {:?} sizes {:?} raw {:?} surf {:?}", f.loops.iter().map(|l| l.edges.len()).collect::<Vec<_>>(), polygons.iter().map(Vec::len).collect::<Vec<_>>(), raw.iter().map(|l| l.points.len()).collect::<Vec<_>>(), surface.kind());
++    }
+     let refine = !matches!(surface, Surface::Plane { .. });
+     let sphere = setup
+         .selected
+@@ -3902,6 +3914,7 @@
+             outer = i;
+         }
+     }
++    if std::env::args().any(|a|a=="dbg") {eprintln!("OH outer={outer} sizes={:?} areas={:?}",closed.iter().map(Vec::len).collect::<Vec<_>>(),closed.iter().map(|l|signed_area(l)).collect::<Vec<_>>());}
+     let outer_loop = closed.remove(outer);
+     let mut polygons = vec![outer_loop];
+     for hole in closed {
+@@ -4212,7 +4225,8 @@
+         (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
+     }
+     let (eu, ev) = (u1 - u0, v1 - v0);
+-    if !(eu > 0.0 && ev > 0.0 && eu.is_finite() && ev.is_finite()) {
++    let tiny = |a: f64, b: f64| b - a <= 1e-9 * (1.0 + a.abs().max(b.abs()));
++    if !(eu > 0.0 && ev > 0.0 && eu.is_finite() && ev.is_finite()) || tiny(u0, u1) || tiny(v0, v1) {
+         return Err("its boundary spans no area in parameter space".into());
+     }
+     // Squared speed, turning rate of the normal and second derivative, per parameter.
+diff -ru cargo/registry/src/index.crates.io-1949cf8c6b5b557f/haecceity-0.7.3/src/uv.rs rev/haecceity/src/uv.rs
+--- cargo/registry/src/index.crates.io-1949cf8c6b5b557f/haecceity-0.7.3/src/uv.rs	2006-07-24 01:21:28.000000000 +0000
++++ rev/haecceity/src/uv.rs	2026-12-24 17:41:27.919840241 +0000
+@@ -707,11 +707,11 @@
+     /// A sphere bounded by one seam edge alone, used once each way (a meridian from pole to
+     /// pole, as a ball's face is written), is the whole sphere too: the seam's two uses lie on
+     /// the same turn of u, so as a parameter-space loop they bound nothing (#609).
+-    fn seam_sphere(&self, face: usize) -> bool {
++    pub(super) fn seam_sphere(&self, face: usize) -> bool {
+         let f = &self.faces[face];
+         matches!(f.surface, Surface::Sphere { .. })
+-            && f.loops.len() == 1
+-            && matches!(f.loops[0].edges.as_slice(), &[(a, fa), (b, fb)] if a == b && fa != fb)
++            && !f.loops.is_empty()
++            && f.loops.iter().all(|l| matches!(l.edges.as_slice(), &[(a, fa), (b, fb)] if a == b && fa != fb))
+     }
+ 
+     /// A sphere bounded only by vertex loops at its poles is the whole sphere (OpenCascade adds

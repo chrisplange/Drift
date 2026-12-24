@@ -13,19 +13,17 @@ This file is the plan. [`detail/`](detail) holds each full design and the review
 
 ## Decisions for the owner
 
-**Decided 2026-12-24:** 1 yes (T0 only, in a throwaway folder), 2 yes (M1–M4 wait), 3 whole. 4–6 are open.
-
-**T0 came back "no-go as it stands"**: `haecceity` reads well, but its mesher hangs on a drilled ball. The proposal is to keep it for
-reading and exact geometry and add C2b, Drift's own mesher. **C2 and C2b wait for the owner's yes to that**, which also settles decision 4.
+**Decided 2026-12-24:** the STEP trial (done), M1–M4 wait, and overlapping solids are each drawn whole in a section.
 
 | # | Question | Recommendation | Needed before |
 |---|---|---|---|
-| 1 | May a session download, build and run third-party STEP crates in a throwaway folder? The auto mode check denied this during planning. | Yes, for T0 only, with no credentials in reach | T0 |
-| 2 | Put off true-width and smooth outlines for OBJ/STL (M1–M4)? | Yes. It is the most intricate work here (its review found three blocking faults), and STEP gives exact widths anyway | Wave 2 |
-| 3 | In a section, draw overlapping solids whole, or merge them into one piece? | Whole, each with its own hatch. Merging brings the cut-away lines back on the hatch layer | P2 |
-| 4 | If the trial passes, depend on `haecceity`, a two-month-old library mostly by one person? | Yes, pinned and behind Drift's own types. OpenCascade is mature, but needs C++ and has no clean way into the web build | C2 |
-| 5 | A STEP file with one unreadable shape: refuse it all, or draw the rest? `haecceity` refuses it all, except for offset surfaces | Refuse it, naming the shape, in the first release. Drawing the rest needs a patch to the library; decide from how often T0 sees it | C2 |
-| 6 | Turn the paused Web build CI job back on (`if: false` in `ci.yml`)? | Yes, before C8. Without it nothing checks the 8 MiB limit | C8 |
+| A | Release STEP early (R1), with true edges, holes and arcs, and outlines and hidden lines from a fine mesh at first? | Yes. Exact outlines, hidden lines and sections then upgrade something that works. If they fail (C4), you still have STEP | Wave 2 |
+| B | Depend on `haecceity`, two months old and mostly one person's work? | Yes, pinned, behind Drift's own types. `step-io` alone is smaller and faster, and keeps the good parts of a damaged file, but Drift would have to work out how each face's edges lie on its surface, and lose the exact volumes and a second opinion on hidden lines | C2 |
+| C | For R1, use the library's mesher with a small patch, and write Drift's own (C2b) only if real files need it? | Yes. A few changed lines cured the hang found in T0. The cost is carrying a patched copy until the author takes the fix, some faces that won't mesh, and big files staying slow | C2 |
+| D | Report the hang to the library's author? | Yes. Nothing has been sent | C2 |
+| E | A STEP file with one unreadable shape: refuse it all, or draw the rest? | Refuse, naming the shape, in R1. That is what the library does, except for offset surfaces | C2 |
+| F | PLAN.md lists 3D as not in v1. Is this much import work in scope? | Yes, as import for drawings only; add a line to PLAN.md | Wave 2 |
+| G | Turn the paused Web build CI job back on (`if: false` in `ci.yml`)? | Yes, before C8. Without it nothing checks the 8 MiB limit | C8 |
 
 Defaults taken unless you object: intersection lines are always on and share the Model edges layer;
 smooth joins (a fillet meeting a face) are off, with an option; updates are never automatic; where a
@@ -34,21 +32,23 @@ the model file's name and hash, never its path.
 
 ## Order
 
+"→" means **the first must be merged by the owner before the second starts**, since every PR's base is `main`. "·" can run side by side.
+
 | Wave | PRs | Tier | You get |
 |---|---|---|---|
-| **1** | T0 STEP trial (no PR) · P1 groundwork, then P2 overlapping sections · P3 "export STEP" messages | gated | A go or no-go on STEP; correct hatches |
-| **2** | C1 exact types, then P4 intersection lines · C2 STEP reader, then C2b meshing its faces | gated | Lines where parts cross |
-| **3** | C3 exact outlines, C4 hidden lines (**second go/no-go**), C5 exact sections | gated | Exact drawing, not yet reachable |
-| **4** | C6a views drawn in the background, then C6b STEP on the desktop | gated | **STEP import** |
-| **5** | U1 matching, U2 records, U3a and U3b apply, U4 command, U5 notice | mixed | Dimensions survive a changed file |
-| **Later** | C7 freeform outlines · C8 STEP in the browser · C9 glTF and 3MF · C10 Rhino, then FreeCAD · M1–M4 mesh outlines · Blender link | gated | |
+| **1** | P1 groundwork → P2 overlapping sections · P3 "export this instead" messages | gated | Correct hatches |
+| **2** | C1 exact types → C2 STEP reader · E1 true edges. C6a background drawing, after C1 | gated; C6a is **auto** and merges itself | Nothing visible yet |
+| **3** | R1 STEP on the desktop | gated | **STEP import** |
+| **4** | P4 intersection lines → C3 exact outlines → C4 hidden lines (**go/no-go**) → C5 exact sections | gated | Exact outlines and sections |
+| **5** | U1 matching · U2 records → U3a → U3b → U4 command → U5 notice | mixed | Dimensions survive a changed file |
+| **Later** | C2b Drift's own mesher, if needed · C7 freeform outlines · C8 STEP in the browser · C9 glTF and 3MF · C10 Rhino, then FreeCAD · M1–M4 mesh outlines · Blender link | gated | |
 
-- **Why updating comes after the exact drawing work:** it matches curves by their shape. Records written before the
-  linework settles would report changes in files that never changed.
-- **If T0 is a no-go:** P1–P4 still stand. Stop C2 and everything after it, and plan again.
-- **Parallel work:** nearly everything edits `crates/drift-io/src/model/`. Run at most the lanes shown
-  with "·", and never two PRs that edit `project.rs`.
-- Compute each tier with `scripts/tier.py`. Every PR's base is `main`, so a PR waits for the one before it to merge.
+- **Drawings made before wave 5 can't be updated later:** they hold no record of their model. The import dialog should say so from R1.
+- **Why updating comes after the exact work:** it matches curves by shape, so records written before the linework settles would report changes in files
+  that never changed. C7 and exact intersection curves will still do that once for the curves they touch.
+- **If C4 is a no-go,** R1 stays as it is, and wave 5 can go ahead on R1's linework.
+- Lanes own files: in wave 2, C2 has `crates/drift-cad` and E1 has `crates/drift-io/src/model`. Never have two open PRs that edit `project.rs`.
+- Compute each tier with `scripts/tier.py`.
 
 ## Every PR
 
@@ -58,51 +58,43 @@ the model file's name and hash, never its path.
 - Clippy for wasm32 `drift-web` is clean, and the change in web build size is stated.
 - Only its own bullet changes in the design note. FEATURES.md changes when users can see something.
 
+## T0. STEP trial: done
+See [T0-results.md](T0-results.md).
+
 ## Wave 1
-
-### T0. STEP trial (experiment, nothing merged): **done**, see [T0-results.md](T0-results.md)
-Needs decision 1. Run `haecceity` 0.7.3 (default features off), `step-io` 0.4.0 and `cadmpeg-codec-step`,
-native and wasm32. `haecceity` uses `step-io` to parse, so only `cadmpeg` is an independent
-fallback. Start from `prototypes/step-trial-harness.patch`; `detail/cad-r-kernels.md` and
-`cad-r-formats.md` say where test files came from. Don't commit files without a confirmed licence.
-
-*Done when* the issue has the numbers and a go or no-go:
-- It builds on Rust 1.92 and wasm32, and cargo-deny passes.
-- All NIST and AP214 files read, except the one with only external references. So do three or more real assemblies of
-  10 MB or more. Results are given **per group**, not as one average.
-- Counts by kind match `prototypes/step-corpus-results.txt`, or the difference is explained.
-- Mesh volume agrees with the exact volume, and the share of files with *every* face meshed is stated.
-- `as1-oc-214.stp`: 28 spline faces recovered as cylinders, radii 5 and 7.5 mm within 1e-6.
-- **Mixed units:** one inch part and one mm part in one assembly. From its source, `haecceity` applies the first
-  unit it finds to the whole file. Also a file with no unit, and one mixing degrees and radians.
-- **Bad files:** a good part beside one with a dangling reference, an unknown surface, an unresolvable closed
-  edge or a face without bounds. Record which are refused whole.
-- 100,000 damaged inputs: no panic, stack overflow or run over 20 s.
-- Peak memory as a multiple of file size, read time (go if under 5 s native for the largest four) and
-  gzipped wasm size (go if under 3 MB).
-- The real size of today's web build after `wasm-opt`.
 
 ### P1. Groundwork: output unchanged
 Split `tests.rs` by topic. Pull the camera-free sharp edges, circles and chain walk out of
 `edges()`/`circled()`, and the vertex joiner out of `welded()`. Add `placed_ok`.
+P2 fixes a gated bug, and WORKFLOW.md wants the failing test first: **P1 also lands P2's tests, ignored and naming its issue.**
 
 *Done when:* output is identical, and a table test pins curve counts by kind and ink for the three STL test files in ten views.
 
 ### P2. Sections of overlapping solids
 Fixes wrong output today: a rod through a plate with no hole comes out as a blank hole.
-Detail: `intersections.md` slice 3, **without `united()`**.
-- Hide by winding; keep even-odd where the outline doesn't balance, or a file with one flipped face loses things.
-- Loop roles by signed area. At a vertex with several ways on, choose by angle, and go straight back only if there is no other way.
+Detail: `intersections.md` slice 3, **without `united()`**. A reviewer built these rules and all 28 existing model tests passed.
+- **Turn every connected piece of mesh the right way out first**, by its signed volume. Otherwise a mirrored plate's holes are hatched over.
+- Hide by winding; keep even-odd where the outline doesn't balance, or a file with one flipped face loses things. Loop roles by signed area.
+- **Walking a loop:** at a vertex with several ways on, take the sharpest right turn (outer loops run counter-clockwise); go straight back only if there is no other way;
+  and when the walk returns to a vertex already in the chain, split that part off as its own loop. All three are needed: where boxes share a corner the ways on
+  point the same way, so no angle can choose.
+- **Break drawn cut lines, and the hatch loops, where another loop's corner lies on them.** Otherwise the line is merged, the hatch can't find its edge, and the importer
+  draws it again on "Model hatch". This happens today.
 
-*Done when:* the rod in the plate gives 8 cut lines and 2 hatched pieces; a box on a box 7 lines and 2 pieces;
-boxes flush at a corner and at an edge have the right hatched area by `Editor::fill_shapes`; a peg with facets equal to its hole's
-still gives one circle; a flipped face loses nothing beside it.
+*Done when* (areas by `Editor::fill_shapes`; `placed_ok` holds for every one):
+- Rod through an unbored plate: 8 cut lines and **2** hatched pieces (today 1).
+- A box sharing a big box's corner: pieces of 400 and 100, not one of 300. Two crossing boxes flush at a corner: 300 and 200.
+- An equal box on a box, and side by side: 2 pieces each (today 1).
+- A small box centred on a big one: 9 lines (worked out by hand, not run) and 2 pieces. Today it is 7 lines, with one more on the hatch layer.
+- A bored plate wound inside out keeps its hole blank; the same plate with a rod through it is hatched solid.
+- A peg with facets equal to its hole's still gives one circle. A flipped face loses nothing beside it.
 
 ### P3. Messages for files Drift can't read
-Dropping `.sldprt`, `.f3d`, `.ipt`, `.skp`, `.plasticity`, `.x_t`, `.sat`, `.iges`, `.jt`, `.ifc`, `.3dm` or `.fcstd`
-says what to export instead. Until C6b that is OBJ or STL, and afterwards usually STEP: keep the advice in one table.
+One table from file type to what to export instead: `.step`, `.stp`, `.p21`, `.stpz`, `.igs`, `.iges`, `.x_t`, `.x_b`, `.sat`, `.sab`, `.sldprt`, `.sldasm`, `.f3d`,
+`.ipt`, `.iam`, `.skp`, `.plasticity`, `.jt`, `.ifc`, `.3dm`, `.fcstd`, `.glb`, `.gltf`, `.3mf`. Until R1 the advice is OBJ or STL, and afterwards usually STEP.
+With the experiment switched off, OBJ and STL are refused too, so the message must also say which preference to tick.
 
-*Done when:* a test shows every listed extension gives its message and changes nothing.
+*Done when:* a test shows every listed type gives its message, with the switch on and off, and changes nothing.
 
 ## Wave 2
 
@@ -110,12 +102,62 @@ says what to export instead. Until C6b that is OBJ or STL, and afterwards usuall
 `Model { mesh, brep: Option<Brep>, info }`; `views` takes `&Model`. Types in `detail/cad-design.md`. No new `Shape` kinds.
 - Fix `Ellipse::of` here: its mesh-sized tolerances turn thin ellipses into lines.
 - Fit tolerance is the larger of 1e-4 mm and an agreed share of the model's size.
-- Agree the **origin record** now, as U2 stores it: view, role, part and instance path, shape signature, side the material is on, optional name or UUID.
+- Write down the **whole update record** now, so the file format changes once. *Per model:* name, hash, unit and any override, frame, turn, hidden parts, tangent edges on or
+  off, view options. *Per view:* side, place, section plane in mm. *Per curve:* a **list** of origins (role, part and instance path, shape signature, side the material is on,
+  optional name or UUID). For faces, include how their loops lie in the surface's parameters, which a mesher needs.
 - Put the exact drawing code behind a `drift-io` feature that `drift-web` leaves off.
 
 *Done when:* mesh linework is identical; circles project within 1e-9 of size over fixed-seed views plus
 nearly edge-on and nearly square ones; fits hold at 2,000 samples, on a 1 mm and a 100 m part; all 24
-quarter turns keep every surface and radius; web size is unchanged within noise.
+quarter turns keep every surface and radius. Build the web app with `trunk` locally and state its size before and after: CI doesn't.
+
+### C2. STEP reader crate, `drift-cad`
+Needs decisions B to E, and C1 merged. One adapter file names the library, pinned with `=`. Not reachable from the app yet. List the crate as gated in `tiers.txt`, run
+`scripts/notices.py`, and raise `rust-version` (the library needs more than 1.92; T0 used 1.97).
+- **Units: work them out in Drift's own code, from the file's raw records.** The library scales everything by the first unit it finds, and `declared_length_unit()` can name the *right* unit
+  while the geometry is the *wrong* size. Collect the unit of every shape representation, including the assembly ones that hold placements. Compare them as numbers, within 1e-9, never by name:
+  SolidWorks writes an inch as 0.02539999999999999897. If any differs from the first, correct it or refuse the file. If only some state a unit, ask.
+- **Mesher:** a patched copy with the two sphere fixes and a hard cap on the work per face. Start from `prototypes/step-trial/haecceity-slit-sphere-experiment.patch`, which has debug
+  code to remove. Mesh each part once, never the flattened assembly.
+- A face that won't mesh is reported by part and kind, and its edges are still drawn.
+- Loose faces outside a solid are drawn but hide nothing.
+- Recover planes, cylinders, cones, spheres and tori from splines in Drift's own code, **from the surface alone**; hold the edges only to the file's stated uncertainty. The library also tests edges at
+  its own tighter limit, which is why it recovers none in `as1-oc-214`. Lines, circles and ellipses likewise from spline edges.
+- A STEP file holding only a mesh gets a clear message.
+
+*Done when:*
+- `as1_pair_agree`: 28 distinct cylinder faces (70 once placed) in both versions of the assembly.
+- Every unit file in `prototypes/step-trial/made/` comes in at its true size, is refused, or asks. **A silent wrong size is a failure.** An inch part from SolidWorks is recognised.
+- A ball bounded only by slits (one and two, exact and with 1e-16 noise) and a ball with a hole on its axis mesh. Balls with holes off the axis mesh or are named.
+- 100 copies hold one part's geometry; a mirrored part and a void are right or reported; each kind of bad entity from T0 has a test.
+- Damaged inputs: 10,000 **that reach the mesher**, on 1 MB stacks, with no panic and none over 5 s.
+
+### E1. True edges on exact models
+In `drift-io`, on hand-made solids, alongside C2. Draw each edge from its own curve in place of the mesh's sharp edges and guessed circles. Outlines and hidden or seen still come from
+today's code on a fine mesh. Straight, circular and elliptical edges go through `Linework` as now; spline edges are Béziers, cut where they become hidden. Seams aren't drawn, and smooth joins only if asked.
+Sections cut the mesh as today, but take circles from the model where the cut is square to a cylinder.
+
+*Done when:* a hole's diameter and an arc's radius are exact within 1e-9 of size *in the document*; a rod's outline is within the stated tolerance of its true width; hidden
+stretches of the 600-heap boxes match today's; mesh files draw exactly as before.
+
+### C6a. Draw views in the background
+Views are drawn on the UI thread at every option change today, which could freeze a large part for seconds. **Auto tier:** it merges itself on green, so say if you want to read it first.
+
+*Done when:* with a view slowed to 5 s, the dialog repaints, options change, the old preview stays, and a late result is ignored.
+
+## Wave 3
+
+### R1. STEP on the desktop: the release
+`.step`, `.stp`, `.p21` and `.stpz`, behind the experimental switch. Unit from the file, a parts list, a report before import, exact face picking.
+- Read inside `drift_platform::crash::catch` *on the worker thread*, with a set stack size and a size limit. T0 saw reading take 26 times the file's size in memory.
+- The dialog says what is approximate: outlines, sections and lines hidden near a face that wouldn't mesh. It also says the drawing can't be updated from the file later.
+- Update P3's advice. Correct the design note's claim that STEP needs a modelling kernel. Add a regression checklist row and a smoke test.
+
+*Done when:* an inch part opens as inches with no question; an imported hole measures its true diameter in the document; hiding a part removes its lines and shading;
+Cancel is immediate; a reader panic leaves drawings untouched and writes no crash note; nothing changes with the switch off; installer growth is stated; the owner has tried it on
+their own files, including one large assembly.
+
+## Wave 4: exact outlines, hidden lines and sections
 
 ### P4. Intersection lines
 Search once on reading, store as `Mesh.seams`, and draw through the sharp-edge code. Crossings under 31° aren't
@@ -128,36 +170,14 @@ drawn. Detail: `intersections.md` slices 1, 2 and 4. Prototype: `seams.patch`.
 than before; rays agree both ways on a rod (square and slanted) through a plate, a ball in a plate and crossed rods; the three
 STL files don't change; wasm time is measured before the limit is fixed.
 
-### C2. STEP reader crate, `drift-cad`
-After a "go". One adapter file names the library, pinned with `=`. Not reachable from the app yet. List the crate as gated in `tiers.txt`, and run `scripts/notices.py`.
-- Compare each part's unit with the file's. Correct the part, or refuse the file: **a silent wrong size is a failure.**
-- Raise Drift's `rust-version` (the library needs more than 1.92; T0 used 1.97).
-- `declared_length_unit()` is `None` for both mixed and missing units: look at each part's to tell them apart.
-- Keep loose faces outside a solid apart: they draw, but hide nothing.
-- Recover planes, cylinders, cones, spheres and tori from splines in Drift's own code (the library's recovery missed all 70 in `as1-oc-214`), and lines, circles and ellipses from spline edges. Class edges as sharp, smooth, seam or open.
-- A STEP file holding only a mesh gets a clear message; reading those is later work.
-
-*Done when:* `as1_pair_agree`; `inch_metre_mm_same_size`; `mixed_units_right_or_refused`; `no_unit_asks`; 100 copies hold one part's
-geometry; a mirrored part is right or reported; each kind of bad entity from T0 has a test and is never dropped silently; hostile files
-return errors on a 1 MB stack.
-
-### C2b. Mesh the faces of exact models
-Added after T0. In `drift-io`, from the `Brep` types, with no use of `haecceity`'s mesher. Plane, cylinder, cone, sphere and torus with any number of holes, and
-trimmed spline faces. Neighbours share the points on their common edge. Every loop has a work limit, so a face can fail but never hang.
-
-*Done when:* a ball with one hole, two and three meshes; each solid's volume in the corpus is within 0.1% of the exact one; every face in the 12 MB and 15 MB
-assemblies meshes or is named; meshing the 12 MB one takes under 3 s native; solids that are closed in the file have closed meshes; 100,000 damaged inputs give no panic or hang.
-
-## Wave 3
-
-### C3. Exact edges and outlines
-Plane, cylinder, cone, sphere and torus, on hand-made solids. Seams never split a curve.
+### C3. Exact outlines
+Plane, cylinder, cone, sphere and torus. Builds on E1. Seams never split a curve.
 `ViewSet`, `Placed` and `add_to_document` change, to carry a **list** of origins per curve: a box's front edge is also its back edge.
 
 *Done when:* an r = 50 rod is 100 mm wide within 1e-9; a sphere is one circle in every view; torus outlines and
 cusps match the formula within 1e-4 mm; after `add_to_document`, a box and two flush parts give the right full set of origins for each curve.
 
-### C4. Hidden lines on exact models — second go/no-go
+### C4. Hidden lines on exact models: go/no-go
 Detail: `cad-r-exact.md`, with these corrections:
 - **A face can hide its own curve further along** (torus, elbow, fillet). Skip only nearby facets of its own; the exact ray test includes its own face, less the root at its start.
 - **Touching surfaces** don't hide a curve lying on them, unless solid carries on towards the viewer.
@@ -166,31 +186,13 @@ Detail: `cad-r-exact.md`, with these corrections:
 *Done when:* 200 random scenes with concave edges, touching and overlapping solids have no wrong stretch over 1e-4 of size against
 independent rays; the same for a torus at 55° and 70°, a 270° elbow, a rounded groove, a block on a plate, a pin in an equal
 bore, flush blocks and identical overlapping parts; visible length on real files agrees with the library's own view within
-0.1%, with each exception saved as a test; time is given for a full default set of views as well as for one.
+0.1%, with each exception saved as a test; time is given for a full default set of views as well as for one. If it's a no-go, keep C3's outlines with E1's hiding.
 
 ### C5. Exact sections and hatches
 Exact shapes, the mesh giving only the order of the loops. Curves behind are clipped at the cut plane, and what is in front hides nothing.
 
 *Done when:* a slanted cut through a rod is one exact ellipse; every loop closes on fixtures and NIST parts at 20 cut
 positions each; hatched area is within 1e-4; a grazing cut is right or noted; a curve crossing the plane is cut exactly there.
-
-## Wave 4
-
-### C6a. Draw views in the background
-Views are drawn on the UI thread at every option change today, which could freeze a large part for seconds.
-
-*Done when:* with a view slowed to 5 s, the dialog repaints, options change, the old preview stays, and a late result is ignored.
-
-### C6b. STEP on the desktop: the release
-`.step`, `.stp`, `.p21` and `.stpz`, behind the experimental switch. Unit from the file, a parts list, a report before import, a
-tangent edges option, exact face picking.
-- Read inside `drift_platform::crash::catch` *on the worker thread*, with a set stack size. If T0 found files that end the process or use too much memory, read in a child process instead.
-- Freeform outlines still come from the mesh, and a note says so.
-- Correct the design note's claim that STEP needs a modelling kernel. Add a regression checklist row and a smoke test.
-
-*Done when:* an inch part opens as inches with no question; an imported hole measures its true diameter **in the
-document**, as do a rod's width and an arc's radius; hiding a part removes its lines and shading; Cancel is immediate; a
-reader panic leaves drawings untouched and writes no crash note; nothing changes with the switch off; installer growth is stated.
 
 ## Wave 5: keep dimensions when the file changes
 Detail: `update.md`, corrected by `fit.md` section 4 (U1–U5).
@@ -215,8 +217,11 @@ one hole spacing can't be detected.
 U3a and U3b are auto tier, though they reshape drawings. Nothing calls them until U4, so ask for a review if you want to read them first.
 
 ## Later
+- **C2b. Drift's own mesher.** Worth it if real files show faces that won't mesh, or are too slow or heavy: not because of the hang, which a patch fixes. It is probably the largest item here, so **write and
+  review `detail/mesher.md` first**: method, tolerance, seams, poles, shared edge points, work cap, spline faces as a second PR. State volume accuracy against the chosen tolerance and check that it shrinks as
+  that is refined: 0.1% needs steps of about 4° on a rod and under 3° on a ball. Test on the robot and buggy files named in `T0-results.md`.
 - **C7. Freeform outlines and sections**, traced on the splines.
-- **C8. STEP in the browser.** A second wasm in a worker, fetched on first use, that reads *and* draws. Needs decision 6 and a size limit per file.
+- **C8. STEP in the browser.** A second wasm in a worker, fetched on first use, that reads *and* draws. Needs decision G and a size limit per file.
 - **C9. glTF and 3MF.** Meshes, but they state their unit.
 - **C10. Rhino 3DM, then FreeCAD**, each with its own trial. IGES, Parasolid and ACIS on request. IFC is its own project.
 - **M1–M4. True-width and smooth outlines for OBJ/STL**: `fit.md` L1, L2, L5 and L6. Use C3's outline code for recovered cylinders. If these land after U4,
@@ -229,13 +234,14 @@ Cavity shading: its review found that it shades outside edges and background on 
 helper program and native SolidWorks or Fusion files.
 
 ## What hasn't been tested
-- Mirrored parts and voids in STEP files, and `cadmpeg`'s geometry. T0 lists what it covered.
+- Mirrored parts, offset surfaces from real programs, real mixed-unit assemblies, and large CATIA, NX or Creo files. A third large assembly may well show more faults.
+- E1's mix of exact edges and mesh hiding.
 - Exact hidden lines were prototyped only on separate, simple solids.
 - The STEP test files hold few assemblies, and no offset surfaces or voids.
 
 ## Starting a wave
-> ultracode. Build wave 1 of `docs/plans/model-cad/README.md` (on branch `claude/laughing-lovelace-jo160t` if it isn't on main yet). My decisions: 2 yes, 3 whole. T0 is done. First open
-> one issue per item with its "Done when". Give each PR its own worktree from `origin/main`, an implementer and a separate reviewer who tries
-> to break it. Open the PRs, don't merge. Stop at the end of the wave.
+> ultracode. Build wave 1 of `docs/plans/model-cad/README.md` (on branch `claude/laughing-lovelace-jo160t` if it isn't on main yet). First open one issue each for P1, P2 and P3 with
+> its "Done when". Then build P1 and P3, each in its own worktree from `origin/main`, with an implementer and a separate reviewer who tries to break it. Open those two PRs, then **stop
+> and tell me**. Don't merge, and don't stack P2 on P1: start P2 from `origin/main` once I say P1 is merged.
 
-For later waves, change the number and add any decisions they need. Waves 3 and 4 stop if C4 is a no-go.
+For later waves, change the names, give your decisions, and keep the stop at every "→".

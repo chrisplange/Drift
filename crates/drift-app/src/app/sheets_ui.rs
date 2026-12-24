@@ -4964,10 +4964,11 @@ impl DriftApp {
                         crate::theme::checkbox(ui, &mut view.fills, "Fills")
                             .on_hover_text("Fills and hatches, in this view");
                         ui.end_row();
-                        crate::theme::checkbox(ui, &mut view.texts, "Text")
-                            .on_hover_text("The model's text (the Text tool's), in this view");
+                        // (The longest first, where there is room for it.)
                         crate::theme::checkbox(ui, &mut view.opening_marks, "Opening marks")
                             .on_hover_text("Each door's, window's and opening's mark, beside it");
+                        crate::theme::checkbox(ui, &mut view.texts, "Text")
+                            .on_hover_text("The model's text (the Text tool's), in this view");
                         ui.end_row();
                     });
             });

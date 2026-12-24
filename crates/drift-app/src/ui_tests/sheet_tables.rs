@@ -704,6 +704,19 @@ fn placing_a_door_adds_a_row_to_the_schedule_on_the_sheet() {
     assert_eq!(h.state().drawing.editor.history.undo_depth(), steps + 1);
     assert_eq!(on_page(&h).iter().filter(|w| *w == "D02").count(), 1);
     save_png("drift_ui_opening_marks.png", &mut h);
+    // Its switch is inside the Inspector, which it doesn't widen.
+    let at = on_paper(&h, V(200.0, 110.0));
+    for pressed in [true, false] {
+        h.hover_at(at);
+        button(&mut h, at, pressed);
+        h.run();
+    }
+    h.run();
+    let right = |h: &Harness<'_, DriftApp>, name: &str| h.get_by_label(name).rect().right();
+    assert!(right(&h, "Opening marks") < 1270.0);
+    let left = h.get_by_label("Model canvas").rect().left();
+    assert!(left > 975.0, "{left}");
+    save_png("drift_ui_opening_marks_switch.png", &mut h);
     // A mark typed in the Inspector, one another has: kept, and said.
     h.state_mut().show_sheet(None);
     let ed = &mut h.state_mut().drawing.editor;

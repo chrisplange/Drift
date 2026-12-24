@@ -1685,7 +1685,9 @@ impl Editor {
                 part.wall.justify = mirrored_justify(part.wall.justify);
             }
         }
-        add_wall_parts(&mut self.doc, parts);
+        let marks = self.doc.opening_marks();
+        let added = add_wall_parts(&mut self.doc, parts);
+        self.doc.settle_marks(&added, &marks);
         let mut copies: BTreeMap<WallId, WallId> = BTreeMap::new();
         let mut made: Vec<WallId> = Vec::new();
         for (id, w) in &walls {
@@ -2295,8 +2297,13 @@ pub(crate) fn wall_parts(
     out
 }
 
-/// Add those walls and their openings, inside the open transaction.
-pub(crate) fn add_wall_parts(dst: &mut Document, parts: Vec<WallPart>) {
+/// Add those walls and their openings, inside the open transaction. Returns the openings,
+/// marked as they were (see [`Document::settle_marks`]).
+pub(crate) fn add_wall_parts(
+    dst: &mut Document,
+    parts: Vec<WallPart>,
+) -> Vec<drift_core::OpeningId> {
+    let mut added = Vec::new();
     for part in parts {
         let path = Path {
             curves: part.curves,
@@ -2314,9 +2321,10 @@ pub(crate) fn add_wall_parts(dst: &mut Document, parts: Vec<WallPart>) {
         };
         for mut o in part.openings {
             o.wall = id;
-            let _ = dst.add_opening(o);
+            added.extend(dst.add_opening_as_marked(o));
         }
     }
+    added
 }
 
 /// The fills of `src` bounded by faces of walls that were copied (`walls`: each one's copy),

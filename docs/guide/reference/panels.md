@@ -163,8 +163,8 @@ geometry itself (in the **Inspector**, or the top bar's **Stroke** menus).
   it on the sheet), and in the top bar when its crop is picked in the model.
 
 Exporting and printing are in the **File** menu (**File → Export**, **File → Print…**). To
-export or print one sheet, right-click it (in the list or on its tab) for **Export PDF…** or
-**Print…**: just that sheet, still numbered as in the set.
+export or print one sheet, right-click it (in the list or on its tab) for **Export PDF…**,
+**Export SVG…** or **Print…**: just that sheet, still numbered as in the set.
 
 Clicking in the Sheets panel (a sheet in the list, **New sheet**) keeps the panel in front;
 a view or the paper picked on the sheet brings the **Inspector** forward.

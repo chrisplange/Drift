@@ -515,15 +515,22 @@ pub fn bubble(
         // Aslant to the side, then on the way the line went.
         marks.push(Mark::Stroke(vec![end, end + out * by + side, c - out * r]));
     }
+    ring(painter, c, name, font, marks);
+}
+
+/// Lay out a ring round `c`, as big as a flag's, holding `name` as large as it fits: a grid
+/// line's bubble, an opening's mark.
+pub fn ring(painter: &egui::Painter, c: Pos2, name: &str, font: f32, marks: &mut Vec<Mark>) {
+    let r = flag_radius(font);
     let inner = r - ring_width(r);
-    let ring = |r: f32| {
+    let around = |r: f32| {
         let mut points = circle(c, r);
         points.pop();
         points
     };
     marks.push(Mark::Band {
-        outer: ring(r),
-        hole: ring(inner),
+        outer: around(r),
+        hole: around(inner),
     });
     let name = name.trim();
     if !name.is_empty() {

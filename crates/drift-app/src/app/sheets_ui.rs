@@ -396,6 +396,8 @@ pub(crate) struct PlacePrompt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Output {
     Pdf,
+    /// A file for each sheet.
+    Svg,
     Print,
 }
 
@@ -1113,6 +1115,18 @@ impl DriftApp {
             true => view.as_ref().and_then(placed).unwrap_or("Edit sheet text"),
             false => view.as_ref().and_then(numbered).unwrap_or("Edit sheet"),
         };
+        let unmarked = self.drawing.editor.doc.unmarked_openings();
+        // (The export dialog may be open beside its setup: ticked as it is set there.)
+        let exported = sheet.exported;
+        if self.drawing.output_dialog.is_some()
+            && self.drawing.editor.doc.sheet(id).map(|s| s.exported) != Some(exported)
+        {
+            if exported {
+                self.drawing.pdf_left_out.remove(&id);
+            } else {
+                self.drawing.pdf_left_out.insert(id);
+            }
+        }
         self.drawing.editor.doc.begin();
         self.drawing.editor.doc.set_sheet(id, sheet);
         if let Some((i, v)) = view {
@@ -1120,6 +1134,7 @@ impl DriftApp {
         }
         let key = format!("sheet {}", id.0);
         self.commit_typing(label, typing.then_some(key.as_str()));
+        self.say_marked(unmarked);
     }
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
@@ -1129,17 +1144,19 @@ impl DriftApp {
             .sheets()
             .map(|(_, s)| (s.clone(), doc.placed_views(s)))
             .collect();
+        let mut made_up = false;
         if sheets.is_empty() {
             let sheet = self.fresh_sheet("Sheet 1");
             let (view, port) = self.fitted_view(&sheet);
             let placed = PlacedView::new(port.view, &view, &port);
             sheets.push((sheet, vec![placed]));
+            made_up = true;
         }
         let count = sheets.len();
         self.sync_patterns();
         let patterns = &self.hatch_patterns;
         // (Mid block edit, with the block as it now stands.)
-        crate::output::as_finished(&mut self.drawing.editor, |ed| {
+        let mut pages: Vec<Drawing> = crate::output::as_finished(&mut self.drawing.editor, |ed| {
             sheets
                 .iter()
                 .enumerate()
@@ -1147,7 +1164,11 @@ impl DriftApp {
                     crate::output::sheet_drawing(ed, patterns, painter, s, views, (i + 1, count))
                 })
                 .collect()
-        })
+        });
+        if made_up {
+            crate::output::unnamed(&mut pages);
+        }
+        pages
     }
 
     #[cfg(test)]
@@ -1195,7 +1216,7 @@ impl DriftApp {
     /// prompt for how to place the drawing (#245).
     pub(crate) fn export_pdf(&mut self, painter: &egui::Painter) {
         match self.drawing.editor.doc.sheets().take(2).count() {
-            2 => self.drawing.output_dialog = Some(Output::Pdf),
+            2 => self.open_output_dialog(Output::Pdf),
             0 => self.open_place_prompt(painter, Output::Pdf),
             _ => self.write_pdf(painter, PdfPlacement::Fit),
         }
@@ -1217,7 +1238,12 @@ impl DriftApp {
         drift_io::svg::write(&pages[index.min(pages.len() - 1)])
     }
 
+    /// Export an SVG: with several sheets, first a dialog to choose which, a file each.
     pub(crate) fn export_svg(&mut self, painter: &egui::Painter) {
+        if self.drawing.editor.doc.sheets().nth(1).is_some() {
+            self.open_output_dialog(Output::Svg);
+            return;
+        }
         let text = self.svg_text(painter);
         let name = format!("{}.svg", self.file_stem());
         self.files.export(&name, SVG_FILE, text.into_bytes());
@@ -1764,7 +1790,7 @@ impl DriftApp {
             (prompt.kind, prompt.page, prompt.fit.clone(), prompt.choice);
         let true_scale = self.true_scale_label(page);
         let (title, action) = match kind {
-            Output::Pdf => ("Export PDF", "Export…"),
+            Output::Pdf | Output::Svg => ("Export PDF", "Export…"),
             Output::Print => ("Print", "Print…"),
         };
         let dark = ctx.global_style().visuals.dark_mode;
@@ -1827,7 +1853,7 @@ impl DriftApp {
     /// for how to place the drawing (#245).
     pub(crate) fn print(&mut self, painter: &egui::Painter) {
         match self.drawing.editor.doc.sheets().take(2).count() {
-            2 => self.drawing.output_dialog = Some(Output::Print),
+            2 => self.open_output_dialog(Output::Print),
             0 => self.open_place_prompt(painter, Output::Print),
             _ => self.open_to_print(painter, PdfPlacement::Fit),
         }
@@ -1840,6 +1866,7 @@ impl DriftApp {
         };
         let title = match kind {
             Output::Pdf => "Export PDF",
+            Output::Svg => "Export SVG",
             Output::Print => "Print",
         };
         let sheets: Vec<(SheetId, String)> = self
@@ -1870,9 +1897,11 @@ impl DriftApp {
                                 .map(|(id, _)| *id)
                                 .filter(|id| *id != c)
                                 .collect();
+                            self.drawing.output_once = true;
                         }
                         if ui.link("All").clicked() {
                             self.drawing.pdf_left_out.clear();
+                            self.drawing.output_once = false;
                         }
                     });
                 });
@@ -1887,6 +1916,7 @@ impl DriftApp {
                                 } else {
                                     self.drawing.pdf_left_out.insert(*id);
                                 }
+                                self.drawing.output_once = false;
                             }
                         }
                     });
@@ -1903,9 +1933,24 @@ impl DriftApp {
                     .small()
                     .weak(),
                 );
+                if kind == Output::Pdf {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        crate::theme::radio_value(ui, &mut self.export_apart, false, "One PDF");
+                        crate::theme::radio_value(
+                            ui,
+                            &mut self.export_apart,
+                            true,
+                            "One per sheet",
+                        );
+                    });
+                }
+                if kind == Output::Svg || kind == Output::Pdf && self.export_apart {
+                    self.file_names_row(ui, kind);
+                }
                 theme::dialog_buttons(ui, |ui| {
                     let label = match kind {
-                        Output::Pdf => "Export…",
+                        Output::Pdf | Output::Svg => "Export…",
                         Output::Print => "Print…",
                     };
                     if ui
@@ -1921,17 +1966,40 @@ impl DriftApp {
             });
         if go {
             self.drawing.output_dialog = None;
+            // (What is printed is often a check: it changes nothing of the drawing's.)
+            if kind != Output::Print {
+                self.keep_output_choice();
+            }
             self.make_output(ctx, kind, PdfPlacement::Fit);
         } else if close {
             self.drawing.output_dialog = None;
         }
     }
 
+    /// The output dialog's row for what the files are called, and the first of them.
+    fn file_names_row(&mut self, ui: &mut egui::Ui, kind: Output) {
+        use crate::app::issue_set::file_names;
+        let mut pattern = std::mem::take(&mut self.drawing.output_names);
+        crate::app::title_block_editor::tokens_row(ui, "File name", &mut pattern);
+        let ending = if kind == Output::Svg { "svg" } else { "pdf" };
+        let names = file_names(&self.drawing.editor.doc, &pattern, &self.chosen_sheets());
+        if let Some(first) = names.first() {
+            let text = format!("{first}.{ending}");
+            let text = egui::RichText::new(text).small().weak();
+            ui.add(egui::Label::new(text).truncate());
+        }
+        self.drawing.output_names = pattern;
+    }
+
     /// What a PDF or print dialog's go button does: the PDF exported, or opened to print.
     fn make_output(&mut self, ctx: &egui::Context, kind: Output, placement: PdfPlacement) {
         let painter = ctx.layer_painter(egui::LayerId::background());
         match kind {
+            Output::Pdf if self.export_apart && !self.chosen_sheets().is_empty() => {
+                self.export_set(&painter, kind);
+            }
             Output::Pdf => self.write_pdf(&painter, placement),
+            Output::Svg => self.export_set(&painter, kind),
             Output::Print => self.open_to_print(&painter, placement),
         }
     }
@@ -1939,29 +2007,14 @@ impl DriftApp {
     /// Export one sheet as a PDF, or print it, from its right-click menu: no dialog, since the
     /// sheet is chosen.
     pub(crate) fn output_sheet(&mut self, painter: &egui::Painter, id: SheetId, kind: Output) {
-        let bytes = self.sheet_pdf_bytes(painter, id);
-        let name = format!("{}.pdf", self.file_stem());
+        let Some((name, bytes)) = self.sheet_files(painter, &[id], kind).pop() else {
+            return;
+        };
         match kind {
             Output::Pdf => self.files.export(&name, PDF_FILE, bytes),
+            Output::Svg => self.files.export(&name, SVG_FILE, bytes),
             Output::Print => self.files.open_externally(&name, &bytes),
         }
-    }
-
-    /// One sheet as a PDF (keeping its number in the set). The others are left out of this
-    /// one only: the PDF dialog's choice stays as it was.
-    pub(crate) fn sheet_pdf_bytes(&mut self, painter: &egui::Painter, id: SheetId) -> Vec<u8> {
-        let others = self
-            .drawing
-            .editor
-            .doc
-            .sheets()
-            .map(|(s, _)| s)
-            .filter(|s| *s != id)
-            .collect();
-        let kept = std::mem::replace(&mut self.drawing.pdf_left_out, others);
-        let bytes = self.placed_pdf_bytes(painter, PdfPlacement::Fit);
-        self.drawing.pdf_left_out = kept;
-        bytes
     }
 
     /// Open the chosen sheets as a PDF in the system viewer (a browser tab on the web) to
@@ -4962,6 +5015,9 @@ impl DriftApp {
                         crate::theme::checkbox(ui, &mut view.fills, "Fills")
                             .on_hover_text("Fills and hatches, in this view");
                         ui.end_row();
+                        // (The longest first, where there is room for it.)
+                        crate::theme::checkbox(ui, &mut view.opening_marks, "Opening marks")
+                            .on_hover_text("Each door's, window's and opening's mark, beside it");
                         crate::theme::checkbox(ui, &mut view.texts, "Text")
                             .on_hover_text("The model's text (the Text tool's), in this view");
                         ui.end_row();
@@ -5011,6 +5067,46 @@ impl DriftApp {
                         crate::theme::checkbox(ui, &mut view.border, "Border")
                             .on_hover_text("Print the frame's outline");
                         ui.end_row();
+                        crate::theme::checkbox(ui, &mut view.halftone, "Halftone")
+                            .on_hover_text("All of it at half strength, on this sheet");
+                        // (Paper is what a round detail's corners are hidden by, and a view
+                        // that fills the sheet has none.)
+                        let round = view.is_round();
+                        let fills =
+                            drift_draft::sheet::fills_drawing_area(sheet, view.frame.bounds());
+                        let mut clear = view.clear && !round;
+                        let r = ui.add_enabled(
+                            !round && !fills,
+                            crate::theme::Checkbox::new(&mut clear, "See-through"),
+                        );
+                        if r.changed() {
+                            view.clear = clear;
+                        }
+                        r.on_hover_text(
+                            "What is under it on the sheet shows through it. White-outs and \
+                             paper fills in it still hide what is under them",
+                        )
+                        .on_disabled_hover_text(if round {
+                            "Not for a round detail"
+                        } else {
+                            "It fills the sheet, and hides nothing"
+                        });
+                        ui.end_row();
+                    });
+            });
+            theme::row(ui, "Plot style", |ui| {
+                let name = |c: Option<drift_core::SheetColours>| {
+                    c.map_or("As sheet", |c| theme::us(c.label()))
+                };
+                egui::ComboBox::from_id_salt("view_plot_style")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(name(view.colours))
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        let all = drift_core::SheetColours::ALL.map(Some);
+                        for c in std::iter::once(None).chain(all) {
+                            ui.selectable_value(&mut view.colours, c, name(c));
+                        }
                     });
             });
             if view.title {

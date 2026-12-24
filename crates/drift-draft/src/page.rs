@@ -26,6 +26,21 @@ pub struct Pen {
     pub halftone: bool,
 }
 
+/// `items` in the colours a sheet's plot style, or a placed view's own, makes of them.
+pub fn recolour(items: &mut [Item], colours: SheetColours) {
+    if colours == SheetColours::Colour {
+        return;
+    }
+    for item in items {
+        let fill = match &item.prim {
+            Prim::Fill { .. } => true,
+            Prim::Hatch(h) => h.pattern.is_none(),
+            _ => false,
+        };
+        item.pen.color = colours.map(item.pen.color, fill);
+    }
+}
+
 /// How strong halftone is.
 const HALFTONE: f64 = 0.5;
 
@@ -422,6 +437,17 @@ pub struct Drawing {
     pub blocks: Vec<BlockDef>,
     /// The font its text is set in (`None`: the standard look, Liberation Sans in the app).
     pub font: Option<std::rc::Rc<crate::font::DrawingFont>>,
+    /// The sheet it is, for formats that say so of a page (PDF).
+    pub sheet: Option<PageName>,
+}
+
+/// What a page that is a sheet is known by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageName {
+    /// Its number, or its place in the set while it has none.
+    pub label: String,
+    /// Its number and name.
+    pub title: String,
 }
 
 impl Drawing {
@@ -603,23 +629,20 @@ impl Drawing {
     /// glyphs) as strokes, filled areas as fills, block contents and layers too. Masks are
     /// paper-white in every writer, so they stay white.
     pub fn set_colours(&mut self, colours: SheetColours) {
-        if colours == SheetColours::Colour {
-            return;
-        }
-        let items = self
-            .items
-            .iter_mut()
-            .chain(self.blocks.iter_mut().flat_map(|b| b.items.iter_mut()));
-        for item in items {
-            let fill = match &item.prim {
-                Prim::Fill { .. } => true,
-                Prim::Hatch(h) => h.pattern.is_none(),
-                _ => false,
-            };
-            item.pen.color = colours.map(item.pen.color, fill);
+        self.set_colours_after(0, colours);
+    }
+
+    /// [`Self::set_colours`], but for the first `done` items, which have been given colours of
+    /// their own ([`recolour`]).
+    pub fn set_colours_after(&mut self, done: usize, colours: SheetColours) {
+        recolour(self.items.get_mut(done..).unwrap_or_default(), colours);
+        for b in &mut self.blocks {
+            recolour(&mut b.items, colours);
         }
         for layer in &mut self.layers {
-            layer.color = colours.map(layer.color, false);
+            if colours != SheetColours::Colour {
+                layer.color = colours.map(layer.color, false);
+            }
         }
     }
 
@@ -652,6 +675,7 @@ impl Drawing {
             blocks: Vec::new(),
             layers: self.layers.clone(),
             font: self.font.clone(),
+            sheet: self.sheet.clone(),
             ..*self
         };
         let mut by_name: std::collections::HashMap<&str, &BlockDef> =

@@ -292,6 +292,7 @@ impl DriftApp {
         label: &str,
     ) {
         let ids: Vec<String> = changed.iter().map(|(id, _)| id.to_string()).collect();
+        let unmarked = self.drawing.editor.doc.unmarked_openings();
         // (What is locked keeps its place.)
         let changed: Vec<_> = changed
             .into_iter()
@@ -319,6 +320,7 @@ impl DriftApp {
         }
         let key = format!("drawn on sheet {}", ids.join(","));
         self.commit_typing(label, Some(&key));
+        self.say_marked(unmarked);
     }
 
     /// The Inspector with several annotations picked: what they share. Notes show how their

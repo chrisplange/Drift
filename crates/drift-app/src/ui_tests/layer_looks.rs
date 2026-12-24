@@ -79,7 +79,11 @@ fn a_views_layer_gets_a_weight_of_its_own() {
             .mm(),
         was
     );
-    h.get_by_role_and_label(Role::CheckBox, "Halftone").click();
+    // (The layer's, above the view's own under On this sheet.)
+    let ticks = h.query_all_by_role_and_label(Role::CheckBox, "Halftone");
+    let ticks = ticks.map(|n| n.rect().center());
+    let at = ticks.min_by(|a, b| a.y.total_cmp(&b.y)).expect("Halftone");
+    click(&mut h, at);
     h.run();
     h.run();
     assert!(looks(&h, &p)[0].1.halftone);

@@ -49,6 +49,7 @@ impl DriftApp {
             || self.pending_model.is_some()
             || self.dropped.is_some()
             || self.lossy_save_open()
+            || self.file_set.as_ref().is_some_and(|s| s.folder.is_some())
             || self.files.picker_open()
     }
 
@@ -326,6 +327,7 @@ impl DriftApp {
         }
 
         self.lossy_save_prompt(ctx);
+        self.replace_files_prompt(ctx);
 
         let mut open = self.benchmark.is_some();
         let mut close = false;

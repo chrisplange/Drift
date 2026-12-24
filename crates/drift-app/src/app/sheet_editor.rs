@@ -140,6 +140,9 @@ pub(crate) fn sheet_menu(
     if ui.button("Export PDF…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Pdf));
     }
+    if ui.button("Export SVG…").clicked() {
+        chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Svg));
+    }
     if ui.button("Print…").clicked() {
         chose = Some(SheetMenu::Output(crate::app::sheets_ui::Output::Print));
     }
@@ -866,6 +869,7 @@ impl DriftApp {
                     && q.border == p.border
                     && q.caption == p.caption
                     && q.framing == p.framing
+                    && (q.colours, q.halftone, q.clear) == (p.colours, p.halftone, p.clear)
             };
             let k = (0..now.len()).find(|k| !taken.contains(k) && now.get(*k).is_some_and(like));
             if let Some(k) = k {

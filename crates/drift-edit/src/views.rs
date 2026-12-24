@@ -422,8 +422,8 @@ impl Editor {
     }
 }
 
-/// Add to sheet `s` a viewport of view `new` at `at`, looking (title, border) as its
-/// viewport `index` does. Returns that viewport as it was, and the new one's index.
+/// Add to sheet `s` a viewport of view `new` at `at`, looking (title, border, plot
+/// style) as its viewport `index` does. Returns that viewport as it was, and the new one's index.
 fn viewport_like(
     s: &mut drift_core::Sheet,
     index: usize,
@@ -435,6 +435,7 @@ fn viewport_like(
     port.title = from.title;
     port.border = from.border;
     port.caption.clone_from(&from.caption);
+    (port.colours, port.halftone, port.clear) = (from.colours, from.halftone, from.clear);
     s.viewports.push(port);
     Some((from, s.viewports.len() - 1))
 }

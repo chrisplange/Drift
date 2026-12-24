@@ -967,7 +967,8 @@ impl DriftApp {
                 // The note being typed, which the page leaves to this while its fields
                 // would read filled there: as it is written, in the paper's ink.
                 if Some(l.id) == self.drawing.view.sheet_note_written {
-                    l.paint(painter, AnnotationState::Normal, &AnnotationColors::paper());
+                    let ink = AnnotationColors::paper(self.paper_is_dark(painter.ctx()));
+                    l.paint(painter, AnnotationState::Normal, &ink);
                 }
                 continue;
             };

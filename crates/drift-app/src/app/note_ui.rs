@@ -994,7 +994,7 @@ impl DriftApp {
     /// drag selects, a double click selects a word and a triple click a line; Up, Down,
     /// Home and End go by the lines as set; Return adds a line; Ctrl+B and Ctrl+I switch
     /// the note's bold and italic. Esc or a press anywhere else on `canvas` finishes,
-    /// keeping the text. `paper`: the note is on a sheet's white paper, whatever the theme.
+    /// keeping the text. `paper`: the note is on a sheet's paper, not the model's canvas.
     fn live_note(
         &mut self,
         ctx: &egui::Context,
@@ -1207,8 +1207,12 @@ impl DriftApp {
         if response.changed() {
             ctx.request_repaint();
         }
-        let dark = self.canvas_is_dark(ctx);
-        let colors = OverlayColors::new(dark);
+        let dark = if paper {
+            self.paper_is_dark(ctx)
+        } else {
+            self.canvas_is_dark(ctx)
+        };
+        let colors = OverlayColors::new(self.canvas_is_dark(ctx));
         let (to, from) = cursor.unwrap_or((count, count));
         for r in caret.selection(from, to) {
             painter.rect_filled(r, 0.0, colors.window.gamma_multiply(0.35));
@@ -1216,7 +1220,7 @@ impl DriftApp {
         // Steady for half a second after it moves, then half a second off and on.
         let since = (now - blink).max(0.0);
         if since % 1.0 < 0.5 {
-            let ink = if dark && !paper {
+            let ink = if dark {
                 egui::Color32::WHITE
             } else {
                 egui::Color32::BLACK

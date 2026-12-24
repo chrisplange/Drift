@@ -3998,7 +3998,8 @@ mod tests {
         // Not with the switch off, out of the crop, or on a layer the view or the drawing
         // leaves out.
         let layer = |doc: &Document| doc.walls().next().unwrap().1.layer;
-        let none: [(&str, &dyn Fn(&mut Document, &mut View)); 5] = [
+        type Set<'a> = &'a dyn Fn(&mut Document, &mut View);
+        let none: [(&str, Set); 5] = [
             ("off", &|_, v| v.opening_marks = false),
             ("out of the crop", &|_, v| v.size.x = 100.0),
             ("elsewhere", &|_, v| v.center.x = 9000.0),

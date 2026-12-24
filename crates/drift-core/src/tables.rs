@@ -533,8 +533,7 @@ impl Document {
             let m = o.mark.as_deref();
             (
                 m.is_none(),
-                m.map(|m| mark_order(m))
-                    .map(|(a, n, m)| (a, n, m.to_owned())),
+                m.map(mark_order).map(|(a, n, m)| (a, n, m.to_owned())),
             )
         };
         // (What has no mark goes after what has, in the order of its type.)

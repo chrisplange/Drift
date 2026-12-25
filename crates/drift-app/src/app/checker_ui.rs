@@ -238,6 +238,7 @@ impl DriftApp {
         } else if self.drawing.editor.edit_scope().is_some()
             && let Some(at) = issue_at(&self.drawing.editor.doc, issue)
         {
+            self.ease_zoom();
             self.drawing.view.fit_target = Some(Bounds {
                 min: at - pad,
                 max: at + pad,

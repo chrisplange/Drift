@@ -352,6 +352,7 @@ impl DriftApp {
             if ui.button("Zoom to").clicked() {
                 let b = u.bounds();
                 if !b.is_empty() {
+                    self.ease_zoom();
                     self.drawing.view.fit_target = Some(b);
                 }
             }

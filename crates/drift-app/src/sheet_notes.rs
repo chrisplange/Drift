@@ -1647,10 +1647,10 @@ pub(crate) mod tests {
         let sheet = p.ed.doc.sheet(p.sheet).unwrap();
         let of = SheetFields::of(&p.ed.doc, sheet);
         let text = "FOR {client}, {{x}} ONLY";
-        let bold = |parts: &[std::ops::Range<usize>]| {
+        let bold = |parts: &[[usize; 2]]| {
             let mut style = drift_core::NoteStyle::default();
-            for part in parts {
-                style.set_part(RunKind::Bold, part.clone(), true);
+            for [from, to] in parts {
+                style.set_part(RunKind::Bold, *from..*to, true);
             }
             let (filled, style) = of.fill_note(text, &style, &[], None);
             assert_eq!(filled, "FOR Acme and Sons, {x} ONLY");
@@ -1658,11 +1658,11 @@ pub(crate) mod tests {
             let words: Vec<String> = spans.map(|s| filled[s.bytes].to_owned()).collect();
             words
         };
-        assert_eq!(bold(&[4..12]), ["Acme and Sons"]);
+        assert_eq!(bold(&[[4, 12]]), ["Acme and Sons"]);
         // Part of a field is all of it.
-        assert_eq!(bold(&[6..8]), ["Acme and Sons"]);
-        assert_eq!(bold(&[0..3, 20..24]), ["FOR", "ONLY"]);
-        assert_eq!(bold(&[14..19]), ["{x}"]);
+        assert_eq!(bold(&[[6, 8]]), ["Acme and Sons"]);
+        assert_eq!(bold(&[[0, 3], [20, 24]]), ["FOR", "ONLY"]);
+        assert_eq!(bold(&[[14, 19]]), ["{x}"]);
     }
 
     #[test]

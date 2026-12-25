@@ -1464,20 +1464,30 @@ impl Editor {
             return false;
         }
         self.doc.begin();
-        // (A fill goes from a view that hides all of its walls.)
-        let fills: Vec<_> = self.wall_owners().fills.keys().copied().collect();
-        for f in fills {
-            let its = self.walls_of_fill(f);
-            if its.iter().any(|w| walls.contains(w)) {
-                let hides = |v: &drift_core::View| {
-                    let hidden = |w| v.hidden_things.contains(&drift_core::ViewThing::Wall(w));
-                    its.iter().all(|w| hidden(*w))
-                };
-                let views = self.doc.views().filter(|(_, v)| hides(v));
-                for v in views.map(|(v, _)| v).collect::<Vec<_>>() {
-                    self.doc.hide_thing(v, drift_core::ViewThing::Fill(f), true);
+        // Their fills, plain ones from now on, are in each view as they were drawn there: gone
+        // where all of their walls are hidden, and with the look those give them. (One led by a
+        // wall that stays is that wall's.)
+        let led = self.wall_owners();
+        let led = led.fills.iter().filter(|(_, lead)| walls.contains(lead));
+        let fills: Vec<_> = led.map(|(f, _)| *f).collect();
+        let views = self
+            .doc
+            .views()
+            .filter(|(_, v)| !v.hidden_things.is_empty() || !v.thing_looks.is_empty());
+        for id in views.map(|(id, _)| id).collect::<Vec<_>>() {
+            let Some(mut v) = self.doc.view(id).cloned() else {
+                continue;
+            };
+            let out = self.doc.left_out(&v);
+            let looks = self.doc.thing_looks_of(&v.thing_looks, &out).fills;
+            for f in &fills {
+                let thing = drift_core::ViewThing::Fill(*f);
+                if out.fill(*f) {
+                    v.hidden_things.insert(thing);
                 }
+                v.thing_looks.extend(looks.get(f).map(|l| (thing, *l)));
             }
+            self.doc.set_view(id, v);
         }
         // Their openings' symbols stay as plain lines and arcs too.
         self.explode_openings(walls);

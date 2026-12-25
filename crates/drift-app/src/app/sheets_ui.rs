@@ -3369,7 +3369,7 @@ impl DriftApp {
         let white = crate::sheet_paper::shown(drift_core::Rgb([0xff; 3]), dark_paper);
         self.paint_page(&painter, rect, size, white);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
-        self.paint_hidden_things(&painter, rect, &views, ui.visuals().dark_mode);
+        self.paint_hidden_things(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         // As they are now: laid out again only if a drag or a tool changed the drawing since
         // (one pass a frame otherwise).
         if self.drawing.editor.doc.revision() == laid_out_at {
@@ -3533,6 +3533,12 @@ impl DriftApp {
     ) {
         // Right-click on a view: what can be done with it, and with the model's note or
         // dimension under the pointer there (found once, when the menu opens).
+        if response.secondary_clicked() {
+            (
+                self.drawing.view.sheet_model_hit,
+                self.drawing.view.sheet_thing_hit,
+            ) = (None, None);
+        }
         if response.secondary_clicked()
             && !self.sheet_tool()
             && let Some(pos) = response.interact_pointer_pos()
@@ -5713,7 +5719,21 @@ impl crate::Drawing {
             self.finished_previews_made += 1;
         }
         match &mut self.finished_preview {
-            Some((_, view)) => view,
+            Some((_, view)) => {
+                // (What a view hides is asked of the drawing itself for dimensions and notes.)
+                let now = self.editor.doc.views().filter(|(id, v)| {
+                    let was = view.doc.view(*id);
+                    was.is_some_and(|w| w.hidden_things != v.hidden_things)
+                });
+                let now: Vec<_> = now.map(|(id, v)| (id, v.hidden_things.clone())).collect();
+                for (id, things) in now {
+                    if let Some(mut v) = view.doc.view(id).cloned() {
+                        v.hidden_things = things;
+                        view.doc.set_view(id, v);
+                    }
+                }
+                view
+            }
             None => &mut self.editor,
         }
     }

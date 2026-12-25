@@ -761,53 +761,41 @@ pub fn outline_region(
     Some(crate::regions::Region::from_loops(outer, holes))
 }
 
+/// The face or edge of a wall a curve is: the wall, the segment of its centreline, and what it
+/// is there.
+pub type FaceOf = (WallId, u16, Part);
+
 /// What is left of a joined run's poché with some of its walls gone: `region` as
 /// [`outline_region`] finds it from the paths `outer` and `holes`, without the curves that are
-/// `gone`, each stretch left closed straight across. `wall` is the wall a curve is of. None if
+/// `gone`, each stretch left closed. `face` says which face of which wall a curve is. None if
 /// it can't be closed.
 ///
-/// A stretch's end is joined to the start of one: where a wall that runs straight on was cut
-/// by what went, on along its face; else to the nearest.
+/// A stretch's end is joined to the start of one: where what went cut a wall that runs on, to
+/// that face past the cut; else to the wall's other face, square across it; else to the
+/// nearest. (By which face it is, not by where alone: walls of one thickness are as far from
+/// the one as from the other.)
 pub fn poche_without(
     doc: &Document,
     (outer, holes): (PathId, &[PathId]),
     region: &crate::regions::Region,
     gone: &dyn Fn(EntityId) -> bool,
-    wall: &dyn Fn(EntityId) -> Option<WallId>,
+    face: &dyn Fn(EntityId) -> Option<FaceOf>,
 ) -> Option<Vec<crate::regions::Region>> {
     use crate::regions::{Edge, Loop, Region};
-    // The loops' edges, each with its curve (a loop's edges are its path's curves in turn,
-    // from the last if it was turned round).
+    // The loops' edges, each with its curve: a loop's edges are its path's curves in turn, from
+    // the last if `outline_region` turned it round.
     let paths = std::iter::once(&outer).chain(holes);
+    let loops = std::iter::once(&region.outer).chain(&region.holes);
     let mut whole: Vec<Vec<Edge>> = Vec::new();
     let mut open: Vec<Vec<(Edge, EntityId)>> = Vec::new();
-    for (path, lp) in paths.zip(std::iter::once(&region.outer).chain(&region.holes)) {
+    for (k, (path, lp)) in paths.zip(loops).enumerate() {
         let curves = &doc.path(*path)?.curves;
-        if curves.len() != lp.edges.len() {
-            return None;
-        }
-        let near = |e: &Edge, c: EntityId| {
-            let Some(s) = doc.shape(c) else { return false };
-            let ends = match s {
-                Shape::Line { a, b } => [a, b],
-                Shape::Arc {
-                    center,
-                    radius,
-                    start,
-                    sweep,
-                } => [start, start + sweep].map(|t| center + DVec2::from_angle(t) * radius),
-                _ => return false,
-            };
-            let tol = drift_core::tolerance::NEAR;
-            let is = |a: DVec2, b: DVec2| e.start().distance(a) < tol && e.end().distance(b) < tol;
-            is(ends[0], ends[1]) || is(ends[1], ends[0])
-        };
         let n = curves.len();
-        let turned = !near(&lp.edges[0], curves[0]);
-        let of = |k: usize| curves[if turned { n - 1 - k } else { k }];
-        if !(0..n).all(|k| near(&lp.edges[k], of(k))) {
+        if n != lp.edges.len() {
             return None;
         }
+        let turned = (path_loop(doc, curves)?.signed_area() > 0.0) != (k == 0);
+        let of = |k: usize| curves[if turned { n - 1 - k } else { k }];
         let Some(first) = (0..n).find(|k| gone(of(*k))) else {
             whole.push(lp.edges.clone());
             continue;
@@ -823,22 +811,78 @@ pub fn poche_without(
             }
         }
     }
-    // Which stretch each goes on to: (runs on along a wall's face, how far, from, to).
-    let mut pairs: Vec<(bool, f64, usize, usize)> = Vec::new();
+    let size = region
+        .bounds
+        .max
+        .abs()
+        .max(region.bounds.min.abs())
+        .max_element();
+    let tol = drift_core::tolerance::NEAR.max(8.0 * f64::EPSILON * size);
+    // How far on from the end of `e` the start of `s` is along the face they are both of, and
+    // what closes the gap. None if they aren't of one, or it is behind.
+    let runs_on = |(e, ec): (Edge, EntityId), (s, sc): (Edge, EntityId)| {
+        let ((w, seg, part), (x, to, side)) = (face(ec)?, face(sc)?);
+        let faces = matches!(part, Part::Left | Part::Right);
+        if w != x || part != side || !faces || seg.abs_diff(to) > 1 {
+            return None;
+        }
+        match (e, s) {
+            (Edge::Line { a, b }, Edge::Line { a: c, b: d }) => {
+                let (u, v, gap) = ((b - a).normalize_or_zero(), d - c, c - b);
+                let on = u.dot(gap) >= -tol && u.dot(v) > 0.0;
+                // (On the next segment, only if that goes straight on.)
+                let straight = seg == to
+                    || u.perp_dot(gap).abs() <= tol
+                        && u.perp_dot(v.normalize_or_zero()).abs() <= 1e-9;
+                (on && straight).then_some((gap.length(), Edge::Line { a: b, b: c }))
+            }
+            (
+                Edge::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                },
+                Edge::Arc {
+                    start: from,
+                    sweep: then,
+                    ..
+                },
+            ) if seg == to && sweep.signum() == then.signum() => {
+                let end = start + sweep;
+                let turn = ((from - end) * sweep.signum()).rem_euclid(std::f64::consts::TAU);
+                let across = Edge::Arc {
+                    center,
+                    radius,
+                    start: end,
+                    sweep: turn * sweep.signum(),
+                };
+                Some((turn * radius, across))
+            }
+            _ => None,
+        }
+    };
+    // Whether they are the two faces of one stretch of a wall.
+    let across = |ec: EntityId, sc: EntityId| {
+        let pair = face(ec).zip(face(sc));
+        pair.is_some_and(|((w, seg, part), (x, to, side))| {
+            let faces = [Part::Left, Part::Right];
+            w == x && seg == to && part != side && faces.contains(&part) && faces.contains(&side)
+        })
+    };
+    // Which stretch each goes on to: (how, how far, from, to), and what joins them.
+    let mut pairs: Vec<(u8, f64, usize, usize, Edge)> = Vec::new();
     for (i, a) in open.iter().enumerate() {
         for (j, b) in open.iter().enumerate() {
-            let ((e, ec), (s, sc)) = (a[a.len() - 1], b[0]);
-            let gap = s.start() - e.end();
-            let along = match (e, s) {
-                (Edge::Line { a: p, b: q }, Edge::Line { a: r, b: t }) => {
-                    let (u, v) = ((q - p).normalize_or_zero(), (t - r).normalize_or_zero());
-                    let tol = drift_core::tolerance::NEAR;
-                    u.dot(v) > 1.0 - 1e-9 && u.perp_dot(gap).abs() < tol && u.dot(gap) >= -tol
-                }
-                _ => false,
-            };
-            let on = i != j && along && wall(ec).is_some() && wall(ec) == wall(sc);
-            pairs.push((!on, gap.length(), i, j));
+            let (e, s) = (a[a.len() - 1], b[0]);
+            let (from, to) = (e.0.end(), s.0.start());
+            let line = Edge::Line { a: from, b: to };
+            let far = from.distance(to);
+            pairs.push(match runs_on(e, s).filter(|_| i != j) {
+                Some((far, edge)) => (0, far, i, j, edge),
+                None if across(e.1, s.1) => (1, far, i, j, line),
+                None => (2, far, i, j, line),
+            });
         }
     }
     pairs.sort_by(|a, b| {
@@ -847,9 +891,9 @@ pub fn poche_without(
     });
     let mut next = vec![None; open.len()];
     let mut taken = vec![false; open.len()];
-    for (_, _, i, j) in pairs {
+    for (_, _, i, j, edge) in pairs {
         if next[i].is_none() && !taken[j] {
-            (next[i], taken[j]) = (Some(j), true);
+            (next[i], taken[j]) = (Some((j, edge)), true);
         }
     }
     let mut used = vec![false; open.len()];
@@ -859,10 +903,9 @@ pub fn poche_without(
         while !used[at] {
             used[at] = true;
             edges.extend(open[at].iter().map(|(e, _)| *e));
-            let to = next[at]?;
-            let (a, b) = (edges.last()?.end(), open[to][0].0.start());
-            if a.distance(b) > 0.0 {
-                edges.push(Edge::Line { a, b });
+            let (to, join) = next[at]?;
+            if join.start().distance(join.end()) > 0.0 {
+                edges.push(join);
             }
             at = to;
         }
@@ -885,11 +928,17 @@ pub fn poche_without(
         let of = inside.min_by(|a, b| a.0.signed_area().total_cmp(&b.0.signed_area()))?;
         of.1.push(h);
     }
-    Some(
-        out.into_iter()
-            .map(|(o, h)| Region::from_loops(o, h))
-            .collect(),
-    )
+    let regions = out.into_iter();
+    Some(regions.map(|(o, h)| Region::from_loops(o, h)).collect())
+}
+
+/// Which face of which wall each curve the walls made is, for [`poche_without`].
+pub fn faces(doc: &Document) -> HashMap<EntityId, FaceOf> {
+    let of = doc.walls().flat_map(|(id, w)| {
+        let curves = w.made.curves.iter();
+        curves.map(move |(k, e)| (*e, (id, k.seg, k.part)))
+    });
+    of.collect()
 }
 
 /// Regenerate walls after some of their centrelines' segments moved (`moved`: wall and

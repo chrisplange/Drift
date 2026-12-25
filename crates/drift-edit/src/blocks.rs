@@ -752,13 +752,15 @@ impl Editor {
     /// Turn a copy into entities (inside the caller's transaction): what dimensions measured
     /// on it they measure on those.
     fn explode_copy(&mut self, id: InstanceId, levels: &mut Levels) -> Vec<EntityId> {
-        let made_from = self.add_copy_geometry(id, levels);
+        let (made_from, fills) = self.add_copy_geometry(id, levels);
         self.doc.measure_exploded(id, &made_from);
         let curves = made_from.iter().flatten().filter(|e| {
             let e = self.doc.get(**e);
             e.is_some_and(|e| !e.kind.is_point())
         });
-        let pieces: Vec<_> = curves.map(|e| drift_core::ViewThing::Curve(*e)).collect();
+        let curves = curves.map(|e| drift_core::ViewThing::Curve(*e));
+        let fills = fills.into_iter().map(drift_core::ViewThing::Fill);
+        let pieces: Vec<_> = curves.chain(fills).collect();
         self.doc
             .carry_thing(drift_core::ViewThing::Copy(id), &pieces);
         self.doc.remove_instance(id);
@@ -768,9 +770,13 @@ impl Editor {
     /// Turn a copy's curves into entities (inside the caller's transaction), curve for curve
     /// (none for one that collapses). Ends that meet share a point, so outlines stay
     /// connected.
-    fn add_copy_geometry(&mut self, id: InstanceId, levels: &mut Levels) -> Vec<Option<EntityId>> {
+    fn add_copy_geometry(
+        &mut self,
+        id: InstanceId,
+        levels: &mut Levels,
+    ) -> (Vec<Option<EntityId>>, Vec<FillId>) {
         let Some(layer) = self.doc.instance(id).map(|i| i.layer) else {
-            return Vec::new();
+            return Default::default();
         };
         let mut points: Vec<(DVec2, EntityId)> = Vec::new();
         let mut point = |doc: &mut drift_core::Document, p: DVec2| -> EntityId {
@@ -840,8 +846,8 @@ impl Editor {
                 made_from[k] = Some(e);
             }
         }
-        self.add_copy_fills(id, &items, &made_from, levels);
-        made_from
+        let fills = self.add_copy_fills(id, &items, &made_from, levels);
+        (made_from, fills)
     }
 
     /// Fill what a copy's fills fill, now that its curves are entities (`made_from[k]` is
@@ -852,9 +858,9 @@ impl Editor {
         items: &[BlockItem],
         made_from: &[Option<EntityId>],
         levels: &mut Levels,
-    ) {
+    ) -> Vec<FillId> {
         let Some(copy) = self.doc.instance(id).copied() else {
-            return;
+            return Vec::new();
         };
         // (Plain geometry: nothing shows or hides it.)
         let fills: Vec<Fill> = self
@@ -865,11 +871,11 @@ impl Editor {
             .into_iter()
             .map(|f| Fill { shown: None, ..f })
             .collect();
-        self.add_fills_of(&copy, &fills, items, made_from, levels);
+        self.add_fills_of(&copy, &fills, items, made_from, levels)
     }
 
     /// Fill what a block's `fills` fill, placed as `copy`, now that its curves (`items`, in
-    /// the world) are entities (`made_from[k]` is the entity the `k`th became).
+    /// the world) are entities (`made_from[k]` is the entity the `k`th became). The fills made.
     fn add_fills_of(
         &mut self,
         copy: &Instance,
@@ -877,9 +883,10 @@ impl Editor {
         items: &[BlockItem],
         made_from: &[Option<EntityId>],
         levels: &mut Levels,
-    ) {
+    ) -> Vec<FillId> {
+        let mut made = Vec::new();
         if fills.is_empty() {
-            return;
+            return made;
         }
         let areas = ItemAreas::of(items);
         // Curves drawn under the block's fills stack the same way on the layer: over the
@@ -888,7 +895,7 @@ impl Editor {
             .iter()
             .zip(made_from)
             .filter(|(item, _)| item.under)
-            .filter_map(|(_, made)| *made)
+            .filter_map(|(_, curve)| *curve)
             .collect();
         let under_at = (!beneath.is_empty()).then(|| {
             *levels.entry(copy.layer).or_insert_with(|| {
@@ -945,6 +952,7 @@ impl Editor {
                     .ok();
             }
             let fid = self.doc.add_fill(fill.clone());
+            made.push(fid);
             // On the copy's layer, over what is there.
             if let Some(mut added) = self.doc.fill(fid).cloned() {
                 added.layer = copy.layer;
@@ -955,6 +963,7 @@ impl Editor {
                 self.doc.set_fill(fid, added);
             }
         }
+        made
     }
 
     /// The fills of areas that `curves` enclose (each whose outline is all among them), in
@@ -1140,7 +1149,7 @@ impl Editor {
                 members.into_iter().chain(references).collect()
             }
             None => {
-                let made_from = self.add_copy_geometry(instance, &mut Levels::new());
+                let (made_from, _) = self.add_copy_geometry(instance, &mut Levels::new());
                 vars.curves = self.curve_ids_of(block, made_from.iter().copied());
                 made_from.into_iter().flatten().collect::<Vec<EntityId>>()
             }

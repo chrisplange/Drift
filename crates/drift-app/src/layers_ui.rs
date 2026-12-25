@@ -456,7 +456,10 @@ pub(crate) fn line_type_menu(
     none: bool,
     width: f32,
 ) -> bool {
-    let text = value.map_or(free.unwrap_or("By layer"), LineType::label);
+    let text = match value {
+        Some(t) => t.label(),
+        None => free.unwrap_or("By layer"),
+    };
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
         .icon(crate::theme::combo_icon)

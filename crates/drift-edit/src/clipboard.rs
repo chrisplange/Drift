@@ -382,23 +382,15 @@ pub fn copy_into(
     added.extend(crate::walls::add_wall_parts(dst, parts));
     dst.settle_marks(&added, &marks);
     // Offsets whose source was copied: offsets of the copies (made when committed).
-    let records: Vec<drift_core::Offset> = src
+    let (of, records): (Vec<_>, Vec<drift_core::Offset>) = src
         .offsets()
         .filter(|(id, _)| offsets.contains(id))
-        .map(|(_, o)| o.clone())
-        .collect();
-    crate::offsets::copy_offsets(&records, dst, &|e| map.get(&e).copied(), false);
-    for (id, o) in src.offsets().filter(|(id, _)| offsets.contains(id)) {
-        let source: Vec<_> = o
-            .source
-            .iter()
-            .filter_map(|e| map.get(e).copied())
-            .collect();
-        let copy = dst.offsets().filter(|(_, c)| c.source == source).last();
-        if let Some((copy, _)) = copy {
-            out.things
-                .insert(ViewThing::Offset(id), ViewThing::Offset(copy));
-        }
+        .map(|(id, o)| (id, o.clone()))
+        .unzip();
+    let copies = crate::offsets::copy_offsets(&records, dst, &|e| map.get(&e).copied(), false);
+    for (id, copy) in of.into_iter().zip(copies) {
+        let copy = copy.map(|c| (ViewThing::Offset(id), ViewThing::Offset(c)));
+        out.things.extend(copy);
     }
     // Fills bounded by their faces (a room's floor): onto the copies' faces, made now.
     let floors = crate::walls::face_fills(src, &walls, &|e| map.get(&e).copied(), &|p| p + offset);
@@ -457,7 +449,7 @@ pub fn copy_into(
         }
     }
     // Dimensions on their geometry, where all they are on was copied.
-    crate::block_dims::add_dimensions(
+    let measured = crate::block_dims::add_dimensions(
         dst,
         &dims,
         &|e| map.get(&e).copied(),
@@ -465,6 +457,10 @@ pub fn copy_into(
         &Some,
         true,
     );
+    for (id, copy) in measured {
+        let of = |c| ViewThing::Mark(AnnotationRef::Dimension(c));
+        out.things.insert(of(id), of(copy));
+    }
     for &id in &picked.texts {
         let Some(mut t) = src.text(id).cloned() else {
             continue;

@@ -168,12 +168,7 @@ impl ThingLooks {
     /// `look` for `e`, over what it has already.
     fn put(&mut self, e: EntityId, look: &LayerLook) {
         let had = self.entities.entry(e).or_default();
-        *had = LayerLook {
-            color: look.color.or(had.color),
-            weight: look.weight.or(had.weight),
-            line_type: look.line_type.or(had.line_type),
-            halftone: look.halftone || had.halftone,
-        };
+        *had = look.over(had);
     }
 }
 
@@ -416,7 +411,7 @@ impl Document {
     }
 
     /// Each view that hides `from`, or has it look its own way, does so to `to`, made of it:
-    /// the pieces of what was cut, split or taken apart.
+    /// the pieces of what was cut, split or taken apart. (Over what they have there already.)
     pub fn carry_thing(&mut self, from: ViewThing, to: &[ViewThing]) {
         let names = |v: &View| v.hidden_things.contains(&from) || v.thing_looks.contains_key(&from);
         let views: Vec<(ViewId, View)> = self
@@ -431,9 +426,36 @@ impl Document {
                     v.hidden_things.insert(*t);
                 }
                 if let Some(look) = look {
-                    v.thing_looks.insert(*t, look);
+                    let had = v.thing_looks.entry(*t).or_default();
+                    *had = look.over(had);
                 }
             }
+            self.set_view(id, v);
+        }
+    }
+
+    /// Each view has `to` as it has `from`: hidden or not, and with its look or none.
+    pub fn match_thing(&mut self, from: ViewThing, to: ViewThing) {
+        if from == to {
+            return;
+        }
+        let views: Vec<(ViewId, View)> = self
+            .views()
+            .filter_map(|(id, v)| {
+                let mut now = v.clone();
+                if v.hidden_things.contains(&from) {
+                    now.hidden_things.insert(to);
+                } else {
+                    now.hidden_things.remove(&to);
+                }
+                match v.thing_looks.get(&from) {
+                    Some(look) => now.thing_looks.insert(to, *look),
+                    None => now.thing_looks.remove(&to),
+                };
+                (now != *v).then_some((id, now))
+            })
+            .collect();
+        for (id, v) in views {
             self.set_view(id, v);
         }
     }

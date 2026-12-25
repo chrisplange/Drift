@@ -291,6 +291,17 @@ impl LayerLook {
         *self == Self::default()
     }
 
+    /// This over `under`: what it doesn't set is as `under` has it, and halftone is either's.
+    #[must_use]
+    pub fn over(&self, under: &LayerLook) -> LayerLook {
+        LayerLook {
+            color: self.color.or(under.color),
+            weight: self.weight.or(under.weight),
+            line_type: self.line_type.or(under.line_type),
+            halftone: self.halftone || under.halftone,
+        }
+    }
+
     /// `layer` as it looks with this: what is not set here is the layer's own.
     pub fn on(&self, layer: &Layer) -> Layer {
         Layer {

@@ -96,8 +96,13 @@ impl Editor {
             let Some(x) = ed.doc.get(e) else { return false };
             let t = ed.doc.thing_of(&owners, e);
             let of_wall = matches!(t, ViewThing::Wall(_) | ViewThing::Opening(_));
-            let drawn = x.style != LineKind::Construction
-                || (v.construction && !edges.contains(&e) && !of_wall);
+            // (One with no stroke prints nothing: what it bounds is what is seen there.)
+            let layer = ed.doc.layer_of(e);
+            let look = v.layer_looks.get(&x.layer).and_then(|l| l.line_type);
+            let stroke = x.appearance.line_type.or(look).unwrap_or(layer.line_type);
+            let drawn = (x.style != LineKind::Construction
+                || (v.construction && !edges.contains(&e) && !of_wall))
+                && (hidden || of_wall || stroke.is_stroked());
             !x.kind.is_point()
                 && ed.doc.contains(e)
                 && drawn
@@ -187,6 +192,40 @@ impl Editor {
             (on && wanted(r) && !out.all(doc, &a.shown_with())).then_some(r)
         });
         dimensions.chain(annotations).collect()
+    }
+
+    /// Whether `v` would draw `t` if it didn't hide it: by its switches, and its layers.
+    pub fn thing_would_draw(&self, v: &PlacedView, t: ViewThing) -> bool {
+        let doc = &self.doc;
+        let on = |l: LayerId| {
+            !v.hidden_layers.contains(&l) && doc.layer(l).is_some_and(|l| l.visible && l.printable)
+        };
+        let made = |all: &mut dyn Iterator<Item = &drift_core::EntityId>| {
+            let mut all = all;
+            Iterator::any(&mut all, |e| doc.get(*e).is_some_and(|e| on(e.layer)))
+        };
+        match t {
+            ViewThing::Curve(e) => doc.get(e).is_some_and(|x| {
+                let construction = x.style == LineKind::Construction;
+                on(x.layer) && (!construction || v.construction && !self.fill_edges().contains(&e))
+            }),
+            ViewThing::Text(id) => v.texts && doc.text(id).is_some_and(|t| on(t.layer)),
+            ViewThing::Fill(id) => v.fills && doc.fill(id).is_some_and(|f| on(f.layer)),
+            ViewThing::Copy(id) => doc.instance(id).is_some_and(|i| on(i.layer)),
+            ViewThing::Wall(id) => {
+                let wall = doc.wall(id);
+                wall.is_some_and(|w| made(&mut w.made.curves.values()))
+            }
+            ViewThing::Opening(id) => {
+                let opening = doc.opening(id);
+                opening.is_some_and(|o| made(&mut o.made.curves.values()))
+            }
+            ViewThing::Offset(id) => {
+                let offset = doc.offset(id);
+                offset.is_some_and(|o| made(&mut o.made.curves.values()))
+            }
+            ViewThing::Mark(r) => self.view_marks(v, true).contains(&r),
+        }
     }
 
     /// The curves of `t`, to outline it by (a text's and a fill's box, their edges).
@@ -399,5 +438,195 @@ mod tests {
         locked.locked = true;
         ed.update_layer(layer, locked);
         assert_eq!(ed.view_thing_at(&views[1], at, 1.0, false), thing);
+    }
+
+    /// A wall with a door, on its own or joined to another.
+    fn walls() -> (
+        Editor,
+        Vec<drift_core::WallId>,
+        drift_core::OpeningId,
+        ViewId,
+    ) {
+        let mut doc = Document::new();
+        doc.begin();
+        let p = [V(0.0, 0.0), V(4000.0, 0.0), V(4000.0, 3000.0)].map(|p| doc.add_point(p));
+        let mut made = Vec::new();
+        for k in 0..2 {
+            let path = drift_core::Path {
+                curves: vec![doc.add_line(p[k], p[k + 1]).unwrap()],
+                closed: false,
+            };
+            let path = doc.add_path(path).unwrap();
+            let wall = drift_core::Wall::new(path, 200.0, LayerId::DEFAULT);
+            made.push(doc.add_wall(wall).unwrap());
+        }
+        let mut door = drift_core::Opening::new(made[0], 0, 900.0);
+        door.at = drift_core::OpeningAt::from_start(1000.0);
+        door.symbol = drift_core::Symbol::Library {
+            family: "door.single".into(),
+            type_name: String::new(),
+        };
+        let door = doc.add_opening(door).unwrap();
+        let crop = Bounds {
+            min: V(-500.0, -500.0),
+            max: V(4500.0, 3500.0),
+        };
+        let view = doc.add_view(View::new("Plan", crop, 50.0));
+        doc.commit("");
+        let mut ed = Editor::new(doc);
+        // (An edit, for the walls to make their faces and the door its symbol.)
+        ed.doc.begin();
+        let at = ed.doc.point(p[2]).unwrap();
+        ed.doc.set_point(p[2], at + V(0.0, 10.0)).unwrap();
+        ed.commit("Move");
+        (ed, made, door, view)
+    }
+
+    fn red(weight: Option<u16>) -> drift_core::LayerLook {
+        drift_core::LayerLook {
+            color: weight.is_none().then_some(drift_core::Rgb([200, 0, 0])),
+            weight: weight.map(drift_core::LineWeight),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn exploded_walls_look_in_a_view_as_they_did() {
+        let (mut ed, walls, door, view) = walls();
+        let mut v = ed.doc.view(view).unwrap().clone();
+        for w in &walls {
+            v.thing_looks.insert(ViewThing::Wall(*w), red(None));
+        }
+        v.thing_looks
+            .insert(ViewThing::Opening(door), red(Some(70)));
+        ed.doc.set_view(view, v);
+        let looks = |ed: &Editor| {
+            let v = ed.doc.view(view).unwrap();
+            let all = ed.doc.thing_looks_of(&v.thing_looks, &ed.doc.left_out(v));
+            let mut lines: Vec<_> = all.entities.into_iter().collect();
+            lines.sort_by_key(|(e, _)| *e);
+            (lines, all.fills)
+        };
+        let was = looks(&ed);
+        assert!(
+            was.0
+                .iter()
+                .any(|(_, l)| l.color.is_some() && l.weight.is_some())
+        );
+        // (The door cuts it in two.)
+        assert_eq!(was.1.len(), 2, "their fill");
+        assert!(ed.explode_walls(&walls));
+        assert_eq!(looks(&ed), was);
+    }
+
+    #[test]
+    fn exploding_one_hidden_wall_leaves_the_others_fill_its_own() {
+        let (mut ed, walls, _, view) = walls();
+        let both: Vec<_> = walls.iter().map(|w| ViewThing::Wall(*w)).collect();
+        assert!(ed.hide_in_view(view, &both, true));
+        let lead = *ed.wall_owners().fills.values().next().unwrap();
+        let other = *walls.iter().find(|w| **w != lead).unwrap();
+        assert!(ed.explode_walls(&[other]));
+        let fills = |ed: &Editor| {
+            let now = hidden(ed, view);
+            now.iter()
+                .filter(|t| matches!(t, ViewThing::Fill(_)))
+                .count()
+        };
+        assert_eq!(fills(&ed), 0);
+        // And with the last, its fill (in two, at the door) is hidden with it.
+        let its = ed.wall_owners().fills.len();
+        assert!(ed.explode_walls(&[lead]));
+        assert_eq!(fills(&ed), its);
+    }
+
+    #[test]
+    fn an_exploded_copy_stays_hidden_with_its_fills() {
+        let (mut ed, _, [plan, other]) = plan();
+        let line = |a, b| drift_core::BlockItem {
+            shape: Shape::Line { a, b },
+            style: LineKind::Solid,
+            appearance: Default::default(),
+            under: false,
+            hidden: false,
+        };
+        let c = [V(0.0, 0.0), V(10.0, 0.0), V(10.0, 10.0), V(0.0, 10.0)];
+        ed.doc.begin();
+        let block = ed.doc.add_block(drift_core::Block {
+            name: "Post".into(),
+            items: (0..4).map(|k| line(c[k], c[(k + 1) % 4])).collect(),
+            fills: vec![drift_core::Fill::new(
+                Vec::new(),
+                V(5.0, 5.0),
+                drift_core::FillKind::Solid,
+            )],
+            ..Default::default()
+        });
+        let copy = drift_core::Instance::new(block, V(20.0, -30.0));
+        let copy = ed.doc.add_instance(copy).unwrap();
+        ed.commit("Copy");
+        assert!(ed.hide_in_view(plan, &[ViewThing::Copy(copy)], true));
+        ed.selected_instances = [copy].into();
+        ed.explode_selected();
+        assert!(ed.doc.instance(copy).is_none());
+        let fill = ed.doc.fills().next().expect("its fill").0;
+        let now = hidden(&ed, plan);
+        assert!(now.contains(&ViewThing::Fill(fill)), "{now:?}");
+        assert_eq!(now.len(), 2 + 4 + 1);
+        assert!(hidden(&ed, other).is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_hides_the_copy_of_the_offset_that_was_hidden() {
+        let (mut ed, line, [plan, _]) = plan();
+        ed.doc.begin();
+        let side = drift_core::offsets::Side::Left;
+        let two = [5.0, 15.0].map(|d| {
+            let o = drift_core::Offset::new(vec![line], side, d);
+            ed.doc.add_offset(o).unwrap()
+        });
+        ed.commit("Offset");
+        assert!(ed.hide_in_view(plan, &[ViewThing::Offset(two[0])], true));
+        let made = ed.duplicate_view(plan, None).unwrap();
+        let now = hidden(&ed, made.view);
+        let far: Vec<f64> = now
+            .iter()
+            .filter_map(|t| match t {
+                ViewThing::Offset(x) => Some(ed.doc.offset(*x)?.distance),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(far, [5.0], "{now:?}");
+    }
+
+    #[test]
+    fn a_leader_goes_to_the_line_that_shows_not_the_hidden_one_there() {
+        let (mut ed, line, [plan, _]) = plan();
+        // Another line on from the end of the hidden one, that shows.
+        ed.doc.begin();
+        let ends = [V(100.0, 0.0), V(100.0, 40.0)].map(|p| ed.doc.add_point(p));
+        let shows = ed.doc.add_line(ends[0], ends[1]).unwrap();
+        ed.commit("Line");
+        let mut sheet = drift_core::Sheet::new("A-101");
+        let port = drift_core::Viewport::new(plan, V(100.0, 100.0));
+        sheet.viewports.push(port);
+        let v = ed.doc.placed_views(&sheet).remove(0);
+        // (A little up it, so its own end isn't the nearest.)
+        let spot = ed.sheet_spot(&sheet, v.to_paper(V(98.0, 12.0)), 0.5, true);
+        assert_eq!(spot.to.entity(), Some(shows));
+        let spot = ed.sheet_spot(&sheet, v.to_paper(V(50.0, 0.0)), 0.5, true);
+        assert_eq!(spot.to.entity(), None, "{:?} is hidden", line);
+    }
+
+    #[test]
+    fn a_curve_kept_by_combine_is_in_a_view_as_the_shape_it_joins() {
+        let (mut ed, line, [plan, _]) = plan();
+        ed.doc.begin();
+        let ends = [V(0.0, 40.0), V(50.0, 40.0)].map(|p| ed.doc.add_point(p));
+        let shown = ed.doc.add_line(ends[0], ends[1]).unwrap();
+        ed.doc
+            .match_thing(ViewThing::Curve(shown), ViewThing::Curve(line));
+        ed.commit("Combine");
+        assert!(!hidden(&ed, plan).contains(&ViewThing::Curve(line)));
     }
 }

@@ -151,7 +151,7 @@ impl Editor {
             let shown = !hidden.entity(&self.doc, e);
             shown.then(|| self.doc.shape(e))?
         };
-        if let Some(to) = crate::tools::leader_target(self, p)
+        if let Some(to) = crate::tools::leader_target_seen(self, p, Some(hidden))
             && let Some(shape) = drawn(&to)
         {
             return Some((to, shape, None));

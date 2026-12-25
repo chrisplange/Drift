@@ -2,15 +2,15 @@
 //! on the sheet or inside a view, listed and restyled in the view's Inspector, and painted
 //! faded over the page while Show hidden is on (never into it: the page is as it prints).
 
-use drift_core::{AnnotationRef, LayerLook, PlacedView, Sheet, ViewId, ViewThing};
+use drift_core::{AnnotationRef, Bounds, DVec2, LayerLook, PlacedView, Sheet, ViewId, ViewThing};
 use eframe::egui;
 
-use crate::annotations::{self, AnnotationColors, AnnotationState};
+use crate::annotations::{AnnotationColors, AnnotationState};
 use crate::app::layer_looks_ui::{LookRows, look_rows, summary};
-use crate::app::sheet_annot_ui::{paint_shape, view_clip};
+use crate::app::sheet_annot_ui::view_clip;
 use crate::app::sheet_editor::SheetPick;
 use crate::colour::Follows;
-use crate::{DriftApp, PICK_RADIUS, notes, sheet_notes, theme};
+use crate::{DriftApp, PICK_RADIUS, sheet_notes, theme};
 
 impl DriftApp {
     /// What `t` is called in the Inspector.
@@ -74,6 +74,10 @@ impl DriftApp {
         let Some((_, view)) = sheet_notes::port_at(&ed.doc, sheet, paper) else {
             return;
         };
+        // (The corners of a round detail are paper.)
+        if view.is_round() && paper.distance(view.frame.at) > view.frame.size.x * 0.5 {
+            return;
+        }
         let mark = |shown: &[AnnotationRef]| {
             sheet_notes::model_annotation_at(painter, &ed.doc, &map, &view, shown, pos)
         };
@@ -113,6 +117,7 @@ impl DriftApp {
             .clicked()
         {
             self.hide_things(view, &[thing], !hidden, now);
+            self.drawing.view.sheet_thing_hit = None;
             ui.close();
         }
         if !hidden
@@ -124,6 +129,10 @@ impl DriftApp {
         {
             self.drawing.open_thing = Some((view, thing));
             self.drawing.view.sheet_pick = SheetPick::View;
+            // (Of several picked views, that one alone: the Inspector shows its rows.)
+            self.drawing.view.view_set = None;
+            self.drawing.picked_view = Some(view);
+            self.drawing.view.sheet_thing_hit = None;
             self.show_panel(crate::dock::Panel::Inspector);
             ui.close();
         }
@@ -245,7 +254,7 @@ impl DriftApp {
                 });
                 if open == Some(t) {
                     ui.indent("thing_look_rows", |ui| {
-                        look_rows(ui, &mut look, &self.thing_look_rows(t));
+                        look_rows(ui, &mut look, &self.thing_look_rows(view, t));
                     });
                 }
             });
@@ -257,17 +266,41 @@ impl DriftApp {
         }
     }
 
-    /// What of a look `t` can take, and what color it has without one.
-    fn thing_look_rows(&self, t: ViewThing) -> LookRows {
+    /// What of a look `t` can take, and what color `v` draws it in without one.
+    fn thing_look_rows(&self, v: &PlacedView, t: ViewThing) -> LookRows {
         let doc = &self.drawing.editor.doc;
-        let own = match t {
-            ViewThing::Curve(id) => doc.get(id).map(|e| (e.appearance.color, e.layer)),
-            ViewThing::Text(id) => doc.text(id).map(|t| (t.appearance.color, t.layer)),
-            ViewThing::Fill(id) => doc.fill(id).map(|f| (f.color, f.layer)),
-            ViewThing::Copy(id) => doc.instance(id).map(|i| (None, i.layer)),
-            _ => None,
+        let layer = |id: drift_core::LayerId| {
+            let layer = doc.layer(id)?;
+            Some(match v.layer_looks.get(&id) {
+                Some(look) => look.on(layer),
+                None => layer.clone(),
+            })
         };
-        let color = own.and_then(|(c, l)| c.or(doc.layer(l)?.color));
+        let curve = |id| {
+            let e = doc.get(id)?;
+            e.appearance.color.or(layer(e.layer)?.color)
+        };
+        let color = match t {
+            ViewThing::Curve(id) => curve(id),
+            ViewThing::Text(id) => doc
+                .text(id)
+                .and_then(|t| t.appearance.color.or(layer(t.layer)?.color)),
+            ViewThing::Fill(id) => doc.fill(id).and_then(|f| {
+                let own = f.color.or(layer(f.layer)?.fill_colour());
+                let solid = f.kind == drift_core::FillKind::Solid;
+                own.or(solid.then_some(crate::output::DEFAULT_FILL))
+            }),
+            ViewThing::Copy(id) => doc.instance(id).and_then(|i| layer(i.layer)?.color),
+            ViewThing::Wall(id) => doc.wall(id).and_then(|w| layer(w.layer)?.color),
+            ViewThing::Opening(id) => doc.opening(id).and_then(|o| {
+                let on = o.layer.or_else(|| Some(doc.wall(o.wall)?.layer));
+                layer(on?)?.color
+            }),
+            ViewThing::Offset(id) => doc
+                .offset(id)
+                .and_then(|o| curve(*o.made.curves.values().next()?)),
+            ViewThing::Mark(_) => None,
+        };
         LookRows {
             now: color.map_or(Follows::Ink, Follows::Colour),
             free: "As in the model",
@@ -281,6 +314,7 @@ impl DriftApp {
         &mut self,
         painter: &egui::Painter,
         rect: egui::Rect,
+        sheet: &Sheet,
         views: &[PlacedView],
         dark: bool,
     ) {
@@ -289,14 +323,38 @@ impl DriftApp {
         }
         let paper = self.paper_map(rect);
         let color = theme::accent(dark).gamma_multiply(0.55);
-        for v in views.iter().filter(|v| !v.hidden_things.is_empty()) {
+        let colors = AnnotationColors {
+            normal: color,
+            driven: color,
+            ..AnnotationColors::paper(self.paper_is_dark(painter.ctx()))
+        };
+        for (k, v) in views.iter().enumerate() {
+            if v.hidden_things.is_empty() {
+                continue;
+            }
+            // (Where a view drawn over this one covers it, it isn't seen.)
+            let over = views[k + 1..].iter().filter(|o| {
+                let fills = drift_draft::sheet::fills_drawing_area(sheet, o.frame.bounds());
+                !(fills || o.clear && !o.is_round())
+            });
+            let seen = Seen {
+                round: v.is_round().then(|| (v.frame.at, v.frame.size.x * 0.5)),
+                under: over.map(|o| o.frame.bounds()).collect(),
+            };
             let painter = painter.with_clip_rect(view_clip(painter, &paper, v));
-            let map = sheet_notes::port_map(&paper, v);
             let ed = &mut self.drawing.editor;
             for t in &v.hidden_things {
-                if ed.doc.thing_exists(*t) {
-                    for shape in ed.thing_shapes(*t) {
-                        paint_shape(&painter, &map, shape, color);
+                if !ed.doc.thing_exists(*t) || !t.takes_look() || !ed.thing_would_draw(v, *t) {
+                    continue;
+                }
+                let stroke = egui::Stroke::new(2.0, color);
+                for shape in ed.thing_shapes(*t) {
+                    let points = shape.flatten(0.5 * v.scale / paper.camera.scale);
+                    for s in points.windows(2) {
+                        for [a, b] in seen.parts([v.to_paper(s[0]), v.to_paper(s[1])]) {
+                            let ends = [paper.to_screen(a), paper.to_screen(b)];
+                            painter.line_segment(ends, stroke);
+                        }
                     }
                 }
             }
@@ -304,13 +362,9 @@ impl DriftApp {
             if marks.is_empty() {
                 continue;
             }
-            let colors = AnnotationColors {
-                normal: color,
-                driven: color,
-                ..AnnotationColors::new(false)
-            };
-            let space = sheet_notes::port_space(&paper, v);
+            let space = sheet_notes::view_space(&paper, v);
             let doc = &ed.doc;
+            let state = AnnotationState::Normal;
             for r in &marks {
                 let AnnotationRef::Dimension(id) = *r else {
                     continue;
@@ -318,19 +372,91 @@ impl DriftApp {
                 let layout = doc.constraint(id).and_then(|c| {
                     space.layout_dimension(&painter, doc, Some(id), c, space.placement(doc, id))
                 });
-                if let Some(layout) = layout {
-                    let state = AnnotationState::Normal;
-                    annotations::paint_dimension(&painter, &layout, state, &colors);
+                if let Some(layout) = layout.filter(|l| seen.has(paper.to_world(l.text_pos))) {
+                    space.paint_dimension(&painter, &layout, state, &colors);
                 }
             }
             for l in space.layout_annotations(&painter, doc) {
                 let r = AnnotationRef::Annotation(l.id);
-                if marks.contains(&r) {
-                    let style = space.style(&doc.draft_style_for(r));
-                    let state = AnnotationState::Normal;
-                    notes::paint_annotation(&painter, &l, state, &colors, &style);
+                if !marks.contains(&r) {
+                    continue;
                 }
+                // (A center mark is lines alone, which the model draws by itself.)
+                for [a, b] in &l.segments {
+                    for part in seen.parts([paper.to_world(*a), paper.to_world(*b)]) {
+                        let ends = part.map(|p| paper.to_screen(p));
+                        painter.line_segment(ends, egui::Stroke::new(1.0, color));
+                    }
+                }
+                space.paint_annotation(&painter, &l, state, &colors, &doc.draft_style_for(r));
             }
         }
+    }
+}
+
+/// What of a view is seen on the paper (mm).
+struct Seen {
+    /// The circle of a round detail: its middle and radius.
+    round: Option<(DVec2, f64)>,
+    /// The frames of the views drawn over it.
+    under: Vec<Bounds>,
+}
+
+impl Seen {
+    fn has(&self, p: DVec2) -> bool {
+        self.round.is_none_or(|(c, r)| p.distance(c) <= r)
+            && !self
+                .under
+                .iter()
+                .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
+    }
+
+    /// The parts of a straight line that are seen.
+    fn parts(&self, [a, b]: [DVec2; 2]) -> Vec<[DVec2; 2]> {
+        if self.round.is_none() && self.under.is_empty() {
+            return vec![[a, b]];
+        }
+        let d = b - a;
+        let mut cuts = vec![0.0, 1.0];
+        if let Some((c, r)) = self.round {
+            let (f, l) = (a - c, d.length_squared());
+            let (half, rest) = (f.dot(d) / l, (f.length_squared() - r * r) / l);
+            let root = (half * half - rest).sqrt();
+            cuts.extend([-half - root, -half + root]);
+        }
+        for u in &self.under {
+            cuts.extend([u.min, u.max].iter().flat_map(|p| {
+                let t = (*p - a) / d;
+                [t.x, t.y]
+            }));
+        }
+        cuts.retain(|t| (0.0..=1.0).contains(t));
+        cuts.sort_by(f64::total_cmp);
+        let between = cuts.windows(2).filter(|w| w[1] > w[0]);
+        between
+            .filter(|w| self.has(a + d * ((w[0] + w[1]) * 0.5)))
+            .map(|w| [a + d * w[0], a + d * w[1]])
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_line_is_painted_only_where_its_view_is_seen() {
+        let v = DVec2::new;
+        let seen = Seen {
+            round: Some((v(0.0, 0.0), 10.0)),
+            under: vec![Bounds {
+                min: v(2.0, -5.0),
+                max: v(4.0, 5.0),
+            }],
+        };
+        let parts = seen.parts([v(-20.0, 0.0), v(20.0, 0.0)]);
+        let ends: Vec<f64> = parts.iter().flatten().map(|p| p.x.round()).collect();
+        assert_eq!(ends, [-10.0, 2.0, 4.0, 10.0]);
+        assert!(seen.parts([v(-20.0, 11.0), v(20.0, 11.0)]).is_empty());
     }
 }

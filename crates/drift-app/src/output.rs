@@ -788,13 +788,13 @@ fn own_fill(
     let look = s.thing(|l| l.fills.get(&id));
     let left = s.out.cuts(id).then(|| {
         let (outer, holes) = ed.doc.poche_outline(id)?;
-        let owners = ed.wall_owners();
+        let faces = drift_geom::walls::regen::faces(&ed.doc);
         drift_geom::walls::regen::poche_without(
             &ed.doc,
             (outer, &holes),
             region,
             &|e| s.out.hides(e),
-            &|e| owners.wall(e),
+            &|e| faces.get(&e).copied(),
         )
     });
     match left.flatten() {

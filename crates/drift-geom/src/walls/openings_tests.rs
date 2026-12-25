@@ -313,43 +313,50 @@ fn a_symbol_frame_on_a_vertical_wall_places_by_exact_quarter_turns() {
     }
 }
 
-/// Walls of thickness 200 along `runs` (each two points), made in a drawing: it, and them.
-fn drawn(runs: &[[DVec2; 2]]) -> (drift_core::Document, Vec<WallId>) {
+/// A straight run of wall through some points, and how thick.
+type Run = (Vec<DVec2>, f64);
+
+/// Walls along `runs`, made in a drawing: it, and them.
+fn drawn(runs: &[Run]) -> (drift_core::Document, Vec<WallId>) {
     let mut doc = drift_core::Document::new();
     let mut points: Vec<(DVec2, drift_core::EntityId)> = Vec::new();
     let mut walls = Vec::new();
-    for run in runs {
-        let ends = run.map(|p| {
-            if let Some((_, id)) = points.iter().find(|(q, _)| *q == p) {
-                return *id;
-            }
-            let id = doc.add_point(p);
-            points.push((p, id));
-            id
-        });
-        let l = doc.add_line(ends[0], ends[1]).unwrap();
+    for (run, thick) in runs {
+        let mut at = Vec::new();
+        for p in run {
+            at.push(match points.iter().find(|(q, _)| q == p) {
+                Some((_, id)) => *id,
+                None => {
+                    let id = doc.add_point(*p);
+                    points.push((*p, id));
+                    id
+                }
+            });
+        }
+        let curves = at
+            .windows(2)
+            .map(|w| doc.add_line(w[0], w[1]).unwrap())
+            .collect();
         let path = drift_core::Path {
-            curves: vec![l],
+            curves,
             closed: false,
         };
         let path = doc.add_path(path).unwrap();
-        let wall = drift_core::Wall::new(path, 200.0, drift_core::LayerId::DEFAULT);
+        let wall = drift_core::Wall::new(path, *thick, drift_core::LayerId::DEFAULT);
         walls.push(doc.add_wall(wall).unwrap());
     }
     // (An end on another wall's centreline tees into it.)
-    let ends: Vec<_> = walls
-        .iter()
-        .map(|w| doc.wall(*w).unwrap().clone())
-        .collect();
-    for (w, mut wall) in walls.iter().zip(ends) {
-        let run = runs[walls.iter().position(|x| x == w).unwrap()];
-        for (k, p) in run.into_iter().enumerate() {
-            let on = runs.iter().position(|[a, b]| {
-                let (u, v) = (*b - *a, p - *a);
-                let t = v.dot(u) / u.length_squared();
-                u.perp_dot(v).abs() < 1e-9 && t > 1e-9 && t < 1.0 - 1e-9
+    for (w, (run, _)) in walls.iter().zip(runs) {
+        let mut wall = doc.wall(*w).unwrap().clone();
+        for (k, p) in [run[0], run[run.len() - 1]].into_iter().enumerate() {
+            wall.ends[k].tee = runs.iter().zip(&walls).find_map(|((other, _), id)| {
+                let seg = other.windows(2).position(|s| {
+                    let (u, v) = (s[1] - s[0], p - s[0]);
+                    let t = v.dot(u) / u.length_squared();
+                    u.perp_dot(v).abs() < 1e-3 * u.length() && t > 1e-6 && t < 1.0 - 1e-6
+                })?;
+                Some((*id, seg as u16))
             });
-            wall.ends[k].tee = on.map(|i| (walls[i], 0));
         }
         doc.set_wall(*w, wall).unwrap();
     }
@@ -357,8 +364,8 @@ fn drawn(runs: &[[DVec2; 2]]) -> (drift_core::Document, Vec<WallId>) {
     (doc, walls)
 }
 
-/// The areas left of the poché of `runs` with wall `hidden` of them gone.
-fn left_of(runs: &[[DVec2; 2]], hidden: usize) -> Vec<f64> {
+/// The areas left of the poché of `runs` with walls `hidden` of them gone.
+fn left_of(runs: &[Run], hidden: &[usize]) -> Vec<f64> {
     let (doc, walls) = drawn(runs);
     let fills: Vec<_> = doc
         .walls()
@@ -367,11 +374,11 @@ fn left_of(runs: &[[DVec2; 2]], hidden: usize) -> Vec<f64> {
     assert_eq!(fills.len(), 1, "one run");
     let (outer, holes) = doc.poche_outline(fills[0]).unwrap();
     let region = crate::walls::regen::outline_region(&doc, outer, &holes).unwrap();
-    let owners = doc.wall_owners();
-    let gone = |e| owners.wall(e) == Some(walls[hidden]);
-    let all = crate::walls::regen::poche_without(&doc, (outer, &holes), &region, &gone, &|e| {
-        owners.wall(e)
-    });
+    let faces = crate::walls::regen::faces(&doc);
+    let face = |e| faces.get(&e).copied();
+    let gone = |e| face(e).is_some_and(|(w, ..)| hidden.iter().any(|h| walls[*h] == w));
+    let paths = (outer, &holes[..]);
+    let all = crate::walls::regen::poche_without(&doc, paths, &region, &gone, &face);
     let mut areas: Vec<f64> = all.unwrap().iter().map(|r| r.area).collect();
     areas.sort_by(f64::total_cmp);
     areas
@@ -379,39 +386,74 @@ fn left_of(runs: &[[DVec2; 2]], hidden: usize) -> Vec<f64> {
 
 #[test]
 fn a_poche_without_one_of_its_walls_is_the_others() {
-    let near = |got: Vec<f64>, want: &[f64]| {
-        let same =
-            got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0);
-        assert!(same, "{got:?} {want:?}");
-    };
-    // A corner: each wall to its mitre.
-    let l = [
-        [v(0.0, 0.0), v(4000.0, 0.0)],
-        [v(4000.0, 0.0), v(4000.0, 3000.0)],
-    ];
-    near(left_of(&l, 0), &[600_000.0]);
-    near(left_of(&l, 1), &[800_000.0]);
-    // A tee: the wall through whole, and the other up to its face.
-    let t = [
-        [v(0.0, 0.0), v(4000.0, 0.0)],
-        [v(2000.0, 0.0), v(2000.0, 3000.0)],
-    ];
-    near(left_of(&t, 1), &[800_000.0]);
-    near(left_of(&t, 0), &[580_000.0]);
-    // A crossing: either runs on through where the other was.
-    let x = [
-        [v(-2000.0, 0.0), v(2000.0, 0.0)],
-        [v(0.0, -1500.0), v(0.0, 1500.0)],
-    ];
-    near(left_of(&x, 1), &[800_000.0]);
-    near(left_of(&x, 0), &[600_000.0]);
-    // A ring with a side gone is one bent wall, not a frame.
-    let c = [
-        v(0.0, 0.0),
-        v(4000.0, 0.0),
-        v(4000.0, 3000.0),
-        v(0.0, 3000.0),
-    ];
-    let ring = [[c[0], c[1]], [c[1], c[2]], [c[2], c[3]], [c[3], c[0]]];
-    near(left_of(&ring, 0), &[2.0 * 600_000.0 + 800_000.0]);
+    // (Square to the axes, turned, and far off, where a millimetre is few steps of a number.)
+    for (turn, off, slack) in [
+        (0.0, DVec2::ZERO, 1.0),
+        (0.3, DVec2::ZERO, 1.0),
+        // (An area is summed from far off coordinates: that is where it loses this much.)
+        (0.3, v(5.0e9, 5.9e9), 20_000.0),
+    ] {
+        let run = |points: &[DVec2], thick: f64| -> Run {
+            let place = |p: &DVec2| off + DVec2::from_angle(turn).rotate(*p);
+            (points.iter().map(place).collect(), thick)
+        };
+        let near = |runs: &[Run], hidden: &[usize], want: &[f64]| {
+            let got = left_of(runs, hidden);
+            let close = |(a, b): (&f64, &f64)| (a - b).abs() < slack;
+            let same = got.len() == want.len() && got.iter().zip(want).all(close);
+            assert!(same, "{turn} {off}: {got:?} {want:?}");
+        };
+        // A corner: each wall to its mitre.
+        let l = [
+            run(&[v(0.0, 0.0), v(4000.0, 0.0)], 200.0),
+            run(&[v(4000.0, 0.0), v(4000.0, 3000.0)], 200.0),
+        ];
+        near(&l, &[0], &[600_000.0]);
+        near(&l, &[1], &[800_000.0]);
+        // A tee: the wall through whole, and the other up to its face.
+        let t = [
+            run(&[v(0.0, 0.0), v(4000.0, 0.0)], 200.0),
+            run(&[v(2000.0, 0.0), v(2000.0, 3000.0)], 200.0),
+        ];
+        near(&t, &[1], &[800_000.0]);
+        near(&t, &[0], &[580_000.0]);
+        // A crossing: either runs on through where the other was.
+        let x = [
+            run(&[v(-2000.0, 0.0), v(2000.0, 0.0)], 200.0),
+            run(&[v(0.0, -1500.0), v(0.0, 1500.0)], 200.0),
+        ];
+        near(&x, &[1], &[800_000.0]);
+        near(&x, &[0], &[600_000.0]);
+        // Two that end on one from either side stop at its faces, however thick it is.
+        for thick in [100.0, 200.0] {
+            let sides = [
+                run(&[v(-2000.0, 0.0), v(2000.0, 0.0)], thick),
+                run(&[v(0.0, 0.0), v(0.0, 1500.0)], 200.0),
+                run(&[v(0.0, 0.0), v(0.0, -1500.0)], 200.0),
+            ];
+            let each = 200.0 * (1500.0 - thick / 2.0);
+            near(&sides, &[0], &[each, each]);
+        }
+        // A ring with a side gone is one bent wall, not a frame.
+        let c = [
+            v(0.0, 0.0),
+            v(4000.0, 0.0),
+            v(4000.0, 3000.0),
+            v(0.0, 3000.0),
+        ];
+        let ring: Vec<Run> = (0..4)
+            .map(|k| run(&[c[k], c[(k + 1) % 4]], 200.0))
+            .collect();
+        near(&ring, &[0], &[2_000_000.0]);
+        // And one bent wall whose ends face each other along one line isn't closed over the
+        // wall between them, with a partition outside it gone too.
+        let bent = run(
+            &[v(1000.0, 0.0), c[0], c[3], c[2], c[1], v(3000.0, 0.0)],
+            200.0,
+        );
+        let gap = run(&[v(1000.0, 0.0), v(3000.0, 0.0)], 200.0);
+        let out = run(&[v(2000.0, 3000.0), v(2000.0, 5000.0)], 200.0);
+        let whole = 200.0 * (1000.0 + 3000.0 + 4000.0 + 3000.0 + 1000.0);
+        near(&[bent, gap, out], &[1, 2], &[whole]);
+    }
 }

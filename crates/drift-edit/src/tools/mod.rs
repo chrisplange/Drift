@@ -73,7 +73,7 @@ mod three_point_arc;
 mod underlay;
 pub mod view;
 
-pub(crate) use annotate::leader_target;
+pub(crate) use annotate::leader_target_seen;
 mod wall;
 #[cfg(test)]
 mod wall_snap_tests;

@@ -1672,10 +1672,10 @@ impl Editor {
         to: EntityId,
     ) -> Result<(), drift_core::DocumentError> {
         self.doc.copy_look(from, to);
+        // (And each view has it as it has that: a curve kept from another shape too.)
         if self.doc.contains(from) {
             let of = self.doc.thing_of(&self.wall_owners(), from);
-            self.doc
-                .carry_thing(of, &[drift_core::ViewThing::Curve(to)]);
+            self.doc.match_thing(of, drift_core::ViewThing::Curve(to));
         }
         if let Some(open) = edit.open_layer.filter(|_| self.is_locked(from)) {
             self.doc.set_entity_layer(to, open)?;

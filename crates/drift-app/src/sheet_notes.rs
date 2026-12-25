@@ -133,7 +133,7 @@ pub fn model_annotation_at(
     p: Pos2,
 ) -> Option<drift_core::AnnotationRef> {
     use drift_core::AnnotationRef;
-    let space = port_space(paper, view);
+    let space = view_space(paper, view);
     let note = space
         .layout_annotations(painter, doc)
         .into_iter()
@@ -207,6 +207,18 @@ fn space_on(map: &ScreenMap, n: f64) -> AnnoSpace {
 /// the view's scale, on the paper map (whatever its zoom).
 pub fn port_space(paper: &ScreenMap, view: &PlacedView) -> AnnoSpace {
     space_on(&port_map(paper, view), positive(view.scale))
+}
+
+/// [`port_space`] as the page has it for the model's own annotations: a grid line's bubble
+/// comes in to the view's crop.
+pub fn view_space(paper: &ScreenMap, view: &PlacedView) -> AnnoSpace {
+    AnnoSpace {
+        window: Some(annotations::Window {
+            crop: view.crop(),
+            round: view.is_round(),
+        }),
+        ..port_space(paper, view)
+    }
 }
 
 /// The space notes are laid out in on `paper`: the paper at full size, on the map.

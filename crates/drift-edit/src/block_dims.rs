@@ -232,6 +232,7 @@ type OnCopy = (BlockRef, Option<Shape>, Option<DVec2>);
 
 /// A dimension on a block copy's geometry, taken to be put on a copy of what it is on.
 pub(crate) struct CopyDim {
+    id: drift_core::ConstraintId,
     c: Constraint,
     /// What it is on, and for a block copy's geometry what that is, and the curve as the
     /// block has it.
@@ -257,6 +258,7 @@ pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDi
             })
         })
         .map(|(id, c)| CopyDim {
+            id,
             c: *c,
             ends: c
                 .entities()
@@ -318,7 +320,8 @@ pub(crate) fn add_dimensions(
     copy: &dyn Fn(InstanceId) -> Option<InstanceId>,
     change: &dyn Fn(Constraint) -> Option<Constraint>,
     labels: bool,
-) {
+) -> Vec<(drift_core::ConstraintId, drift_core::ConstraintId)> {
+    let mut made = Vec::new();
     'dims: for d in dims {
         let mut to: BTreeMap<EntityId, EntityId> = BTreeMap::new();
         for (e, of) in &d.ends {
@@ -362,7 +365,9 @@ pub(crate) fn add_dimensions(
         }
         doc.set_shown(AnnotationRef::Dimension(new), d.shown);
         doc.set_style_override(AnnotationRef::Dimension(new), d.style);
+        made.push((d.id, new));
     }
+    made
 }
 
 #[cfg(test)]

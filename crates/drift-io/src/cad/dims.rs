@@ -11,7 +11,7 @@ use std::f64::consts::FRAC_PI_4;
 
 use acadrust::entities::{
     AttachmentPointType, Dimension as CadDimension, DimensionAligned, DimensionAngular2Ln,
-    DimensionBase, DimensionDiameter, DimensionLinear, DimensionOrdinate, DimensionRadius,
+    DimensionBase, DimensionDiameter, DimensionLinear, DimensionOrdinate, DimensionRadius, Solid,
 };
 use acadrust::tables::DimStyle;
 use acadrust::xdata::{ExtendedDataRecord, XDataValue};
@@ -22,7 +22,7 @@ use drift_core::{
     AngleFormat, ArrowStyle, DVec2, DimTextAt, DraftStyle, LengthFormat, Tolerance, Units,
 };
 use drift_draft::dims::{Dimension, Dims, Measures, TextPlace};
-use drift_draft::page::Item;
+use drift_draft::page::{Item, Prim};
 
 use super::{CadWriter, cad_name, numbered, v2, v3};
 
@@ -96,7 +96,16 @@ impl CadWriter {
         let Some(record) = self.block_record(record) else {
             return;
         };
-        self.add_items(own, record);
+        for run in own.chunk_by(|a, b| corners(a).is_some() == corners(b).is_some()) {
+            if corners(&run[0]).is_none() {
+                self.add_items(run, record);
+                continue;
+            }
+            for (item, [a, b, c, d]) in run.iter().filter_map(|i| Some((i, corners(i)?))) {
+                let solid = Solid::new(v3(a), v3(b), v3(d), v3(c));
+                self.add(EntityType::Solid(solid), item, record, false);
+            }
+        }
 
         let of = |style: &DraftStyle| Look {
             style: *style,
@@ -617,6 +626,29 @@ impl Look {
     }
 }
 
+/// The corners of a head that is a filled triangle (its last twice) or a convex four-sided
+/// one. In a dimension's block those are SOLIDs, as AutoCAD has them: not every program draws
+/// a HATCH there.
+fn corners(item: &Item) -> Option<[DVec2; 4]> {
+    let Prim::Fill {
+        rings, mask: false, ..
+    } = &item.prim
+    else {
+        return None;
+    };
+    let [ring] = &rings[..] else { return None };
+    match ring[..] {
+        [a, b, c] => Some([a, b, c, c]),
+        [a, b, c, d] => {
+            let turn = |p: DVec2, q: DVec2, r: DVec2| (q - p).perp_dot(r - q);
+            let turns = [turn(a, b, c), turn(b, c, d), turn(c, d, a), turn(d, a, b)];
+            let convex = turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0);
+            convex.then_some([a, b, c, d])
+        }
+        _ => None,
+    }
+}
+
 /// What a style has otherwise for this dimension: its tolerance, where its text is, and that
 /// a radius's, a diameter's and an angle's text is level whatever the style.
 fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
@@ -635,6 +667,9 @@ fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
     if angle {
         // (The mark of a length's unit.)
         d.dimpost.clear();
+        // Drift has its text midway even where there isn't room; CAD puts it outside, unless
+        // it is told.
+        d.dimtix = dim.place == TextPlace::Middle;
     }
     if matches!(dim.what, Measures::Ordinate { .. }) {
         // Drift draws these one way, whatever the style: the value alone, at the leader's end
@@ -656,6 +691,8 @@ fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
         Tolerance::None | Tolerance::Fit(_) => return,
         Tolerance::Symmetric(t) => {
             d.dimtol = true;
+            // (On the value's row, and as tall.)
+            d.dimtfac = 1.0;
             (t.abs(), t.abs())
         }
         Tolerance::Deviation { upper, lower } => {
@@ -721,8 +758,10 @@ fn settings(d: &DimStyle) -> Vec<(i16, XDataValue)> {
         (140, R(d.dimtxt)),
         (143, R(d.dimaltf)),
         (144, R(d.dimlfac)),
+        (146, R(d.dimtfac)),
         (170, on(d.dimalt)),
         (171, I(d.dimaltd)),
+        (174, on(d.dimtix)),
         (179, I(d.dimadec)),
         (271, I(d.dimdec)),
         (272, I(d.dimtdec)),

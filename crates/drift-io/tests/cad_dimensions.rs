@@ -12,7 +12,7 @@ use drift_core::{
     Tolerance, Units,
 };
 use drift_draft::dims::{Dimension, Measures, TextPlace};
-use drift_draft::page::{Align, Drawing, Pen};
+use drift_draft::page::{Align, Drawing, Pen, Prim};
 use drift_io::cad::{write_dwg, write_dxf};
 use drift_io::dxf::DxfUnits;
 
@@ -418,6 +418,9 @@ fn a_tolerance_is_the_dimensions_own() {
         assert_eq!(has(1, 272), None, "to the places Drift writes it with");
         assert_eq!((has(2, 71), has(2, 72)), (None, on.clone()));
         assert_eq!((has(3, 71), real(3, 47)), (on.clone(), 0.5), "in degrees");
+        // DIMTFAC: ± is as tall as the value, the others are the style's size.
+        assert_eq!((real(0, 146), real(3, 146)), (1.0, 1.0));
+        assert_eq!((has(1, 146), has(2, 146)), (None, None));
     }
 }
 
@@ -468,8 +471,9 @@ fn named_styles_and_own_settings() {
         // DIMTMOVE and the first head; the second is the style's closed one.
         assert_eq!(codes(1), [279, 343]);
         assert!(back[1].base().text_user_positioned);
-        // Level text (DIMTIH, DIMTOH, DIMTAD), and degrees, minutes and seconds.
-        assert_eq!(codes(2), [73, 74, 77, 79, 179, 275]);
+        // Level text (DIMTIH, DIMTOH, DIMTAD), degrees, minutes and seconds, and its text kept
+        // midway (DIMTIX).
+        assert_eq!(codes(2), [73, 74, 77, 79, 174, 179, 275]);
     }
 }
 
@@ -767,5 +771,99 @@ fn a_file_in_inches_has_its_lines_in_inches() {
         assert!(near(h.dim_fixed_ext_line_length, 1.0));
         assert_eq!((s.dimtad, h.dim_text_above), (4, 4));
         assert_eq!((h.dim_line_weight, h.dim_ext_line_weight), (50, 50));
+    }
+}
+
+/// Only an angle's text is kept where CAD would move it for want of room, and only if it is
+/// midway: a straight dimension's Drift moves itself.
+#[test]
+fn an_angles_text_stays_midway() {
+    let of = |k: usize, place| Dimension {
+        place,
+        ..dimension(kinds()[k].0)
+    };
+    let dims = vec![
+        of(0, TextPlace::Middle),
+        of(5, TextPlace::Middle),
+        of(5, TextPlace::Moved),
+    ];
+    let d = drawing(DraftStyle::default(), Units::default(), dims);
+    for doc in both(&d, DxfUnits::MM) {
+        let kept = dimensions(&doc)
+            .iter()
+            .map(|d| own(d).contains(&(174, XDataValue::Integer16(1))))
+            .collect::<Vec<_>>();
+        assert_eq!(kept, [false, true, false]);
+        assert!(!doc.dim_styles.get("Drift").unwrap().dimtix);
+    }
+}
+
+/// Heads of three or four corners are SOLIDs in a dimension's block, their corners as a SOLID
+/// has them, in the order they are drawn; other fills, and those of no dimension, are hatches.
+#[test]
+fn heads_are_solids() {
+    let dims = vec![dimension(kinds()[0].0)];
+    let mut d = drawing(DraftStyle::default(), Units::default(), dims);
+    let fill = |ring: Vec<DVec2>| {
+        let mut one = Drawing::new(v(1.0, 1.0));
+        let triangles = (2..ring.len())
+            .map(|k| [ring[0], ring[k - 1], ring[k]])
+            .collect();
+        let prim = Prim::Fill {
+            rings: vec![ring],
+            triangles,
+            mask: false,
+        };
+        one.push(LAYER, Pen::new(0.18), prim);
+        one.items.pop().unwrap()
+    };
+    let head = vec![v(0.0, 0.0), v(3.0, 1.0), v(3.0, -1.0)];
+    let square = vec![v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0)];
+    let dart = vec![v(0.0, 0.0), v(3.0, 1.0), v(2.0, 0.0), v(3.0, -1.0)];
+    let dot = (0..12).map(|k| DVec2::from_angle(f64::from(k) * FRAC_PI_2 / 3.0));
+    let at = d.dims.list[0].items.end;
+    let heads = [head.clone(), square, dart, dot.collect()].map(fill);
+    d.items.splice(at..at, heads);
+    d.dims.list[0].items.end += 4;
+    d.items.push(fill(head));
+    for doc in both(&d, DxfUnits::MM) {
+        let block = doc.block_records.iter();
+        let block = block
+            .filter(|b| b.name.starts_with("*D"))
+            .map(|b| b.handle)
+            .collect::<Vec<_>>();
+        assert_eq!(block.len(), 1);
+        let (inside, outside): (Vec<_>, Vec<_>) = doc
+            .entities()
+            .partition(|e| block.contains(&e.common().owner_handle));
+        let kinds: Vec<_> = inside
+            .iter()
+            .map(|e| match e {
+                EntityType::Solid(s) => {
+                    let c = [
+                        s.first_corner,
+                        s.second_corner,
+                        s.third_corner,
+                        s.fourth_corner,
+                    ];
+                    format!("{:?}", c.map(|c| (c.x as i32, c.y as i32)))
+                }
+                EntityType::Hatch(_) => "hatch".to_owned(),
+                _ => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "other",
+                "other",
+                "[(0, 0), (3, 1), (3, -1), (3, -1)]",
+                "[(0, 0), (1, 0), (0, 1), (1, 1)]",
+                "hatch",
+                "hatch",
+            ]
+        );
+        assert!(outside.iter().any(|e| matches!(e, EntityType::Hatch(_))));
+        assert!(!outside.iter().any(|e| matches!(e, EntityType::Solid(_))));
     }
 }

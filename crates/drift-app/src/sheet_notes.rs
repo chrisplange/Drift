@@ -158,8 +158,9 @@ pub fn model_annotation_at(
 fn dimension_segments(d: &DimLayout) -> Vec<[Pos2; 2]> {
     use crate::annotations::DimShape;
     match &d.shape {
-        DimShape::Linear { p, d: line, .. } => {
-            vec![[line[0], line[1]], [p[0], line[0]], [p[1], line[1]]]
+        DimShape::Linear { d: line, .. } => {
+            let ext = (0..2).filter_map(|i| d.shape.extension_line(i));
+            std::iter::once(*line).chain(ext).collect()
         }
         DimShape::Radius { tip, from, .. } => vec![[*tip, *from], [*from, d.text_pos]],
         DimShape::Diameter { ends } => vec![[ends[0], ends[1]]],

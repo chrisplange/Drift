@@ -168,6 +168,11 @@ fn every_kind_of_sheet_annotation_round_trips() {
                 String::new()
             },
             tolerance: tolerances[i % tolerances.len()].clone(),
+            above: if i == 2 {
+                "CLEAR".into()
+            } else {
+                String::new()
+            },
             below: if i == 1 {
                 "TO FACE".into()
             } else {
@@ -178,7 +183,8 @@ fn every_kind_of_sheet_annotation_round_trips() {
         let look = StyleOverride {
             text_height: (i % 2 == 0).then_some(2.5),
             arrow: (i % 3 == 0).then_some(ArrowStyle::Tick),
-            aligned_text: (i == 4).then_some(false),
+            text_at: (i == 4).then_some(drift_core::DimTextAt::Horizontal),
+            line_weight: (i == 2).then_some(drift_core::LineWeight(35)),
             color: (i == 5).then_some(Some(drift_core::Rgb([200, 0, 0]))),
             ..StyleOverride::default()
         };
@@ -3489,4 +3495,80 @@ fn things_a_view_hides_that_are_gone_are_dropped() {
     assert!(doc.view(view).unwrap().hidden_things.contains(&things[0]));
     let (back, _, _) = load_with_notes(&save(&doc, &Metadata::default())).unwrap();
     assert!(!back.view(view).unwrap().hidden_things.contains(&things[0]));
+}
+
+/// How a dimension is drawn (54.8): on it, in a named style and in the drawing's, and text over
+/// its line. What an older build set, and what no dimension can have, win over it.
+#[test]
+fn a_dimensions_graphics_round_trip() {
+    use drift_core::{AnnotationRef, DimTextAt, ExtensionLines, LineWeight, NamedStyle};
+    let mut doc = Document::new();
+    let [a, b] = [V(0.0, 0.0), V(1000.0, 0.0)].map(|p| doc.add_point(p));
+    let c = Constraint::Distance {
+        a,
+        b,
+        value: 1000.0,
+    };
+    let id = doc.add_constraint(c).unwrap();
+    let dim = AnnotationRef::Dimension(id);
+    let bare = save(&doc, &Metadata::default());
+    for field in ["text_at", "line_weight", "extension", "text_mask", "above"] {
+        assert!(!bare.contains(&format!("\"{field}")), "{field}");
+    }
+    let look = StyleOverride {
+        text_at: Some(DimTextAt::Below),
+        line_weight: Some(LineWeight(35)),
+        extensions: Some(ExtensionLines::Start),
+        extension_length: Some(8.0),
+        text_mask: Some(false),
+        ..Default::default()
+    };
+    doc.add_named_style(NamedStyle {
+        name: "Site".into(),
+        look,
+        note: None,
+    })
+    .unwrap();
+    doc.set_style_override(dim, look);
+    let note = DimNote {
+        above: "CLEAR OPENING".into(),
+        ..Default::default()
+    };
+    doc.set_dim_note(id, Some(note));
+    for at in DimTextAt::ALL {
+        doc.set_draft_style(drift_core::DraftStyle {
+            text_at: at,
+            line_weight: LineWeight(50),
+            extensions: ExtensionLines::None,
+            extension_length: 6.0,
+            text_mask: false,
+            ..doc.draft_style()
+        });
+        let saved = save(&doc, &Metadata::default());
+        let (back, _) = load(&saved).unwrap();
+        assert_eq!(back, doc, "{at:?}");
+        assert_eq!(save(&back, &Metadata::default()), saved);
+    }
+    let saved = save(&doc, &Metadata::default());
+    let set = r#""aligned_text":true,"text_at":"below","line_weight":0.35,"extensions":"start","extension_length":8.0,"text_mask":false"#;
+    assert_eq!(saved.matches(set).count(), 2, "{saved}");
+    let own = |text: &str| {
+        let odd = saved.replace(set, text);
+        load(&odd).unwrap().0.style_override(dim)
+    };
+    // Set level by a build that knows no more than that; or a word this one doesn't know.
+    let at = |text: &str| own(text).text_at;
+    let level = Some(DimTextAt::Horizontal);
+    assert_eq!(at(r#""aligned_text":false,"text_at":"below""#), level);
+    assert_eq!(
+        at(r#""aligned_text":true,"text_at":"in_line""#),
+        Some(DimTextAt::Above)
+    );
+    assert_eq!(
+        at(r#""aligned_text":true,"text_at":"beyond""#),
+        Some(DimTextAt::Above)
+    );
+    assert_eq!(at(r#""text_at":"below""#), None);
+    let odd = own(r#""line_weight":-1.0,"extensions":"all","extension_length":1e9"#);
+    assert_eq!(odd, StyleOverride::default());
 }

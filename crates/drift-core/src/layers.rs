@@ -43,6 +43,8 @@ pub struct LineWeight(pub u16);
 
 impl LineWeight {
     pub const HAIRLINE: LineWeight = LineWeight(0);
+    /// What dimensions and notes print at, unless set otherwise.
+    pub const DIMENSION: LineWeight = LineWeight(18);
     /// The ISO 128 series, plus the hairline.
     pub const ISO: [LineWeight; 10] = [
         LineWeight(0),

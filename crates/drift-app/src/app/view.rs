@@ -798,18 +798,18 @@ impl DriftApp {
                 .iter()
                 .find(|d| d.id == Some(id))
                 .and_then(|d| match &d.shape {
-                    annotations::DimShape::Linear { d: line, .. } => Some((*line, d.style.text)),
+                    annotations::DimShape::Linear { d: line, .. } => Some((*line, d.snap_band())),
                     _ => None,
                 })
                 .filter(|_| !on_line);
-            if let (Some((line, text)), Some(at)) = (line, at) {
+            if let (Some((line, band)), Some(at)) = (line, at) {
                 let space = self.anno_space(map);
                 let ok = self.guarded("while moving the dimension's label", |app| {
                     let label = map.to_screen(at - grab);
                     let u = (line[1] - line[0]).normalized();
                     let across = (label - line[0]).dot(u.rot90());
                     let doc = &mut app.drawing.editor.doc;
-                    if across.abs() <= annotations::label_snap_band(text) {
+                    if across.abs() <= band {
                         // On the line: slid along it, the line where it is.
                         let foot = line[0] + u * (label - line[0]).dot(u);
                         if let Some(c) = doc.constraint(id).copied()
@@ -2744,6 +2744,11 @@ impl DriftApp {
     ) {
         let colors = AnnotationColors::new(dark);
         let space = self.anno_space(map);
+        let thin = annotations::LinesPen {
+            inner: painter,
+            lines: annotations::Lines::Thin,
+        };
+        let pen: &dyn annotations::Pen = if self.thin_lines { &thin } else { painter };
         let dim_colors =
             AnnotationColors::drafting(dark, self.drawing.editor.doc.draft_style().color);
         // A dimension with a colour of its own is drawn in it.
@@ -2791,7 +2796,7 @@ impl DriftApp {
                 let own = colors_of(id);
                 let faded = own.faded();
                 let look = if shown.canvas { &own } else { &faded };
-                space.paint_dimension(painter, dim, state(id), look);
+                space.paint_dimension(pen, dim, state(id), look);
                 if self.drawing.selected_constraint == Some(id)
                     && self.tool.kind() == ToolKind::Select
                 {
@@ -2828,7 +2833,7 @@ impl DriftApp {
             if let Some(dim) =
                 space.layout_dimension(painter, &self.drawing.editor.doc, None, &c, Some(offset))
             {
-                space.paint_dimension(painter, &dim, AnnotationState::Preview, &colors);
+                space.paint_dimension(pen, &dim, AnnotationState::Preview, &colors);
             }
         }
         // Relation badges are quiet at rest, and at full strength on the picked geometry or

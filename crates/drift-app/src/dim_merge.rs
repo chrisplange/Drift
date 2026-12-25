@@ -141,7 +141,7 @@ pub fn lined_up<K: PartialEq>(
         left.sort_by_key(|l| l.index);
         while let Some(first) = left.first().copied() {
             let (group, rest): (Vec<&Line>, Vec<&Line>) = left.into_iter().partition(|l| {
-                dims[l.index].style == dims[first.index].style
+                dims[l.index].style.in_chain() == dims[first.index].style.in_chain()
                     && key(l.index, &dims[l.index]) == key(first.index, &dims[first.index])
             });
             left = rest;
@@ -318,6 +318,29 @@ fn plan_group(dims: &[DimLayout], members: &[usize], u: Vec2, n: Vec2) -> Vec<Ch
             reach = b;
             reach_by = Some(m);
         }
+    }
+    // What is under a label that sits on the line is that dimension's own: it stops there, and
+    // no neighbour's runs through its text.
+    for (m, &i) in members.iter().enumerate() {
+        let Some(label) = dims[i].on_line_box() else {
+            continue;
+        };
+        let (at, far) = (along(label.center), label.half.x + label.half.y);
+        let line = [at - far, at + far].map(|t| origin[m] + u * t);
+        let Some((a, b)) = label.over(line[0], line[1]) else {
+            continue;
+        };
+        let (from, to) = (at - far + a * 2.0 * far, at - far + b * 2.0 * far);
+        let mut under = Vec::new();
+        for (_, theirs) in pieces.iter_mut().enumerate().filter(|(k, _)| *k != m) {
+            let rest = |&(a, b): &(f32, f32)| (a.max(from), b.min(to));
+            under.extend(theirs.iter().map(rest).filter(|(a, b)| b - a > 1e-3));
+            *theirs = theirs
+                .iter()
+                .flat_map(|p| subtract(*p, &[(from, to)]))
+                .collect();
+        }
+        pieces[m].extend(under);
     }
     // Into the heads at their ends, as a lone dimension's line is, and out of every open one
     // (a neighbour's line may run on through it).
@@ -719,5 +742,47 @@ mod tests {
         assert_eq!(at.len(), 1);
         let low = at[0].iter().map(|p| p.y).fold(f32::MIN, f32::max);
         assert!(low > 75.0, "reaches down toward the lower point: {at:?}");
+    }
+
+    #[test]
+    fn a_hidden_end_or_text_below_keeps_the_chain_and_a_weight_of_its_own_does_not() {
+        use drift_core::{DimTextAt, ExtensionLines, LineWeight};
+        let two = |f: &dyn Fn(&mut DimLayout)| {
+            let mut dims = vec![dim(0.0, 200.0, 100.0), dim(200.0, 400.0, 300.0)];
+            f(&mut dims[1]);
+            merge_lined_up(&mut dims, |_, _| ());
+            dims.iter().filter(|d| d.chain.is_some()).count()
+        };
+        assert_eq!(two(&|_| {}), 2);
+        assert_eq!(two(&|d| d.style.text_at = DimTextAt::Below), 2);
+        assert_eq!(two(&|d| d.style.extensions = ExtensionLines::End), 2);
+        assert_eq!(two(&|d| d.style.weight = LineWeight(50)), 0);
+    }
+
+    #[test]
+    fn no_neighbours_line_runs_through_a_value_pushed_onto_it() {
+        use drift_core::DimTextAt;
+        // The narrow one's value is over its neighbour's line, and neither fills behind it.
+        let mut dims = vec![dim(0.0, 200.0, 40.0), dim(200.0, 215.0, 150.0)];
+        for d in &mut dims {
+            d.label.before = "15".into();
+            d.style.text_at = DimTextAt::InLine;
+            d.style.mask = false;
+        }
+        merge_lined_up(&mut dims, |_, _| ());
+        let rec = paint(&dims);
+        let mut level = 0;
+        for r in &rec {
+            let Recorded::Line(p, _) = r else { continue };
+            if p[0].y.abs() < 0.01 && p[p.len() - 1].y.abs() < 0.01 {
+                level += 1;
+                for d in &dims {
+                    let (a, b) = (p[0].x.min(p[1].x), p[0].x.max(p[1].x));
+                    let x = d.text_pos.x;
+                    assert!(b < x - 5.0 || a > x + 5.0, "{a}..{b} through {x}");
+                }
+            }
+        }
+        assert!(level >= 3, "{rec:?}");
     }
 }

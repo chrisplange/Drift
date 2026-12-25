@@ -305,6 +305,30 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             assert!(things.is_none_or(|(h, l)| h.is_empty() && l.is_empty()));
         }
+        // (54.8) How the drawing's dimensions are drawn, and text over one's line.
+        let style = doc.draft_style();
+        let graphics = drift_core::StyleOverride {
+            text_at: Some(style.text_at),
+            line_weight: Some(style.line_weight),
+            extensions: Some(style.extensions),
+            extension_length: Some(style.extension_length),
+            text_mask: Some(style.text_mask),
+            ..Default::default()
+        };
+        let over = |c: &drift_core::DimNote| c.above == "CLEAR OPENING";
+        let over = doc
+            .constraints()
+            .filter_map(|(id, _)| doc.dim_note(id))
+            .filter(|n| over(n))
+            .count();
+        if (version, addition) >= (54, 8) {
+            assert_eq!(graphics, fixture_drafting(), "{}", at("dimensions' lines"));
+            assert_eq!(over, 1, "{}", at("text over a dimension's line"));
+        } else if version >= 1 {
+            let plain = drift_core::DraftStyle::default();
+            assert_eq!(style.line_weight, plain.line_weight);
+            assert!(style.text_at != drift_core::DimTextAt::Below && over == 0);
+        }
         // (54.7) Rooms.
         let rooms: Vec<_> = doc.rooms().map(|(_, r)| r.clone()).collect();
         let want = if (version, addition) >= (54, 7) {
@@ -382,7 +406,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .collect();
         if version >= 54 {
             let styles: Vec<_> = named.iter().map(|(_, s)| s.clone()).collect();
-            assert_eq!(styles, fixture_named_styles(), "{}", at("named styles"));
+            // (54.8: and one with all there is of a dimension's graphics.)
+            let mut want = fixture_named_styles().to_vec();
+            want.extend(((version, addition) >= (54, 8)).then(fixture_graphics));
+            assert_eq!(styles, want, "{}", at("named styles"));
             let look = first_sheet_dimension(&doc).1.look();
             assert_eq!(look.named, Some(named[0].0), "{}", at("a followed style"));
             assert_eq!(
@@ -2176,7 +2203,46 @@ fn fixture_drawing() -> Document {
     doc.add_sheet_annotation(id, tag).unwrap();
     let areas = drift_core::SheetAnnotation::Table(fixture_areas());
     doc.add_sheet_annotation(id, areas).unwrap();
+    // (54.8) How dimensions are drawn: the drawing's own, and a style's; and text over the
+    // line of the first.
+    let look = fixture_drafting();
+    let style = look.apply(&doc.draft_style());
+    doc.set_draft_style(style);
+    doc.add_named_style(fixture_graphics()).unwrap();
+    let is = |c: &drift_core::Constraint| c.is_dimension();
+    let first = doc.constraints().find(|(_, c)| is(c)).unwrap().0;
+    let mut note = doc.dim_note(first).cloned().unwrap_or_default();
+    note.above = "CLEAR OPENING".into();
+    doc.set_dim_note(first, Some(note));
     doc
+}
+
+/// How the drawing's dimensions are drawn (54.8).
+fn fixture_drafting() -> drift_core::StyleOverride {
+    drift_core::StyleOverride {
+        text_at: Some(drift_core::DimTextAt::Below),
+        line_weight: Some(LineWeight(25)),
+        extensions: Some(drift_core::ExtensionLines::End),
+        extension_length: Some(6.0),
+        text_mask: Some(false),
+        ..Default::default()
+    }
+}
+
+/// A named style with them all, set otherwise (54.8).
+fn fixture_graphics() -> drift_core::NamedStyle {
+    drift_core::NamedStyle {
+        name: "Site sizes".into(),
+        look: drift_core::StyleOverride {
+            text_at: Some(drift_core::DimTextAt::InLine),
+            line_weight: Some(LineWeight(35)),
+            extensions: Some(drift_core::ExtensionLines::Start),
+            extension_length: Some(0.0),
+            text_mask: Some(true),
+            ..Default::default()
+        },
+        note: None,
+    }
 }
 
 /// Two rooms (54.7): one by walls, and one with no number by drawn lines too.

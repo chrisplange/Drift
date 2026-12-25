@@ -61,10 +61,10 @@ pub use document::{
 };
 pub use drafting::{
     Anchor, AngleFormat, Annotation, AnnotationId, AnnotationRef, Arm, ArrowStyle, Attach, DimNote,
-    DraftStyle, Fill, FillId, FillKind, FillStyle, GRID_SHIFT_MAX, Hatch, LabelSpot, LastShape,
-    Leader, LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS, MOST_DECIMALS, MarkSet, MarkStyle,
-    NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, SPOT_REACH, Shown, SlopeFormat, SpotKind,
-    SpotValue, Standard, StyleOverride, Tolerance,
+    DimTextAt, DraftStyle, ExtensionLines, Fill, FillId, FillKind, FillStyle, GRID_SHIFT_MAX,
+    Hatch, LabelSpot, LastShape, Leader, LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS,
+    MOST_DECIMALS, MarkSet, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, SPOT_REACH,
+    Shown, SlopeFormat, SpotKind, SpotValue, Standard, StyleOverride, Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};

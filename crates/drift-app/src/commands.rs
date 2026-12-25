@@ -969,7 +969,10 @@ pub(crate) const RAIL: &[RailGroup] = {
                     head: tool(T::Wall),
                     more: &[K::WallsFromCurves, K::WallsFromLines],
                 },
-                Slot::one(tool(T::Opening)),
+                Slot {
+                    head: tool(T::Opening),
+                    more: &[tool(T::Room)],
+                },
                 Slot::one(tool(T::Block)),
             ],
         },
@@ -2423,6 +2426,16 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .words("table count quantities furniture schedule"),
         Spec::new(
+            "sheet.area_schedule",
+            C::Draw,
+            K::SheetTable(TableSource::Areas),
+            "Area schedule",
+            "The drawing's rooms with their numbers and areas, and the total, on this sheet's \
+             paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table room schedule floor area total"),
+        Spec::new(
             "sheet.table",
             C::Draw,
             K::SheetTable(TableSource::Typed),
@@ -2457,6 +2470,9 @@ fn table() -> Vec<Spec> {
             .keys(const { &[shift(Key::O)] })
             .aliases(&["DOOR", "DR", "WINDOW", "WN", "OPENING"])
             .words("door window opening wall swing"),
+        tool("build.room", C::Build, ToolKind::Room)
+            .aliases(&["ROOM", "RM"])
+            .words("space zone area name number tag label"),
         tool("build.block", C::Build, ToolKind::Block)
             .keys(const { &[plain(Key::I)] })
             .aliases(&["INSERT", "I"]),
@@ -2811,7 +2827,18 @@ fn table() -> Vec<Spec> {
         )
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
-        .words("area hatch room label"),
+        .words("area hatch label"),
+        Spec::new(
+            "annotate.tag_all_rooms",
+            C::Annotate,
+            K::TagAll(TagKind::Rooms),
+            "Tag all rooms",
+            "A tag with its number, name and area for each room the picked view shows that has \
+             none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("area space label"),
         Spec::new(
             "annotate.chain_eq",
             C::Annotate,

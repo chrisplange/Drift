@@ -100,9 +100,9 @@ impl Edge {
     }
 
     /// Twice the signed area this edge contributes to a loop (shoelace plus the circular
-    /// segment between chord and arc).
-    fn area2(&self) -> f64 {
-        let (p, q) = (self.start(), self.end());
+    /// segment between chord and arc), with `o` as the origin.
+    fn area2(&self, o: DVec2) -> f64 {
+        let (p, q) = (self.start() - o, self.end() - o);
         let chord = p.perp_dot(q);
         match *self {
             Edge::Line { .. } => chord,
@@ -212,7 +212,9 @@ impl Loop {
 
     /// Signed area: positive counter-clockwise.
     pub fn signed_area(&self) -> f64 {
-        self.edges.iter().map(Edge::area2).sum::<f64>() / 2.0
+        // (About its own start: far off, the products of whole coordinates lose what it covers.)
+        let o = self.edges.first().map_or(DVec2::ZERO, Edge::start);
+        self.edges.iter().map(|e| e.area2(o)).sum::<f64>() / 2.0
     }
 
     pub fn length(&self) -> f64 {

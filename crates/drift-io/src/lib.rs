@@ -82,6 +82,7 @@ pub mod pdf_import;
 mod pdf_text;
 mod preds;
 pub mod profiles;
+mod rooms;
 mod sheets;
 // What the CAD writers share: layer naming, line types, text escaping.
 mod links;
@@ -208,7 +209,8 @@ pub const EXTENSION: &str = "drift";
 /// of the drawing's own (`sheet_fields`) and a sheet's values of them and its group (`set`); 54.3 view templates
 /// (`view_templates`) and the one a view follows (`template`); 54.4 what marks say and where they
 /// are drawn (`port`, `coarsest`, `note`, `bubble`) and the view a sheet note reads (`reads`); 54.6
-/// what a view hides and has look its own way, thing by thing (`hidden_things`, `thing_looks`).
+/// what a view hides and has look its own way, thing by thing (`hidden_things`, `thing_looks`);
+/// 54.7 rooms (`rooms`), which a leader's `host` can be.
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1139,6 +1141,9 @@ struct FileRecord {
     /// The drawing's view templates (54.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     view_templates: Vec<sheets::ViewTemplateRecord>,
+    /// The drawing's rooms (54.7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rooms: Vec<rooms::RoomRecord>,
     /// Imported hatch patterns, as `.pat` text.
     #[serde(default)]
     patterns: Option<String>,
@@ -1551,6 +1556,9 @@ struct FileOut<'a> {
     /// The drawing's view templates (54.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     view_templates: Vec<sheets::ViewTemplateRecord>,
+    /// The drawing's rooms (54.7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rooms: Vec<rooms::RoomRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     styles: Vec<drafting::StyleRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1780,6 +1788,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .iter()
             .map(sheets::view_template_record)
             .collect(),
+        rooms: doc.rooms().map(rooms::room_record).collect(),
         styles: doc
             .style_overrides()
             .map(|(r, s)| drafting::override_record(r, &s))
@@ -2080,6 +2089,13 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
             return Err(LoadError::DuplicateId(id.to_string()));
         }
         doc.insert_view_template(id, template);
+    }
+    for r in file.rooms {
+        let (id, room) = rooms::parse_room(r)?;
+        if doc.room(id).is_some() {
+            return Err(LoadError::DuplicateId(id.to_string()));
+        }
+        doc.insert_room(id, room);
     }
     let mut views = read_views(&mut doc, &mut said, file.views, only_in)?;
     // (Before the sheets, whose rows are checked against it.)

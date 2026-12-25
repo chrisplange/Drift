@@ -94,7 +94,14 @@ impl DriftApp {
             .collect();
         // The areas of all there are, for the tags to be as big as what they will say.
         let shapes = ed.fill_shapes();
-        let areas = std::rc::Rc::new(shapes.iter().map(|(f, s)| (*f, s.region.area)).collect());
+        let fills = shapes
+            .iter()
+            .map(|(f, s)| (TagHost::Fill(*f), s.region.area));
+        let rooms = ed.room_shapes();
+        let rooms = rooms
+            .iter()
+            .filter_map(|(r, s)| Some((TagHost::Room(*r), s.own()?)));
+        let areas = std::rc::Rc::new(fills.chain(rooms).collect());
         let size = |doc: &drift_core::Document, s: &drift_core::Sheet, a: &SheetAnnotation| {
             let on = SheetFields::at(doc, s, sheet).with_areas(std::rc::Rc::clone(&areas));
             let id = drift_core::SheetAnnotationId(0);
@@ -153,6 +160,9 @@ impl DriftApp {
             TagHost::Wall(_) => "Wall".to_owned(),
             TagHost::Copy(i) => doc.block(doc.instance(i)?.block)?.name.clone(),
             TagHost::Fill(_) => "Fill".to_owned(),
+            TagHost::Room(r) => format!("Room {}", doc.room(r)?.title())
+                .trim_end()
+                .to_owned(),
         })
     }
 }

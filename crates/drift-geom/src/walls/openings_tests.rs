@@ -434,10 +434,6 @@ fn a_poche_without_one_of_its_walls_is_the_others() {
             let each = 200.0 * (1500.0 - thick / 2.0);
             near(&sides, &[0], &[each, each]);
         }
-        // (That far off, walls in a ring come out with no inside to begin with.)
-        if off != DVec2::ZERO {
-            continue;
-        }
         // A ring with a side gone is one bent wall, not a frame.
         let c = [
             v(0.0, 0.0),

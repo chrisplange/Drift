@@ -30,6 +30,7 @@ pub mod openings;
 pub mod params;
 pub mod paths;
 pub mod polygon;
+pub mod rooms;
 pub mod rules;
 pub mod shape;
 pub mod shared;
@@ -79,6 +80,7 @@ pub use openings::{
     Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, SizeSetId, Symbol, WallFace,
 };
 pub use paths::{Path, PathId};
+pub use rooms::{Room, RoomId};
 pub use rules::DrawingRules;
 pub use shape::{CanvasImage, DofState, Emphasis, FillMesh, LineKind, Shape, SketchItem};
 pub use shared::Shared;

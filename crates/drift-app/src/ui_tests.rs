@@ -111,6 +111,7 @@ mod preferences;
 mod quick_bar;
 /// Which relations show their symbols: Off, Picked only, All (#337).
 mod relations_shown;
+mod rooms;
 /// The Scale command from the rail: typed factors and the pointer.
 mod scale;
 /// Picking and moving: G with a midpoint, axis locks in a drag, hidden areas.

@@ -536,6 +536,9 @@ struct Drawing {
     offset_distance_text: Option<(Vec<drift_core::OffsetId>, String)>,
     /// The picked opening's offset (0) or width (1) being typed in the Inspector.
     opening_text: Option<(drift_core::OpeningId, u8, String)>,
+    /// What is being typed into a picked room's fields, and whether its name takes the keyboard.
+    room_text: Option<app::room_ui::RoomText>,
+    room_naming: bool,
     /// The text being typed into (its edits merge into one undo step).
     text_typing: Option<drift_core::TextId>,
     /// The run of typing (or dragging) in a field that the last undo step came from.

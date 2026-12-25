@@ -62,6 +62,12 @@ impl Editor {
             && self.selected_instances.is_empty()
             && self.selected_texts.is_empty()
         {
+            if let Some(room) = self.picked_room().filter(|_| dims.is_empty()) {
+                self.doc.begin();
+                self.doc.remove_room(room);
+                self.commit("Delete");
+                self.selected_room = None;
+            }
             return;
         }
         self.doc.begin();

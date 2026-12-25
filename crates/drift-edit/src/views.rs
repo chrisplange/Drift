@@ -388,7 +388,8 @@ impl Editor {
                                 TagHost::Opening(_) => {
                                     self.opening_at(at + offset).map(TagHost::Opening)
                                 }
-                                TagHost::Wall(_) => None,
+                                // (Rooms aren't copied with a view.)
+                                TagHost::Wall(_) | TagHost::Room(_) => None,
                             };
                             // (Nothing to read there: it goes, and a tag with it.)
                             let Some(now) = now else {

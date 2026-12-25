@@ -103,7 +103,7 @@ does the last command or tool again, as in AutoCAD.
 | Shift+T | **Text** | A line of text drawn as outlines, convertible to curves |
 | H | **Fill / hatch** | Fill or hatch a closed area: click inside it |
 
-With no key (use the Draw menu or the command palette): **North arrow**, **Scale bar**, **Break line**, **Sheet index**, **Revision list**, **View list**, **Opening schedule**, **Block schedule**, **Typed table**.
+With no key (use the Draw menu or the command palette): **North arrow**, **Scale bar**, **Break line**, **Sheet index**, **Revision list**, **View list**, **Opening schedule**, **Block schedule**, **Area schedule**, **Typed table**.
 
 ## Build
 
@@ -113,7 +113,7 @@ With no key (use the Draw menu or the command palette): **North arrow**, **Scale
 | Shift+O | **Opening** | Doors, windows and openings in walls: hover a wall, click to place. Space: the way it opens; type the offset, Tab: width |
 | I | **Place block** | Place copies of a block from the Blocks tab; R turns, X mirrors |
 
-With no key (use the Build menu or the command palette): **Walls from curves**, **Walls from lines**, **Join walls**, **Unjoin walls**, **Explode walls**.
+With no key (use the Build menu or the command palette): **Walls from curves**, **Walls from lines**, **Room**, **Join walls**, **Unjoin walls**, **Explode walls**.
 
 ## Modify
 
@@ -141,7 +141,7 @@ With no key (use the Modify menu or the command palette): **Linear array**, **Ci
 | N | **Note** | Text, with a leader if you start on geometry |
 | Ctrl+D | **Measure** | Distance, angle and area between picks, shown and copied: nothing is added |
 
-With no key (use the Annotate menu or the command palette): **Level or spot**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
+With no key (use the Annotate menu or the command palette): **Level or spot**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Tag all rooms**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
 
 ## Arrange
 

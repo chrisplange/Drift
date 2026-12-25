@@ -65,12 +65,13 @@ impl TableSource {
         TableSource::BlockTypes,
     ];
     /// The ones this build fills, in the order they are offered.
-    pub const DRAWN: [TableSource; 6] = [
+    pub const DRAWN: [TableSource; 7] = [
         TableSource::Sheets,
         TableSource::Revisions,
         TableSource::Views,
         TableSource::Openings,
         TableSource::Blocks,
+        TableSource::Areas,
         TableSource::Typed,
     ];
 
@@ -160,6 +161,11 @@ impl TableSource {
                 ("block", "Block", 60.0),
                 ("type", "Type", 50.0),
                 ("count", "Count", 23.0),
+            ],
+            TableSource::Areas => &[
+                ("number", "No.", 20.0),
+                ("name", "Room", 70.0),
+                ("area", "Area", 30.0),
             ],
             _ => &[],
         }
@@ -507,11 +513,21 @@ type OpeningRow<'a> = (FamilyKind, &'a str, &'a str, [i64; 3], Option<OpeningId>
 
 impl Document {
     /// The rows the drawing gives table `t`, a cell for each of its columns (see
-    /// [`Self::table_rows`]).
+    /// [`Self::table_rows`]). (Rooms' areas aren't known here: [`Self::rows_with`].)
     pub fn rows_of(&self, t: &PaperTable) -> Vec<Vec<String>> {
+        self.rows_with(t, &|_| None)
+    }
+
+    /// [`Self::rows_of`], with what `area` gives for a room's area (mm²).
+    pub fn rows_with(
+        &self,
+        t: &PaperTable,
+        area: &dyn Fn(crate::TagHost) -> Option<f64>,
+    ) -> Vec<Vec<String>> {
         let keys: Vec<&str> = t.columns.iter().map(|c| c.key.as_str()).collect();
         match t.source {
             TableSource::Openings => self.opening_rows(t.openings, t.each, &keys),
+            TableSource::Areas => self.room_rows(&keys, area),
             source => self.table_rows(source, &keys),
         }
     }
@@ -520,8 +536,53 @@ impl Document {
     pub fn row_count_of(&self, t: &PaperTable) -> usize {
         match t.source {
             TableSource::Openings => self.opening_groups(t.openings, t.each).len(),
+            TableSource::Areas => self.rooms().len() + usize::from(self.total_row_of(t).is_some()),
             source => self.table_row_count(source),
         }
+    }
+
+    /// Which row of table `t`, of those the drawing gives it, is the total: an area schedule's
+    /// last, where it has a column for areas.
+    pub fn total_row_of(&self, t: &PaperTable) -> Option<usize> {
+        let areas = t.source == TableSource::Areas && t.columns.iter().any(|c| c.key == "area");
+        (areas && self.rooms().len() > 0).then_some(self.rooms().len())
+    }
+
+    /// An area schedule's rows: a room to each, then their total.
+    fn room_rows(
+        &self,
+        keys: &[&str],
+        area: &dyn Fn(crate::TagHost) -> Option<f64>,
+    ) -> Vec<Vec<String>> {
+        let rooms = self.rooms_in_order();
+        let areas = rooms.iter().map(|(id, _)| area(crate::TagHost::Room(*id)));
+        let areas: Vec<Option<f64>> = areas.collect();
+        let mut rows: Vec<Vec<String>> = rooms
+            .iter()
+            .zip(&areas)
+            .map(|((_, r), area)| {
+                let cell = |key: &&str| match *key {
+                    "number" => r.number.clone(),
+                    "name" => r.name.clone(),
+                    "area" => self.room_area_text(*area),
+                    _ => String::new(),
+                };
+                keys.iter().map(cell).collect()
+            })
+            .collect();
+        if !rows.is_empty() && keys.contains(&"area") {
+            let known: Vec<f64> = areas.iter().flatten().copied().collect();
+            let total = (!known.is_empty()).then(|| known.iter().sum());
+            // ("Total" goes in the first column there is room for it in.)
+            let word = keys.iter().position(|k| *k != "area");
+            let cell = |(k, key): (usize, &&str)| match *key {
+                "area" => self.room_area_text(total),
+                _ if Some(k) == word => "Total".to_owned(),
+                _ => String::new(),
+            };
+            rows.push(keys.iter().enumerate().map(cell).collect());
+        }
+        rows
     }
 
     /// The openings of a schedule, those on one row together: doors, then windows, then the
@@ -874,7 +935,7 @@ mod tests {
         doc.move_sheet(plan, 0);
         assert_eq!(rows(&doc)[0][0], "A-101");
         assert!(doc.table_rows(TableSource::Typed, &keys).is_empty());
-        assert!(doc.table_rows(TableSource::Areas, &keys).is_empty());
+        assert!(doc.table_rows(TableSource::Keynotes, &keys).is_empty());
     }
 
     #[test]
@@ -1227,5 +1288,52 @@ mod tests {
             ]
         );
         assert_eq!(doc.row_count_of(&t), 5);
+    }
+
+    #[test]
+    fn the_area_schedule_totals_the_rooms() {
+        use crate::{Room, TagHost};
+        let mut doc = Document::new();
+        let mut room = |number: &str, name: &str| {
+            doc.add_room(Room {
+                name: name.into(),
+                number: number.into(),
+                ..Default::default()
+            })
+        };
+        let hall = room("10", "Hall");
+        let store = room("", "Store");
+        let kitchen = room("2", "Kitchen");
+        let lost = room("3", "Larder");
+        let area = |h: TagHost| match h {
+            TagHost::Room(r) if r == hall => Some(12_346_000.0),
+            TagHost::Room(r) if r == store => Some(1_004_000.0),
+            TagHost::Room(r) if r == kitchen => Some(20_000_000.0),
+            _ => None,
+        };
+        let mut t = PaperTable::new(TableSource::Areas, crate::DVec2::ZERO);
+        // By number, not as text; a room with no area has a dash and adds nothing. The total is
+        // of the areas, not of what they are rounded to.
+        let rows = doc.rows_with(&t, &area);
+        let want = [
+            ["2", "Kitchen", "20 m²"],
+            ["3", "Larder", "–"],
+            ["10", "Hall", "12.35 m²"],
+            ["", "Store", "1 m²"],
+            ["Total", "", "33.35 m²"],
+        ];
+        assert_eq!(rows, want);
+        assert_eq!(doc.total_row_of(&t), Some(4));
+        assert_eq!(doc.row_count_of(&t), rows.len());
+        assert_eq!(doc.rows_of(&t)[4][2], "–", "none is known");
+        // With no areas in it there is nothing to total.
+        t.columns.retain(|c| c.key != "area");
+        assert_eq!(doc.rows_with(&t, &area).len(), 4);
+        assert_eq!((doc.row_count_of(&t), doc.total_row_of(&t)), (4, None));
+        for r in [hall, store, kitchen, lost] {
+            doc.remove_room(r);
+        }
+        let t = PaperTable::new(TableSource::Areas, crate::DVec2::ZERO);
+        assert_eq!((doc.rows_of(&t).len(), doc.row_count_of(&t)), (0, 0));
     }
 }

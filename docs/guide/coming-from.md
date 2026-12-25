@@ -24,7 +24,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 | Constraints (padlocks, EQ) | Full sketch relations and driving dimensions, as in SolidWorks (below). |
 
 What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, doors and windows
-([Walls](tutorials/14-walls.md)), with door, window and block schedules on sheets, but there are no rooms, levels or wall types.
+([Walls](tutorials/14-walls.md)), with rooms, and with door, window, block and area schedules on sheets, but there are no levels or wall types.
 
 ## From AutoCAD
 

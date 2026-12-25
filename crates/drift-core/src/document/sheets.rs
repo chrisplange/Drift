@@ -171,7 +171,7 @@ impl Document {
                             .map(Anchor::Free)
                     }),
                     TagHost::Wall(w) => self.on_centreline(w),
-                    TagHost::Copy(_) | TagHost::Fill(_) => None,
+                    TagHost::Copy(_) | TagHost::Fill(_) | TagHost::Room(_) => None,
                 };
                 match to {
                     Some(to) => l.leader.to = to,
@@ -188,7 +188,7 @@ impl Document {
 
     /// Where a leader's free spot `at` on `host` is now: the middle of an opening; where it
     /// was put on a block's copy, wherever that went; on a fill that moved from under it,
-    /// the fill's seed. `goes_by` is what it goes by ([`crate::SheetLeader::spot`]), set the
+    /// the fill's seed, and on a room, its point. `goes_by` is what it goes by ([`crate::SheetLeader::spot`]), set the
     /// first time.
     fn spot_on(&self, host: crate::TagHost, at: DVec2, goes_by: &mut Option<DVec2>) -> DVec2 {
         use crate::TagHost;
@@ -201,7 +201,11 @@ impl Document {
                 Some(i) => i.apply(*goes_by.get_or_insert_with(|| i.invert(at))),
                 None => at,
             },
-            TagHost::Fill(f) => match self.fills.get(&f).map(|f| f.seed) {
+            TagHost::Fill(_) | TagHost::Room(_) => match match host {
+                TagHost::Room(r) => self.rooms.get(&r).map(|r| r.at),
+                TagHost::Fill(f) => self.fills.get(&f).map(|f| f.seed),
+                _ => None,
+            } {
                 Some(seed) if *goes_by.get_or_insert(seed) != seed => {
                     *goes_by = Some(seed);
                     seed

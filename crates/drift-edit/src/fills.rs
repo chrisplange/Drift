@@ -1617,6 +1617,7 @@ impl Editor {
     /// following an outline is noted in [`fill_changes`](Editor::fill_changes) and the
     /// notice.
     pub(crate) fn follow_fills(&mut self) {
+        self.follow_rooms();
         if self.doc.fills().next().is_none() {
             return;
         }
@@ -2116,6 +2117,7 @@ impl Editor {
     /// or redo: what the next edit tells a hole cut open by, and a shape left alone by, is
     /// then the drawing as it is, whether or not a frame is drawn in between.
     pub(crate) fn refresh_shape_fills(&mut self) {
+        self.note_rooms();
         self.shape_holes.clear();
         let solid = self.solid_curves();
         let shapes: Vec<(FillId, PathId, Vec<EntityId>)> = self

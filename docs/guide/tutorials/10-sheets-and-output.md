@@ -614,14 +614,15 @@ from **Insert field**, which lists what that thing has:
 | A block | `{type}`, `{block}` |
 | A wall | `{thickness}` |
 | A fill or hatch | `{area}` |
+| A [room](15-openings.md#rooms) | `{room}`, `{room_number}`, `{area}` |
 
 To point a leader at a fill, **Alt**+click inside it with the Note tool, or drag a leader's end
 there.
 
 **Tag all** does it for a whole view. Right-click the view, then **Tag all**, and choose
-**Doors**, **Windows**, **Openings**, **Blocks**, **Walls** or **Fills**; beside each is how many
-have no tag yet. Doors get their mark in a circle, windows in a hexagon, blocks their type, walls
-their thickness and fills their area. Run it again after adding doors and only the new ones are
+**Doors**, **Windows**, **Openings**, **Blocks**, **Walls**, **Fills** or **Rooms**; beside each is
+how many have no tag yet. Doors get their mark in a circle, windows in a hexagon, blocks their type,
+walls their thickness, fills their area, and rooms their number, name and area. Run it again after adding doors and only the new ones are
 tagged.
 
 A tag is a note: drag it, type in it, or change its frame and size in the Inspector. It follows
@@ -725,7 +726,7 @@ you untick it.
 
 #### Tables on the paper
 
-**Table** on the sheet's rail opens a menu of six. One click puts the table's top left corner,
+**Table** on the sheet's rail opens a menu of seven. One click puts the table's top left corner,
 and the tool is put down.
 
 - **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
@@ -736,6 +737,7 @@ and the tool is put down.
   marks, sizes and how many there are. **Shows** in the Inspector lists doors or windows alone,
   and **A row for each** gives every opening its own.
 - **Block schedule:** how many copies there are of each block and type.
+- **Area schedule:** the [rooms](15-openings.md#rooms), by number, with their areas and the total.
 - **Typed table:** rows and columns of your own.
 
 All but the last follow the drawing: rename a sheet, or place a door, and its row changes. **Add row** in the

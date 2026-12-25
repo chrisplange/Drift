@@ -2131,6 +2131,7 @@ fn click_one<T: Ord>(picked: &mut BTreeSet<T>, item: T, mods: Modifiers) -> bool
 
 /// Esc with something picked: every kind of pick is let go.
 pub(super) fn clear_all_picks(ed: &mut Editor) {
+    ed.selected_room = None;
     ed.selected_texts.clear();
     ed.selected_annotation = None;
     ed.annotation_picks.clear();

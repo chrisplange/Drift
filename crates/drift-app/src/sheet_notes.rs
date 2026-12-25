@@ -468,9 +468,14 @@ impl<'a> SheetFields<'a> {
         of.or(l.host)
     }
 
+    /// The area of a fill or a room (mm²), if it was looked for ([`Self::with_areas`]).
+    pub fn area(&self, of: TagHost) -> Option<f64> {
+        self.areas.get(&of).copied()
+    }
+
     /// What the first of `leaders` on something that has field `key` reads for it.
     pub fn host_reads(&self, key: &str, leaders: &[SheetLeader]) -> Option<String> {
-        let area = |f| self.areas.get(&f).copied();
+        let area = |h| self.area(h);
         let mut hosts = leaders.iter().filter_map(|l| self.host(l));
         hosts.find_map(|h| self.doc.host_text(h, key, &area))
     }

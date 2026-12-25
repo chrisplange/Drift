@@ -688,6 +688,11 @@ impl DriftApp {
             ToolKind::Wall => self.wall_tool_bar(ui),
             ToolKind::Align => self.align_tool_bar(ui),
             ToolKind::Opening => self.opening_tool_bar(ui),
+            ToolKind::Room => {
+                let lines = &mut self.drawing.editor.room_lines;
+                crate::theme::checkbox(ui, lines, "Drawn lines bound it")
+                    .on_hover_text("Walls always do. For an open plan divided by lines.");
+            }
             ToolKind::Pen => {
                 crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs");
             }

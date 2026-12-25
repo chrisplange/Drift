@@ -305,6 +305,14 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             assert!(things.is_none_or(|(h, l)| h.is_empty() && l.is_empty()));
         }
+        // (54.7) Rooms.
+        let rooms: Vec<_> = doc.rooms().map(|(_, r)| r.clone()).collect();
+        let want = if (version, addition) >= (54, 7) {
+            fixture_rooms().to_vec()
+        } else {
+            vec![]
+        };
+        assert_eq!(rooms, want, "{}", at("rooms"));
         // (54.4) A note that reads a view, and a detail's callout that is a bubble.
         let noted = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
         let read: Vec<_> = noted().filter_map(view_read).collect();
@@ -690,6 +698,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 54.. => {
                     13 + usize::from((version, addition) >= (54, 1))
                         + usize::from((version, addition) >= (54, 4))
+                        + 2 * usize::from((version, addition) >= (54, 7))
                 }
                 53 => 12,
                 45.. => 2,
@@ -705,7 +714,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let tags: Vec<_> = own().filter(|a| a.hosts().next().is_some()).collect();
             if (version, addition) >= (54, 1) {
                 let port = doc.sheets().next().unwrap().1.viewports[0].id.unwrap();
-                assert_eq!(tags, [&fixture_tag(&doc, port)], "{}", at("the tag"));
+                // (54.7) And one on a room.
+                let room = (version, addition) >= (54, 7);
+                let want: Vec<_> = [fixture_tag(&doc, port)]
+                    .into_iter()
+                    .chain(room.then(|| fixture_room_tag(&doc, port)))
+                    .collect();
+                assert_eq!(tags, want.iter().collect::<Vec<_>>(), "{}", at("the tag"));
             } else {
                 assert!(tags.is_empty(), "{}", at("tags"));
             }
@@ -721,11 +736,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 _ => None,
             });
             let schedule: Vec<_> = schedule.skip(1).cloned().collect();
-            let want = if version >= 54 {
+            // (54.7: and one of the rooms' areas.)
+            let mut want = if version >= 54 {
                 vec![fixture_schedule()]
             } else {
                 vec![]
             };
+            want.extend(((version, addition) >= (54, 7)).then(fixture_areas));
             assert_eq!(schedule, want, "{}", at("the schedule"));
             let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
             assert!(!listed[0], "{}", at("listed"));
@@ -762,7 +779,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             // (All there was before the tag of 54.1 and the note of 54.4, which came after.)
             let order = sheet.drawing_order().into_iter().rev();
             let mut order = order.filter_map(|id| sheet.annotations.get(&id));
-            let top = order.find(|a| a.hosts().next().is_none() && view_read(a).is_none());
+            // (And before the areas of 54.7.)
+            let areas = |a: &drift_core::SheetAnnotation| match a {
+                drift_core::SheetAnnotation::Table(t) => t.source == drift_core::TableSource::Areas,
+                _ => false,
+            };
+            let later = |a: &drift_core::SheetAnnotation| {
+                a.hosts().next().is_some() || view_read(a).is_some() || areas(a)
+            };
+            let top = order.find(|a| !later(a));
             assert!(
                 matches!(
                     top,
@@ -2143,7 +2168,50 @@ fn fixture_drawing() -> Document {
     let mut view = doc.view(plan).unwrap().clone();
     (view.hidden_things, view.thing_looks) = fixture_things(&doc);
     doc.set_view(plan, view);
+    // (54.7) Rooms, with a tag on the first and a schedule of their areas.
+    for room in fixture_rooms() {
+        doc.add_room(room);
+    }
+    let tag = fixture_room_tag(&doc, port);
+    doc.add_sheet_annotation(id, tag).unwrap();
+    let areas = drift_core::SheetAnnotation::Table(fixture_areas());
+    doc.add_sheet_annotation(id, areas).unwrap();
     doc
+}
+
+/// Two rooms (54.7): one by walls, and one with no number by drawn lines too.
+fn fixture_rooms() -> [drift_core::Room; 2] {
+    let room = |name: &str, number: &str, at, lines| drift_core::Room {
+        name: name.into(),
+        number: number.into(),
+        at,
+        lines,
+    };
+    [
+        room("Kitchen", "1.04", DVec2::new(1000.0, 1000.0), false),
+        room("Dining", "", DVec2::new(2500.0, 1000.0), true),
+    ]
+}
+
+/// A tag on the first room (54.7).
+fn fixture_room_tag(doc: &Document, port: drift_core::PortId) -> drift_core::SheetAnnotation {
+    let (id, room) = doc.rooms().next().unwrap();
+    let text = "{room_number} {room}\n{area}";
+    let mut a = drift_core::SheetAnnotation::note(text, DVec2::new(240.0, 240.0));
+    if let drift_core::SheetAnnotation::Note { leaders, .. } = &mut a {
+        leaders.push(drift_core::SheetLeader {
+            host: Some(drift_core::TagHost::Room(id)),
+            spot: Some(room.at),
+            ..drift_core::SheetLeader::through(port, drift_core::Anchor::Free(room.at))
+        });
+    }
+    a
+}
+
+/// A schedule of the rooms' areas (54.7).
+fn fixture_areas() -> drift_core::PaperTable {
+    let source = drift_core::TableSource::Areas;
+    drift_core::PaperTable::new(source, DVec2::new(300.0, 45.0))
 }
 
 /// What the plan hides, and has look its own way (54.6): a text and a mark, and a line.

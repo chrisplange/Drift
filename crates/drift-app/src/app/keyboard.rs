@@ -257,6 +257,7 @@ impl DriftApp {
                 || self.drawing.editor.selected_annotation.take().is_some()
                 || self.drawing.view.view_set.take().is_some()
                 || self.drawing.picked_view.take().is_some()
+                || self.drawing.editor.selected_room.take().is_some()
             {
                 // First Esc just clears a picked relation, dimension, annotation or view.
             } else if !self.tool_cancel() {
@@ -678,6 +679,8 @@ impl DriftApp {
             self.remove_leader(id, k);
             return;
         }
+        // (Only one that is all there is picked.)
+        self.drawing.editor.selected_room = self.picked_room();
         if self.drawing.editor.selection.is_empty()
             && self.drawing.selected_constraint.is_none()
             && let Some(view) = self.drawing.picked_view

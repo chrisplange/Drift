@@ -664,7 +664,7 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 6);
+    assert_eq!(seen, 5);
 }
 
 #[test]

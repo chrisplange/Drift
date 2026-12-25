@@ -1,7 +1,7 @@
 //! A sheet note's leaders on the sheet canvas: grips to re-attach and shape them, a "+" to add
 //! one, and picking one to delete it. The grips are the model notes' ([`LeaderGrip`]).
 
-use drift_core::{DVec2, LeaderShape, PlacedView, Shape, Sheet, SheetAnnotation};
+use drift_core::{Anchor, DVec2, LeaderShape, PlacedView, Shape, Sheet, SheetAnnotation, TagHost};
 use drift_core::{SheetAnnotationId, SheetId};
 use drift_edit::sheet_leaders::{SheetSpot, stand_in_ports, with_leader, without_leader};
 use eframe::egui::{self, PointerButton};
@@ -163,8 +163,20 @@ impl DriftApp {
         let s = stand_in_ports(ed.doc.sheet(sheet)?);
         let map = self.paper_map(rect);
         let paper = map.to_world(pos);
-        let aimed = |k| {
-            let spot = ed.sheet_spot(&s, paper, self.sheet_reach(), !alt);
+        let aimed = |k: Option<usize>| {
+            let mut spot = ed.sheet_spot(&s, paper, self.sheet_reach(), !alt);
+            if let (Some(_), Anchor::Free(p), None) = (spot.viewport, spot.to, spot.shape)
+                && let SheetAnnotation::Note { text, leaders, .. } = was
+            {
+                let on = k.and_then(|k| leaders.get(k)?.host);
+                let on = matches!(on, Some(TagHost::Room(_)));
+                let room = ed.room_for_leader(p, text, on).map(TagHost::Room);
+                // (A fill in a room that a note reads the name of doesn't have one.)
+                let named = |t: &str| t == "room" || t == "room_number";
+                if spot.host.is_none() || drift_core::title_template::tokens(text).any(named) {
+                    spot.host = room.or(spot.host);
+                }
+            }
             Regripped {
                 note: with_leader(was, k, &spot, &s),
                 sheet: s.clone(),

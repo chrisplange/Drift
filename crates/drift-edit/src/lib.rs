@@ -69,6 +69,7 @@ mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
 pub mod prefs;
+pub mod rooms;
 pub mod sandbox;
 pub mod sheet_annotations;
 pub mod sheet_copies;

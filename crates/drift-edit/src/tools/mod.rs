@@ -59,6 +59,7 @@ mod polygon;
 mod rectangle;
 #[cfg(test)]
 mod relation_motion_tests;
+mod room;
 mod rotate;
 mod scale;
 #[cfg(test)]
@@ -95,6 +96,7 @@ pub use self::{
     pen::PenTool,
     place_block::BlockTool,
     polygon::PolygonTool,
+    room::RoomTool,
     slot::{SlotMode, SlotTool},
     text::TextTool,
     underlay::{UnderlayMode, UnderlayTool},
@@ -178,6 +180,10 @@ pub enum Input {
 /// What the overlay should draw for the tool, beyond its preview geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Overlay {
+    /// The area a click with the Room tool would take.
+    Room {
+        at: DVec2,
+    },
     /// The edge the Align tool lines things up with: it stays.
     Stays {
         edge: [DVec2; 2],
@@ -336,10 +342,12 @@ pub enum ToolKind {
     MoveUnderlay,
     /// Pick a block's base point (Set base point, or Make block).
     BasePoint,
+    /// Name an area.
+    Room,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 37] = [
+    pub const ALL: [ToolKind; 38] = [
         ToolKind::Select,
         ToolKind::Line,
         ToolKind::Pen,
@@ -357,6 +365,7 @@ impl ToolKind {
         ToolKind::Text,
         ToolKind::Block,
         ToolKind::Opening,
+        ToolKind::Room,
         ToolKind::Dimension,
         ToolKind::Ordinate,
         ToolKind::Spot,
@@ -422,6 +431,7 @@ impl ToolKind {
             ToolKind::Text => "Text",
             ToolKind::Block => "Place block",
             ToolKind::Opening => "Opening",
+            ToolKind::Room => "Room",
             ToolKind::Dimension => "Dimension",
             ToolKind::Fill => "Fill / hatch",
             ToolKind::Ordinate => "Ordinate",
@@ -480,6 +490,7 @@ impl ToolKind {
                 "Doors, windows and openings in walls: hover a wall, click to place. Space: the \
                  way it opens; type the offset, Tab: width"
             }
+            ToolKind::Room => "Name an area walls or lines enclose: click inside it",
             ToolKind::Dimension => "Click geometry, then place the label: the type follows",
             ToolKind::Fill => "Fill or hatch a closed area: click inside it",
             ToolKind::Ordinate => "X or Y distances from an origin point, in rows",
@@ -545,6 +556,7 @@ impl ToolKind {
             ToolKind::Text => Box::<TextTool>::default(),
             ToolKind::Block => Box::<BlockTool>::default(),
             ToolKind::Opening => Box::<OpeningTool>::default(),
+            ToolKind::Room => Box::<RoomTool>::default(),
             ToolKind::Dimension => Box::<DimensionTool>::default(),
             ToolKind::Fill => Box::<FillTool>::default(),
             ToolKind::Ordinate => Box::<OrdinateTool>::default(),

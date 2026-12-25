@@ -918,6 +918,41 @@ fn perf_document_clone() {
     assert_eq!(doc.clone(), doc);
 }
 
+/// The floor of [`wall_floor`] with a room in each of its 1,000, and then one of them bounded by
+/// drawn lines: a wall edit, which follows them all.
+#[test]
+#[ignore = "performance baseline: cargo test --release -- --ignored --nocapture"]
+fn perf_walls_with_rooms() {
+    for (rooms, lines) in [(false, false), (true, false), (true, true)] {
+        let (mut doc, grid) = wall_floor();
+        let middle = |i: usize| (i as f64 + 0.5) * 4000.0;
+        for (i, j) in (0..40).flat_map(|i| (0..25).map(move |j| (i, j))) {
+            if rooms {
+                doc.add_room(drift_core::Room {
+                    at: v(middle(i), middle(j)),
+                    lines: lines && (i, j) == (20, 12),
+                    ..Default::default()
+                });
+            }
+        }
+        drift_geom::walls::regenerate(&mut doc);
+        let mut ed = Editor::new(doc);
+        let node = grid[10][10];
+        let edit = time(12, |_| {
+            ed.doc.begin();
+            let at = ed.doc.point(node).unwrap();
+            ed.doc.set_point(node, at + v(1.0, 0.0)).unwrap();
+            ed.commit("Move");
+        });
+        let what = match (rooms, lines) {
+            (false, _) => "wall floor, a node moved: no rooms",
+            (true, false) => "wall floor, a node moved: 1,000 rooms",
+            (true, true) => "wall floor, a node moved: one by lines too",
+        };
+        report(what, edit);
+    }
+}
+
 /// A floor of 40 × 25 rooms walled along a grid (about 2,000 wall segments in 67 runs, all
 /// one cluster: the worst case for re-chaining the outline), with 5,000 furniture lines
 /// inside, and the centreline points of the grid.

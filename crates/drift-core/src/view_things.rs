@@ -146,6 +146,8 @@ impl LeftOut {
             TagHost::Wall(id) => self.gone.as_ref().is_some_and(|g| g.walls.contains(&id)),
             TagHost::Copy(id) => self.copy(id),
             TagHost::Fill(id) => self.fill(id),
+            // (A room isn't drawn: only its tag is.)
+            TagHost::Room(_) => false,
         }
     }
 

@@ -46,6 +46,7 @@ mod links;
 mod links_tests;
 mod named_styles;
 mod offsets;
+mod rooms;
 mod settings;
 mod sheets;
 #[cfg(test)]
@@ -105,6 +106,7 @@ pub struct Document {
     /// The styles they can follow, by name.
     named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
     view_templates: Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>,
+    rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
     draft: DraftStyle,
     /// Hatch patterns imported from `.pat` files, as `.pat` text, so they travel with the file.
     patterns: Shared<String>,
@@ -357,6 +359,7 @@ impl PartialEq for Document {
             && self.styles == other.styles
             && self.named_styles == other.named_styles
             && self.view_templates == other.view_templates
+            && self.rooms == other.rooms
             && self.draft == other.draft
             && self.patterns == other.patterns
             && self.logo == other.logo
@@ -404,6 +407,7 @@ impl Default for Document {
             styles: BTreeMap::new().into(),
             named_styles: Shared::default(),
             view_templates: Shared::default(),
+            rooms: Shared::default(),
             draft: DraftStyle::default(),
             patterns: String::new().into(),
             logo: String::new().into(),
@@ -515,7 +519,7 @@ impl Document {
                 'v' | 'k' | 'm' | 'l' => self.next_param_id = self.next_param_id.max(next),
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
-                // revisions (`j`), named styles and view templates (`h`), and views (`w`, like walls).
+                // revisions (`j`), named styles, view templates and rooms (`h`), and views (`w`, like walls).
                 'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
@@ -557,6 +561,7 @@ impl Document {
             'h' => {
                 self.named_style(crate::StyleId(n)).is_some()
                     || self.view_template(crate::ViewTemplateId(n)).is_some()
+                    || self.room(crate::RoomId(n)).is_some()
             }
             'j' => self.issue(crate::IssueId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),

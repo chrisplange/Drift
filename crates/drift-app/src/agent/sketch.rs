@@ -258,6 +258,8 @@ pub(crate) struct Frame {
     pub px: f64,
     /// Where the page's top left is, in pixels.
     pub inset: f64,
+    /// The whole picture's pixels left of and above this one's first, when it is a part.
+    pub start: [u32; 2],
     /// The page's height in paper mm.
     pub height: f64,
 }
@@ -265,8 +267,8 @@ pub(crate) struct Frame {
 impl Frame {
     fn at(&self, p: DVec2) -> (f32, f32) {
         (
-            (p.x * self.px + self.inset) as f32,
-            ((self.height - p.y) * self.px + self.inset) as f32,
+            (p.x * self.px + self.inset - f64::from(self.start[0])) as f32,
+            ((self.height - p.y) * self.px + self.inset - f64::from(self.start[1])) as f32,
         )
     }
 }
@@ -706,12 +708,14 @@ impl Hand {
                 let Some(tile) = self.tiles.get(&of) else {
                     return;
                 };
+                // (Laid from the whole picture's corner, whatever part this is.)
+                let [x, y] = self.frame.start.map(|v| -((v % side) as f32));
                 paint.shader = Pattern::new(
                     tile.as_ref(),
                     SpreadMode::Repeat,
                     FilterQuality::Nearest,
                     1.0,
-                    Transform::identity(),
+                    Transform::from_translate(x, y),
                 );
             }
         }
@@ -842,8 +846,16 @@ impl Hand {
         let wet = wet.data();
         let (w, h) = (w as usize, h as usize);
         // How much paint is round each place: less by an edge.
-        let round = blurred(wet, w, h, ((0.55 * self.frame.px).round() as usize).max(1));
+        let round = blurred(wet, w, h, edge(self.frame.px));
         let (x0, y0) = (x0 as usize, y0 as usize);
+        // Counted in the whole picture's pixels, so a part of it settles as all of it does:
+        // where this starts, and how far that is into the area.
+        let [u0, v0] = [
+            x0 + self.frame.start[0] as usize,
+            y0 + self.frame.start[1] as usize,
+        ];
+        let left = (f64::from(b.left()) + f64::from(self.frame.start[0])).floor();
+        let into = u0 - (left.max(0.0) as usize).min(u0);
         let side = self.tile as usize;
         let across = pixmap.width() as usize;
         let ink = if self.white_ink { WHITE } else { ink };
@@ -865,21 +877,23 @@ impl Hand {
             0.55 + 0.75 * slow + 0.16 * bloom
         };
         let pixels = pixmap.data_mut();
-        let mut row = vec![0.0; w / EVERY + 2];
+        let (first, skip) = (u0 - into % EVERY, into % EVERY);
+        let mut row = vec![0.0; (w + skip) / EVERY + 2];
         for y in 0..h {
             let line = &wet[y * w..(y + 1) * w];
             if line.iter().all(|c| *c == 0) {
                 continue;
             }
             for (i, s) in row.iter_mut().enumerate() {
-                *s = settled(x0 + i * EVERY, y0 + y);
+                *s = settled(first + i * EVERY, v0 + y);
             }
             for (x, c) in line.iter().enumerate().filter(|(_, c)| **c > 0) {
-                let t = (x % EVERY) as f64 / EVERY as f64;
-                let settled = mix(row[x / EVERY], row[x / EVERY + 1], t);
+                let i = x + skip;
+                let t = (i % EVERY) as f64 / EVERY as f64;
+                let settled = mix(row[i / EVERY], row[i / EVERY + 1], t);
                 let edge = (2.0 * (1.0 - f64::from(round[y * w + x]) / 255.0)).min(1.0);
                 let grain =
-                    f64::from(self.tooth[((y0 + y) % side) * side + (x0 + x) % side]) / 255.0;
+                    f64::from(self.tooth[((v0 + y) % side) * side + (u0 + x) % side]) / 255.0;
                 let much = settled * (0.86 + 0.55 * edge * edge) * (0.78 + 0.28 * grain);
                 let a = (dark * 0.92 * much).min(1.0) * f64::from(*c) / 255.0;
                 let at = ((y0 + y) * across + x0 + x) * 4;
@@ -957,6 +971,16 @@ impl Hand {
         }
         true
     }
+}
+
+/// How far in from its edge paint pools, in pixels at `px` to the mm.
+fn edge(px: f64) -> usize {
+    ((0.55 * px).round() as usize).max(1)
+}
+
+/// How far off what is drawn can change a pixel's color, at `px` pixels to the mm.
+pub(super) fn reach(px: f64) -> u32 {
+    edge(px) as u32 + 1
 }
 
 /// A mask blurred by a box `r` pixels each way; past its edges is dry.

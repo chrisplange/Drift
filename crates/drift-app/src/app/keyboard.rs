@@ -414,6 +414,7 @@ impl DriftApp {
             }
         }
         if ctx.input(|i| i.key_pressed(Key::F) && i.modifiers.shift_only()) {
+            self.ease_zoom();
             self.drawing.view.preview.zoom = 0.0;
         }
         // Ctrl/⌘+A picks everything on the sheet.

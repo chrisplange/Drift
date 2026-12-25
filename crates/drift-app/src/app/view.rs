@@ -1464,11 +1464,10 @@ impl DriftApp {
             } else {
                 [0x9b, 0x3c, 0xc8]
             };
-            items.extend(
-                self.drawing
-                    .editor
-                    .curvature_combs(28.0 / self.drawing.view.camera.scale, comb),
-            );
+            let d = &mut self.drawing;
+            let curves = d.pick_memo.combed(&d.editor);
+            let reach = 28.0 / d.view.camera.scale;
+            items.extend(d.editor.curvature_combs_of(&curves, reach, comb));
         }
         let construction =
             self.drawing.editor.prefs.draw_construction && self.tool.kind().draws_curves();

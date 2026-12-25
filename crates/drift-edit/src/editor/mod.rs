@@ -9,7 +9,7 @@ use drift_core::{
     History, Kind, LineKind, MeasurementId, Shape, SketchItem, Units, Variable, VariableId,
     Variant, VariantId, dimension_kind,
 };
-use drift_geom::{PointRole, SceneIndex, Snap};
+use drift_geom::{IdSet, PointRole, SceneIndex, Snap};
 use drift_solver::{Definition, Param, SolveOptions, SolveReport};
 
 #[allow(
@@ -25,6 +25,7 @@ mod drag;
 use drag::DragSession;
 #[cfg(test)]
 mod active_tests;
+mod caches;
 #[cfg(test)]
 mod constant_tests;
 mod constraints;
@@ -375,6 +376,9 @@ pub struct Editor {
         u64,
         std::rc::Rc<std::collections::BTreeMap<drift_core::FillId, crate::fills::FillShape>>,
     )>,
+    /// The picks [`sync`](Self::sync) last found can all stay picked, if they are many
+    /// ([`MANY_PICKED`]), and the drawing (its lineage and make-up) it found that in.
+    pub(crate) kept_picks: Option<((u64, u64), BTreeSet<EntityId>)>,
     /// The sketch's solid curves, by [`Document::geometry`](drift_core::Document::geometry).
     pub(crate) solid_cache:
         std::cell::RefCell<Option<(u64, std::rc::Rc<crate::fills::SolidCurves>)>>,
@@ -583,7 +587,23 @@ impl Editor {
         // Hidden or locked geometry can't stay selected, nor a point the index leaves out
         // because only curves on hidden layers use it (#359: Delete would take them along).
         let keep = |id: &EntityId| can_stay_picked(doc, index, *id);
-        self.selection.retain(keep);
+        // (That depends only on the pick and the drawing's make-up: the same big pick in the
+        // same make-up, on the next frame of a drag say, isn't gone through again, #253.)
+        let of = (doc.lineage(), doc.make_up());
+        let kept = self
+            .kept_picks
+            .as_ref()
+            .is_some_and(|(o, picks)| *o == of && *picks == self.selection);
+        if kept {
+            debug_assert!(
+                self.selection.iter().all(keep),
+                "a pick kept, that can't be"
+            );
+        } else {
+            self.selection.retain(keep);
+            self.kept_picks =
+                (self.selection.len() >= MANY_PICKED).then(|| (of, self.selection.clone()));
+        }
         if self.active.is_some_and(|id| !self.selection.contains(&id)) {
             self.active = None;
         }
@@ -612,6 +632,10 @@ impl Editor {
         self.analysis_cache.report()
     }
 }
+
+/// Picks from which [`Editor::sync`] keeps what it found of them (fewer are gone through
+/// again in no time).
+const MANY_PICKED: usize = 256;
 
 /// Whether an entity can stay picked: it is shown and not locked, and not a point the index
 /// leaves out.

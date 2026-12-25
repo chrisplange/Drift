@@ -860,10 +860,8 @@ fn following(doc: &drift_core::Document, order: &[KeynoteId], lit: Option<&Keyno
     let Some(lit) = lit else {
         return Keynote::default();
     };
-    let mates = order.iter().filter_map(|id| doc.keynote(*id));
-    let last = mates
-        .filter(|k| folded(&k.group) == folded(&lit.group))
-        .last();
+    let mut mates = order.iter().rev().filter_map(|id| doc.keynote(*id));
+    let last = mates.find(|k| folded(&k.group) == folded(&lit.group));
     let key = last.and_then(|k| next_key(&k.key));
     Keynote {
         key: key

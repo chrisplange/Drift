@@ -422,8 +422,13 @@ fn a_changed_key_leaves_the_field_clicked_next_alone() {
         .get_by_role_and_label(egui::accesskit::Role::Button, "Close window")
         .rect()
         .center();
-    click(&mut h, x);
+    // (It fades out: more frames than a click has.)
+    h.hover_at(x);
     h.run();
+    button(&h, x, true);
+    h.run();
+    button(&h, x, false);
+    h.run_steps(8);
     assert!(!h.state().keynotes_open());
     assert!(list(&h).contains(&"A1|Text|".to_owned()));
     let said = h.state().status.as_ref().expect("it is said");

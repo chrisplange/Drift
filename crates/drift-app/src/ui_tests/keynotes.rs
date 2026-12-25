@@ -424,11 +424,11 @@ fn a_changed_key_leaves_the_field_clicked_next_alone() {
         .get_by_role_and_label(egui::accesskit::Role::Button, "Close window")
         .rect()
         .center();
-    // (It fades out: more frames than a click has.)
+    // (A window pressed on paints on, and it fades out.)
     h.hover_at(x);
     h.run();
     button(&h, x, true);
-    h.run();
+    h.run_steps(2);
     button(&h, x, false);
     h.run_steps(8);
     assert!(!h.state().keynotes_open());

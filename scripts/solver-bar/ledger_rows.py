@@ -41,6 +41,8 @@ SECTIONS = [
          "`newton`", "At a fold a shape's gradient vanishes where it can still be met; a drag's kept radii are held, not only preferred (PR 3)"),
         ("unkept-radius-unfinished", "A drag solve that leaves off a kept radius its free geometry could change (over √μ of its gradient in the rows' null space) is unfinished (`unkept`)",
          "`newton`, `run`", "The binding drag rule: a drag whose radii can't follow stops at the last shape that kept them (#282's e13)"),
+        ("held-radii-as-rows", "A drag's part left with a kept radius off that its free geometry can still change where the solve ended is solved again with its free radii as rows",
+         "`run`", "The stage weighs a held radius and a kept length alike; where a move can't keep both, the radius was left off and the drag stalled at every step size (#689's census cases 4808 and 5549)"),
         ("edit-preference-bound", "An edit's preference steps together move no point farther than the drawing is across",
          "`newton`", "A line kept square was stretched 40 km to meet a line it nearly paralleled (PR 6). Edits only"),
         ("fold-met-x1000", "`FOLD_MET` = 1e-9 at 1e-6: how far off a kept shape may be, as a share of its size, and still be met",

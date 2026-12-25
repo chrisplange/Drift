@@ -627,6 +627,96 @@ fn an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius() {
     }
 }
 
+/// #377's random census cases 4808 and 5549, pinned (#689): each drag goes on every frame
+/// with its held radius kept.
+#[test]
+fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
+    let p = DVec2::new;
+    let cases = [
+        (
+            "4808",
+            Sketch {
+                points: vec![
+                    p(0.0, 0.0),
+                    p(-3.10582854123025, 11.59110991546882),
+                    p(-14.69693845669907, 14.696938456699066),
+                    p(-6.969531846386524, 12.6263860958789),
+                    p(0.7578747639260222, 10.555833735058734),
+                    p(-5.694018992255456, 1.9318516525781373),
+                    p(-4.3999237667428535, 6.761480784023479),
+                    p(9.742211856988098, 20.903616407754427),
+                ],
+                curves: vec![
+                    Curve::Arc(1, 2, 0),
+                    Curve::Arc(3, 2, 4),
+                    Curve::Line(1, 5),
+                    Curve::Line(6, 7),
+                ],
+                rels: vec![Rel::Midpoint(6, 2), Rel::Fix(2)],
+            },
+            vec![1, 3],
+            p(-10.47739235715786, 13.139101467271777),
+            4,
+            vec![0],
+        ),
+        (
+            "5549",
+            Sketch {
+                points: vec![
+                    p(0.0, 0.0),
+                    p(-7.071067811865475, 7.0710678118654755),
+                    p(-1.4142135623730958, 1.414213562373094),
+                    p(-7.0710678118654755, -4.2426406871192865),
+                    p(4.242640687119285, 7.071067811865474),
+                    p(13.901898950009969, 4.482877360840266),
+                    p(25.90189895000997, 4.482877360840266),
+                    p(31.90189895000996, -5.909427484573001),
+                    p(12.24744871391589, -9.4190215891697),
+                    p(51.901898950009965, -5.909427484573001),
+                    p(-26.389584337646838, 12.247448713915896),
+                ],
+                curves: vec![
+                    Curve::Line(0, 1),
+                    Curve::Arc(2, 3, 1),
+                    Curve::Line(4, 5),
+                    Curve::Arc(6, 5, 7),
+                    Curve::Line(3, 8),
+                    Curve::Line(7, 9),
+                    Curve::Line(1, 10),
+                ],
+                rels: vec![
+                    Rel::OnCurve(4, 1),
+                    Rel::Equal(0, 2),
+                    Rel::Parallel(2, 6),
+                    Rel::Equal(4, 6),
+                    Rel::OnCurve(2, 0),
+                    Rel::Fix(1),
+                ],
+            },
+            vec![0, 5, 6],
+            p(-5.431260322054451, -2.475357992848023),
+            5,
+            vec![0],
+        ),
+    ];
+    for (name, sketch, dragged, by, frames, held) in cases {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let ids: Vec<EntityId> = dragged.iter().map(|&c| built.curves[c]).collect();
+        let before = radii(&built);
+        let run = drag(&mut built, &ids, by, frames).unwrap();
+        assert_eq!(run.refused, 0, "{name}: a frame was refused");
+        assert!(run.committed, "{name}");
+        let after = radii(&built);
+        for &arc in &held {
+            let (was, now) = (before[arc], after[arc]);
+            assert!(
+                (now - was).abs() <= 1e-6 * was,
+                "{name}: the held radius went {was} to {now}"
+            );
+        }
+    }
+}
+
 /// Row 2 of `docs/solver-audit-references.md` 3.1 (the owner's answer of 2026-11-18 on #362: a
 /// point kept from the pointer only by relations still goes, as near as it can): a point held
 /// on a line whose ends are fixed, dragged off it in 20 frames along a slant. Every frame goes,

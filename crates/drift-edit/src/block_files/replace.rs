@@ -348,8 +348,9 @@ fn placed(old: &Block, new: &Block, placing: Option<Placing>) -> (DVec2, Option<
     if here > there || corner && (here == there || same_extents(old, new)) {
         return (DVec2::ZERO, None);
     }
-    // (Nor is a place no more curves speak for than for this one the likelier.)
-    let placing = placing.unwrap_or(if corner || there <= here {
+    // (Nor is a place no more curves speak for than for this one the likelier, unless by the
+    // base point the new version is clear of where the old one was.)
+    let placing = placing.unwrap_or(if corner || there <= here && was.intersects(&is) {
         Placing::ByBasePoint
     } else {
         Placing::ByShape

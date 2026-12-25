@@ -594,6 +594,16 @@ fn a_tolerance_has_the_places_it_is_drawn_with() {
     }
 }
 
+/// An ordinate's own gap (DIMEXO), and the rest of what it has of its own.
+fn gap_and_rest(d: &Cad) -> (f64, Vec<(i16, XDataValue)>) {
+    let mut own = own(d);
+    let (code, XDataValue::Real(gap)) = own.remove(0) else {
+        panic!("no gap first")
+    };
+    assert_eq!(code, 42);
+    (gap, own)
+}
+
 /// Drift writes no alternate units on an ordinate.
 #[test]
 fn an_ordinate_has_no_alternate_units() {
@@ -611,7 +621,10 @@ fn an_ordinate_has_no_alternate_units() {
         assert!(own(&back[0]).is_empty());
         let int = XDataValue::Integer16;
         // (DIMTAD: the text is at the leader's end, not over it.)
-        assert_eq!(own(&back[1]), [(77, int(0)), (170, int(0))]);
+        // (DIMEXO: the leader's own gap.)
+        let (gap, rest) = gap_and_rest(&back[1]);
+        assert!(near(gap, 4.0 * 25.4 / 96.0), "{gap}");
+        assert_eq!(rest, [(77, int(0)), (170, int(0))]);
     }
 }
 
@@ -719,7 +732,7 @@ fn an_ordinate_has_no_lines_of_the_styles() {
     }];
     for doc in both(&drawing(style, Units::default(), dims), DxfUnits::MM) {
         let int = XDataValue::Integer16;
-        let own = own(&dimensions(&doc)[0]);
+        let (_, own) = gap_and_rest(&dimensions(&doc)[0]);
         let want = [
             (73, 0),
             (74, 0),

@@ -35,6 +35,10 @@ const MOST_PLACES: i16 = 8;
 /// The line weight of what is as its block is.
 const BY_BLOCK: i16 = -2;
 
+/// The gap Drift leaves between the point an ordinate is of and its leader (mm on paper): 4
+/// points of 96 to the inch.
+const ORDINATE_GAP: f64 = 4.0 * 25.4 / 96.0;
+
 /// What a hairline prints at (mm).
 const HAIRLINE: f64 = 0.13;
 
@@ -634,11 +638,13 @@ fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
     }
     if matches!(dim.what, Measures::Ordinate { .. }) {
         // Drift draws these one way, whatever the style: the value alone, at the leader's end
-        // and along it, the leader whole and as heavy as any note's.
+        // and along it, the leader whole, a gap of its own from the point, and as heavy as any
+        // note's.
         d.dimalt = false;
         (d.dimtad, d.dimtih, d.dimtoh) = (0, false, false);
         (d.dimse1, d.dimse2, d.dimfxlon) = (false, false, false);
         (d.dimlwd, d.dimlwe) = (BY_BLOCK, BY_BLOCK);
+        d.dimexo = ORDINATE_GAP / look.mm_per_unit;
     }
     let shown = if angle {
         1.0

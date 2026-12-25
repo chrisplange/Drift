@@ -979,7 +979,8 @@ fn a_dimension_does_not_go_to_a_circle_about_the_same_centre() {
 }
 
 /// What is offered first is the likelier: by the file's base point where nothing lies on the
-/// old shape either way, or the corner it is drawn from is the same.
+/// old shape either way, or the corner it is drawn from is the same; but not where that is
+/// nowhere near the old one.
 #[test]
 fn the_likelier_place_is_offered_first() {
     let first = |old: &BlockFile, new: &BlockFile| {
@@ -998,6 +999,10 @@ fn the_likelier_place_is_offered_first() {
     let old = plate([0.0, 0.0, 600.0, 400.0], &holes(v(50.0, 50.0), 8, 5, 60.0));
     let new = plate([0.0, 0.0, 620.0, 420.0], &holes(v(60.0, 60.0), 8, 5, 60.0));
     assert_eq!(first(&old, &new), (Placing::ByBasePoint, 0, 40));
+    // A bigger plate far from the file's base point, where the old one was drawn from its corner.
+    let old = plate([0.0, 0.0, 600.0, 400.0], &[]);
+    let new = plate([50_000.0, 30_000.0, 700.0, 500.0], &[]);
+    assert_eq!(first(&old, &new), (Placing::ByShape, 0, 0));
 }
 
 /// A block that is only a symbol on a sheet is asked about as a copy is; one nothing shows

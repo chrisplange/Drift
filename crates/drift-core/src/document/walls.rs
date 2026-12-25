@@ -95,6 +95,14 @@ impl Document {
                 out.of.insert(e, Owner::Offset(id));
             }
         }
+        for (&id, a) in self.arrays.iter() {
+            for e in a.made.entities() {
+                out.of.insert(e, Owner::Array(id));
+            }
+            out.blocks.extend(a.made.blocks.values().map(|i| (*i, id)));
+            out.array_fills
+                .extend(a.made.fills.values().map(|f| (*f, id)));
+        }
         for (&id, w) in self.walls.iter() {
             for e in w.made.entities() {
                 out.of.insert(e, Owner::Wall(id));
@@ -159,6 +167,7 @@ impl Document {
             .flat_map(|w| w.made.entities())
             .chain(self.openings.values().flat_map(|o| o.made.entities()))
             .chain(self.offsets.values().flat_map(|o| o.made.entities()))
+            .chain(self.arrays.values().flat_map(|a| a.made.entities()))
             .collect()
     }
 

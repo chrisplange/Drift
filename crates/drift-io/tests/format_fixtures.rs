@@ -175,9 +175,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let collar = usize::from(version >= 46);
         // (From 54 a linked view: five guides and a line drawn on one, with their ends.)
         let linked = usize::from(version >= 54);
+        // (From 54.5 an array's source: a line, a circle and their three points.)
+        let has_arrays = (version, addition) >= (54, 5);
+        let array_sources = if has_arrays { 5 } else { 0 };
         assert_eq!(
             plain,
-            ENTITIES + kept_corner + offset_sources + collar + 18 * linked,
+            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources,
             "{}",
             at("entities")
         );
@@ -410,9 +413,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("blocks")
         );
+        let array_copies = if has_arrays { 3 } else { 0 };
         assert_eq!(
             doc.instances().count(),
-            INSTANCES + parametric,
+            INSTANCES + array_copies + parametric,
             "{}",
             at("instances")
         );
@@ -1036,6 +1040,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at(&format!("offsets regenerate: {report:?}"))
             );
         }
+        // Arrays (54.5): a row of four places, one empty, and a ring of four; making them
+        // again changes nothing.
+        let made: Vec<usize> = doc
+            .arrays()
+            .map(|(_, a)| a.made.curves.len() + a.made.blocks.len())
+            .collect();
+        let want = if has_arrays { vec![4, 3] } else { vec![] };
+        assert_eq!(made, want, "{}", at("arrays"));
+        let again = drift_geom::arrays::regenerate(&mut doc.clone());
+        assert_eq!(again, Default::default(), "{}", at("arrays made again"));
         if version >= 39 {
             let mut rules = fixture_rules();
             if !has_openings {
@@ -2128,7 +2142,60 @@ fn fixture_drawing() -> Document {
         });
     }
     doc.add_sheet_annotation(id, note).unwrap();
+    // (54.5) And arrays.
+    add_arrays(&mut doc);
     doc
+}
+
+/// Arrays (54.5): a line and a circle in a row that fills its length, a place left empty; and
+/// the first block copy round a center, its count from an expression. Their copies are made.
+fn add_arrays(doc: &mut Document) {
+    use drift_core::{Amount, Array, ArrayBase, ArrayLayout, ArrayMade, Sizing};
+    let a = doc.add_point(DVec2::new(20000.0, 0.0));
+    let b = doc.add_point(DVec2::new(20100.0, 0.0));
+    let center = doc.add_point(DVec2::new(20050.0, 80.0));
+    let curve = line(doc, a, b);
+    let circle = doc.add_circle(center, 20.0).unwrap();
+    let array = |source, blocks, layout, base| Array {
+        source,
+        blocks,
+        layout,
+        base,
+        skip: Default::default(),
+        made: ArrayMade::default(),
+    };
+    let mut row = array(
+        vec![curve, circle],
+        Vec::new(),
+        ArrayLayout::Linear {
+            direction: 90.0.into(),
+            sizing: Sizing::Fill {
+                most: 400.0.into(),
+                length: 1500.0.into(),
+            },
+            clear: true,
+        },
+        ArrayBase::Point(b),
+    );
+    row.skip.insert(2);
+    doc.add_array(row).unwrap();
+    let (chair, at) = doc.instances().next().map(|(id, i)| (id, *i)).unwrap();
+    let ring = ArrayLayout::Circular {
+        center: [(at.at.x + 20000.0).into(), at.at.y.into()],
+        count: Amount {
+            value: 4.0,
+            expr: Some("2 * 2".into()),
+        },
+        angle: 360.0.into(),
+    };
+    let ring = array(
+        Vec::new(),
+        vec![chair],
+        ring,
+        ArrayBase::Middle(DVec2::new(5.0, 0.0)),
+    );
+    doc.add_array(ring).unwrap();
+    drift_geom::arrays::regenerate(doc);
 }
 
 /// The first placement of `view`.

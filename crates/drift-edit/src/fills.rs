@@ -2625,12 +2625,21 @@ impl Editor {
         if !self.doc.in_transaction() {
             return;
         }
+        // (An array's copies have the source's hatch, turned as they are: they are given it
+        // after. Told by its outline, a copy of a circle doesn't show how it is turned.)
+        let owners = self.doc.has_arrays().then(|| self.wall_owners());
+        let copied = |id: &FillId| {
+            let of = owners.as_ref();
+            of.is_some_and(|o| o.array_fills.contains_key(id))
+        };
         let hatches: Vec<(FillId, Fill)> = self
             .doc
             .fills()
+            .filter(|(id, _)| !copied(id))
             .filter(|(_, f)| matches!(f.kind, FillKind::Hatch(_)) && !f.boundary.is_empty())
             .map(|(id, f)| (id, f.clone()))
             .collect();
+        let mut carried = BTreeSet::new();
         for (id, mut fill) in hatches {
             let Some(FillKind::Hatch(was)) = self.doc.fill_before_transaction(id).map(|f| f.kind)
             else {
@@ -2657,8 +2666,14 @@ impl Editor {
                 h.origin = origin;
                 h.angle = angle;
                 self.doc.set_fill(id, fill);
+                carried.insert(id);
             }
         }
+        let which = (self.doc.arrays())
+            .filter(|(_, a)| a.made.fills.keys().any(|(_, f)| carried.contains(f)))
+            .map(|(id, _)| id)
+            .collect();
+        drift_geom::arrays::regenerate_some(&mut self.doc, &which);
     }
 
     /// Set a hatch's pattern origin and angle (those given), as one undo step. False if

@@ -549,3 +549,81 @@ fn what_is_picked_lines_up_with_the_last_in_one_step() {
     ed.set_active(Some(one[1]));
     assert_eq!(ed.picked_to_align(), None);
 }
+
+/// A group of an array's source and copies goes whole, turned as well as moved: the row's
+/// direction and the ring's center with it (#874).
+#[test]
+fn a_grouped_array_aligns_whole() {
+    use drift_core::{ArrayBase, ArrayLayout, Sizing};
+    let row = ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: 50.0.into(),
+        },
+        clear: false,
+    };
+    let round = ArrayLayout::Circular {
+        center: [5.0.into(), 60.0.into()],
+        count: 4.0.into(),
+        angle: 360.0.into(),
+    };
+    for layout in [row, round] {
+        let mut ed = Editor::default();
+        let stays = line(&mut ed, v(300.0, 200.0), v(400.0, 300.0));
+        let sides = rect(&mut ed, v(0.0, 0.0), v(10.0, 10.0), false);
+        let draft = ed.array_draft(&sides, &[], layout, ArrayBase::default());
+        let id = ed.make_array(draft).unwrap();
+        ed.selection.extend(sides.iter().copied());
+        ed.make_group().unwrap();
+        let place = |ed: &Editor| {
+            let a = ed.doc.array(id).unwrap();
+            let far = a.made.points[&(2, ends(ed, sides[0])[0])];
+            let at = |p| ed.doc.point(p).unwrap();
+            let [p, q] = ends(ed, sides[0]).map(at);
+            // Where a copy is, as the source's own side sees it.
+            let u = (q - p).normalize();
+            let d = at(far) - p;
+            v(u.dot(d), u.perp_dot(d))
+        };
+        let before = place(&ed);
+        let (on, target) = (edge(&ed, stays), edge(&ed, sides[0]));
+        ed.align(&on, &target, FLUSH).unwrap();
+        assert!(off(&on, &edge(&ed, sides[0])) < 1e-6);
+        assert!(
+            place(&ed).distance(before) < 1e-6,
+            "{} {before}",
+            place(&ed)
+        );
+    }
+}
+
+/// A block copy arrayed is aligned by itself: that its copies happen to be picked says
+/// nothing (#874).
+#[test]
+fn an_arrayed_block_copy_aligns_alone() {
+    use drift_core::{ArrayBase, ArrayLayout};
+    let mut ed = Editor::default();
+    let stays = line(&mut ed, v(0.0, 200.0), v(100.0, 200.0));
+    ed.selection = rect(&mut ed, v(0.0, 0.0), v(10.0, 10.0), false)
+        .into_iter()
+        .collect();
+    let desk = ed.make_block("Desk").unwrap();
+    ed.selection.clear();
+    let ring = ArrayLayout::Circular {
+        center: [50.0.into(), 0.0.into()],
+        count: 4.0.into(),
+        angle: 360.0.into(),
+    };
+    let draft = ed.array_draft(&[], &[desk], ring.clone(), ArrayBase::default());
+    let id = ed.make_array(draft).unwrap();
+    assert_eq!(ed.selected_instances.len(), 3);
+    let Some(Shape::Line { a, b }) = ed.doc.instance_items(desk).first().map(|i| i.shape) else {
+        panic!("a side")
+    };
+    let of = Source::Copy(desk);
+    let on = edge(&ed, stays);
+    ed.align(&on, &Edge { a, b, of }, FLUSH).unwrap();
+    assert!(ed.doc.instance(desk).unwrap().at.y > 100.0);
+    assert_eq!(ed.doc.array(id).unwrap().layout, ring);
+}

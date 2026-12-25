@@ -92,7 +92,7 @@ fn near(a: DVec2, b: DVec2) -> bool {
 }
 
 /// The sketch entities `source`'s place comes from, as a solve moves them: a point, an edge's
-/// curve and its points, an offset's source chain (and its own source's, for an offset of an
+/// curve and its points, what an array copies, an offset's source chain (and its own source's, for an offset of an
 /// offset). None for a wall's corner or an opening's jamb: no guide can move a wall.
 pub fn source_roots(doc: &Document, source: &LinkSource) -> BTreeSet<EntityId> {
     let mut roots = BTreeSet::new();
@@ -114,6 +114,9 @@ pub fn source_roots(doc: &Document, source: &LinkSource) -> BTreeSet<EntityId> {
             .offsets()
             .filter(|(_, o)| o.made.entities().any(|m| m == id));
         ask.extend(from.flat_map(|(_, o)| o.source.iter().copied()));
+        // (An array's copy is where its source puts it.)
+        let copied = (doc.arrays()).filter(|(_, a)| a.made.entities().any(|m| m == id));
+        ask.extend(copied.flat_map(|(_, a)| a.source.iter().copied()));
     }
     roots
 }

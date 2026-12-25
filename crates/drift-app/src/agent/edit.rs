@@ -42,9 +42,31 @@ pub(super) fn move_point(s: &mut Session, a: &Value) -> Res {
     Ok(json!({ "point": args::id(p), "at": args::pt(s.editor.doc.point(p).unwrap_or_default()) }))
 }
 
+/// The arrays whose source and copies are among `ids`: they move whole.
+fn arrays_among(
+    ed: &mut drift_edit::editor::Editor,
+    ids: &[EntityId],
+) -> Vec<drift_edit::arrays::MovingArray> {
+    let picked = std::mem::replace(&mut ed.selection, ids.iter().copied().collect());
+    let blocks = std::mem::take(&mut ed.selected_instances);
+    let arrays = ed.arrays_moving(ids, &[]);
+    (ed.selection, ed.selected_instances) = (picked, blocks);
+    arrays
+}
+
+/// Refused when `ids` only follow something else: an array's copies, an offset's pieces.
+fn movable(s: &mut Session, ids: &[EntityId]) -> Result<(), String> {
+    if s.editor.guard_owned(ids, drift_edit::walls::Op::Move) {
+        return Ok(());
+    }
+    Err(s.editor.out.notice.take().unwrap_or_default())
+}
+
 /// Move `ids` by `delta`, their constraints pulling what's attached.
 fn shift(s: &mut Session, ids: &[EntityId], delta: DVec2) -> Result<(), String> {
+    movable(s, ids)?;
     let ed = &mut s.editor;
+    let arrays = arrays_among(ed, ids);
     ed.doc.begin();
     let dragged: Vec<Param> = ed
         .doc
@@ -60,6 +82,7 @@ fn shift(s: &mut Session, ids: &[EntityId], delta: DVec2) -> Result<(), String> 
             "its relations and dimensions hold it in place (remove or change them first)".into(),
         );
     }
+    ed.place_arrays(&arrays, drift_edit::arrays::ArrayMotion::Move(delta));
     if !ed.commit("Move") {
         return Err(ed.out.notice.take().unwrap_or("the move conflicts".into()));
     }
@@ -95,9 +118,25 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
         ids
     };
     let mut result = json!({ "op": op, "ids": ids_json(&ids) });
+    // (Copies of an array whose source isn't among them stay: they aren't said to have gone.)
+    let left: Vec<EntityId> = (ids.iter().copied())
+        .filter(|id| {
+            let array = s.editor.array_of(*id).and_then(|a| s.editor.doc.array(a));
+            array.is_some_and(|a| !a.source.iter().all(|c| ids.contains(c)))
+        })
+        .collect();
+    if matches!(op, "move" | "rotate" | "scale") && !left.is_empty() && left.len() < ids.len() {
+        let gone: Vec<EntityId> = (ids.iter().copied())
+            .filter(|i| !left.contains(i))
+            .collect();
+        result["ids"] = ids_json(&gone);
+        result["left"] = ids_json(&left);
+        result["note"] = json!("an array's copies follow their source: move the source");
+    }
     match op {
         "move" => shift(s, &ids, args::vec2_at(a, "by")?)?,
         "rotate" => {
+            movable(s, &ids)?;
             let degrees = args::f64_(a, "angle")?;
             let ed = &mut s.editor;
             let about = match args::opt_vec2(a, "about")? {
@@ -105,6 +144,7 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
                 None => ed.bounds_of(&ids).ok_or("nothing to rotate")?.center(),
             };
             let points: BTreeSet<EntityId> = ed.doc.defining_points(ids.iter().copied());
+            let arrays = arrays_among(ed, &ids);
             ed.doc.begin();
             let (ok, removed) = ed.rotate_geometry(&ids, &points, about, degrees);
             if !ok {
@@ -112,6 +152,11 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
                 ed.sync();
                 return Err("its constraints don't allow it to turn".into());
             }
+            let pivot = about;
+            ed.place_arrays(
+                &arrays,
+                drift_edit::arrays::ArrayMotion::Turn { pivot, degrees },
+            );
             if drift_edit::editor::is_quarter_turn(degrees) {
                 ed.restore_after_rotation(&removed, degrees);
             } else if !removed.is_empty() {
@@ -122,6 +167,7 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
             }
         }
         "scale" => {
+            movable(s, &ids)?;
             let factor = match a.get("factor") {
                 Some(Value::Array(_)) => args::vec2_at(a, "factor")?,
                 _ => DVec2::splat(args::f64_(a, "factor")?),
@@ -389,6 +435,32 @@ pub(super) fn delete(s: &mut Session, a: &Value) -> Res {
         .map(|v| args::any_id(doc, v))
         .collect::<Result<_, _>>()?;
     let ed = &mut s.editor;
+    // Part of an array's copies would only come back.
+    for (id, array) in ed.doc.arrays() {
+        let (curves, blocks) = (array.made.curves.values(), array.made.blocks.values());
+        let copies: Vec<bool> = curves
+            .map(|c| ids.iter().any(|x| matches!(x, AnyId::Entity(e) if e == c)))
+            .chain(blocks.map(|b| {
+                ids.iter()
+                    .any(|x| matches!(x, AnyId::Instance(i) if i == b))
+            }))
+            .collect();
+        let source = (array.source.iter())
+            .all(|c| ids.iter().any(|x| matches!(x, AnyId::Entity(e) if e == c)))
+            && (array.blocks.iter()).all(|b| {
+                ids.iter()
+                    .any(|x| matches!(x, AnyId::Instance(i) if i == b))
+            });
+        // (With its source, an array goes whole.)
+        let whole = source || copies.iter().all(|c| *c);
+        let fill =
+            |x: &AnyId| matches!(x, AnyId::Fill(f) if array.made.fills.values().any(|m| m == f));
+        if !whole && (copies.contains(&true) || ids.iter().any(fill)) {
+            return Err(format!(
+                "array {id}'s copies follow their source: delete all of them, or edit the source"
+            ));
+        }
+    }
     // (An opening in a wall that goes too goes with it.)
     let openings: Vec<_> = ids
         .iter()

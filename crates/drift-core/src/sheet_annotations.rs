@@ -19,6 +19,7 @@ use crate::drafting::{
     Anchor, DimNote, FillKind, FillStyle, Leader, LeaderEnd, NoteStyle, StyleOverride,
 };
 use crate::layers::{LineType, LineWeight, Rgb};
+use crate::sheets::ViewId;
 use crate::tables::PaperTable;
 use crate::{BlockId, Constraint};
 
@@ -380,6 +381,14 @@ impl Default for PaperPen {
     }
 }
 
+/// A view that a sheet note reads, wherever it is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewRef {
+    pub view: ViewId,
+    /// The placement of it that is read. `None`: the first.
+    pub port: Option<PortId>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetAnnotation {
     /// Text at `at` (its middle, paper mm), from any number of leaders. The text stays where
@@ -392,6 +401,8 @@ pub enum SheetAnnotation {
         style: NoteStyle,
         /// Its own settings over the drawing's drafting style.
         look: StyleOverride,
+        /// The view its `{view}` fields read. `None`: the one its first leader points into.
+        reads: Option<ViewRef>,
     },
     /// A reference dimension of model geometry, seen through viewport `port`. `measure` is a
     /// dimension [`Constraint`] used only to say what is measured (its value is never read:
@@ -676,6 +687,7 @@ impl SheetAnnotation {
     /// A note without leaders.
     pub fn note(text: impl Into<String>, at: DVec2) -> Self {
         SheetAnnotation::Note {
+            reads: None,
             text: text.into(),
             at,
             leaders: Vec::new(),
@@ -946,6 +958,7 @@ impl SheetAnnotation {
                 leaders,
                 style,
                 look,
+                reads,
             } => {
                 let leaders = leaders
                     .iter()
@@ -956,6 +969,7 @@ impl SheetAnnotation {
                     .copied()
                     .collect();
                 Some(SheetAnnotation::Note {
+                    reads: *reads,
                     text: text.clone(),
                     at: *at,
                     leaders,
@@ -1089,6 +1103,7 @@ mod tests {
                 doc.add_sheet_annotation(
                     sheet,
                     SheetAnnotation::Note {
+                        reads: None,
                         text: "Edge".into(),
                         at: V(300.0, 200.0),
                         leaders: vec![
@@ -1376,6 +1391,7 @@ mod tests {
             doc.add_sheet_annotation(
                 sheet,
                 SheetAnnotation::Note {
+                    reads: None,
                     text: "Corner".into(),
                     at: V(250.0, 250.0),
                     leaders: vec![SheetLeader::through(port, Anchor::Point(corner))],

@@ -156,6 +156,7 @@ fn a_deleted_mark_leaves_its_view_unmarked() {
     let (mut doc, z, ..) = linked();
     let mark = doc
         .add_annotation(Annotation::Elevation {
+            set: Default::default(),
             at: v(0.0, 0.0),
             angle: 90.0,
             more: Default::default(),

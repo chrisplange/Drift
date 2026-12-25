@@ -277,6 +277,15 @@ impl DocumentColours {
                 add(look.color);
             }
         }
+        for look in doc
+            .view_templates()
+            .values()
+            .filter_map(|t| t.layer_looks.as_ref())
+        {
+            for look in look.values() {
+                add(look.color);
+            }
+        }
     }
 
     /// Leave the colours for this pass's pickers: brought up to date first while a picker is

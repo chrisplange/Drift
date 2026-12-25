@@ -1,6 +1,7 @@
 //! A sheet's own annotations on the sheet canvas (#432): the Note and Dimension tools
 //! working there, and picking, dragging, editing and deleting what they made.
 
+use crate::app::placement_ui::{NamesView, Placement, reads_row};
 use drift_core::{
     DVec2, LeaderEnd, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
 };
@@ -1389,7 +1390,7 @@ impl DriftApp {
         })
         .response
         .on_hover_text(
-            "A field of the sheet, the project, the view the note points into or the thing it \
+            "A field of the sheet, the project, the view the note reads or the thing it \
              points at, written where the caret is (over what is selected). The note follows it: change the \
              sheet's number and the note reads the new one, here and in print",
         );
@@ -1522,6 +1523,7 @@ impl DriftApp {
                 leaders,
                 style,
                 look,
+                reads,
             } => {
                 // (The caret is each note's own, for Insert field.)
                 let field = crate::theme::field(
@@ -1559,6 +1561,9 @@ impl DriftApp {
                             .map(|(_, cursor, tail)| (cursor, tail)),
                     };
                     Self::insert_field(ui.ctx(), field.id, text, &token, typed);
+                }
+                if let Some(at) = note_view_rows(ui, &self.drawing.editor.doc, text, reads) {
+                    self.drawing.view.placement_chosen = Some((NamesView::Note(sheet, id), at));
                 }
                 ui.add_space(6.0);
                 let unit = self.drawing.editor.doc.units().text_size_unit();
@@ -1843,6 +1848,10 @@ impl DriftApp {
                 self.update_sheet_annotation(sheet, id, a, typing);
             }
         }
+        if delete {
+            self.drawing.view.placement_chosen = None;
+        }
+        self.write_chosen_placement();
         if new_revision && !delete {
             self.new_cloud_revision(sheet, &[id]);
         }
@@ -1869,6 +1878,53 @@ impl DriftApp {
         }
         ui.add_space(10.0);
     }
+}
+
+/// The rows for the view a sheet's note reads: one named, or the one its leader points into.
+/// Returns another placement of it chosen.
+fn note_view_rows(
+    ui: &mut egui::Ui,
+    doc: &drift_core::Document,
+    text: &mut String,
+    reads: &mut Option<drift_core::ViewRef>,
+) -> Option<Placement> {
+    let was = *reads;
+    theme::row(ui, "View", |ui| {
+        let by_leader = "Where its leader points";
+        let shown = reads.and_then(|r| doc.view(r.view));
+        egui::ComboBox::from_id_salt("note_view")
+            .icon(crate::theme::combo_icon)
+            .selected_text(shown.map_or(by_leader, |v| v.title()))
+            .width(ui.available_width())
+            .height(420.0)
+            .truncate()
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(reads.is_none(), by_leader).clicked() {
+                    *reads = None;
+                }
+                for (view, v) in doc.views() {
+                    let on = reads.is_some_and(|r| r.view == view);
+                    let row = ui.push_id(view, |ui| ui.selectable_label(on, v.title()));
+                    if row.inner.clicked() && !on {
+                        *reads = Some(drift_core::ViewRef { view, port: None });
+                    }
+                }
+            })
+            .response
+            .on_hover_text("The view whose name, scale, number and sheet the note's fields read");
+    });
+    let named = (*reads)?;
+    // (With nothing of the view in it, naming one would show nothing.)
+    let has = |(token, _): (&str, &str)| {
+        text.contains(&format!("{{{token}}}")) || text.contains(&format!("{{{token}|"))
+    };
+    if *reads != was && !sheet_notes::VIEW_TOKENS.into_iter().any(has) {
+        if text.chars().last().is_some_and(|c| !c.is_whitespace()) {
+            text.push(' ');
+        }
+        text.push_str("{view_number}/{view_sheet}");
+    }
+    reads_row(ui, doc, named.view, named.port, "First placed")
 }
 
 /// The Inspector's rows for a symbol: its size, its angle, and the view a scale bar reads.

@@ -450,15 +450,54 @@ pub fn callout_box(view: &PlacedView, c: &drift_core::DetailCallout) -> (DVec2, 
     (view.to_paper(c.center), c.half / view.scale)
 }
 
-/// Where a callout's letter goes on the paper: its box, outside the outline.
+/// The radius of a callout's bubble (paper mm).
+pub const BUBBLE_RADIUS: f64 = 5.0;
+
+/// How far a callout's outline, half as big as `half`, is from its middle along `dir`.
+fn outline_reach(shape: DetailShape, half: DVec2, dir: DVec2) -> f64 {
+    match shape {
+        DetailShape::Circle => half.x,
+        DetailShape::Rectangle => (half / dir.abs().max(DVec2::splat(1e-9))).min_element(),
+    }
+}
+
+/// Where the leader of a callout's bubble leaves the outline, and the middle of its ring, on the
+/// paper (`None` for a callout that is a letter).
+pub fn callout_bubble(view: &PlacedView, c: &drift_core::DetailCallout) -> Option<(DVec2, DVec2)> {
+    let leader = c.bubble.as_ref()?.leader;
+    let (center, half) = callout_box(view, c);
+    let dir = DVec2::from_angle(c.angle);
+    let at = center + dir * outline_reach(c.shape, half, dir);
+    Some((at, at + dir * (leader + BUBBLE_RADIUS)))
+}
+
+/// The angle and the leader that put a bubble's middle at `ring`, or as near as its outline
+/// (`center` and `half`, on the paper) lets it. `None` on the outline's own middle.
+pub fn bubble_to(
+    shape: DetailShape,
+    center: DVec2,
+    half: DVec2,
+    ring: DVec2,
+) -> Option<(f64, f64)> {
+    let out = ring - center;
+    let dir = out.try_normalize()?;
+    let leader = out.length() - outline_reach(shape, half, dir) - BUBBLE_RADIUS;
+    let most = drift_core::sheets::BUBBLE_LEADER_MAX;
+    Some((out.to_angle(), leader.clamp(0.0, most)))
+}
+
+/// Where a callout's letter goes on the paper: its box, outside the outline. A bubble's is the
+/// square round its ring.
 pub fn callout_text(view: &PlacedView, c: &drift_core::DetailCallout) -> Bounds {
+    if let Some((_, ring)) = callout_bubble(view, c) {
+        return Bounds {
+            min: ring - DVec2::splat(BUBBLE_RADIUS),
+            max: ring + DVec2::splat(BUBBLE_RADIUS),
+        };
+    }
     let (center, out) = callout_box(view, c);
     let dir = DVec2::from_angle(c.angle);
-    // How far the outline is that way.
-    let reach = match c.shape {
-        DetailShape::Circle => out.x,
-        DetailShape::Rectangle => (out / dir.abs().max(DVec2::splat(1e-9))).min_element(),
-    };
+    let reach = outline_reach(c.shape, out, dir);
     let half = DVec2::new(
         styled_width(&c.text, CALLOUT_HEIGHT, TextStyle::BOLD),
         CALLOUT_HEIGHT,
@@ -488,6 +527,10 @@ pub fn draw_callouts(view: &PlacedView, callouts: &[drift_core::DetailCallout], 
             ),
             DetailShape::Rectangle => d.rect(FRAME_LAYER, pen, center - half, center + half),
         }
+        if let (Some(b), Some((at, ring))) = (&c.bubble, callout_bubble(view, c)) {
+            draw_bubble(b, at, ring, d);
+            continue;
+        }
         let text = callout_text(view, c);
         d.styled_text(
             FRAME_LAYER,
@@ -498,6 +541,65 @@ pub fn draw_callouts(view: &PlacedView, callouts: &[drift_core::DetailCallout], 
             TextStyle::BOLD,
             c.text.clone(),
         );
+    }
+}
+
+/// A callout's bubble round `ring`, its leader from the outline at `at`: its number over its
+/// sheet, and what is written beside it on the side away from the outline.
+fn draw_bubble(b: &drift_core::CalloutBubble, at: DVec2, ring: DVec2, d: &mut Drawing) {
+    let pen = Pen::new(RULE_PEN).with_color(INK);
+    let ink = Pen::new(TEXT_PEN).with_color(INK);
+    let out = (ring - at).normalize_or(DVec2::X);
+    if b.leader > 0.0 {
+        d.line(FRAME_LAYER, pen, at, ring - out * BUBBLE_RADIUS);
+    }
+    d.push(
+        FRAME_LAYER,
+        pen,
+        Prim::Circle {
+            center: ring,
+            radius: BUBBLE_RADIUS,
+        },
+    );
+    let rule = DVec2::X * BUBBLE_RADIUS;
+    d.line(FRAME_LAYER, pen, ring - rule, ring + rule);
+    // (A long one is set smaller, to stay inside the ring.)
+    let fit = |text: &str, height: f64, width: f64, style| {
+        height * (width / styled_width(text, height, style).max(1e-9)).min(1.0)
+    };
+    let height = fit(&b.number, 2.8, 5.8, TextStyle::BOLD);
+    let up = ring + DVec2::new(0.0, 0.8);
+    let number = b.number.clone();
+    d.styled_text(
+        FRAME_LAYER,
+        ink,
+        up,
+        height,
+        Align::Center,
+        TextStyle::BOLD,
+        number,
+    );
+    let plain = TextStyle::default();
+    let height = fit(&b.sheet, 2.0, 6.8, plain);
+    let down = ring - DVec2::new(0.0, 0.9 + height);
+    d.styled_text(
+        FRAME_LAYER,
+        ink,
+        down,
+        height,
+        Align::Center,
+        plain,
+        b.sheet.clone(),
+    );
+    if !b.note.is_empty() {
+        const NOTE: f64 = 2.5;
+        let (side, align) = if out.x >= 0.0 {
+            (1.0, Align::Left)
+        } else {
+            (-1.0, Align::Right)
+        };
+        let beside = ring + DVec2::new(side * (BUBBLE_RADIUS + CALLOUT_GAP), -NOTE * 0.5);
+        d.styled_text(FRAME_LAYER, ink, beside, NOTE, align, plain, b.note.clone());
     }
 }
 
@@ -2906,5 +3008,93 @@ mod tests {
         // One without a title has no box.
         views[0].title = false;
         assert_eq!(view_title_bounds(&sheet, &views, 0), None);
+    }
+
+    #[test]
+    fn a_callout_with_a_bubble_writes_number_over_sheet() {
+        use drift_core::{CalloutBubble, DetailCallout, View};
+        let crop = Bounds {
+            min: DVec2::ZERO,
+            max: DVec2::new(1000.0, 1000.0),
+        };
+        let mut doc = drift_core::Document::new();
+        let id = doc.add_view(View::new("Plan", crop, 10.0));
+        let port = drift_core::Viewport::new(id, DVec2::new(200.0, 150.0));
+        let view = PlacedView::new(id, doc.view(id).unwrap(), &port);
+        for shape in [DetailShape::Circle, DetailShape::Rectangle] {
+            for (angle, sheet) in [(0.6, "A-501"), (3.0, "A-501-ENLARGED-9")] {
+                let mut c = DetailCallout {
+                    view: id,
+                    center: DVec2::new(500.0, 500.0),
+                    half: DVec2::new(100.0, 100.0),
+                    shape,
+                    angle,
+                    text: "A".into(),
+                    bubble: Some(CalloutBubble {
+                        leader: 12.0,
+                        number: "3".into(),
+                        sheet: sheet.into(),
+                        note: "SIM".into(),
+                    }),
+                };
+                let mut d = Drawing::default();
+                draw_callouts(&view, std::slice::from_ref(&c), &mut d);
+                let (at, ring) = callout_bubble(&view, &c).unwrap();
+                // The leader starts on the outline and ends on the ring, straight out.
+                let (center, half) = callout_box(&view, &c);
+                let off = (at - center).abs() / half;
+                let on = match shape {
+                    DetailShape::Circle => off.length(),
+                    DetailShape::Rectangle => off.max_element(),
+                };
+                assert!((on - 1.0).abs() < 1e-9, "{shape:?}");
+                assert!((at.distance(ring) - 12.0 - BUBBLE_RADIUS).abs() < 1e-9);
+                assert!((ring - center).perp_dot(at - center).abs() < 1e-9);
+                assert!(d.items.iter().any(|i| matches!(&i.prim, Prim::Line(a, b)
+                    if *a == at && (b.distance(ring) - BUBBLE_RADIUS).abs() < 1e-9)));
+                // Its number over its sheet, both inside the ring; no letter.
+                let (up, down) = (text_at(&d, "3").unwrap(), text_at(&d, sheet).unwrap());
+                assert!(up.x == ring.x && down.x == ring.x && up.y > ring.y && down.y < ring.y);
+                assert_eq!(text_at(&d, "A"), None);
+                for i in &d.items {
+                    let Prim::Text {
+                        text, height, at, ..
+                    } = &i.prim
+                    else {
+                        continue;
+                    };
+                    if text != "SIM" {
+                        let bold = if text == "3" {
+                            TextStyle::BOLD
+                        } else {
+                            TextStyle::default()
+                        };
+                        let half = styled_width(text, *height, bold) * 0.5;
+                        for y in [0.0, *height] {
+                            let corner = *at + DVec2::new(half, y);
+                            assert!(corner.distance(ring) < BUBBLE_RADIUS, "{text}");
+                        }
+                    }
+                }
+                // What is beside it is past the ring, on the side away from the outline.
+                let beside = text_at(&d, "SIM").unwrap().x - ring.x;
+                assert!(beside * angle.cos() > 0.0 && beside.abs() > BUBBLE_RADIUS);
+                // Put where it is, it has the angle and the leader it has.
+                let (a, l) = bubble_to(shape, center, half, ring).unwrap();
+                assert!((a - angle).abs() < 1e-9 && (l - 12.0).abs() < 1e-9);
+                assert_eq!(
+                    bubble_to(shape, center, half, center + half * 0.1)
+                        .unwrap()
+                        .1,
+                    0.0
+                );
+                // Without one, the letter alone.
+                c.bubble = None;
+                let mut d = Drawing::default();
+                draw_callouts(&view, &[c], &mut d);
+                assert_eq!(d.items.len(), 2);
+                assert!(text_at(&d, "A").is_some());
+            }
+        }
     }
 }

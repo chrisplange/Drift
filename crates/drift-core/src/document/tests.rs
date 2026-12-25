@@ -1765,6 +1765,7 @@ fn a_views_references_are_the_sheets_that_show_its_marks() {
     let detail = doc.add_view(detail);
     let mark = doc
         .add_annotation(crate::Annotation::Section {
+            set: Default::default(),
             a: DVec2::new(-20.0, 50.0),
             b: DVec2::new(120.0, 50.0),
             via: Vec::new(),
@@ -1923,6 +1924,181 @@ fn placed_at(doc: &Document, sheet: crate::SheetId, k: usize) -> crate::PlacedVi
     doc.placed_views(doc.sheet(sheet).unwrap()).remove(k)
 }
 
+/// A template that sets the fills, and leaves out layer `hidden`.
+fn bare(hidden: crate::LayerId) -> crate::ViewTemplate {
+    crate::ViewTemplate {
+        name: "Bare".into(),
+        fills: Some(false),
+        hidden_layers: Some([hidden].into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn editing_a_template_changes_every_view_that_uses_it_and_leaves_their_own_settings() {
+    let (mut doc, plan, _) = plan_on_two_sheets();
+    let mut history = History::default();
+    let [walls, notes] = ["Walls", "Notes"].map(|n| doc.add_layer(crate::Layer::new(n)));
+    let mut other = doc.view(plan).unwrap().clone();
+    (other.name, other.texts, other.scale) = ("Section".into(), false, 20.0);
+    let other = doc.add_view(other);
+    let mut third = doc.view(plan).unwrap().clone();
+    third.construction = true;
+    let third = doc.add_view(third);
+    let id = doc.add_view_template(bare(walls)).unwrap();
+    for v in [plan, other] {
+        let mut view = doc.view(v).unwrap().clone();
+        view.template = Some(id);
+        doc.set_view(v, view);
+        let now = doc.view(v).unwrap();
+        assert!(!now.fills && now.hidden_layers == [walls].into());
+    }
+    assert_eq!(doc.view_template_uses(id), 2);
+    let before = doc.clone();
+    let mut t = doc.view_template(id).unwrap().clone();
+    (t.fills, t.hidden_layers) = (Some(true), Some([notes].into()));
+    t.name = " Notes off ".into();
+    doc.begin();
+    doc.set_view_template(id, t.clone()).unwrap();
+    history.push(doc.commit("Change view template"));
+    for v in [plan, other] {
+        let (now, was) = (doc.view(v).unwrap(), before.view(v).unwrap());
+        assert!(now.fills && now.hidden_layers == [notes].into());
+        let rest = crate::View {
+            fills: was.fills,
+            hidden_layers: was.hidden_layers.clone(),
+            ..now.clone()
+        };
+        assert_eq!(rest, *was, "the rest is its own");
+    }
+    assert_eq!(doc.view(third), before.view(third));
+    assert_eq!(doc.view_template(id).unwrap().name, "Notes off");
+    let after = doc.clone();
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    assert!(history.redo(&mut doc));
+    assert_eq!(doc, after);
+    // What it no longer sets is each view's own, as it was.
+    t.name = "Notes off".into();
+    t.fills = None;
+    doc.set_view_template(id, t.clone()).unwrap();
+    let mut view = doc.view(plan).unwrap().clone();
+    assert!(view.fills);
+    view.fills = false;
+    doc.set_view(plan, view);
+    assert!(!doc.view(plan).unwrap().fills && doc.view(other).unwrap().fills);
+    // No two have a name, and none is without.
+    use crate::ViewTemplateError::{Blank, Taken};
+    assert_eq!(doc.add_view_template(t.clone()), Err(Taken));
+    t.name = "  ".into();
+    assert_eq!(doc.set_view_template(id, t), Err(Blank));
+    assert_eq!(doc.free_view_template_name("Notes off"), "Notes off 2");
+}
+
+#[test]
+fn a_template_holds_against_what_would_change_its_settings() {
+    let (mut doc, plan, [a, _]) = plan_on_two_sheets();
+    let walls = doc.add_layer(crate::Layer::new("Walls"));
+    let mut t = bare(walls);
+    t.dimensions = Some(true);
+    let id = doc.add_view_template(t).unwrap();
+    let stale = placed_at(&doc, a, 0);
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(id);
+    doc.set_view(plan, view);
+    // Written from the sheet by something that saw it as it was: moved, and still the
+    // template's.
+    let mut moved = stale;
+    moved.frame.at.x += 10.0;
+    moved.texts = false;
+    doc.set_placed_view(a, 0, &moved);
+    let now = doc.view(plan).unwrap();
+    assert!(!now.fills && !now.texts && now.hidden_layers == [walls].into());
+    assert_eq!(now.template, Some(id));
+    assert_eq!(placed_at(&doc, a, 0).frame.at, moved.frame.at);
+    // Its Notes go by the scale still, and its Dimensions don't: another scale for the view,
+    // then for the drawing.
+    let mut view = now.clone();
+    view.scale = 20.0;
+    doc.set_view(plan, view);
+    let switches = |doc: &Document| {
+        let v = doc.view(plan).unwrap();
+        (v.dimensions, v.notes)
+    };
+    assert_eq!(switches(&doc), (true, false));
+    let mut style = doc.draft_style();
+    style.scale = 20.0;
+    doc.set_draft_style(style);
+    assert_eq!(switches(&doc), (true, true));
+    // One made of it leaves both to each view, unless they were set by hand.
+    let mut view = doc.view(plan).unwrap().clone();
+    let made = crate::ViewTemplate::of("Plans", &view, 20.0);
+    assert_eq!((made.dimensions, made.notes), (None, None));
+    assert!(made.fits(&view));
+    view.notes = false;
+    let made = crate::ViewTemplate::of("Plans", &view, 20.0);
+    assert_eq!((made.dimensions, made.notes), (None, Some(false)));
+    // (Given to a view at another scale, its Dimensions stay off, as they were.)
+    let mut far = doc.view(plan).unwrap().clone();
+    (far.template, far.scale) = (None, 100.0);
+    far = far.annotated_for(20.0);
+    made.give(&mut far);
+    assert_eq!((far.dimensions, far.notes), (false, false));
+}
+
+#[test]
+fn a_deleted_template_or_layer_leaves_views_as_they_look() {
+    let (mut doc, plan, _) = plan_on_two_sheets();
+    let mut history = History::default();
+    let walls = doc.add_layer(crate::Layer::new("Walls"));
+    let id = doc.add_view_template(bare(walls)).unwrap();
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(id);
+    doc.set_view(plan, view);
+    let before = doc.clone();
+    doc.begin();
+    doc.remove_layer(walls).unwrap();
+    history.push(doc.commit("Delete layer"));
+    let t = doc.view_template(id).unwrap();
+    assert_eq!(t.hidden_layers, Some(BTreeSet::new()));
+    assert!(t.fits(doc.view(plan).unwrap()));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    doc.begin();
+    doc.remove_view_template(id);
+    history.push(doc.commit("Delete view template"));
+    let now = doc.view(plan).unwrap();
+    assert!(!now.fills && now.hidden_layers == [walls].into() && now.template.is_none());
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    // One that isn't there is followed by none.
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(crate::ViewTemplateId(999));
+    doc.set_view(plan, view);
+    assert_eq!(doc.view(plan).unwrap().template, None);
+}
+
+/// A placement's own Dimensions and Notes aren't the view's, nor its template's.
+#[test]
+fn a_placements_own_switches_are_not_the_templates() {
+    let (mut doc, plan, [a, b]) = plan_on_two_sheets();
+    let mut own = placed_at(&doc, a, 0);
+    (own.own, own.notes) = (true, true);
+    doc.set_placed_view(a, 0, &own);
+    let t = crate::ViewTemplate {
+        name: "Quiet".into(),
+        notes: Some(false),
+        opening_marks: Some(true),
+        ..Default::default()
+    };
+    let id = doc.add_view_template(t).unwrap();
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(id);
+    doc.set_view(plan, view);
+    assert!(placed_at(&doc, a, 0).notes && !placed_at(&doc, b, 0).notes);
+    assert!(placed_at(&doc, a, 0).opening_marks);
+}
+
 /// A placement with a crop and scale of its own (#805) is framed alone: its view and the
 /// view's other placement stay as they are, whatever is done to it, and it as it is, whatever
 /// is done to them.
@@ -2042,6 +2218,8 @@ fn what_refers_to_a_view_is_seen_in_each_placements_own_crop() {
     };
     let mut detail = View::new("Detail A", crop, 10.0);
     detail.detail = Some(Detail {
+        bubble: None,
+        set: Default::default(),
         parent: Some(plan),
         label: "A".into(),
         shape: DetailShape::Rectangle,
@@ -2077,6 +2255,8 @@ fn a_detail_made_round_is_widened_in_every_crop() {
         let (mut doc, plan, sheets) = plan_on_two_sheets();
         let mut view = doc.view(plan).unwrap().clone();
         view.detail = Some(Detail {
+            bubble: None,
+            set: Default::default(),
             parent: None,
             label: "A".into(),
             shape: DetailShape::Rectangle,
@@ -2150,4 +2330,244 @@ fn locks_and_groups_follow_what_is_on_the_sheet() {
     history.push(doc.commit("Take off"));
     assert!(history.undo(&mut doc));
     assert_eq!(doc.sheet(a).unwrap(), &sheet);
+}
+
+/// Two details of the plan of [`plan_on_two_sheets`], a section and a two-way elevation in it
+/// that point at the first: the drawing, the plan, the detail, the marks and the sheets.
+fn marked_plan() -> (
+    Document,
+    [crate::ViewId; 2],
+    [crate::AnnotationId; 2],
+    [crate::SheetId; 2],
+) {
+    use crate::{Annotation, Arm, Detail, View, Viewport};
+    let (mut doc, plan, sheets) = plan_on_two_sheets();
+    let crop = crate::Bounds {
+        min: DVec2::new(400.0, 200.0),
+        max: DVec2::new(500.0, 300.0),
+    };
+    let mut view = View::new("Detail A", crop, 10.0);
+    view.detail = Some(Detail::new(plan, "A"));
+    let detail = doc.add_view(view);
+    // (Placed twice on the second sheet.)
+    let mut s = doc.sheet(sheets[1]).unwrap().clone();
+    for x in [60.0, 90.0] {
+        s.viewports.push(Viewport::new(detail, DVec2::new(x, 60.0)));
+    }
+    doc.set_sheet(sheets[1], s);
+    let section = Annotation::Section {
+        a: DVec2::new(100.0, 100.0),
+        b: DVec2::new(900.0, 100.0),
+        via: Vec::new(),
+        label: "A".into(),
+        sheet: String::new(),
+        flip: false,
+        view: Some(detail),
+        set: Default::default(),
+    };
+    let arm = Arm {
+        angle: 90.0,
+        label: "2".into(),
+        sheet: String::new(),
+        view: Some(detail),
+        port: None,
+    };
+    let elevation = Annotation::Elevation {
+        at: DVec2::new(200.0, 200.0),
+        angle: 0.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: None,
+        more: vec![arm],
+        set: Default::default(),
+    };
+    let marks = [section, elevation].map(|a| doc.add_annotation(a).unwrap());
+    (doc, [plan, detail], marks, sheets)
+}
+
+#[test]
+fn a_mark_is_left_out_of_a_view_coarser_than_its_scale() {
+    let (mut doc, [plan, detail], [section, elevation], [a, _]) = marked_plan();
+    // The first sheet shows the plan at a scale of its own, notes and all.
+    let mut own = placed_at(&doc, a, 0);
+    (own.own, own.scale) = (true, 100.0);
+    doc.set_placed_view(a, 0, &own);
+    let mut own = placed_at(&doc, a, 0);
+    (own.notes, own.scale) = (true, 100.0);
+    doc.set_placed_view(a, 0, &own);
+    doc.remove_annotation(elevation);
+    let on = |doc: &Document| doc.view_referenced_on(detail);
+    assert_eq!(on(&doc), ["A-101", "A-102"]);
+    let r = crate::AnnotationRef::Annotation(section);
+    let limit = |doc: &mut Document, n: Option<f64>| {
+        let mut mark = doc.annotation(section).unwrap().clone();
+        mark.set_mut().unwrap().coarsest = n;
+        doc.set_annotation(section, mark).unwrap();
+        let mut v = doc.view(detail).unwrap().clone();
+        v.detail.as_mut().unwrap().set.coarsest = n;
+        doc.set_view(detail, v);
+    };
+    let callouts = |doc: &Document| {
+        let on = |s| doc.detail_callouts(doc.sheet(s).unwrap(), &placed_at(doc, s, 0));
+        doc.sheets().map(|(s, _)| on(s).len()).collect::<Vec<_>>()
+    };
+    assert_eq!(callouts(&doc), [1, 1]);
+    // Exactly the limit still shows it.
+    limit(&mut doc, Some(50.0));
+    assert!(doc.mark_in_view(r, plan, 50.0) && !doc.mark_in_view(r, plan, 100.0));
+    assert!(doc.mark_in_view(r, plan, 20.0));
+    assert_eq!(callouts(&doc), [0, 1]);
+    assert_eq!(on(&doc), ["A-102"]);
+    limit(&mut doc, Some(20.0));
+    assert_eq!(callouts(&doc), [0, 0]);
+    assert!(on(&doc).is_empty());
+    // One that is no scale isn't kept.
+    let mut mark = doc.annotation(section).unwrap().clone();
+    mark.set_mut().unwrap().coarsest = Some(f64::NAN);
+    assert!(doc.set_annotation(section, mark).is_err());
+    limit(&mut doc, None);
+    assert_eq!(on(&doc), ["A-101", "A-102"]);
+}
+
+#[test]
+fn a_mark_reads_the_placement_it_names() {
+    let (mut doc, [plan, detail], [section, elevation], [a, b]) = marked_plan();
+    let mut history = History::default();
+    let reads = |doc: &Document, mark, way: usize| {
+        let (view, port) = doc.annotation(mark).unwrap().links()[way];
+        doc.view_reference_at(view.unwrap(), port).unwrap()
+    };
+    let said = |n: &str, s: &str| (n.to_owned(), s.to_owned());
+    assert_eq!(reads(&doc, section, 0), said("2", "A-102"));
+    // The second of the two is named by the section, by the elevation's second way and by the
+    // detail's own callout, and by a note.
+    doc.begin();
+    let port = doc.tie_viewport(b, 2).unwrap();
+    for (mark, way) in [(section, 0), (elevation, 1)] {
+        let mut x = doc.annotation(mark).unwrap().clone();
+        *x.links_mut().remove(way).1 = Some(port);
+        doc.set_annotation(mark, x).unwrap();
+    }
+    let mut v = doc.view(detail).unwrap().clone();
+    let d = v.detail.as_mut().unwrap();
+    (d.bubble, d.set.port, d.set.note) = (Some(8.0), Some(port), " SIM".into());
+    doc.set_view(detail, v);
+    let mut note = SheetAnnotation::note("{view_number}", DVec2::new(20.0, 20.0));
+    if let SheetAnnotation::Note { reads, .. } = &mut note {
+        let port = Some(port);
+        *reads = Some(crate::ViewRef { view: detail, port });
+    }
+    let note = doc.add_sheet_annotation(a, note).unwrap();
+    history.push(doc.commit("Name"));
+    let bubble = |doc: &Document, s| {
+        let on = doc.detail_callouts(doc.sheet(s).unwrap(), &placed_at(doc, s, 0));
+        let b = on[0].bubble.clone().unwrap();
+        assert_eq!((b.leader, b.note.as_str()), (8.0, "SIM"));
+        (b.number, b.sheet)
+    };
+    let all = |doc: &Document| {
+        [
+            reads(doc, section, 0),
+            reads(doc, elevation, 1),
+            bubble(doc, a),
+            bubble(doc, b),
+        ]
+    };
+    assert_eq!(all(&doc), [(); 4].map(|_| said("3", "A-102")));
+    // Only that one is said to be referenced.
+    let on = |doc: &Document, k: usize| {
+        let mut s = doc.sheet(b).unwrap().clone();
+        s.viewports[k].title = true;
+        s.viewports[k].caption.references = true;
+        doc.placed_views(&s).remove(k).referenced_on
+    };
+    assert_eq!(on(&doc, 2), ["A-101", "A-102"]);
+    assert!(on(&doc, 1).is_empty());
+    // Sheets put in another order take it along.
+    doc.begin();
+    doc.move_sheet(b, 0);
+    let tx = doc.commit("Move sheet");
+    assert_eq!(reads(&doc, section, 0), said("3", "A-102"));
+    history.push(tx);
+    assert!(history.undo(&mut doc));
+    // The placement gone, each reads the first again, and names none; undone, it does.
+    let before = doc.clone();
+    doc.begin();
+    let mut s = doc.sheet(b).unwrap().clone();
+    s.viewports.truncate(2);
+    doc.set_sheet(b, s);
+    history.push(doc.commit("Remove"));
+    assert_eq!(all(&doc), [(); 4].map(|_| said("2", "A-102")));
+    let named = |doc: &Document| {
+        let Some(SheetAnnotation::Note { reads, .. }) = doc.sheet_annotation(a, note) else {
+            panic!("the note")
+        };
+        let marks = [section, elevation].map(|m| doc.annotation(m).unwrap().links());
+        let marks = marks.iter().flatten().any(|(_, port)| port.is_some());
+        let d = doc.view(detail).unwrap().detail.clone().unwrap();
+        (marks, d.set.port.is_some(), reads.map(|r| r.port.is_some()))
+    };
+    assert_eq!(named(&doc), (false, false, Some(false)));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    assert_eq!(named(&doc), (true, true, Some(true)));
+    // Showing another view, it isn't a placement of this one.
+    doc.begin();
+    let mut s = doc.sheet(b).unwrap().clone();
+    s.viewports[2].view = plan;
+    doc.set_sheet(b, s);
+    doc.commit("Swap");
+    assert_eq!(named(&doc), (false, false, Some(false)));
+    // The view gone, so is all that named it.
+    doc.remove_view(detail);
+    assert_eq!(doc.annotation(section).unwrap().links(), [(None, None)]);
+    assert!(matches!(
+        doc.sheet_annotation(a, note),
+        Some(SheetAnnotation::Note { reads: None, .. })
+    ));
+}
+
+/// In a drawing of an older Drift, whose viewports have no ids, naming a placement gives only
+/// that one an id, and it stays the only one with it when the sheets are put in another order.
+#[test]
+fn a_placement_named_in_an_older_drawing_is_the_only_one() {
+    let (mut doc, [plan, detail], [section, _], [a, b]) = marked_plan();
+    let mut old = [a, b].map(|s| doc.sheet(s).unwrap().clone());
+    old[1].viewports.truncate(2);
+    old[0].viewports.push(old[1].viewports[1].clone());
+    for (id, mut s) in [a, b].into_iter().zip(old) {
+        for p in &mut s.viewports {
+            (p.id, p.number) = (None, None);
+            (p.title, p.caption.references) = (true, true);
+        }
+        doc.insert_sheet(id, s);
+    }
+    let port = doc.tie_viewport(a, 1).unwrap();
+    let mut mark = doc.annotation(section).unwrap().clone();
+    mark.set_mut().unwrap().port = Some(port);
+    doc.set_annotation(section, mark).unwrap();
+    assert_eq!(doc.sheet(b).unwrap().viewports[1].id, None);
+    let reads = |doc: &Document| {
+        let (view, port) = doc.annotation(section).unwrap().links()[0];
+        doc.view_reference_at(view.unwrap(), port).unwrap().1
+    };
+    assert_eq!(reads(&doc), "A-101");
+    // Named by the section, the other isn't referenced by it, though it has no id (the
+    // elevation, which names none, still is by all).
+    let elevation = doc.annotations().last().unwrap().0;
+    doc.remove_annotation(elevation);
+    let mut v = doc.view(detail).unwrap().clone();
+    v.detail.as_mut().unwrap().parent = None;
+    doc.set_view(detail, v);
+    let on = |doc: &Document, s| placed_at(doc, s, 1).referenced_on;
+    assert_eq!(on(&doc, a), ["A-101", "A-102"]);
+    assert!(on(&doc, b).is_empty());
+    doc.begin();
+    doc.move_sheet(a, 1);
+    doc.commit("Move sheet");
+    assert_eq!(reads(&doc), "A-101");
+    let ids: Vec<_> = doc.sheets().flat_map(|(_, s)| &s.viewports).collect();
+    let named = ids.iter().filter(|p| p.id == Some(port));
+    assert_eq!(named.count(), 1);
+    assert_eq!(doc.placements(plan).count(), 2);
 }

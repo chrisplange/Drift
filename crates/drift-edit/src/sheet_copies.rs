@@ -575,6 +575,7 @@ impl Editor {
         if fitted.views.is_empty() {
             return None;
         }
+        let was = source.viewports[index].id;
         self.doc.begin();
         for id in ids {
             self.doc.remove_sheet_annotation(from, id);
@@ -584,6 +585,12 @@ impl Editor {
             self.doc.set_sheet(from, source);
         }
         let made = self.place_fitted(to, &fitted);
+        // (What names this placement goes on naming it.)
+        if let (Some(was), Some(index)) = (was, made.views.first())
+            && let Some(now) = self.doc.tie_viewport(to, *index)
+        {
+            self.doc.repoint(was, now);
+        }
         self.commit("Move view to sheet");
         made.views.first().copied()
     }
@@ -1379,5 +1386,47 @@ mod tests {
             .map(SheetItem::Annotation)
             .collect();
         assert_eq!((there.len(), &to.locked), (1, &there));
+    }
+
+    #[test]
+    fn moving_a_view_to_another_sheet_keeps_the_marks_that_name_it() {
+        let (mut ed, sheets, _) = setup();
+        let view = ed.doc.views().next().unwrap().0;
+        let port = ed.doc.sheet(sheets[0]).unwrap().viewports[0].id;
+        let mark = drift_core::Annotation::Section {
+            a: V(0.0, 0.0),
+            b: V(100.0, 0.0),
+            via: Vec::new(),
+            label: "A".into(),
+            sheet: String::new(),
+            flip: false,
+            view: Some(view),
+            set: drift_core::MarkSet {
+                port,
+                ..Default::default()
+            },
+        };
+        let mark = ed.doc.add_annotation(mark).unwrap();
+        let mut note = SheetAnnotation::note("{view_sheet}", V(300.0, 60.0));
+        if let SheetAnnotation::Note { reads, .. } = &mut note {
+            *reads = Some(drift_core::ViewRef { view, port });
+        }
+        let note = ed.doc.add_sheet_annotation(sheets[1], note).unwrap();
+        ed.sync();
+        let depth = ed.history.undo_depth();
+        ed.move_viewport_to_sheet(sheets[0], 0, sheets[2], DVec2::ZERO, 1.0);
+        assert_eq!(ed.history.undo_depth(), depth + 1);
+        let now = ed.doc.sheet(sheets[2]).unwrap().viewports[0].id;
+        assert!(now.is_some() && now != port);
+        let named = |ed: &Editor| {
+            let link = ed.doc.annotation(mark).unwrap().links()[0].1;
+            match ed.doc.sheet_annotation(sheets[1], note) {
+                Some(SheetAnnotation::Note { reads, .. }) => [link, reads.unwrap().port],
+                _ => panic!("the note"),
+            }
+        };
+        assert_eq!(named(&ed), [now; 2]);
+        ed.undo();
+        assert_eq!(named(&ed), [port; 2]);
     }
 }

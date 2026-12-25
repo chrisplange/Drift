@@ -315,6 +315,8 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Width** and **Height:** the size of its crop in the model, in the drawing's units. Type
   one and the frame grows or shrinks about its middle, as far as the edge of the drawing
   area (a round detail has a **Diameter**).
+- **Template** gives the view settings it shares with others: see
+  [View templates](#view-templates).
 - **Shows:** **Dimensions**, **Notes**, **Construction**, **Fills** (with hatches), **Text** and **Opening marks** (each door's, window's and opening's mark in a ring beside it; off to start with). **Construction** puts the view's construction geometry on the sheet as thin, light grey
   dashed lines (off to start with). It prints and exports to PDF and SVG as the preview
   shows it, in the sheet's **Colours**. Points and an import's fill edges stay out.
@@ -518,9 +520,13 @@ over after the field). You can also type one yourself, in the Inspector or on th
   `{project_number}`, `{client}`, `{address}`, `{rev}`, `{rev_date}`, `{rev_description}`, `{scale}`, `{sheet}` (this sheet's
   place, as `2 / 5`), `{sheet_no}`, `{sheets}`, `{size}` and `{paper}`.
   `{client|TBC}` reads `TBC` while the client is empty.
-- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`
-  and `{view_number}`, from the view its first such leader points into. In a note with
-  no leader into a view they stay as written, or read their stand-in (`{view|-}`).
+- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`,
+  `{view_number}` and `{view_sheet}` (the number of the sheet it is on), from the view its
+  first such leader points into. In a note with no leader into a view they stay as written,
+  or read their stand-in (`{view|-}`).
+- To refer to a view anywhere in the set, choose it under **View** in the note's Inspector:
+  `SEE {view_number}/{view_sheet}` then reads `SEE 3/A-501`, and follows the view when it is
+  moved or renumbered. If the view is placed more than once, choose which under **Reads**.
 - The note keeps the field as you wrote it. While you type in a note on the sheet it shows
   what you wrote, braces and all, and what the fields read when you finish.
 - A note whose fields all read empty (`{client}` alone, before there is a client) is
@@ -551,6 +557,32 @@ When what one is tied to goes, it goes the way the model's own do, in the same u
 Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
+
+### Detail callouts
+
+Pick a detail view to change its callout, the outline on the view it is of:
+
+- **Bubble** shows the detail's number over its sheet in a ring, instead of its letter. Drag the
+  ring where you want it, or type how long its **Leader** is. A new detail follows the last one
+  you drew: a bubble if that has one, a letter if not.
+- **Beside it** is a short label, such as `SIM`.
+- **Hide → Below a scale** leaves the callout off views at a smaller scale.
+- **Reads** chooses which placement it refers to, when the detail is placed more than once.
+
+### View templates
+
+When several views should show the same things, set them up once. Pick a view that looks right,
+open **Template** in the Inspector, type a name under **New from this** and choose **Add
+template**. Then give it to the other views: pick one, or several, and choose it under
+**Template**, or right-click them for **View template**.
+
+What the template sets is greyed on those views. To change it, open **File → Drawing settings →
+View templates**: every view that follows it changes. Each setting can also be left **By view**.
+A **layer combination** is a template that sets only which layers show; **New layer combination**
+makes one.
+
+Choose **None** to take a view off its template. It keeps the look it has. Scale and crop are
+always each view's own.
 
 ### Tags
 

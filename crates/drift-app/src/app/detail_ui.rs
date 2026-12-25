@@ -1,16 +1,21 @@
 //! Detail views called out on a sheet: the circle or rectangle drawn on a view, the detail placed from it,
 //! and dragging that outline afterwards.
 
+use crate::app::placement_ui::{NamesView, mark_set_rows, reads_row};
+use drift_core::sheets::BUBBLE_LEADER_MAX;
 use drift_core::sheets::{detail_scale, scale_label};
 use drift_core::{
     DVec2, Detail, DetailCallout, DetailShape, PlacedView, Sheet, SheetId, View, ViewId, Viewport,
 };
-use drift_draft::sheet::{callout_box, callout_text};
+use drift_draft::sheet::{BUBBLE_RADIUS, bubble_to, callout_box, callout_bubble, callout_text};
 use drift_geom::SnapOptions;
 use eframe::egui::{self, PointerButton};
 
 use crate::app::sheet_editor::SheetPick;
 use crate::{DriftApp, theme};
+
+/// How long a new bubble's leader is (paper mm).
+const NEW_LEADER: f64 = 8.0;
 
 /// The smallest a callout can be (half its size, paper mm on the parent).
 const MIN_RADIUS: f64 = 1.0;
@@ -79,6 +84,8 @@ pub(crate) struct CalloutDrag {
     was: View,
     /// The paper point it was taken hold of at.
     from: DVec2,
+    /// Where the middle of its bubble was then, on the paper.
+    ring: Option<DVec2>,
 }
 
 impl DriftApp {
@@ -260,8 +267,11 @@ impl DriftApp {
         (view.fills, view.texts) = (parent.fills, parent.texts);
         view.dimensions = false;
         view.notes = false;
+        // (A bubble, where the drawing's last one is.)
+        let last = doc.views().filter_map(|(_, v)| v.detail.as_ref()).last();
         view.detail = Some(Detail {
             shape: area.shape,
+            bubble: last.and_then(|d| d.bubble),
             ..Detail::new(parent.id, label)
         });
         doc.begin();
@@ -373,10 +383,22 @@ impl DriftApp {
                         (v.center, v.size) = ((min + max) * 0.5, max - min);
                     }
                     CalloutGrip::Label => {
-                        if let Some(d) = &mut v.detail
-                            && out.length() > 0.0
-                        {
-                            d.angle = out.to_angle();
+                        let shown = &drag.parent;
+                        if let Some(d) = &mut v.detail {
+                            if let Some(ring) = drag.ring {
+                                // The ring follows the pointer from where it was held, on a
+                                // leader straight out from the outline.
+                                let ring = ring + map.to_world(pos) - drag.from;
+                                let center = shown.to_paper(drag.was.center);
+                                let half = drag.was.size * 0.5 / shown.scale;
+                                if let Some((angle, leader)) =
+                                    bubble_to(d.shape, center, half, ring)
+                                {
+                                    (d.angle, d.bubble) = (angle, Some(leader));
+                                }
+                            } else if out.length() > 0.0 {
+                                d.angle = out.to_angle();
+                            }
                         }
                     }
                 }
@@ -387,6 +409,7 @@ impl DriftApp {
                 self.drawing.editor.commit(match drag.grip {
                     CalloutGrip::Center => "Move detail callout",
                     CalloutGrip::Edge(..) => "Resize detail callout",
+                    CalloutGrip::Label if drag.ring.is_some() => "Move callout bubble",
                     CalloutGrip::Label => "Move detail letter",
                 });
             }
@@ -446,6 +469,7 @@ impl DriftApp {
                 parent: views[parent].clone(),
                 was,
                 from: map.to_world(pos),
+                ring: callout_bubble(&views[parent], &c).map(|(_, ring)| ring),
             });
             self.drawing.editor.doc.begin();
         }
@@ -525,6 +549,13 @@ impl DriftApp {
                     }
                     let (center, half) = callout_box(view, &c);
                     outline(c.shape, center, half, clear);
+                    if let Some((from, ring)) = callout_bubble(view, &c) {
+                        let out = (ring - from).normalize_or_zero() * BUBBLE_RADIUS;
+                        let ends = [from, ring - out].map(|p| map.to_screen(p));
+                        painter.line_segment(ends, stroke);
+                        let r = (BUBBLE_RADIUS * map.camera.scale) as f32;
+                        painter.circle_stroke(map.to_screen(ring), r, stroke);
+                    }
                     let at = map.to_screen(center);
                     if picked {
                         for d in [egui::vec2(5.0, 0.0), egui::vec2(0.0, 5.0)] {
@@ -583,7 +614,8 @@ impl DriftApp {
     }
 
     /// A detail's letter, shape and parent, in the Inspector. Returns true if it was typed in.
-    pub(crate) fn detail_label_row(&self, ui: &mut egui::Ui, view: &mut PlacedView) -> bool {
+    /// (Another placement chosen for its callout to read is written once the rest is.)
+    pub(crate) fn detail_label_row(&mut self, ui: &mut egui::Ui, view: &mut PlacedView) -> bool {
         let Some(d) = &mut view.detail else {
             return false;
         };
@@ -620,6 +652,31 @@ impl DriftApp {
         theme::row(ui, "Detail of", |ui| {
             ui.label(on.map_or("(deleted view)", |v| v.title()));
         });
+        let imperial = self.imperial();
+        theme::row(ui, "Callout", |ui| {
+            let mut on = d.bubble.is_some();
+            theme::checkbox(ui, &mut on, "Bubble")
+                .on_hover_text("Its number over its sheet in a ring, in place of the letter");
+            if on != d.bubble.is_some() {
+                d.bubble = on.then_some(NEW_LEADER);
+            }
+        });
+        // (Typed, a bubble that was dragged under another view can be brought back.)
+        if let Some(leader) = &mut d.bubble {
+            theme::row(ui, "Leader", |ui| {
+                let (width, tip) = (ui.available_width(), "From the outline to the bubble");
+                if crate::app::sheets_ui::paper_place(ui, width, leader, 0.0, imperial, tip) {
+                    *leader = leader.clamp(0.0, BUBBLE_LEADER_MAX);
+                    typed = true;
+                }
+            });
+        }
+        let doc = &self.drawing.editor.doc;
+        typed |= mark_set_rows(ui, &mut d.set, doc.draft_style().scale, imperial);
+        let free = "This sheet's, else the first";
+        if let Some(at) = reads_row(ui, doc, view.id, d.set.port, free) {
+            self.drawing.view.placement_chosen = Some((NamesView::Detail(view.id), at));
+        }
         typed
     }
 }

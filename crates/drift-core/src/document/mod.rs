@@ -53,12 +53,14 @@ mod tests;
 mod texts;
 mod transplant;
 mod variables;
+mod view_templates;
 mod walls;
 
 pub use block_refs::{BlockRef, BlockSpot};
 pub use entity::{DocumentError, Entity, EntityId, EntityKind, FigureId};
 pub use journal::{Dropped, History, Transaction};
 use journal::{Key, Record};
+pub use sheets::PortNamers;
 pub use transplant::Transplanted;
 pub use variables::{MeasurementId, Variable, VariableId, Variant, VariantId};
 
@@ -102,6 +104,7 @@ pub struct Document {
     styles: Shared<BTreeMap<crate::AnnotationRef, crate::StyleOverride>>,
     /// The styles they can follow, by name.
     named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
+    view_templates: Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>,
     draft: DraftStyle,
     /// Hatch patterns imported from `.pat` files, as `.pat` text, so they travel with the file.
     patterns: Shared<String>,
@@ -353,6 +356,7 @@ impl PartialEq for Document {
             && self.only_in == other.only_in
             && self.styles == other.styles
             && self.named_styles == other.named_styles
+            && self.view_templates == other.view_templates
             && self.draft == other.draft
             && self.patterns == other.patterns
             && self.logo == other.logo
@@ -399,6 +403,7 @@ impl Default for Document {
             only_in: BTreeMap::new().into(),
             styles: BTreeMap::new().into(),
             named_styles: Shared::default(),
+            view_templates: Shared::default(),
             draft: DraftStyle::default(),
             patterns: String::new().into(),
             logo: String::new().into(),
@@ -510,7 +515,7 @@ impl Document {
                 'v' | 'k' | 'm' | 'l' => self.next_param_id = self.next_param_id.max(next),
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
-                // revisions (`j`), named styles (`h`), and views (`w`, like walls).
+                // revisions (`j`), named styles and view templates (`h`), and views (`w`, like walls).
                 'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
@@ -549,7 +554,10 @@ impl Document {
             'g' => self.group(GroupId(n)).is_some(),
             'p' => self.path(PathId(n)).is_some(),
             's' => self.sheet(SheetId(n)).is_some(),
-            'h' => self.named_style(crate::StyleId(n)).is_some(),
+            'h' => {
+                self.named_style(crate::StyleId(n)).is_some()
+                    || self.view_template(crate::ViewTemplateId(n)).is_some()
+            }
             'j' => self.issue(crate::IssueId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),
             'u' => self.underlay(UnderlayId(n)).is_some(),

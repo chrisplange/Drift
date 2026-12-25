@@ -127,8 +127,8 @@ impl Document {
         let follow: Vec<(crate::ViewId, crate::View)> = self
             .views
             .iter()
-            .filter(|(_, v)| v.has_default_switches(was))
-            .map(|(id, v)| (*id, v.clone().annotated_for(style.scale)))
+            .filter(|(_, v)| self.switches_follow_scale(v, was))
+            .map(|(id, v)| (*id, self.stamped(v.clone().annotated_for(style.scale))))
             .filter(|(id, v)| self.views.get(id) != Some(v))
             .collect();
         for (id, v) in follow {

@@ -1360,70 +1360,66 @@ fn a_hatched_holes_copies_turn_with_their_places() {
 }
 
 /// What was drawn between a source and its array is over both or under both, and goes from one
-/// to the other.
+/// to the other: a fill, and a line.
 #[test]
 fn nothing_is_between_a_source_and_its_copies() {
     use crate::stack::{Arrange, FillRef};
     let mut ed = Editor::default();
     let ids = square(&mut ed);
     let fill = ed.add_fill_at(v(5.0, 5.0)).unwrap();
-    let (loose, _) = hole(&mut ed, v(5.0, 30.0));
     ed.doc.begin();
-    let ps = [v(15.0, -5.0), v(200.0, -5.0), v(200.0, 60.0), v(15.0, 60.0)];
+    let ps = [v(55.0, 5.0), v(75.0, 5.0), v(75.0, 25.0), v(55.0, 25.0)];
     let ps = ps.map(|p| ed.doc.add_point(p));
     for i in 0..4 {
         ed.doc.add_line(ps[i], ps[(i + 1) % 4]).unwrap();
     }
+    ed.commit("Box");
+    let other = ed.add_fill_at(v(65.0, 20.0)).unwrap();
+    let id = array(&mut ed, &ids, row(3.0, 50.0));
+    let made = ed.doc.array(id).unwrap().made.clone();
+    for (how, over) in [
+        (Arrange::ToBack, false),
+        (Arrange::ToFront, true),
+        (Arrange::ToBack, false),
+    ] {
+        ed.selection.clear();
+        ed.selected_fills = [other].into();
+        assert!(ed.arrange(how), "{how:?}");
+        let stack = ed.stack();
+        let at = |f| {
+            let f = Some(FillRef::Fill(f));
+            stack.groups.iter().position(|g| g.fill == f).unwrap()
+        };
+        for f in made.fills.values().chain([&fill]) {
+            assert_eq!(at(other) > at(*f), over, "{how:?}");
+        }
+        assert!(up_to_date(&ed));
+    }
+
+    let mut ed = Editor::default();
+    let (k, _) = hole(&mut ed, v(0.0, 0.0));
+    ed.doc.begin();
     let (a, b) = (
-        ed.doc.add_point(v(0.0, 30.0)),
-        ed.doc.add_point(v(200.0, 30.0)),
+        ed.doc.add_point(v(-9.0, 0.0)),
+        ed.doc.add_point(v(90.0, 0.0)),
     );
     let line = ed.doc.add_line(a, b).unwrap();
-    ed.commit("Between");
-    let other = ed.add_fill_at(v(16.0, 58.0)).unwrap();
-    let mut all = ids.clone();
-    all.push(loose);
-    let id = array(&mut ed, &all, row(4.0, 50.0));
+    ed.commit("Line");
+    let id = array(&mut ed, &[k], row(3.0, 30.0));
     let made = ed.doc.array(id).unwrap().made.clone();
-    // Whether `x` is over everything in `these` (or under it all); it must be one or other.
-    let over_all = |at: &dyn Fn(EntityId, Option<drift_core::FillId>) -> usize| {
-        let x = at(line, Some(other));
-        let places: Vec<bool> = (made.fills.values().chain([&fill]))
-            .map(|f| x > at(line, Some(*f)))
-            .collect();
-        assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
-        places[0]
-    };
-    let fills_over = |ed: &mut Editor| {
-        let stack = ed.stack();
-        over_all(&|_, f| {
-            let f = f.map(FillRef::Fill);
-            stack.groups.iter().position(|g| g.fill == f).unwrap()
-        })
-    };
-    let line_over = |ed: &mut Editor| {
+    let over = |ed: &mut Editor, want: bool| {
         let stack = ed.stack();
         let drawn: Vec<EntityId> = stack.groups.iter().flat_map(|g| g.curves.clone()).collect();
         let at = |c: EntityId| drawn.iter().position(|x| *x == c).unwrap();
-        let of = made.curves.iter().filter(|((_, of), _)| *of == loose);
-        let places: Vec<bool> = (of.map(|(_, c)| c).chain([&loose]))
-            .map(|c| at(line) > at(*c))
-            .collect();
-        assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
-        places[0]
+        for c in made.curves.values().chain([&k]) {
+            assert_eq!(at(line) > at(*c), want);
+        }
     };
-    fills_over(&mut ed);
-    line_over(&mut ed);
-    for (how, over) in [(Arrange::ToBack, false), (Arrange::ToFront, true)] {
-        ed.selection.clear();
-        ed.selected_fills = [other].into();
-        ed.arrange(how);
-        assert_eq!(fills_over(&mut ed), over, "fill {how:?}");
-        ed.selected_fills.clear();
+    over(&mut ed, true);
+    for (how, want) in [(Arrange::ToBack, false), (Arrange::ToFront, true)] {
         ed.selection = [line].into();
-        ed.arrange(how);
-        assert_eq!(line_over(&mut ed), over, "line {how:?}");
-        assert!(up_to_date(&ed));
+        assert!(ed.arrange(how), "{how:?}");
+        over(&mut ed, want);
     }
 }
 

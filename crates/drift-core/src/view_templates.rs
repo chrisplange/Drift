@@ -49,15 +49,15 @@ impl std::fmt::Display for ViewTemplateError {
 }
 
 impl ViewTemplate {
-    /// One that sets all that `view` has. Its Dimensions and Notes are left to each view while
-    /// they are as a new view's at the annotation scale `annotation` are: they go by the scale
-    /// of the view ([`View::annotated_for`]), not by what was chosen for it.
+    /// One that sets all that `view` has. Dimensions, or Notes, is left to each view while it is
+    /// as a new view's is at the annotation scale `annotation`: it goes by the scale of the view
+    /// ([`View::annotated_for`]), not by what was chosen for it.
     pub fn of(name: impl Into<String>, view: &View, annotation: f64) -> Self {
-        let chosen = !view.has_default_switches(annotation);
+        let on = crate::sheets::same_scale(view.scale, annotation);
         Self {
             name: name.into(),
-            dimensions: chosen.then_some(view.dimensions),
-            notes: chosen.then_some(view.notes),
+            dimensions: (view.dimensions != on).then_some(view.dimensions),
+            notes: (view.notes != on).then_some(view.notes),
             construction: Some(view.construction),
             fills: Some(view.fills),
             opening_marks: Some(view.opening_marks),

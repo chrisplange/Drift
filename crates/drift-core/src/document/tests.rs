@@ -2036,7 +2036,13 @@ fn a_template_holds_against_what_would_change_its_settings() {
     assert!(made.fits(&view));
     view.notes = false;
     let made = crate::ViewTemplate::of("Plans", &view, 20.0);
-    assert_eq!((made.dimensions, made.notes), (Some(true), Some(false)));
+    assert_eq!((made.dimensions, made.notes), (None, Some(false)));
+    // (Given to a view at another scale, its Dimensions stay off, as they were.)
+    let mut far = doc.view(plan).unwrap().clone();
+    (far.template, far.scale) = (None, 100.0);
+    far = far.annotated_for(20.0);
+    made.give(&mut far);
+    assert_eq!((far.dimensions, far.notes), (false, false));
 }
 
 #[test]

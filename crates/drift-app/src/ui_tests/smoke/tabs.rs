@@ -480,3 +480,47 @@ fn smoke_tabs_dont_save_on_quit_drops_only_that_drawing() {
     next.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A drawing left in a tab behind lets go of its caches after a minute, not before, and
+/// comes back as it was: drawn the same, with its picks, undo and camera.
+#[test]
+fn smoke_tabs_a_drawing_left_behind_rests_and_comes_back() {
+    use crate::app::drawings::REST_AFTER;
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-10.0, -10.0), DVec2::new(60.0, 40.0));
+    rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::Solid);
+    h.state_mut().drawing.editor.select_all();
+    h.run_steps(3);
+    let doc = h.state().drawing.editor.doc.clone();
+    let picked = h.state().drawing.editor.selection.clone();
+    let camera = h.state().drawing.view.camera;
+    let shapes = format!("{:?}", h.state_mut().drawing.editor.fill_shapes());
+    let dof = h.state().drawing.editor.analysis().dof;
+    assert!(!picked.is_empty() && doc.fills().count() == 1);
+    new_tab(&mut h);
+    let since = h.state().tab(0).unwrap().behind_since.expect("behind");
+    // Not before its time: the frame loop is told when to look again.
+    let wait = h
+        .state_mut()
+        .rest_drawings_behind(since + REST_AFTER - 10.0);
+    assert!(wait.is_some_and(|w| (w - 10.0).abs() < 1e-6), "{wait:?}");
+    assert!(!h.state().tab(0).unwrap().rested);
+    assert_eq!(h.state_mut().rest_drawings_behind(since + REST_AFTER), None);
+    assert!(h.state().tab(0).unwrap().rested);
+    // An autosave meanwhile keeps it whole.
+    let kept = h.state_mut().parked.first_mut().unwrap();
+    let text = crate::session_text(&mut kept.editor, &kept.file.meta);
+    assert_eq!(drift_io::load(&text).unwrap().0, doc);
+    // Back in front, as it was.
+    h.state_mut().show_drawing(0);
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert!(!app.drawing.rested && app.drawing.behind_since.is_none());
+    assert_eq!(app.drawing.editor.doc, doc);
+    assert_eq!(app.drawing.editor.selection, picked);
+    assert_eq!(app.drawing.view.camera, camera);
+    assert_eq!(format!("{:?}", app.drawing.editor.fill_shapes()), shapes);
+    assert_eq!(app.drawing.editor.analysis().dof, dof);
+    undo(&mut h);
+    assert_eq!(lines(&h.state().drawing.editor.doc), 0);
+}

@@ -5156,6 +5156,7 @@ impl DriftApp {
             let (dimensions, notes) = (by(set.dimensions.is_some()), by(set.notes.is_some()));
             // What the view draws, in two even columns.
             theme::row(ui, "Shows", |ui| {
+                let two = two_columns(ui, "Opening marks", "Notes");
                 egui::Grid::new("view_show")
                     .num_columns(2)
                     .spacing([16.0, 4.0])
@@ -5163,11 +5164,12 @@ impl DriftApp {
                         // (With a scale of its own, a placement has its own of these two.)
                         if !original.own {
                             let by = [dimensions.as_deref(), notes.as_deref()];
-                            annotation_switches(ui, &mut view, by);
+                            annotation_switches(ui, &mut view, by, two);
                         }
                         let by_name = by(set.construction.is_some());
                         let on = &mut view.construction;
                         set_tick(ui, on, "Construction", CONSTRUCTION_TIP, by_name.as_deref());
+                        next_cell(ui, two);
                         let by_name = by(set.fills.is_some());
                         let tip = "Fills and hatches, in this view";
                         set_tick(ui, &mut view.fills, "Fills", tip, by_name.as_deref());
@@ -5177,6 +5179,7 @@ impl DriftApp {
                         let tip = "Each door's, window's and opening's mark, beside it";
                         let on = &mut view.opening_marks;
                         set_tick(ui, on, "Opening marks", tip, by_name.as_deref());
+                        next_cell(ui, two);
                         let by_name = by(set.texts.is_some());
                         let tip = "The model's text (the Text tool's), in this view";
                         set_tick(ui, &mut view.texts, "Text", tip, by_name.as_deref());
@@ -5214,25 +5217,29 @@ impl DriftApp {
             if original.own {
                 typing |= self.view_crop_rows(ui, sheet, original, &mut view);
                 theme::row(ui, "Shows", |ui| {
+                    let two = two_columns(ui, "Dimensions", "Notes");
                     egui::Grid::new("own_view_show")
                         .num_columns(2)
                         .spacing([16.0, 4.0])
-                        .show(ui, |ui| annotation_switches(ui, &mut view, [None; 2]));
+                        .show(ui, |ui| annotation_switches(ui, &mut view, [None; 2], two));
                 });
             }
             self.view_number_row(ui, sheet, picked, &mut view);
             theme::row(ui, "Prints", |ui| {
+                let two = two_columns(ui, "Halftone", "See-through");
                 egui::Grid::new("placed_view_show")
                     .num_columns(2)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         crate::theme::checkbox(ui, &mut view.title, "Title")
                             .on_hover_text("Its name and scale, written under it");
+                        next_cell(ui, two);
                         crate::theme::checkbox(ui, &mut view.border, "Border")
                             .on_hover_text("Print the frame's outline");
                         ui.end_row();
                         crate::theme::checkbox(ui, &mut view.halftone, "Halftone")
                             .on_hover_text("All of it at half strength, on this sheet");
+                        next_cell(ui, two);
                         // (Paper is what a round detail's corners are hidden by, and a view
                         // that fills the sheet has none.)
                         let round = view.is_round();
@@ -5739,11 +5746,38 @@ impl crate::Drawing {
     }
 }
 
+/// Whether two columns of ticks fit what is left of a row, `left` and `right` being each
+/// column's longest label. A narrow pane lists them in one.
+fn two_columns(ui: &egui::Ui, left: &str, right: &str) -> bool {
+    // (A tick is its box, a gap and its words; 16 between the columns.)
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let tick = |label: &str| {
+        let words =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE);
+        14.0 + ui.spacing().icon_spacing + words.size().x
+    };
+    tick(left) + 16.0 + tick(right) <= ui.available_width()
+}
+
+/// Between the two ticks of a grid row: with one column, the second goes under the first.
+fn next_cell(ui: &mut egui::Ui, two_columns: bool) {
+    if !two_columns {
+        ui.end_row();
+    }
+}
+
 /// The Dimensions and Notes switches of a placed view, a row of the grid they are in. `by`: the
 /// template that sets each, which greys it.
-fn annotation_switches(ui: &mut egui::Ui, view: &mut PlacedView, by: [Option<&str>; 2]) {
+fn annotation_switches(
+    ui: &mut egui::Ui,
+    view: &mut PlacedView,
+    by: [Option<&str>; 2],
+    two_columns: bool,
+) {
     let tip = "Dimensions and ordinates, in this view";
     set_tick(ui, &mut view.dimensions, "Dimensions", tip, by[0]);
+    next_cell(ui, two_columns);
     let tip = "Notes and callouts, in this view";
     set_tick(ui, &mut view.notes, "Notes", tip, by[1]);
     ui.end_row();

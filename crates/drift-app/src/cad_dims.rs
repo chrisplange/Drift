@@ -405,7 +405,12 @@ mod tests {
     /// their styles.
     fn dimensions(dxf: &str) -> Vec<(String, String)> {
         let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
-        let pairs: Vec<(&str, &str)> = lines.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+        let pairs: Vec<(&str, &str)> = lines
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| (p[0], p[1]))
+            .collect();
         let mut out = Vec::new();
         for (k, pair) in pairs.iter().enumerate() {
             if *pair != ("0", "DIMENSION") {

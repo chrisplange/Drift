@@ -89,7 +89,9 @@ fn own(d: &Cad) -> Vec<(i16, XDataValue)> {
     assert_eq!(record.values[0], XDataValue::String("DSTYLE".into()));
     let inner = &record.values[2..record.values.len() - 1];
     inner
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| match &p[0] {
             XDataValue::Integer16(code) => (*code, p[1].clone()),
             other => panic!("{other:?}"),

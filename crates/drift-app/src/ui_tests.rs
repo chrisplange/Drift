@@ -158,6 +158,8 @@ mod types_table;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
 /// A placed view's title, dragged and set up (#805).
+/// View templates and layer combinations (#805).
+mod view_templates;
 mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
 mod walls;

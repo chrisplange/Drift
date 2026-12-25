@@ -121,7 +121,15 @@ impl Editor {
             .and_then(|(sheet, index, _)| self.doc.sheet(sheet)?.viewports.get(index))
             .filter(|p| p.view == id);
         match port {
-            Some(p) => Some(self.doc.framed(p)?.into_owned()),
+            Some(p) => {
+                let mut view = self.doc.framed(p)?.into_owned();
+                // (With switches of the placement's own, it can't follow a template that sets
+                // them otherwise and look as this does.)
+                if self.doc.template_of(id).is_some_and(|t| !t.fits(&view)) {
+                    view.template = None;
+                }
+                Some(view)
+            }
             None => self.doc.view(id).cloned(),
         }
     }
@@ -779,5 +787,32 @@ mod tests {
         assert_eq!(ed.doc.iter().count(), before.iter().count());
         assert_eq!(ed.doc.constraints().count(), before.constraints().count());
         assert_eq!(ed.doc.sheet(sheet), before.sheet(sheet));
+    }
+
+    /// A placement with a crop and switches of its own, copied: the copy looks as it does, and
+    /// follows the view's template only if it has all that sets.
+    #[test]
+    fn a_copy_of_a_placement_with_its_own_switches_keeps_them() {
+        let mut p = plan();
+        let template = drift_core::ViewTemplate {
+            name: "Quiet".into(),
+            notes: Some(false),
+            ..Default::default()
+        };
+        let id = p.ed.doc.add_view_template(template).unwrap();
+        let mut v = p.ed.doc.view(p.view).unwrap().clone();
+        v.template = Some(id);
+        p.ed.doc.set_view(p.view, v);
+        for notes in [false, true] {
+            let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+            let mut placed = p.ed.doc.placed_views(&sheet).remove(0);
+            (placed.own, placed.notes) = (true, notes);
+            p.ed.doc.set_placed_view(p.sheet, 0, &placed);
+            let on = Some((p.sheet, 0, V(320.0, 150.0)));
+            let copy = p.ed.copy_view(p.view, false, on).unwrap().view;
+            let copy = p.ed.doc.view(copy).unwrap();
+            assert_eq!(copy.notes, notes);
+            assert_eq!(copy.template, (!notes).then_some(id));
+        }
     }
 }

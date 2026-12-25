@@ -91,7 +91,9 @@ impl DriftApp {
         let mut now = was.clone();
         let mut renamed = false;
         ui.indent("named_style_rows", |ui| {
-            renamed = self.style_name_row(ui, id, &mut now);
+            if let Some(name) = name_row(ui, ("style_name", id.0), "Style name", &was.name) {
+                (now.name, renamed) = (name, true);
+            }
             let doc = &self.drawing.editor.doc;
             let (draft, unit) = (doc.draft_style(), doc.units().text_size_unit());
             if let Some(note) = &mut now.note
@@ -174,33 +176,33 @@ impl DriftApp {
             }
         }
     }
+}
 
-    /// A style's name, taken when the typing ends (Esc puts it back). True if it was changed.
-    fn style_name_row(&mut self, ui: &mut egui::Ui, id: StyleId, style: &mut NamedStyle) -> bool {
-        let typed = ui.id().with(("style_name", id.0));
-        let mut text = ui
-            .data(|d| d.get_temp::<String>(typed))
-            .unwrap_or_else(|| style.name.clone());
-        let mut done = false;
-        theme::row(ui, "Name", |ui| {
-            let field = theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut text).desired_width(ui.available_width()),
-            );
-            field.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Style name")
-            });
-            if field.has_focus() {
-                ui.data_mut(|d| d.insert_temp(typed, text.clone()));
-            } else {
-                ui.data_mut(|d| d.remove::<String>(typed));
-                done = field.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
-            }
-        });
-        let changed = done && text.trim() != style.name;
-        if changed {
-            style.name = text;
+/// The name of a style or a view template, in the list of them: what was typed, when the typing
+/// ends (Esc puts it back) and it is another. `label` is what the field is called.
+pub(crate) fn name_row(
+    ui: &mut egui::Ui,
+    key: (&str, u32),
+    label: &str,
+    name: &str,
+) -> Option<String> {
+    let typed = ui.id().with(key);
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(typed))
+        .unwrap_or_else(|| name.to_owned());
+    let mut done = false;
+    theme::row(ui, "Name", |ui| {
+        let field = theme::field(
+            ui,
+            egui::TextEdit::singleline(&mut text).desired_width(ui.available_width()),
+        );
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, label));
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(typed, text.clone()));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(typed));
+            done = field.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
         }
-        changed
-    }
+    });
+    (done && text.trim() != name).then_some(text)
 }

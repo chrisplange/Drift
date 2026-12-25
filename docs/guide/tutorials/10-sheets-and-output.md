@@ -315,6 +315,8 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Width** and **Height:** the size of its crop in the model, in the drawing's units. Type
   one and the frame grows or shrinks about its middle, as far as the edge of the drawing
   area (a round detail has a **Diameter**).
+- **Template** gives the view settings it shares with others: see
+  [View templates](#view-templates).
 - **Shows:** **Dimensions**, **Notes**, **Construction**, **Fills** (with hatches), **Text** and **Opening marks** (each door's, window's and opening's mark in a ring beside it; off to start with). **Construction** puts the view's construction geometry on the sheet as thin, light grey
   dashed lines (off to start with). It prints and exports to PDF and SVG as the preview
   shows it, in the sheet's **Colours**. Points and an import's fill edges stay out.
@@ -551,6 +553,21 @@ When what one is tied to goes, it goes the way the model's own do, in the same u
 Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
+
+### View templates
+
+When several views should show the same things, set them up once. Pick a view that looks right,
+open **Template** in the Inspector, type a name under **New from this** and choose **Add
+template**. Then give it to the other views: pick one, or several, and choose it under
+**Template**, or right-click them for **View template**.
+
+What the template sets is greyed on those views. To change it, open **File → Drawing settings →
+View templates**: every view that follows it changes. Each setting can also be left **By view**.
+A **layer combination** is a template that sets only which layers show; **New layer combination**
+makes one.
+
+Choose **None** to take a view off its template. It keeps the look it has. Scale and crop are
+always each view's own.
 
 ### Tags
 

@@ -716,6 +716,7 @@ impl DriftApp {
                             self.rules_section(ui);
                             self.drafting_section(ui);
                             self.named_styles_section(ui);
+                            self.view_templates_section(ui);
                         });
                     });
             });

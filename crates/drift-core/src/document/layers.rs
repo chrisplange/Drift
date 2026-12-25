@@ -179,6 +179,7 @@ impl Document {
                 x.layer_looks.remove(&id);
             }
         }
+        self.layer_leaves_templates(id);
         if self.current_layer == id {
             self.set_current_layer(LayerId::DEFAULT)?;
         }

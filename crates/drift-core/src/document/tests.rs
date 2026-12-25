@@ -1923,6 +1923,175 @@ fn placed_at(doc: &Document, sheet: crate::SheetId, k: usize) -> crate::PlacedVi
     doc.placed_views(doc.sheet(sheet).unwrap()).remove(k)
 }
 
+/// A template that sets the fills, and leaves out layer `hidden`.
+fn bare(hidden: crate::LayerId) -> crate::ViewTemplate {
+    crate::ViewTemplate {
+        name: "Bare".into(),
+        fills: Some(false),
+        hidden_layers: Some([hidden].into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn editing_a_template_changes_every_view_that_uses_it_and_leaves_their_own_settings() {
+    let (mut doc, plan, _) = plan_on_two_sheets();
+    let mut history = History::default();
+    let [walls, notes] = ["Walls", "Notes"].map(|n| doc.add_layer(crate::Layer::new(n)));
+    let mut other = doc.view(plan).unwrap().clone();
+    (other.name, other.texts, other.scale) = ("Section".into(), false, 20.0);
+    let other = doc.add_view(other);
+    let mut third = doc.view(plan).unwrap().clone();
+    third.construction = true;
+    let third = doc.add_view(third);
+    let id = doc.add_view_template(bare(walls)).unwrap();
+    for v in [plan, other] {
+        let mut view = doc.view(v).unwrap().clone();
+        view.template = Some(id);
+        doc.set_view(v, view);
+        let now = doc.view(v).unwrap();
+        assert!(!now.fills && now.hidden_layers == [walls].into());
+    }
+    assert_eq!(doc.view_template_uses(id), 2);
+    let before = doc.clone();
+    let mut t = doc.view_template(id).unwrap().clone();
+    (t.fills, t.hidden_layers) = (Some(true), Some([notes].into()));
+    t.name = " Notes off ".into();
+    doc.begin();
+    doc.set_view_template(id, t.clone()).unwrap();
+    history.push(doc.commit("Change view template"));
+    for v in [plan, other] {
+        let (now, was) = (doc.view(v).unwrap(), before.view(v).unwrap());
+        assert!(now.fills && now.hidden_layers == [notes].into());
+        let rest = crate::View {
+            fills: was.fills,
+            hidden_layers: was.hidden_layers.clone(),
+            ..now.clone()
+        };
+        assert_eq!(rest, *was, "the rest is its own");
+    }
+    assert_eq!(doc.view(third), before.view(third));
+    assert_eq!(doc.view_template(id).unwrap().name, "Notes off");
+    let after = doc.clone();
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    assert!(history.redo(&mut doc));
+    assert_eq!(doc, after);
+    // What it no longer sets is each view's own, as it was.
+    t.name = "Notes off".into();
+    t.fills = None;
+    doc.set_view_template(id, t.clone()).unwrap();
+    let mut view = doc.view(plan).unwrap().clone();
+    assert!(view.fills);
+    view.fills = false;
+    doc.set_view(plan, view);
+    assert!(!doc.view(plan).unwrap().fills && doc.view(other).unwrap().fills);
+    // No two have a name, and none is without.
+    use crate::ViewTemplateError::{Blank, Taken};
+    assert_eq!(doc.add_view_template(t.clone()), Err(Taken));
+    t.name = "  ".into();
+    assert_eq!(doc.set_view_template(id, t), Err(Blank));
+    assert_eq!(doc.free_view_template_name("Notes off"), "Notes off 2");
+}
+
+#[test]
+fn a_template_holds_against_what_would_change_its_settings() {
+    let (mut doc, plan, [a, _]) = plan_on_two_sheets();
+    let walls = doc.add_layer(crate::Layer::new("Walls"));
+    let mut t = bare(walls);
+    t.dimensions = Some(true);
+    let id = doc.add_view_template(t).unwrap();
+    let stale = placed_at(&doc, a, 0);
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(id);
+    doc.set_view(plan, view);
+    // Written from the sheet by something that saw it as it was: moved, and still the
+    // template's.
+    let mut moved = stale;
+    moved.frame.at.x += 10.0;
+    moved.texts = false;
+    doc.set_placed_view(a, 0, &moved);
+    let now = doc.view(plan).unwrap();
+    assert!(!now.fills && !now.texts && now.hidden_layers == [walls].into());
+    assert_eq!(now.template, Some(id));
+    assert_eq!(placed_at(&doc, a, 0).frame.at, moved.frame.at);
+    // Its Notes go by the scale still, and its Dimensions don't: another scale for the view,
+    // then for the drawing.
+    let mut view = now.clone();
+    view.scale = 20.0;
+    doc.set_view(plan, view);
+    let switches = |doc: &Document| {
+        let v = doc.view(plan).unwrap();
+        (v.dimensions, v.notes)
+    };
+    assert_eq!(switches(&doc), (true, false));
+    let mut style = doc.draft_style();
+    style.scale = 20.0;
+    doc.set_draft_style(style);
+    assert_eq!(switches(&doc), (true, true));
+    // One made of it leaves both to each view, unless they were set by hand.
+    let mut view = doc.view(plan).unwrap().clone();
+    let made = crate::ViewTemplate::of("Plans", &view, 20.0);
+    assert_eq!((made.dimensions, made.notes), (None, None));
+    assert!(made.fits(&view));
+    view.notes = false;
+    let made = crate::ViewTemplate::of("Plans", &view, 20.0);
+    assert_eq!((made.dimensions, made.notes), (Some(true), Some(false)));
+}
+
+#[test]
+fn a_deleted_template_or_layer_leaves_views_as_they_look() {
+    let (mut doc, plan, _) = plan_on_two_sheets();
+    let mut history = History::default();
+    let walls = doc.add_layer(crate::Layer::new("Walls"));
+    let id = doc.add_view_template(bare(walls)).unwrap();
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(id);
+    doc.set_view(plan, view);
+    let before = doc.clone();
+    doc.begin();
+    doc.remove_layer(walls).unwrap();
+    history.push(doc.commit("Delete layer"));
+    let t = doc.view_template(id).unwrap();
+    assert_eq!(t.hidden_layers, Some(BTreeSet::new()));
+    assert!(t.fits(doc.view(plan).unwrap()));
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    doc.begin();
+    doc.remove_view_template(id);
+    history.push(doc.commit("Delete view template"));
+    let now = doc.view(plan).unwrap();
+    assert!(!now.fills && now.hidden_layers == [walls].into() && now.template.is_none());
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    // One that isn't there is followed by none.
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(crate::ViewTemplateId(999));
+    doc.set_view(plan, view);
+    assert_eq!(doc.view(plan).unwrap().template, None);
+}
+
+/// A placement's own Dimensions and Notes aren't the view's, nor its template's.
+#[test]
+fn a_placements_own_switches_are_not_the_templates() {
+    let (mut doc, plan, [a, b]) = plan_on_two_sheets();
+    let mut own = placed_at(&doc, a, 0);
+    (own.own, own.notes) = (true, true);
+    doc.set_placed_view(a, 0, &own);
+    let t = crate::ViewTemplate {
+        name: "Quiet".into(),
+        notes: Some(false),
+        opening_marks: Some(true),
+        ..Default::default()
+    };
+    let id = doc.add_view_template(t).unwrap();
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(id);
+    doc.set_view(plan, view);
+    assert!(placed_at(&doc, a, 0).notes && !placed_at(&doc, b, 0).notes);
+    assert!(placed_at(&doc, a, 0).opening_marks);
+}
+
 /// A placement with a crop and scale of its own (#805) is framed alone: its view and the
 /// view's other placement stay as they are, whatever is done to it, and it as it is, whatever
 /// is done to them.

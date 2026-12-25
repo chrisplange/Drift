@@ -42,6 +42,7 @@ pub mod title_template;
 pub mod tolerance;
 pub mod underlays;
 pub mod units;
+pub mod view_templates;
 pub mod walls;
 
 pub use affine::Affine2;
@@ -97,6 +98,7 @@ pub use title_template::{
 };
 pub use underlays::{RefPrim, Underlay, UnderlayId, UnderlayImage};
 pub use units::{Kind, LengthFormat, Quantity, TextSizeUnit, Units};
+pub use view_templates::{ViewTemplate, ViewTemplateError, ViewTemplateId};
 pub use walls::{
     CornerKey, Dir, EndKey, FaceKey, Justify, LoopKey, Made, Owner, Owners, Part, PropertyDim,
     PropertyDimId, PropertyRef, Station, Turn, Wall, WallEnd, WallId,

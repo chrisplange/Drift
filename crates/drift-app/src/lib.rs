@@ -360,7 +360,9 @@ struct Drawing {
     /// The named style open there.
     open_style: Option<drift_core::StyleId>,
     /// The layer whose look in a view is open in that view's Inspector.
-    open_look: Option<(drift_core::ViewId, drift_core::LayerId)>,
+    open_look: Option<(app::view_templates_ui::LookOf, drift_core::LayerId)>,
+    /// The view template open in Drawing settings.
+    open_template: Option<drift_core::ViewTemplateId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.

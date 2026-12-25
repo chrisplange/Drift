@@ -601,6 +601,9 @@ pub struct View {
     pub opening_marks: bool,
     /// Set for a detail view.
     pub detail: Option<Detail>,
+    /// The template it follows, whose settings it has (see
+    /// [`Document::view_templates`](crate::Document::view_templates)).
+    pub template: Option<crate::ViewTemplateId>,
 }
 
 impl View {
@@ -620,6 +623,7 @@ impl View {
             texts: true,
             opening_marks: false,
             detail: None,
+            template: None,
         }
     }
 

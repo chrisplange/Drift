@@ -294,6 +294,17 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         let names = if left { "{number}_{rev}" } else { "" };
         assert_eq!(doc.project().file_names, names, "{}", at("files' names"));
+        // (54.3) A view template, and the view that follows it.
+        let plan = doc.views().next();
+        if (version, addition) >= (54, 3) {
+            let (_, plan) = plan.unwrap();
+            let template = plan.template.and_then(|t| doc.view_template(t));
+            let want = fixture_view_template(plan);
+            assert_eq!(template, Some(&want), "{}", at("the view template"));
+        } else {
+            assert!(doc.view_templates().is_empty(), "{}", at("view templates"));
+            assert!(plan.is_none_or(|(_, v)| v.template.is_none()));
+        }
         // (54.2) Fields of its own, and a sheet's group and value of one.
         let own = (version, addition) >= (54, 2);
         let fields = if own { fixture_fields() } else { vec![] };
@@ -2044,7 +2055,24 @@ fn fixture_drawing() -> Document {
     sheet.set_group = "Plans".into();
     sheet.custom.insert("Phase".into(), "3".into());
     doc.set_sheet(id, sheet);
+    // (54.3) A view template, followed by the plan.
+    let plan = doc.views().next().unwrap().0;
+    let template = fixture_view_template(doc.view(plan).unwrap());
+    let template = doc.add_view_template(template).unwrap();
+    let mut view = doc.view(plan).unwrap().clone();
+    view.template = Some(template);
+    doc.set_view(plan, view);
     doc
+}
+
+/// All that `plan` has but its construction, which is left to each view (54.3).
+fn fixture_view_template(plan: &drift_core::View) -> drift_core::ViewTemplate {
+    drift_core::ViewTemplate {
+        dimensions: Some(plan.dimensions),
+        notes: Some(plan.notes),
+        construction: None,
+        ..drift_core::ViewTemplate::of("Plans", plan, plan.scale)
+    }
 }
 
 /// The drawing's own fields (54.2).

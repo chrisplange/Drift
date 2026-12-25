@@ -1314,6 +1314,10 @@ impl DriftApp {
                     .small()
                     .weak(),
                 );
+                let mut theirs: Vec<_> = several.iter().map(|i| placed[*i].id).collect();
+                theirs.sort();
+                theirs.dedup();
+                self.view_template_row(ui, &theirs);
                 lined_up = self.sheet_align_rows(ui);
                 ui.add_space(16.0);
                 remove_view = theme::danger_button(ui, "Remove from sheet")
@@ -1345,6 +1349,7 @@ impl DriftApp {
                 // Its actions, in the title's menu (the one list every menu of a view
                 // shows): the panel below is all settings.
                 let actions = crate::app::sheets_ui::ViewActions {
+                    templates: self.template_choices(&[v.id]),
                     frame: v.detail.is_none(),
                     detail: true,
                     zoom: true,

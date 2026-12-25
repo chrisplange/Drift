@@ -649,7 +649,13 @@ struct CanvasView {
     sheet_leader_drag: Option<app::sheet_leaders::SheetLeaderDrag>,
     sheet_leader_aim: Option<app::sheet_leaders::SheetLeaderAim>,
     /// The words a sheet note had when it was picked, for a locked one that is emptied.
-    note_words: Option<(drift_core::SheetAnnotationId, String)>,
+    note_words: Option<(
+        drift_core::SheetAnnotationId,
+        String,
+        Vec<drift_core::NoteRun>,
+    )>,
+    /// A font just chosen for notes, to be kept in the drawing.
+    note_font: Option<String>,
     /// The chain of sheet dimensions the next clicks add a point to, or take one from.
     sheet_chain_aim: Option<app::dim_chain::ChainAim>,
     /// A detail view being called out on the sheet, and a callout being dragged.
@@ -793,6 +799,7 @@ impl Default for CanvasView {
             sheet_leader_drag: None,
             sheet_leader_aim: None,
             note_words: None,
+            note_font: None,
             sheet_chain_aim: None,
             detail_draft: None,
             detail_shape: Default::default(),
@@ -1631,7 +1638,11 @@ impl eframe::App for DriftApp {
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
-        fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font);
+        self.keep_note_font(now);
+        if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
+            // (A page set while they were on their way was set in another.)
+            self.drawing.preview_cache = None;
+        }
         // What an edit did, plainly; a refusal or failure as an error (shown over it).
         if let Some(info) = self.drawing.editor.out.info.take() {
             self.set_status(info, false, now);

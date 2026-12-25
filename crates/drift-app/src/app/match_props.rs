@@ -232,7 +232,7 @@ impl DriftApp {
         let Some(to) = self.annotated_under_pointer().filter(|_| over_canvas) else {
             return;
         };
-        let mut look = matching.look;
+        let mut look = matching.look.clone();
         // (That style changed since: as it is now.)
         if let Some(was) = &matching.style
             && let Some(id) = look.over.named

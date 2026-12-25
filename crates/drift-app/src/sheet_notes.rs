@@ -290,10 +290,18 @@ enum Field {
 /// (`{client|TBC}`) where that is empty or there is nothing to read, and as written where
 /// it is no field. A doubled brace opens no field: `{{number}}` (or `{{number}`) is
 /// `{number}`, as written.
-fn fill_fields(text: &str, value: impl Fn(&str) -> Field) -> String {
+///
+/// `put` is told, of each part of `text` that something else is written for, where it is and
+/// where that is in what is returned (bytes).
+fn fill_fields(
+    text: &str,
+    value: impl Fn(&str) -> Field,
+    put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find('{') {
+        let (from, was) = (text.len() - rest.len(), out.len());
         let after = &rest[open + 1..];
         if let Some(literal) = after.strip_prefix('{') {
             out.push_str(&rest[..=open]);
@@ -305,6 +313,8 @@ fn fill_fields(text: &str, value: impl Fn(&str) -> Field) -> String {
                 }
                 _ => literal,
             };
+            // (Its braces doubled, one of each is written.)
+            put(from + open..text.len() - rest.len(), was + open..out.len());
             continue;
         }
         let Some(close) = after.find('}') else {
@@ -331,6 +341,7 @@ fn fill_fields(text: &str, value: impl Fn(&str) -> Field) -> String {
                 out.push_str(&rest[..open]);
                 out.push_str(&v);
                 rest = &after[close + 1..];
+                put(from + open..text.len() - rest.len(), was + open..out.len());
             }
             None => {
                 out.push_str(&rest[..=open]);
@@ -515,10 +526,66 @@ impl<'a> SheetFields<'a> {
         leaders: &[SheetLeader],
         names: Option<ViewRef>,
     ) -> Cow<'t, str> {
+        self.fill_at(text, leaders, names, &mut |_, _| {})
+    }
+
+    /// The note `text` set in `style` as it is drawn: filled ([`Self::fill`]), what is written for
+    /// a field set as the field is, if any part of that is set its own way.
+    pub fn fill_note<'t>(
+        &self,
+        text: &'t str,
+        style: &'t drift_core::NoteStyle,
+        leaders: &[SheetLeader],
+        names: Option<ViewRef>,
+    ) -> (Cow<'t, str>, Cow<'t, drift_core::NoteStyle>) {
+        let mut put = Vec::new();
+        let filled = self.fill_at(text, leaders, names, &mut |was, now| put.push((was, now)));
+        if style.runs.is_empty() || matches!(filled, Cow::Borrowed(_)) {
+            return (filled, Cow::Borrowed(style));
+        }
+        let chars = |t: &str, at: usize| t.get(..at).map_or(0, |t| t.chars().count());
+        let put: Vec<_> = put
+            .into_iter()
+            .map(|(was, now)| {
+                let was = [was.start, was.end].map(|b| chars(text, b));
+                (was, [now.start, now.end].map(|b| chars(&filled, b)))
+            })
+            .collect();
+        // Where a place of the text is in what is written: within a field, at the start of it, or
+        // at the end.
+        let to = |at: usize, end: bool| {
+            let (mut out, mut before) = (at, [0, 0]);
+            for (was, now) in &put {
+                if at <= was[0] {
+                    break;
+                }
+                if at < was[1] {
+                    return now[usize::from(end)];
+                }
+                before = [was[1], now[1]];
+            }
+            out -= before[0];
+            out + before[1]
+        };
+        let mut style = style.clone();
+        for r in &mut style.runs {
+            let (a, b) = (to(r.at, false), to(r.end(), true));
+            (r.at, r.len) = (a, b.saturating_sub(a));
+        }
+        (filled, Cow::Owned(style))
+    }
+
+    fn fill_at<'t>(
+        &self,
+        text: &'t str,
+        leaders: &[SheetLeader],
+        names: Option<ViewRef>,
+        put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
+    ) -> Cow<'t, str> {
         if !text.contains('{') {
             return Cow::Borrowed(text);
         }
-        let filled = self.filled(text, leaders, names);
+        let filled = self.filled(text, leaders, names, put);
         if filled == text || (filled.trim().is_empty() && !text.trim().is_empty()) {
             Cow::Borrowed(text)
         } else {
@@ -530,13 +597,19 @@ impl<'a> SheetFields<'a> {
     /// ([`Self::fill`]), but one that reads nothing is nothing (its cell is still there).
     pub fn fill_cell(&self, text: &str) -> String {
         if text.contains('{') {
-            self.filled(text, &[], None)
+            self.filled(text, &[], None, &mut |_, _| {})
         } else {
             text.to_owned()
         }
     }
 
-    fn filled(&self, text: &str, leaders: &[SheetLeader], names: Option<ViewRef>) -> String {
+    fn filled(
+        &self,
+        text: &str,
+        leaders: &[SheetLeader],
+        names: Option<ViewRef>,
+        put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
+    ) -> String {
         let (doc, sheet) = (self.doc, self.sheet);
         let reads = self.reads();
         let project = doc.project();
@@ -595,7 +668,7 @@ impl<'a> SheetFields<'a> {
             };
             read.map_or(Field::Nothing, Field::Reads)
         };
-        fill_fields(text, value)
+        fill_fields(text, value, put)
     }
 }
 
@@ -677,10 +750,10 @@ pub fn layout_sheet_annotation_as(
                 })
                 .collect();
             let font = space.style(&style).text;
-            let text = if written {
-                Cow::Borrowed(text.as_str())
+            let (text, note_style) = if written {
+                (Cow::Borrowed(text.as_str()), Cow::Borrowed(note_style))
             } else {
-                on.fill(text, leaders, *reads)
+                on.fill_note(text, note_style, leaders, *reads)
             };
             let mut layout = notes::layout_note(
                 painter,
@@ -688,7 +761,7 @@ pub fn layout_sheet_annotation_as(
                 &text,
                 s(*at),
                 &tips,
-                note_style,
+                &note_style,
                 font,
                 space.sizing,
             );
@@ -752,27 +825,19 @@ pub fn layout_sheet_annotation_as(
 /// on its fill is, it needs no line; and a plain line to a framed tag ends where it comes to
 /// the frame, whichever side that is.
 fn tag_leaders(layout: &mut NoteLayout, leaders: &[SheetLeader]) {
-    let Some(text) = layout.text.as_ref().map(|t| (t.rect, t.center)) else {
+    let Some(text) = layout.text.as_ref().map(|t| (t.clone(), t.center)) else {
         return;
     };
     let ring = match layout.frame {
         drift_core::NoteFrame::None => Vec::new(),
         _ if !layout.outline.is_empty() => layout.outline.clone(),
-        _ => {
-            let r = text.0.expand(notes::FRAME_ROOM);
-            vec![
-                r.left_top(),
-                r.right_top(),
-                r.right_bottom(),
-                r.left_bottom(),
-            ]
-        }
+        _ => text.0.corners(notes::FRAME_ROOM).to_vec(),
     };
     for (path, l) in layout.leaders.iter_mut().zip(leaders) {
         let Some(tip) = path.points.first().copied().filter(|_| l.host.is_some()) else {
             continue;
         };
-        if text.0.contains(tip) || notes::in_polygon(&ring, tip) {
+        if text.0.contains(tip, 0.0) || notes::in_polygon(&ring, tip) {
             path.points.truncate(1);
             (path.bend, path.shoulder, path.curve) = (None, None, None);
             continue;
@@ -1568,6 +1633,36 @@ pub(crate) mod tests {
         project.client = "Acme".into();
         p.ed.doc.set_project(project);
         assert_eq!(words(&p.page(p.sheet)), ["Acme"]);
+    }
+
+    /// What is written for a field is bold where the field is, and the words after it keep their
+    /// own places.
+    #[test]
+    fn a_bold_field_reads_bold() {
+        use drift_core::note_runs::RunKind;
+        let mut p = plan();
+        let mut project = p.ed.doc.project().clone();
+        project.client = "Acme and Sons".into();
+        p.ed.doc.set_project(project);
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+        let of = SheetFields::of(&p.ed.doc, sheet);
+        let text = "FOR {client}, {{x}} ONLY";
+        let bold = |parts: &[[usize; 2]]| {
+            let mut style = drift_core::NoteStyle::default();
+            for [from, to] in parts {
+                style.set_part(RunKind::Bold, *from..*to, true);
+            }
+            let (filled, style) = of.fill_note(text, &style, &[], None);
+            assert_eq!(filled, "FOR Acme and Sons, {x} ONLY");
+            let spans = style.spans(&filled).into_iter().filter(|s| s.bold);
+            let words: Vec<String> = spans.map(|s| filled[s.bytes].to_owned()).collect();
+            words
+        };
+        assert_eq!(bold(&[[4, 12]]), ["Acme and Sons"]);
+        // Part of a field is all of it.
+        assert_eq!(bold(&[[6, 8]]), ["Acme and Sons"]);
+        assert_eq!(bold(&[[0, 3], [20, 24]]), ["FOR", "ONLY"]);
+        assert_eq!(bold(&[[14, 19]]), ["{x}"]);
     }
 
     #[test]

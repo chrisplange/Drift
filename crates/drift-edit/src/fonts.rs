@@ -93,6 +93,15 @@ impl Editor {
     /// step). `Ok(false)` if it was already there. An error says why it can't be kept; the
     /// font is still usable on this computer.
     pub fn embed_font(&mut self, family: &str) -> Result<bool, String> {
+        self.keep_font(family, false)
+    }
+
+    /// [`embed_font`](Self::embed_font), as part of the last step: the one that chose the font.
+    pub fn embed_font_too(&mut self, family: &str) -> Result<bool, String> {
+        self.keep_font(family, true)
+    }
+
+    fn keep_font(&mut self, family: &str, joined: bool) -> Result<bool, String> {
         if self.doc.fonts().embedded.contains_key(family) {
             return Ok(false);
         }
@@ -121,7 +130,13 @@ impl Editor {
         fonts.embedded.insert(family.to_owned(), font);
         self.doc.begin();
         self.doc.set_fonts(fonts);
-        self.commit("Keep font in drawing");
+        if joined && self.history.undo_label().is_some() {
+            let tx = self.doc.commit("Keep font in drawing");
+            self.history.merge_into_last(tx);
+            self.sync();
+        } else {
+            self.commit("Keep font in drawing");
+        }
         Ok(true)
     }
 

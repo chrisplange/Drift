@@ -64,15 +64,33 @@ impl Document {
         }
     }
 
-    /// The families the drawing uses: its annotations' font, and its texts' system fonts.
+    /// The families the drawing uses: its annotations' font, and the system fonts of its texts,
+    /// its notes, its sheets' and its styles for notes.
     pub fn fonts_in_use(&self) -> BTreeSet<String> {
         let mut used: BTreeSet<String> = self.fonts.drawing.iter().cloned().collect();
-        for text in self.texts.values() {
-            if let crate::texts::TextFont::System(family) = &text.font {
+        let texts = self.texts.values().map(|t| &t.font);
+        for font in texts.chain(self.note_fonts()) {
+            if let crate::texts::TextFont::System(family) = font {
                 used.insert(family.clone());
             }
         }
         used
+    }
+
+    /// The fonts notes have of their own: the model's, the sheets' and those of styles for them.
+    pub fn note_fonts(&self) -> impl Iterator<Item = &crate::texts::TextFont> {
+        let model = self.annotations.values().filter_map(|a| match a {
+            crate::Annotation::Note { style, .. } => Some(style),
+            _ => None,
+        });
+        let on_sheets = self.sheets.values().flat_map(|s| s.annotations.values());
+        let on_sheets = on_sheets.filter_map(|a| match a {
+            crate::SheetAnnotation::Note { style, .. } => Some(style),
+            _ => None,
+        });
+        let styles = self.named_styles.values().filter_map(|s| s.note.as_ref());
+        let all = model.chain(on_sheets).chain(styles);
+        all.filter_map(|s| s.font.as_ref())
     }
 
     pub fn draft_style(&self) -> DraftStyle {

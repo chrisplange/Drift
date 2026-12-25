@@ -12,7 +12,11 @@ pub(super) const V: fn(f64, f64) -> DVec2 = DVec2::new;
 /// The app showing the plan's sheet: a 1000 mm line in a 1:10 view, the line from (150, 150)
 /// to (250, 150) on the paper.
 pub(super) fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
-    let mut h = harness()?;
+    on_sheet_in(harness()?)
+}
+
+/// [`on_sheet`], in the window of `h`.
+fn on_sheet_in(mut h: Harness<'static, DriftApp>) -> Option<(Harness<'static, DriftApp>, Plan)> {
     let p = plan();
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
     h.state_mut().show_sheet(Some(p.sheet));
@@ -22,6 +26,9 @@ pub(super) fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
     assert!(h.state().drawing.view.sheet_preview);
     Some((h, p))
 }
+
+/// How tall a window shows all of the Inspector for a sheet's note.
+pub(super) const TALL: f32 = 1200.0;
 
 /// Where a paper point is on screen in the sheet editor.
 pub(super) fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
@@ -1300,7 +1307,10 @@ fn a_blocks_curve_lights_in_a_view_and_a_leader_attaches_to_it() {
 #[test]
 fn a_sheet_notes_leaders_are_added_re_attached_and_removed() {
     use drift_core::Anchor;
-    let Some((mut h, p)) = on_sheet() else { return };
+    // (Tall enough for the Inspector's last rows in any computer's font.)
+    let Some((mut h, p)) = harness_sized(1280.0, TALL).and_then(on_sheet_in) else {
+        return;
+    };
     let id = add_note(&mut h, &p, V(200.0, 230.0));
     h.run();
     let text = text_of(&h, p.sheet, id);

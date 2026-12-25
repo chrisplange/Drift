@@ -20,7 +20,8 @@ pub struct NamedStyle {
     pub name: String,
     /// What it sets over the drawing's drafting style; what it leaves out follows the drawing.
     pub look: StyleOverride,
-    /// How a note's text is set, but for the width it wraps to, which stays each note's own.
+    /// How a note's text is set, but for what is each note's own
+    /// ([`NoteStyle::shared`]).
     /// `None`: it is a style for dimensions.
     pub note: Option<NoteStyle>,
 }
@@ -52,7 +53,8 @@ impl NamedStyle {
         self.name = self.name.trim().to_owned();
         self.look.named = None;
         if let Some(note) = &mut self.note {
-            note.wrap = None;
+            *note = note.shared();
+            note.settle_rest();
         }
         self
     }
@@ -64,11 +66,8 @@ impl NamedStyle {
             named: look.named,
             ..self.look
         };
-        if let (Some(to), Some(from)) = (note, self.note) {
-            *to = NoteStyle {
-                wrap: to.wrap,
-                ..from
-            };
+        if let (Some(to), Some(from)) = (note, &self.note) {
+            *to = to.like(from);
         }
     }
 
@@ -81,14 +80,14 @@ impl NamedStyle {
         note: Option<&mut NoteStyle>,
     ) {
         look.follow(&was.look, &self.look);
-        if let (Some(to), Some(was), Some(now)) = (note, was.note, self.note) {
-            follow_note(to, &was, &now);
+        if let (Some(to), Some(was), Some(now)) = (note, &was.note, &self.note) {
+            follow_note(to, was, now);
         }
     }
 
     /// How many settings of something that follows this are its own.
     pub fn own_settings(&self, look: &StyleOverride, note: Option<&NoteStyle>) -> usize {
-        let text = match (note, self.note) {
+        let text = match (note, &self.note) {
             (Some(a), Some(b)) => [
                 a.align != b.align,
                 a.frame != b.frame,
@@ -96,6 +95,10 @@ impl NamedStyle {
                 a.bold != b.bold,
                 a.italic != b.italic,
                 a.height != b.height,
+                a.font != b.font,
+                a.underline != b.underline,
+                a.spacing != b.spacing,
+                a.list != b.list,
             ]
             .into_iter()
             .filter(|x| *x)
@@ -123,6 +126,12 @@ fn follow_note(to: &mut NoteStyle, was: &NoteStyle, now: &NoteStyle) {
         bold,
         italic,
         height,
+        font,
+        underline,
+        spacing,
+        list,
+        angle: _,
+        runs: _,
     } = to;
     follow(align, was.align, now.align);
     follow(frame, was.frame, now.frame);
@@ -130,6 +139,12 @@ fn follow_note(to: &mut NoteStyle, was: &NoteStyle, now: &NoteStyle) {
     follow(bold, was.bold, now.bold);
     follow(italic, was.italic, now.italic);
     follow(height, was.height, now.height);
+    if *font == was.font {
+        font.clone_from(&now.font);
+    }
+    follow(underline, was.underline, now.underline);
+    follow(spacing, was.spacing, now.spacing);
+    follow(list, was.list, now.list);
 }
 
 impl StyleOverride {

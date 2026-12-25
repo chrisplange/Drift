@@ -483,8 +483,42 @@ impl NoteFrame {
     }
 }
 
+/// What the paragraphs of a note have before them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoteList {
+    #[default]
+    None,
+    Numbers,
+    Bullets,
+}
+
+impl NoteList {
+    pub const ALL: [NoteList; 3] = [NoteList::None, NoteList::Numbers, NoteList::Bullets];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteList::None => "None",
+            NoteList::Numbers => "Numbers",
+            NoteList::Bullets => "Bullets",
+        }
+    }
+
+    /// Its name in files.
+    pub fn key(self) -> &'static str {
+        match self {
+            NoteList::None => "none",
+            NoteList::Numbers => "numbers",
+            NoteList::Bullets => "bullets",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.key() == s)
+    }
+}
+
 /// How a note's text is set.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoteStyle {
     pub align: crate::TextAlign,
     /// The width (paper mm) the text wraps to; `None` keeps each line whole.
@@ -496,6 +530,24 @@ pub struct NoteStyle {
     pub italic: bool,
     /// Text height (paper mm); `None` uses the drafting style's.
     pub height: Option<f64>,
+    /// `None`: the drawing's font.
+    pub font: Option<crate::TextFont>,
+    pub underline: bool,
+    /// From one line to the next, in the font's own spacing; `None`: 1.
+    pub spacing: Option<f64>,
+    pub list: NoteList,
+    /// How far it is turned about its middle (degrees, anticlockwise).
+    pub angle: f64,
+    /// The parts of it set otherwise than it is.
+    pub runs: Vec<crate::NoteRun>,
+}
+
+impl NoteStyle {
+    /// Whether its numbers are ones a note can have.
+    pub fn is_valid(&self) -> bool {
+        let size = |v: Option<f64>| v.is_none_or(|v| v.is_finite() && v > 0.0);
+        size(self.wrap) && size(self.height) && size(self.spacing) && self.angle.is_finite()
+    }
 }
 
 /// Which coordinate an ordinate dimension reports.

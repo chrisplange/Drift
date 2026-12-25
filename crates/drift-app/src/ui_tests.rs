@@ -92,6 +92,8 @@ mod new_drawing;
 /// Notes typed live on the canvas, as in a design app (#431).
 mod note_typing;
 mod nudge;
+/// CAD files Drift can't read: what is said of each (#886).
+mod other_cad;
 /// The drawing's own blocks with no copy picked: found, placed, deleted, purged (#615).
 mod own_blocks;
 /// A view with a crop of its own on a sheet (#805).

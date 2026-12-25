@@ -49,22 +49,19 @@ impl Editor {
     /// lit up but what is picked), for lists kept from frame to frame (see
     /// [`ItemsCache`](crate::frame_items::ItemsCache)).
     pub(crate) fn item_look(&self, status_colors: bool, dark: bool, rest: bool) -> ItemLook {
-        let mut hidden = self.hidden_handles();
+        let mut hidden: IdSet = self.hidden_handles_in();
         hidden.extend(self.preview_hidden.iter().copied());
         let shown_ends = if rest {
             ShownEnds {
                 all_ends: self.prefs.always_endpoints,
-                shown: self
-                    .points_of(self.selection.iter().copied())
-                    .into_iter()
-                    .collect(),
+                shown: self.points_among(self.selection.iter().copied()).collect(),
             }
         } else {
             self.shown_ends()
         };
         let picked_pieces = self.picked_pieces();
         let hovered_pieces = if rest {
-            HashSet::new()
+            IdSet::default()
         } else {
             self.hovered_pieces()
         };
@@ -91,7 +88,7 @@ impl Editor {
     pub(crate) fn shown_ends(&self) -> ShownEnds {
         ShownEnds {
             all_ends: self.prefs.always_endpoints,
-            shown: self.touched_points().into_iter().collect(),
+            shown: self.touched_points_in(),
         }
     }
 
@@ -201,38 +198,53 @@ impl Editor {
 
     /// The points of `ids`: points themselves, curves' defining points.
     pub(crate) fn points_of(&self, ids: impl IntoIterator<Item = EntityId>) -> BTreeSet<EntityId> {
-        let mut out = BTreeSet::new();
-        for id in ids {
-            if let Some(e) = self.doc.get(id) {
-                if e.kind.is_point() {
-                    out.insert(id);
-                } else {
-                    out.extend(e.kind.points());
-                }
-            }
-        }
-        out
+        self.points_among(ids).collect()
+    }
+
+    /// [`points_of`](Self::points_of) one by one, as they come: a point more than once if
+    /// several of `ids` have it.
+    pub(crate) fn points_among(
+        &self,
+        ids: impl IntoIterator<Item = EntityId>,
+    ) -> impl Iterator<Item = EntityId> {
+        ids.into_iter()
+            .filter_map(|id| Some((id, &self.doc.get(id)?.kind)))
+            .flat_map(|(id, kind)| {
+                // (A point has no points of its own.)
+                let point = kind.is_point().then_some(id);
+                point.into_iter().chain(kind.points())
+            })
     }
 
     /// The sketch's entities layer by layer, in their draw order: one pass into each layer's
     /// list (sorting every entity each frame showed on big drawings with many layers).
-    pub(crate) fn in_draw_order(&self) -> Vec<(EntityId, &drift_core::Entity)> {
-        let ranks = self.doc.layer_ranks();
+    pub(crate) fn in_draw_order(&self) -> impl Iterator<Item = (EntityId, &drift_core::Entity)> {
+        // (Sorted by layer to search: a drawing whose entities take turns between layers looks
+        // one up for each.)
+        let mut ranks: Vec<(drift_core::LayerId, usize)> = (self.doc.layers().enumerate())
+            .map(|(rank, (l, _))| (l, rank))
+            .collect();
+        ranks.sort_unstable();
         let mut by_rank: Vec<Vec<(EntityId, &drift_core::Entity)>> =
             vec![Vec::new(); ranks.len().max(1)];
+        if let [only] = by_rank.as_mut_slice() {
+            only.reserve_exact(self.doc.len());
+        }
         let mut last: Option<(drift_core::LayerId, usize)> = None;
         for (id, e) in self.doc.iter() {
             let rank = match last {
                 Some((l, r)) if l == e.layer => r,
                 _ => {
-                    let r = ranks.get(&e.layer).copied().unwrap_or(0);
+                    let r = ranks
+                        .binary_search_by_key(&e.layer, |(l, _)| *l)
+                        .map_or(0, |k| ranks[k].1);
                     last = Some((e.layer, r));
                     r
                 }
             };
             by_rank[rank].push((id, e));
         }
-        by_rank.into_iter().flatten().collect()
+        by_rank.into_iter().flatten()
     }
 
     /// One entity's item, if it shows. `layer_of` remembers the last layer looked up.
@@ -434,15 +446,15 @@ pub(crate) struct ItemLook {
     status_colors: bool,
     dark: bool,
     rest: bool,
-    hidden: BTreeSet<EntityId>,
+    hidden: IdSet,
     shown_ends: ShownEnds,
     /// The editor's selection, for the same lookup.
-    selected: HashSet<EntityId>,
+    selected: IdSet,
     /// Its active element (see [`Editor::active`]).
     active: Option<EntityId>,
     /// What picked wall segments made (see [`Editor::picked_pieces`]), and the one hovered.
-    picked_pieces: HashSet<EntityId>,
-    hovered_pieces: HashSet<EntityId>,
+    picked_pieces: IdSet,
+    hovered_pieces: IdSet,
     hovered_offset: Option<drift_core::OffsetId>,
     wall_owners: Option<std::rc::Rc<drift_core::Owners>>,
     /// The points drawn muted when nothing they belong to is lit (#501).
@@ -455,7 +467,7 @@ pub(crate) struct ItemLook {
 pub(crate) struct ShownEnds {
     all_ends: bool,
     /// (Looked up once per entity of the drawing: hashed, not searched.)
-    shown: HashSet<EntityId>,
+    shown: IdSet,
 }
 
 impl ShownEnds {
@@ -474,8 +486,8 @@ impl ItemLook {
     /// a debug build's check reads it (`frame_items`), so a release build has none: a
     /// release test build with `-D warnings` (the solver bar's) would fail on dead code.
     #[cfg(debug_assertions)]
-    pub(crate) fn hidden(&self) -> &BTreeSet<EntityId> {
-        &self.hidden
+    pub(crate) fn hidden(&self) -> BTreeSet<EntityId> {
+        self.hidden.iter().copied().collect()
     }
 }
 
@@ -505,4 +517,37 @@ pub fn contrast(c: [u8; 3], dark: bool) -> Option<[u8; 3]> {
     let background: f64 = if dark { 0.012 } else { 0.95 };
     let ratio = (lum.max(background) + 0.05) / (lum.min(background) + 0.05);
     (ratio >= 2.0).then_some(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Entities draw layer by layer in the layers' order, not their ids', each layer's in
+    /// id order; every one of them once.
+    #[test]
+    fn entities_draw_in_their_layers_order() {
+        let mut ed = Editor::default();
+        let drawn =
+            |ed: &Editor| -> Vec<EntityId> { ed.in_draw_order().map(|(id, _)| id).collect() };
+        let ids: Vec<EntityId> = (0..12)
+            .map(|k| ed.doc.add_point(DVec2::new(k as f64, 0.0)))
+            .collect();
+        assert_eq!(drawn(&ed), ids, "one layer");
+
+        let [a, b, c] = ["A", "B", "C"].map(|n| ed.doc.add_layer(drift_core::Layer::new(n)));
+        // They take turns between the layers; the drawing's first layer is left empty.
+        for (k, id) in ids.iter().enumerate() {
+            ed.doc.set_entity_layer(*id, [a, b, c][k % 3]).unwrap();
+        }
+        let on = |turns: [usize; 3]| -> Vec<EntityId> {
+            let of = |t: usize| ids.iter().copied().skip(t).step_by(3);
+            turns.into_iter().flat_map(of).collect()
+        };
+        assert_eq!(drawn(&ed), on([0, 1, 2]), "as the layers were made");
+        ed.doc.reorder_layer(c, 0);
+        assert_eq!(drawn(&ed), on([2, 0, 1]), "C at the bottom");
+        ed.doc.reorder_layer(a, 3);
+        assert_eq!(drawn(&ed), on([2, 1, 0]), "A on top");
+    }
 }

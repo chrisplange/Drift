@@ -50,6 +50,7 @@ pub(crate) mod note_ui;
 pub(crate) mod nudge;
 pub(crate) mod offset_ui;
 pub(crate) mod opening_ui;
+pub(crate) mod other_cad;
 pub(crate) mod palette;
 pub(crate) mod panels;
 mod pattern_browser;

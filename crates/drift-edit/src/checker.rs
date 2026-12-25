@@ -256,7 +256,7 @@ impl Editor {
         let fixed = self.try_fix(issue, false, &mut Vec::new());
         if !fixed {
             let why = if self.at_offsets_end(issue) {
-                "an end there belongs to an offset, which follows the curve it came from"
+                "an end there belongs to an offset or an array, which follows what it came from"
             } else {
                 "it conflicts with the relations or dimensions there"
             };

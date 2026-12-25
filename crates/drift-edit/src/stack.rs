@@ -79,7 +79,7 @@ impl Stack {
 }
 
 /// Something that stacks on a layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Unit {
     Fill(FillId),
     /// A copy's fill under its block's curves under its other fills.
@@ -99,7 +99,7 @@ impl Unit {
     }
 }
 
-/// A unit with the key it sorts by on its layer.
+/// A unit with the key it sorts by on its layer (its own, or for an array's copy its source's).
 type Keyed = ((i64, Unit), Unit);
 
 /// Where a curve without an order of its own stacks: over everything else on its layer
@@ -160,12 +160,22 @@ impl Editor {
         let copies = self.copy_fills();
         let doc = &self.doc;
         let layers: Vec<LayerId> = doc.layers().map(|(id, _)| id).collect();
+        // An array's copies stack right over their source: at its order nothing comes between,
+        // whenever it was drawn. (So Arrange, which moves the source, needn't look at them.)
+        let mut copied: HashMap<Unit, Unit> = HashMap::new();
+        for (_, a) in doc.arrays() {
+            let curves = a.made.curves.iter();
+            copied.extend(curves.map(|((_, of), c)| (Unit::Curve(*c), Unit::Curve(*of))));
+            let fills = a.made.fills.iter();
+            copied.extend(fills.map(|((_, of), f)| (Unit::Fill(*f), Unit::Fill(*of))));
+        }
         let mut units: HashMap<LayerId, Vec<Keyed>> = HashMap::new();
         let mut put = |layer: LayerId, order: i64, unit: Unit| {
+            let place = copied.get(&unit).copied().unwrap_or(unit);
             units
                 .entry(layer)
                 .or_default()
-                .push((unit.key(order), unit));
+                .push((place.key(order), unit));
         };
         for (id, fill) in doc.fills() {
             put(fill.layer, fill.order.into(), Unit::Fill(id));
@@ -240,7 +250,7 @@ impl Editor {
         );
         for layer in order {
             let mut list = units.remove(&layer).unwrap_or_default();
-            list.sort_by_key(|(key, _)| *key);
+            list.sort_unstable();
             for (_, unit) in list {
                 match unit {
                     Unit::Fill(id) => stack.groups.push(StackGroup {

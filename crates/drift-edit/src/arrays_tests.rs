@@ -1304,3 +1304,146 @@ fn copies_fills_settle_when_the_fills_follow_later() {
     assert_eq!(ed.doc.fills().count(), 2);
     assert!(up_to_date(&ed));
 }
+
+/// A hatched circle's copies are turned as their places are, whatever the layout was before:
+/// a circle doesn't show its turn.
+#[test]
+fn a_hatched_holes_copies_turn_with_their_places() {
+    let mut ed = Editor::default();
+    let (k, _) = hole(&mut ed, v(50.0, 0.0));
+    let fill = ed.add_fill_at(v(50.0, 0.0)).unwrap();
+    ed.doc.begin();
+    let mut f = ed.doc.fill(fill).unwrap().clone();
+    let mut hatch = drift_core::Hatch::new("ANSI31");
+    hatch.origin = v(50.0, 0.0);
+    f.kind = drift_core::FillKind::Hatch(hatch);
+    ed.doc.set_fill(fill, f);
+    ed.commit("Hatch");
+    let id = array(&mut ed, &[k], ring(4.0, 0.0, 0.0));
+    let turned = |ed: &Editor, step: f64| {
+        let a = ed.doc.array(id).unwrap();
+        assert!(!a.made.fills.is_empty());
+        for ((place, _), f) in &a.made.fills {
+            let drift_core::FillKind::Hatch(h) = &ed.doc.fill(*f).unwrap().kind else {
+                panic!("a hatch")
+            };
+            let off = (h.angle - step * f64::from(*place)).rem_euclid(360.0);
+            assert!(off.min(360.0 - off) < 1e-6, "{place}: {}", h.angle);
+        }
+        assert!(up_to_date(ed));
+    };
+    turned(&ed, 90.0);
+    one_step(&mut ed, |ed| set_layout(ed, id, ring(8.0, 0.0, 0.0)));
+    turned(&ed, 45.0);
+    one_step(&mut ed, |ed| set_layout(ed, id, row(4.0, 20.0)));
+    turned(&ed, 0.0);
+    // The hatch goes with the source, and the copies' with it, as it is moved.
+    ed.selection = [k].into();
+    let from = v(300.0, 300.0);
+    let mut tool = ToolKind::Select.create();
+    assert!(tool.key(ToolKey::G, Some(&pointer(from)), &mut ed));
+    for d in [v(3.0, 2.0), v(7.0, 5.0)] {
+        tool.handle(Input::Hover(pointer(from + d)), &mut ed);
+        let a = ed.doc.array(id).unwrap();
+        for ((place, _), f) in a.made.fills.iter().chain([(&(0, fill), &fill)]) {
+            let drift_core::FillKind::Hatch(h) = &ed.doc.fill(*f).unwrap().kind else {
+                panic!("a hatch")
+            };
+            let at = v(50.0 + 20.0 * f64::from(*place), 0.0) + d;
+            assert!(
+                h.origin.distance(at) < 1e-9,
+                "{place}: {} not {at}",
+                h.origin
+            );
+        }
+    }
+}
+
+/// What was drawn between a source and its array is over both or under both, and goes from one
+/// to the other.
+#[test]
+fn nothing_is_between_a_source_and_its_copies() {
+    use crate::stack::{Arrange, FillRef};
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let fill = ed.add_fill_at(v(5.0, 5.0)).unwrap();
+    let (loose, _) = hole(&mut ed, v(5.0, 30.0));
+    ed.doc.begin();
+    let ps = [v(15.0, -5.0), v(200.0, -5.0), v(200.0, 60.0), v(15.0, 60.0)];
+    let ps = ps.map(|p| ed.doc.add_point(p));
+    for i in 0..4 {
+        ed.doc.add_line(ps[i], ps[(i + 1) % 4]).unwrap();
+    }
+    let (a, b) = (
+        ed.doc.add_point(v(0.0, 30.0)),
+        ed.doc.add_point(v(200.0, 30.0)),
+    );
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Between");
+    let other = ed.add_fill_at(v(16.0, 58.0)).unwrap();
+    let mut all = ids.clone();
+    all.push(loose);
+    let id = array(&mut ed, &all, row(4.0, 50.0));
+    let made = ed.doc.array(id).unwrap().made.clone();
+    // Whether `x` is over everything in `these` (or under it all); it must be one or other.
+    let over_all = |at: &dyn Fn(EntityId, Option<drift_core::FillId>) -> usize| {
+        let x = at(line, Some(other));
+        let places: Vec<bool> = (made.fills.values().chain([&fill]))
+            .map(|f| x > at(line, Some(*f)))
+            .collect();
+        assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
+        places[0]
+    };
+    let fills_over = |ed: &mut Editor| {
+        let stack = ed.stack();
+        over_all(&|_, f| {
+            let f = f.map(FillRef::Fill);
+            stack.groups.iter().position(|g| g.fill == f).unwrap()
+        })
+    };
+    let line_over = |ed: &mut Editor| {
+        let stack = ed.stack();
+        let drawn: Vec<EntityId> = stack.groups.iter().flat_map(|g| g.curves.clone()).collect();
+        let at = |c: EntityId| drawn.iter().position(|x| *x == c).unwrap();
+        let of = made.curves.iter().filter(|((_, of), _)| *of == loose);
+        let places: Vec<bool> = (of.map(|(_, c)| c).chain([&loose]))
+            .map(|c| at(line) > at(*c))
+            .collect();
+        assert!(places.iter().all(|p| *p == places[0]), "{places:?}");
+        places[0]
+    };
+    fills_over(&mut ed);
+    line_over(&mut ed);
+    for (how, over) in [(Arrange::ToBack, false), (Arrange::ToFront, true)] {
+        ed.selection.clear();
+        ed.selected_fills = [other].into();
+        ed.arrange(how);
+        assert_eq!(fills_over(&mut ed), over, "fill {how:?}");
+        ed.selected_fills.clear();
+        ed.selection = [line].into();
+        ed.arrange(how);
+        assert_eq!(line_over(&mut ed), over, "line {how:?}");
+        assert!(up_to_date(&ed));
+    }
+}
+
+#[test]
+fn a_copys_end_isnt_welded() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(3.0, 10.5));
+    let made = *ed
+        .doc
+        .array(id)
+        .unwrap()
+        .made
+        .points
+        .values()
+        .next()
+        .unwrap();
+    let end = ed.doc.get(ids[1]).unwrap().kind.points().next().unwrap();
+    let before = ed.doc.clone();
+    ed.selection = [end, made].into();
+    assert!(ed.weld_points(crate::weld::WeldAt::Centre).is_err());
+    assert!(ed.doc == before);
+}

@@ -294,6 +294,17 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         let names = if left { "{number}_{rev}" } else { "" };
         assert_eq!(doc.project().file_names, names, "{}", at("files' names"));
+        // (54.6) What a view hides and has look its own way, thing by thing.
+        let things = doc
+            .views()
+            .next()
+            .map(|(_, v)| (&v.hidden_things, &v.thing_looks));
+        if (version, addition) >= (54, 6) {
+            let (hidden, looks) = fixture_things(&doc);
+            assert_eq!(things, Some((&hidden, &looks)), "{}", at("a view's things"));
+        } else {
+            assert!(things.is_none_or(|(h, l)| h.is_empty() && l.is_empty()));
+        }
         // (54.4) A note that reads a view, and a detail's callout that is a bubble.
         let noted = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
         let read: Vec<_> = noted().filter_map(view_read).collect();
@@ -2128,7 +2139,36 @@ fn fixture_drawing() -> Document {
         });
     }
     doc.add_sheet_annotation(id, note).unwrap();
+    // (54.6) What the plan hides and has look its own way, thing by thing.
+    let mut view = doc.view(plan).unwrap().clone();
+    (view.hidden_things, view.thing_looks) = fixture_things(&doc);
+    doc.set_view(plan, view);
     doc
+}
+
+/// What the plan hides, and has look its own way (54.6): a text and a mark, and a line.
+fn fixture_things(
+    doc: &Document,
+) -> (
+    std::collections::BTreeSet<drift_core::ViewThing>,
+    std::collections::BTreeMap<drift_core::ViewThing, drift_core::LayerLook>,
+) {
+    use drift_core::{AnnotationRef, ViewThing};
+    let text = doc.texts().next().unwrap().0;
+    let mark = doc.annotations().next().unwrap().0;
+    let is_line = |e: &drift_core::Entity| matches!(e.kind, drift_core::EntityKind::Line { .. });
+    let line = doc.iter().find(|(_, e)| is_line(e)).unwrap().0;
+    let look = drift_core::LayerLook {
+        color: Some(Rgb([0, 150, 0])),
+        weight: Some(LineWeight(70)),
+        line_type: Some(drift_core::LineType::Dashed),
+        halftone: true,
+    };
+    let mark = ViewThing::Mark(AnnotationRef::Annotation(mark));
+    (
+        [ViewThing::Text(text), mark].into(),
+        [(ViewThing::Curve(line), look)].into(),
+    )
 }
 
 /// The first placement of `view`.

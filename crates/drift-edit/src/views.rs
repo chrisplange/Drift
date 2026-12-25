@@ -202,6 +202,17 @@ impl Editor {
         let copied = crate::clipboard::copy_into(&source, &mut self.doc, &picked, offset, true);
         let mut view = original.clone();
         view.center += offset;
+        // (What it hides, or has look its own way, is of the copies now.)
+        view.hidden_things = original
+            .hidden_things
+            .iter()
+            .filter_map(|t| copied.thing(*t))
+            .collect();
+        view.thing_looks = original
+            .thing_looks
+            .iter()
+            .filter_map(|(t, look)| Some((copied.thing(*t)?, *look)))
+            .collect();
         // (What a detail's copy shows is not in the view it was called out from.)
         if let Some(d) = &mut view.detail {
             d.parent = None;

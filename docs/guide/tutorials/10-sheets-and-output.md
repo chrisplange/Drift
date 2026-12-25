@@ -330,6 +330,8 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Layer looks:** **Add layer look** gives a layer a color, weight or line type of its own in
   this view, or **Halftone**, which prints everything on it at half strength: a plan behind a
   ceiling layout, say. What you don't set follows the layer, and **Reset** puts it all back.
+- **Hidden** appears once the view hides something by itself: see
+  [Hide or restyle one thing](#hide-or-restyle-one-thing).
 - **Model canvas:** **Show crop** shows its crop and name on the model canvas (they never
   print).
 - **Referenced by:** the marks that point at the view, when there are any.
@@ -557,6 +559,23 @@ When what one is tied to goes, it goes the way the model's own do, in the same u
 Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
+
+### Hide or restyle one thing
+
+To leave one thing out of a view, right-click it in the view on the sheet and choose **Hide in
+this view**: a line, text, block copy, fill, wall, door, window, dimension or note. It goes from
+that view on every sheet, and from print. Your other views and the model keep it. To hide several
+at once, double-click the view to work in it, pick them, then right-click one.
+
+To get something back, press Alt+H (or tick **Show hidden** in the view's Inspector). What the
+views hide shows faded; it still doesn't print. Right-click a thing and choose **Show in this
+view**, or click **Show all** in the Inspector.
+
+**Restyle in this view** gives one thing a color, weight or line type of its own there, or
+**Halftone**. It opens in the view's Inspector, where **Reset** takes it off. Dimensions and notes
+can be hidden but not restyled.
+
+A hidden wall takes its doors and windows with it. Schedules still count what a view hides.
 
 ### Detail callouts
 

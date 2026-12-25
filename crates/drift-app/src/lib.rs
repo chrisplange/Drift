@@ -366,6 +366,8 @@ struct Drawing {
     open_style: Option<drift_core::StyleId>,
     /// The layer whose look in a view is open in that view's Inspector.
     open_look: Option<(app::view_templates_ui::LookOf, drift_core::LayerId)>,
+    /// The thing whose look in a view is open in that view's Inspector.
+    open_thing: Option<(drift_core::ViewId, drift_core::ViewThing)>,
     /// The view template open in Drawing settings.
     open_template: Option<drift_core::ViewTemplateId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
@@ -689,6 +691,8 @@ struct CanvasView {
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
     )>,
+    /// What of the model a view's menu was opened on, and the view.
+    sheet_thing_hit: Option<(drift_core::ViewId, drift_core::ViewThing)>,
     /// What the canvas showed last frame: a sheet, or the model (`None`). A tool's
     /// unfinished picks don't carry between the model and a sheet, or from one sheet to
     /// another.
@@ -796,6 +800,7 @@ impl Default for CanvasView {
             last_click: None,
             paired_double: false,
             sheet_model_hit: None,
+            sheet_thing_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),
             crop_drag: None,

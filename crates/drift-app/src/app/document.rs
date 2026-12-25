@@ -1304,8 +1304,8 @@ impl DriftApp {
             ),
             (
                 self.show_hidden_annotations,
-                "Hidden annotations shown, faded",
-                "Hidden annotations not shown",
+                "Hidden things shown, faded",
+                "Hidden things not shown",
             ),
             (
                 self.show_combs,

@@ -137,7 +137,12 @@ impl Record {
             Record::OnlyIn(views) => set(views),
             Record::View(v) => {
                 let look = size_of::<(crate::LayerId, crate::LayerLook)>();
-                v.name.len() + set(&v.hidden_layers) + v.layer_looks.len() * look
+                let of = size_of::<crate::ViewThing>();
+                v.name.len()
+                    + set(&v.hidden_layers)
+                    + v.layer_looks.len() * look
+                    + set(&v.hidden_things)
+                    + v.thing_looks.len() * (of + look)
             }
             Record::Variable(v) => v.name.len() + v.expr.len(),
             Record::Expression(e) => e.len(),

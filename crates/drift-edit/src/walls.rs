@@ -926,6 +926,8 @@ impl Editor {
                     copy.made = Default::default();
                     copy.ends = ends;
                     if let Ok(w) = self.doc.add_wall(copy) {
+                        let of = drift_core::ViewThing::Wall;
+                        self.doc.carry_thing(of(id), &[of(w)]);
                         pieces_made.push(w);
                     }
                 }
@@ -1462,15 +1464,34 @@ impl Editor {
             return false;
         }
         self.doc.begin();
+        // (A fill goes from a view that hides all of its walls.)
+        let fills: Vec<_> = self.wall_owners().fills.keys().copied().collect();
+        for f in fills {
+            let its = self.walls_of_fill(f);
+            if its.iter().any(|w| walls.contains(w)) {
+                let hides = |v: &drift_core::View| {
+                    let hidden = |w| v.hidden_things.contains(&drift_core::ViewThing::Wall(w));
+                    its.iter().all(|w| hidden(*w))
+                };
+                let views = self.doc.views().filter(|(_, v)| hides(v));
+                for v in views.map(|(v, _)| v).collect::<Vec<_>>() {
+                    self.doc.hide_thing(v, drift_core::ViewThing::Fill(f), true);
+                }
+            }
+        }
         // Their openings' symbols stay as plain lines and arcs too.
         self.explode_openings(walls);
         let mut centrelines = Vec::new();
         for w in walls {
             centrelines.extend(self.wall_curves(*w));
             if let Some(wall) = self.doc.wall(*w).cloned() {
-                self.doc.remove_wall(*w);
+                // (What a view hides of it, it hides of what is left.)
+                let curves = wall.made.curves.values();
+                let pieces: Vec<_> = curves.map(|e| drift_core::ViewThing::Curve(*e)).collect();
+                self.doc
+                    .carry_thing(drift_core::ViewThing::Wall(*w), &pieces);
                 // (Its centreline path goes with its curves; its outlines and fills stay.)
-                let _ = wall;
+                self.doc.remove_wall(*w);
             }
         }
         self.doc.delete(centrelines);
@@ -1570,7 +1591,10 @@ impl Editor {
             second.centre = p;
             second.made = Default::default();
             second.ends[0] = Default::default();
-            let _ = self.doc.add_wall(second);
+            if let Ok(new) = self.doc.add_wall(second) {
+                let of = drift_core::ViewThing::Wall;
+                self.doc.carry_thing(of(w), &[of(new)]);
+            }
         }
         self.commit("Split wall")
     }

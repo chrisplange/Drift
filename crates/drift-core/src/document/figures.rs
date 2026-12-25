@@ -43,7 +43,12 @@ impl Document {
 
     /// Put `to`, a piece made from curve `from` (split off it, the far side of a trim), in
     /// `from`'s figure; a piece of a curve in no figure stays in none.
+    /// (And in each view that hides `from`, or has it look its own way, the piece does so.)
     pub fn copy_figure(&mut self, from: EntityId, to: EntityId) {
+        self.carry_thing(
+            crate::ViewThing::Curve(from),
+            &[crate::ViewThing::Curve(to)],
+        );
         match self.figure_of(from) {
             Some(f) => self.set_figure(to, Some(f)),
             None => self.unfigured_pieces.push(to),

@@ -1401,6 +1401,8 @@ impl Editor {
                     // (One more like it, on its layer and in its place in the stack.)
                     let new = self.doc.add_fill(fill.clone());
                     self.doc.set_fill(new, fill);
+                    let of = drift_core::ViewThing::Fill;
+                    self.doc.carry_thing(of(id), &[of(new)]);
                     fills.push(new);
                 }
             }
@@ -1670,6 +1672,11 @@ impl Editor {
         to: EntityId,
     ) -> Result<(), drift_core::DocumentError> {
         self.doc.copy_look(from, to);
+        if self.doc.contains(from) {
+            let of = self.doc.thing_of(&self.wall_owners(), from);
+            self.doc
+                .carry_thing(of, &[drift_core::ViewThing::Curve(to)]);
+        }
         if let Some(open) = edit.open_layer.filter(|_| self.is_locked(from)) {
             self.doc.set_entity_layer(to, open)?;
             self.doc.set_order(to, None)?;

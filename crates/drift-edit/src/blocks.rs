@@ -754,6 +754,13 @@ impl Editor {
     fn explode_copy(&mut self, id: InstanceId, levels: &mut Levels) -> Vec<EntityId> {
         let made_from = self.add_copy_geometry(id, levels);
         self.doc.measure_exploded(id, &made_from);
+        let curves = made_from.iter().flatten().filter(|e| {
+            let e = self.doc.get(**e);
+            e.is_some_and(|e| !e.kind.is_point())
+        });
+        let pieces: Vec<_> = curves.map(|e| drift_core::ViewThing::Curve(*e)).collect();
+        self.doc
+            .carry_thing(drift_core::ViewThing::Copy(id), &pieces);
         self.doc.remove_instance(id);
         made_from.into_iter().flatten().collect()
     }

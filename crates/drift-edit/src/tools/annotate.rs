@@ -72,7 +72,7 @@ fn sheet_leader_spot(
     p: &Pointer,
 ) -> Option<(drift_core::Anchor, Shape, Option<drift_core::TagHost>)> {
     let view = ed.doc.view(on.viewport?.view)?;
-    ed.leader_spot(p, &view.hidden_layers)
+    ed.leader_spot(p, &*ed.left_out(&view.hidden_layers, &view.hidden_things))
 }
 
 impl NoteTool {
@@ -95,7 +95,8 @@ impl NoteTool {
             && (self.sheet_targets.is_empty() || mods.shift || p.alt)
         {
             let to = if p.alt {
-                let hidden = ed.doc.view(viewport.view).map(|v| v.hidden_layers.clone());
+                let view = ed.doc.view(viewport.view);
+                let hidden = view.map(|v| ed.left_out(&v.hidden_layers, &v.hidden_things));
                 let fill = hidden.and_then(|h| ed.fill_seen_at(p.raw, &h));
                 let fill = fill.map(drift_core::TagHost::Fill);
                 Some((drift_core::Anchor::Free(p.raw), fill))

@@ -925,6 +925,8 @@ impl DriftApp {
         if port.is_some() && !alt && self.tool.wants_snap() {
             let ed = &self.drawing.editor;
             let tool = &self.tool;
+            let view = port.as_ref().map(|(_, v)| v);
+            let out = view.map(|v| ed.left_out(&v.hidden_layers, &v.hidden_things));
             pointer.snap = ed.sketch_snap(
                 world,
                 SnapOptions {
@@ -932,7 +934,10 @@ impl DriftApp {
                     grid: None,
                     from: None,
                 },
-                |e| tool.snap_excludes(ed, e),
+                |e| {
+                    let gone = out.as_ref().is_some_and(|o| o.entity(&ed.doc, e));
+                    gone || tool.snap_excludes(ed, e)
+                },
             );
         }
         // Set for the tool's own handling only, so nothing made in the model is ever

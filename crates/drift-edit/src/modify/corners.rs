@@ -1,5 +1,6 @@
 use std::f64::consts::TAU;
 
+use drift_core::ViewThing;
 use drift_core::{
     Constraint, ConstraintId, DVec2, EntityId, EntityKind, Shape, arc_shape, tolerance,
 };
@@ -525,6 +526,8 @@ impl Editor {
         let a = self.doc.add_arc(pc, s, e).map_err(doc_err)?;
         // The round takes the corner's look (construction stays construction).
         self.doc.copy_look(l1, a);
+        self.doc
+            .carry_thing(ViewThing::Curve(l1), &[ViewThing::Curve(a)]);
         // and joins the two lines' shapes (#439).
         self.doc.join_figures(&[l1, l2, a]);
         let mut checked = Vec::new();
@@ -1406,6 +1409,8 @@ impl Editor {
             .map_err(|e| invalid(e.to_string()))?;
         // The cut takes the corner's look (construction stays construction).
         self.doc.copy_look(l1, cut);
+        self.doc
+            .carry_thing(ViewThing::Curve(l1), &[ViewThing::Curve(cut)]);
         self.doc.join_figures(&[l1, l2, cut]);
         Ok(cut)
     }

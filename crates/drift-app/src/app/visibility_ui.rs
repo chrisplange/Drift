@@ -148,7 +148,7 @@ impl DriftApp {
         if canvas == Some(false) && !self.show_hidden_annotations {
             self.set_status(
                 format!(
-                    "Hidden on the canvas ({}). Alt+H (View → Hidden annotations) shows hidden \
+                    "Hidden on the canvas ({}). Alt+H (View → Hidden things) shows hidden \
                      ones faded, to pick and show again.",
                     refs.len()
                 ),
@@ -183,7 +183,7 @@ impl DriftApp {
         if ui
             .add(crate::theme::Checkbox::new(&mut on, "On the canvas").indeterminate(mixed))
             .on_hover_text(
-                "Off: not drawn on the canvas (Alt+H, or View → Hidden annotations, shows \
+                "Off: not drawn on the canvas (Alt+H, or View → Hidden things, shows \
                  them faded). A hidden dimension still holds its geometry",
             )
             .changed()
@@ -221,7 +221,8 @@ impl DriftApp {
         }
         // How many of the picked are in each view.
         let count = |v: ViewId| refs.iter().filter(|r| doc.in_view(**r, v)).count();
-        let all = refs.iter().all(|r| doc.only_in(*r).is_none());
+        let hidden = |r: &AnnotationRef| views.iter().any(|(v, _)| doc.hidden_in(*r, *v));
+        let all = refs.iter().all(|r| doc.only_in(*r).is_none() && !hidden(r));
         let summary = if all {
             "All views".to_owned()
         } else {
@@ -272,6 +273,18 @@ impl DriftApp {
         let every: BTreeSet<ViewId> = views.iter().map(|(id, _)| *id).collect();
         self.drawing.editor.doc.begin();
         for r in refs {
+            // (Ticked here, a view that hides it doesn't.)
+            let shown = match change {
+                None => Some(None),
+                Some((view, true)) => Some(Some(view)),
+                Some(_) => None,
+            };
+            if let Some(shown) = shown {
+                for v in every.iter().filter(|v| shown.is_none_or(|s| s == **v)) {
+                    let doc = &mut self.drawing.editor.doc;
+                    doc.hide_thing(*v, drift_core::ViewThing::Mark(*r), false);
+                }
+            }
             let set = match change {
                 None => BTreeSet::new(),
                 Some((view, on)) => {

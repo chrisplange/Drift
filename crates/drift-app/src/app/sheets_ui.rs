@@ -3260,7 +3260,8 @@ impl DriftApp {
         let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
             &painter,
             &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id)
-                .with_areas(self.drawing.view.tag_areas.clone()),
+                .with_areas(self.drawing.view.tag_areas.clone())
+                .with_left_out(&self.drawing.editor),
             &paper,
             self.typed_sheet_note(id),
         );
@@ -3368,6 +3369,7 @@ impl DriftApp {
         let white = crate::sheet_paper::shown(drift_core::Rgb([0xff; 3]), dark_paper);
         self.paint_page(&painter, rect, size, white);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
+        self.paint_hidden_things(&painter, rect, &views, ui.visuals().dark_mode);
         // As they are now: laid out again only if a drag or a tool changed the drawing since
         // (one pass a frame otherwise).
         if self.drawing.editor.doc.revision() == laid_out_at {
@@ -3376,7 +3378,8 @@ impl DriftApp {
             let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
                 &painter,
                 &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id)
-                    .with_areas(self.drawing.view.tag_areas.clone()),
+                    .with_areas(self.drawing.view.tag_areas.clone())
+                    .with_left_out(&self.drawing.editor),
                 &paper,
                 self.typed_sheet_note(id),
             );
@@ -3535,6 +3538,7 @@ impl DriftApp {
             && let Some(pos) = response.interact_pointer_pos()
         {
             self.note_model_annotation_at(painter, rect, sheet, pos);
+            self.note_thing_at(painter, rect, sheet, pos);
             self.note_table_part(rect, pos);
         }
         if self.drawing.view.sheet_pick == crate::app::sheet_editor::SheetPick::View
@@ -3568,6 +3572,7 @@ impl DriftApp {
             let mut chose = None;
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
+                self.thing_menu(ui);
                 self.bring_menu(ui);
                 self.tag_all_menu(ui);
                 ui.separator();
@@ -5177,6 +5182,7 @@ impl DriftApp {
             let by_name = by(set.layer_looks.is_some());
             let of = LookOf::View(original.id);
             self.layer_look_rows(ui, of, &mut view.layer_looks, by_name.as_deref());
+            self.thing_rows(ui, &mut view);
             theme::row(ui, "Model canvas", |ui| {
                 ui.add_enabled(
                     model_view.is_some(),

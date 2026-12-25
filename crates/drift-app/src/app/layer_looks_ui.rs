@@ -9,7 +9,7 @@ use crate::layers_ui::{color_choice, line_type_menu, weight_combo};
 use crate::*;
 
 /// What `look` sets, in a few words.
-fn summary(look: &LayerLook) -> String {
+pub(crate) fn summary(look: &LayerLook) -> String {
     let mut parts: Vec<String> = Vec::new();
     if look.color.is_some() {
         parts.push("color".into());
@@ -86,7 +86,15 @@ impl DriftApp {
                     });
                 });
                 if open == Some(*id) {
-                    ui.indent("layer_look_rows", |ui| look_rows(ui, &mut look, layer));
+                    ui.indent("layer_look_rows", |ui| {
+                        let of = LookRows {
+                            now: layer.color.map_or(Follows::Ink, Follows::Colour),
+                            free: "By layer",
+                            lines: true,
+                            halftone: "Everything on this layer at half strength, on the paper",
+                        };
+                        look_rows(ui, &mut look, &of);
+                    });
                 }
             });
             if look.is_empty() {
@@ -127,32 +135,44 @@ impl DriftApp {
     }
 }
 
-/// The settings of one layer's look.
-fn look_rows(ui: &mut egui::Ui, look: &mut LayerLook, layer: &drift_core::Layer) {
+/// What the rows of a look are for.
+pub(crate) struct LookRows {
+    /// Its color with none set here.
+    pub now: Follows,
+    /// What setting none is called.
+    pub free: &'static str,
+    /// Whether it is lines, with a weight and a line type.
+    pub lines: bool,
+    /// What halftone does.
+    pub halftone: &'static str,
+}
+
+/// The settings of one look: a layer's, or a single thing's.
+pub(crate) fn look_rows(ui: &mut egui::Ui, look: &mut LayerLook, of: &LookRows) {
     let dark = ui.visuals().dark_mode;
     theme::row(ui, "Color", |ui| {
-        let now = layer.color.map_or(Follows::Ink, Follows::Colour);
-        let name = "Layer color here";
-        if let Some(color) = color_choice(ui, name, look.color, "By layer", Some(now), dark) {
+        let now = Some(of.now);
+        if let Some(color) = color_choice(ui, "Color here", look.color, of.free, now, dark) {
             look.color = color;
         }
     });
-    theme::row(ui, "Weight", |ui| {
-        weight_combo(ui, "layer_look_weight", &mut look.weight, true);
-    });
-    theme::row(ui, "Line type", |ui| {
-        let width = ui.available_width();
-        line_type_menu(
-            ui,
-            "layer_look_type",
-            &mut look.line_type,
-            true,
-            false,
-            width,
-        );
-    });
+    if of.lines {
+        theme::row(ui, "Weight", |ui| {
+            weight_combo(ui, "layer_look_weight", &mut look.weight, Some(of.free));
+        });
+        theme::row(ui, "Line type", |ui| {
+            let width = ui.available_width();
+            line_type_menu(
+                ui,
+                "layer_look_type",
+                &mut look.line_type,
+                Some(of.free),
+                false,
+                width,
+            );
+        });
+    }
     theme::row(ui, "Strength", |ui| {
-        theme::checkbox(ui, &mut look.halftone, "Halftone")
-            .on_hover_text("Everything on this layer at half strength, on the paper");
+        theme::checkbox(ui, &mut look.halftone, "Halftone").on_hover_text(of.halftone);
     });
 }

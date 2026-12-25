@@ -273,7 +273,7 @@ impl DocumentColours {
             add(t.appearance.color);
         }
         for (_, v) in doc.views() {
-            for look in v.layer_looks.values() {
+            for look in v.layer_looks.values().chain(v.thing_looks.values()) {
                 add(look.color);
             }
         }
@@ -411,17 +411,17 @@ pub(crate) fn weight_combo(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     value: &mut Option<LineWeight>,
-    by_layer: bool,
+    free: Option<&str>,
 ) -> bool {
-    let text = value.map_or("By layer".into(), LineWeight::label);
+    let text = value.map_or(free.unwrap_or("By layer").into(), LineWeight::label);
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
         .icon(crate::theme::combo_icon)
         .selected_text(text)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
-            if by_layer {
-                changed |= ui.selectable_value(value, None, "By layer").changed();
+            if let Some(free) = free {
+                changed |= ui.selectable_value(value, None, free).changed();
             }
             for w in LineWeight::ISO {
                 changed |= ui.selectable_value(value, Some(w), w.label()).changed();
@@ -437,27 +437,34 @@ fn line_type_combo(
     by_layer: bool,
     width: f32,
 ) -> bool {
-    line_type_menu(ui, id, value, by_layer, by_layer, width)
+    line_type_menu(
+        ui,
+        id,
+        value,
+        by_layer.then_some("By layer"),
+        by_layer,
+        width,
+    )
 }
 
-/// [`line_type_combo`], with None (no stroke) among them only if `none`.
+/// [`line_type_combo`], with what choosing none is called (if it can be) and with None (no stroke) among them only if `none`.
 pub(crate) fn line_type_menu(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     value: &mut Option<LineType>,
-    by_layer: bool,
+    free: Option<&str>,
     none: bool,
     width: f32,
 ) -> bool {
-    let text = value.map_or("By layer", LineType::label);
+    let text = value.map_or(free.unwrap_or("By layer"), LineType::label);
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
         .icon(crate::theme::combo_icon)
         .selected_text(text)
         .width(width)
         .show_ui(ui, |ui| {
-            if by_layer {
-                changed |= ui.selectable_value(value, None, "By layer").changed();
+            if let Some(free) = free {
+                changed |= ui.selectable_value(value, None, free).changed();
             }
             for t in LineType::ALL {
                 changed |= ui
@@ -1697,7 +1704,7 @@ impl DriftApp {
         });
         crate::theme::row(ui, "Weight", |ui| {
             let mut w = a.weight;
-            if weight_combo(ui, (salt, "weight"), &mut w, true) {
+            if weight_combo(ui, (salt, "weight"), &mut w, Some("By layer")) {
                 self.drawing
                     .editor
                     .update_appearance(curves, |x| x.weight = w);

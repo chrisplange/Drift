@@ -3396,3 +3396,97 @@ fn a_view_an_older_build_changed_lets_go_of_its_template() {
     let t = back.view_template(id.unwrap()).unwrap();
     assert_eq!(t.hidden_layers, Some(Default::default()));
 }
+
+/// A plan that hides a line, a text and a dimension and has another line look its own way.
+fn picky() -> (Document, drift_core::ViewId, [drift_core::ViewThing; 4]) {
+    use drift_core::{AnnotationRef, LayerLook, LineType, LineWeight, Rgb, SketchText, ViewThing};
+    let mut doc = Document::new();
+    let p = [0.0, 100.0, 200.0].map(|x| doc.add_point(V(x, 0.0)));
+    let l = [0, 1].map(|k| doc.add_line(p[k], p[k + 1]).unwrap());
+    let text = doc.add_text(SketchText::new("HALL", V(0.0, 10.0), 5.0));
+    let (a, b) = (p[0], p[1]);
+    let dim = doc
+        .add_constraint(Constraint::Distance { a, b, value: 100.0 })
+        .unwrap();
+    let things = [
+        ViewThing::Curve(l[0]),
+        ViewThing::Text(text),
+        ViewThing::Mark(AnnotationRef::Dimension(dim)),
+        ViewThing::Curve(l[1]),
+    ];
+    let crop = Bounds {
+        min: V(0.0, -50.0),
+        max: V(200.0, 50.0),
+    };
+    let mut view = View::new("Plan", crop, 10.0);
+    view.hidden_things.extend(&things[..3]);
+    let look = LayerLook {
+        color: Some(Rgb([0, 150, 0])),
+        weight: Some(LineWeight(70)),
+        line_type: Some(LineType::Dashed),
+        halftone: true,
+    };
+    view.thing_looks.insert(things[3], look);
+    let view = doc.add_view(view);
+    (doc, view, things)
+}
+
+#[test]
+fn a_views_hidden_and_restyled_things_round_trip() {
+    let (doc, _, things) = picky();
+    let saved = save(&doc, &Metadata::default());
+    let hidden = format!(
+        r#""hidden_things":["{}","{}","{}"]"#,
+        things[0], things[1], things[2]
+    );
+    assert!(saved.contains(&hidden), "{saved}");
+    let look = format!(
+        r##""thing_looks":[{{"of":"{}","color":"#009600","weight":0.7,"linetype":"dashed","halftone":true}}]"##,
+        things[3]
+    );
+    assert!(saved.contains(&look), "{saved}");
+    let (back, meta, notes) = load_with_notes(&saved).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &meta), saved);
+    let (_, plain) = tied();
+    assert!(!plain.contains("hidden_things") && !plain.contains("thing_looks"));
+    assert!(load(&saved.replace("#009600", "green")).is_err());
+    assert!(load(&saved.replace(r#""weight":0.7"#, r#""weight":-1.0"#)).is_err());
+}
+
+#[test]
+fn things_a_view_hides_that_are_gone_are_dropped() {
+    let (mut doc, view, things) = picky();
+    let saved = save(&doc, &Metadata::default());
+    // Named in the file, and not there.
+    let gone = saved
+        .replace(&format!(r#"["{}","#, things[0]), r#"["e990","#)
+        .replace(&format!(r#""of":"{}""#, things[3]), r#""of":"e991""#);
+    assert_ne!(gone, saved);
+    let (back, meta, notes) = load_with_notes(&gone).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    let v = back.view(view).unwrap();
+    assert_eq!(v.hidden_things, [things[1], things[2]].into());
+    assert!(v.thing_looks.is_empty());
+    assert!(!save(&back, &meta).contains("e99"));
+    // A kind this build lacks: let go of, and said.
+    let strange = saved.replace(&format!(r#"["{}","#, things[0]), r#"["ab12","#);
+    let (back, _, notes) = load_with_notes(&strange).unwrap();
+    assert_eq!(back.view(view).unwrap().hidden_things.len(), 2);
+    assert_eq!(
+        notes,
+        [
+            "View Plan: 1 thing it hides or restyles that this version of Drift doesn't know was \
+          let go of"
+        ]
+    );
+    // Deleted since: it isn't written, though the view still names it for an undo.
+    let drift_core::ViewThing::Curve(line) = things[0] else {
+        panic!("a line")
+    };
+    doc.delete([line]);
+    assert!(doc.view(view).unwrap().hidden_things.contains(&things[0]));
+    let (back, _, _) = load_with_notes(&save(&doc, &Metadata::default())).unwrap();
+    assert!(!back.view(view).unwrap().hidden_things.contains(&things[0]));
+}

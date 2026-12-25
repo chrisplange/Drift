@@ -469,6 +469,8 @@ pub struct Editor {
     /// centrelines is on); otherwise only a picked or hovered wall's do.
     pub show_centrelines: bool,
     /// Who owns which entity among the walls, by document revision.
+    /// What views leave out ([`Self::left_out`]), at a revision of the document.
+    pub(crate) left_out_cache: std::cell::RefCell<crate::view_things::LeftOutCache>,
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,
     /// The parts of every wall and opening, by document revision (see
     /// [`Editor::build_at`]).

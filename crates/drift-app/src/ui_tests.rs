@@ -164,6 +164,8 @@ mod updates;
 /// A placed view's title, dragged and set up (#805).
 /// View templates and layer combinations (#805).
 mod view_templates;
+/// Single things hidden or restyled in one view (#805).
+mod view_things;
 mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
 mod walls;

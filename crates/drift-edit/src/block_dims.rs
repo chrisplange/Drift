@@ -87,14 +87,16 @@ impl Editor {
         let hidden = match self.on_sheet {
             None if self.edit_scope().is_some() => return None,
             None => None,
-            Some(on) => Some(&self.doc.view(on.viewport?.view)?.hidden_layers),
+            Some(_) => Some(self.left_out_on_sheet()?),
         };
         let editing = self.block_edit.map(|e| e.instance);
         let mut best: Option<CopyHit> = None;
         for (copy, i) in self.doc.instances() {
             if Some(copy) == editing
                 || !self.doc.layer(i.layer).is_none_or(|l| l.visible)
-                || hidden.is_some_and(|h| h.contains(&i.layer))
+                || hidden
+                    .as_ref()
+                    .is_some_and(|h| h.layer(i.layer) || h.copy(copy))
             {
                 continue;
             }

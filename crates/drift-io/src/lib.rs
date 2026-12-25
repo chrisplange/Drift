@@ -207,7 +207,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.1 adds what a sheet note's leader points at (`host`, `host_at`, `host_spot`); 54.2 fields
 /// of the drawing's own (`sheet_fields`) and a sheet's values of them and its group (`set`); 54.3 view templates
 /// (`view_templates`) and the one a view follows (`template`); 54.4 what marks say and where they
-/// are drawn (`port`, `coarsest`, `note`, `bubble`) and the view a sheet note reads (`reads`).
+/// are drawn (`port`, `coarsest`, `note`, `bubble`) and the view a sheet note reads (`reads`); 54.6
+/// what a view hides and has look its own way, thing by thing (`hidden_things`, `thing_looks`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1787,7 +1788,20 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .views()
             .map(|(id, v)| {
                 let was = as_read.views.iter().find(|(i, _)| *i == id);
-                sheets::view_record(id, was.map_or(v, |(_, v)| v))
+                // (What is deleted since a view hid it isn't written: its id may be given
+                // again once the drawing is opened.)
+                let gone = |t: &drift_core::ViewThing| !doc.thing_exists(*t);
+                let stale = v.hidden_things.iter().any(gone) || v.thing_looks.keys().any(gone);
+                match was {
+                    Some((_, was)) => sheets::view_record(id, was),
+                    None if stale => {
+                        let mut v = v.clone();
+                        v.hidden_things.retain(|t| !gone(t));
+                        v.thing_looks.retain(|t, _| !gone(t));
+                        sheets::view_record(id, &v)
+                    }
+                    None => sheets::view_record(id, v),
+                }
             })
             .collect(),
         sheets: doc
@@ -2702,7 +2716,17 @@ fn read_views(
     let mut as_read = Vec::new();
     for r in records {
         let id_text = r.id.clone();
+        let unknown = sheets::unknown_things(&r);
         let (id, mut view) = sheets::parse_view(r)?;
+        if unknown > 0 {
+            said.push(format!(
+                "View {}: {unknown} thing{} it hides or restyles that this version of Drift \
+                 doesn't know {} let go of",
+                view.title(),
+                if unknown == 1 { "" } else { "s" },
+                if unknown == 1 { "was" } else { "were" },
+            ));
+        }
         if doc.view(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
         }
@@ -2710,6 +2734,8 @@ fn read_views(
         // A layer that's gone hides nothing.
         view.hidden_layers.retain(|l| doc.layer(*l).is_some());
         view.layer_looks.retain(|l, _| doc.layer(*l).is_some());
+        view.hidden_things.retain(|t| doc.thing_exists(*t));
+        view.thing_looks.retain(|t, _| doc.thing_exists(*t));
         // A view has what its template sets: one that doesn't was changed by a build that
         // doesn't know templates, and is as it was left there, following none.
         if let Some(t) = view.template.map(|t| doc.view_template(t).cloned()) {

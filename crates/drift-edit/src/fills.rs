@@ -2580,6 +2580,8 @@ impl Editor {
                 // (Its layer and look as the original's; `add_fill` put it on top.)
                 piece.order = self.doc.fill(new).map_or(piece.order, |f| f.order);
                 self.doc.set_fill(new, piece);
+                let of = drift_core::ViewThing::Fill;
+                self.doc.carry_thing(of(id), &[of(new)]);
                 out.push(new);
             }
         }

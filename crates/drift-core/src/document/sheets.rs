@@ -1430,18 +1430,24 @@ impl Document {
     /// [`Self::view_prints_dimension`] as if the view's Dimensions switch were on: what it
     /// would print once turned on, or brought onto a sheet from it.
     pub fn view_could_print(&self, view: ViewId, id: crate::ConstraintId) -> bool {
-        let (Some(v), Some(c)) = (self.views.get(&view), self.constraint(id)) else {
+        let out = self.views.get(&view).map(|v| self.left_out(v));
+        out.is_some_and(|out| self.view_could_print_with(view, id, &out))
+    }
+
+    /// [`Self::view_could_print`], for a view that leaves out `out` (worked out once, for
+    /// several).
+    pub fn view_could_print_with(
+        &self,
+        view: ViewId,
+        id: crate::ConstraintId,
+        out: &crate::LeftOut,
+    ) -> bool {
+        let Some(c) = self.constraint(id) else {
             return false;
         };
         let r = crate::AnnotationRef::Dimension(id);
         let entities: Vec<crate::EntityId> = c.entities().collect();
-        let hidden = !v.hidden_layers.is_empty()
-            && !entities.is_empty()
-            && entities.iter().all(|e| {
-                self.get(*e)
-                    .is_some_and(|x| v.hidden_layers.contains(&x.layer))
-            });
-        self.shown(r).sheets && self.in_view(r, view) && !hidden
+        self.shown(r).sheets && self.in_view(r, view) && !out.all(self, &entities)
     }
 
     /// [`Self::view_prints_dimension`], and one of the points it measures is inside the view's
@@ -1454,7 +1460,7 @@ impl Document {
     pub fn view_could_draw(&self, view: ViewId, id: crate::ConstraintId) -> bool {
         self.views
             .get(&view)
-            .is_some_and(|v| self.view_could_draw_in(view, v.crop(), id))
+            .is_some_and(|v| self.view_could_draw_in(view, v.crop(), id, &self.left_out(v)))
     }
 
     /// [`Self::view_could_draw`] in a crop that may not be the view's (a placement's own).
@@ -1463,11 +1469,12 @@ impl Document {
         view: ViewId,
         crop: crate::Bounds,
         id: crate::ConstraintId,
+        out: &crate::LeftOut,
     ) -> bool {
         let Some(c) = self.constraint(id) else {
             return false;
         };
-        self.view_could_print(view, id)
+        self.view_could_print_with(view, id, out)
             && c.entities()
                 .filter_map(|e| self.ref_point(e))
                 .any(|p| p.cmpge(crop.min).all() && p.cmple(crop.max).all())

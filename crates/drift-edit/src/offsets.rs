@@ -302,7 +302,13 @@ impl Editor {
         self.doc.begin();
         let mut pieces: BTreeSet<EntityId> = BTreeSet::new();
         for x in offsets {
-            pieces.extend(self.offset_curves(*x));
+            let own = self.offset_curves(*x);
+            let of: Vec<_> = own
+                .iter()
+                .map(|e| drift_core::ViewThing::Curve(*e))
+                .collect();
+            self.doc.carry_thing(drift_core::ViewThing::Offset(*x), &of);
+            pieces.extend(own);
             self.doc.remove_offset(*x);
         }
         let ok = self.commit("Detach offset");

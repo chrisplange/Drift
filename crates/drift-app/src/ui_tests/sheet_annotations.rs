@@ -857,7 +857,7 @@ fn two_notes_placed_without_typing_leave_no_empty_note_for_undo() {
     assert_eq!(annotations(&h, p.sheet).len(), 1);
 }
 
-fn secondary_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+pub(super) fn secondary_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     h.hover_at(at);
     h.run();
     for pressed in [true, false] {

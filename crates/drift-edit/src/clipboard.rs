@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use drift_core::ViewThing;
 use drift_core::{
     Annotation, AnnotationId, AnnotationRef, BlockId, Bounds, Constraint, ConstraintId, DVec2,
     Document, EntityId, EntityKind, FillId, Group, GroupId, InstanceId, LayerId, OffsetId,
@@ -40,10 +41,23 @@ pub struct Copied {
     pub fills: BTreeSet<FillId>,
     /// Source fill → its copy, for every one copied.
     pub fills_of: BTreeMap<FillId, FillId>,
+    /// Source → copy of the rest a view can hide by itself: walls, openings, offsets, texts,
+    /// dimensions and annotations. (A wall copied in part is left out.)
+    pub things: BTreeMap<ViewThing, ViewThing>,
     pub annotations: Vec<AnnotationId>,
 }
 
 impl Copied {
+    /// The copy of `t`, if all of it was copied.
+    pub fn thing(&self, t: ViewThing) -> Option<ViewThing> {
+        match t {
+            ViewThing::Curve(e) => self.entities.get(&e).map(|e| ViewThing::Curve(*e)),
+            ViewThing::Copy(i) => self.copies.get(&i).map(|i| ViewThing::Copy(*i)),
+            ViewThing::Fill(f) => self.fills_of.get(&f).map(|f| ViewThing::Fill(*f)),
+            t => self.things.get(&t).copied(),
+        }
+    }
+
     /// Whether the copy made nothing.
     pub fn is_empty(&self) -> bool {
         self.entities.is_empty()
@@ -253,6 +267,8 @@ pub fn copy_into(
         let Ok(copy) = dst.add_constraint(c.map_entities(|e| map[&e])) else {
             continue;
         };
+        let of = |c| ViewThing::Mark(AnnotationRef::Dimension(c));
+        out.things.insert(of(id), of(copy));
         if let Some(offset) = src.placement(id) {
             let _ = dst.set_placement(copy, offset);
         }
@@ -325,6 +341,7 @@ pub fn copy_into(
         copy.layer = layer(dst, w.layer);
         if let Ok(new) = dst.add_wall(copy) {
             walls.insert(id, new);
+            out.things.insert(ViewThing::Wall(id), ViewThing::Wall(new));
         }
     }
     for &new in walls.values() {
@@ -336,18 +353,23 @@ pub fn copy_into(
         }
     }
     // Their openings: copies in the copies (they make their symbols when committed).
-    let openings: Vec<drift_core::Opening> = src
+    let openings: Vec<(drift_core::OpeningId, drift_core::Opening)> = src
         .openings()
         .filter(|(_, o)| walls.contains_key(&o.wall))
-        .map(|(_, o)| o.clone())
+        .map(|(id, o)| (id, o.clone()))
         .collect();
     let marks = dst.opening_marks();
     let mut added = Vec::new();
-    for mut o in openings {
+    for (id, mut o) in openings {
         o.wall = walls[&o.wall];
         o.made = Default::default();
         o.layer = o.layer.map(|l| layer(dst, l));
-        added.extend(dst.add_opening_as_marked(o));
+        let new = dst.add_opening_as_marked(o);
+        if let Ok(n) = &new {
+            out.things
+                .insert(ViewThing::Opening(id), ViewThing::Opening(*n));
+        }
+        added.extend(new);
     }
     // Walls only some of whose segments were copied: walls of those.
     let mut parts = crate::walls::wall_parts(src, &|e| map.get(&e).copied());
@@ -366,6 +388,18 @@ pub fn copy_into(
         .map(|(_, o)| o.clone())
         .collect();
     crate::offsets::copy_offsets(&records, dst, &|e| map.get(&e).copied(), false);
+    for (id, o) in src.offsets().filter(|(id, _)| offsets.contains(id)) {
+        let source: Vec<_> = o
+            .source
+            .iter()
+            .filter_map(|e| map.get(e).copied())
+            .collect();
+        let copy = dst.offsets().filter(|(_, c)| c.source == source).last();
+        if let Some((copy, _)) = copy {
+            out.things
+                .insert(ViewThing::Offset(id), ViewThing::Offset(copy));
+        }
+    }
     // Fills bounded by their faces (a room's floor): onto the copies' faces, made now.
     let floors = crate::walls::face_fills(src, &walls, &|e| map.get(&e).copied(), &|p| p + offset);
     if !floors.is_empty() {
@@ -439,6 +473,8 @@ pub fn copy_into(
         t.layer = layer(dst, t.layer);
         let copy = dst.add_text(t.clone());
         dst.set_text(copy, t);
+        out.things
+            .insert(ViewThing::Text(id), ViewThing::Text(copy));
         out.texts.push(copy);
     }
     for &id in &picked.annotations {
@@ -468,6 +504,8 @@ pub fn copy_into(
         let Ok(made) = dst.add_annotation(copy) else {
             continue;
         };
+        let of = |a| ViewThing::Mark(AnnotationRef::Annotation(a));
+        out.things.insert(of(id), of(made));
         let (from, to) = (
             AnnotationRef::Annotation(id),
             AnnotationRef::Annotation(made),

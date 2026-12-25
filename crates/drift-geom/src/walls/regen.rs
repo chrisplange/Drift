@@ -761,6 +761,137 @@ pub fn outline_region(
     Some(crate::regions::Region::from_loops(outer, holes))
 }
 
+/// What is left of a joined run's poché with some of its walls gone: `region` as
+/// [`outline_region`] finds it from the paths `outer` and `holes`, without the curves that are
+/// `gone`, each stretch left closed straight across. `wall` is the wall a curve is of. None if
+/// it can't be closed.
+///
+/// A stretch's end is joined to the start of one: where a wall that runs straight on was cut
+/// by what went, on along its face; else to the nearest.
+pub fn poche_without(
+    doc: &Document,
+    (outer, holes): (PathId, &[PathId]),
+    region: &crate::regions::Region,
+    gone: &dyn Fn(EntityId) -> bool,
+    wall: &dyn Fn(EntityId) -> Option<WallId>,
+) -> Option<Vec<crate::regions::Region>> {
+    use crate::regions::{Edge, Loop, Region};
+    // The loops' edges, each with its curve (a loop's edges are its path's curves in turn,
+    // from the last if it was turned round).
+    let paths = std::iter::once(&outer).chain(holes);
+    let mut whole: Vec<Vec<Edge>> = Vec::new();
+    let mut open: Vec<Vec<(Edge, EntityId)>> = Vec::new();
+    for (path, lp) in paths.zip(std::iter::once(&region.outer).chain(&region.holes)) {
+        let curves = &doc.path(*path)?.curves;
+        if curves.len() != lp.edges.len() {
+            return None;
+        }
+        let near = |e: &Edge, c: EntityId| {
+            let Some(s) = doc.shape(c) else { return false };
+            let ends = match s {
+                Shape::Line { a, b } => [a, b],
+                Shape::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                } => [start, start + sweep].map(|t| center + DVec2::from_angle(t) * radius),
+                _ => return false,
+            };
+            let tol = drift_core::tolerance::NEAR;
+            let is = |a: DVec2, b: DVec2| e.start().distance(a) < tol && e.end().distance(b) < tol;
+            is(ends[0], ends[1]) || is(ends[1], ends[0])
+        };
+        let n = curves.len();
+        let turned = !near(&lp.edges[0], curves[0]);
+        let of = |k: usize| curves[if turned { n - 1 - k } else { k }];
+        if !(0..n).all(|k| near(&lp.edges[k], of(k))) {
+            return None;
+        }
+        let Some(first) = (0..n).find(|k| gone(of(*k))) else {
+            whole.push(lp.edges.clone());
+            continue;
+        };
+        let mut run: Vec<(Edge, EntityId)> = Vec::new();
+        for k in (first + 1..=first + n).map(|k| k % n) {
+            if gone(of(k)) {
+                if !run.is_empty() {
+                    open.push(std::mem::take(&mut run));
+                }
+            } else {
+                run.push((lp.edges[k], of(k)));
+            }
+        }
+    }
+    // Which stretch each goes on to: (runs on along a wall's face, how far, from, to).
+    let mut pairs: Vec<(bool, f64, usize, usize)> = Vec::new();
+    for (i, a) in open.iter().enumerate() {
+        for (j, b) in open.iter().enumerate() {
+            let ((e, ec), (s, sc)) = (a[a.len() - 1], b[0]);
+            let gap = s.start() - e.end();
+            let along = match (e, s) {
+                (Edge::Line { a: p, b: q }, Edge::Line { a: r, b: t }) => {
+                    let (u, v) = ((q - p).normalize_or_zero(), (t - r).normalize_or_zero());
+                    let tol = drift_core::tolerance::NEAR;
+                    u.dot(v) > 1.0 - 1e-9 && u.perp_dot(gap).abs() < tol && u.dot(gap) >= -tol
+                }
+                _ => false,
+            };
+            let on = i != j && along && wall(ec).is_some() && wall(ec) == wall(sc);
+            pairs.push((!on, gap.length(), i, j));
+        }
+    }
+    pairs.sort_by(|a, b| {
+        let far = a.1.total_cmp(&b.1);
+        a.0.cmp(&b.0).then(far).then((a.2, a.3).cmp(&(b.2, b.3)))
+    });
+    let mut next = vec![None; open.len()];
+    let mut taken = vec![false; open.len()];
+    for (_, _, i, j) in pairs {
+        if next[i].is_none() && !taken[j] {
+            (next[i], taken[j]) = (Some(j), true);
+        }
+    }
+    let mut used = vec![false; open.len()];
+    for i in 0..open.len() {
+        let mut edges: Vec<Edge> = Vec::new();
+        let mut at = i;
+        while !used[at] {
+            used[at] = true;
+            edges.extend(open[at].iter().map(|(e, _)| *e));
+            let to = next[at]?;
+            let (a, b) = (edges.last()?.end(), open[to][0].0.start());
+            if a.distance(b) > 0.0 {
+                edges.push(Edge::Line { a, b });
+            }
+            at = to;
+        }
+        if edges.len() > 1 {
+            whole.push(edges);
+        }
+    }
+    let loops = whole.into_iter().map(|edges| Loop {
+        sources: vec![usize::MAX; edges.len()],
+        edges,
+    });
+    let (outers, holes): (Vec<Loop>, Vec<Loop>) = loops
+        .filter(|l| l.signed_area() != 0.0)
+        .partition(|l| l.signed_area() > 0.0);
+    let mut out: Vec<(Loop, Vec<Loop>)> = outers.into_iter().map(|l| (l, Vec::new())).collect();
+    for h in holes {
+        let p = h.edges[0].start();
+        // (The smallest it is in.)
+        let inside = out.iter_mut().filter(|(o, _)| o.contains(p));
+        let of = inside.min_by(|a, b| a.0.signed_area().total_cmp(&b.0.signed_area()))?;
+        of.1.push(h);
+    }
+    Some(
+        out.into_iter()
+            .map(|(o, h)| Region::from_loops(o, h))
+            .collect(),
+    )
+}
+
 /// Regenerate walls after some of their centrelines' segments moved (`moved`: wall and
 /// segment), inside the open transaction, when the joins stay what they were: only the nodes
 /// round the moved segments are worked out again, and the corners they move are moved. The

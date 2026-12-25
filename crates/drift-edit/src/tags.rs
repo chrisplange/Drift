@@ -114,6 +114,10 @@ impl Editor {
     /// The sides a tag of `host` can stand on in `v`, the best first; none if the view
     /// doesn't show it.
     fn tag_sides(&mut self, v: &PlacedView, host: TagHost) -> Vec<Side> {
+        let out = self.left_out(&v.hidden_layers, &v.hidden_things);
+        if out.host(host) {
+            return Vec::new();
+        }
         let crop = v.crop();
         let seen = |p: DVec2| {
             let inside = p.cmpge(crop.min).all() && p.cmple(crop.max).all();

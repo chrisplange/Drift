@@ -1021,6 +1021,7 @@ impl DriftApp {
                 self.set_annotations_shown(&refs, None, Some(!sheets), now);
                 ui.close();
             }
+            self.hide_picked_menu(ui);
             // Labels dragged off their lines (#780).
             if self.label_spot_items(ui, &refs) {
                 ui.close();
@@ -1075,7 +1076,10 @@ impl DriftApp {
             ui.separator();
         }
         if n == 0 {
-            // (Texts alone.)
+            // (Texts or fills alone.)
+            if refs.is_empty() {
+                self.hide_picked_menu(ui);
+            }
             if commands::When::Distributable.holds(self) {
                 ui.menu_button("Distribute", |ui| self.distribute_items(ui));
                 ui.separator();
@@ -1113,6 +1117,7 @@ impl DriftApp {
             return;
         }
         self.command_item(ui, Command::ZoomToSelection);
+        self.hide_picked_menu(ui);
         self.command_items(
             ui,
             &[

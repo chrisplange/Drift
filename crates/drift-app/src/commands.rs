@@ -2177,8 +2177,8 @@ fn table() -> Vec<Spec> {
             "view.hidden_annotations",
             C::View,
             K::Toggle(ViewFlag::Hidden),
-            "Hidden annotations (faded)",
-            "Show hidden dimensions and notes, faded, to pick and show them again",
+            "Hidden things (faded)",
+            "Show what is hidden, faded, to pick and show it again",
         )
         .keys(const { &[alt(Key::H)] }),
         Spec::new(

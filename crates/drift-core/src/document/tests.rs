@@ -929,6 +929,96 @@ mod sheet_order_tests {
         assert_eq!(names(&doc), ["B", "C", "A"]);
         assert!(doc.move_sheet(SheetId(999), 0).is_empty());
     }
+
+    /// Sheets as "group:name", in order.
+    fn set(doc: &Document) -> Vec<String> {
+        doc.sheets()
+            .map(|(_, s)| format!("{}:{}", s.set_group, s.name))
+            .collect()
+    }
+
+    fn grouped() -> (Document, impl Fn(&Document, &str) -> SheetId) {
+        let mut doc = Document::new();
+        for (g, n) in [("A", "1"), ("A", "2"), ("B", "3"), ("B", "4"), ("", "5")] {
+            let mut s = Sheet::new(n);
+            s.set_group = g.into();
+            doc.add_sheet(s);
+        }
+        let id = |doc: &Document, name: &str| {
+            let mut sheets = doc.sheets();
+            sheets.find(|(_, s)| s.name == name).unwrap().0
+        };
+        (doc, id)
+    }
+
+    #[test]
+    fn a_groups_sheets_stay_together_through_moves() {
+        let (mut doc, id) = grouped();
+        let mut moved = |name: &str, to: usize| {
+            let s = id(&doc, name);
+            doc.move_sheet(s, to);
+            set(&doc).join(" ")
+        };
+        // Within its group; to the edge of it; into another; to the very top.
+        assert_eq!(moved("1", 1), "A:2 A:1 B:3 B:4 :5");
+        assert_eq!(moved("3", 3), "A:2 A:1 B:4 B:3 :5");
+        assert_eq!(moved("2", 2), "A:1 B:4 A:2 B:3 :5".replace("A:2", "B:2"));
+        assert_eq!(moved("5", 0), ":5 A:1 B:4 B:2 B:3");
+        assert_eq!(moved("3", 0), ":3 :5 A:1 B:4 B:2");
+        // The only one of its group takes it along.
+        assert_eq!(moved("1", 0), "A:1 :3 :5 B:4 B:2");
+        // Between two of another it joins them.
+        assert_eq!(moved("1", 3), ":3 :5 B:4 B:1 B:2");
+    }
+
+    #[test]
+    fn a_group_moves_past_the_next_and_sheets_numbered_alike_are_found() {
+        let (mut doc, id) = grouped();
+        doc.move_sheet_group("B", false);
+        assert_eq!(set(&doc), ["B:3", "B:4", "A:1", "A:2", ":5"]);
+        doc.move_sheet_group("A", true);
+        assert_eq!(set(&doc), ["B:3", "B:4", ":5", "A:1", "A:2"]);
+        assert!(doc.move_sheet_group("A", true).is_empty());
+        assert!(doc.move_sheet_group("B", false).is_empty());
+        assert!(doc.move_sheet_group("C", false).is_empty());
+        for (name, number) in [
+            ("1", "A-1"),
+            ("2", " a-1 "),
+            ("3", "A-2"),
+            ("4", " "),
+            ("5", ""),
+        ] {
+            let s = id(&doc, name);
+            let mut sheet = doc.sheet(s).unwrap().clone();
+            sheet.fields.number = number.into();
+            doc.set_sheet(s, sheet);
+        }
+        let alike = [id(&doc, "1"), id(&doc, "2")].into();
+        assert_eq!(doc.sheets_numbered_alike(), alike);
+    }
+
+    #[test]
+    fn a_sheet_is_put_in_a_group_and_among_its_sheets() {
+        let (mut doc, id) = grouped();
+        // At the edge of two groups the place is the same, and the group isn't.
+        let three = id(&doc, "3");
+        doc.place_sheet(three, 2, "A");
+        assert_eq!(set(&doc), ["A:1", "A:2", "A:3", "B:4", ":5"]);
+        // Several, wherever they are, go after the ones in it.
+        let ids = [id(&doc, "5"), id(&doc, "1")];
+        let went = doc.group_sheets(&ids, "B");
+        assert_eq!(set(&doc), ["A:2", "A:3", "B:4", "B:1", "B:5"]);
+        assert_eq!(doc.sheet(went[&ids[1]]).unwrap().name, "1");
+        // A new group is where the first of them was.
+        let ids = [id(&doc, "3"), id(&doc, "5")];
+        doc.group_sheets(&ids, "C");
+        assert_eq!(set(&doc), ["A:2", "C:3", "C:5", "B:4", "B:1"]);
+        assert_eq!(doc.sheet_groups(), ["A", "C", "B"]);
+        // (Put in the group they are in, nothing moves.)
+        doc.begin();
+        doc.group_sheets(&ids[..1], "C");
+        assert!(doc.commit("Group").is_empty());
+    }
 }
 
 #[cfg(test)]

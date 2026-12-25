@@ -103,7 +103,8 @@ const PLUS_OUT: f32 = 14.0;
 pub(crate) fn note_layout_grips(l: &NoteLayout) -> Vec<(egui::Pos2, LeaderGrip)> {
     let mut grips = Vec::new();
     for (k, leader) in l.leaders.iter().enumerate() {
-        if let Some(tip) = leader.points.first() {
+        // (Not one under its own text, with no line to it: the text is what is taken hold of.)
+        if let [tip, _, ..] = &leader.points[..] {
             grips.push((*tip, LeaderGrip::Tip(k)));
         }
         if let Some(bend) = leader.bend {

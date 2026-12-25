@@ -107,6 +107,11 @@ fn next_round() -> u64 {
 }
 
 impl TitleBlockEditor {
+    /// The sheet it is for went to another id (`to` says which).
+    pub(crate) fn follow_sheet(&mut self, to: impl Fn(SheetId) -> SheetId) {
+        self.sheet = to(self.sheet);
+    }
+
     fn new(id: SheetId, sheet: &Sheet, template: TitleBlockTemplate, logo: bool) -> Self {
         Self {
             sheet: id,
@@ -450,6 +455,7 @@ impl DriftApp {
         let Some(sheet) = self.drawing.editor.doc.sheet(e.sheet).cloned() else {
             return;
         };
+        let custom = self.drawing.editor.doc.project().custom.clone();
         if std::mem::take(&mut e.raise) {
             crate::app::dialogs::bring_to_front(ctx, EDITOR);
         }
@@ -504,11 +510,11 @@ impl DriftApp {
                         .show(ui, |ui| {
                             ui.set_max_width(ui.available_width() - 10.0);
                             // (By item, so a field's caret never carries to another.)
-                            ui.push_id((e.round, e.picked), |ui| settings(ui, &mut e));
+                            ui.push_id((e.round, e.picked), |ui| settings(ui, &mut e, &custom));
                         });
                 });
             });
-            asked = foot(ui, &mut e);
+            asked = foot(ui, &mut e, &custom);
         });
         // A step ends when the button is up and no text is being typed (nor was as it came up:
         // a number dragged beside a text leaves the keyboard with the text).
@@ -1013,7 +1019,7 @@ fn item_list(ui: &mut egui::Ui, e: &mut TitleBlockEditor, height: f32) {
 }
 
 /// The picked item's settings, or the block's.
-fn settings(ui: &mut egui::Ui, e: &mut TitleBlockEditor) {
+fn settings(ui: &mut egui::Ui, e: &mut TitleBlockEditor, custom: &[drift_core::CustomField]) {
     let stretch = e.template.stretch;
     let absent = e.picked.and_then(|i| e.drawn.get(i)) == Some(&false);
     match e.picked.and_then(|i| e.template.items.get_mut(i)) {
@@ -1025,7 +1031,7 @@ fn settings(ui: &mut egui::Ui, e: &mut TitleBlockEditor) {
                      (or without) a logo.",
                 );
             }
-            item_settings(ui, item, stretch);
+            item_settings(ui, item, stretch, custom);
         }
         None => block_settings(ui, &mut e.template),
     }
@@ -1107,8 +1113,30 @@ const BLACK: (&str, Rgb) = ("Black", Rgb([0, 0, 0]));
 const FIELD_INK: (&str, Rgb) = ("Standard", Rgb([17, 17, 20]));
 const LABEL_INK: (&str, Rgb) = ("Gray", Rgb([110, 110, 118]));
 
+/// The drawing's own fields in a menu of fields, under a line. The one clicked, if one was.
+pub(crate) fn own_fields(ui: &mut egui::Ui, custom: &[drift_core::CustomField]) -> Option<String> {
+    let mut chosen = None;
+    if !custom.is_empty() {
+        ui.separator();
+    }
+    for f in custom {
+        let button = egui::Button::new(&f.name).shortcut_text(format!("{{{}}}", f.name));
+        if ui.add(button).clicked() {
+            chosen = Some(f.name.clone());
+            ui.close();
+        }
+    }
+    chosen
+}
+
 /// A text with a menu of the sheet's fields, which writes one at the caret.
-pub(crate) fn tokens_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
+/// (`custom`: the drawing's own.)
+pub(crate) fn tokens_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    text: &mut String,
+    custom: &[drift_core::CustomField],
+) {
     theme::row(ui, label, |ui| {
         let id = ui.make_persistent_id(("title_block_text", label));
         let menu = theme::ROW_HEIGHT + ui.spacing().item_spacing.x;
@@ -1129,9 +1157,12 @@ pub(crate) fn tokens_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
                             let button =
                                 egui::Button::new(what).shortcut_text(format!("{{{token}}}"));
                             if ui.add(button).clicked() {
-                                chosen = Some(token);
+                                chosen = Some(token.to_owned());
                                 ui.close();
                             }
+                        }
+                        if let Some(own) = own_fields(ui, custom) {
+                            chosen = Some(own);
                         }
                     });
             },
@@ -1141,7 +1172,7 @@ pub(crate) fn tokens_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
             let caret = egui::TextEdit::load_state(ui.ctx(), id)
                 .and_then(|s| s.cursor.char_range())
                 .map(|r| ((r.primary.index.0, r.secondary.index.0), String::new()));
-            DriftApp::insert_field(ui.ctx(), id, text, token, caret);
+            DriftApp::insert_field(ui.ctx(), id, text, &token, caret);
         }
     });
 }
@@ -1186,7 +1217,12 @@ fn pen_row(ui: &mut egui::Ui, pen: &mut f64) {
 /// The least text height that can be typed (mm).
 const LEAST_TEXT: f64 = 0.1;
 
-fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
+fn item_settings(
+    ui: &mut egui::Ui,
+    item: &mut TemplateItem,
+    stretch: bool,
+    custom: &[drift_core::CustomField],
+) {
     theme::section(ui, item.draw.kind().label());
     match &mut item.draw {
         TemplateDraw::Line { a, b, pen, color } => {
@@ -1219,7 +1255,7 @@ fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
             width,
             text,
         } => {
-            tokens_row(ui, "Text", text);
+            tokens_row(ui, "Text", text, custom);
             place_row(ui, "Position", at);
             mm_row(ui, "Height", height, LEAST_TEXT..=FARTHEST);
             theme::row(ui, "Align", |ui| {
@@ -1260,8 +1296,8 @@ fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
             look,
             label_color,
         } => {
-            tokens_row(ui, "Label", label);
-            tokens_row(ui, "Value", value);
+            tokens_row(ui, "Label", label, custom);
+            tokens_row(ui, "Value", value, custom);
             place_row(ui, "Position", at);
             mm_row(ui, "Height", size, LEAST_TEXT..=FARTHEST);
             mm_row(ui, "Width", width, 0.0..=FARTHEST);
@@ -1275,8 +1311,8 @@ fn item_settings(ui: &mut egui::Ui, item: &mut TemplateItem, stretch: bool) {
             value,
             size,
         } => {
-            tokens_row(ui, "Label", label);
-            tokens_row(ui, "Value", value);
+            tokens_row(ui, "Label", label, custom);
+            tokens_row(ui, "Value", value, custom);
             box_rows(ui, min, max);
             mm_row(ui, "Text height", size, LEAST_TEXT..=FARTHEST);
         }
@@ -1446,15 +1482,15 @@ fn block_settings(ui: &mut egui::Ui, t: &mut TitleBlockTemplate) {
 }
 
 /// What is wrong with the texts, if anything, and the window's buttons.
-fn foot(ui: &mut egui::Ui, e: &mut TitleBlockEditor) -> Option<Asked> {
+fn foot(
+    ui: &mut egui::Ui,
+    e: &mut TitleBlockEditor,
+    custom: &[drift_core::CustomField],
+) -> Option<Asked> {
     let mut asked = None;
-    let unknown = e.template.unknown_tokens();
-    if !unknown.is_empty() {
-        let list: Vec<String> = unknown.iter().map(|u| format!("{{{u}}}")).collect();
-        ui.colored_label(
-            theme::warning_color(ui.visuals().dark_mode),
-            format!("Not known, so shown as written: {}", list.join(", ")),
-        );
+    let unknown = e.template.unknown_tokens(custom);
+    if let Some(line) = crate::app::title_block_ui::unknown_line(&unknown) {
+        ui.colored_label(theme::warning_color(ui.visuals().dark_mode), line);
     }
     let dark = ui.visuals().dark_mode;
     if e.asking {

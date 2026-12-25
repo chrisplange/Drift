@@ -830,7 +830,7 @@ fn centring_marks(sheet: &Sheet, b: Bounds, d: &mut Drawing) {
 // --- Title block templates (#445) -----------------------------------------------------------
 
 /// What field `token` (one of [`drift_core::title_template::TOKENS`]) reads on `sheet`, or
-/// `None` for a token Drift doesn't know: `f` is the sheet's fields with the project's behind
+/// `None` for a token that is neither Drift's nor one of the project's own fields: `f` is the sheet's fields with the project's behind
 /// them ([`Sheet::fields_with`]), `scale` what the title block's scale reads and `sheet_no`
 /// (this sheet, of how many). A title block template's texts are filled by it, and a sheet
 /// note's.
@@ -842,6 +842,11 @@ pub fn sheet_token(
     scale: &str,
     sheet_no: (usize, usize),
 ) -> Option<String> {
+    // (The drawing's own first: one that has the name of a field a later Drift adds goes on
+    // reading what it did.)
+    if let Some(own) = project.custom_text(sheet, token) {
+        return Some(own);
+    }
     let latest = sheet.revisions.last();
     Some(match token {
         "title" if f.title.is_empty() => sheet.name.clone(),
@@ -2614,6 +2619,19 @@ mod tests {
         }
         let fields: Vec<SheetField> = spots.iter().map(|s| s.field).collect();
         assert_eq!(fields, [SheetField::Title, SheetField::Number]);
+        // A field of the project's own fills its token; the sheet's value of it wins.
+        let mut project = Project::default();
+        project.custom.push(drift_core::CustomField {
+            name: "job".into(),
+            value: "J-7".into(),
+        });
+        for (own, want) in [("", "Sheet 2 / 4, J-7"), ("J-8", "Sheet 2 / 4, J-8")] {
+            let mut sheet = sheet.clone();
+            sheet.custom.insert("job".into(), own.into());
+            let mut d = Drawing::new(sheet.size());
+            draw_frame(&sheet, &project, "1:1", (2, 4), None, &mut d);
+            assert!(texts(&d).iter().any(|x| x == want), "{want}");
+        }
         // The block sits in the corner of the template's own border.
         let b = border(&sheet);
         assert_eq!((b.min, b.max), (DVec2::new(15.0, 8.0), sheet.size() - 8.0));

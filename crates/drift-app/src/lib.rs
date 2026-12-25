@@ -496,6 +496,9 @@ struct Drawing {
     picked_view: Option<drift_core::ViewId>,
     /// The Sheets panel's Views list: its filter, and the views picked in it.
     views_list: app::sheets_ui::ViewsList,
+    sheets_list: app::sheet_list_ui::SheetsList,
+    /// The Renumber dialog, while open.
+    renumber: Option<app::sheet_list_ui::Renumber>,
     /// A view placed on sheets that Delete was pressed for, waiting for a yes.
     confirm_delete_view: Option<drift_core::ViewId>,
     /// A sheet with views on it that Delete sheet was chosen for, waiting for a yes.
@@ -504,6 +507,12 @@ struct Drawing {
     confirm_delete_block: Option<drift_core::BlockId>,
     /// The Rename dialog (F2), while open.
     renaming: Option<app::rename_ui::Renaming>,
+    /// The New group dialog of the Sheets list, while open.
+    naming_group: Option<app::sheet_set_ui::NamingGroup>,
+    /// The groups folded in the Sheets list.
+    folded_groups: std::collections::BTreeSet<String>,
+    /// The name being typed for a new field of the drawing's own.
+    new_field: String,
     /// The type picker of the picked copies' block, while open.
     type_picker: Option<app::type_picker::TypePicker>,
     /// The types table of a parametric block, while its window is open.
@@ -657,6 +666,8 @@ struct CanvasView {
     /// written instead: the one being typed in place, while its `{fields}` would read
     /// otherwise filled.
     sheet_note_written: Option<drift_core::SheetAnnotationId>,
+    /// The areas the notes of the sheet shown write, as its page was last drawn.
+    tag_areas: std::rc::Rc<drift_edit::tags::TagAreas>,
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
@@ -774,6 +785,7 @@ impl Default for CanvasView {
             sheet_note_typing: None,
             sheet_note_caret: None,
             sheet_note_written: None,
+            tag_areas: Default::default(),
             sheet_note_placed: None,
             last_click: None,
             paired_double: false,

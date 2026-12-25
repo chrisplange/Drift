@@ -645,6 +645,8 @@ impl Document {
             Key::Wall(w) => {
                 record(self.wall_before_transaction(*w)) == record(self.walls.get(w).cloned())
             }
+            // (A tag's leader follows its opening; no solve sees a sheet.)
+            Key::Sheet(_) => true,
             _ => false,
         })
     }
@@ -792,6 +794,7 @@ impl Document {
         // New curves join their figures in their own step (not curves a restore put back).
         if self.journal.is_some() && !std::mem::take(&mut self.restored) {
             self.figure_new_curves();
+            self.settle_tags();
         }
         self.restored = false;
         self.unfigured_pieces.clear();

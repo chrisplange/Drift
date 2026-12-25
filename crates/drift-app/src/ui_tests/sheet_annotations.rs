@@ -12,7 +12,11 @@ pub(super) const V: fn(f64, f64) -> DVec2 = DVec2::new;
 /// The app showing the plan's sheet: a 1000 mm line in a 1:10 view, the line from (150, 150)
 /// to (250, 150) on the paper.
 pub(super) fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
-    let mut h = harness()?;
+    on_sheet_in(harness()?)
+}
+
+/// [`on_sheet`], in the window of `h`.
+fn on_sheet_in(mut h: Harness<'static, DriftApp>) -> Option<(Harness<'static, DriftApp>, Plan)> {
     let p = plan();
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
     h.state_mut().show_sheet(Some(p.sheet));
@@ -22,6 +26,9 @@ pub(super) fn on_sheet() -> Option<(Harness<'static, DriftApp>, Plan)> {
     assert!(h.state().drawing.view.sheet_preview);
     Some((h, p))
 }
+
+/// How tall a window shows all of the Inspector for a sheet's note.
+pub(super) const TALL: f32 = 1200.0;
 
 /// Where a paper point is on screen in the sheet editor.
 pub(super) fn on_paper(h: &Harness<'_, DriftApp>, p: DVec2) -> Pos2 {
@@ -269,7 +276,7 @@ fn the_note_tool_works_on_a_sheet_and_its_text_is_typed_and_restyled() {
     assert!(!h.state().typing_sheet_note());
     assert_eq!(text_now(&h), "SEE DETAIL 3");
     // The Inspector's Bold does the same as Ctrl+B.
-    h.get_by_label("Bold").click();
+    h.get_by_label("B").click();
     h.run();
     assert_eq!(style_now(&h), (false, true));
     assert_eq!(depth(&h), before + 3);
@@ -857,7 +864,7 @@ fn two_notes_placed_without_typing_leave_no_empty_note_for_undo() {
     assert_eq!(annotations(&h, p.sheet).len(), 1);
 }
 
-fn secondary_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
+pub(super) fn secondary_click(h: &mut Harness<'_, DriftApp>, at: Pos2) {
     h.hover_at(at);
     h.run();
     for pressed in [true, false] {
@@ -1300,7 +1307,10 @@ fn a_blocks_curve_lights_in_a_view_and_a_leader_attaches_to_it() {
 #[test]
 fn a_sheet_notes_leaders_are_added_re_attached_and_removed() {
     use drift_core::Anchor;
-    let Some((mut h, p)) = on_sheet() else { return };
+    // (Tall enough for the Inspector's last rows in any computer's font.)
+    let Some((mut h, p)) = harness_sized(1280.0, TALL).and_then(on_sheet_in) else {
+        return;
+    };
     let id = add_note(&mut h, &p, V(200.0, 230.0));
     h.run();
     let text = text_of(&h, p.sheet, id);
@@ -2064,7 +2074,7 @@ fn sheet_dim_layout(
         &map,
     );
     match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
-        crate::sheet_notes::SheetShape::Dimension(d) => d.clone(),
+        crate::sheet_notes::SheetShape::Dimension(d) => (**d).clone(),
         _ => panic!("a dimension"),
     }
 }

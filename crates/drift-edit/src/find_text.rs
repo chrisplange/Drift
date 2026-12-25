@@ -2,7 +2,7 @@
 //! text around dimensions' values, in the model and on every sheet. Finding reads only; a
 //! replace is one undoable step however many places it changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use drift_core::{
@@ -214,6 +214,8 @@ pub fn field_spans(text: &str) -> Vec<Range<usize>> {
 pub enum DimPart {
     Prefix,
     Suffix,
+    /// The line over the dimension line.
+    Above,
     /// The line under the dimension line.
     Below,
     /// The text shown instead of the value.
@@ -221,9 +223,10 @@ pub enum DimPart {
 }
 
 impl DimPart {
-    pub const ALL: [DimPart; 4] = [
+    pub const ALL: [DimPart; 5] = [
         DimPart::Prefix,
         DimPart::Suffix,
+        DimPart::Above,
         DimPart::Below,
         DimPart::Value,
     ];
@@ -232,6 +235,7 @@ impl DimPart {
         match self {
             DimPart::Prefix => "prefix",
             DimPart::Suffix => "suffix",
+            DimPart::Above => "text over the line",
             DimPart::Below => "text below",
             DimPart::Value => "replaced value",
         }
@@ -241,6 +245,7 @@ impl DimPart {
         match self {
             DimPart::Prefix => &note.prefix,
             DimPart::Suffix => &note.suffix,
+            DimPart::Above => &note.above,
             DimPart::Below => &note.below,
             DimPart::Value => &note.text,
         }
@@ -250,6 +255,7 @@ impl DimPart {
         match self {
             DimPart::Prefix => &mut note.prefix,
             DimPart::Suffix => &mut note.suffix,
+            DimPart::Above => &mut note.above,
             DimPart::Below => &mut note.below,
             DimPart::Value => &mut note.text,
         }
@@ -559,6 +565,8 @@ impl Editor {
     pub fn replace_text(&mut self, find: &Find, with: &str, scope: &Scope) -> Replaced {
         let mut done = Replaced::default();
         let mut changes: Vec<(TextSpot, String, usize)> = Vec::new();
+        // (Which words of each, for what is bold among them to stay so.)
+        let mut found: BTreeMap<TextSpot, Vec<Range<usize>>> = BTreeMap::new();
         for (spot, text) in spots(&self.doc, scope) {
             let Some((new, count)) = find.replaced_at(spot, &text, with) else {
                 continue;
@@ -587,6 +595,7 @@ impl Editor {
             } else if whole && (new.trim().is_empty() || long && longer) {
                 done.left += 1;
             } else {
+                found.insert(spot, find.matches_at(spot, &text));
                 changes.push((spot, new, count));
             }
         }
@@ -596,7 +605,8 @@ impl Editor {
         self.doc.begin();
         let mut places = BTreeSet::new();
         for (spot, new, count) in changes {
-            if !self.put_text(spot, new) {
+            let at = found.get(&spot).map_or(&[][..], Vec::as_slice);
+            if !self.put_text(spot, new, (at, with)) {
                 done.left += 1;
                 continue;
             }
@@ -623,8 +633,31 @@ impl Editor {
         done
     }
 
-    /// Put `new` where `spot` says, inside the open step. False: the drawing didn't take it.
-    fn put_text(&mut self, spot: TextSpot, new: String) -> bool {
+    /// Put `new` where `spot` says, inside the open step: its words at `at` made `with`. False:
+    /// the drawing didn't take it.
+    fn put_text(
+        &mut self,
+        spot: TextSpot,
+        new: String,
+        (at, with): (&[Range<usize>], &str),
+    ) -> bool {
+        // A note's parts, each as it was round the words and in place of them.
+        let follow = |style: &mut drift_core::NoteStyle, was: &str| {
+            let mut text = was.to_owned();
+            for m in at.iter().rev() {
+                let mut now = text.clone();
+                now.replace_range(m.clone(), with);
+                let from = text[..m.start].chars().count();
+                let part = from..from + text[m.clone()].chars().count();
+                style.runs = drift_core::note_runs::replaced_runs(
+                    &style.runs,
+                    part,
+                    with.chars().count(),
+                    now.chars().count(),
+                );
+                text = now;
+            }
+        };
         match spot {
             TextSpot::Text(id) => {
                 let Some(mut t) = self.doc.text(id).cloned() else {
@@ -639,7 +672,10 @@ impl Editor {
                     return false;
                 };
                 match &mut a {
-                    Annotation::Note { text, .. } => *text = new,
+                    Annotation::Note { text, style, .. } => {
+                        follow(style, text);
+                        *text = new;
+                    }
                     Annotation::HoleCallout { suffix, .. } => *suffix = new,
                     _ => return false,
                 }
@@ -670,7 +706,10 @@ impl Editor {
                     return false;
                 };
                 match (&mut a, spot) {
-                    (SheetAnnotation::Note { text, .. }, TextSpot::SheetNote(..)) => *text = new,
+                    (SheetAnnotation::Note { text, style, .. }, TextSpot::SheetNote(..)) => {
+                        follow(style, text);
+                        *text = new;
+                    }
                     (
                         SheetAnnotation::Dimension { note, .. },
                         TextSpot::SheetDimension(_, _, part),
@@ -1067,5 +1106,46 @@ mod tests {
             matches!(ed.doc.annotation(id), Some(Annotation::Spot { prefix, suffix, .. })
                 if prefix == "SSL" && suffix == "TYP")
         );
+    }
+
+    #[test]
+    fn a_bold_word_is_bold_after_the_words_round_it_are_replaced() {
+        use drift_core::{NoteRun, NoteStyle};
+        let mut doc = Document::new();
+        let run = |at, len| NoteRun {
+            at,
+            len,
+            bold: Some(true),
+            ..Default::default()
+        };
+        let note = |text: &str, r: NoteRun| Annotation::Note {
+            text: text.into(),
+            at: V(0.0, 0.0),
+            leaders: Vec::new(),
+            style: NoteStyle {
+                runs: vec![r],
+                ..Default::default()
+            },
+        };
+        let id = doc
+            .add_annotation(note("THE OAK FLOOR, THE WALL", run(8, 5)))
+            .unwrap();
+        let mut ed = Editor::new(doc);
+        let runs = |ed: &Editor| match ed.doc.annotation(id) {
+            Some(Annotation::Note { text, style, .. }) => {
+                let r = style.runs[0];
+                let bold: String = text.chars().skip(r.at).take(r.len).collect();
+                (text.clone(), bold, style.runs.len())
+            }
+            _ => panic!("a note"),
+        };
+        ed.replace_text(&find("the"), "Every", &Scope::Drawing);
+        let want = ("Every OAK FLOOR, Every WALL".into(), "FLOOR".into(), 1);
+        assert_eq!(runs(&ed), want);
+        ed.replace_text(&find("floor"), "BOARDS", &Scope::Drawing);
+        assert_eq!(runs(&ed).1, "BOARDS");
+        // All of what is put in place of it, though it ends as the old words did.
+        ed.replace_text(&find("boards"), "SKIRTING BOARDS", &Scope::Drawing);
+        assert_eq!(runs(&ed).1, "SKIRTING BOARDS");
     }
 }

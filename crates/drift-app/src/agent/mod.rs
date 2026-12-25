@@ -40,6 +40,7 @@ use serde_json::{Value, json};
 
 use drift_edit::editor::Editor;
 use drift_edit::fills::PatternLibrary;
+use drift_platform::version::Version;
 
 pub use schema::{INSTRUCTIONS, ToolSpec, tools};
 
@@ -59,6 +60,8 @@ pub struct Session {
     pub editor: Editor,
     /// Where the drawing was opened from or last saved to.
     path: Option<PathBuf>,
+    /// Which version of that file the drawing comes from.
+    version: Version,
     meta: drift_io::Metadata,
     /// Files may only be read and written inside this folder (when set).
     root: Option<PathBuf>,
@@ -78,6 +81,8 @@ pub struct Session {
 pub struct LiveDoc<'a> {
     pub editor: &'a mut Editor,
     pub path: Option<PathBuf>,
+    /// Which version of that file it comes from.
+    pub version: Version,
     pub meta: drift_io::Metadata,
     /// The app's own context, whose fonts lay out annotations as on screen.
     pub ctx: eframe::egui::Context,
@@ -94,12 +99,14 @@ pub enum LiveChange {
     Opened {
         doc: Box<drift_core::Document>,
         path: Option<PathBuf>,
+        version: Version,
         meta: drift_io::Metadata,
     },
     /// The drawing was written to `path`, as it was at `revision` (taken when it was saved,
     /// so a later change in the same call still reads as unsaved, #596).
     Saved {
         path: PathBuf,
+        version: Version,
         meta: drift_io::Metadata,
         revision: u64,
     },
@@ -124,6 +131,7 @@ pub fn call_live(
     let mut s = Session {
         editor: std::mem::take(doc.editor),
         path: doc.path,
+        version: doc.version,
         meta: doc.meta,
         root: None,
         patterns: PatternLibrary::default(),
@@ -143,6 +151,7 @@ pub fn call_live(
             (!out.is_error).then_some(LiveChange::Opened {
                 doc: Box::new(made.doc),
                 path: s.path,
+                version: s.version,
                 meta: s.meta,
             })
         }
@@ -164,6 +173,7 @@ impl Session {
         Self {
             editor: new_editor(drift_core::Document::new()),
             path: None,
+            version: Version::default(),
             meta: drift_io::Metadata::default(),
             root: None,
             patterns: PatternLibrary::default(),

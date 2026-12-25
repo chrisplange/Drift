@@ -8,8 +8,9 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use drift_core::{
-    AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, Owners, PlacedView, Sheet,
-    SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost, TitleFields, ViewRef,
+    AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, LeftOut, Owners,
+    PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost,
+    TitleFields, ViewId, ViewRef,
 };
 use drift_draft::sheet::sheet_token;
 use drift_edit::tags::TagAreas;
@@ -25,7 +26,7 @@ use crate::overlay::ScreenMap;
 #[derive(Clone, Debug)]
 pub enum SheetShape {
     Note(NoteLayout),
-    Dimension(DimLayout),
+    Dimension(Box<DimLayout>),
     /// A line, a fill, a symbol, a table or a revision cloud on the paper. The page draws it; this is its
     /// outline, for picking it and showing it picked.
     Line(crate::sheet_lines::LineLayout),
@@ -132,7 +133,7 @@ pub fn model_annotation_at(
     p: Pos2,
 ) -> Option<drift_core::AnnotationRef> {
     use drift_core::AnnotationRef;
-    let space = port_space(paper, view);
+    let space = view_space(paper, view);
     let note = space
         .layout_annotations(painter, doc)
         .into_iter()
@@ -157,8 +158,9 @@ pub fn model_annotation_at(
 fn dimension_segments(d: &DimLayout) -> Vec<[Pos2; 2]> {
     use crate::annotations::DimShape;
     match &d.shape {
-        DimShape::Linear { p, d: line, .. } => {
-            vec![[line[0], line[1]], [p[0], line[0]], [p[1], line[1]]]
+        DimShape::Linear { d: line, .. } => {
+            let ext = (0..2).filter_map(|i| d.shape.extension_line(i));
+            std::iter::once(*line).chain(ext).collect()
         }
         DimShape::Radius { tip, from, .. } => vec![[*tip, *from], [*from, d.text_pos]],
         DimShape::Diameter { ends } => vec![[ends[0], ends[1]]],
@@ -206,6 +208,18 @@ fn space_on(map: &ScreenMap, n: f64) -> AnnoSpace {
 /// the view's scale, on the paper map (whatever its zoom).
 pub fn port_space(paper: &ScreenMap, view: &PlacedView) -> AnnoSpace {
     space_on(&port_map(paper, view), positive(view.scale))
+}
+
+/// [`port_space`] as the page has it for the model's own annotations: a grid line's bubble
+/// comes in to the view's crop.
+pub fn view_space(paper: &ScreenMap, view: &PlacedView) -> AnnoSpace {
+    AnnoSpace {
+        window: Some(annotations::Window {
+            crop: view.crop(),
+            round: view.is_round(),
+        }),
+        ..port_space(paper, view)
+    }
 }
 
 /// The space notes are laid out in on `paper`: the paper at full size, on the map.
@@ -276,10 +290,18 @@ enum Field {
 /// (`{client|TBC}`) where that is empty or there is nothing to read, and as written where
 /// it is no field. A doubled brace opens no field: `{{number}}` (or `{{number}`) is
 /// `{number}`, as written.
-fn fill_fields(text: &str, value: impl Fn(&str) -> Field) -> String {
+///
+/// `put` is told, of each part of `text` that something else is written for, where it is and
+/// where that is in what is returned (bytes).
+fn fill_fields(
+    text: &str,
+    value: impl Fn(&str) -> Field,
+    put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find('{') {
+        let (from, was) = (text.len() - rest.len(), out.len());
         let after = &rest[open + 1..];
         if let Some(literal) = after.strip_prefix('{') {
             out.push_str(&rest[..=open]);
@@ -291,6 +313,8 @@ fn fill_fields(text: &str, value: impl Fn(&str) -> Field) -> String {
                 }
                 _ => literal,
             };
+            // (Its braces doubled, one of each is written.)
+            put(from + open..text.len() - rest.len(), was + open..out.len());
             continue;
         }
         let Some(close) = after.find('}') else {
@@ -317,6 +341,7 @@ fn fill_fields(text: &str, value: impl Fn(&str) -> Field) -> String {
                 out.push_str(&rest[..open]);
                 out.push_str(&v);
                 rest = &after[close + 1..];
+                put(from + open..text.len() - rest.len(), was + open..out.len());
             }
             None => {
                 out.push_str(&rest[..=open]);
@@ -378,6 +403,8 @@ pub struct SheetFields<'a> {
     owners: OnceCell<Owners>,
     /// The areas of the fills its notes write one of.
     areas: Rc<TagAreas>,
+    /// What each view leaves out, for the first dimension through it that asks.
+    left_out: std::cell::RefCell<std::collections::BTreeMap<ViewId, Rc<LeftOut>>>,
 }
 
 impl<'a> SheetFields<'a> {
@@ -391,6 +418,7 @@ impl<'a> SheetFields<'a> {
             reads: OnceCell::new(),
             owners: OnceCell::new(),
             areas: Rc::default(),
+            left_out: Default::default(),
         }
     }
 
@@ -405,12 +433,36 @@ impl<'a> SheetFields<'a> {
             reads: OnceCell::new(),
             owners: OnceCell::new(),
             areas: Rc::default(),
+            left_out: Default::default(),
         }
     }
 
     /// With what `{area}` reads ([`drift_edit::editor::Editor::tag_areas`]).
     pub fn with_areas(self, areas: Rc<TagAreas>) -> Self {
         Self { areas, ..self }
+    }
+
+    /// With what its views leave out, as `ed` keeps it.
+    pub fn with_left_out(self, ed: &drift_edit::editor::Editor) -> Self {
+        let mut all = self.left_out.borrow_mut();
+        for p in &self.sheet.viewports {
+            if let Some(v) = ed.doc.view(p.view) {
+                all.insert(p.view, ed.left_out(&v.hidden_layers, &v.hidden_things));
+            }
+        }
+        drop(all);
+        self
+    }
+
+    /// What `view` leaves out.
+    fn left_out(&self, view: &PlacedView) -> Rc<LeftOut> {
+        let mut all = self.left_out.borrow_mut();
+        let of = || {
+            self.doc
+                .left_out_of(&view.hidden_layers, &view.hidden_things)
+        };
+        let out = all.entry(view.id).or_insert_with(|| Rc::new(of()));
+        out.clone()
     }
 
     pub fn doc(&self) -> &'a Document {
@@ -428,9 +480,14 @@ impl<'a> SheetFields<'a> {
         of.or(l.host)
     }
 
+    /// The area of a fill or a room (mm²), if it was looked for ([`Self::with_areas`]).
+    pub fn area(&self, of: TagHost) -> Option<f64> {
+        self.areas.get(&of).copied()
+    }
+
     /// What the first of `leaders` on something that has field `key` reads for it.
     pub fn host_reads(&self, key: &str, leaders: &[SheetLeader]) -> Option<String> {
-        let area = |f| self.areas.get(&f).copied();
+        let area = |h| self.area(h);
         let mut hosts = leaders.iter().filter_map(|l| self.host(l));
         hosts.find_map(|h| self.doc.host_text(h, key, &area))
     }
@@ -469,10 +526,66 @@ impl<'a> SheetFields<'a> {
         leaders: &[SheetLeader],
         names: Option<ViewRef>,
     ) -> Cow<'t, str> {
+        self.fill_at(text, leaders, names, &mut |_, _| {})
+    }
+
+    /// The note `text` set in `style` as it is drawn: filled ([`Self::fill`]), what is written for
+    /// a field set as the field is, if any part of that is set its own way.
+    pub fn fill_note<'t>(
+        &self,
+        text: &'t str,
+        style: &'t drift_core::NoteStyle,
+        leaders: &[SheetLeader],
+        names: Option<ViewRef>,
+    ) -> (Cow<'t, str>, Cow<'t, drift_core::NoteStyle>) {
+        let mut put = Vec::new();
+        let filled = self.fill_at(text, leaders, names, &mut |was, now| put.push((was, now)));
+        if style.runs.is_empty() || matches!(filled, Cow::Borrowed(_)) {
+            return (filled, Cow::Borrowed(style));
+        }
+        let chars = |t: &str, at: usize| t.get(..at).map_or(0, |t| t.chars().count());
+        let put: Vec<_> = put
+            .into_iter()
+            .map(|(was, now)| {
+                let was = [was.start, was.end].map(|b| chars(text, b));
+                (was, [now.start, now.end].map(|b| chars(&filled, b)))
+            })
+            .collect();
+        // Where a place of the text is in what is written: within a field, at the start of it, or
+        // at the end.
+        let to = |at: usize, end: bool| {
+            let (mut out, mut before) = (at, [0, 0]);
+            for (was, now) in &put {
+                if at <= was[0] {
+                    break;
+                }
+                if at < was[1] {
+                    return now[usize::from(end)];
+                }
+                before = [was[1], now[1]];
+            }
+            out -= before[0];
+            out + before[1]
+        };
+        let mut style = style.clone();
+        for r in &mut style.runs {
+            let (a, b) = (to(r.at, false), to(r.end(), true));
+            (r.at, r.len) = (a, b.saturating_sub(a));
+        }
+        (filled, Cow::Owned(style))
+    }
+
+    fn fill_at<'t>(
+        &self,
+        text: &'t str,
+        leaders: &[SheetLeader],
+        names: Option<ViewRef>,
+        put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
+    ) -> Cow<'t, str> {
         if !text.contains('{') {
             return Cow::Borrowed(text);
         }
-        let filled = self.filled(text, leaders, names);
+        let filled = self.filled(text, leaders, names, put);
         if filled == text || (filled.trim().is_empty() && !text.trim().is_empty()) {
             Cow::Borrowed(text)
         } else {
@@ -484,13 +597,19 @@ impl<'a> SheetFields<'a> {
     /// ([`Self::fill`]), but one that reads nothing is nothing (its cell is still there).
     pub fn fill_cell(&self, text: &str) -> String {
         if text.contains('{') {
-            self.filled(text, &[], None)
+            self.filled(text, &[], None, &mut |_, _| {})
         } else {
             text.to_owned()
         }
     }
 
-    fn filled(&self, text: &str, leaders: &[SheetLeader], names: Option<ViewRef>) -> String {
+    fn filled(
+        &self,
+        text: &str,
+        leaders: &[SheetLeader],
+        names: Option<ViewRef>,
+        put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
+    ) -> String {
         let (doc, sheet) = (self.doc, self.sheet);
         let reads = self.reads();
         let project = doc.project();
@@ -549,7 +668,7 @@ impl<'a> SheetFields<'a> {
             };
             read.map_or(Field::Nothing, Field::Reads)
         };
-        fill_fields(text, value)
+        fill_fields(text, value, put)
     }
 }
 
@@ -589,12 +708,9 @@ pub fn layout_sheet_annotation_as(
         } => {
             let view = doc.port_view(sheet, *port)?;
             // Left out with its geometry, as a model dimension is: when every curve it is on
-            // is on a layer its view hides (it comes back with the layer).
-            let hidden = !view.hidden_layers.is_empty()
-                && measure.entities().all(|e| {
-                    doc.get(e)
-                        .is_some_and(|x| view.hidden_layers.contains(&x.layer))
-                });
+            // is left out of its view (it comes back with them).
+            let of: Vec<_> = measure.entities().collect();
+            let hidden = on.left_out(&view).all(doc, &of);
             if hidden {
                 return None;
             }
@@ -607,7 +723,7 @@ pub fn layout_sheet_annotation_as(
                 layout_sheet_dimension(painter, doc, paper, &view, measure, *label, &own)?;
             Some(SheetLayout {
                 id,
-                shape: SheetShape::Dimension(layout),
+                shape: SheetShape::Dimension(Box::new(layout)),
                 space,
                 style,
             })
@@ -634,10 +750,10 @@ pub fn layout_sheet_annotation_as(
                 })
                 .collect();
             let font = space.style(&style).text;
-            let text = if written {
-                Cow::Borrowed(text.as_str())
+            let (text, note_style) = if written {
+                (Cow::Borrowed(text.as_str()), Cow::Borrowed(note_style))
             } else {
-                on.fill(text, leaders, *reads)
+                on.fill_note(text, note_style, leaders, *reads)
             };
             let mut layout = notes::layout_note(
                 painter,
@@ -645,7 +761,7 @@ pub fn layout_sheet_annotation_as(
                 &text,
                 s(*at),
                 &tips,
-                note_style,
+                &note_style,
                 font,
                 space.sizing,
             );
@@ -709,27 +825,19 @@ pub fn layout_sheet_annotation_as(
 /// on its fill is, it needs no line; and a plain line to a framed tag ends where it comes to
 /// the frame, whichever side that is.
 fn tag_leaders(layout: &mut NoteLayout, leaders: &[SheetLeader]) {
-    let Some(text) = layout.text.as_ref().map(|t| (t.rect, t.center)) else {
+    let Some(text) = layout.text.as_ref().map(|t| (t.clone(), t.center)) else {
         return;
     };
     let ring = match layout.frame {
         drift_core::NoteFrame::None => Vec::new(),
         _ if !layout.outline.is_empty() => layout.outline.clone(),
-        _ => {
-            let r = text.0.expand(notes::FRAME_ROOM);
-            vec![
-                r.left_top(),
-                r.right_top(),
-                r.right_bottom(),
-                r.left_bottom(),
-            ]
-        }
+        _ => text.0.corners(notes::FRAME_ROOM).to_vec(),
     };
     for (path, l) in layout.leaders.iter_mut().zip(leaders) {
         let Some(tip) = path.points.first().copied().filter(|_| l.host.is_some()) else {
             continue;
         };
-        if text.0.contains(tip) || notes::in_polygon(&ring, tip) {
+        if text.0.contains(tip, 0.0) || notes::in_polygon(&ring, tip) {
             path.points.truncate(1);
             (path.bend, path.shoulder, path.curve) = (None, None, None);
             continue;
@@ -792,7 +900,7 @@ fn merge_sheet_chains(out: &mut [SheetLayout]) {
     let mut dims: Vec<DimLayout> = out
         .iter()
         .filter_map(|l| match &l.shape {
-            SheetShape::Dimension(d) => Some(d.clone()),
+            SheetShape::Dimension(d) => Some((**d).clone()),
             SheetShape::Note(_) | SheetShape::Line(_) => None,
         })
         .collect();
@@ -820,7 +928,7 @@ pub fn chain_of(layouts: &[SheetLayout], id: SheetAnnotationId) -> Vec<SheetAnno
     let (keys, laid): (Vec<_>, Vec<DimLayout>) = layouts
         .iter()
         .filter_map(|l| match &l.shape {
-            SheetShape::Dimension(d) => Some(((l.id, l.style.color), d.clone())),
+            SheetShape::Dimension(d) => Some(((l.id, l.style.color), (**d).clone())),
             SheetShape::Note(_) | SheetShape::Line(_) => None,
         })
         .unzip();
@@ -1525,6 +1633,36 @@ pub(crate) mod tests {
         project.client = "Acme".into();
         p.ed.doc.set_project(project);
         assert_eq!(words(&p.page(p.sheet)), ["Acme"]);
+    }
+
+    /// What is written for a field is bold where the field is, and the words after it keep their
+    /// own places.
+    #[test]
+    fn a_bold_field_reads_bold() {
+        use drift_core::note_runs::RunKind;
+        let mut p = plan();
+        let mut project = p.ed.doc.project().clone();
+        project.client = "Acme and Sons".into();
+        p.ed.doc.set_project(project);
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+        let of = SheetFields::of(&p.ed.doc, sheet);
+        let text = "FOR {client}, {{x}} ONLY";
+        let bold = |parts: &[[usize; 2]]| {
+            let mut style = drift_core::NoteStyle::default();
+            for [from, to] in parts {
+                style.set_part(RunKind::Bold, *from..*to, true);
+            }
+            let (filled, style) = of.fill_note(text, &style, &[], None);
+            assert_eq!(filled, "FOR Acme and Sons, {x} ONLY");
+            let spans = style.spans(&filled).into_iter().filter(|s| s.bold);
+            let words: Vec<String> = spans.map(|s| filled[s.bytes].to_owned()).collect();
+            words
+        };
+        assert_eq!(bold(&[[4, 12]]), ["Acme and Sons"]);
+        // Part of a field is all of it.
+        assert_eq!(bold(&[[6, 8]]), ["Acme and Sons"]);
+        assert_eq!(bold(&[[0, 3], [20, 24]]), ["FOR", "ONLY"]);
+        assert_eq!(bold(&[[14, 19]]), ["{x}"]);
     }
 
     #[test]

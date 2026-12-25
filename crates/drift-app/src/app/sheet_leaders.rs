@@ -1,7 +1,7 @@
 //! A sheet note's leaders on the sheet canvas: grips to re-attach and shape them, a "+" to add
 //! one, and picking one to delete it. The grips are the model notes' ([`LeaderGrip`]).
 
-use drift_core::{DVec2, LeaderShape, PlacedView, Shape, Sheet, SheetAnnotation};
+use drift_core::{Anchor, DVec2, LeaderShape, PlacedView, Shape, Sheet, SheetAnnotation, TagHost};
 use drift_core::{SheetAnnotationId, SheetId};
 use drift_edit::sheet_leaders::{SheetSpot, stand_in_ports, with_leader, without_leader};
 use eframe::egui::{self, PointerButton};
@@ -52,7 +52,7 @@ pub(crate) fn sheet_leader_at(
     pos: egui::Pos2,
 ) -> Option<usize> {
     let n = note_layout(layouts, id)?;
-    let on_text = n.text.as_ref().is_some_and(|t| t.rect.contains(pos));
+    let on_text = n.text.as_ref().is_some_and(|t| t.contains(pos, 0.0));
     (!on_text).then(|| n.leader_at(pos)).flatten()
 }
 
@@ -163,8 +163,18 @@ impl DriftApp {
         let s = stand_in_ports(ed.doc.sheet(sheet)?);
         let map = self.paper_map(rect);
         let paper = map.to_world(pos);
-        let aimed = |k| {
-            let spot = ed.sheet_spot(&s, paper, self.sheet_reach(), !alt);
+        let aimed = |k: Option<usize>| {
+            let mut spot = ed.sheet_spot(&s, paper, self.sheet_reach(), !alt);
+            if let (Some(_), Anchor::Free(p), None) = (spot.viewport, spot.to, spot.shape)
+                && let SheetAnnotation::Note { text, leaders, .. } = was
+            {
+                let on = k.and_then(|k| leaders.get(k)?.host);
+                let room = match on {
+                    Some(TagHost::Room(_)) if spot.host.is_none() => ed.room_round(p),
+                    _ => ed.room_for_leader(p, text, spot.host),
+                };
+                spot.host = room.map(TagHost::Room).or(spot.host);
+            }
             Regripped {
                 note: with_leader(was, k, &spot, &s),
                 sheet: s.clone(),
@@ -189,7 +199,10 @@ impl DriftApp {
             }
             LeaderGrip::Shoulder(_) => {
                 // Out from where it meets the text; very short turns the shoulder off.
-                let reach = f64::from((pos.x - path.landing.x).abs()) / map.camera.scale;
+                let text = note_layout(layouts, id)?.text.as_ref();
+                let along = egui::Vec2::angled(text.map_or(0.0, |t| t.angle));
+                let out = (pos - path.landing).dot(along).abs();
+                let reach = f64::from(out) / map.camera.scale;
                 l.leader.shoulder = reach >= 0.5;
                 if l.leader.shoulder {
                     l.leader.shoulder_len = reach.min(100.0);

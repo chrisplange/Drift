@@ -483,8 +483,42 @@ impl NoteFrame {
     }
 }
 
+/// What the paragraphs of a note have before them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoteList {
+    #[default]
+    None,
+    Numbers,
+    Bullets,
+}
+
+impl NoteList {
+    pub const ALL: [NoteList; 3] = [NoteList::None, NoteList::Numbers, NoteList::Bullets];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteList::None => "None",
+            NoteList::Numbers => "Numbers",
+            NoteList::Bullets => "Bullets",
+        }
+    }
+
+    /// Its name in files.
+    pub fn key(self) -> &'static str {
+        match self {
+            NoteList::None => "none",
+            NoteList::Numbers => "numbers",
+            NoteList::Bullets => "bullets",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.key() == s)
+    }
+}
+
 /// How a note's text is set.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoteStyle {
     pub align: crate::TextAlign,
     /// The width (paper mm) the text wraps to; `None` keeps each line whole.
@@ -496,6 +530,24 @@ pub struct NoteStyle {
     pub italic: bool,
     /// Text height (paper mm); `None` uses the drafting style's.
     pub height: Option<f64>,
+    /// `None`: the drawing's font.
+    pub font: Option<crate::TextFont>,
+    pub underline: bool,
+    /// From one line to the next, in the font's own spacing; `None`: 1.
+    pub spacing: Option<f64>,
+    pub list: NoteList,
+    /// How far it is turned about its middle (degrees, anticlockwise).
+    pub angle: f64,
+    /// The parts of it set otherwise than it is.
+    pub runs: Vec<crate::NoteRun>,
+}
+
+impl NoteStyle {
+    /// Whether its numbers are ones a note can have.
+    pub fn is_valid(&self) -> bool {
+        let size = |v: Option<f64>| v.is_none_or(|v| v.is_finite() && v > 0.0);
+        size(self.wrap) && size(self.height) && size(self.spacing) && self.angle.is_finite()
+    }
 }
 
 /// Which coordinate an ordinate dimension reports.
@@ -1101,6 +1153,8 @@ pub struct DimNote {
     pub prefix: String,
     pub suffix: String,
     pub tolerance: Tolerance,
+    /// Over the dimension line, and under it.
+    pub above: String,
     pub below: String,
     pub text: String,
 }
@@ -1110,6 +1164,7 @@ impl DimNote {
         self.prefix.is_empty()
             && self.suffix.is_empty()
             && self.tolerance == Tolerance::None
+            && self.above.is_empty()
             && self.below.is_empty()
             && self.text.is_empty()
     }
@@ -1305,6 +1360,93 @@ impl MarkStyle {
     }
 }
 
+/// Where a linear dimension's value goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DimTextAt {
+    /// Above its line and parallel to it (ISO).
+    #[default]
+    Above,
+    /// In a break in the line, parallel to it.
+    InLine,
+    /// Under the line, parallel to it.
+    Below,
+    /// Level, in a break in the line (ASME).
+    Horizontal,
+}
+
+impl DimTextAt {
+    pub const ALL: [DimTextAt; 4] = [Self::Above, Self::InLine, Self::Below, Self::Horizontal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Above => "Above",
+            Self::InLine => "In line",
+            Self::Below => "Below",
+            Self::Horizontal => "Horizontal",
+        }
+    }
+
+    /// Turned with the line.
+    pub fn along(self) -> bool {
+        self != Self::Horizontal
+    }
+
+    /// Off the line, on one side of it.
+    pub fn beside(self) -> bool {
+        matches!(self, Self::Above | Self::Below)
+    }
+}
+
+/// Which of a dimension's extension lines are drawn: the start is at the first point measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExtensionLines {
+    #[default]
+    Both,
+    Start,
+    End,
+    None,
+}
+
+impl ExtensionLines {
+    pub const ALL: [ExtensionLines; 4] = [Self::Both, Self::Start, Self::End, Self::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Both => "Both",
+            Self::Start => "Start only",
+            Self::End => "End only",
+            Self::None => "None",
+        }
+    }
+
+    /// Its name in files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Start => "start",
+            Self::End => "end",
+            Self::None => "none",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.key() == s)
+    }
+
+    /// Whether the one at the start (0) or the end (1) is drawn.
+    pub fn shows(self, end: usize) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Start => end == 0,
+            Self::End => end == 1,
+            Self::None => false,
+        }
+    }
+}
+
+/// The longest a fixed extension line is (mm on paper).
+pub const EXTENSION_MOST: f64 = 1000.0;
+
 /// How dimensions and annotations are drawn: an ISO or ASME preset, adjustable. Sizes are
 /// millimetres on paper.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1320,9 +1462,15 @@ pub struct DraftStyle {
     pub extension_gap: f64,
     /// How far extension lines run past the dimension line.
     pub extension_overshoot: f64,
-    /// ISO: text above the dimension line and parallel to it. ASME: horizontal text in a
-    /// break in the line.
-    pub aligned_text: bool,
+    /// Which extension lines are drawn, and how far back from the dimension line each runs
+    /// (its part past the line not counted); 0: to the geometry.
+    pub extensions: ExtensionLines,
+    pub extension_length: f64,
+    /// What a dimension's lines print at.
+    pub line_weight: LineWeight,
+    pub text_at: DimTextAt,
+    /// The background is hidden behind a dimension's text.
+    pub text_mask: bool,
     /// Pad decimals to the display precision (`1.500`).
     pub trailing_zeros: bool,
     /// Write `0.5` rather than `.5`.
@@ -1356,7 +1504,11 @@ impl DraftStyle {
             arrow_size: 2.5,
             extension_gap: 0.8,
             extension_overshoot: 2.0,
-            aligned_text: true,
+            extensions: ExtensionLines::Both,
+            extension_length: 0.0,
+            line_weight: LineWeight::DIMENSION,
+            text_at: DimTextAt::Above,
+            text_mask: true,
             trailing_zeros: false,
             leading_zero: true,
             alt_units: None,
@@ -1379,7 +1531,11 @@ impl DraftStyle {
             arrow_size: 3.175,
             extension_gap: 1.5,
             extension_overshoot: 3.175,
-            aligned_text: false,
+            extensions: ExtensionLines::Both,
+            extension_length: 0.0,
+            line_weight: LineWeight::DIMENSION,
+            text_at: DimTextAt::Horizontal,
+            text_mask: true,
             trailing_zeros: false,
             leading_zero: true,
             alt_units: None,
@@ -1459,7 +1615,11 @@ pub struct StyleOverride {
     pub arrow_size: Option<f64>,
     pub extension_gap: Option<f64>,
     pub extension_overshoot: Option<f64>,
-    pub aligned_text: Option<bool>,
+    pub extensions: Option<ExtensionLines>,
+    pub extension_length: Option<f64>,
+    pub line_weight: Option<LineWeight>,
+    pub text_at: Option<DimTextAt>,
+    pub text_mask: Option<bool>,
     pub trailing_zeros: Option<bool>,
     pub leading_zero: Option<bool>,
     /// `Some(None)`: no alternate units, whatever the drawing shows.
@@ -1496,7 +1656,11 @@ impl StyleOverride {
             self.arrow_size != from.arrow_size,
             self.extension_gap != from.extension_gap,
             self.extension_overshoot != from.extension_overshoot,
-            self.aligned_text != from.aligned_text,
+            self.extensions != from.extensions,
+            self.extension_length != from.extension_length,
+            self.line_weight != from.line_weight,
+            self.text_at != from.text_at,
+            self.text_mask != from.text_mask,
             self.trailing_zeros != from.trailing_zeros,
             self.leading_zero != from.leading_zero,
             self.alt_units != from.alt_units,
@@ -1522,7 +1686,11 @@ impl StyleOverride {
             extension_overshoot: self
                 .extension_overshoot
                 .unwrap_or(style.extension_overshoot),
-            aligned_text: self.aligned_text.unwrap_or(style.aligned_text),
+            extensions: self.extensions.unwrap_or(style.extensions),
+            extension_length: self.extension_length.unwrap_or(style.extension_length),
+            line_weight: self.line_weight.unwrap_or(style.line_weight),
+            text_at: self.text_at.unwrap_or(style.text_at),
+            text_mask: self.text_mask.unwrap_or(style.text_mask),
             trailing_zeros: self.trailing_zeros.unwrap_or(style.trailing_zeros),
             leading_zero: self.leading_zero.unwrap_or(style.leading_zero),
             alt_units: self.alt_units.unwrap_or(style.alt_units),

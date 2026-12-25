@@ -5,7 +5,7 @@
 use super::*;
 
 /// A point added to the drawing in front, as one undo step.
-fn add_point(h: &mut Harness<'_, DriftApp>, at: DVec2) {
+pub(super) fn add_point(h: &mut Harness<'_, DriftApp>, at: DVec2) {
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
     ed.doc.add_point(at);

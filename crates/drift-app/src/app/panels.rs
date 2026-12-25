@@ -769,11 +769,9 @@ impl DriftApp {
                 let mut bad = false;
                 ui.horizontal(|ui| {
                     ui.label("Spacing");
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut text)
+                    let r = crate::theme::field(ui, egui::TextEdit::singleline(&mut text)
                             .desired_width(80.0)
-                            .hint_text("600, 1', 3.6 m"),
-                    );
+                            .hint_text("600, 1', 3.6 m"));
                     if r.lost_focus() {
                         bad = !self.set_grid_spacing(&text);
                         text.clone_from(&self.grid_spacing_text);
@@ -1684,6 +1682,7 @@ impl DriftApp {
         self.block_edit_banner(ui);
         self.walls_from_lines_report(ui);
         if self.fill_tool_inspector(ui)
+            || self.room_inspector(ui)
             || self.opening_inspector(ui)
             || self.wall_inspector(ui)
             || self.offset_inspector(ui)

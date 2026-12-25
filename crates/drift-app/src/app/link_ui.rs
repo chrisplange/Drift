@@ -104,6 +104,7 @@ impl DriftApp {
         let doc = LiveDoc {
             editor: &mut self.drawing.editor,
             path: self.drawing.file.path.clone(),
+            version: self.drawing.file.version,
             meta: self.drawing.file.meta.clone(),
             ctx: ctx.clone(),
             new_rules: self.new_rules,
@@ -148,7 +149,12 @@ impl DriftApp {
         let root = job.root.as_deref();
         let (mut out, change) = self.call_front(ctx, &job.tool, &job.args, root);
         match change {
-            Some(LiveChange::Opened { doc, path, meta }) => {
+            Some(LiveChange::Opened {
+                doc,
+                path,
+                version,
+                meta,
+            }) => {
                 if let Some(p) = &path {
                     self.remember(p.clone());
                 }
@@ -169,12 +175,14 @@ impl DriftApp {
                         .and_then(|p| p.file_name())
                         .map_or(UNTITLED.into(), |n| n.to_string_lossy().into_owned());
                     self.open_drawing(*doc, name, path, meta, true);
+                    self.drawing.file.version = version;
                 }
                 // The assistant's own switch, which it needn't be told of.
                 self.link.on.insert(job.client, self.drawing.id);
             }
             Some(LiveChange::Saved {
                 path,
+                version,
                 meta,
                 revision,
             }) => {
@@ -187,6 +195,7 @@ impl DriftApp {
                 self.drawing.file.clean_revision = Some(revision);
                 self.remember(path.clone());
                 self.drawing.file.path = Some(path);
+                self.drawing.file.version = version;
             }
             None => {
                 // What the call made is picked, so it shows on the canvas.

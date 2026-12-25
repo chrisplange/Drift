@@ -130,6 +130,8 @@ impl DriftApp {
         if free {
             return world;
         }
+        let ed = &self.drawing.editor;
+        let out = ed.left_out(&view.hidden_layers, &view.hidden_things);
         self.drawing
             .editor
             .sketch_snap(
@@ -139,7 +141,7 @@ impl DriftApp {
                     grid: None,
                     from: None,
                 },
-                |_| false,
+                |e| out.entity(&self.drawing.editor.doc, e),
             )
             .map_or(world, |s| s.at)
     }
@@ -263,6 +265,8 @@ impl DriftApp {
         // outline would cut.
         view.hidden_layers.clone_from(&parent.hidden_layers);
         view.layer_looks.clone_from(&parent.layer_looks);
+        view.hidden_things.clone_from(&parent.hidden_things);
+        view.thing_looks.clone_from(&parent.thing_looks);
         view.construction = parent.construction;
         (view.fills, view.texts) = (parent.fills, parent.texts);
         view.dimensions = false;
@@ -622,10 +626,12 @@ impl DriftApp {
         let before = d.label.clone();
         let mut typed = false;
         theme::row(ui, "Letter", |ui| {
-            typed = ui
-                .add(egui::TextEdit::singleline(&mut d.label).desired_width(60.0))
-                .on_hover_text("The letter at its outline, and in its name")
-                .changed();
+            typed = crate::theme::row_field(
+                ui,
+                egui::TextEdit::singleline(&mut d.label).desired_width(60.0),
+            )
+            .on_hover_text("The letter at its outline, and in its name")
+            .changed();
         });
         // Its name follows, unless it was given another.
         if d.label != before && view.name == Detail::name(&before) {

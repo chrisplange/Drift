@@ -1,6 +1,7 @@
 //! Files: save, close and open again; an autosaved session this Drift can't restore kept as
 //! a file of its own; a file from a newer Drift opened and saved with its extras kept (#165).
 
+use super::tabs::add_point;
 use super::*;
 use crate::ui_tests::import::drop_file;
 
@@ -579,6 +580,7 @@ fn smoke_files_edits_during_open_stay_in_their_drawing() {
     let text = drift_io::save(&other, &drift_io::Metadata::default());
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Other.drift".into(),
+        time: None,
         path: None,
         contents: text.into_bytes(),
     });
@@ -691,6 +693,7 @@ fn leave_sessions(dir: &std::path::Path, drawings: &[(&str, Option<&std::path::P
             name: (*name).into(),
             path: path.map(std::path::Path::to_path_buf),
             dirty: true,
+            file_time: None,
         };
         slot.write(stamp, || {
             drift_io::save(&doc, &drift_io::Metadata::default())
@@ -1003,6 +1006,7 @@ fn smoke_files_a_file_handed_over_waits_for_what_is_picked() {
         "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n50\n21\n0\n0\nENDSEC\n0\nEOF\n";
     let opened = drift_platform::FileEvent::Opened {
         name: "Picked.dxf".into(),
+        time: None,
         path: None,
         contents: dxf.into(),
     };
@@ -1118,6 +1122,519 @@ fn smoke_files_a_file_handed_over_opens_as_it_was_left() {
     assert_eq!(h.state().drawing_count(), 2);
     h.state_mut().session_files.release();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A window started with no file, in place of one that left `Plan.drift` (a point) in its
+/// session: with unsaved changes or not, and its file (two points) saved `since` seconds after
+/// it, or gone.
+fn restarted<'a>(
+    name: &str,
+    unsaved: bool,
+    since: Option<i64>,
+) -> Option<(Harness<'a, crate::DriftApp>, std::path::PathBuf)> {
+    let dir = scratch_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, sessions) = (dir.join("Plan.drift"), dir.join("sessions"));
+    let drawing = |points: usize| {
+        let mut doc = drift_core::Document::new();
+        for i in 0..points {
+            doc.add_point(DVec2::new(i as f64, 0.0));
+        }
+        drift_io::save(&doc, &drift_io::Metadata::default())
+    };
+    let window = crate::app::session::Window::claim(&sessions, false, None)
+        .unwrap()
+        .window;
+    let mut slot = window.slot().unwrap();
+    let stamp = crate::app::session::Stamp {
+        revision: 1,
+        name: "Plan.drift".into(),
+        path: Some(file.clone()),
+        dirty: unsaved,
+        file_time: None,
+    };
+    slot.write(stamp, || drawing(1)).unwrap();
+    drop((slot, window));
+    if let Some(since) = since {
+        std::fs::write(&file, drawing(2)).unwrap();
+        let by = std::time::Duration::from_secs(since.unsigned_abs());
+        let now = std::time::SystemTime::now();
+        let at = if since < 0 { now - by } else { now + by };
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(at).unwrap();
+    }
+    let mut h = harness()?;
+    h.state_mut().session_files.dir = Some(sessions);
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.run_steps(2);
+    Some((h, file))
+}
+
+fn points(app: &crate::DriftApp) -> usize {
+    app.drawing.editor.doc.iter().count()
+}
+
+/// Unsaved changes older than the file come back at a plain start as a drawing of their own:
+/// saved under the file's name, they would go over what was saved since.
+#[test]
+fn smoke_files_unsaved_work_older_than_its_file_comes_back_beside_it() {
+    let Some((mut h, file)) = restarted("smoke-older-unsaved", true, Some(60)) else {
+        return;
+    };
+    let app = h.state();
+    assert_eq!(app.drawing.file.path, None, "saving it asks where");
+    assert_eq!(app.drawing.file.name, "Plan (recovered).drift");
+    assert!(app.is_dirty());
+    assert_eq!(points(app), 1, "what was left");
+    let said = status(&h);
+    assert!(said.contains("Plan.drift has been saved since"), "{said}");
+    // The next autosave keeps it as it is now.
+    eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+    h.state_mut().session_files.release();
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = h.state().session_files.dir.clone();
+    next.state_mut().restore_session(&MemoryStorage::default());
+    assert_eq!(next.state().drawing.file.name, "Plan (recovered).drift");
+    assert_eq!(next.state().drawing.file.path, None);
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// With nothing unsaved, a file saved since comes back as it is now (saving it again with
+/// nothing changed is enough for that: the session isn't written again).
+#[test]
+fn smoke_files_a_file_saved_since_comes_back_as_it_is_now() {
+    let Some((mut h, file)) = restarted("smoke-older-saved", false, Some(60)) else {
+        return;
+    };
+    let app = h.state();
+    assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+    assert_eq!(app.drawing.file.name, "Plan.drift");
+    assert_eq!(points(app), 2, "the file");
+    assert!(!app.is_dirty());
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Saved since, but by something that left a file Drift can't read: what the session held comes
+/// back on its own, unsaved, and the file is left as it is.
+#[test]
+fn smoke_files_a_session_comes_back_beside_a_file_that_cant_be_read() {
+    let Some((mut h, file)) = restarted("smoke-older-unread", false, Some(60)) else {
+        return;
+    };
+    // (Opened as it was; closed, and the file spoilt before the next start.)
+    eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+    h.state_mut().session_files.release();
+    std::fs::write(&file, "not a drawing").unwrap();
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(300))
+        .unwrap();
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = h.state().session_files.dir.clone();
+    next.state_mut().restore_session(&MemoryStorage::default());
+    let app = next.state();
+    assert_eq!(app.drawing.file.name, "Plan (recovered).drift");
+    assert_eq!((points(app), app.is_dirty()), (2, true));
+    assert_eq!(app.drawing.file.path, None);
+    assert_eq!(std::fs::read(&file).unwrap(), b"not a drawing");
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A start while the file is out of reach (its drive is away) doesn't make the session pass for
+/// newer than the file once it is back: which version it comes from is kept through it.
+#[test]
+fn smoke_files_a_start_without_the_file_doesnt_make_the_session_newer() {
+    for unsaved in [true, false] {
+        let dir = scratch_dir(&format!("smoke-away-{unsaved}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, away) = (dir.join("Plan.drift"), dir.join("away"));
+        let text = |points: usize| {
+            let mut doc = drift_core::Document::new();
+            for i in 0..points {
+                doc.add_point(DVec2::new(i as f64, 0.0));
+            }
+            drift_io::save(&doc, &drift_io::Metadata::default())
+        };
+        let save = |points: usize, ago: u64| {
+            std::fs::write(&file, text(points)).unwrap();
+            let f = std::fs::File::options().write(true).open(&file).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(ago))
+                .unwrap();
+        };
+        let start = || {
+            let mut h = harness()?;
+            h.state_mut().session_files.dir = Some(dir.join("sessions"));
+            h.state_mut().restore_session(&MemoryStorage::default());
+            h.run_steps(2);
+            Some(h)
+        };
+        let quit = |h: &mut Harness<'_, crate::DriftApp>| {
+            eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+            h.state_mut().session_files.release();
+        };
+        // Monday: the file (one point) is opened, and (or not) changed.
+        save(1, 300);
+        let Some(mut h) = start() else { return };
+        h.state_mut().open_file(file.clone());
+        h.run_steps(3);
+        assert_eq!(points(h.state()), 1);
+        if unsaved {
+            add_point(&mut h, DVec2::new(5.0, 5.0));
+        }
+        let left = points(h.state());
+        quit(&mut h);
+        // Tuesday: saved from elsewhere (three points), by a clock that is behind.
+        save(3, 200);
+        // Wednesday: its drive is away. What was left comes back, and is autosaved.
+        std::fs::rename(&file, &away).unwrap();
+        let Some(mut h) = start() else { return };
+        assert_eq!(h.state().drawing.file.path.as_deref(), Some(file.as_path()));
+        assert_eq!(points(h.state()), left);
+        let said = status(&h);
+        assert!(said.contains("Plan.drift can't be reached"), "{said}");
+        // Its drive back while Drift runs, saving asks: it isn't the version this comes from.
+        std::fs::rename(&away, &file).unwrap();
+        h.state_mut().save();
+        h.run_steps(2);
+        assert!(h.state().drawing.changed_save.is_some());
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        quit(&mut h);
+        // Thursday: it is still there, with Tuesday's drawing.
+        let Some(mut h) = start() else { return };
+        let app = h.state();
+        if unsaved {
+            assert_eq!(app.drawing.file.name, "Plan (recovered).drift");
+            assert_eq!((points(app), &app.drawing.file.path), (left, &None));
+        } else {
+            assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+            assert_eq!(points(app), 3, "the file as it is now");
+        }
+        h.state_mut().session_files.release();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A file saved since, that Drift has to leave something out of, says so when it comes back at a
+/// start, as when it is opened: saved, it would lose that for good.
+#[test]
+fn smoke_files_a_file_that_comes_back_says_what_it_left_out() {
+    let Some((mut h, file)) = restarted("smoke-older-lossy", false, Some(60)) else {
+        return;
+    };
+    eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+    h.state_mut().session_files.release();
+    // As in `smoke_files_opening_beside_unsaved_work_says_each_thing_once`.
+    let mut old = drift_core::Document::new();
+    let [a, b, c] =
+        [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0)].map(|(x, y)| old.add_point(DVec2::new(x, y)));
+    let line = old.add_line(a, b).unwrap();
+    let path = old.add_path(drift_core::Path {
+        curves: vec![line],
+        closed: false,
+    });
+    let wall = drift_core::Wall::new(path.unwrap(), 10.0, old.current_layer());
+    old.add_wall(wall).unwrap();
+    old.add_line(b, c).unwrap();
+    let text = drift_io::save(&old, &drift_io::Metadata::default());
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["walls"][0]["start"] = serde_json::json!({ "against": line.to_string() });
+    std::fs::write(&file, json.to_string()).unwrap();
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(300))
+        .unwrap();
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = h.state().session_files.dir.clone();
+    next.state_mut().restore_session(&MemoryStorage::default());
+    next.run_steps(2);
+    let said = status(&next);
+    for once in ["Restored Plan.drift", "leaving out", "1 shared point split"] {
+        assert_eq!(said.matches(once).count(), 1, "{said}");
+    }
+    assert!(next.state().status.as_ref().is_some_and(|s| s.error));
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A drawing left behind whose file is open here under another name doesn't share it.
+#[cfg(unix)]
+#[test]
+fn smoke_files_what_was_left_doesnt_share_a_file_open_by_another_name() {
+    let dir = scratch_dir("smoke-two-names");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, link) = (dir.join("Plan.drift"), dir.join("Link.drift"));
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(
+        &sessions,
+        &[("Link.drift", Some(&link)), ("Newest.drift", None)],
+    );
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions);
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.state_mut().open_file(file.clone());
+    h.run_steps(3);
+    h.get_by_label("Open them").click();
+    h.run_steps(2);
+    let app = h.state();
+    assert_eq!(app.drawing.file.name, "Link (recovered).drift");
+    assert_eq!(app.drawing.file.path, None);
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Write `contents` to `file` as something else would, a minute from now.
+fn written_elsewhere(file: &std::path::Path, contents: &str) {
+    std::fs::write(file, contents).unwrap();
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+}
+
+/// `Plan.drift` (a point) open, with a point more not saved yet.
+fn opened_and_changed<'a>(
+    name: &str,
+) -> Option<(Harness<'a, crate::DriftApp>, std::path::PathBuf)> {
+    let mut doc = drift_core::Document::new();
+    doc.add_point(DVec2::ZERO);
+    let text = drift_io::save(&doc, &drift_io::Metadata::default());
+    let file = temp_file(name, "Plan.drift", text.as_bytes());
+    let mut h = harness()?;
+    h.state_mut().open_file(file.clone());
+    h.run_steps(3);
+    add_point(&mut h, DVec2::new(5.0, 5.0));
+    Some((h, file))
+}
+
+/// Saving over what something else has written to the file since it was opened asks first:
+/// Cancel leaves both as they are, "Save over it" keeps the other as the backup, and Save goes
+/// on without asking after that.
+#[test]
+fn smoke_files_saving_over_a_file_changed_elsewhere_asks_first() {
+    let Some((mut h, file)) = opened_and_changed("changed-save") else {
+        return;
+    };
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.query_by_label("Save over Plan.drift?").is_some());
+    save_png("drift_ui_changed_save.png", &mut h);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && h.state().is_dirty());
+    assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    // Not forgotten: asked again.
+    h.state_mut().save();
+    h.run_steps(2);
+    h.get_by_label("Save over it").click();
+    h.run_steps(3);
+    assert!(!h.state().is_dirty());
+    let backup = file.with_file_name("Plan.drift.bak");
+    assert_eq!(std::fs::read(&backup).unwrap(), b"theirs");
+    add_point(&mut h, DVec2::new(9.0, 9.0));
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && !h.state().is_dirty());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Save As from there leaves the other's file alone, and the drawing goes on in its own.
+#[test]
+fn smoke_files_save_as_keeps_a_file_changed_elsewhere() {
+    let Some((mut h, file)) = opened_and_changed("changed-save-as") else {
+        return;
+    };
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    h.run_steps(2);
+    h.get_by_label("Save As…").click();
+    h.run_steps(2);
+    let mine = file.with_file_name("Mine.drift");
+    // (The dialog's part: the file written, and said.)
+    std::fs::write(&mine, "mine").unwrap();
+    h.state().files.deliver(drift_platform::FileEvent::Saved {
+        name: "Mine.drift".into(),
+        path: Some(mine.clone()),
+    });
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.drawing.file.path.as_deref(), Some(mine.as_path()));
+    assert!(!app.is_dirty() && app.drawing.changed_save.is_none());
+    assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    // The next save is of the new file, as it was written.
+    add_point(&mut h, DVec2::new(9.0, 9.0));
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && !h.state().is_dirty());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A file replaced after it was read and before the drawing is shown isn't taken for the
+/// version that was read.
+#[test]
+fn smoke_files_a_file_replaced_as_it_opens_is_another_version() {
+    let Some(mut h) = harness() else { return };
+    let mut doc = drift_core::Document::new();
+    doc.add_point(DVec2::ZERO);
+    let text = drift_io::save(&doc, &drift_io::Metadata::default());
+    let file = temp_file("replaced-open", "Plan.drift", text.as_bytes());
+    h.state_mut().open_file(file.clone());
+    written_elsewhere(&file, "theirs");
+    h.run_steps(3);
+    assert_eq!(points(h.state()), 1);
+    add_point(&mut h, DVec2::new(5.0, 5.0));
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.state().drawing.changed_save.is_some());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A drawing left behind, opened from the offer, knows the version of its file it came from.
+#[test]
+fn smoke_files_what_was_left_knows_its_files_version() {
+    let dir = scratch_dir("smoke-left-version");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(
+        &sessions,
+        &[("Plan.drift", Some(&file)), ("Newest.drift", None)],
+    );
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions);
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.run();
+    h.get_by_label("Open them").click();
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.file.path.as_deref(), Some(file.as_path()));
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.state().drawing.changed_save.is_some());
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The question about one drawing goes with a closing that is called off on another.
+#[test]
+fn smoke_files_the_question_doesnt_wait_on_a_tab_behind() {
+    let Some((mut h, file)) = opened_and_changed("changed-behind") else {
+        return;
+    };
+    let id = h.state().drawing.id;
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    assert!(h.state().drawing.changed_save.is_some());
+    h.state_mut().request(crate::Pending::New);
+    h.state_mut().stop_closing();
+    let index = h.state().tab_of(id).unwrap();
+    assert!(h.state().tab(index).unwrap().changed_save.is_none());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A file only touched since (by a backup, say), or deleted, is saved without asking.
+#[test]
+fn smoke_files_a_file_only_touched_or_gone_is_saved_without_asking() {
+    let Some((mut h, file)) = opened_and_changed("touched-save") else {
+        return;
+    };
+    let as_opened = std::fs::read_to_string(&file).unwrap();
+    written_elsewhere(&file, &as_opened);
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && !h.state().is_dirty());
+    add_point(&mut h, DVec2::new(9.0, 9.0));
+    std::fs::remove_file(&file).unwrap();
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(!h.state().is_dirty() && file.is_file());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Closing the drawing with Save asks too: Cancel closes nothing, and saving over it goes on
+/// to close.
+#[test]
+fn smoke_files_closing_with_save_asks_about_a_file_changed_elsewhere() {
+    let Some((mut h, file)) = opened_and_changed("changed-close") else {
+        return;
+    };
+    let id = h.state().drawing.id;
+    written_elsewhere(&file, "theirs");
+    for over in [false, true] {
+        h.state_mut().request(crate::Pending::Close(id));
+        h.run_steps(2);
+        h.get_by_label("Save").click();
+        h.run_steps(3);
+        assert_eq!(h.state().drawing.id, id, "not closed before the answer");
+        let answer = if over { "Save over it" } else { "Cancel" };
+        h.get_by_label(answer).click();
+        h.run_steps(4);
+        assert_eq!(h.state().tab_of(id).is_none(), over);
+        assert!(h.state().after_save.is_none());
+    }
+    assert_ne!(std::fs::read(&file).unwrap(), b"theirs");
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Saving, with changes or again with none, leaves nothing to recover at the next start.
+#[test]
+fn smoke_files_what_was_saved_comes_back_as_it_was() {
+    let dir = scratch_dir("smoke-saved-again");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(dir.join("sessions"));
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.state_mut().drawing.file.path = Some(file.clone());
+    h.state_mut().drawing.file.name = "Plan.drift".into();
+    add_point(&mut h, DVec2::ZERO);
+    h.state_mut().save();
+    h.run_steps(3);
+    eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+    let first = h.state().drawing.file.version.time;
+    assert!(first.is_some() && !h.state().is_dirty());
+    // Saved again with nothing changed, later: the session follows the file.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(h.state().drawing.file.version.time > first);
+    eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+    h.state_mut().session_files.release();
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = Some(dir.join("sessions"));
+    next.state_mut().restore_session(&MemoryStorage::default());
+    next.run_steps(2);
+    assert_eq!(status(&next), "Restored Plan.drift from your last session");
+    assert_eq!(points(next.state()), 1);
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session as new as its file, or whose file has gone, comes back under its name.
+#[test]
+fn smoke_files_a_session_newer_than_its_file_comes_back_under_its_name() {
+    for (name, unsaved, since) in [
+        ("smoke-newer-unsaved", true, Some(-60)),
+        ("smoke-newer-saved", false, Some(-60)),
+        ("smoke-gone-unsaved", true, None),
+        ("smoke-gone-saved", false, None),
+    ] {
+        let Some((mut h, file)) = restarted(name, unsaved, since) else {
+            return;
+        };
+        let app = h.state();
+        assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+        assert_eq!(app.drawing.file.name, "Plan.drift", "{name}");
+        assert_eq!((points(app), app.is_dirty()), (1, unsaved), "{name}");
+        h.state_mut().session_files.release();
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
 }
 
 /// One left with unsaved changes before the file was last saved doesn't open in its place: its
@@ -1271,6 +1788,7 @@ fn smoke_files_opening_says_what_was_cut() {
         let Some(mut h) = harness() else { return };
         h.state().files.deliver(drift_platform::FileEvent::Opened {
             name: name.into(),
+            time: None,
             path: None,
             contents: contents.into_bytes(),
         });
@@ -1309,6 +1827,7 @@ fn smoke_files_opening_beside_unsaved_work_says_each_thing_once() {
     file["walls"][0]["start"] = serde_json::json!({ "against": line.to_string() });
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Old.drift".into(),
+        time: None,
         path: None,
         contents: file.to_string().into_bytes(),
     });

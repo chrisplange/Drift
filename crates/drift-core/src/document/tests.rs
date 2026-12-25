@@ -2571,3 +2571,57 @@ fn a_placement_named_in_an_older_drawing_is_the_only_one() {
     assert_eq!(named.count(), 1);
     assert_eq!(doc.placements(plan).count(), 2);
 }
+
+#[test]
+fn a_view_hides_a_mark_and_views_made_later_still_show_it() {
+    use crate::{AnnotationRef, View, ViewThing};
+    let (mut doc, [plan, _], [section, _], _) = marked_plan();
+    let mut history = History::default();
+    let r = AnnotationRef::Annotation(section);
+    doc.begin();
+    doc.hide_thing(plan, ViewThing::Mark(r), true);
+    history.push(doc.commit("Hide in view"));
+    assert!(!doc.in_view(r, plan) && doc.shown(r).sheets);
+    let mut view = doc.view(plan).unwrap().clone();
+    view.hidden_things.clear();
+    let later = doc.add_view(View {
+        name: "Later".into(),
+        ..view
+    });
+    assert!(doc.in_view(r, later));
+    // Deleted, it is still named, so that undoing the delete leaves it hidden.
+    doc.begin();
+    doc.remove_annotation(section);
+    history.push(doc.commit("Delete"));
+    assert!(!doc.thing_exists(ViewThing::Mark(r)));
+    assert!(history.undo(&mut doc));
+    assert!(doc.thing_exists(ViewThing::Mark(r)) && !doc.in_view(r, plan));
+    assert!(history.undo(&mut doc));
+    assert!(doc.in_view(r, plan));
+}
+
+#[test]
+fn what_a_hidden_line_leaves_out_is_its_own_points_alone() {
+    use crate::ViewThing;
+    let mut doc = Document::new();
+    let layer = doc.add_layer(crate::Layer::new("Walls"));
+    let p = [0.0, 100.0, 200.0, 300.0].map(|x| doc.add_point(DVec2::new(x, 0.0)));
+    let free = doc.add_point(DVec2::new(0.0, 50.0));
+    let l = [0, 1, 2].map(|k| doc.add_line(p[k], p[k + 1]).unwrap());
+    doc.set_entity_layer(l[2], layer).unwrap();
+    let text = doc.add_text(crate::SketchText::new("A", DVec2::ZERO, 3.0));
+    let hidden = [layer].into();
+    let out = |things: &[ViewThing]| doc.left_out_of(&hidden, &things.iter().copied().collect());
+    // The first line: the end it shares with the second stays.
+    let one = out(&[ViewThing::Curve(l[0])]);
+    assert!(one.entity(&doc, l[0]) && one.entity(&doc, p[0]) && !one.entity(&doc, p[1]));
+    // (Its layer is another matter: what is on that is asked by its own.)
+    assert!(one.entity(&doc, l[2]) && !one.hides(l[2]) && !one.hides(p[3]));
+    // The second: the end it shares with the first stays, and with one that is off goes.
+    let two = out(&[ViewThing::Curve(l[1])]);
+    assert!(!two.hides(p[1]) && two.hides(p[2]));
+    // A text hidden takes no point with it, and none with no line on it.
+    let words = out(&[ViewThing::Text(text)]);
+    assert!(words.text(text) && !words.hides(free) && !words.hides(p[3]));
+    assert!(words.all(&doc, &[l[2]]) && !words.all(&doc, &[]) && !words.all(&doc, &[free]));
+}

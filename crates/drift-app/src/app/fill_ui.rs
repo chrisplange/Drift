@@ -350,7 +350,7 @@ fn fill_style_fields(
             });
             theme::row(ui, "Weight", |ui| {
                 let mut w = style.weight;
-                if weight_combo(ui, ("hatch_weight", id), &mut w, false) {
+                if weight_combo(ui, ("hatch_weight", id), &mut w, None) {
                     style.weight = w;
                 }
             });

@@ -121,10 +121,14 @@ impl Document {
         // (A note that reads a view that's gone reads its leader's again.)
         let mut read = false;
         for a in sheet.annotations.values_mut() {
-            if let SheetAnnotation::Note { reads, .. } = a
-                && reads.is_some_and(|r| !self.views.contains_key(&r.view))
+            if let SheetAnnotation::Note {
+                reads, style, text, ..
+            } = a
             {
-                (*reads, read) = (None, true);
+                style.settle(text);
+                if reads.is_some_and(|r| !self.views.contains_key(&r.view)) {
+                    (*reads, read) = (None, true);
+                }
             }
         }
         sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions || hosts || read
@@ -171,7 +175,7 @@ impl Document {
                             .map(Anchor::Free)
                     }),
                     TagHost::Wall(w) => self.on_centreline(w),
-                    TagHost::Copy(_) | TagHost::Fill(_) => None,
+                    TagHost::Copy(_) | TagHost::Fill(_) | TagHost::Room(_) => None,
                 };
                 match to {
                     Some(to) => l.leader.to = to,
@@ -188,7 +192,7 @@ impl Document {
 
     /// Where a leader's free spot `at` on `host` is now: the middle of an opening; where it
     /// was put on a block's copy, wherever that went; on a fill that moved from under it,
-    /// the fill's seed. `goes_by` is what it goes by ([`crate::SheetLeader::spot`]), set the
+    /// the fill's seed, and on a room, its point. `goes_by` is what it goes by ([`crate::SheetLeader::spot`]), set the
     /// first time.
     fn spot_on(&self, host: crate::TagHost, at: DVec2, goes_by: &mut Option<DVec2>) -> DVec2 {
         use crate::TagHost;
@@ -201,7 +205,11 @@ impl Document {
                 Some(i) => i.apply(*goes_by.get_or_insert_with(|| i.invert(at))),
                 None => at,
             },
-            TagHost::Fill(f) => match self.fills.get(&f).map(|f| f.seed) {
+            TagHost::Fill(_) | TagHost::Room(_) => match match host {
+                TagHost::Room(r) => self.rooms.get(&r).map(|r| r.at),
+                TagHost::Fill(f) => self.fills.get(&f).map(|f| f.seed),
+                _ => None,
+            } {
                 Some(seed) if *goes_by.get_or_insert(seed) != seed => {
                     *goes_by = Some(seed);
                     seed
@@ -577,6 +585,7 @@ impl Document {
                     h.model = false;
                 }
             }
+            SheetAnnotation::Note { style, text, .. } => style.settle(text),
             _ => {}
         }
         a
@@ -1430,18 +1439,24 @@ impl Document {
     /// [`Self::view_prints_dimension`] as if the view's Dimensions switch were on: what it
     /// would print once turned on, or brought onto a sheet from it.
     pub fn view_could_print(&self, view: ViewId, id: crate::ConstraintId) -> bool {
-        let (Some(v), Some(c)) = (self.views.get(&view), self.constraint(id)) else {
+        let out = self.views.get(&view).map(|v| self.left_out(v));
+        out.is_some_and(|out| self.view_could_print_with(view, id, &out))
+    }
+
+    /// [`Self::view_could_print`], for a view that leaves out `out` (worked out once, for
+    /// several).
+    pub fn view_could_print_with(
+        &self,
+        view: ViewId,
+        id: crate::ConstraintId,
+        out: &crate::LeftOut,
+    ) -> bool {
+        let Some(c) = self.constraint(id) else {
             return false;
         };
         let r = crate::AnnotationRef::Dimension(id);
         let entities: Vec<crate::EntityId> = c.entities().collect();
-        let hidden = !v.hidden_layers.is_empty()
-            && !entities.is_empty()
-            && entities.iter().all(|e| {
-                self.get(*e)
-                    .is_some_and(|x| v.hidden_layers.contains(&x.layer))
-            });
-        self.shown(r).sheets && self.in_view(r, view) && !hidden
+        self.shown(r).sheets && self.in_view(r, view) && !out.all(self, &entities)
     }
 
     /// [`Self::view_prints_dimension`], and one of the points it measures is inside the view's
@@ -1454,7 +1469,7 @@ impl Document {
     pub fn view_could_draw(&self, view: ViewId, id: crate::ConstraintId) -> bool {
         self.views
             .get(&view)
-            .is_some_and(|v| self.view_could_draw_in(view, v.crop(), id))
+            .is_some_and(|v| self.view_could_draw_in(view, v.crop(), id, &self.left_out(v)))
     }
 
     /// [`Self::view_could_draw`] in a crop that may not be the view's (a placement's own).
@@ -1463,11 +1478,12 @@ impl Document {
         view: ViewId,
         crop: crate::Bounds,
         id: crate::ConstraintId,
+        out: &crate::LeftOut,
     ) -> bool {
         let Some(c) = self.constraint(id) else {
             return false;
         };
-        self.view_could_print(view, id)
+        self.view_could_print_with(view, id, out)
             && c.entities()
                 .filter_map(|e| self.ref_point(e))
                 .any(|p| p.cmpge(crop.min).all() && p.cmple(crop.max).all())

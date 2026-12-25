@@ -14,6 +14,10 @@ pub(crate) const VIEW_FLAGS: usize = 11;
 pub(crate) const OLDER_RULES: &str =
     "Area and fill rules taken from your settings; save to keep them in the file";
 
+/// Why a save asks first: the file isn't the version that was read or saved here.
+pub(crate) const CHANGED_SAVE: &str = "Something else has changed this file since it was opened \
+     or last saved here: another program or computer, or another Drift.";
+
 /// Said before a save that would leave out things a newer Drift wrote (see `drift_io::Saved`).
 pub(crate) const LOSSY_SAVE: &str = "This drawing has things from a newer Drift that this \
      version doesn't know; saving here may lose them.";
@@ -99,6 +103,15 @@ impl Picking {
     }
 }
 
+/// What a save has been told to do all the same.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Confirmed {
+    /// Leave out things from a newer Drift.
+    pub(crate) lossy: bool,
+    /// Go over a version of the file that something else has written.
+    pub(crate) changed: bool,
+}
+
 /// Why a drawing holding a value that isn't a number wasn't saved.
 pub(crate) fn not_saved_non_finite(id: drift_core::EntityId) -> String {
     format!(
@@ -181,6 +194,7 @@ impl DriftApp {
             path,
             meta,
             clean_revision: clean.then_some(revision),
+            version: Version::default(),
         };
         // The tool preferences carry over to the next drawing: the editor of the drawing in
         // front holds the app's copy. Nothing else of that drawing does: its ids name other
@@ -505,8 +519,15 @@ impl DriftApp {
                     }
                     let found = !claimed.restored.is_empty();
                     let mut restored: Vec<String> = Vec::new();
+                    // What is said of those that don't come back just as they were kept, and
+                    // whether that is a warning.
+                    let mut notes: Vec<String> = Vec::new();
+                    let mut warn = false;
+                    let mut patience = app::session::PATIENCE;
                     for (slot, kept) in claimed.restored {
+                        let (kept, note) = self.beside_its_file(kept, &mut patience);
                         let name = kept.name.clone();
+                        let file_time = kept.file_time;
                         let path = kept.path.map(|p| p.to_string_lossy().into_owned());
                         // (The first takes the place of the blank drawing Drift starts
                         // with; the rest get tabs of their own.)
@@ -522,7 +543,12 @@ impl DriftApp {
                         match opened {
                             Ok(()) => {
                                 self.session_files.attach(self.drawing.id, slot);
+                                self.drawing.file.version.time = file_time;
                                 restored.push(name);
+                                if let Some(note) = note {
+                                    warn |= note.warn;
+                                    notes.push(note.said);
+                                }
                             }
                             // Not kept as a file elsewhere: nothing is written over it.
                             Err(true) => self.session_files.hold(slot),
@@ -532,18 +558,31 @@ impl DriftApp {
                     if !restored.is_empty() {
                         self.show_drawing(claimed.front.min(restored.len() - 1));
                         // Said, so drawings taken over don't appear unexplained (unless a
-                        // note about the last run already says so).
-                        if self.unrestored.is_none()
-                            && !self.drawing.editor.out.has_message()
-                            && self.status_next.is_none()
-                        {
-                            self.status_next = Some(match restored.as_slice() {
+                        // note about the last run already says so, or there is something else
+                        // to say and they are just as they were).
+                        let quiet =
+                            self.drawing.editor.out.has_message() || self.status_next.is_some();
+                        if self.unrestored.is_none() && !(quiet && notes.is_empty()) {
+                            let mut said = match restored.as_slice() {
                                 [name] => format!("Restored {name} from your last session"),
                                 all => format!(
                                     "Restored {} drawings from your last session",
                                     all.len()
                                 ),
-                            });
+                            };
+                            if !notes.is_empty() {
+                                said += &format!(": {}", notes.join("; "));
+                                // (With what opening them had to change, as in `show_opened`.)
+                                let info = self.drawing.editor.out.info.take();
+                                for more in info.into_iter().chain(self.status_next.take()) {
+                                    said += &format!(" · {more}");
+                                }
+                            }
+                            if warn {
+                                self.status_error_next = Some(said);
+                            } else {
+                                self.status_next = Some(said);
+                            }
                         }
                     }
                     // The list of what is open is there from the start.
@@ -563,8 +602,10 @@ impl DriftApp {
         let dirty = storage.get_string(KEY_DIRTY).as_deref() == Some("1");
         let name = storage.get_string(KEY_NAME);
         let path = storage.get_string(KEY_PATH);
-        if let Err(hold) = self.restore_text(&text, name, path, dirty, dir, false) {
-            self.hold_session = hold;
+        let time = storage.get_string(KEY_FILE_TIME);
+        match self.restore_text(&text, name, path, dirty, dir, false) {
+            Ok(()) => self.drawing.file.version.time = time.and_then(|t| t.parse().ok()),
+            Err(hold) => self.hold_session = hold,
         }
     }
 
@@ -802,8 +843,10 @@ impl DriftApp {
     pub(crate) fn stop_closing(&mut self) {
         self.after_save = None;
         self.drawing.discard_at = None;
+        self.drawing.changed_save = None;
         for drawing in &mut self.parked {
             drawing.discard_at = None;
+            drawing.changed_save = None;
         }
     }
 
@@ -924,17 +967,18 @@ impl DriftApp {
     }
 
     pub(crate) fn save(&mut self) {
-        self.write_file(false, false);
+        self.write_file(false, Confirmed::default());
     }
 
     pub(crate) fn save_as(&mut self) {
-        self.write_file(true, false);
+        self.write_file(true, Confirmed::default());
     }
 
     /// Save, or Save As (`as_new`). When that would leave out things from a newer Drift that
-    /// this one doesn't know (a record that held them was deleted), ask first, unless that was
-    /// `confirmed`.
-    pub(crate) fn write_file(&mut self, as_new: bool, confirmed: bool) {
+    /// this one doesn't know (a record that held them was deleted), or go over a version of the
+    /// file that something else has written since it was read or saved here, ask first, unless
+    /// that was `confirmed`.
+    pub(crate) fn write_file(&mut self, as_new: bool, confirmed: Confirmed) {
         // A value that isn't a number would make the file unreadable: write nothing.
         if let Some(id) = self.drawing.editor.doc.first_non_finite() {
             self.drawing.editor.out.notice = Some(not_saved_non_finite(id));
@@ -942,14 +986,25 @@ impl DriftApp {
             return;
         }
         let saved = self.saved();
-        if saved.loses_newer_data && !confirmed {
+        if saved.loses_newer_data && !confirmed.lossy {
             self.drawing.lossy_save = Some(as_new);
             return;
         }
-        self.drawing.saving = Some((saved.carried, self.drawing.editor.doc.revision()));
+        let file = &self.drawing.file;
+        if !as_new
+            && !confirmed.changed
+            && let Some(path) = file.path.as_deref().filter(|p| is_sketch_file(p))
+            && file.version.changed(path)
+        {
+            self.drawing.changed_save = Some(confirmed.lossy);
+            return;
+        }
         // The file is this drawing's, whichever is in front once it is written.
         self.save_for = Some(self.drawing.id);
         let bytes = saved.text.into_bytes();
+        let version = Version::new(None, &bytes);
+        let revision = self.drawing.editor.doc.revision();
+        self.drawing.saving = Some((saved.carried, revision, version));
         // Only ever overwrite a sketch file: never an export or an imported drawing.
         match &self.drawing.file.path {
             Some(path) if !as_new && is_sketch_file(path) => self.files.save_to(path, &bytes),
@@ -1101,6 +1156,7 @@ impl DriftApp {
                 FileEvent::Opened {
                     name,
                     path,
+                    time,
                     contents,
                 } => {
                     let lower = name.to_ascii_lowercase();
@@ -1140,6 +1196,7 @@ impl DriftApp {
                         self.set_status(format!("{name} is already open"), false, now);
                         continue;
                     }
+                    let version = Version::new(time, &contents);
                     let text = String::from_utf8_lossy(&contents);
                     let started = web_time::Instant::now();
                     match read_drawing(&text) {
@@ -1163,6 +1220,7 @@ impl DriftApp {
                                 name,
                                 path,
                                 meta,
+                                version,
                                 status: (status, !dropped.is_empty()),
                             };
                             let (status, warn) = opened.status.clone();
@@ -1200,7 +1258,12 @@ impl DriftApp {
                     // unsaved.
                     let now_at = drawing.editor.doc.revision();
                     let mut written = now_at;
-                    if let Some((carried, revision)) = drawing.saving.take() {
+                    if let Some((carried, revision, version)) = drawing.saving.take() {
+                        let path = drawing.file.path.as_deref();
+                        drawing.file.version = Version {
+                            time: path.and_then(drift_platform::version::file_time),
+                            ..version
+                        };
                         // The next save compares with this file.
                         drawing.file.meta.carried = carried;
                         written = revision;
@@ -1271,6 +1334,7 @@ impl DriftApp {
             self.remember(p.clone());
         }
         self.open_drawing(o.doc, o.name, o.path, o.meta, true);
+        self.drawing.file.version = o.version;
         // What opening it had to change is said after what the file lost, not in its place.
         // (`status_next` is set where an old drawing takes Drift's rules.)
         let info = self.drawing.editor.out.info.take();
@@ -1370,8 +1434,8 @@ impl DriftApp {
             ),
             (
                 self.show_hidden_annotations,
-                "Hidden annotations shown, faded",
-                "Hidden annotations not shown",
+                "Hidden things shown, faded",
+                "Hidden things not shown",
             ),
             (
                 self.show_combs,
@@ -1439,6 +1503,7 @@ impl DriftApp {
         self.drawing.view.detail_draft = None;
         self.drawing.view.paper_draw = None;
         self.drawing.picking_from = None;
+        self.drawing.editor.repick_room = None;
         // On a sheet the Note, Dimension and Measure tools work on the paper (#432, #694).
         // A tool picked there by its key, the rail, a menu or the palette never gets here
         // unless it does (`tool_on_sheet`), nor does one a panel starts for the model

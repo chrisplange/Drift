@@ -1,10 +1,11 @@
 //! Drafting annotations in the app: picking, dragging and editing notes and callouts on the
 //! canvas, the note text editor, and the inspector for a picked annotation.
 
+use crate::app::note_look::{angle_field, kind_buttons, list_menu, spacing_field};
 use crate::app::placement_ui::{NamesView, Placement, reads_row};
 use drift_core::{
     Anchor, Annotation, AnnotationId, Attach, Leader, LeaderEnd, LeaderShape, NoteFrame, NoteStyle,
-    OrdinateAxis, TextAlign,
+    OrdinateAxis, RunKind, TextAlign,
 };
 
 use crate::notes::{self, NoteLayout};
@@ -99,6 +100,15 @@ pub(crate) const WRAP_START: f64 = 40.0;
 
 /// How far a "+" grip sits from the side of a note's text (points).
 const PLUS_OUT: f32 = 14.0;
+
+/// How far `v` goes along the text of note `id`, whose leaders' shoulders run along it.
+fn along(layouts: &[NoteLayout], id: AnnotationId, v: egui::Vec2) -> f32 {
+    let text = layouts
+        .iter()
+        .find(|l| l.id == id)
+        .and_then(|l| l.text.as_ref());
+    v.dot(egui::Vec2::angled(text.map_or(0.0, |t| t.angle)))
+}
 
 /// The grips of a note laid out on screen.
 pub(crate) fn note_layout_grips(l: &NoteLayout) -> Vec<(egui::Pos2, LeaderGrip)> {
@@ -352,7 +362,7 @@ impl DriftApp {
                 // On one of its leaders: that leader is picked too (Delete removes it).
                 self.drawing.selected_leader = at.and_then(|p| {
                     let l = layouts.iter().find(|l| l.id == id)?;
-                    let on_text = l.text.as_ref().is_some_and(|t| t.rect.contains(p));
+                    let on_text = l.text.as_ref().is_some_and(|t| t.contains(p, 0.0));
                     let note = matches!(
                         self.drawing.editor.doc.annotation(id),
                         Some(Annotation::Note { .. })
@@ -580,7 +590,7 @@ impl DriftApp {
                         if let Some(landing) = landing {
                             // On paper: screen points over the canvas's points per paper point.
                             let zoom = app.anno_space(map).zoom.map_or(1.0, |z| z.k);
-                            let reach = (p.x - landing.x).abs() / zoom;
+                            let reach = along(layouts, id, p - landing).abs() / zoom;
                             app.change_leaders(id, |leaders| {
                                 if let Some(l) = leaders.get_mut(k) {
                                     l.shoulder = reach >= 2.0;
@@ -803,12 +813,12 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         match target {
             NoteTarget::Model(id) => match doc.annotation(id)? {
-                Annotation::Note { text, style, .. } => Some((text.clone(), *style)),
+                Annotation::Note { text, style, .. } => Some((text.clone(), style.clone())),
                 _ => None,
             },
             NoteTarget::Sheet(sheet, id) => match doc.sheet_annotation(sheet, id)? {
                 drift_core::SheetAnnotation::Note { text, style, .. } => {
-                    Some((text.clone(), *style))
+                    Some((text.clone(), style.clone()))
                 }
                 _ => None,
             },
@@ -885,6 +895,8 @@ impl DriftApp {
                 *was = text;
                 *had = style;
                 *at += by;
+                // (One that reads a room now is on the one it points into.)
+                let a = ed.seated_note(&a).unwrap_or(a);
                 ed.doc.begin();
                 ed.doc.set_sheet_annotation(sheet, id, a).is_ok()
             }
@@ -911,14 +923,15 @@ impl DriftApp {
         from: &notes::NoteText,
         to: &notes::NoteText,
     ) -> egui::Vec2 {
-        let size = |t: &notes::NoteText| t.galley(painter, egui::Color32::WHITE).rect.size();
+        let size = |t: &notes::NoteText| t.set(painter, egui::Color32::WHITE).size;
         let d = size(to) - size(from);
         let x = match from.align {
             egui::Align::Min => d.x / 2.0,
             egui::Align::Center => 0.0,
             egui::Align::Max => -d.x / 2.0,
         };
-        egui::vec2(x, d.y / 2.0)
+        // (Of a turned note, as they are turned.)
+        egui::emath::Rot2::from_angle(from.angle) * egui::vec2(x, d.y / 2.0)
     }
 
     /// The model note being typed, on the canvas (see [`Self::live_note`]).
@@ -1026,7 +1039,7 @@ impl DriftApp {
                 canvas.contains(p) && ctx.layer_id_at(p) == Some(painter.layer_id())
             };
             if pressed && let Some(p) = at.filter(|p| on_canvas(*p)) {
-                if !text.rect.expand(6.0).contains(p) {
+                if !text.contains(p, 6.0) {
                     self.drawing.note_edit = Some(edit);
                     self.finish_note_edit();
                     return;
@@ -1062,8 +1075,9 @@ impl DriftApp {
             edit.set_cursor = Some((to, to));
         }
         // Up, Down, Home and End go by the lines as they are set on the canvas, which the
-        // field knows nothing of; Ctrl+B and Ctrl+I set the whole note bold or italic.
-        let mut restyled = style;
+        // field knows nothing of; Ctrl+B, Ctrl+I and Ctrl+U set what is selected bold, italic or
+        // underlined, or the whole note with nothing selected.
+        let mut restyled = style.clone();
         if !edit.starting
             && ctx.memory(|m| m.has_focus(field))
             && let Some((now_at, from)) = edit.cursor
@@ -1091,17 +1105,27 @@ impl DriftApp {
                     edit.set_cursor = Some((to, if extend { from } else { to }));
                 }
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
-                restyled.bold = !restyled.bold;
-            }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)) {
-                restyled.italic = !restyled.italic;
+            for (key, kind) in [
+                (egui::Key::B, RunKind::Bold),
+                (egui::Key::I, RunKind::Italic),
+                (egui::Key::U, RunKind::Underline),
+            ] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                    let part = now_at.min(from).min(count)..now_at.max(from).min(count);
+                    if part.is_empty() || part == (0..count) {
+                        let on = restyled.is_all(kind, 0..count) != Some(true);
+                        restyled.set_whole(kind, on);
+                    } else {
+                        let on = restyled.is_all(kind, part.clone()) != Some(true);
+                        restyled.set_part(kind, part, on);
+                    }
+                }
             }
         }
         if restyled != style {
             let mut to = text.clone();
-            to.bold = restyled.bold;
-            to.italic = restyled.italic;
+            (to.bold, to.italic) = (restyled.bold, restyled.italic);
+            to.spans = restyled.spans(&to.text);
             let shift = Self::note_growth(painter, text, &to);
             let label = match edit.target {
                 NoteTarget::Model(_) => "Edit note",
@@ -1110,7 +1134,7 @@ impl DriftApp {
             self.put_note(
                 edit.target,
                 words.clone(),
-                restyled,
+                restyled.clone(),
                 shift,
                 map,
                 label,
@@ -1156,12 +1180,19 @@ impl DriftApp {
             })
             .inner;
         if response.changed() && typed != words {
+            // What is bold goes on being, as the words round it change.
+            let caret = egui::TextEdit::load_state(ctx, field)
+                .and_then(|state| state.cursor.char_range())
+                .map(|r| r.primary.index.0);
+            restyled.runs =
+                drift_core::note_runs::followed_runs(&restyled.runs, &words, &typed, caret);
             let mut to = text.clone();
             to.text = if typed.is_empty() {
                 " ".to_owned()
             } else {
                 typed.clone()
             };
+            to.spans = restyled.spans(&to.text);
             let shift = Self::note_growth(painter, text, &to);
             let label = match edit.target {
                 NoteTarget::Model(_) => "Note text",
@@ -1208,7 +1239,30 @@ impl DriftApp {
         let colors = OverlayColors::new(self.canvas_is_dark(ctx));
         let (to, from) = cursor.unwrap_or((count, count));
         for r in caret.selection(from, to) {
-            painter.rect_filled(r, 0.0, colors.window.gamma_multiply(0.35));
+            let color = colors.window.gamma_multiply(0.35);
+            painter.add(egui::Shape::convex_polygon(
+                r.to_vec(),
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        // (A line just started has its number at once.)
+        if let Some(next) = text.next_marker(to) {
+            let along = egui::Vec2::angled(text.angle);
+            let galley = painter.layout_no_wrap(
+                next,
+                crate::fonts::note_font(text.size, text.font.as_ref(), text.bold),
+                if dark {
+                    egui::Color32::WHITE
+                } else {
+                    egui::Color32::BLACK
+                },
+            );
+            let at = head - along * (galley.size().x + 0.4 * text.size);
+            painter.add(
+                egui::epaint::TextShape::new(at, galley, egui::Color32::WHITE)
+                    .with_angle(text.angle),
+            );
         }
         // Steady for half a second after it moves, then half a second off and on.
         let since = (now - blink).max(0.0);
@@ -1243,7 +1297,7 @@ impl DriftApp {
         if !grip
             && let Some(p) = ctx.input(|i| i.pointer.hover_pos())
             && canvas.contains(p)
-            && text.rect.expand(6.0).contains(p)
+            && text.contains(p, 6.0)
             && ctx.layer_id_at(p) == Some(painter.layer_id())
         {
             ctx.set_cursor_icon(egui::CursorIcon::Text);
@@ -1406,13 +1460,23 @@ impl DriftApp {
                 style,
             } => {
                 theme::section(ui, "Text");
-                crate::theme::field(
+                let was = text.clone();
+                let field = crate::theme::field(
                     ui,
                     egui::TextEdit::multiline(text)
                         .desired_rows(3)
                         .desired_width(ui.available_width()),
                 );
+                if *text != was {
+                    let caret = egui::TextEdit::load_state(ui.ctx(), field.id)
+                        .and_then(|state| state.cursor.char_range())
+                        .map(|r| r.primary.index.0);
+                    let runs = &style.runs;
+                    style.runs = drift_core::note_runs::followed_runs(runs, &was, text, caret);
+                }
                 theme::section(ui, "Style");
+                let all = [style.clone()];
+                let mut set = self.note_font_row(ui, &all);
                 theme::row(ui, "Size", |ui| {
                     let mut own = style.height.is_some();
                     if crate::theme::checkbox(ui, &mut own, "")
@@ -1431,10 +1495,9 @@ impl DriftApp {
                     }
                 });
                 theme::row(ui, "Type", |ui| {
-                    ui.toggle_value(&mut style.bold, egui::RichText::new("B").strong())
-                        .on_hover_text("Bold");
-                    ui.toggle_value(&mut style.italic, egui::RichText::new("I").italics())
-                        .on_hover_text("Italic");
+                    if let Some(edit) = kind_buttons(ui, &all) {
+                        set = Some(edit);
+                    }
                 });
                 theme::row(ui, "Align", |ui| {
                     if let Some(a) = theme::segmented(
@@ -1443,6 +1506,18 @@ impl DriftApp {
                         &TextAlign::ALL.map(|a| (a, theme::us(a.label()))),
                     ) {
                         style.align = a;
+                    }
+                });
+                theme::row(ui, "Spacing", |ui| {
+                    let w = ui.available_width();
+                    if let Some(edit) = spacing_field(ui, w, &all) {
+                        set = Some(edit);
+                    }
+                });
+                theme::row(ui, "List", |ui| {
+                    let w = ui.available_width();
+                    if let Some(edit) = list_menu(ui, w, &all) {
+                        set = Some(edit);
                     }
                 });
                 theme::row(ui, "Wrap", |ui| {
@@ -1463,6 +1538,18 @@ impl DriftApp {
                         );
                     }
                 });
+                theme::row(ui, "Angle", |ui| {
+                    let w = ui.available_width();
+                    if let Some(edit) = angle_field(ui, w, &all) {
+                        set = Some(edit);
+                    }
+                });
+                if let Some(edit) = set {
+                    (edit.set)(style);
+                }
+                if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
+                    style.angle = 90.0 * k as f64;
+                }
                 theme::row(ui, "Frame", |ui| {
                     egui::ComboBox::from_id_salt("note-frame")
                         .icon(crate::theme::combo_icon)
@@ -1719,7 +1806,7 @@ impl DriftApp {
         let styles: Vec<NoteStyle> = notes
             .iter()
             .filter_map(|(_, a)| match a {
-                Annotation::Note { style, .. } => Some(*style),
+                Annotation::Note { style, .. } => Some(style.clone()),
                 _ => None,
             })
             .collect();
@@ -1760,24 +1847,9 @@ impl DriftApp {
                 change = Some(("size", Box::new(|s| s.height = None)));
             }
         });
-        let bold = styles.iter().all(|s| s.bold);
-        let italic = styles.iter().all(|s| s.italic);
         theme::row(ui, "Type", |ui| {
-            let mut b = bold;
-            if ui
-                .toggle_value(&mut b, egui::RichText::new("B").strong())
-                .on_hover_text("Bold, for every picked note")
-                .changed()
-            {
-                change = Some(("bold", Box::new(move |s| s.bold = b)));
-            }
-            let mut i = italic;
-            if ui
-                .toggle_value(&mut i, egui::RichText::new("I").italics())
-                .on_hover_text("Italic, for every picked note")
-                .changed()
-            {
-                change = Some(("italic", Box::new(move |s| s.italic = i)));
+            if let Some(edit) = kind_buttons(ui, &styles) {
+                change = Some(("type", edit.set));
             }
         });
         let align = crate::app::text_ui::shared(styles.iter().map(|s| s.align));
@@ -1790,6 +1862,27 @@ impl DriftApp {
                 change = Some(("align", Box::new(move |s| s.align = a)));
             }
         });
+        theme::row(ui, "Spacing", |ui| {
+            let w = ui.available_width();
+            if let Some(edit) = spacing_field(ui, w, &styles) {
+                change = Some(("spacing", edit.set));
+            }
+        });
+        theme::row(ui, "List", |ui| {
+            let w = ui.available_width();
+            if let Some(edit) = list_menu(ui, w, &styles) {
+                change = Some(("list", edit.set));
+            }
+        });
+        theme::row(ui, "Angle", |ui| {
+            let w = ui.available_width();
+            if let Some(edit) = angle_field(ui, w, &styles) {
+                change = Some(("angle", edit.set));
+            }
+        });
+        if let Some(edit) = self.note_font_row(ui, &styles) {
+            change = Some(("font", edit.set));
+        }
         let Some((field, f)) = change else {
             return;
         };

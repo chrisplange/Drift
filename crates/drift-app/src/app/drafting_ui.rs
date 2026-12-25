@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use drift_core::{
-    AngleFormat, AnnotationRef, ArrowStyle, DraftStyle, LengthFormat, MOST_DECIMALS, MarkStyle,
-    NamedStyle, NoteStyle, Standard, StyleId, StyleOverride, Tolerance, Units,
+    AngleFormat, AnnotationRef, ArrowStyle, DimTextAt, DraftStyle, ExtensionLines, LengthFormat,
+    LineWeight, MOST_DECIMALS, MarkStyle, NamedStyle, NoteStyle, Standard, StyleId, StyleOverride,
+    Tolerance, Units,
 };
 use drift_edit::match_props::Annotated;
 use drift_edit::named_styles::StylePick;
@@ -53,6 +54,11 @@ fn restandard(style: DraftStyle, standard: Standard) -> DraftStyle {
         alt_units: style.alt_units,
         color: style.color,
         mark: style.mark,
+        // (Neither standard says.)
+        line_weight: style.line_weight,
+        extensions: style.extensions,
+        extension_length: style.extension_length,
+        text_mask: style.text_mask,
         ..DraftStyle::preset(standard)
     }
 }
@@ -143,9 +149,33 @@ impl DriftApp {
         })
         .response
         .on_hover_text("How far extension lines run past the dimension line");
-        theme::row(ui, "Text", |ui| {
-            crate::theme::checkbox(ui, &mut style.aligned_text, "Aligned")
-                .on_hover_text("ISO: above the dimension line and parallel to it");
+        theme::row(ui, "Ext. lines", |ui| {
+            let w = ui.available_width();
+            if let Some(e) = extensions_menu(ui, w, &[style.extensions]) {
+                style.extensions = e;
+            }
+        });
+        theme::row(ui, "Ext. length", |ui| {
+            let w = ui.available_width();
+            if let Some(mm) = extension_length_field(ui, w, &[style.extension_length]) {
+                style.extension_length = mm;
+            }
+        });
+        theme::row(ui, "Dim. lines", |ui| {
+            let w = ui.available_width();
+            if let Some(v) = line_weight_menu(ui, w, &[style.line_weight]) {
+                style.line_weight = v;
+            }
+        });
+        theme::row(ui, "Value", |ui| {
+            let w = ui.available_width();
+            if let Some(at) = text_at_menu(ui, w, &[style.text_at]) {
+                style.text_at = at;
+            }
+        });
+        theme::row(ui, "Background", |ui| {
+            crate::theme::checkbox(ui, &mut style.text_mask, "Fill background")
+                .on_hover_text(MASK_HINT);
         });
         theme::row(ui, "Zeros", |ui| {
             crate::theme::checkbox(ui, &mut style.trailing_zeros, "Trailing")
@@ -280,6 +310,15 @@ impl DriftApp {
             );
         });
         dimension_chips(ui, &mut note);
+        theme::row(ui, "Over line", |ui| {
+            crate::theme::field(
+                ui,
+                egui::TextEdit::singleline(&mut note.above)
+                    .hint_text("e.g. CLEAR OPENING")
+                    .desired_width(ui.available_width()),
+            )
+            .on_hover_text("A line of text over the dimension line");
+        });
         theme::row(ui, "Under line", |ui| {
             crate::theme::field(
                 ui,
@@ -578,7 +617,7 @@ pub(crate) struct StyleRows<'a> {
     pub arrows: bool,
     /// Each of them has two ends (dimensions, none of them a radius): the heads can differ.
     pub two_ends: bool,
-    /// The rows for a dimension's text: Text and Dual units.
+    /// The row for a dimension's other units: Dual units.
     pub numbers: bool,
     /// The rows for how a length is written, if they are of lengths: Units, Decimals, Round to and Zeros.
     pub lengths: bool,
@@ -586,7 +625,7 @@ pub(crate) struct StyleRows<'a> {
     pub angles: bool,
     /// The drawing's units.
     pub units: Units,
-    /// The rows for extension lines.
+    /// The rows for a dimension's lines and where its value goes.
     pub extension: bool,
     /// The unit text sizes are shown in.
     pub unit: drift_core::TextSizeUnit,
@@ -650,7 +689,8 @@ fn named_style_row(ui: &mut egui::Ui, rows: &StyleRows<'_>, notes: bool) -> Opti
                 ui.separator();
                 ui.horizontal(|ui| {
                     let mut text: String = ui.data(|d| d.get_temp(typed)).unwrap_or_default();
-                    let field = ui.add(
+                    let field = crate::theme::field(
+                        ui,
                         egui::TextEdit::singleline(&mut text)
                             .hint_text("New from this")
                             .desired_width(130.0),
@@ -731,6 +771,120 @@ fn head_menu(
             }
         });
     chosen
+}
+
+const MASK_HINT: &str = "Hides what is behind a dimension's text. Its own line always stops at \
+                         text set in it";
+
+/// A menu of `all` in a row of a dimension's settings, showing what `values` are ("Mixed" when
+/// they differ). What was picked.
+fn choice_menu<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    salt: &str,
+    (width, hint): (f32, &str),
+    values: &[T],
+    all: &[(T, String)],
+    label: impl Fn(T) -> String,
+) -> Option<T> {
+    let shown = *values.first()?;
+    let mixed = differ(values.iter().copied());
+    let mut chosen = None;
+    let text = if mixed {
+        "Mixed".to_owned()
+    } else {
+        label(shown)
+    };
+    egui::ComboBox::from_id_salt(salt)
+        .icon(crate::theme::combo_icon)
+        .selected_text(text)
+        .width(width)
+        .height(crate::theme::HEADS_MENU)
+        .show_ui(ui, |ui| {
+            for (v, name) in all {
+                let on = !mixed && *v == shown;
+                if ui.selectable_label(on, name).clicked() && !on {
+                    chosen = Some(*v);
+                }
+            }
+        })
+        .response
+        .on_hover_text(hint);
+    chosen
+}
+
+fn line_weight_menu(ui: &mut egui::Ui, width: f32, values: &[LineWeight]) -> Option<LineWeight> {
+    let mut all: Vec<LineWeight> = LineWeight::ISO.to_vec();
+    // (One it came with that isn't among them.)
+    all.extend(values.iter().filter(|w| !LineWeight::ISO.contains(w)));
+    all.sort_unstable();
+    all.dedup();
+    let all: Vec<_> = all.into_iter().map(|w| (w, w.label())).collect();
+    let hint = "How thick a dimension's lines print. Filled arrowheads keep their size";
+    choice_menu(
+        ui,
+        "dim_weight",
+        (width, hint),
+        values,
+        &all,
+        LineWeight::label,
+    )
+}
+
+fn extensions_menu(
+    ui: &mut egui::Ui,
+    width: f32,
+    values: &[ExtensionLines],
+) -> Option<ExtensionLines> {
+    let all = ExtensionLines::ALL.map(|e| (e, e.label().to_owned()));
+    let hint = "Which extension lines are drawn. Start is at the first point measured";
+    let label = |e: ExtensionLines| e.label().to_owned();
+    choice_menu(ui, "dim_extensions", (width, hint), values, &all, label)
+}
+
+fn text_at_menu(ui: &mut egui::Ui, width: f32, values: &[DimTextAt]) -> Option<DimTextAt> {
+    let all = DimTextAt::ALL.map(|t| (t, t.label().to_owned()));
+    let hint = "Where a linear dimension's value goes: along its line, or level in a break in it";
+    let label = |t: DimTextAt| t.label().to_owned();
+    choice_menu(ui, "dim_text_at", (width, hint), values, &all, label)
+}
+
+/// The length a dimension's extension lines start out with, once they have one of their own.
+const EXTENSION_LENGTH: f64 = 8.0;
+
+/// Whether extension lines run to the geometry or are a length of their own, and that length
+/// beside it. What was set: 0 to the geometry.
+fn extension_length_field(ui: &mut egui::Ui, width: f32, values: &[f64]) -> Option<f64> {
+    let fixed: Vec<bool> = values.iter().map(|v| *v > 0.0).collect();
+    let all_fixed = fixed.iter().all(|f| *f);
+    let field = 64.0;
+    let menu = if all_fixed {
+        (width - field - 6.0).max(60.0)
+    } else {
+        width
+    };
+    let all = [
+        (false, "To geometry".to_owned()),
+        (true, "Fixed".to_owned()),
+    ];
+    let hint = "Fixed: each runs this far back from the dimension line, and stops short of the \
+                geometry. One dragged by its grip stays where it was put";
+    let label = |f: bool| if f { "Fixed" } else { "To geometry" }.to_owned();
+    let mut set = None;
+    ui.horizontal(|ui| {
+        let to = choice_menu(ui, "dim_ext_length", (menu, hint), &fixed, &all, label);
+        // (The length one of them has, for them all.)
+        let length = values.iter().copied().find(|v| *v > 0.0);
+        let length = length.unwrap_or(EXTENSION_LENGTH);
+        set = to.map(|f| if f { length } else { 0.0 });
+        if all_fixed && let Some(&first) = values.first() {
+            let mut v = first;
+            let mixed = differ(values.iter().copied());
+            if mm_field_mixed(ui, field, &mut v, 1.0..=100.0, mixed).changed() {
+                set = Some(v);
+            }
+        }
+    });
+    set
 }
 
 /// The Drafting style section: each setting shows what the picked ones are drawn with (the
@@ -887,27 +1041,59 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
             *edit = reset(|o, b| o.extension_overshoot = b.extension_overshoot);
         }
     }
-    if rows.numbers {
+    if rows.extension {
+        let own_ext = set(|o, b| o.extensions != b.extensions);
+        let values: Vec<_> = all.iter().map(|s| s.extensions).collect();
+        if style_row(ui, "Ext. lines", own_ext, |ui| {
+            let w = style_menu_width(ui, own_ext);
+            if let Some(e) = extensions_menu(ui, w, &values) {
+                *edit = Some(Box::new(move |o| o.extensions = Some(e)));
+            }
+        }) {
+            *edit = reset(|o, b| o.extensions = b.extensions);
+        }
+        let own_length = set(|o, b| o.extension_length != b.extension_length);
+        let values: Vec<_> = all.iter().map(|s| s.extension_length).collect();
+        if style_row(ui, "Ext. length", own_length, |ui| {
+            let w = style_menu_width(ui, own_length);
+            if let Some(mm) = extension_length_field(ui, w, &values) {
+                *edit = Some(Box::new(move |o| o.extension_length = Some(mm)));
+            }
+        }) {
+            *edit = reset(|o, b| o.extension_length = b.extension_length);
+        }
+        let own_weight = set(|o, b| o.line_weight != b.line_weight);
+        let values: Vec<_> = all.iter().map(|s| s.line_weight).collect();
+        if style_row(ui, "Line weight", own_weight, |ui| {
+            let w = style_menu_width(ui, own_weight);
+            if let Some(v) = line_weight_menu(ui, w, &values) {
+                *edit = Some(Box::new(move |o| o.line_weight = Some(v)));
+            }
+        }) {
+            *edit = reset(|o, b| o.line_weight = b.line_weight);
+        }
+        let own_at = set(|o, b| o.text_at != b.text_at);
+        let values: Vec<_> = all.iter().map(|s| s.text_at).collect();
+        if style_row(ui, "Value", own_at, |ui| {
+            let w = style_menu_width(ui, own_at);
+            if let Some(at) = text_at_menu(ui, w, &values) {
+                *edit = Some(Box::new(move |o| o.text_at = Some(at)));
+            }
+        }) {
+            *edit = reset(|o, b| o.text_at = b.text_at);
+        }
         // (A mixed tick is a dash, and a click turns it on for them all.)
-        let mixed = varies(&all, |s| s.aligned_text);
-        let mut aligned = shown.aligned_text && !mixed;
-        if style_row(
-            ui,
-            "Text",
-            set(|o, b| o.aligned_text != b.aligned_text),
-            |ui| {
-                let tick =
-                    crate::theme::Checkbox::new(&mut aligned, "Aligned").indeterminate(mixed);
-                if ui
-                    .add(tick)
-                    .on_hover_text("Above the dimension line and parallel to it (ISO)")
-                    .changed()
-                {
-                    *edit = Some(Box::new(move |o| o.aligned_text = Some(aligned)));
-                }
-            },
-        ) {
-            *edit = reset(|o, b| o.aligned_text = b.aligned_text);
+        let mixed = varies(&all, |s| s.text_mask);
+        let mut mask = shown.text_mask && !mixed;
+        let own_mask = set(|o, b| o.text_mask != b.text_mask);
+        if style_row(ui, "Background", own_mask, |ui| {
+            let tick =
+                crate::theme::Checkbox::new(&mut mask, "Fill background").indeterminate(mixed);
+            if ui.add(tick).on_hover_text(MASK_HINT).changed() {
+                *edit = Some(Box::new(move |o| o.text_mask = Some(mask)));
+            }
+        }) {
+            *edit = reset(|o, b| o.text_mask = b.text_mask);
         }
     }
     if rows.lengths || rows.angles {
@@ -1291,7 +1477,7 @@ impl DriftApp {
             .iter()
             .map(|r| match r {
                 AnnotationRef::Annotation(id) => match doc.annotation(*id)? {
-                    drift_core::Annotation::Note { style, .. } => Some(*style),
+                    drift_core::Annotation::Note { style, .. } => Some(style.clone()),
                     _ => None,
                 },
                 AnnotationRef::Dimension(_) => None,

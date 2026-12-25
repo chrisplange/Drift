@@ -19,7 +19,8 @@ const V: fn(f64, f64) -> DVec2 = DVec2::new;
 fn picked_on_sheet(
     add: impl FnOnce(&mut Plan) -> Vec<SheetAnnotationId>,
 ) -> Option<(Harness<'static, DriftApp>, Plan, Vec<SheetAnnotationId>)> {
-    let mut h = harness()?;
+    // (Tall enough for the Inspector's last rows in any computer's font.)
+    let mut h = harness_sized(1280.0, crate::ui_tests::sheet_annotations::TALL)?;
     let mut p = plan();
     let ids = add(&mut p);
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
@@ -641,6 +642,9 @@ fn a_leader_takes_a_box_end_and_a_size_of_its_own() {
     h.state_mut().drawing.view.sheet_leader = None;
     h.run();
     h.run();
+    h.get_by_label("Attach").scroll_to_me();
+    h.run();
+    h.run();
     let menu = on_row(&h, "Attach", Role::ComboBox)[0];
     choose(&mut h, menu, "Underline");
     let now = leaders(&h, &p, id);
@@ -654,7 +658,10 @@ fn a_leader_takes_a_box_end_and_a_size_of_its_own() {
     assert_eq!(menu_text(&h, menu), "Top");
     click(&mut h, menu.center());
     assert!(h.query_by_label("Bottom").is_some());
-    assert!(h.query_by_label("Underline").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Underline")
+            .is_none()
+    );
 }
 
 #[test]
@@ -949,6 +956,10 @@ fn a_style_is_renamed_changed_and_deleted_in_drawing_settings() {
     h.run();
     save_png("drift_ui_named_styles.png", &mut h);
     // Its arrows: what follows it takes them. (The drawing's own row is the first one.)
+    let arrows = h.query_all_by_label("Arrows").last().expect("the row");
+    arrows.scroll_to_me();
+    h.run();
+    h.run();
     let tick = |h: &mut Harness<'_, DriftApp>| {
         let label = h
             .query_all_by_label("Arrows")
@@ -1155,6 +1166,9 @@ fn a_sheet_dimension_takes_two_decimals_of_its_own() {
     h.state_mut().pick_sheet_annotations([ids[0]].into());
     h.run();
     h.run();
+    h.get_by_label("Decimals").scroll_to_me();
+    h.run();
+    h.run();
     let steps = depth(&h);
     type_on_row(&mut h, "Decimals", "2");
     assert_eq!(look(&annotation(&h, &p, ids[0])).decimals, Some(2));
@@ -1246,4 +1260,167 @@ fn decimals_are_offered_where_any_picked_one_has_them() {
             .and_then(|n| n.accesskit_node().value())
     };
     assert_eq!(says(&h).as_deref(), Some("Drawing's"));
+}
+
+#[test]
+fn a_narrow_inspector_keeps_its_right_margin() {
+    let Some((mut h, _)) = super::sheet_annotations::on_sheet() else {
+        return;
+    };
+    let at = super::sheet_annotations::on_paper(&h, V(200.0, 175.0));
+    click(&mut h, at);
+    h.run();
+    h.run();
+    // Drag the dock's edge as far right as it goes.
+    let shows = h.get_by_label("Shows").rect();
+    let from = egui::pos2(shows.left() - crate::theme::PANE_MARGIN + 1.0, 400.0);
+    h.hover_at(from);
+    h.run_steps(2);
+    button(&h, from, true);
+    h.run_steps(2);
+    for i in 1..=30 {
+        h.hover_at(from + egui::vec2(12.0 * i as f32, 0.0));
+        h.run_steps(1);
+    }
+    button(&h, from + egui::vec2(360.0, 0.0), false);
+    h.run_steps(6);
+    assert!(h.get_by_label("Shows").rect().left() > shows.left() + 30.0);
+    let edge = h.ctx.content_rect().right() - crate::theme::PANE_MARGIN;
+    for role in [Role::CheckBox, Role::ComboBox, Role::TextInput] {
+        for node in h.query_all(egui_kittest::kittest::by().role(role)) {
+            let r = node.rect();
+            // (The Inspector's: right of where its labels start.)
+            if r.left() > shows.left() {
+                assert!(r.right() <= edge + 0.5, "{role:?} {r:?} past {edge}");
+            }
+        }
+    }
+    save_png("drift_ui_narrow_inspector.png", &mut h);
+}
+
+#[test]
+fn several_sheet_dimensions_take_a_line_weight_and_a_place_for_their_value() {
+    use drift_core::{DimTextAt, LineWeight};
+    let two = |p: &mut Plan| vec![p.dimension(), p.dimension()];
+    let Some((mut h, p, ids)) = picked_on_sheet(two) else {
+        return;
+    };
+    let row = |h: &mut Harness<'_, DriftApp>, name: &str| {
+        h.get_by_label(name).scroll_to_me();
+        h.run();
+        h.run();
+        on_row(h, name, Role::ComboBox)[0]
+    };
+    let steps = depth(&h);
+    let menu = row(&mut h, "Line weight");
+    assert_eq!(menu_text(&h, menu), "0.18 mm");
+    choose(&mut h, menu, "0.50 mm");
+    assert_eq!(depth(&h), steps + 1);
+    let menu = row(&mut h, "Value");
+    assert_eq!(menu_text(&h, menu), "Above");
+    choose(&mut h, menu, "Below");
+    let menu = row(&mut h, "Ext. length");
+    choose(&mut h, menu, "Fixed");
+    assert_eq!(depth(&h), steps + 3);
+    for id in &ids {
+        let look = look(&annotation(&h, &p, *id));
+        assert_eq!(look.line_weight, Some(LineWeight(50)));
+        assert_eq!(look.text_at, Some(DimTextAt::Below));
+        assert_eq!(look.extension_length, Some(8.0));
+    }
+    save_png("drift_ui_dimension_graphics.png", &mut h);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(look(&annotation(&h, &p, ids[0])).extension_length, None);
+}
+
+#[test]
+fn a_drawings_dimensions_are_all_set_in_drawing_settings_and_one_goes_its_own_way() {
+    use drift_core::{AnnotationRef, ExtensionLines, StyleOverride};
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let p = [0.0, 100.0].map(|x| ed.doc.add_point(DVec2::new(x, 0.0)));
+    let c = Constraint::Distance {
+        a: p[0],
+        b: p[1],
+        value: 100.0,
+    };
+    let id = ed.doc.add_constraint(c).unwrap();
+    ed.commit("Dimension");
+    let mut style = ed.doc.draft_style();
+    (style.extension_length, style.extensions) = (8.0, ExtensionLines::End);
+    ed.doc.set_draft_style(style);
+    let own = StyleOverride {
+        extension_length: Some(0.0),
+        extensions: Some(ExtensionLines::Both),
+        ..Default::default()
+    };
+    let of = AnnotationRef::Dimension(id);
+    assert_eq!(
+        crate::annotations::dimension_style(&ed.doc, Some(id)),
+        style
+    );
+    ed.doc.set_style_override(of, own);
+    let now = crate::annotations::dimension_style(&ed.doc, Some(id));
+    assert_eq!(now, drift_core::DraftStyle::iso());
+    h.state_mut().drawing.selected_constraint = Some(id);
+    h.run();
+    h.run();
+    // Text over its line, typed in the Inspector.
+    h.get_by_label("Over line").scroll_to_me();
+    h.run();
+    h.run();
+    let field = on_row(&h, "Over line", Role::TextInput)[0];
+    click(&mut h, field.center());
+    h.event(Event::Text("CLEAR".into()));
+    h.run();
+    let note = h.state().drawing.editor.doc.dim_note(id).cloned();
+    assert_eq!(note.map(|n| n.above).as_deref(), Some("CLEAR"));
+}
+
+/// A note's angle typed a letter at a time: -90 is 270, not what 351 with a 0 after it is. And how
+/// it is set, for two notes at once, a step each.
+#[test]
+fn notes_are_turned_and_set_from_the_inspector() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| vec![p.note(), p.note()]) else {
+        return;
+    };
+    let styles = |h: &Harness<'_, DriftApp>| {
+        ids.iter()
+            .map(|id| match annotation(h, &p, *id) {
+                SheetAnnotation::Note { style, .. } => style,
+                a => panic!("{a:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = depth(&h);
+    type_on_row(&mut h, "Angle", "-90");
+    assert!(
+        styles(&h).iter().all(|s| s.angle == 270.0),
+        "{:?}",
+        styles(&h)
+    );
+    assert_eq!(depth(&h), before + 1);
+    type_on_row(&mut h, "Spacing", "1.5");
+    assert!(styles(&h).iter().all(|s| s.spacing == Some(1.5)));
+    assert_eq!(depth(&h), before + 2);
+    let menu = on_row(&h, "List", Role::ComboBox)[0];
+    choose(&mut h, menu, "Numbers");
+    assert!(
+        styles(&h)
+            .iter()
+            .all(|s| s.list == drift_core::NoteList::Numbers)
+    );
+    assert_eq!(depth(&h), before + 3);
+    let menu = on_row(&h, "Font", Role::ComboBox)[0];
+    choose(&mut h, menu, "Monospace");
+    assert!(
+        styles(&h)
+            .iter()
+            .all(|s| s.font == Some(drift_core::TextFont::Mono))
+    );
+    assert_eq!(depth(&h), before + 4);
+    h.run();
+    save_png("drift_ui_sheet_notes_set.png", &mut h);
 }

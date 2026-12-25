@@ -168,6 +168,22 @@ If a change leaves an opening where it can't be cut (across a corner, or with an
 teed into it), the wall is drawn whole there and a notice says which opening doesn't fit.
 Slide it clear and it cuts again.
 
+## Rooms
+
+A room is an area with a name. Pick **Room** beside **Opening** on the tool rail (or in the
+**Build** menu) and click inside walls: the area is measured to their faces, and doors and windows
+don't open it. Type its name in the Inspector; new rooms are numbered on from the last.
+
+Move a wall and the area follows. Take one away and a room with nothing closed round it keeps its
+name, with a dash for its area. If two rooms end up in one space, the first made has the area.
+
+For an open plan, tick **Drawn lines bound it** and draw a line where one room ends and the next
+begins. Where there are no walls at all, lines bound a room without being asked.
+
+The label on the canvas is to work by and doesn't print: click it to pick the room, double-click it
+to type its name. On a sheet, **Tag all → Rooms** labels them, and **Table → Area schedule** lists
+and totals them ([Sheets and output](10-sheets-and-output.md#tags)).
+
 ## Next
 
 Annotate the plan: [Annotation](09-annotation.md), then put it on paper with

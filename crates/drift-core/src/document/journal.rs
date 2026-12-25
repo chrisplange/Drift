@@ -37,6 +37,7 @@ pub(super) enum Key {
     Issues,
     NamedStyles,
     ViewTemplates,
+    Room(crate::RoomId),
     Fonts,
     Sheet(SheetId),
     View(ViewId),
@@ -85,6 +86,7 @@ pub(super) enum Record {
     Issues(Shared<Vec<(crate::IssueId, crate::Issue)>>),
     NamedStyles(Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>),
     ViewTemplates(Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>),
+    Room(Box<crate::Room>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
     View(Box<View>),
@@ -149,10 +151,16 @@ impl Record {
             Record::OnlyIn(views) => set(views),
             Record::View(v) => {
                 let look = size_of::<(crate::LayerId, crate::LayerLook)>();
-                v.name.len() + set(&v.hidden_layers) + v.layer_looks.len() * look
+                let of = size_of::<crate::ViewThing>();
+                v.name.len()
+                    + set(&v.hidden_layers)
+                    + v.layer_looks.len() * look
+                    + set(&v.hidden_things)
+                    + v.thing_looks.len() * (of + look)
             }
             Record::Variable(v) => v.name.len() + v.expr.len(),
             Record::Expression(e) => e.len(),
+            Record::Room(r) => r.name.len() + r.number.len(),
             Record::ViewTemplates(all) => all
                 .values()
                 .map(|t| {
@@ -177,8 +185,15 @@ impl Record {
                 })
                 .sum(),
             Record::Annotation(a) => match &**a {
-                Annotation::Note { text, leaders, .. } => {
-                    text.len() + std::mem::size_of_val(leaders.as_slice())
+                Annotation::Note {
+                    text,
+                    leaders,
+                    style,
+                    ..
+                } => {
+                    text.len()
+                        + std::mem::size_of_val(leaders.as_slice())
+                        + std::mem::size_of_val(style.runs.as_slice())
                 }
                 _ => 0,
             },
@@ -940,6 +955,7 @@ impl Document {
             Key::Issues => Some(Record::Issues(self.issues.clone())),
             Key::NamedStyles => Some(Record::NamedStyles(self.named_styles.clone())),
             Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
+            Key::Room(id) => self.rooms.get(&id).cloned().map(Box::new).map(Record::Room),
             Key::Fonts => Some(Record::Fonts(self.fonts.clone())),
             Key::Sheet(id) => self
                 .sheets
@@ -1192,6 +1208,12 @@ impl Document {
             (Key::NamedStyles, _) => {}
             (Key::ViewTemplates, Some(Record::ViewTemplates(t))) => self.view_templates = t,
             (Key::ViewTemplates, _) => {}
+            (Key::Room(id), Some(Record::Room(r))) => {
+                self.rooms.insert(id, *r);
+            }
+            (Key::Room(id), _) => {
+                self.rooms.remove(&id);
+            }
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
             (Key::Text(id), Some(Record::Text(t))) => {
@@ -1340,6 +1362,7 @@ impl Document {
         keys.push(Key::Issues);
         keys.push(Key::NamedStyles);
         keys.push(Key::ViewTemplates);
+        keys.extend(self.rooms.keys().map(|id| Key::Room(*id)));
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));

@@ -330,6 +330,8 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Layer looks:** **Add layer look** gives a layer a color, weight or line type of its own in
   this view, or **Halftone**, which prints everything on it at half strength: a plan behind a
   ceiling layout, say. What you don't set follows the layer, and **Reset** puts it all back.
+- **Hidden** appears once the view hides something by itself: see
+  [Hide or restyle one thing](#hide-or-restyle-one-thing).
 - **Model canvas:** **Show crop** shows its crop and name on the model canvas (they never
   print).
 - **Referenced by:** the marks that point at the view, when there are any.
@@ -479,15 +481,16 @@ level with it, and a dashed guide shows which (hold Ctrl to place it freely). Sh
 dimensions, then right-click for **Align dimensions** (on the first one's line) or **Space
 dimensions evenly** (three or more, between the outermost two); they line up on the paper,
 from one view or several. The Inspector has a note's text,
-height, alignment, **Wrap** (tick it and type the width its lines break at), frame, bold
-and italic and mask, and a dimension's prefix, suffix, the line below, text in place of the
+**Font**, height, bold, italic and underline, alignment, **Spacing**, **List** (numbers or
+bullets), **Wrap** (tick it and type the width its lines break at), **Angle**, frame and
+background (see [Notes](09-annotation.md)), and a dimension's prefix, suffix, the line below, text in place of the
 value and **Tolerance** (None, or a kind and its sizes). Under **Leaders** each of a note's
 leaders has its own end (an arrow, a tick, a dot, a box and more) beside it, and **All
 leaders** sets them together; **End size** and **Attach** under them are for the leader you
 have picked, or all of them (see [Leaders](09-annotation.md)). A dimension can have a
 different head at each end: **Arrows › Different ends**. Both have a **Drafting style** section, the same as the model's: a dimension's
-text height, arrows and arrow size, extension gap and how far the lines run past, aligned
-text, zeros, dual units and colour, and a note's arrow size and colour, each the drawing's
+text height, arrows and arrow size, extension lines, line weight, where its value goes
+and its background, zeros, dual units and colour, and a note's arrow size and colour, each the drawing's
 until you change it, with a reset arrow to go back. Each change is one undo step; a run of
 typing in one field (a note's text, a dimension's prefix or a tolerance's size or fit) is
 one step too.
@@ -558,6 +561,23 @@ Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
 
+### Hide or restyle one thing
+
+To leave one thing out of a view, right-click it in the view on the sheet and choose **Hide in
+this view**: a line, text, block copy, fill, wall, door, window, dimension or note. It goes from
+that view on every sheet, and from print. Your other views and the model keep it. To hide several
+at once, double-click the view to work in it, pick them, then right-click one.
+
+To get something back, press Alt+H (or tick **Show hidden** in the view's Inspector). What the
+views hide shows faded; it still doesn't print. Right-click a thing and choose **Show in this
+view**, or click **Show all** in the Inspector.
+
+**Restyle in this view** gives one thing a color, weight or line type of its own there, or
+**Halftone**. It opens in the view's Inspector, where **Reset** takes it off. Dimensions and notes
+can be hidden but not restyled.
+
+A hidden wall takes its doors and windows with it. Schedules still count what a view hides.
+
 ### Detail callouts
 
 Pick a detail view to change its callout, the outline on the view it is of:
@@ -595,14 +615,15 @@ from **Insert field**, which lists what that thing has:
 | A block | `{type}`, `{block}` |
 | A wall | `{thickness}` |
 | A fill or hatch | `{area}` |
+| A [room](15-openings.md#rooms) | `{room}`, `{room_number}`, `{area}` |
 
-To point a leader at a fill, **Alt**+click inside it with the Note tool, or drag a leader's end
+To point a leader at a fill or a room, **Alt**+click inside it with the Note tool, or drag a leader's end
 there.
 
 **Tag all** does it for a whole view. Right-click the view, then **Tag all**, and choose
-**Doors**, **Windows**, **Openings**, **Blocks**, **Walls** or **Fills**; beside each is how many
-have no tag yet. Doors get their mark in a circle, windows in a hexagon, blocks their type, walls
-their thickness and fills their area. Run it again after adding doors and only the new ones are
+**Doors**, **Windows**, **Openings**, **Blocks**, **Walls**, **Fills** or **Rooms**; beside each is
+how many have no tag yet. Doors get their mark in a circle, windows in a hexagon, blocks their type,
+walls their thickness, fills their area, and rooms their number, name and area. Run it again after adding doors and only the new ones are
 tagged.
 
 A tag is a note: drag it, type in it, or change its frame and size in the Inspector. It follows
@@ -706,7 +727,7 @@ you untick it.
 
 #### Tables on the paper
 
-**Table** on the sheet's rail opens a menu of six. One click puts the table's top left corner,
+**Table** on the sheet's rail opens a menu of seven. One click puts the table's top left corner,
 and the tool is put down.
 
 - **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
@@ -717,6 +738,7 @@ and the tool is put down.
   marks, sizes and how many there are. **Shows** in the Inspector lists doors or windows alone,
   and **A row for each** gives every opening its own.
 - **Block schedule:** how many copies there are of each block and type.
+- **Area schedule:** the [rooms](15-openings.md#rooms), by number, with their areas and the total.
 - **Typed table:** rows and columns of your own.
 
 All but the last follow the drawing: rename a sheet, or place a door, and its row changes. **Add row** in the

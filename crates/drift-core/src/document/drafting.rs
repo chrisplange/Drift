@@ -104,6 +104,9 @@ impl Document {
         // (Not a NaN either: nothing a file is refused for gets into one.)
         let within = |v: &f64, most: f64| v.abs() <= most;
         match a {
+            Annotation::Note { style, .. } if !style.is_valid() => {
+                return Err(DocumentError::InvalidValue);
+            }
             Annotation::Grid { shift, .. }
                 if !shift.iter().all(|v| within(v, crate::GRID_SHIFT_MAX)) =>
             {
@@ -199,8 +202,17 @@ impl Document {
             .map(|(id, _)| *id)
     }
 
+    /// `a` as it is kept: equal notes compare equal ([`crate::NoteStyle::settle`]).
+    fn kept_annotation(mut a: Annotation) -> Annotation {
+        if let Annotation::Note { style, text, .. } = &mut a {
+            style.settle(text);
+        }
+        a
+    }
+
     pub fn add_annotation(&mut self, a: Annotation) -> Result<AnnotationId, DocumentError> {
         self.validate_annotation(&a)?;
+        let a = Self::kept_annotation(a);
         let id = AnnotationId(self.next_drafting());
         self.touch_key(Key::Annotation(id));
         self.annotations.insert(id, a);
@@ -214,6 +226,7 @@ impl Document {
         a: Annotation,
     ) -> Result<(), DocumentError> {
         self.validate_annotation(&a)?;
+        let a = Self::kept_annotation(a);
         self.next_drafting_id = self.next_drafting_id.max(id.0 + 1);
         self.touch_key(Key::Annotation(id));
         self.annotations.insert(id, a);
@@ -222,6 +235,7 @@ impl Document {
 
     pub fn set_annotation(&mut self, id: AnnotationId, a: Annotation) -> Result<(), DocumentError> {
         self.validate_annotation(&a)?;
+        let a = Self::kept_annotation(a);
         if self.annotations.get(&id).is_some_and(|x| *x != a) {
             self.touch_key(Key::Annotation(id));
             self.annotations.insert(id, a);
@@ -338,9 +352,17 @@ impl Document {
             .map(|(r, v)| (*r, v))
     }
 
-    /// Whether a dimension or annotation is drawn in a view.
+    /// Whether a dimension or annotation is drawn in a view: it isn't one for other views
+    /// only, and the view doesn't hide it.
     pub fn in_view(&self, r: crate::AnnotationRef, view: ViewId) -> bool {
-        self.only_in.get(&r).is_none_or(|v| v.contains(&view))
+        self.only_in.get(&r).is_none_or(|v| v.contains(&view)) && !self.hidden_in(r, view)
+    }
+
+    /// Whether view `view` hides a dimension or annotation.
+    pub fn hidden_in(&self, r: crate::AnnotationRef, view: ViewId) -> bool {
+        let thing = crate::ViewThing::Mark(r);
+        self.view(view)
+            .is_some_and(|v| v.hidden_things.contains(&thing))
     }
 
     /// Draw a dimension or annotation in these views only (empty: in every view).

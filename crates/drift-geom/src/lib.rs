@@ -21,6 +21,7 @@ pub mod offsets;
 mod primitives;
 mod reference;
 pub mod regions;
+pub mod rooms;
 mod snap;
 pub mod walls;
 

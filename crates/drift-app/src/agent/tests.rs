@@ -466,6 +466,7 @@ fn a_live_save_reports_the_revision_it_saved() {
     let call = |ed: &mut Editor, tool: &str, args: Value| {
         let doc = LiveDoc {
             editor: ed,
+            version: Default::default(),
             path: None,
             meta: Default::default(),
             ctx: eframe::egui::Context::default(),
@@ -518,6 +519,44 @@ fn saving_over_things_from_a_newer_drift_needs_anyway() {
     ok(&mut s, "save_drawing", json!({ "anyway": true }));
     assert!(!std::fs::read_to_string(&path).unwrap().contains("weld"));
     // Nothing more to lose: saved without asking.
+    ok(&mut s, "save_drawing", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What something else has written to the drawing's file since is saved over only with
+/// `anyway`; another file, and the drawing's own once saved, need nothing.
+#[test]
+fn saving_over_a_file_changed_elsewhere_needs_anyway() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-changed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    ok(&mut s, "save_drawing", json!({ "path": "plan.drift" }));
+    ok(&mut s, "save_drawing", json!({}));
+    let path = dir.join("plan.drift");
+    std::fs::write(&path, "theirs").unwrap();
+    let f = std::fs::File::options().write(true).open(&path).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    for args in [json!({}), json!({ "path": "plan.drift" })] {
+        let e = err(&mut s, "save_drawing", args);
+        assert!(
+            e.contains("Something else has changed") && e.contains("anyway"),
+            "{e}"
+        );
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    ok(&mut s, "save_drawing", json!({ "path": "other.drift" }));
+    ok(&mut s, "open_drawing", json!({ "path": "other.drift" }));
+    std::fs::write(dir.join("other.drift"), "theirs").unwrap();
+    let f = std::fs::File::options()
+        .write(true)
+        .open(dir.join("other.drift"))
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    err(&mut s, "save_drawing", json!({}));
+    ok(&mut s, "save_drawing", json!({ "anyway": true }));
     ok(&mut s, "save_drawing", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1641,6 +1680,7 @@ fn blocks_work_over_the_link_and_wait_for_a_block_edit() {
     let live = |ed: &mut Editor, tool: &str, args: Value| {
         let doc = LiveDoc {
             editor: ed,
+            version: Default::default(),
             path: None,
             meta: Default::default(),
             ctx: eframe::egui::Context::default(),
@@ -2514,7 +2554,9 @@ fn a_render_has_unplaced_labels_where_they_are() {
         json!({ "dimensions": [{ "type": "radius", "curve": circle, "driven": true }] }),
     );
     let painter = s.painter();
-    // How far from the centre the dimension's lines go, in the model.
+    // How far from the centre the label is, in the model: the middle of the paper behind it. (Not
+    // how far its leader goes: that stops at the text, and all of a short one can be under it, as
+    // on Windows, whose font has taller lines.)
     let mut reach = |picture: f64| {
         let d = crate::output::view_drawing(
             &mut s.editor,
@@ -2531,8 +2573,12 @@ fn a_render_has_unplaced_labels_where_they_are() {
             .iter()
             .filter(|i| i.layer == "ANNOTATIONS")
             .filter_map(|i| match &i.prim {
-                drift_draft::page::Prim::Line(p, q) => {
-                    Some((*p - middle).length().max((*q - middle).length()) * picture)
+                drift_draft::page::Prim::Fill {
+                    rings, mask: true, ..
+                } => {
+                    let ring = &rings[0];
+                    let at = ring.iter().copied().sum::<drift_core::DVec2>() / ring.len() as f64;
+                    Some((at - middle).length() * picture)
                 }
                 _ => None,
             })

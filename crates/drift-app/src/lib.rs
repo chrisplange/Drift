@@ -82,6 +82,7 @@ use drift_core::{
 };
 use drift_geom::SnapOptions;
 use drift_io::Metadata;
+use drift_platform::version::Version;
 use drift_platform::{FileEvent, FilePath, FileType, Files};
 use drift_render::Camera;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers as EguiModifiers, PointerButton};
@@ -161,6 +162,8 @@ const UNTITLED: &str = "Untitled.drift";
 const KEY_DOCUMENT: &str = "drift.document";
 const KEY_NAME: &str = "drift.name";
 const KEY_PATH: &str = "drift.path";
+/// Which version of the file it is of (see `drift_platform::version`).
+const KEY_FILE_TIME: &str = "drift.file_time";
 const KEY_DIRTY: &str = "drift.dirty";
 /// Recently opened or saved sketches, one path per line, newest first.
 const KEY_RECENT: &str = "drift.recent";
@@ -189,6 +192,8 @@ struct FileState {
     meta: Metadata,
     /// Document revision at the last save or load. `None` means never saved.
     clean_revision: Option<u64>,
+    /// Which version of its file the drawing comes from: as it was last read or written here.
+    version: Version,
 }
 
 /// An action that may have to ask about unsaved changes first: closing a drawing or the
@@ -233,6 +238,8 @@ struct OpenedDrawing {
     meta: Metadata,
     /// What the status line says once it's shown.
     status: (String, bool),
+    /// Which version of its file was read.
+    version: Version,
 }
 
 /// The prompt for a dimension that would over-define the sketch (#244): what would drive,
@@ -353,10 +360,14 @@ struct Drawing {
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
-    /// What the drawing carries from a newer Drift once the save in progress is written, and
-    /// the document revision that was written: edits made while Save As's picker was open
-    /// aren't in the file, so they stay unsaved.
-    saving: Option<(drift_io::Carried, u64)>,
+    /// Saving would go over a version of the file that something else has written since: the
+    /// prompt asking first is up. Whether [`Self::lossy_save`]'s was answered with "Save
+    /// anyway" before it.
+    changed_save: Option<bool>,
+    /// What the drawing carries from a newer Drift once the save in progress is written, what
+    /// the file holds then (its time still to come) and the document revision that was written:
+    /// edits made while Save As's picker was open aren't in the file, so they stay unsaved.
+    saving: Option<(drift_io::Carried, u64, Version)>,
     /// The hint that the drawing scale leaves its annotations too small to read was closed
     /// (or acted on): it isn't shown again for this drawing.
     scale_hint_closed: bool,
@@ -369,6 +380,8 @@ struct Drawing {
     open_style: Option<drift_core::StyleId>,
     /// The layer whose look in a view is open in that view's Inspector.
     open_look: Option<(app::view_templates_ui::LookOf, drift_core::LayerId)>,
+    /// The thing whose look in a view is open in that view's Inspector.
+    open_thing: Option<(drift_core::ViewId, drift_core::ViewThing)>,
     /// The view template open in Drawing settings.
     open_template: Option<drift_core::ViewTemplateId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
@@ -534,6 +547,9 @@ struct Drawing {
     offset_distance_text: Option<(Vec<drift_core::OffsetId>, String)>,
     /// The picked opening's offset (0) or width (1) being typed in the Inspector.
     opening_text: Option<(drift_core::OpeningId, u8, String)>,
+    /// What is being typed into a picked room's fields, and whether its name takes the keyboard.
+    room_text: Option<app::room_ui::RoomText>,
+    room_naming: bool,
     /// The text being typed into (its edits merge into one undo step).
     text_typing: Option<drift_core::TextId>,
     /// The run of typing (or dragging) in a field that the last undo step came from.
@@ -637,7 +653,13 @@ struct CanvasView {
     sheet_leader_drag: Option<app::sheet_leaders::SheetLeaderDrag>,
     sheet_leader_aim: Option<app::sheet_leaders::SheetLeaderAim>,
     /// The words a sheet note had when it was picked, for a locked one that is emptied.
-    note_words: Option<(drift_core::SheetAnnotationId, String)>,
+    note_words: Option<(
+        drift_core::SheetAnnotationId,
+        String,
+        Vec<drift_core::NoteRun>,
+    )>,
+    /// A font just chosen for notes, to be kept in the drawing.
+    note_font: Option<String>,
     /// The chain of sheet dimensions the next clicks add a point to, or take one from.
     sheet_chain_aim: Option<app::dim_chain::ChainAim>,
     /// A detail view being called out on the sheet, and a callout being dragged.
@@ -692,6 +714,8 @@ struct CanvasView {
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
     )>,
+    /// What of the model a view's menu was opened on, and the view.
+    sheet_thing_hit: Option<(drift_core::ViewId, drift_core::ViewThing)>,
     /// What the canvas showed last frame: a sheet, or the model (`None`). A tool's
     /// unfinished picks don't carry between the model and a sheet, or from one sheet to
     /// another.
@@ -779,6 +803,7 @@ impl Default for CanvasView {
             sheet_leader_drag: None,
             sheet_leader_aim: None,
             note_words: None,
+            note_font: None,
             sheet_chain_aim: None,
             detail_draft: None,
             detail_shape: Default::default(),
@@ -799,6 +824,7 @@ impl Default for CanvasView {
             last_click: None,
             paired_double: false,
             sheet_model_hit: None,
+            sheet_thing_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),
             crop_drag: None,
@@ -1138,6 +1164,7 @@ impl DriftApp {
                     path: None,
                     meta: Metadata::default(),
                     clean_revision: Some(0),
+                    version: Version::default(),
                 },
                 // The app's starting tool preferences, as `Editor::new` sets them
                 // (`auto_relations` on). The drawing in front holds the app's copy: it goes
@@ -1379,6 +1406,8 @@ impl DriftApp {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         storage.set_string(KEY_PATH, path);
+        let time = self.drawing.file.version.time;
+        storage.set_string(KEY_FILE_TIME, time.map_or(String::new(), |t| t.to_string()));
         storage.set_string(KEY_DIRTY, if self.is_dirty() { "1" } else { "0" }.into());
     }
 }
@@ -1614,7 +1643,11 @@ impl eframe::App for DriftApp {
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
-        fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font);
+        self.keep_note_font(now);
+        if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
+            // (A page set while they were on their way was set in another.)
+            self.drawing.preview_cache = None;
+        }
         // What an edit did, plainly; a refusal or failure as an error (shown over it).
         if let Some(info) = self.drawing.editor.out.info.take() {
             self.set_status(info, false, now);

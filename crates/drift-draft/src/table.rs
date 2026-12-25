@@ -98,6 +98,8 @@ pub struct TableTexts {
     pub title: String,
     pub headings: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// The row that is the total of those above it, if one is.
+    pub total: Option<usize>,
     /// Written across the first row in place of its cells.
     pub notice: Option<&'static str>,
 }
@@ -221,9 +223,15 @@ pub fn draw_table(
         };
         write(d, layer, &all, said, height, TextStyle::REGULAR);
     }
-    for (row, texts) in boxes.cells.iter().skip(notice).zip(&texts.rows) {
-        for (b, text) in row.iter().zip(texts) {
-            write(d, layer, b, text, height, TextStyle::REGULAR);
+    let cells = boxes.cells.iter().skip(notice).zip(&texts.rows);
+    for (k, (row, cells)) in cells.enumerate() {
+        let style = if texts.total == Some(k) {
+            TextStyle::BOLD
+        } else {
+            TextStyle::REGULAR
+        };
+        for (b, text) in row.iter().zip(cells) {
+            write(d, layer, b, text, height, style);
         }
     }
 }
@@ -264,6 +272,7 @@ mod tests {
                 vec!["A-102".into(), long],
                 vec!["A-103".into(), "Two\nlines".into()],
             ],
+            total: None,
             notice: None,
         };
         let mut d = Drawing::new(DVec2::new(420.0, 297.0));
@@ -326,6 +335,7 @@ mod tests {
         let table = TableTexts {
             headings: vec!["Mark".into(), "Type".into()],
             rows: vec![vec!["D9".into(), "Hatch".into()]],
+            total: None,
             notice: Some(NEWER),
             ..TableTexts::default()
         };

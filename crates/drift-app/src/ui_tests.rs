@@ -111,6 +111,7 @@ mod preferences;
 mod quick_bar;
 /// Which relations show their symbols: Off, Picked only, All (#337).
 mod relations_shown;
+mod rooms;
 /// The Scale command from the rail: typed factors and the pointer.
 mod scale;
 /// Picking and moving: G with a midpoint, axis locks in a drag, hidden areas.
@@ -164,6 +165,8 @@ mod updates;
 /// A placed view's title, dragged and set up (#805).
 /// View templates and layer combinations (#805).
 mod view_templates;
+/// Single things hidden or restyled in one view (#805).
+mod view_things;
 mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
 mod walls;
@@ -4428,6 +4431,8 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     let _ = std::fs::write(std::env::temp_dir().join("drift_model.png"), &bytes);
     // Drawn by hand: its choices show, and the preview follows them.
     assert!(h.query_by_label("Overshoot").is_none());
+    h.get_by_value("Clean").click();
+    h.run();
     h.get_by_label("Prairie").click();
     h.run();
     h.run();
@@ -4442,6 +4447,8 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     // Its look is kept with the settings.
     let kept = h.state().view_prefs();
     let style = h.state().png_sketch_style;
+    h.get_by_value("Prairie").click();
+    h.run();
     h.get_by_label("Clean").click();
     h.run();
     assert!(h.state().png_sketch().is_none());
@@ -4449,6 +4456,9 @@ fn the_model_exports_as_a_clear_cropped_png_from_the_file_menu() {
     h.state_mut().apply_view_prefs(&kept);
     let back = h.state().png_sketch().expect("by hand");
     assert!(back.looks_like(&style), "{back:?}");
+    h.run();
+    h.get_by_value("Prairie").click();
+    h.run();
     h.get_by_label("Clean").click();
     h.run();
     // A width in pixels, exactly; on white, no clear pixels.

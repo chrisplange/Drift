@@ -1,6 +1,7 @@
 //! A sheet's own annotations on the sheet canvas (#432): the Note and Dimension tools
 //! working there, and picking, dragging, editing and deleting what they made.
 
+use crate::app::note_look::{TYPED_ANGLE, TYPED_SPACING};
 use crate::app::placement_ui::{NamesView, Placement, reads_row};
 use drift_core::{
     DVec2, LeaderEnd, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
@@ -52,6 +53,30 @@ pub(crate) struct AnnoDrag {
     pub chain: bool,
 }
 
+/// A pen for what is drawn over the page as it is on it: lines with a weight of their own as wide
+/// as the page has them at `zoom` (points to the mm).
+pub(crate) fn page_pen(painter: &egui::Painter, zoom: f32) -> crate::annotations::LinesPen<'_> {
+    crate::annotations::LinesPen {
+        inner: painter,
+        lines: crate::annotations::Lines::Page(zoom),
+    }
+}
+
+/// Whether a note `a` has another value of its text's than it had (`was`).
+fn set<T: PartialEq>(
+    was: Option<&SheetAnnotation>,
+    a: &SheetAnnotation,
+    of: fn(&drift_core::NoteStyle) -> T,
+) -> bool {
+    match (was, a) {
+        (
+            Some(SheetAnnotation::Note { style: was, .. }),
+            SheetAnnotation::Note { style: now, .. },
+        ) => of(was) != of(now),
+        _ => false,
+    }
+}
+
 impl DriftApp {
     /// `by` (paper mm) for a chain dragged by one of its dimensions, snapped so that
     /// dimension's line comes level with a parallel dimension's that isn't of the chain;
@@ -98,7 +123,7 @@ impl DriftApp {
         drag: &AnnoDrag,
         line: [egui::Pos2; 2],
         text_at: egui::Pos2,
-        text: f32,
+        band: f32,
         pos: egui::Pos2,
         rect: egui::Rect,
     ) -> SheetAnnotation {
@@ -110,7 +135,7 @@ impl DriftApp {
         let SheetAnnotation::Dimension { spot, .. } = &mut to else {
             return to;
         };
-        if across.abs() <= crate::annotations::label_snap_band(text) {
+        if across.abs() <= band {
             // On the line, slid along it as far as the pointer went along it.
             let d = u * (pos - drag.from).dot(u);
             let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
@@ -609,7 +634,7 @@ impl DriftApp {
                 })
                 .and_then(|d| match &d.shape {
                     crate::annotations::DimShape::Linear { d: line, .. } => {
-                        Some((*line, d.text_rect.center(), d.style.text))
+                        Some((*line, d.text_rect.center(), d.snap_band()))
                     }
                     _ => None,
                 })
@@ -925,6 +950,8 @@ impl DriftApp {
         if port.is_some() && !alt && self.tool.wants_snap() {
             let ed = &self.drawing.editor;
             let tool = &self.tool;
+            let view = port.as_ref().map(|(_, v)| v);
+            let out = view.map(|v| ed.left_out(&v.hidden_layers, &v.hidden_things));
             pointer.snap = ed.sketch_snap(
                 world,
                 SnapOptions {
@@ -932,7 +959,10 @@ impl DriftApp {
                     grid: None,
                     from: None,
                 },
-                |e| tool.snap_excludes(ed, e),
+                |e| {
+                    let gone = out.as_ref().is_some_and(|o| o.entity(&ed.doc, e));
+                    gone || tool.snap_excludes(ed, e)
+                },
             );
         }
         // Set for the tool's own handling only, so nothing made in the model is ever
@@ -1012,7 +1042,11 @@ impl DriftApp {
             if let Some(a) = sheet.annotations.get(&l.id) {
                 self.paint_tied_geometry(painter, rect, sheet, a, dark);
             }
-            l.paint(painter, state, &colors);
+            l.paint(
+                &page_pen(painter, self.drawing.view.preview.zoom),
+                state,
+                &colors,
+            );
         }
         // A dragged dimension snapped level with another: a guide between them.
         if let Some([a, b]) = self.drawing.view.sheet_dim_guide {
@@ -1098,7 +1132,12 @@ impl DriftApp {
                     Some(offset / n),
                     &own,
                 ) {
-                    space.paint_dimension(painter, &layout, AnnotationState::Preview, &colors);
+                    space.paint_dimension(
+                        &page_pen(painter, self.drawing.view.preview.zoom),
+                        &layout,
+                        AnnotationState::Preview,
+                        &colors,
+                    );
                 }
             }
         }
@@ -1288,7 +1327,7 @@ impl DriftApp {
 
     /// Write a changed annotation back: one undo step, or (typing) merged into the step the
     /// same annotation's typing began.
-    fn update_sheet_annotation(
+    pub(crate) fn update_sheet_annotation(
         &mut self,
         sheet: SheetId,
         id: SheetAnnotationId,
@@ -1313,8 +1352,11 @@ impl DriftApp {
         let resized = doc
             .sheet_annotation(sheet, id)
             .is_some_and(|was| sizes(was) != sizes(&a));
+        let was = doc.sheet_annotation(sheet, id);
         let label = match (&a, typing) {
             // (A field of its own, so not one step with the text's typing.)
+            (SheetAnnotation::Note { .. }, true) if set(was, &a, |s| s.angle) => TYPED_ANGLE,
+            (SheetAnnotation::Note { .. }, true) if set(was, &a, |s| s.spacing) => TYPED_SPACING,
             (SheetAnnotation::Note { .. }, true) if resized => "Edit sheet leader end size",
             (SheetAnnotation::Note { .. }, true) => "Edit sheet note text",
             (SheetAnnotation::Note { .. }, false) => "Edit sheet note",
@@ -1326,6 +1368,8 @@ impl DriftApp {
             (SheetAnnotation::Table(_), _) => "Edit table",
             (SheetAnnotation::Cloud(_), _) => "Edit revision cloud",
         };
+        // (One that reads a room now is on the one it points into.)
+        let a = self.drawing.editor.seated_note(&a).unwrap_or(a);
         self.drawing.editor.doc.begin();
         if self
             .drawing
@@ -1567,31 +1611,40 @@ impl DriftApp {
                 }
                 ui.add_space(6.0);
                 let unit = self.drawing.editor.doc.units().text_size_unit();
-                if let Some(edit) = sheet_note_rows(ui, &[*style], &draft, unit) {
-                    edit(style);
+                if let SheetAnnotation::Note { text: was, .. } = &original
+                    && was != text
+                {
+                    // (What is bold goes on being, as the words round it change.)
+                    let caret = egui::TextEdit::load_state(ui.ctx(), field.id)
+                        .and_then(|state| state.cursor.char_range())
+                        .map(|r| r.primary.index.0);
+                    let runs = &style.runs;
+                    style.runs = drift_core::note_runs::followed_runs(runs, was, text, caret);
+                }
+                let all = [style.clone()];
+                let font = self.note_font_row(ui, &all);
+                if let Some(edit) = sheet_note_rows(ui, &all, &draft, unit).or(font) {
+                    (edit.set)(style);
+                    typing |= edit.typed.is_some();
                 }
                 // Where its text's middle is, typed: from the drawing area's lower left (as
                 // a view's X and Y are its frame's middle).
                 if let Some(area) = area {
                     let tip = "The middle of its text, from the lower left corner of the \
                                sheet's drawing area";
-                    egui::Grid::new("sheet-note-place")
-                        .num_columns(2)
-                        .spacing([10.0, 6.0])
-                        .show(ui, |ui| {
-                            for (label, k) in [("X", 0), ("Y", 1)] {
-                                ui.label(label);
-                                typing |= crate::app::sheets_ui::paper_place(
-                                    ui,
-                                    90.0,
-                                    &mut at[k],
-                                    area.min[k],
-                                    imperial,
-                                    tip,
-                                );
-                                ui.end_row();
-                            }
+                    for (label, k) in [("X", 0), ("Y", 1)] {
+                        theme::row(ui, label, |ui| {
+                            let w = ui.available_width();
+                            typing |= crate::app::sheets_ui::paper_place(
+                                ui,
+                                w,
+                                &mut at[k],
+                                area.min[k],
+                                imperial,
+                                tip,
+                            );
                         });
+                    }
                 }
                 theme::section(ui, "Leaders");
                 // Every leader's end at once, with more than one to set.
@@ -1680,7 +1733,7 @@ impl DriftApp {
                         own: &[*look],
                         styles: styles.clone(),
                         for_notes: Some(true),
-                        notes: &[Some(*style)],
+                        notes: &[Some(style.clone())],
                         of_style: false,
                         text_height: false,
                         arrows: false,
@@ -1711,13 +1764,16 @@ impl DriftApp {
                     let radius = matches!(measure, drift_core::Constraint::Radius { .. });
                     // (A sheet dimension keeps no number of its own: it reads what it
                     // measures.)
-                    ui.horizontal(|ui| {
-                        ui.label("Shows");
-                        if ui.selectable_label(radius, "Radius").clicked() && !radius {
-                            *measure = drift_core::Constraint::Radius { curve, value };
-                        }
-                        if ui.selectable_label(!radius, "Diameter").clicked() && radius {
-                            *measure = drift_core::Constraint::Diameter { curve, value };
+                    theme::row(ui, "Shows", |ui| {
+                        let options = [(true, "Radius"), (false, "Diameter")];
+                        match theme::segmented(ui, radius, &options) {
+                            Some(true) if !radius => {
+                                *measure = drift_core::Constraint::Radius { curve, value };
+                            }
+                            Some(false) if radius => {
+                                *measure = drift_core::Constraint::Diameter { curve, value };
+                            }
+                            _ => {}
                         }
                     });
                     ui.add_space(6.0);
@@ -1747,27 +1803,23 @@ impl DriftApp {
                     .weak(),
                 );
                 ui.add_space(6.0);
-                egui::Grid::new("sheet-dim-text")
-                    .num_columns(2)
-                    .spacing([10.0, 6.0])
-                    .show(ui, |ui| {
-                        for (name, field, hint) in [
-                            ("Prefix", &mut note.prefix, "4×"),
-                            ("Suffix", &mut note.suffix, "TYP"),
-                            ("Below", &mut note.below, "TO FACE OF STUD"),
-                            ("Text", &mut note.text, "instead of the value"),
-                        ] {
-                            ui.label(name);
-                            typing |= crate::theme::field(
-                                ui,
-                                egui::TextEdit::singleline(field)
-                                    .hint_text(hint)
-                                    .desired_width(150.0),
-                            )
-                            .changed();
-                            ui.end_row();
-                        }
+                for (name, field, hint) in [
+                    ("Prefix", &mut note.prefix, "4×"),
+                    ("Suffix", &mut note.suffix, "TYP"),
+                    ("Over line", &mut note.above, "CLEAR OPENING"),
+                    ("Under line", &mut note.below, "TO FACE OF STUD"),
+                    ("Text", &mut note.text, "instead of the value"),
+                ] {
+                    theme::row(ui, name, |ui| {
+                        typing |= crate::theme::row_field(
+                            ui,
+                            egui::TextEdit::singleline(field)
+                                .hint_text(hint)
+                                .desired_width(ui.available_width()),
+                        )
+                        .changed();
                     });
+                }
                 let units = self.drawing.editor.doc.units();
                 let angle = matches!(measure, drift_core::Constraint::Angle { .. });
                 // (Its sizes and fit are typed as its text is: one undo step for a run.)

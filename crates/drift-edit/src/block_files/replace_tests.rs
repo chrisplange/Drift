@@ -1,7 +1,7 @@
 //! A block replaced from a file (#872).
 
 use super::*;
-use drift_core::{BlockRef, BlockSpot, Constraint, InstanceId, Kind, SheetAnnotation};
+use drift_core::{BlockRef, BlockSpot, Bounds, Constraint, InstanceId, Kind, SheetAnnotation};
 
 /// Two copies of the block of `table()`'s drawing besides its first: one of type "Long",
 /// turned, scaled and on another layer; one mirrored, as drawn.
@@ -1003,6 +1003,9 @@ fn the_likelier_place_is_offered_first() {
     let old = plate([0.0, 0.0, 600.0, 400.0], &[]);
     let new = plate([50_000.0, 30_000.0, 700.0, 500.0], &[]);
     assert_eq!(first(&old, &new), (Placing::ByShape, 0, 0));
+    // Nor where they only touch.
+    let new = plate([-700.0, -500.0, 700.0, 500.0], &[]);
+    assert_eq!(first(&old, &new), (Placing::ByShape, 0, 0));
 }
 
 /// A block that is only a symbol on a sheet is asked about as a copy is; one nothing shows
@@ -1034,4 +1037,29 @@ fn symbols_are_asked_about_and_unused_blocks_are_not() {
     let shown = plan(&ed);
     assert_eq!((shown.copies, shown.symbols), (0, 1));
     assert!(shown.choice.is_some());
+}
+
+/// Boxes overlap where they share an area, or, one of them flat, a length.
+#[test]
+fn boxes_that_only_touch_do_not_overlap() {
+    let b = |x0, y0, x1, y1| Bounds {
+        min: v(x0, y0),
+        max: v(x1, y1),
+    };
+    let old = b(0.0, 0.0, 600.0, 400.0);
+    for (new, is) in [
+        (b(-100.0, -50.0, 10.0, 10.0), true),
+        (b(-700.0, -500.0, 0.0, 0.0), false),
+        (b(600.0, 0.0, 1200.0, 400.0), false),
+        (b(700.0, 0.0, 1200.0, 400.0), false),
+        (b(-100.0, 200.0, 700.0, 200.0), true),
+        (b(700.0, 200.0, 900.0, 200.0), false),
+    ] {
+        assert_eq!(replace::overlap(&old, &new), is, "{new:?}");
+        assert_eq!(replace::overlap(&new, &old), is, "{new:?}");
+    }
+    // A lone line made longer at both ends, and one that goes on from its end.
+    let line = b(-300.0, 0.0, 300.0, 0.0);
+    assert!(replace::overlap(&line, &b(-400.0, 0.0, 400.0, 0.0)));
+    assert!(!replace::overlap(&line, &b(300.0, 0.0, 900.0, 0.0)));
 }

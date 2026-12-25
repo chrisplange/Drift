@@ -453,6 +453,13 @@ fn a_block_is_replaced_from_a_file() {
     picked_version(&mut h, &plain);
     assert!(h.state().replace_block.is_some());
     assert!(h.query_by_label("This is lost:").is_some());
+    // A file handed over by the system waits until it is answered.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let queue = std::sync::Mutex::new(vec!["other.drift".into()]);
+        h.state_mut().open_waiting(&queue);
+        assert_eq!(queue.lock().unwrap().len(), 1);
+    }
     save_png("drift_ui_replace_block.png", &mut h);
     h.key_press(Key::Escape);
     h.run();

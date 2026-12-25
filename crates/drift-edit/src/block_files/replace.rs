@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use drift_core::{InstanceId, SheetAnnotation, VariableId};
+use drift_core::{Bounds, InstanceId, SheetAnnotation, VariableId};
 
 use super::*;
 use crate::parametric::{keep_to_limits, value_text};
@@ -279,6 +279,15 @@ fn same_extents(old: &Block, new: &Block) -> bool {
     a.min.distance(b.min) <= SAME && a.max.distance(b.max) <= SAME
 }
 
+/// Whether two boxes have more than an edge in common; one that is flat (a lone line's), more
+/// than an end.
+pub(super) fn overlap(a: &Bounds, b: &Bounds) -> bool {
+    let shared = a.max.min(b.max) - a.min.max(b.min);
+    let thin = a.size().min(b.size());
+    let along = |shared: f64, thin: f64| shared > SAME || thin <= SAME && shared >= -SAME;
+    along(shared.x, thin.x) && along(shared.y, thin.y)
+}
+
 /// How far `new`'s curves are to move for the copies to stay where they are, though the base
 /// point was moved in one of the two (Set base point, or the drawing's origin in a DWG).
 ///
@@ -350,7 +359,7 @@ fn placed(old: &Block, new: &Block, placing: Option<Placing>) -> (DVec2, Option<
     }
     // (Nor is a place no more curves speak for than for this one the likelier, unless by the
     // base point the new version is clear of where the old one was.)
-    let placing = placing.unwrap_or(if corner || there <= here && was.intersects(&is) {
+    let placing = placing.unwrap_or(if corner || there <= here && overlap(&was, &is) {
         Placing::ByBasePoint
     } else {
         Placing::ByShape

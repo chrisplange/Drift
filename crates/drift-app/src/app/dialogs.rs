@@ -177,6 +177,7 @@ impl DriftApp {
             "pdf_placement",
             "save_block",
             "insert_block",
+            "replace_block",
         ]
         .iter()
         .any(|id| self.window_open(id))

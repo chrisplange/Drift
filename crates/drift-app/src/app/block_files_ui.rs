@@ -2,7 +2,7 @@
 //! from file… (#872), and the built-in library written to a folder. What is in the files is `drift_edit::block_files`.
 
 use drift_core::BlockId;
-use drift_edit::block_files::{self, BlockFile, BlockReplacement};
+use drift_edit::block_files::{self, BlockFile, BlockReplacement, Placing};
 
 use super::blocks_ui::{Tile, tile_rows};
 use crate::output::CadFormat;
@@ -144,6 +144,38 @@ fn placed_as_is(copies: usize) -> String {
     }
 }
 
+/// Ask where a block's new version goes, with how much of it lies on the old one either way.
+fn placing_choice(
+    ui: &mut egui::Ui,
+    choice: block_files::PlacingChoice,
+    placing: &mut Option<Placing>,
+) {
+    ui.label(
+        "The base point may have been moved, and Drift can't tell for sure where the old \
+         version lies in the new one. Put it:",
+    );
+    ui.add_space(4.0);
+    let mut chosen = choice.placing;
+    for (to, label, n) in [
+        (
+            Placing::ByBasePoint,
+            "At the file's base point",
+            choice.by_base_point,
+        ),
+        (Placing::ByShape, "On the old shape", choice.by_shape),
+    ] {
+        theme::radio_value(ui, &mut chosen, to, label);
+        ui.indent(label, |ui| {
+            let of = choice.curves;
+            let said = format!("{n} of its {of} curves lie where the old version has one");
+            ui.label(egui::RichText::new(said).small().weak());
+        });
+    }
+    if chosen != choice.placing {
+        *placing = Some(chosen);
+    }
+}
+
 /// The blocks of a file called `name`, a bug in reading it being an error like any other.
 pub(crate) fn read_blocks(
     name: &str,
@@ -162,6 +194,8 @@ pub(crate) struct ReplaceBlock {
     file: BlockFile,
     /// Which of its blocks.
     which: usize,
+    /// Where it goes, once chosen.
+    placing: Option<Placing>,
     plan: Result<BlockReplacement, String>,
     /// What the plan was worked out on: the drawing, its revision, and whether a block was
     /// open for editing.
@@ -205,13 +239,14 @@ impl DriftApp {
             name: name.to_owned(),
             file,
             which,
+            placing: None,
             plan: Err(String::new()),
             of: self.plan_state(),
         };
         ask.plan = self.plan_block_version(&ask);
         if ask.file.blocks.len() == 1 {
             let plan = ask.plan.clone()?;
-            if plan.lost.is_empty() && !plan.may_move {
+            if plan.lost.is_empty() && plan.choice.is_none() {
                 return self.replace_block_with(&plan, name, now);
             }
         }
@@ -227,7 +262,10 @@ impl DriftApp {
     fn plan_block_version(&self, ask: &ReplaceBlock) -> Result<BlockReplacement, String> {
         let block = ask.file.blocks.get(ask.which);
         let block = block.ok_or("it has no such block")?;
-        crate::app::import_ui::reading(|| self.drawing.editor.plan_block_replacement(ask.id, block))
+        crate::app::import_ui::reading(|| {
+            let ed = &self.drawing.editor;
+            ed.plan_block_replacement(ask.id, block, ask.placing)
+        })
     }
 
     fn replace_block_with(
@@ -242,7 +280,7 @@ impl DriftApp {
         let said = if changed {
             format!(
                 "\u{201c}{name}\u{201d} is now as in {file}: {}",
-                if plan.may_move {
+                if plan.choice.is_some() {
                     placed_as_is(plan.copies)
                 } else {
                     in_place(plan.copies)
@@ -277,6 +315,7 @@ impl DriftApp {
         }
         let dark = ctx.global_style().visuals.dark_mode;
         let (mut close, mut go, mut which) = (false, false, ask.which);
+        let mut placing = ask.placing;
         theme::dialog(ctx, "Replace block")
             .id(egui::Id::new("replace_block"))
             .show(ctx, |ui| {
@@ -306,12 +345,8 @@ impl DriftApp {
                 ui.add_space(6.0);
                 match &ask.plan {
                     Ok(plan) => {
-                        if plan.may_move {
-                            ui.label(
-                                "Drift can't tell where the old version lies in this one: its \
-                                 base point may have been moved. Its copies may show it in \
-                                 another place.",
-                            );
+                        if let Some(choice) = plan.choice {
+                            placing_choice(ui, choice, &mut placing);
                         } else {
                             ui.label(format!("{}.", in_place(plan.copies)));
                         }
@@ -337,7 +372,8 @@ impl DriftApp {
                     );
                 }
                 theme::dialog_buttons(ui, |ui| {
-                    ui.add_enabled_ui(ask.plan.is_ok() && which == ask.which, |ui| {
+                    let settled = which == ask.which && placing == ask.placing;
+                    ui.add_enabled_ui(ask.plan.is_ok() && settled, |ui| {
                         if ui.add(theme::primary_button("Replace", dark)).clicked() {
                             go = true;
                         }
@@ -353,7 +389,9 @@ impl DriftApp {
                 self.set_status(format!("Could not use {}: {e}", ask.name), true, now);
             }
         } else if !close {
-            if which != ask.which {
+            if which != ask.which || placing != ask.placing {
+                // (Where one block goes says nothing of another.)
+                ask.placing = placing.filter(|_| which == ask.which);
                 ask.which = which;
                 ask.plan = self.plan_block_version(&ask);
                 ctx.request_repaint();

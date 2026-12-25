@@ -14,6 +14,27 @@ use drift_core::{InstanceId, SheetAnnotation, VariableId};
 use super::*;
 use crate::parametric::{keep_to_limits, value_text};
 
+/// Where a new version of a block goes, when Drift can't tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placing {
+    /// Its base point is the copies' base point, as the file has it.
+    ByBasePoint,
+    /// Its curves lie on the old version's, as many as can.
+    ByShape,
+}
+
+/// The two places a new version could go, for the user to choose between.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacingChoice {
+    /// The one the plan is worked out for.
+    pub placing: Placing,
+    /// How many of its curves lie on the old version's by base point, and by shape, of how
+    /// many.
+    pub by_base_point: usize,
+    pub by_shape: usize,
+    pub curves: usize,
+}
+
 /// What putting a file's block in a block's place comes to: see
 /// [`Editor::plan_block_replacement`].
 #[derive(Clone, Debug)]
@@ -26,9 +47,9 @@ pub struct BlockReplacement {
     /// The drawing it was worked out on, as it then was.
     revision: u64,
     pub copies: usize,
-    /// Nothing says how the two versions lie on each other, as when its base point was moved
-    /// and its shape changed: the copies may show it in another place.
-    pub may_move: bool,
+    /// Nothing says for sure how the two versions lie on each other, as when the base point
+    /// was moved and the shape changed: it is for the user to say.
+    pub choice: Option<PlacingChoice>,
     /// What the drawing loses by it, in words.
     pub lost: Vec<String>,
 }
@@ -236,19 +257,18 @@ fn lies_on(a: &Shape, b: &Shape) -> bool {
     same_shape(a, b) || back.is_some_and(|back| same_shape(&back, b))
 }
 
-/// Whether the blocks' extents, `new`'s moved by `by`, have a side or the middle in common each
-/// way: a block that was only resized, or drawn again from the same corner, has.
-fn same_corner(old: &Block, new: &Block, by: DVec2) -> bool {
+/// Whether the blocks' extents have a side, or the middle, in common each way: a block that was
+/// only resized, or drawn again from the same corner, has.
+fn same_corner(old: &Block, new: &Block) -> bool {
     let (a, b) = (old.bounds(), new.bounds());
     if a.is_empty() || b.is_empty() {
         return true;
     }
-    let (lo, hi) = (b.min + by, b.max + by);
     let same = |x: f64, y: f64| (x - y).abs() <= SAME;
     let either = |a: [f64; 2], b: [f64; 2]| {
         same(a[0], b[0]) || same(a[1], b[1]) || same(a[0] + a[1], b[0] + b[1])
     };
-    either([a.min.x, a.max.x], [lo.x, hi.x]) && either([a.min.y, a.max.y], [lo.y, hi.y])
+    either([a.min.x, a.max.x], [b.min.x, b.max.x]) && either([a.min.y, a.max.y], [b.min.y, b.max.y])
 }
 
 /// Whether the blocks' extents are the same.
@@ -257,26 +277,25 @@ fn same_extents(old: &Block, new: &Block) -> bool {
     a.min.distance(b.min) <= SAME && a.max.distance(b.max) <= SAME
 }
 
-/// How far `new`'s curves are to move to lie on `old`'s, where the base point was moved in one
-/// of them (Set base point, or the drawing's origin in a DWG): most of the curves are the same
-/// but all as far off, and none says otherwise by being where it was. Else nothing: curves
-/// moved inside an outline that stays aren't the block moved. And whether that is sure: not
-/// when the two could as well lie on each other another way.
-fn off_by(old: &Block, new: &Block) -> (DVec2, bool) {
-    /// Curves each way is looked for by, the fewest that must agree in it (but for a block
-    /// that is all the same), and how many ways are counted in full.
+/// How far `new`'s curves are to move for the copies to stay where they are, though the base
+/// point was moved in one of the two (Set base point, or the drawing's origin in a DWG).
+///
+/// That is only known when all of the block is as it was, from another base point. Where
+/// nothing speaks for another place, the base point is where it was. Anything else is a guess,
+/// and a choice: `placing`, or the likelier one until it is made.
+fn placed(old: &Block, new: &Block, placing: Option<Placing>) -> (DVec2, Option<PlacingChoice>) {
+    /// Curves each way is looked for by, and how many ways are counted in full.
     const SAMPLE: usize = 64;
-    const FEWEST: usize = 3;
     const WAYS: usize = 8;
     let places = Places::of(old);
-    let lands = |to: DVec2| -> Vec<bool> {
+    let lands = |to: DVec2| {
         let new = new.items.iter();
-        new.map(|i| places.has(&i.shape, to)).collect()
+        new.filter(|i| places.has(&i.shape, to)).count()
     };
+    let all = new.items.len();
     let here = lands(DVec2::ZERO);
-    let still = here.iter().filter(|h| **h).count();
-    if still == here.len() {
-        return (DVec2::ZERO, true);
+    if here == all {
+        return (DVec2::ZERO, None);
     }
     // The ways to try: from corner to corner of the two, and those most curves of a sample
     // could have gone.
@@ -288,8 +307,12 @@ fn off_by(old: &Block, new: &Block) -> (DVec2, bool) {
         DVec2::new(was.max.x - is.max.x, was.min.y - is.min.y),
     ];
     let mut votes: BTreeMap<(i64, i64), (usize, DVec2)> = BTreeMap::new();
-    let every = new.items.len().div_ceil(SAMPLE).max(1);
-    for shape in new.items.iter().step_by(every).map(|i| &i.shape) {
+    for shape in new
+        .items
+        .iter()
+        .step_by(all.div_ceil(SAMPLE))
+        .map(|i| &i.shape)
+    {
         let (kind, b) = (shape_kind(shape), shape.bounds());
         let mut said = BTreeSet::new();
         for was in old.items.iter().filter(|i| shape_kind(&i.shape) == kind) {
@@ -302,45 +325,43 @@ fn off_by(old: &Block, new: &Block) -> (DVec2, bool) {
     let mut voted: Vec<(usize, DVec2)> = votes.into_values().collect();
     voted.sort_by_key(|w| std::cmp::Reverse(w.0));
     ways.extend(voted.into_iter().take(WAYS).map(|w| w.1));
-    ways.retain(|to| to.is_finite() && to.length() > 2.0 * SAME);
-
-    let mut most = 0;
+    // (Of those that do as well, the first: a corner on a corner.)
     let mut best: Option<(usize, DVec2)> = None;
-    let mut tied = false;
     for to in ways {
-        let there = lands(to);
-        let n = there.iter().filter(|t| **t).count();
-        most = most.max(n);
-        // (What is where it was must be there too, as in a grid moved by a step of it.)
-        if here.iter().zip(&there).any(|(here, there)| *here && !there) {
-            continue;
-        }
-        match best {
-            Some((_, b)) if b.distance(to) <= 2.0 * SAME => {}
-            Some((m, _)) if n < m => {}
-            Some((m, _)) if n == m => tied = true,
-            _ => (best, tied) = (Some((n, to)), false),
+        if to.is_finite() && to.length() > 2.0 * SAME {
+            let n = lands(to);
+            if best.is_none_or(|(most, _)| n > most) {
+                best = Some((n, to));
+            }
         }
     }
-    let all = new.items.len();
-    if let Some((n, to)) = best
-        && !tied
-        && n > still
-        && 2 * n >= all
-    {
-        // Their extents must say so too: not that the block was drawn again from the corner it
-        // had, its insides moved with its edge.
-        let whole = n == all && all == old.items.len();
-        let moved = n >= FEWEST && !same_corner(old, new, DVec2::ZERO) && same_corner(old, new, to);
-        if whole || moved {
-            return (to, true);
-        }
+    let Some((there, to)) = best else {
+        return (DVec2::ZERO, None);
+    };
+    if there == all && all == old.items.len() {
+        return (to, None);
     }
-    // It stays, surely when that is what most of what can be told says: a side in common by
-    // chance is nothing against many curves that agree on another place.
-    let corner = same_corner(old, new, DVec2::ZERO);
-    let sure = still > most || corner && (still == most || same_extents(old, new));
-    (DVec2::ZERO, sure)
+    // (A side in common by chance is nothing against many curves that agree elsewhere.)
+    let corner = same_corner(old, new);
+    if here > there || corner && (here == there || same_extents(old, new)) {
+        return (DVec2::ZERO, None);
+    }
+    let placing = placing.unwrap_or(if corner {
+        Placing::ByBasePoint
+    } else {
+        Placing::ByShape
+    });
+    let choice = PlacingChoice {
+        placing,
+        by_base_point: here,
+        by_shape: there,
+        curves: all,
+    };
+    let by = match placing {
+        Placing::ByBasePoint => DVec2::ZERO,
+        Placing::ByShape => to,
+    };
+    (by, Some(choice))
 }
 
 /// The variables of `old`'s sketch that `new`'s has under the same name and of the same kind.
@@ -479,11 +500,13 @@ impl BlockFile {
 
 impl Editor {
     /// Work out what putting `file` in the place of block `id` does, changing nothing. An
-    /// error says why it can't be.
+    /// error says why it can't be. `placing` is where the user has it go, if they were asked
+    /// ([`BlockReplacement::choice`]).
     pub fn plan_block_replacement(
         &self,
         id: BlockId,
         file: &FileBlock,
+        placing: Option<Placing>,
     ) -> Result<BlockReplacement, String> {
         if self.block_edit.is_some() {
             return Err("finish editing the block first".into());
@@ -493,7 +516,10 @@ impl Editor {
         let patterns = self.bring_patterns(&mut block, &file.patterns);
         block.name.clone_from(&old.name);
         block.profile = old.profile;
-        let (by, sure) = off_by(old, &block);
+        let (by, choice) = placed(old, &block, placing);
+        // (By shape, curves are looked for where they were: by a base point that may be
+        // another, only the same one in the same place is it.)
+        let sure = choice.is_none_or(|c| c.placing == Placing::ByShape);
         if by != DVec2::ZERO {
             crate::blocks::shift_block(&mut block, by);
         }
@@ -523,7 +549,7 @@ impl Editor {
             sets,
             revision: self.doc.revision(),
             copies: copies.len(),
-            may_move: !sure && !copies.is_empty(),
+            choice: choice.filter(|_| !copies.is_empty()),
             lost: Vec::new(),
         };
         if !self.doc.block_refs_in_use().is_empty() {

@@ -534,3 +534,70 @@ fn an_underlay_is_replaced_in_the_layers_panel() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Where Drift can't tell where a new version goes, the dialog has the user say (#872).
+#[test]
+fn where_a_new_version_goes_is_asked() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("placing");
+    // Three uprights; then with a fourth, from another base point.
+    let uprights = |xs: &[f64]| {
+        let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+        for x in xs {
+            text += &format!(
+                "0\nLINE\n8\n0\n10\n{x}\n20\n0\n11\n{x}\n21\n{}\n",
+                100.0 + x.abs()
+            );
+        }
+        text + "0\nENDSEC\n0\nEOF\n"
+    };
+    let old = uprights(&[10.0, 20.0, 40.0]);
+    let file = read_blocks("rail.dxf", old.as_bytes(), drift_core::Units::metric()).unwrap();
+    let ed = &mut h.state_mut().drawing.editor;
+    let (block, set) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    ed.place_copy(block, set, DVec2::ZERO, 0.0, false);
+    let copy = *ed.selected_instances.iter().next().unwrap();
+    let was = ed.instance_bounds(copy);
+    h.run();
+    // (Their heights are as they were: 110, 120 and 140.)
+    let mut newer = String::from("0\nSECTION\n2\nENTITIES\n");
+    for (x, top) in [
+        (510.0, 110.0),
+        (520.0, 120.0),
+        (540.0, 140.0),
+        (575.0, 90.0),
+    ] {
+        newer += &format!("0\nLINE\n8\n0\n10\n{x}\n20\n0\n11\n{x}\n21\n{top}\n");
+    }
+    newer += "0\nENDSEC\n0\nEOF\n";
+    let path = write(dir.join("rail-2.dxf"), newer.as_bytes());
+    let ctx = h.ctx.clone();
+    for (label, moved) in [
+        ("On the old shape", 0.0),
+        ("At the file's base point", 500.0),
+    ] {
+        h.state_mut().drawing.editor.selected_instances = [copy].into();
+        h.run();
+        h.state_mut().run_command(&ctx, Command::ReplaceBlock);
+        picked_version(&mut h, &path);
+        assert!(h.state().replace_block.is_some(), "asked");
+        assert!(
+            h.query_by_label("3 of its 4 curves lie where the old version has one")
+                .is_some()
+        );
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        save_png("drift_ui_replace_placing.png", &mut h);
+        h.get_by_label("Replace").click();
+        h.run_steps(3);
+        assert!(h.state().replace_block.is_none());
+        let now = h.state().drawing.editor.instance_bounds(copy);
+        assert!(
+            (now.min.x - was.min.x - moved).abs() < 1e-6,
+            "{label}: {now:?}"
+        );
+        h.state_mut().drawing.editor.undo();
+        h.run();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -654,7 +654,7 @@ pub fn library_files(units: Units) -> Vec<LibraryFile> {
 }
 
 mod replace;
-pub use replace::BlockReplacement;
+pub use replace::{BlockReplacement, Placing, PlacingChoice};
 
 #[cfg(test)]
 mod tests;

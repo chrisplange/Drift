@@ -78,7 +78,7 @@ fn every_copy_follows_where_it_is() {
 
     let which = file.version_of(ed.doc.block(block).unwrap());
     let plan = ed
-        .plan_block_replacement(block, &file.blocks[which])
+        .plan_block_replacement(block, &file.blocks[which], None)
         .unwrap();
     assert_eq!((plan.copies, plan.lost.clone()), (3, Vec::<String>::new()));
     assert_eq!(written(&ed), was, "worked out, nothing changes");
@@ -105,7 +105,7 @@ fn every_copy_follows_where_it_is() {
     assert!(near(size(&ed, copies[2]), v(600.0, 500.0)));
     // The same again changes nothing.
     let again = ed
-        .plan_block_replacement(block, &file.blocks[which])
+        .plan_block_replacement(block, &file.blocks[which], None)
         .unwrap();
     assert!(!ed.replace_block_from_file(&again).unwrap());
     assert_eq!(ed.history.recorded(), steps + 1);
@@ -124,7 +124,9 @@ fn what_the_new_version_lacks_is_said_first() {
         there.delete_type(id, long, None).unwrap();
         there.set_value_limit(id, w, Limit::Max, "800").unwrap();
     });
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert_eq!(plan.lost.len(), 2, "{:?}", plan.lost);
     assert!(plan.lost[0].contains("Long"), "{:?}", plan.lost);
     assert!(plan.lost[1].contains("Width"), "{:?}", plan.lost);
@@ -142,7 +144,9 @@ fn a_copy_of_a_lost_type_keeps_its_size() {
         let long = there.doc.block(id).unwrap().type_named("Long").unwrap();
         there.delete_type(id, long, None).unwrap();
     });
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert_eq!(plan.lost.len(), 1, "{:?}", plan.lost);
     ed.replace_block_from_file(&plan).unwrap();
     let set = ed.doc.instance(copies[1]).unwrap().set;
@@ -172,7 +176,7 @@ fn values_go_by_name() {
     assert!(there.variables().all(|(_, v)| v.name != "Width"));
     assert_eq!(var.kind, Kind::Length);
     other.block.sketch = Some(there.into());
-    let plan = ed.plan_block_replacement(block, &other).unwrap();
+    let plan = ed.plan_block_replacement(block, &other, None).unwrap();
     assert!(
         plan.lost.iter().any(|l| l.contains("Width")),
         "not taken for Height's: {:?}",
@@ -241,7 +245,9 @@ fn dimensions_on_a_copy_stay_or_are_said_to_go() {
 
     // Wider, its circle gone.
     let file = dxf(1500.0, None);
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
     ed.replace_block_from_file(&plan).unwrap();
     let measured = |ed: &Editor, k: usize| {
@@ -304,7 +310,7 @@ fn dimensions_on_a_sheet_are_said_to_go_too() {
     let on = |ed: &Editor| ed.doc.sheet(sheet).unwrap().annotations.len();
     assert_eq!(on(&ed), 1);
     let plan = ed
-        .plan_block_replacement(block, &dxf(1000.0, None).blocks[0])
+        .plan_block_replacement(block, &dxf(1000.0, None).blocks[0], None)
         .unwrap();
     assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
     ed.replace_block_from_file(&plan).unwrap();
@@ -318,7 +324,7 @@ fn dimensions_on_a_sheet_are_said_to_go_too() {
 fn a_plain_version_of_a_parametric_block() {
     let (mut ed, block, copies) = with_copies();
     let plan = ed
-        .plan_block_replacement(block, &dxf(1000.0, None).blocks[0])
+        .plan_block_replacement(block, &dxf(1000.0, None).blocks[0], None)
         .unwrap();
     let said = plan.lost.join("; ");
     for what in ["Long", "Width", "plain"] {
@@ -348,14 +354,19 @@ fn a_file_that_cannot_be_read_changes_nothing() {
     }
     // Nor does one worked out before something else changed, or while the block is open.
     let file = revised(&ed, block, |there, _| deeper(there, 500.0));
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     rectangle(&mut ed, DVec2::ZERO, 10.0, 10.0);
     assert!(ed.replace_block_from_file(&plan).is_err());
     ed.undo();
     assert_eq!(written(&ed), was);
     let copy = ed.doc.instances().next().unwrap().0;
     ed.edit_block(copy);
-    assert!(ed.plan_block_replacement(block, &file.blocks[0]).is_err());
+    assert!(
+        ed.plan_block_replacement(block, &file.blocks[0], None)
+            .is_err()
+    );
 }
 
 /// Of a file with several blocks, the newer version is the one of the block's name.
@@ -392,7 +403,9 @@ fn a_moved_base_point_moves_no_copy() {
         copies.iter().map(|c| ed.instance_bounds(*c)).collect()
     };
     let was = boxes(&ed);
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert!(ed.replace_block_from_file(&plan).unwrap());
     assert!(ed.doc.block(block).unwrap().type_named("Short").is_some());
     for (now, was) in boxes(&ed).iter().zip(&was) {
@@ -459,7 +472,9 @@ fn a_dimension_is_never_taken_to_another_curve() {
     let (mut ed, block, copy) = with_copy(&framed(&[shelf]));
     let dim = dimensioned(&mut ed, block, copy, shelf);
     let file = framed(&[[700.0, 850.0, 720.0, 900.0]]);
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
     ed.replace_block_from_file(&plan).unwrap();
     assert!(ed.doc.constraint(dim).is_none());
@@ -477,14 +492,17 @@ fn curves_moved_inside_a_block_move_no_copy() {
     let (mut ed, block, copy) = with_copy(&framed(&shelves(0.0)));
     let was = ed.instance_bounds(copy);
     let file = framed(&shelves(25.0));
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
-    assert!(!plan.may_move);
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
+    assert!(plan.choice.is_none());
     ed.replace_block_from_file(&plan).unwrap();
     assert_eq!(ed.instance_bounds(copy), was);
 }
 
 /// A base point moved by any step is found, a grid's own among them, and one on the edge
-/// between two ways of rounding it.
+/// between two ways of rounding it: without a question where that is all that changed, and as
+/// what is offered first where something else did.
 #[test]
 fn a_base_point_moved_by_any_step_is_found() {
     let bars: Vec<[f64; 4]> = (0..12)
@@ -498,31 +516,64 @@ fn a_base_point_moved_by_any_step_is_found() {
             let (mut ed, block, copy) = with_copy(&lines(of));
             ed.set_base_point(copy, by).unwrap();
             let was = ed.instance_bounds(copy);
-            // (Something else changed besides.)
             let mut newer = of.clone();
-            newer.push([10.0, 10.0, 30.0, 40.0]);
-            let plan = ed
-                .plan_block_replacement(block, &lines(&newer).blocks[0])
-                .unwrap();
-            assert!(!plan.may_move, "{k}");
-            ed.replace_block_from_file(&plan).unwrap();
-            let now = ed.instance_bounds(copy);
-            assert!(near(now.min, was.min) && near(now.max, was.max), "{k}");
+            for changed in [false, true] {
+                if changed {
+                    newer.push([10.0, 10.0, 30.0, 40.0]);
+                }
+                let plan = ed
+                    .plan_block_replacement(block, &lines(&newer).blocks[0], None)
+                    .unwrap();
+                let placing = plan.choice.map(|c| c.placing);
+                assert_eq!(placing, changed.then_some(Placing::ByShape), "{k}");
+                let did = ed.replace_block_from_file(&plan).unwrap();
+                let now = ed.instance_bounds(copy);
+                assert!(near(now.min, was.min) && near(now.max, was.max), "{k}");
+                if did {
+                    ed.undo();
+                }
+            }
         }
     }
 }
 
-/// Where nothing says how the two versions lie on each other, that is said first.
+/// Where nothing says for sure how the two versions lie on each other, the user does.
 #[test]
-fn a_copy_that_may_move_is_said_to() {
+fn a_new_version_goes_where_it_is_put() {
     let (mut ed, block, copies) = with_copies();
     let file = revised(&ed, block, |there, _| deeper(there, 500.0));
-    let sure = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
-    assert!(!sure.may_move);
-    let at = ed.doc.instance(copies[2]).unwrap().apply(v(300.0, 0.0));
-    ed.set_base_point(copies[2], at).unwrap();
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
-    assert!(plan.may_move);
+    let sure = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
+    assert!(sure.choice.is_none());
+    let copy = copies[2];
+    let at = ed.doc.instance(copy).unwrap().apply(v(300.0, 0.0));
+    ed.set_base_point(copy, at).unwrap();
+    let (was, text) = (ed.instance_bounds(copy), written(&ed));
+    // (The copy is mirrored: the block's left is its right.)
+    for (placing, moved) in [(Placing::ByShape, 0.0), (Placing::ByBasePoint, -300.0)] {
+        let plan = ed
+            .plan_block_replacement(block, &file.blocks[0], Some(placing))
+            .unwrap();
+        assert_eq!(plan.choice.unwrap().placing, placing);
+        ed.replace_block_from_file(&plan).unwrap();
+        let now = ed.instance_bounds(copy);
+        assert!(
+            near(now.min, was.min + v(moved, 0.0)),
+            "{placing:?}: {now:?} {was:?}"
+        );
+        assert!(near(now.max - now.min, v(600.0, 500.0)));
+        ed.undo();
+        assert_eq!(written(&ed), text);
+    }
+    // Without copies there is nothing to put anywhere.
+    ed.selection.clear();
+    ed.selected_instances = copies.into_iter().collect();
+    ed.delete_selection();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
+    assert!(plan.choice.is_none());
 }
 
 /// A block's own file, taken back, loses nothing, though its sets have other ids there: a
@@ -561,7 +612,9 @@ fn a_shown_curve_keeps_its_dimension() {
     let dim = ed.add_dimension(dim, None).unwrap();
 
     let file = through_a_file(&block_drawing(&ed.doc, block, AS_DRAWN).unwrap(), "Door");
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert_eq!(plan.lost, Vec::<String>::new());
     let _ = ed.replace_block_from_file(&plan).unwrap();
     assert!(ed.doc.constraint(dim).is_some());
@@ -596,7 +649,9 @@ fn values_worked_out_from_each_other_stay_together() {
     ed.set_copy_value(w, "Depth * 2").unwrap();
     assert!(near(size(&ed, copies[2]), v(600.0, 300.0)));
     let file = revised(&ed, block, |_, _| {});
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     // (The first copy's 900 is over the new limit, and the type "Long" is what it is.)
     ed.replace_block_from_file(&plan).unwrap();
     assert!(near(size(&ed, copies[2]), v(600.0, 300.0)));
@@ -616,7 +671,9 @@ fn a_line_drawn_the_other_way_keeps_its_dimension() {
     };
     let was = ends(&ed);
     let file = framed(&[[900.0, 300.0, 100.0, 300.0]]);
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert!(plan.lost.is_empty(), "{:?}", plan.lost);
     ed.replace_block_from_file(&plan).unwrap();
     assert_eq!(ends(&ed), was);
@@ -638,8 +695,10 @@ fn an_outline_that_stays_is_always_seen() {
             let (mut ed, block, copy) = with_copy(&lines(&[&inner(n, 0.0)[..], &FRAME].concat()));
             let was = ed.instance_bounds(copy);
             let file = lines(&[&inner(n, 25.0)[..], &frame].concat());
-            let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
-            assert!(!plan.may_move);
+            let plan = ed
+                .plan_block_replacement(block, &file.blocks[0], None)
+                .unwrap();
+            assert!(plan.choice.is_none());
             ed.replace_block_from_file(&plan).unwrap();
             assert_eq!(ed.instance_bounds(copy), was, "{n}");
         }
@@ -658,9 +717,9 @@ fn a_grid_moved_as_a_whole_stays_where_it_is() {
     let (mut ed, block, copy) = with_copy(&lines(&grid(0.0)));
     let was = ed.instance_bounds(copy);
     let plan = ed
-        .plan_block_replacement(block, &lines(&grid(3.3)).blocks[0])
+        .plan_block_replacement(block, &lines(&grid(3.3)).blocks[0], None)
         .unwrap();
-    assert!(!plan.may_move);
+    assert!(plan.choice.is_none());
     ed.replace_block_from_file(&plan).unwrap();
     let now = ed.instance_bounds(copy);
     assert!(near(now.min, was.min) && near(now.max, was.max));
@@ -690,8 +749,10 @@ fn a_chance_match_is_not_taken_for_the_curve() {
         .unwrap();
     let was = ed.instance_bounds(copy);
     let file = circles(&[[-300.0, 0.0, 50.0], [0.0, 0.0, 20.0]]);
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
-    assert!(plan.lost.is_empty() && !plan.may_move);
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
+    assert!(plan.lost.is_empty() && plan.choice.is_none());
     assert!(
         !ed.replace_block_from_file(&plan).unwrap(),
         "the same block"
@@ -699,17 +760,31 @@ fn a_chance_match_is_not_taken_for_the_curve() {
     assert!(near(ed.instance_bounds(copy).min, was.min));
     let r = drift_solver::measure(&ed.doc, ed.doc.constraint(dim).unwrap()).unwrap();
     assert!((r - 50.0).abs() < 1e-6, "{r}");
-    // One of them bigger too, and nothing says how the two lie: asked, and the dimension is
-    // no other circle's.
+    // One of them bigger too, and nothing says how the two lie. On the old shape, it is the
+    // circle it was; by the file's base point, the dimension is no other circle's.
     let file = circles(&[[-300.0, 0.0, 60.0], [0.0, 0.0, 20.0]]);
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
-    assert!(plan.may_move);
-    assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
+    let plan = |placing| {
+        ed.plan_block_replacement(block, &file.blocks[0], placing)
+            .unwrap()
+    };
+    let shape = plan(None);
+    let choice = shape.choice.unwrap();
+    assert_eq!(choice.placing, Placing::ByShape);
+    assert_eq!(
+        (choice.by_base_point, choice.by_shape, choice.curves),
+        (0, 1, 2)
+    );
+    assert!(shape.lost.is_empty(), "{:?}", shape.lost);
+    let base = plan(Some(Placing::ByBasePoint));
+    assert_eq!(base.choice.unwrap().placing, Placing::ByBasePoint);
+    assert_eq!(base.lost, ["1 dimension on curves it doesn't have"]);
     // A lone circle made bigger about its centre is that circle.
     let (mut ed, block, _) = with_copy(&circles(&[[0.0, 0.0, 50.0]]));
     let one = circles(&[[0.0, 0.0, 60.0]]);
-    let plan = ed.plan_block_replacement(block, &one.blocks[0]).unwrap();
-    assert!(!plan.may_move);
+    let plan = ed
+        .plan_block_replacement(block, &one.blocks[0], None)
+        .unwrap();
+    assert!(plan.choice.is_none());
     ed.replace_block_from_file(&plan).unwrap();
 }
 
@@ -732,9 +807,10 @@ fn a_rectangle_from_another_corner_is_asked_about() {
     };
     let (ed, block, _) = with_copy(&rect(0.0, 400.0));
     let may_move = |file: BlockFile| {
-        ed.plan_block_replacement(block, &file.blocks[0])
+        ed.plan_block_replacement(block, &file.blocks[0], None)
             .unwrap()
-            .may_move
+            .choice
+            .is_some()
     };
     assert!(!may_move(rect(0.0, 500.0)));
     assert!(may_move(rect(-500.0, 0.0)));
@@ -748,7 +824,9 @@ fn ids_from_a_dxf_are_not_lasting() {
     let dim = dimensioned(&mut ed, block, copy, shelf);
     let (there, other, _) = with_copy(&framed(&[[700.0, 850.0, 720.0, 900.0]]));
     let file = through_a_file(&block_drawing(&there.doc, other, AS_DRAWN).unwrap(), "plan");
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
     ed.replace_block_from_file(&plan).unwrap();
     assert!(ed.doc.constraint(dim).is_none());
@@ -785,7 +863,7 @@ fn a_copy_given_another_set_keeps_its_dimension() {
     let dim = Constraint::Radius { curve, value: 30.0 };
     let dim = ed.add_dimension(dim, None).unwrap();
     let plan = ed
-        .plan_block_replacement(block, &through_a_file(&plain, "Door").blocks[0])
+        .plan_block_replacement(block, &through_a_file(&plain, "Door").blocks[0], None)
         .unwrap();
     assert_eq!(plan.lost, ["Type \u{201c}Shown\u{201d}"]);
     ed.replace_block_from_file(&plan).unwrap();
@@ -822,7 +900,9 @@ fn holes(at: DVec2, across: usize, up: usize, step: f64) -> Vec<[f64; 3]> {
 /// first hole is from where the file has it.
 fn put(old: &BlockFile, new: &BlockFile) -> Option<DVec2> {
     let (mut ed, block, _) = with_copy(old);
-    let plan = ed.plan_block_replacement(block, &new.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &new.blocks[0], None)
+        .unwrap();
     ed.replace_block_from_file(&plan).unwrap();
     let hole = |b: &Block| {
         let at = |i: &BlockItem| match i.shape {
@@ -831,7 +911,7 @@ fn put(old: &BlockFile, new: &BlockFile) -> Option<DVec2> {
         };
         b.items.iter().find_map(at).unwrap()
     };
-    (!plan.may_move).then(|| hole(ed.doc.block(block).unwrap()) - hole(&new.blocks[0].block))
+    (plan.choice.is_none()).then(|| hole(ed.doc.block(block).unwrap()) - hole(&new.blocks[0].block))
 }
 
 /// A plate made bigger all round from the corner it is drawn from has all its holes further
@@ -884,9 +964,9 @@ fn two_ways_alike_are_asked_about() {
     // Four of a row of five: the first four, or the last.
     let (ed, block, _) = with_copy(&lines(&row(0.0, 5)));
     let plan = ed
-        .plan_block_replacement(block, &lines(&row(103.0, 4)).blocks[0])
+        .plan_block_replacement(block, &lines(&row(103.0, 4)).blocks[0], None)
         .unwrap();
-    assert!(plan.may_move);
+    assert!(plan.choice.is_some());
 }
 
 /// Of circles about one centre, none is taken for another.
@@ -900,6 +980,8 @@ fn a_dimension_does_not_go_to_a_circle_about_the_same_centre() {
     ed.add_dimension(Constraint::Radius { curve, value: 50.0 }, None)
         .unwrap();
     let file = circles(&[[0.0, 0.0, 30.0], [0.0, 0.0, 10.0], far]);
-    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
     assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
 }

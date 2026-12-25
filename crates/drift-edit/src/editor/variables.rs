@@ -224,9 +224,8 @@ impl Editor {
             return None;
         }
         let solved = solved.unwrap_or_else(|| {
-            let owners = self.wall_owners();
             (self.doc.entities_touched_in_transaction().into_iter())
-                .filter(|id| !owners.generated(*id))
+                .filter(|id| !self.is_made(*id))
                 .filter_map(|id| Some((id, self.doc.get(id)?.kind)))
                 .collect()
         });

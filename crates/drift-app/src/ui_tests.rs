@@ -111,6 +111,7 @@ mod preferences;
 mod quick_bar;
 /// Which relations show their symbols: Off, Picked only, All (#337).
 mod relations_shown;
+mod rooms;
 /// The Scale command from the rail: typed factors and the pointer.
 mod scale;
 /// Picking and moving: G with a midpoint, axis locks in a drag, hidden areas.
@@ -164,6 +165,8 @@ mod updates;
 /// A placed view's title, dragged and set up (#805).
 /// View templates and layer combinations (#805).
 mod view_templates;
+/// Single things hidden or restyled in one view (#805).
+mod view_things;
 mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
 mod walls;

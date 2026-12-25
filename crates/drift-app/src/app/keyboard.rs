@@ -257,6 +257,8 @@ impl DriftApp {
                 || self.drawing.editor.selected_annotation.take().is_some()
                 || self.drawing.view.view_set.take().is_some()
                 || self.drawing.picked_view.take().is_some()
+                || self.drawing.editor.repick_room.take().is_some()
+                || self.drawing.editor.selected_room.take().is_some()
             {
                 // First Esc just clears a picked relation, dimension, annotation or view.
             } else if !self.tool_cancel() {
@@ -300,6 +302,13 @@ impl DriftApp {
             return;
         }
         self.sheet_edit_keys(ctx);
+        // What the views hide, faded, as hidden dimensions and notes are in the model.
+        let id = "view.hidden_annotations";
+        if ctx.input(|i| crate::keymap::pressed_released(i, id).0) {
+            let toggle = Command::Toggle(crate::commands::ViewFlag::Hidden);
+            self.run_command(ctx, toggle);
+            return;
+        }
         // Shift+V calls out a detail of a view on the sheet.
         if ctx.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::V))
             && let Some(id) = self.current_sheet()
@@ -671,6 +680,8 @@ impl DriftApp {
             self.remove_leader(id, k);
             return;
         }
+        // (Only one that is all there is picked.)
+        self.drawing.editor.selected_room = self.picked_room();
         if self.drawing.editor.selection.is_empty()
             && self.drawing.selected_constraint.is_none()
             && let Some(view) = self.drawing.picked_view

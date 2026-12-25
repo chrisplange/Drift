@@ -86,9 +86,15 @@ impl Editor {
     /// nothing that goes into a group or block): everything but that edit's temporary
     /// geometry, as [`sketch_snap`](Self::sketch_snap) snaps. Those entities aren't drawn
     /// there, and finishing the edit deletes them along with whatever is tied to them.
+    /// (Nor what the view worked through leaves out: it isn't drawn there either.)
     pub fn in_pick_scope(&self, id: EntityId) -> bool {
         match self.on_sheet {
-            Some(_) => self.snap_scope().is_none_or(|s| !s.contains(&id)),
+            Some(_) => {
+                self.snap_scope().is_none_or(|s| !s.contains(&id))
+                    && !self
+                        .left_out_on_sheet()
+                        .is_some_and(|out| out.entity(&self.doc, id))
+            }
             None => self.in_scope(id),
         }
     }

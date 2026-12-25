@@ -52,6 +52,15 @@ pub(crate) struct AnnoDrag {
     pub chain: bool,
 }
 
+/// A pen for what is drawn over the page as it is on it: lines with a weight of their own as wide
+/// as the page has them at `zoom` (points to the mm).
+pub(crate) fn page_pen(painter: &egui::Painter, zoom: f32) -> crate::annotations::LinesPen<'_> {
+    crate::annotations::LinesPen {
+        inner: painter,
+        lines: crate::annotations::Lines::Page(zoom),
+    }
+}
+
 impl DriftApp {
     /// `by` (paper mm) for a chain dragged by one of its dimensions, snapped so that
     /// dimension's line comes level with a parallel dimension's that isn't of the chain;
@@ -98,7 +107,7 @@ impl DriftApp {
         drag: &AnnoDrag,
         line: [egui::Pos2; 2],
         text_at: egui::Pos2,
-        text: f32,
+        band: f32,
         pos: egui::Pos2,
         rect: egui::Rect,
     ) -> SheetAnnotation {
@@ -110,7 +119,7 @@ impl DriftApp {
         let SheetAnnotation::Dimension { spot, .. } = &mut to else {
             return to;
         };
-        if across.abs() <= crate::annotations::label_snap_band(text) {
+        if across.abs() <= band {
             // On the line, slid along it as far as the pointer went along it.
             let d = u * (pos - drag.from).dot(u);
             let by = DVec2::new(f64::from(d.x), -f64::from(d.y)) / zoom;
@@ -609,7 +618,7 @@ impl DriftApp {
                 })
                 .and_then(|d| match &d.shape {
                     crate::annotations::DimShape::Linear { d: line, .. } => {
-                        Some((*line, d.text_rect.center(), d.style.text))
+                        Some((*line, d.text_rect.center(), d.snap_band()))
                     }
                     _ => None,
                 })
@@ -925,6 +934,8 @@ impl DriftApp {
         if port.is_some() && !alt && self.tool.wants_snap() {
             let ed = &self.drawing.editor;
             let tool = &self.tool;
+            let view = port.as_ref().map(|(_, v)| v);
+            let out = view.map(|v| ed.left_out(&v.hidden_layers, &v.hidden_things));
             pointer.snap = ed.sketch_snap(
                 world,
                 SnapOptions {
@@ -932,7 +943,10 @@ impl DriftApp {
                     grid: None,
                     from: None,
                 },
-                |e| tool.snap_excludes(ed, e),
+                |e| {
+                    let gone = out.as_ref().is_some_and(|o| o.entity(&ed.doc, e));
+                    gone || tool.snap_excludes(ed, e)
+                },
             );
         }
         // Set for the tool's own handling only, so nothing made in the model is ever
@@ -1012,7 +1026,11 @@ impl DriftApp {
             if let Some(a) = sheet.annotations.get(&l.id) {
                 self.paint_tied_geometry(painter, rect, sheet, a, dark);
             }
-            l.paint(painter, state, &colors);
+            l.paint(
+                &page_pen(painter, self.drawing.view.preview.zoom),
+                state,
+                &colors,
+            );
         }
         // A dragged dimension snapped level with another: a guide between them.
         if let Some([a, b]) = self.drawing.view.sheet_dim_guide {
@@ -1098,7 +1116,12 @@ impl DriftApp {
                     Some(offset / n),
                     &own,
                 ) {
-                    space.paint_dimension(painter, &layout, AnnotationState::Preview, &colors);
+                    space.paint_dimension(
+                        &page_pen(painter, self.drawing.view.preview.zoom),
+                        &layout,
+                        AnnotationState::Preview,
+                        &colors,
+                    );
                 }
             }
         }
@@ -1288,7 +1311,7 @@ impl DriftApp {
 
     /// Write a changed annotation back: one undo step, or (typing) merged into the step the
     /// same annotation's typing began.
-    fn update_sheet_annotation(
+    pub(crate) fn update_sheet_annotation(
         &mut self,
         sheet: SheetId,
         id: SheetAnnotationId,
@@ -1326,6 +1349,8 @@ impl DriftApp {
             (SheetAnnotation::Table(_), _) => "Edit table",
             (SheetAnnotation::Cloud(_), _) => "Edit revision cloud",
         };
+        // (One that reads a room now is on the one it points into.)
+        let a = self.drawing.editor.seated_note(&a).unwrap_or(a);
         self.drawing.editor.doc.begin();
         if self
             .drawing
@@ -1754,7 +1779,8 @@ impl DriftApp {
                         for (name, field, hint) in [
                             ("Prefix", &mut note.prefix, "4×"),
                             ("Suffix", &mut note.suffix, "TYP"),
-                            ("Below", &mut note.below, "TO FACE OF STUD"),
+                            ("Over line", &mut note.above, "CLEAR OPENING"),
+                            ("Under line", &mut note.below, "TO FACE OF STUD"),
                             ("Text", &mut note.text, "instead of the value"),
                         ] {
                             ui.label(name);

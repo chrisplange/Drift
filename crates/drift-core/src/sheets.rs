@@ -616,6 +616,11 @@ pub struct View {
     /// How some layers look in this view on sheets, where that isn't as they do in the
     /// drawing. (One with nothing set isn't kept.)
     pub layer_looks: BTreeMap<LayerId, LayerLook>,
+    /// Things of the model left out of this view on sheets, one by one.
+    pub hidden_things: BTreeSet<crate::ViewThing>,
+    /// How single things look in this view on sheets, over what they have themselves (kept for
+    /// one that is hidden).
+    pub thing_looks: BTreeMap<crate::ViewThing, LayerLook>,
     /// Show fills and hatches in this view on sheets.
     pub fills: bool,
     /// Show the model's text (the Text tool's) in this view on sheets.
@@ -642,6 +647,8 @@ impl View {
             crop_visible: true,
             hidden_layers: BTreeSet::new(),
             layer_looks: BTreeMap::new(),
+            hidden_things: BTreeSet::new(),
+            thing_looks: BTreeMap::new(),
             fills: true,
             texts: true,
             opening_marks: false,
@@ -687,6 +694,8 @@ impl View {
         if self.is_round() && self.size.x != self.size.y {
             self.size = DVec2::splat(self.size.min_element());
         }
+        self.thing_looks
+            .retain(|t, look| t.takes_look() && !look.is_empty());
         if let Some(d) = &mut self.detail {
             d.bubble = d.bubble.filter(|l| (0.0..=BUBBLE_LEADER_MAX).contains(l));
             if !d.set.holds() {
@@ -917,6 +926,8 @@ pub struct PlacedView {
     pub hidden_layers: BTreeSet<LayerId>,
     /// How some layers look in it.
     pub layer_looks: BTreeMap<LayerId, LayerLook>,
+    pub hidden_things: BTreeSet<crate::ViewThing>,
+    pub thing_looks: BTreeMap<crate::ViewThing, LayerLook>,
     pub fills: bool,
     pub texts: bool,
     pub opening_marks: bool,
@@ -961,6 +972,8 @@ impl PlacedView {
             construction: view.construction,
             hidden_layers: view.hidden_layers.clone(),
             layer_looks: view.layer_looks.clone(),
+            hidden_things: view.hidden_things.clone(),
+            thing_looks: view.thing_looks.clone(),
             fills: view.fills,
             texts: view.texts,
             opening_marks: view.opening_marks,
@@ -1029,6 +1042,8 @@ impl PlacedView {
         view.hidden_layers.clone_from(&self.hidden_layers);
         view.layer_looks.clone_from(&self.layer_looks);
         view.layer_looks.retain(|_, look| !look.is_empty());
+        view.hidden_things.clone_from(&self.hidden_things);
+        view.thing_looks.clone_from(&self.thing_looks);
         view.fills = self.fills;
         view.texts = self.texts;
         view.opening_marks = self.opening_marks;

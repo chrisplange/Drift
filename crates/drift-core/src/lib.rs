@@ -31,6 +31,7 @@ pub mod openings;
 pub mod params;
 pub mod paths;
 pub mod polygon;
+pub mod rooms;
 pub mod rules;
 pub mod shape;
 pub mod shared;
@@ -44,6 +45,7 @@ pub mod tolerance;
 pub mod underlays;
 pub mod units;
 pub mod view_templates;
+pub mod view_things;
 pub mod walls;
 
 pub use affine::Affine2;
@@ -63,10 +65,10 @@ pub use document::{
 };
 pub use drafting::{
     Anchor, AngleFormat, Annotation, AnnotationId, AnnotationRef, Arm, ArrowStyle, Attach, DimNote,
-    DraftStyle, Fill, FillId, FillKind, FillStyle, GRID_SHIFT_MAX, Hatch, LabelSpot, LastShape,
-    Leader, LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS, MOST_DECIMALS, MarkSet, MarkStyle,
-    NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, SPOT_REACH, Shown, SlopeFormat, SpotKind,
-    SpotValue, Standard, StyleOverride, Tolerance,
+    DimTextAt, DraftStyle, ExtensionLines, Fill, FillId, FillKind, FillStyle, GRID_SHIFT_MAX,
+    Hatch, LabelSpot, LastShape, Leader, LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS,
+    MOST_DECIMALS, MarkSet, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, SPOT_REACH,
+    Shown, SlopeFormat, SpotKind, SpotValue, Standard, StyleOverride, Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
@@ -82,6 +84,7 @@ pub use openings::{
     Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, SizeSetId, Symbol, WallFace,
 };
 pub use paths::{Path, PathId};
+pub use rooms::{Room, RoomId};
 pub use rules::DrawingRules;
 pub use shape::{CanvasImage, DofState, Emphasis, FillMesh, LineKind, Shape, SketchItem};
 pub use shared::Shared;
@@ -104,6 +107,7 @@ pub use title_template::{
 pub use underlays::{RefPrim, Underlay, UnderlayId, UnderlayImage};
 pub use units::{Kind, LengthFormat, Quantity, TextSizeUnit, Units};
 pub use view_templates::{ViewTemplate, ViewTemplateError, ViewTemplateId};
+pub use view_things::{LeftOut, ThingLooks, ViewThing};
 pub use walls::{
     CornerKey, Dir, EndKey, FaceKey, Justify, LoopKey, Made, Owner, Owners, Part, PropertyDim,
     PropertyDimId, PropertyRef, Station, Turn, Wall, WallEnd, WallId,

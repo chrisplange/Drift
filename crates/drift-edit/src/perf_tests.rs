@@ -918,6 +918,109 @@ fn perf_document_clone() {
     assert_eq!(doc.clone(), doc);
 }
 
+/// The floor of [`wall_floor`] with a room in each of its 1,000, and then one of them bounded by
+/// drawn lines: a wall edit, which follows them all.
+#[test]
+#[ignore = "performance baseline: cargo test --release -- --ignored --nocapture"]
+fn perf_walls_with_rooms() {
+    for (rooms, lines) in [(false, false), (true, false), (true, true)] {
+        let (mut doc, grid) = wall_floor();
+        let middle = |i: usize| (i as f64 + 0.5) * 4000.0;
+        for (i, j) in (0..40).flat_map(|i| (0..25).map(move |j| (i, j))) {
+            if rooms {
+                doc.add_room(drift_core::Room {
+                    at: v(middle(i), middle(j)),
+                    lines: lines && (i, j) == (20, 12),
+                    ..Default::default()
+                });
+            }
+        }
+        drift_geom::walls::regenerate(&mut doc);
+        let mut ed = Editor::new(doc);
+        let node = grid[10][10];
+        let edit = time(12, |_| {
+            ed.doc.begin();
+            let at = ed.doc.point(node).unwrap();
+            ed.doc.set_point(node, at + v(1.0, 0.0)).unwrap();
+            ed.commit("Move");
+        });
+        let what = match (rooms, lines) {
+            (false, _) => "wall floor, a node moved: no rooms",
+            (true, false) => "wall floor, a node moved: 1,000 rooms",
+            (true, true) => "wall floor, a node moved: one by lines too",
+        };
+        report(what, edit);
+    }
+}
+
+/// Plans of plain lines, a tenth of the rooms named and a fifth of those not closed: opening
+/// one, an edit somewhere else in it, and one of a room's own lines.
+#[test]
+#[ignore = "performance baseline: cargo test --release -- --ignored --nocapture"]
+fn perf_walls_and_rooms_of_lines() {
+    for across in [50, 100] {
+        let mut doc = Document::new();
+        let mut sides = Vec::new();
+        for (i, j) in (0..across).flat_map(|i| (0..across).map(move |j| (i, j))) {
+            let at = v(f64::from(i) * 5000.0, f64::from(j) * 4000.0);
+            let p = [
+                v(0.0, 0.0),
+                v(4500.0, 0.0),
+                v(4500.0, 3500.0),
+                v(0.0, 3500.0),
+            ]
+            .map(|d| doc.add_point(at + d));
+            let k = i + j * across;
+            for side in 0..if k % 50 == 0 { 3 } else { 4 } {
+                sides.push(doc.add_line(p[side], p[(side + 1) % 4]).unwrap());
+            }
+            if k % 10 == 0 {
+                doc.add_room(drift_core::Room {
+                    at: at + v(2000.0, 2000.0),
+                    lines: true,
+                    ..Default::default()
+                });
+            }
+        }
+        println!("{} rooms among {} lines", doc.rooms().len(), sides.len());
+        let mut ed = Editor::default();
+        report("open it", time(1, |_| ed = Editor::new(doc.clone())));
+        for (what, line) in [("elsewhere", sides[100]), ("on a room", sides[0])] {
+            let point = ed.doc.get(line).unwrap().kind.points().next().unwrap();
+            let edit = time(8, |_| {
+                ed.doc.begin();
+                let at = ed.doc.point(point).unwrap();
+                ed.doc.set_point(point, at + v(1.0, 0.0)).unwrap();
+                ed.commit("Move");
+            });
+            report(&format!("  an edit {what}"), edit);
+        }
+        ed.doc
+            .rooms()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .for_each(|id| {
+                ed.doc.remove_room(id);
+            });
+        let point = ed
+            .doc
+            .get(sides[100])
+            .unwrap()
+            .kind
+            .points()
+            .next()
+            .unwrap();
+        let edit = time(8, |_| {
+            ed.doc.begin();
+            let at = ed.doc.point(point).unwrap();
+            ed.doc.set_point(point, at + v(1.0, 0.0)).unwrap();
+            ed.commit("Move");
+        });
+        report("  the same edit with no rooms", edit);
+    }
+}
+
 /// A floor of 40 × 25 rooms walled along a grid (about 2,000 wall segments in 67 runs, all
 /// one cluster: the worst case for re-chaining the outline), with 5,000 furniture lines
 /// inside, and the centreline points of the grid.

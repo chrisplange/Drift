@@ -563,6 +563,31 @@ mod tests {
         .unwrap()
     }
 
+    /// One copy's line hidden in a view is that line alone, and still it when the array is
+    /// remade with more copies.
+    #[test]
+    fn a_copy_hidden_in_a_view_stays_hidden_when_the_array_is_remade() {
+        use drift_core::ViewThing;
+        let mut doc = Document::new();
+        let id = row(&mut doc, 3.0, 20.0);
+        regenerate(&mut doc);
+        let made = |doc: &Document| doc.array(id).unwrap().made.curves.clone();
+        let (key, second) = made(&doc).into_iter().next().unwrap();
+        let thing = doc.thing_of(&doc.wall_owners(), second);
+        assert_eq!(thing, ViewThing::Curve(second));
+        assert!(doc.thing_exists(thing));
+        let hidden = [thing].into();
+        set_count(&mut doc, id, 5.0);
+        regenerate(&mut doc);
+        assert_eq!(made(&doc)[&key], second);
+        let out = doc.left_out_of(&BTreeSet::new(), &hidden);
+        let gone: Vec<_> = made(&doc)
+            .into_values()
+            .filter(|e| out.entity(&doc, *e))
+            .collect();
+        assert_eq!(gone, [second]);
+    }
+
     fn set_count(doc: &mut Document, id: ArrayId, n: f64) {
         let mut a = doc.array(id).unwrap().clone();
         let ArrayLayout::Linear {

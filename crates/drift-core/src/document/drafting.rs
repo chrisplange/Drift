@@ -338,9 +338,17 @@ impl Document {
             .map(|(r, v)| (*r, v))
     }
 
-    /// Whether a dimension or annotation is drawn in a view.
+    /// Whether a dimension or annotation is drawn in a view: it isn't one for other views
+    /// only, and the view doesn't hide it.
     pub fn in_view(&self, r: crate::AnnotationRef, view: ViewId) -> bool {
-        self.only_in.get(&r).is_none_or(|v| v.contains(&view))
+        self.only_in.get(&r).is_none_or(|v| v.contains(&view)) && !self.hidden_in(r, view)
+    }
+
+    /// Whether view `view` hides a dimension or annotation.
+    pub fn hidden_in(&self, r: crate::AnnotationRef, view: ViewId) -> bool {
+        let thing = crate::ViewThing::Mark(r);
+        self.view(view)
+            .is_some_and(|v| v.hidden_things.contains(&thing))
     }
 
     /// Draw a dimension or annotation in these views only (empty: in every view).

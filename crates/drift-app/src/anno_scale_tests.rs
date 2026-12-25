@@ -187,7 +187,9 @@ fn in_model(items: Vec<Recorded>, map: &ScreenMap, em_to_cap: f64) -> Vec<Drawn>
     items
         .into_iter()
         .map(|r| match r {
-            Recorded::Line(p, _) => Drawn::Points("line", p.into_iter().map(w).collect()),
+            Recorded::Line(p, _) | Recorded::Weighted(p, _) => {
+                Drawn::Points("line", p.into_iter().map(w).collect())
+            }
             Recorded::Polygon(p) => Drawn::Points("polygon", p.into_iter().map(w).collect()),
             Recorded::Mask(p) => Drawn::Points("mask", p.into_iter().map(w).collect()),
             Recorded::Band { outer, .. } => {

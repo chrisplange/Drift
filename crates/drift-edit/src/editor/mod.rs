@@ -473,6 +473,26 @@ pub struct Editor {
     /// centrelines is on); otherwise only a picked or hovered wall's do.
     pub show_centrelines: bool,
     /// Who owns which entity among the walls, by document revision.
+    /// The room that is picked (see [`Self::picked_room`]), and one whose area the next click
+    /// with the Room tool gives.
+    pub selected_room: Option<drift_core::RoomId>,
+    pub repick_room: Option<drift_core::RoomId>,
+    /// Whether the Room tool bounds new rooms by drawn lines too.
+    pub room_lines: bool,
+    /// What the walls enclose, by the drawing's geometry; the rooms' areas, by its revision;
+    /// and the rooms as the next edit finds them.
+    pub(crate) room_walls: Option<(u64, std::rc::Rc<drift_geom::rooms::RoomWalls>)>,
+    pub(crate) room_curves: Option<(u64, std::rc::Rc<drift_geom::rooms::RoomLines>)>,
+    pub(crate) room_searches: crate::rooms::Searches,
+    /// A block's curves are being put on the drawing, for it to be edited.
+    pub(crate) opening_block: bool,
+    pub(crate) room_shapes: Option<(
+        crate::rooms::RoomsKey,
+        std::rc::Rc<crate::rooms::RoomShapes>,
+    )>,
+    pub(crate) rooms_were: Option<crate::rooms::RoomsWere>,
+    /// What views leave out ([`Self::left_out`]), at a revision of the document.
+    pub(crate) left_out_cache: std::cell::RefCell<crate::view_things::LeftOutCache>,
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,
     /// The parts of every wall and opening, by document revision (see
     /// [`Editor::build_at`]).
@@ -526,6 +546,7 @@ impl Editor {
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
         editor.doc.commit("Load");
+        editor.note_rooms();
         let mut notices = Vec::new();
         if !cut.is_empty() {
             notices.push(cut.notice());

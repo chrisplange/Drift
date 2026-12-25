@@ -72,7 +72,7 @@ fn sheet_leader_spot(
     p: &Pointer,
 ) -> Option<(drift_core::Anchor, Shape, Option<drift_core::TagHost>)> {
     let view = ed.doc.view(on.viewport?.view)?;
-    ed.leader_spot(p, &view.hidden_layers)
+    ed.leader_spot(p, &ed.left_out(&view.hidden_layers, &view.hidden_things))
 }
 
 impl NoteTool {
@@ -95,7 +95,8 @@ impl NoteTool {
             && (self.sheet_targets.is_empty() || mods.shift || p.alt)
         {
             let to = if p.alt {
-                let hidden = ed.doc.view(viewport.view).map(|v| v.hidden_layers.clone());
+                let view = ed.doc.view(viewport.view);
+                let hidden = view.map(|v| ed.left_out(&v.hidden_layers, &v.hidden_things));
                 let fill = hidden.and_then(|h| ed.fill_seen_at(p.raw, &h));
                 let fill = fill.map(drift_core::TagHost::Fill);
                 Some((drift_core::Anchor::Free(p.raw), fill))
@@ -220,10 +221,19 @@ impl Tool for NoteTool {
 /// What a leader clicked at `p` points to: a point under the pointer, else the spot on the
 /// line or curve under it (whatever the automatic relations setting), else nothing.
 pub(crate) fn leader_target(ed: &Editor, p: &Pointer) -> Option<drift_core::Anchor> {
+    leader_target_seen(ed, p, None)
+}
+
+/// [`leader_target`], through a view that leaves out `out`.
+pub(crate) fn leader_target_seen(
+    ed: &Editor,
+    p: &Pointer,
+    out: Option<&drift_core::LeftOut>,
+) -> Option<drift_core::Anchor> {
     if let Some(point) = p.snapped_point() {
         return Some(drift_core::Anchor::Point(point));
     }
-    let curve = match picking::pick_target_with(ed, p, crate::editor::PickFilter::ALL)? {
+    let curve = match picking::pick_target_seen(ed, p, crate::editor::PickFilter::ALL, out)? {
         picking::Target::Entity(id) | picking::Target::Midpoint(id) => id,
     };
     if ed.doc.get(curve)?.kind.is_point() {

@@ -9,6 +9,7 @@ use drift_platform::FileType;
 
 use crate::agent::raster::{Ground, PngSize};
 use crate::agent::sketch::{Medium, SketchStyle, Tone};
+use crate::app::png_preview::{PngLook, PngPreview, PngPrompt};
 use crate::output::PdfPlacement;
 use crate::*;
 
@@ -37,104 +38,6 @@ pub(crate) const PNG_FILE: FileType = FileType {
     name: "PNG",
     extensions: &["png"],
 };
-/// The Export PNG dialog's pages (at 1 : 1, annotations for 1 : `n`): everything that
-/// prints and the selection, each `None` when there's nothing; and which it exports.
-pub(crate) struct PngPrompt {
-    pub whole: Option<Drawing>,
-    pub selection: Option<Drawing>,
-    pub n: f64,
-    pub whole_drawing: bool,
-    pub preview: Option<PngPreview>,
-}
-
-/// The picture Export PNG would make, small, and what it was drawn with (which page, how
-/// by hand, and how many pixels).
-pub(crate) struct PngPreview {
-    of: (bool, Ground, Option<SketchStyle>, u32),
-    texture: egui::TextureHandle,
-}
-
-impl PngPrompt {
-    /// Show what the picture will look like, drawn again whenever its look changes: more
-    /// coarsely while a slider is dragged, so it keeps up.
-    fn show_preview(
-        &mut self,
-        ui: &mut egui::Ui,
-        height: f32,
-        ground: Ground,
-        sketch: Option<SketchStyle>,
-    ) {
-        let size = egui::vec2(ui.available_width(), height);
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let dragging = ui.input(|i| i.pointer.any_down());
-        let sharp = ui.pixels_per_point().max(2.0);
-        let px = (size.x * if dragging { 1.0 } else { sharp }).round() as u32;
-        let of = (self.whole_drawing, ground, sketch, px);
-        let page = if self.whole_drawing {
-            self.whole.as_ref()
-        } else {
-            self.selection.as_ref()
-        };
-        // (A press that changes nothing leaves the sharp one up.)
-        let stale = self.preview.as_ref().is_none_or(|p| {
-            (p.of.0, p.of.1, p.of.2) != (of.0, of.1, of.2) || (!dragging && p.of.3 != px)
-        });
-        if stale && let Some(d) = page {
-            let k = f64::from(px) / f64::from(size.x);
-            let most = DVec2::new(f64::from(size.x), f64::from(size.y)) * k;
-            self.preview =
-                crate::agent::raster::preview(d, self.n, most, ground == Ground::WhiteInk, sketch)
-                    .ok()
-                    .map(|p| {
-                        let image = egui::ColorImage::from_rgba_premultiplied(
-                            [p.width() as usize, p.height() as usize],
-                            p.data(),
-                        );
-                        let texture = ui.ctx().load_texture(
-                            "png_preview",
-                            image,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        PngPreview { of, texture }
-                    });
-            if dragging {
-                ui.ctx().request_repaint();
-            }
-        }
-        let painter = ui.painter().with_clip_rect(rect);
-        // Clear shows as a check: light, or dark under white ink.
-        let (back, check) = match ground {
-            Ground::WhiteInk => (egui::Color32::from_gray(38), egui::Color32::from_gray(48)),
-            _ => (egui::Color32::WHITE, egui::Color32::from_gray(238)),
-        };
-        painter.rect_filled(rect, 4.0, back);
-        if ground != Ground::White {
-            let cell = 8.0;
-            let (nx, ny) = ((size.x / cell) as i32, (size.y / cell) as i32);
-            for (i, j) in (0..=ny).flat_map(|j| (0..=nx).map(move |i| (i, j))) {
-                if (i + j) % 2 == 0 {
-                    let at = rect.min + egui::vec2(i as f32, j as f32) * cell;
-                    painter.rect_filled(
-                        egui::Rect::from_min_size(at, egui::Vec2::splat(cell)),
-                        0.0,
-                        check,
-                    );
-                }
-            }
-        }
-        if let Some(p) = &self.preview {
-            let t = p.texture.size_vec2();
-            let fit = (rect.shrink(8.0).size() / t).min_elem();
-            painter.image(
-                p.texture.id(),
-                egui::Rect::from_center_size(rect.center(), t * fit),
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
-    }
-}
-
 /// How Export PNG sizes the picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PngMode {
@@ -1385,7 +1288,7 @@ impl DriftApp {
             whole,
             selection,
             n: self.drawing.editor.doc.draft_style().scale,
-            preview: None,
+            preview: PngPreview::default(),
         });
     }
 
@@ -1626,17 +1529,23 @@ impl DriftApp {
                 if theme::dialog_title(ui, title, true) {
                     close = true;
                 }
-                let sketch = self.png_sketch();
+                let animate = self.animates();
+                let look = PngLook {
+                    ground: self.png_ground,
+                    sketch: self.png_sketch(),
+                    pen_k: plan.map_or(1.0, |p| p.pen_k),
+                    exact: plan.filter(|p| !p.reduced).map(|_| self.png_size()),
+                };
                 if wide {
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui(egui::vec2(420.0, 440.0), |ui| {
-                            prompt.show_preview(ui, 440.0, self.png_ground, sketch);
+                            ui.vertical(|ui| prompt.show_preview(ui, 440.0, look, animate, &mut self.wheel));
                         });
                         ui.add_space(8.0);
                         ui.vertical(|ui| self.png_choices(ui, &mut prompt, plan));
                     });
                 } else {
-                    prompt.show_preview(ui, 200.0, self.png_ground, sketch);
+                    prompt.show_preview(ui, 228.0, look, animate, &mut self.wheel);
                     ui.add_space(6.0);
                     self.png_choices(ui, &mut prompt, plan);
                 }
@@ -3571,12 +3480,15 @@ impl DriftApp {
         if self.drawing.view.preview.zoom <= 0.0
             || response.double_clicked_by(PointerButton::Middle)
         {
+            // (Not when a sheet is first shown: there is nowhere for it to come from.)
+            self.ease_zoom();
             let fit =
                 ((rect.width() - 48.0) / size.x as f32).min((rect.height() - 48.0) / size.y as f32);
             self.drawing.view.preview.zoom = fit.max(0.05);
             self.drawing.view.preview.center = size * 0.5;
         }
         self.preview_wheel_pan(ui, response, rect);
+        self.step_zoom(ui.ctx(), true);
     }
 
     /// Zoom the paper at the pointer and pan it, with the wheel or a middle drag.
@@ -4816,6 +4728,12 @@ impl DriftApp {
     pub(crate) fn zoom_to_view(&mut self, view: ViewId) {
         // From inside a view on a sheet it is that sheet which is remembered, as it was
         // when the view was entered and as it is looked at now.
+        // (From a sheet it is another thing that shows, with nothing to ease from.)
+        if self.paper_shown() {
+            self.land_zoom();
+        } else {
+            self.ease_zoom();
+        }
         let entered = self.end_entered(crate::app::enter_view::End::ToModel);
         if let Some(v) = self.drawing.editor.doc.view(view) {
             if self.drawing.view.sheet_preview {

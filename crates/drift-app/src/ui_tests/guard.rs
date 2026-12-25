@@ -133,6 +133,7 @@ fn a_drift_file_whose_reader_panics_says_so_and_keeps_the_drawing() {
 
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Other.drift".into(),
+        time: None,
         path: None,
         contents: text.into_bytes(),
     });

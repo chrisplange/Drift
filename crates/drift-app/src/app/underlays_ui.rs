@@ -421,11 +421,12 @@ impl DriftApp {
             {
                 let n = self.drawing.editor.convert_underlay(id);
                 let now = ui.input(|i| i.time);
-                self.set_status(
-                    format!("Converted the underlay into {n} curves"),
-                    false,
-                    now,
-                );
+                let said = if n == 0 {
+                    "The underlay has no curves to convert".to_owned()
+                } else {
+                    format!("Converted the underlay into {n} curves")
+                };
+                self.set_status(said, false, now);
             }
         });
     }

@@ -134,10 +134,21 @@ fn matched(old: &Block, new: &Block, lasting: bool, sure: bool) -> Vec<Option<u3
     let free: Vec<usize> = (0..old.items.len()).filter(|o| !taken[*o]).collect();
     if sure && left.len() <= MOST && free.len() <= MOST {
         let like = |k: usize, o: usize| same_but_for_size(&old.items[o].shape, &new.items[k].shape);
+        // (Of several about one centre, none says which it was.)
+        let alone = |items: &[BlockItem], shape: &Shape| {
+            matches!(shape, Shape::Line { .. })
+                || items
+                    .iter()
+                    .filter(|i| same_but_for_size(&i.shape, shape))
+                    .count()
+                    == 1
+        };
         for k in &left {
             let mut of = free.iter().filter(|o| like(*k, **o));
             if let (Some(o), None) = (of.next(), of.next())
                 && left.iter().filter(|j| like(**j, *o)).count() == 1
+                && alone(&old.items, &old.items[*o].shape)
+                && alone(&new.items, &new.items[*k].shape)
             {
                 ids[*k] = Some(*o);
             }
@@ -225,18 +236,25 @@ fn lies_on(a: &Shape, b: &Shape) -> bool {
     same_shape(a, b) || back.is_some_and(|back| same_shape(&back, b))
 }
 
-/// Whether the blocks' extents have a side, or the middle, in common each way: a block that
-/// was only resized, or drawn again from the same corner, has.
-fn same_corner(old: &Block, new: &Block) -> bool {
+/// Whether the blocks' extents, `new`'s moved by `by`, have a side or the middle in common each
+/// way: a block that was only resized, or drawn again from the same corner, has.
+fn same_corner(old: &Block, new: &Block, by: DVec2) -> bool {
     let (a, b) = (old.bounds(), new.bounds());
     if a.is_empty() || b.is_empty() {
         return true;
     }
+    let (lo, hi) = (b.min + by, b.max + by);
     let same = |x: f64, y: f64| (x - y).abs() <= SAME;
     let either = |a: [f64; 2], b: [f64; 2]| {
         same(a[0], b[0]) || same(a[1], b[1]) || same(a[0] + a[1], b[0] + b[1])
     };
-    either([a.min.x, a.max.x], [b.min.x, b.max.x]) && either([a.min.y, a.max.y], [b.min.y, b.max.y])
+    either([a.min.x, a.max.x], [lo.x, hi.x]) && either([a.min.y, a.max.y], [lo.y, hi.y])
+}
+
+/// Whether the blocks' extents are the same.
+fn same_extents(old: &Block, new: &Block) -> bool {
+    let (a, b) = (old.bounds(), new.bounds());
+    a.min.distance(b.min) <= SAME && a.max.distance(b.max) <= SAME
 }
 
 /// How far `new`'s curves are to move to lie on `old`'s, where the base point was moved in one
@@ -305,17 +323,24 @@ fn off_by(old: &Block, new: &Block) -> (DVec2, bool) {
         }
     }
     let all = new.items.len();
-    match best {
-        Some((n, to))
-            if !tied
-                && n > still
-                && 2 * n >= all
-                && (n >= FEWEST || n == all && all == old.items.len()) =>
-        {
-            (to, true)
+    if let Some((n, to)) = best
+        && !tied
+        && n > still
+        && 2 * n >= all
+    {
+        // Their extents must say so too: not that the block was drawn again from the corner it
+        // had, its insides moved with its edge.
+        let whole = n == all && all == old.items.len();
+        let moved = n >= FEWEST && !same_corner(old, new, DVec2::ZERO) && same_corner(old, new, to);
+        if whole || moved {
+            return (to, true);
         }
-        _ => (DVec2::ZERO, still > most || same_corner(old, new)),
     }
+    // It stays, surely when that is what most of what can be told says: a side in common by
+    // chance is nothing against many curves that agree on another place.
+    let corner = same_corner(old, new, DVec2::ZERO);
+    let sure = still > most || corner && (still == most || same_extents(old, new));
+    (DVec2::ZERO, sure)
 }
 
 /// The variables of `old`'s sketch that `new`'s has under the same name and of the same kind.

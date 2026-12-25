@@ -794,3 +794,112 @@ fn a_copy_given_another_set_keeps_its_dimension() {
     assert_ne!(set(second), ty);
     assert!(ed.doc.constraint(dim).is_some());
 }
+
+/// A plate from (`x`, `y`), `w` by `h`, with circles in it.
+fn plate([x, y, w, h]: [f64; 4], holes: &[[f64; 3]]) -> BlockFile {
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    let p = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    for k in 0..4 {
+        let ((a, b), (c, d)) = (p[k], p[(k + 1) % 4]);
+        text += &format!("0\nLINE\n8\n0\n10\n{a}\n20\n{b}\n11\n{c}\n21\n{d}\n");
+    }
+    for [x, y, r] in holes {
+        text += &format!("0\nCIRCLE\n8\n0\n10\n{x}\n20\n{y}\n40\n{r}\n");
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    BlockFile::read("plate.dxf", text.as_bytes(), units(true)).unwrap()
+}
+
+/// `across` by `up` holes, `step` apart, the first at `at`, column by column.
+fn holes(at: DVec2, across: usize, up: usize, step: f64) -> Vec<[f64; 3]> {
+    (0..across * up)
+        .map(|k| at + v((k / up) as f64, (k % up) as f64) * step)
+        .map(|p| [p.x, p.y, 4.0])
+        .collect()
+}
+
+/// Where the new version puts the copy's base point, or `None` where Drift asks: how far its
+/// first hole is from where the file has it.
+fn put(old: &BlockFile, new: &BlockFile) -> Option<DVec2> {
+    let (mut ed, block, _) = with_copy(old);
+    let plan = ed.plan_block_replacement(block, &new.blocks[0]).unwrap();
+    ed.replace_block_from_file(&plan).unwrap();
+    let hole = |b: &Block| {
+        let at = |i: &BlockItem| match i.shape {
+            Shape::Circle { center, .. } => Some(center),
+            _ => None,
+        };
+        b.items.iter().find_map(at).unwrap()
+    };
+    (!plan.may_move).then(|| hole(ed.doc.block(block).unwrap()) - hole(&new.blocks[0].block))
+}
+
+/// A plate made bigger all round from the corner it is drawn from has all its holes further
+/// in, and hasn't moved: that is no moved base point, or at least it is asked about.
+#[test]
+fn a_wider_margin_is_not_a_moved_base_point() {
+    let old = plate([0.0, 0.0, 600.0, 400.0], &holes(v(50.0, 50.0), 8, 5, 60.0));
+    let new = plate([0.0, 0.0, 620.0, 420.0], &holes(v(60.0, 60.0), 8, 5, 60.0));
+    assert!(matches!(put(&old, &new), None | Some(DVec2::ZERO)));
+}
+
+/// An edge that lies on an old one by chance is nothing against forty holes elsewhere.
+#[test]
+fn a_chance_edge_does_not_outweigh_the_holes() {
+    let old = plate([0.0, 0.0, 600.0, 400.0], &holes(v(50.0, 50.0), 8, 5, 60.0));
+    let new = plate(
+        [-600.0, 0.0, 1200.0, 400.0],
+        &holes(v(-550.0, 50.0), 8, 5, 60.0),
+    );
+    assert_eq!(put(&old, &new), None);
+}
+
+/// A grid in a frame that grew all round, from a moved base point, is never put a hole or
+/// more off.
+#[test]
+fn a_grid_is_not_put_a_step_off() {
+    let base = v(137.0, 59.0);
+    for (across, up) in [(20, 36), (20, 48), (12, 12), (9, 31)] {
+        let (w, h) = (across as f64 * 20.0 + 20.0, up as f64 * 20.0 + 20.0);
+        let old = plate([0.0, 0.0, w, h], &holes(v(20.0, 20.0), across, up, 20.0));
+        let new = plate(
+            [-base.x - 7.0, -base.y - 7.0, w + 14.0, h + 14.0],
+            &holes(v(20.0, 20.0) - base, across, up, 20.0),
+        );
+        if let Some(by) = put(&old, &new) {
+            assert!(by.distance(base) < 1e-6, "{across} by {up}: {by}");
+        }
+    }
+}
+
+/// Curves that lie on the old ones as well one way as another are asked about.
+#[test]
+fn two_ways_alike_are_asked_about() {
+    let row = |at: f64, n: usize| -> Vec<[f64; 4]> {
+        (0..n)
+            .map(|k| at + k as f64 * 10.0)
+            .map(|x| [x, 0.0, x, 50.0])
+            .collect()
+    };
+    // Four of a row of five: the first four, or the last.
+    let (ed, block, _) = with_copy(&lines(&row(0.0, 5)));
+    let plan = ed
+        .plan_block_replacement(block, &lines(&row(103.0, 4)).blocks[0])
+        .unwrap();
+    assert!(plan.may_move);
+}
+
+/// Of circles about one centre, none is taken for another.
+#[test]
+fn a_dimension_does_not_go_to_a_circle_about_the_same_centre() {
+    let far = [300.0, 0.0, 20.0];
+    let (mut ed, block, copy) = with_copy(&circles(&[[0.0, 0.0, 50.0], [0.0, 0.0, 30.0], far]));
+    let b = ed.doc.block(block).unwrap();
+    let (curve, spot) = (b.curve_id(is_circle(b, 50.0)), BlockSpot::Curve);
+    let curve = ed.doc.block_ref(BlockRef { copy, curve, spot }).unwrap();
+    ed.add_dimension(Constraint::Radius { curve, value: 50.0 }, None)
+        .unwrap();
+    let file = circles(&[[0.0, 0.0, 30.0], [0.0, 0.0, 10.0], far]);
+    let plan = ed.plan_block_replacement(block, &file.blocks[0]).unwrap();
+    assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
+}

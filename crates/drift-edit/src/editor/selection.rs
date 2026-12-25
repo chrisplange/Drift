@@ -1011,7 +1011,13 @@ impl Editor {
     /// Points whose markers show when end points are only shown in use: those of hovered or
     /// picked curves, and hovered, picked or snapped-to points.
     pub fn touched_points(&self) -> BTreeSet<EntityId> {
-        let mut out = BTreeSet::new();
+        self.touched_points_in()
+    }
+
+    /// [`touched_points`](Self::touched_points) in the set the caller wants (see
+    /// [`hidden_handles_in`](Self::hidden_handles_in)).
+    pub(crate) fn touched_points_in<S: Default + Extend<EntityId>>(&self) -> S {
+        let mut out = S::default();
         let active = self
             .selection
             .iter()
@@ -1020,15 +1026,7 @@ impl Editor {
             .chain(self.snapped_point.iter());
         // (A centre being reached for, #259.)
         out.extend(self.reach_centre());
-        for &id in active {
-            if let Some(e) = self.doc.get(id) {
-                if e.kind.is_point() {
-                    out.insert(id);
-                } else {
-                    out.extend(e.kind.points());
-                }
-            }
-        }
+        out.extend(self.points_among(active.copied()));
         out
     }
 

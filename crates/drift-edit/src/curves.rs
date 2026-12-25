@@ -81,8 +81,14 @@ impl Editor {
 
     /// Handles not showing (they're neither drawn nor picked).
     pub fn hidden_handles(&self) -> BTreeSet<EntityId> {
+        self.hidden_handles_in()
+    }
+
+    /// [`hidden_handles`](Self::hidden_handles) in the set the caller wants: hashed to look
+    /// up every entity in, which also saves sorting them.
+    pub(crate) fn hidden_handles_in<S: FromIterator<EntityId> + Extend<EntityId>>(&self) -> S {
         let shown = self.curves_showing_handles();
-        let mut hidden: BTreeSet<EntityId> = self
+        let mut hidden: S = self
             .handle_owners()
             .iter()
             .filter(|(_, (curve, _))| !shown.contains(curve))
@@ -211,14 +217,39 @@ impl Editor {
     /// curvature (scaled so the longest is `reach` world units), and the line joining their
     /// tips. None with more than [`MAX_COMBED_CURVES`] Béziers picked.
     pub fn curvature_combs(&self, reach: f64, color: [u8; 3]) -> Vec<SketchItem> {
-        let curves: Vec<[DVec2; 4]> = self
-            .selection
+        self.curvature_combs_of(&self.combed_curves(), reach, color)
+    }
+
+    /// The picked Béziers, as many as it takes to tell there are too many to comb: what
+    /// [`curvature_combs`](Self::curvature_combs) draws. It depends only on what is picked
+    /// and the drawing's make-up, not on where anything is.
+    pub fn combed_curves(&self) -> Vec<EntityId> {
+        self.selection
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.doc
+                    .get(*id)
+                    .is_some_and(|e| matches!(e.kind, EntityKind::Bezier { .. }))
+            })
+            .take(MAX_COMBED_CURVES + 1)
+            .collect()
+    }
+
+    /// [`curvature_combs`](Self::curvature_combs) for `curves`
+    /// ([`combed_curves`](Self::combed_curves)).
+    pub fn curvature_combs_of(
+        &self,
+        curves: &[EntityId],
+        reach: f64,
+        color: [u8; 3],
+    ) -> Vec<SketchItem> {
+        let curves: Vec<[DVec2; 4]> = curves
             .iter()
             .filter_map(|id| match self.doc.shape(*id)? {
                 Shape::Bezier { p } => Some(p),
                 _ => None,
             })
-            .take(MAX_COMBED_CURVES + 1)
             .collect();
         if curves.is_empty() || curves.len() > MAX_COMBED_CURVES {
             return Vec::new();

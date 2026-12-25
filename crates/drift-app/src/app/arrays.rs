@@ -110,7 +110,7 @@ struct Preview {
 #[derive(PartialEq)]
 struct PreviewKey {
     steps: Steps,
-    ids: Vec<EntityId>,
+    ids: Rc<[EntityId]>,
     instances: Vec<InstanceId>,
     texts: Vec<TextId>,
     notes: Vec<AnnotationId>,
@@ -161,7 +161,7 @@ impl ArrayUi {
 }
 
 /// The picks an array copies: curves, block copies, and the texts and notes picked with them.
-type Picks = (Vec<EntityId>, Vec<InstanceId>, drift_edit::picks::Riders);
+type Picks = (Rc<[EntityId]>, Vec<InstanceId>, drift_edit::picks::Riders);
 
 /// The values an array's fields show, exactly (their text rounds): its own, and for what its
 /// layout doesn't say, what that comes to.
@@ -296,19 +296,14 @@ fn array_fields(
 }
 
 impl DriftApp {
-    fn array_picks(&self) -> Picks {
+    fn array_picks(&mut self) -> Picks {
+        let ids = self.drawing.pick_memo.curves(&self.drawing.editor);
         let ed = &self.drawing.editor;
         let instances = ed
             .selected_instances
             .iter()
             .copied()
             .filter(|i| ed.doc.instance(*i).is_some())
-            .collect();
-        let ids = ed
-            .selection
-            .iter()
-            .copied()
-            .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
             .collect();
         (ids, instances, ed.riders())
     }
@@ -439,7 +434,7 @@ impl DriftApp {
 
     /// Whether the preview is on the canvas now, with its picks still picked (so Enter
     /// applies it and Esc ends it).
-    pub(crate) fn array_previewing(&self, ctx: &egui::Context) -> bool {
+    pub(crate) fn array_previewing(&mut self, ctx: &egui::Context) -> bool {
         self.arrays
             .preview_items(ctx.cumulative_frame_nr())
             .is_some()

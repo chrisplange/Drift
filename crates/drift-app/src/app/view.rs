@@ -1237,6 +1237,7 @@ impl DriftApp {
                 view.fit_target = None;
                 view.camera.pan(-d);
             }
+            view.zoom.shift(d);
             if view.preview.zoom > 0.0 {
                 view.preview.center += DVec2::new(d.x, -d.y) / f64::from(view.preview.zoom);
             }
@@ -1275,6 +1276,7 @@ impl DriftApp {
 
         if !entered {
             if response.double_clicked_by(PointerButton::Middle) {
+                self.ease_zoom();
                 self.drawing.view.fit_target = Some(self.fit_bounds());
             }
             self.pan_and_zoom(ui, response, rect);
@@ -1282,6 +1284,7 @@ impl DriftApp {
                 self.drawing.view.camera.fit(bounds, view_size, FIT_MARGIN);
             }
             self.drawing.view.fitted = self.drawing.view.fit_target;
+            self.step_zoom(ui.ctx(), false);
         }
 
         let map = ScreenMap {
@@ -1461,11 +1464,10 @@ impl DriftApp {
             } else {
                 [0x9b, 0x3c, 0xc8]
             };
-            items.extend(
-                self.drawing
-                    .editor
-                    .curvature_combs(28.0 / self.drawing.view.camera.scale, comb),
-            );
+            let d = &mut self.drawing;
+            let curves = d.pick_memo.combed(&d.editor);
+            let reach = 28.0 / d.view.camera.scale;
+            items.extend(d.editor.curvature_combs_of(&curves, reach, comb));
         }
         let construction =
             self.drawing.editor.prefs.draw_construction && self.tool.kind().draws_curves();

@@ -1638,30 +1638,26 @@ impl DriftApp {
     /// Appearance controls for the selected curves (in the Properties tab; their layer is
     /// the Inspector's first row, `inspector_layer_row`).
     pub(crate) fn appearance_panel(&mut self, ui: &mut egui::Ui) {
-        let curves: Vec<EntityId> = self
-            .drawing
-            .editor
-            .selection
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.drawing
-                    .editor
-                    .doc
-                    .get(*id)
-                    .is_some_and(|e| !e.kind.is_point())
-            })
-            .collect();
+        let d = &mut self.drawing;
+        let curves = d.pick_memo.curves(&d.editor);
         if curves.is_empty() {
             return;
         }
+        let by_layer = d.pick_memo.by_layer(&d.editor);
         ui.add_space(2.0);
-        self.stroke_rows(ui, &curves, "selection");
+        self.stroke_rows(ui, &curves, by_layer, "selection");
     }
 
     /// Colour, weight and line type rows for `curves`' own
-    /// appearance, shown as the first's; `salt` keeps the combos' ids apart.
-    pub(crate) fn stroke_rows(&mut self, ui: &mut egui::Ui, curves: &[EntityId], salt: &str) {
+    /// appearance, shown as the first's (`by_layer`: their [`by_layer_follows`]); `salt`
+    /// keeps the combos' ids apart.
+    pub(crate) fn stroke_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        curves: &[EntityId],
+        by_layer: Option<Follows>,
+        salt: &str,
+    ) {
         let Some(first) = curves
             .first()
             .and_then(|id| self.drawing.editor.doc.get(*id))
@@ -1671,7 +1667,6 @@ impl DriftApp {
         };
         let dark = ui.visuals().dark_mode;
         let a = first.appearance;
-        let by_layer = by_layer_follows(&self.drawing.editor.doc, curves);
         crate::theme::row(ui, "Color", |ui| {
             ui.push_id((salt, "colour"), |ui| {
                 let width = ui.available_width();
@@ -1748,7 +1743,7 @@ fn paint_line_sample(
 
 /// What "By layer" shows as for `curves`: their layers' stroke (Ink too) when they all have
 /// the same one; unknown (`None`) when they differ.
-fn by_layer_follows(
+pub(crate) fn by_layer_follows(
     doc: &drift_core::Document,
     curves: &[EntityId],
 ) -> Option<crate::colour::Follows> {

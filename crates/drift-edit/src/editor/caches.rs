@@ -21,6 +21,7 @@ impl Editor {
         self.settle_areas();
         self.index = SceneIndex::default();
         self.solid_cache.take();
+        self.kept_picks = None;
         self.area_maps.take();
         self.underlay_cache = Default::default();
         true

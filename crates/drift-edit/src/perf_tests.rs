@@ -1776,14 +1776,12 @@ fn perf_items_and_copy_hover() {
     assert_eq!(ed.instance_at(v(1200.0, 1200.0), 1.0), None);
 
     println!(
-        "  budgets: items 3.3 ms, on 12 layers 4.5 ms, with 1,000 picked 4.2 ms (medians), \
+        "  budgets: items 3 ms, on 12 layers 4.5 ms, with 1,000 picked 4 ms (medians), \
          handles 0.3 ms, copy hover 0.5 ms"
     );
-    // The items budgets: p90 of 8 alternated rounds, 2026-10-30, main and branch alike; the
-    // item loop (25k entities, ~100 ns each) is its own task.
-    assert!(items.2 < 3.3, "sketch items {:.2} ms (median)", items.2);
+    assert!(items.2 < 3.0, "sketch items {:.2} ms (median)", items.2);
     assert!(
-        picked.2 < 4.2,
+        picked.2 < 4.0,
         "items with 1,000 picked {:.2} ms (median)",
         picked.2
     );
@@ -2647,6 +2645,62 @@ fn perf_move_everything_crossed_fills() {
         bytes as f64 / 1e6
     );
     write_digest(&mut ed);
+}
+
+/// The fills' shapes on each frame of a move that is no plain move of everything (#253): half
+/// of a sheet of area fills, all of it with a fill that has no area, and all of it
+/// (`DRIFT_CELLS` cells, 2,000 by default). What each moved point went by is looked up once.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_fills_through_partial_moves() {
+    let cells: usize = std::env::var("DRIFT_CELLS").map_or(2_000, |s| s.parse().unwrap());
+    println!();
+    for (label, all, bare) in [
+        ("fills, all moved (per frame)", true, false),
+        ("fills, all moved, one with no area", true, true),
+        ("fills, half moved", false, false),
+    ] {
+        let mut ed = Editor::new(Document::new());
+        ed.doc.begin();
+        drift_io::dxf::add_to_document(&mut ed.doc, &sheet_import_with(cells, 40, 0.5));
+        assert!(ed.commit_import("Import"));
+        ed.settle_areas();
+        if bare {
+            // On a line of its own, which bounds nothing.
+            ed.doc.begin();
+            let (a, b) = (
+                ed.doc.add_point(v(-500.0, -500.0)),
+                ed.doc.add_point(v(-400.0, -500.0)),
+            );
+            let line = ed.doc.add_line(a, b).unwrap();
+            let mut fill = ed.doc.fills().next().unwrap().1.clone();
+            (fill.boundary, fill.seed, fill.path) = (vec![line], v(-450.0, -490.0), None);
+            ed.doc.add_fill(fill);
+            ed.doc.commit("A fill with no area");
+            ed.sync();
+        }
+        let curves: Vec<EntityId> = (ed.doc.iter())
+            .filter(|(_, e)| !e.kind.is_point())
+            .map(|(id, _)| id)
+            .collect();
+        let moved = &curves[..if all { curves.len() } else { curves.len() / 2 }];
+        ed.fill_shapes();
+        ed.doc.begin();
+        let _ = ed.fill_shapes();
+        let mut frames = Vec::new();
+        for _ in 0..20 {
+            ed.doc.translate(moved.iter().copied(), v(1.0, 0.5));
+            ed.sync();
+            let t = Instant::now();
+            ed.fill_shapes();
+            frames.push(t.elapsed());
+        }
+        frames.sort_unstable();
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let mean = ms(frames.iter().sum()) / frames.len() as f64;
+        report(label, (mean, ms(frames[19]), ms(frames[10])));
+        ed.doc.rollback();
+    }
 }
 
 /// One offset of a long imported polyline (#597): an open zigzag of 10,000 lines and a

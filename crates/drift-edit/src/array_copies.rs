@@ -222,16 +222,23 @@ impl Editor {
     pub fn picked_copies(&self) -> Option<(ArrayId, BTreeSet<u32>)> {
         let id = self.open_array()?;
         let made = &self.doc.array(id)?.made;
-        // (Each place, and whether everything there is picked.)
-        let mut places: BTreeMap<u32, bool> = BTreeMap::new();
+        // (Each place: whether anything there is picked, and whether anything that can be
+        // isn't. What is hidden or locked can't.)
+        let mut places: BTreeMap<u32, (bool, bool)> = BTreeMap::new();
         for ((k, _), c) in &made.curves {
-            *places.entry(*k).or_insert(true) &= self.selection.contains(c);
+            let (any, missing) = places.entry(*k).or_default();
+            let picked = self.selection.contains(c);
+            *any |= picked;
+            *missing |= !picked && self.can_stay_picked(*c);
         }
         for ((k, _), i) in &made.blocks {
-            *places.entry(*k).or_insert(true) &= self.selected_instances.contains(i);
+            let (any, missing) = places.entry(*k).or_default();
+            let picked = self.selected_instances.contains(i);
+            *any |= picked;
+            *missing |= !picked;
         }
         let picked: BTreeSet<u32> = (places.into_iter())
-            .filter_map(|(k, all)| all.then_some(k))
+            .filter_map(|(k, (any, missing))| (any && !missing).then_some(k))
             .collect();
         (!picked.is_empty()).then_some((id, picked))
     }

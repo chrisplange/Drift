@@ -185,6 +185,8 @@ impl Editor {
                 id,
                 curves: self.selection.clone(),
                 blocks: self.selected_instances.clone(),
+                arrays: self.selected_arrays(),
+                open: self.open_array(),
             });
         }
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
@@ -256,8 +258,12 @@ impl Editor {
         let curves = s.curves.iter().copied().filter(there).collect();
         let copy = |i: &drift_core::InstanceId| self.doc.instance(*i).is_some();
         let blocks = s.blocks.iter().copied().filter(copy).collect();
+        let arrays = s.arrays.clone();
+        self.open_array = s.open;
         (self.selection, self.selected_instances) = (curves, blocks);
-        self.expand_arrays();
+        for id in arrays {
+            self.pick_array(id);
+        }
     }
 
     /// Finish a slider drag as one undo step.

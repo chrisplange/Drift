@@ -711,3 +711,109 @@ fn arrays_scale_by_their_handles() {
     assert!((spacing(&ed, id) - 80.0).abs() < 1e-6);
     assert!(up_to_date(&ed));
 }
+
+/// Stretched by a side handle with the Select tool, a row spreads as it showed: of lines with
+/// no size along it, and of holes, which stay round.
+#[test]
+fn a_row_stretched_by_its_side_spreads() {
+    let stretch = |ed: &mut Editor, side: i8, by: f64| {
+        let mut tool = ToolKind::Select.create();
+        // (Where the tool has the handle: a picking tolerance out from the box.)
+        let from = (ed.transform_box().expect("a box")).handle_at_side(side, 0, 0.5);
+        let mut to = from;
+        tool.handle(Input::DragStart(pointer(from), Modifiers::default()), ed);
+        for _ in 0..5 {
+            to.x += by / 5.0;
+            tool.handle(Input::Drag(pointer(to)), ed);
+        }
+        let shown = ed.doc.arrays().next().unwrap().0;
+        let shown = spacing(ed, shown);
+        tool.handle(Input::DragEnd(pointer(to), Modifiers::default()), ed);
+        shown
+    };
+    for side in [1, -1] {
+        for holes in [false, true] {
+            let mut ed = Editor::default();
+            let source = if holes {
+                vec![hole(&mut ed, v(0.0, 0.0)).0, hole(&mut ed, v(0.0, 40.0)).0]
+            } else {
+                ed.doc.begin();
+                let (a, b) = (v(0.0, 0.0), v(0.0, 40.0));
+                let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+                let line = ed.doc.add_line(a, b).unwrap();
+                ed.commit("Line");
+                vec![line]
+            };
+            let id = array(&mut ed, &source, row(3.0, 50.0));
+            ed.selection.extend(&source);
+            ed.sync();
+            let depth = ed.history.undo_depth();
+            let shown = stretch(&mut ed, side, 50.0 * f64::from(side));
+            assert!(shown > 60.0, "{side} {holes}: {shown}");
+            assert_eq!(ed.out.notice, None);
+            assert_eq!(ed.history.undo_depth(), depth + 1);
+            assert!((spacing(&ed, id) - shown).abs() < 1e-9);
+            assert!(up_to_date(&ed));
+        }
+    }
+}
+
+/// With a side of the source on a hidden layer, a copy is still picked by what shows, and
+/// left out or detached whole.
+#[test]
+fn a_copy_partly_hidden_is_picked_by_what_shows() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let layer = ed.add_layer("Hidden");
+    ed.doc.begin();
+    ed.doc.set_entity_layer(ids[2], layer).unwrap();
+    ed.commit("Layer");
+    let id = array(&mut ed, &ids, row(5.0, 50.0));
+    let mut l = ed.doc.layer(layer).unwrap().clone();
+    l.visible = false;
+    ed.update_layer(layer, l);
+    ed.selection = ed.array_pick_set(id);
+    ed.sync();
+    assert_eq!(ed.selection.len(), 12);
+    assert_eq!(ed.selected_arrays(), [id].into());
+    ed.open_array_at(id, 2);
+    ed.sync();
+    assert_eq!(picked(&ed), [2]);
+    one_step(&mut ed, |ed| ed.delete_selection());
+    assert_eq!(starts(&ed, id).len(), 3);
+    assert_eq!(lines(&ed), 16);
+    ed.open_array_at(id, 3);
+    ed.sync();
+    one_step(&mut ed, |ed| assert!(ed.detach_copies(id, &places(&[3]))));
+    assert_eq!((starts(&ed, id).len(), lines(&ed)), (2, 16));
+    assert!(up_to_date(&ed));
+}
+
+/// A slider that takes a picked copy away and brings it back picks that copy again, not its
+/// whole array, whatever else is picked.
+#[test]
+fn a_slider_picks_no_more_than_was_picked() {
+    let mut ed = Editor::default();
+    let n = ed.add_variable("N", "5", Kind::Number).unwrap();
+    let ids = square(&mut ed);
+    let (k, _) = hole(&mut ed, v(0.0, 90.0));
+    let mut layout = row(5.0, 50.0);
+    if let ArrayLayout::Linear {
+        sizing: Sizing::Spacing { count, .. },
+        ..
+    } = &mut layout
+    {
+        *count = ed.array_amount("N", Kind::Number).unwrap();
+    }
+    let id = array(&mut ed, &ids, layout);
+    ed.open_array_at(id, 4);
+    ed.selection.insert(k);
+    let picks = ed.selection.clone();
+    for to in [4.0, 3.0, 5.0] {
+        assert!(ed.scrub_variable(n, to));
+        ed.sync();
+    }
+    ed.end_scrub();
+    assert_eq!(ed.selection, picks);
+    assert_eq!((ed.open_array(), picked(&ed)), (Some(id), vec![4]));
+}

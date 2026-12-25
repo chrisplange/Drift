@@ -191,9 +191,11 @@ impl Editor {
         self.doc
             .arrays()
             .filter(|(id, a)| {
+                // (What is hidden or locked can't be picked, and doesn't say.)
+                let picked = |c: &EntityId| self.selection.contains(c);
                 self.open_array() != Some(*id)
-                    && !a.made.is_empty()
-                    && a.made.curves.values().all(|c| self.selection.contains(c))
+                    && (a.made.curves.values().any(picked) || !a.made.blocks.is_empty())
+                    && (a.made.curves.values()).all(|c| picked(c) || !self.can_stay_picked(*c))
                     && (a.made.blocks.values()).all(|i| self.selected_instances.contains(i))
             })
             .map(|(id, _)| id)
@@ -481,17 +483,44 @@ impl Editor {
         went
     }
 
-    /// Whether the source of `was` is where `to` takes it. (`offsets`: an offset's pieces
-    /// too, which keep their distance when what they are of is scaled.)
-    fn array_landed(&self, was: &MovingArray, offsets: bool, to: impl Fn(DVec2) -> DVec2) -> bool {
-        let near = |now: Option<DVec2>, at: DVec2| {
-            let at = to(at);
-            now.is_some_and(|p| p.distance(at) <= 1e-6 * at.abs().max_element().max(1.0))
-        };
-        (was.points.iter())
+    /// Whether the source of `was` is where `to` takes it.
+    fn array_landed(&self, was: &MovingArray, to: impl Fn(DVec2) -> DVec2) -> bool {
+        self.source_went(was, true, to)
+            .is_some_and(|by| by.length() <= 1e-6 * was.middle.abs().max_element().max(1.0))
+    }
+
+    /// How far the source of `was` is from where `to` takes it, if it is all as far. With
+    /// `offsets`, an offset's pieces too: they keep their distance when what they are of is
+    /// scaled.
+    fn source_went(
+        &self,
+        was: &MovingArray,
+        offsets: bool,
+        to: impl Fn(DVec2) -> DVec2,
+    ) -> Option<DVec2> {
+        let points = (was.points.iter())
             .filter(|(p, _)| offsets || self.offset_of(*p).is_none())
-            .all(|(p, at)| near(self.doc.point(*p).ok(), *at))
-            && (was.blocks.iter()).all(|(i, at)| near(self.doc.instance(*i).map(|i| i.at), *at))
+            .map(|(p, at)| (self.doc.point(*p).ok(), *at));
+        let blocks = (was.blocks.iter()).map(|(i, at)| (self.doc.instance(*i).map(|i| i.at), *at));
+        let mut by: Option<DVec2> = None;
+        for (now, at) in points.chain(blocks) {
+            let at = to(at);
+            let off = now? - at;
+            let near = 1e-6 * at.abs().max_element().max(1.0);
+            if by.get_or_insert(off).distance(off) > near {
+                return None;
+            }
+        }
+        Some(by.unwrap_or(DVec2::ZERO))
+    }
+
+    /// Whether any of these arrays, taken along whole, is laid out otherwise than it was.
+    pub(crate) fn laid_out_otherwise(&self, arrays: &[MovingArray]) -> bool {
+        (arrays.iter()).any(|was| {
+            self.doc
+                .array(was.id)
+                .is_some_and(|a| a.layout != was.layout)
+        })
     }
 
     /// Take the arrays of a move or turn in progress (`moving`, as they were when it began)
@@ -525,13 +554,15 @@ impl Editor {
                 ArrayMotion::Turn { pivot, degrees } => {
                     let rotor = drift_core::blocks::exact_rotor(degrees);
                     let turn = move |p: DVec2| pivot + rotor.rotate(p - pivot);
-                    self.array_landed(was, true, turn)
+                    self.array_landed(was, turn)
                         .then(|| Box::new(turn) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
                 ArrayMotion::Scale { anchor, scale, .. } => {
                     let to = move |p: DVec2| anchor + (p - anchor) * scale;
-                    self.array_landed(was, false, to)
-                        .then(|| Box::new(to) as Box<dyn Fn(DVec2) -> DVec2>)
+                    // (Round shapes keep their size in a stretch along one axis, and the
+                    // source is put back at the anchor as it is: its places still spread.)
+                    (self.source_went(was, false, to))
+                        .map(|by| Box::new(move |p| to(p) + by) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
             };
             if let Some(to) = to_center {
@@ -810,7 +841,7 @@ impl Editor {
     }
 
     /// Add an array's copies (as they are now) to the picks.
-    fn pick_array(&mut self, id: ArrayId) {
+    pub(crate) fn pick_array(&mut self, id: ArrayId) {
         if let Some(a) = self.doc.array(id) {
             self.selection.extend(a.made.curves.values());
             self.selected_instances.extend(a.made.blocks.values());

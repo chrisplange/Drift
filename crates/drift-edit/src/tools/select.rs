@@ -2597,7 +2597,9 @@ pub(super) fn end_scale(
             }
             // Dimensions held it all at its size: say so, and how to scale
             // them with it, rather than seem to do nothing.
-            if !dims && scale_held(ed, frame, was, scale) {
+            // (Not where an array's places spread, what is at them the size it was.)
+            let held = !dims && !ed.laid_out_otherwise(&arrays);
+            if held && scale_held(ed, frame, was, scale) {
                 ed.doc.rollback();
                 ed.out.notice = Some(
                     "Its size is held by a dimension: hold Alt while you scale \

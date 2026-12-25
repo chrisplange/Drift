@@ -511,7 +511,9 @@ impl DriftApp {
         let Some(a) = ed.doc.array(id) else {
             return false;
         };
-        if ed.selection.len() != a.made.curves.len()
+        // (Nothing else is picked. Of its own, what is hidden or locked isn't.)
+        let own = |c: &&EntityId| ed.selection.contains(c);
+        if ed.selection.len() != a.made.curves.values().filter(own).count()
             || ed.selected_instances.len() != a.made.blocks.len()
             || ed.picks_annotations()
         {
@@ -539,7 +541,10 @@ impl DriftApp {
             return false;
         };
         let of = |k: &u32| places.contains(k);
-        let curves = a.made.curves.keys().filter(|(k, _)| of(k)).count();
+        let own = |c: &EntityId| ed.selection.contains(c);
+        let curves = (a.made.curves.iter())
+            .filter(|((k, _), c)| of(k) && own(c))
+            .count();
         let blocks = a.made.blocks.keys().filter(|(k, _)| of(k)).count();
         if ed.selection.len() != curves
             || ed.selected_instances.len() != blocks

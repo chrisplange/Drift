@@ -178,6 +178,9 @@ struct Scrub {
     /// What was picked when it began: copies that come and go with the slider stay picked.
     curves: BTreeSet<EntityId>,
     blocks: BTreeSet<drift_core::InstanceId>,
+    /// The arrays picked whole, and the open one.
+    arrays: BTreeSet<drift_core::ArrayId>,
+    open: Option<drift_core::ArrayId>,
 }
 
 #[derive(Default)]

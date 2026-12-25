@@ -2349,7 +2349,7 @@ fn marked_plan() -> (
     let mut view = View::new("Detail A", crop, 10.0);
     view.detail = Some(Detail::new(plan, "A"));
     let detail = doc.add_view(view);
-    // (Placed twice on the second sheet, by viewports with no ids, as an older Drift wrote.)
+    // (Placed twice on the second sheet.)
     let mut s = doc.sheet(sheets[1]).unwrap().clone();
     for x in [60.0, 90.0] {
         s.viewports.push(Viewport::new(detail, DVec2::new(x, 60.0)));
@@ -2474,7 +2474,7 @@ fn a_mark_reads_the_placement_it_names() {
         ]
     };
     assert_eq!(all(&doc), [(); 4].map(|_| said("3", "A-102")));
-    // Only that one is said to be referenced (the other has no id at all).
+    // Only that one is said to be referenced.
     let on = |doc: &Document, k: usize| {
         let mut s = doc.sheet(b).unwrap().clone();
         s.viewports[k].title = true;
@@ -2525,4 +2525,49 @@ fn a_mark_reads_the_placement_it_names() {
         doc.sheet_annotation(a, note),
         Some(SheetAnnotation::Note { reads: None, .. })
     ));
+}
+
+/// In a drawing of an older Drift, whose viewports have no ids, naming a placement gives only
+/// that one an id, and it stays the only one with it when the sheets are put in another order.
+#[test]
+fn a_placement_named_in_an_older_drawing_is_the_only_one() {
+    let (mut doc, [plan, detail], [section, _], [a, b]) = marked_plan();
+    let mut old = [a, b].map(|s| doc.sheet(s).unwrap().clone());
+    old[1].viewports.truncate(2);
+    old[0].viewports.push(old[1].viewports[1].clone());
+    for (id, mut s) in [a, b].into_iter().zip(old) {
+        for p in &mut s.viewports {
+            (p.id, p.number) = (None, None);
+            (p.title, p.caption.references) = (true, true);
+        }
+        doc.insert_sheet(id, s);
+    }
+    let port = doc.tie_viewport(a, 1).unwrap();
+    let mut mark = doc.annotation(section).unwrap().clone();
+    mark.set_mut().unwrap().port = Some(port);
+    doc.set_annotation(section, mark).unwrap();
+    assert_eq!(doc.sheet(b).unwrap().viewports[1].id, None);
+    let reads = |doc: &Document| {
+        let (view, port) = doc.annotation(section).unwrap().links()[0];
+        doc.view_reference_at(view.unwrap(), port).unwrap().1
+    };
+    assert_eq!(reads(&doc), "A-101");
+    // Named by the section, the other isn't referenced by it, though it has no id (the
+    // elevation, which names none, still is by all).
+    let elevation = doc.annotations().last().unwrap().0;
+    doc.remove_annotation(elevation);
+    let mut v = doc.view(detail).unwrap().clone();
+    v.detail.as_mut().unwrap().parent = None;
+    doc.set_view(detail, v);
+    let on = |doc: &Document, s| placed_at(doc, s, 1).referenced_on;
+    assert_eq!(on(&doc, a), ["A-101", "A-102"]);
+    assert!(on(&doc, b).is_empty());
+    doc.begin();
+    doc.move_sheet(a, 1);
+    doc.commit("Move sheet");
+    assert_eq!(reads(&doc), "A-101");
+    let ids: Vec<_> = doc.sheets().flat_map(|(_, s)| &s.viewports).collect();
+    let named = ids.iter().filter(|p| p.id == Some(port));
+    assert_eq!(named.count(), 1);
+    assert_eq!(doc.placements(plan).count(), 2);
 }

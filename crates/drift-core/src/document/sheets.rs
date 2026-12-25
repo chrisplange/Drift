@@ -942,9 +942,14 @@ impl Document {
             went.insert(old, *new);
             let mut sheet = before[&old].clone();
             if ids.contains(&old) {
-                sheet.set_group = group.to_owned();
+                sheet.set_group = group.trim().to_owned();
             }
-            self.set_sheet(*new, sheet);
+            // (Written as it is, not as a change of the sheet that was here: a viewport of an
+            // older Drift, with no id, would be taken for that one's and given its id.)
+            if self.sheets.get(new) != Some(&sheet) {
+                self.touch_key(Key::Sheet(*new));
+                self.sheets.insert(*new, sheet);
+            }
         }
         went
     }

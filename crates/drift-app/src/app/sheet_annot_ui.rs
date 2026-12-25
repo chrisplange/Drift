@@ -1919,7 +1919,7 @@ fn note_view_rows(
         text.contains(&format!("{{{token}}}")) || text.contains(&format!("{{{token}|"))
     };
     if *reads != was && !sheet_notes::VIEW_TOKENS.into_iter().any(has) {
-        if !text.trim().is_empty() {
+        if text.chars().last().is_some_and(|c| !c.is_whitespace()) {
             text.push(' ');
         }
         text.push_str("{view_number}/{view_sheet}");

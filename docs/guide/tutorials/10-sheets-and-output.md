@@ -563,8 +563,8 @@ Center marks, callouts, ordinates and section and elevation marks are drawn in t
 Pick a detail view to change its callout, the outline on the view it is of:
 
 - **Bubble** shows the detail's number over its sheet in a ring, instead of its letter. Drag the
-  ring where you want it, or type how long its **Leader** is. The next detail you draw gets one
-  too.
+  ring where you want it, or type how long its **Leader** is. A new detail follows the last one
+  you drew: a bubble if that has one, a letter if not.
 - **Beside it** is a short label, such as `SIM`.
 - **Hide → Below a scale** leaves the callout off views at a smaller scale.
 - **Reads** chooses which placement it refers to, when the detail is placed more than once.

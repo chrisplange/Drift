@@ -580,3 +580,38 @@ fn a_note_given_a_view_to_read_says_its_number_and_sheet() {
     assert_eq!(reads.map(|r| (r.view, r.port)), Some((p.view, None)));
     assert_eq!(h.state().drawing.editor.history.undo_depth(), steps + 1);
 }
+
+/// A copy of a sheet and its views has notes that read the copies, as its leaders point into
+/// them.
+#[test]
+fn a_duplicated_sheets_notes_read_the_copied_views() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut s = ed.doc.sheet(p.other).unwrap().clone();
+    s.viewports
+        .push(drift_core::Viewport::new(p.view, V(90.0, 90.0)));
+    let k = s.viewports.len() - 1;
+    ed.doc.set_sheet(p.other, s);
+    let own = ed.doc.tie_viewport(p.sheet, 0);
+    let away = ed.doc.tie_viewport(p.other, k);
+    for port in [None, own, away] {
+        let mut note = drift_core::SheetAnnotation::note("{view_sheet}", V(60.0, 60.0));
+        if let drift_core::SheetAnnotation::Note { reads, .. } = &mut note {
+            *reads = Some(drift_core::ViewRef { view: p.view, port });
+        }
+        ed.doc.add_sheet_annotation(p.sheet, note).unwrap();
+    }
+    h.state_mut().duplicate_sheet(p.sheet, true);
+    h.run();
+    let new = h.state().drawing.view.active_sheet.unwrap();
+    let doc = &h.state().drawing.editor.doc;
+    let s = doc.sheet(new).unwrap();
+    let copy = &s.viewports[0];
+    assert_ne!(copy.view, p.view);
+    let reads = s.annotations.values().filter_map(|a| match a {
+        drift_core::SheetAnnotation::Note { reads, .. } => reads.map(|r| (r.view, r.port)),
+        _ => None,
+    });
+    let want = [(copy.view, None), (copy.view, copy.id), (p.view, away)];
+    assert_eq!(reads.collect::<Vec<_>>(), want);
+}

@@ -1003,12 +1003,25 @@ impl DriftApp {
         self.drawing.editor.doc.begin();
         if views {
             let mut copies = std::collections::BTreeMap::new();
+            let mut placed = std::collections::BTreeMap::new();
             for port in &mut sheet.viewports {
                 if let Some(mut v) = self.drawing.editor.doc.view(port.view).cloned() {
                     v.name = format!("{} copy", v.title());
                     let copy = self.drawing.editor.doc.add_view(v);
                     copies.insert(port.view, copy);
+                    placed.extend(port.id.map(|p| (p, copy)));
                     port.view = copy;
+                }
+            }
+            // A note that reads one of the views reads its copy. (The placement it names, if
+            // it does, is the copy's once the sheet is added; one on another sheet stays.)
+            for a in sheet.annotations.values_mut() {
+                if let drift_core::SheetAnnotation::Note { reads: Some(r), .. } = a {
+                    let copy = match &r.port {
+                        Some(port) => placed.get(port),
+                        None => copies.get(&r.view),
+                    };
+                    r.view = copy.copied().unwrap_or(r.view);
                 }
             }
             // A detail's copy is called out from the copy of its parent, under a letter of

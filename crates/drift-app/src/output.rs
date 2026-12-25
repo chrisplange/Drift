@@ -2896,7 +2896,7 @@ mod tests {
             style.set_part(RunKind::Bold, 4..10, true);
             style.set_part(RunKind::Underline, 4..10, true);
             let mut ed = noted("SEE DETAIL A", style);
-            let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, false);
+            let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, true);
             let mut ends: Option<f64> = None;
             let mut said = Vec::new();
             for it in &d.items {
@@ -2930,6 +2930,46 @@ mod tests {
             let lines = d.items.iter().filter(|i| matches!(i.prim, Prim::Line(..)));
             assert_eq!(lines.count(), 1, "one line under DETAIL");
         }
+    }
+
+    /// A line of a note at the edge of a view is there whole or not at all, however many parts it
+    /// is written in.
+    #[test]
+    fn a_notes_line_is_whole_at_a_views_edge() {
+        let mut style = drift_core::NoteStyle::default();
+        style.set_part(drift_core::note_runs::RunKind::Underline, 4..10, true);
+        let ed = noted("SEE DETAIL A", style);
+        let painter = painter();
+        let map = crate::overlay::ScreenMap {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: 4.0,
+            },
+        };
+        let space = crate::annotations::AnnoSpace::sheet(&map, 1.0);
+        let layout = notes::layout_annotations(&painter, &ed.doc, &space).remove(0);
+        let recorder = Recorder::new(&painter);
+        let colors = AnnotationColors::new(false);
+        let look = crate::annotations::DimStyle::default();
+        notes::paint_annotation(&recorder, &layout, AnnotationState::Normal, &colors, &look);
+        let all = recorder.take();
+        // (The note's middle is at 30, 20.)
+        let written = |min: f64, max: f64| {
+            let clip = Bounds {
+                min: DVec2::new(min, 0.0),
+                max: DVec2::new(max, 40.0),
+            };
+            let mut d = Drawing::new(DVec2::ZERO);
+            let to_page = |p: Pos2| map.to_world(p);
+            let len = |v: f32| f64::from(v) / 4.0;
+            push_recorded(all.clone(), &to_page, &len, Some(clip), &mut d);
+            assert!(d.items.iter().all(|i| i.clip.is_none()));
+            d.items.len()
+        };
+        assert_eq!(written(-100.0, 100.0), 4, "three texts and a line");
+        assert_eq!(written(30.0, 100.0), 4, "all of a line that is part in");
+        assert_eq!(written(80.0, 100.0), 0);
     }
 
     /// Printed, every table's chairs' paper fills come first, then the chairs, then the

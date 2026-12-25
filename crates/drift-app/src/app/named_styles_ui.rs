@@ -95,15 +95,20 @@ impl DriftApp {
                 (now.name, renamed) = (name, true);
             }
             if let Some(note) = &mut now.note
-                && let Some(edit) = self.note_font_row(ui, &[note.clone()])
+                && let Some(edit) = self.note_font_row(ui, std::slice::from_ref(note))
             {
                 (edit.set)(note);
             }
             let doc = &self.drawing.editor.doc;
             let (draft, unit) = (doc.draft_style(), doc.units().text_size_unit());
             if let Some(note) = &mut now.note
-                && let Some(edit) =
-                    crate::app::sheet_inspector::note_rows(ui, &[note.clone()], &draft, unit, false)
+                && let Some(edit) = crate::app::sheet_inspector::note_rows(
+                    ui,
+                    std::slice::from_ref(note),
+                    &draft,
+                    unit,
+                    false,
+                )
             {
                 (edit.set)(note);
             }

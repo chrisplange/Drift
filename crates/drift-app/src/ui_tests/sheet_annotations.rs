@@ -1361,6 +1361,9 @@ fn a_sheet_notes_leaders_are_added_re_attached_and_removed() {
 
     // Aimed, then Esc: nothing changes and the note stays picked.
     let before = depth(&h);
+    h.get_by_label("Add leader").scroll_to_me();
+    h.run();
+    h.run();
     h.get_by_label("Add leader").click();
     h.run();
     h.key_press(Key::Escape);

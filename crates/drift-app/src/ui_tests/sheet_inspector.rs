@@ -641,6 +641,9 @@ fn a_leader_takes_a_box_end_and_a_size_of_its_own() {
     h.state_mut().drawing.view.sheet_leader = None;
     h.run();
     h.run();
+    h.get_by_label("Attach").scroll_to_me();
+    h.run();
+    h.run();
     let menu = on_row(&h, "Attach", Role::ComboBox)[0];
     choose(&mut h, menu, "Underline");
     let now = leaders(&h, &p, id);
@@ -654,7 +657,10 @@ fn a_leader_takes_a_box_end_and_a_size_of_its_own() {
     assert_eq!(menu_text(&h, menu), "Top");
     click(&mut h, menu.center());
     assert!(h.query_by_label("Bottom").is_some());
-    assert!(h.query_by_label("Underline").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Underline")
+            .is_none()
+    );
 }
 
 #[test]

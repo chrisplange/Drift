@@ -527,3 +527,58 @@ fn a_paper_fill_is_a_wipeout_in_its_blocks_order() {
     assert!((w.u_vector.x * w.size.x - 600.0).abs() < 1e-6, "{w:?}");
     assert!((w.v_vector.y * w.size.y - 400.0).abs() < 1e-6, "{w:?}");
 }
+
+/// Bold text has a text style of its own, bold in its font file and its flags, in DWG and DXF.
+#[test]
+fn bold_text_has_a_bold_text_style() {
+    let mut d = Drawing::new(DVec2::splat(100.0));
+    let mut text = |words: &str, bold: bool, font: Option<TextFont>| {
+        let prim = Prim::Text {
+            at: DVec2::new(10.0, 10.0),
+            height: 3.5,
+            angle: 0.0,
+            align: Align::Left,
+            text: words.into(),
+            style: drift_draft::page::TextStyle {
+                bold,
+                ..drift_draft::page::TextStyle::REGULAR
+            },
+            font,
+        };
+        d.items.push(Item {
+            layer: "0".into(),
+            pen: Pen::new(0.18),
+            prim,
+            clip: None,
+        });
+    };
+    text("PLAIN", false, None);
+    text("HEAVY", true, None);
+    text("OWN", true, Some(TextFont::System("Georgia".into())));
+    let dxf = write_dxf(&d, DxfUnits::MM).unwrap();
+    let dwg = write_dwg(&d, DxfUnits::MM).unwrap();
+    let dxf = acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf))
+        .unwrap()
+        .read()
+        .unwrap();
+    let dwg = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg))
+        .read()
+        .unwrap();
+    for (kind, back) in [("dxf", dxf), ("dwg", dwg)] {
+        let style_of = |words: &str| {
+            let found = back.entities().find_map(|e| match e {
+                acadrust::EntityType::Text(t) if t.value == words => Some(t.style.clone()),
+                _ => None,
+            });
+            found.unwrap_or_else(|| panic!("{kind}: {words}"))
+        };
+        assert_eq!(style_of("PLAIN"), "Standard", "{kind}");
+        assert_eq!(style_of("HEAVY"), "Standard Bold", "{kind}");
+        assert_eq!(style_of("OWN"), "Georgia Bold", "{kind}");
+        let own = back.text_styles.get("Georgia Bold").expect(kind);
+        assert_eq!(own.true_type_font, "Georgia", "{kind}");
+        assert_ne!(own.true_type_font_flags & 0x0200_0000, 0, "{kind}");
+        let plain = back.text_styles.get("Standard").expect(kind);
+        assert_eq!(plain.true_type_font_flags & 0x0200_0000, 0, "{kind}");
+    }
+}

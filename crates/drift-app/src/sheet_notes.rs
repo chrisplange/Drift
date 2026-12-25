@@ -1635,6 +1635,36 @@ pub(crate) mod tests {
         assert_eq!(words(&p.page(p.sheet)), ["Acme"]);
     }
 
+    /// What is written for a field is bold where the field is, and the words after it keep their
+    /// own places.
+    #[test]
+    fn a_bold_field_reads_bold() {
+        use drift_core::note_runs::RunKind;
+        let mut p = plan();
+        let mut project = p.ed.doc.project().clone();
+        project.client = "Acme and Sons".into();
+        p.ed.doc.set_project(project);
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+        let of = SheetFields::of(&p.ed.doc, sheet);
+        let text = "FOR {client}, {{x}} ONLY";
+        let bold = |parts: &[std::ops::Range<usize>]| {
+            let mut style = drift_core::NoteStyle::default();
+            for part in parts {
+                style.set_part(RunKind::Bold, part.clone(), true);
+            }
+            let (filled, style) = of.fill_note(text, &style, &[], None);
+            assert_eq!(filled, "FOR Acme and Sons, {x} ONLY");
+            let spans = style.spans(&filled).into_iter().filter(|s| s.bold);
+            let words: Vec<String> = spans.map(|s| filled[s.bytes].to_owned()).collect();
+            words
+        };
+        assert_eq!(bold(&[4..12]), ["Acme and Sons"]);
+        // Part of a field is all of it.
+        assert_eq!(bold(&[6..8]), ["Acme and Sons"]);
+        assert_eq!(bold(&[0..3, 20..24]), ["FOR", "ONLY"]);
+        assert_eq!(bold(&[14..19]), ["{x}"]);
+    }
+
     #[test]
     fn the_note_being_typed_is_laid_out_as_written() {
         let mut p = plan();

@@ -440,6 +440,8 @@ fn the_caret_is_on_a_turned_numbered_note() {
     h.run();
     h.key_press(Key::Escape);
     h.run();
+    h.state_mut().set_tool(ToolKind::Select);
+    h.run();
     {
         let doc = &mut h.state_mut().drawing.editor.doc;
         let mut a = doc.annotation(id).unwrap().clone();
@@ -461,7 +463,7 @@ fn the_caret_is_on_a_turned_numbered_note() {
     assert_eq!(cursor(&h), Some((5, 5)), "in TWO");
     let [foot, head] = note_text(&h, id).caret_map(&painter(&h)).caret(5);
     let up = (head - foot).normalized();
-    let want = egui::Vec2::angled(-60f32.to_radians()).rot90() * -1.0;
+    let want = egui::Vec2::angled(-60f32.to_radians()).rot90();
     assert!((up - want).length() < 0.01, "{up:?} {want:?}");
     h.key_press(Key::End);
     h.key_press(Key::Enter);

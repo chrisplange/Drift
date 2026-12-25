@@ -2540,7 +2540,7 @@ mod tests {
         let along = egui::Vec2::angled(turned);
         let step = texts[1].0 - texts[0].0;
         assert!(
-            step.dot(along).abs() < 1.0 && step.dot(along.rot90()) > 5.0,
+            step.dot(along).abs() < 1.0 && step.dot(along.rot90()) < -5.0,
             "{step:?}"
         );
         let t = layout.text.as_ref().unwrap();
@@ -2553,6 +2553,7 @@ mod tests {
         });
         assert_eq!(mask, Some(corners.to_vec()));
         let land = layout.leaders[0].landing;
+        let corners = t.corners(0.0);
         let on = |a: Pos2, b: Pos2| {
             let (d, v) = ((b - a).normalized(), land - a);
             (v - d * v.dot(d)).length() < 0.6

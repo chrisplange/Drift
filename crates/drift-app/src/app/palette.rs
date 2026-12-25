@@ -528,6 +528,7 @@ impl DriftApp {
             Command::DrawingSettings => self.open_drawing_settings(ctx),
             Command::CollectRevisions => self.collect_revisions(ctx.input(|i| i.time)),
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
+            Command::RenumberSheets => self.start_renumber(),
             Command::TracePreviousSheet => self.trace_previous_sheet(),
             Command::SheetSymbol(pick) => self.start_symbol(pick),
             Command::SheetCloud => {

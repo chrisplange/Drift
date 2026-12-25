@@ -854,6 +854,42 @@ impl Document {
         self.arrange_sheets(&order, ids, group)
     }
 
+    /// Move group `group` (empty: the sheets in none) past the group before or after it.
+    /// Returns where each sheet went.
+    pub fn move_sheet_group(&mut self, group: &str, later: bool) -> BTreeMap<SheetId, SheetId> {
+        let mut groups: Vec<(String, Vec<SheetId>)> = Vec::new();
+        for (id, s) in self.sheets.iter() {
+            match groups.iter_mut().find(|(g, _)| *g == s.set_group) {
+                Some((_, sheets)) => sheets.push(*id),
+                None => groups.push((s.set_group.clone(), vec![*id])),
+            }
+        }
+        let from = groups.iter().position(|(g, _)| g == group);
+        let to = from.and_then(|k| if later { Some(k + 1) } else { k.checked_sub(1) });
+        let (Some(from), Some(to)) = (from, to.filter(|k| *k < groups.len())) else {
+            return BTreeMap::new();
+        };
+        groups.swap(from, to);
+        let order: Vec<SheetId> = groups.into_iter().flat_map(|(_, sheets)| sheets).collect();
+        self.arrange_sheets(&order, &[], "")
+    }
+
+    /// The sheets whose number another sheet has too (in any case, and the spaces round it
+    /// apart; a sheet without one is never among them).
+    pub fn sheets_numbered_alike(&self) -> BTreeSet<SheetId> {
+        let mut by: BTreeMap<String, Vec<SheetId>> = BTreeMap::new();
+        for (id, s) in self.sheets.iter() {
+            let number = s.fields.number.trim().to_lowercase();
+            if !number.is_empty() {
+                by.entry(number).or_default().push(*id);
+            }
+        }
+        by.into_values()
+            .filter(|ids| ids.len() > 1)
+            .flatten()
+            .collect()
+    }
+
     /// The groups sheets are in, in order, each once.
     pub fn sheet_groups(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();

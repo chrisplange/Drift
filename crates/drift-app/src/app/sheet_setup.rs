@@ -83,6 +83,10 @@ impl DriftApp {
         if !self.show_sheet_setup {
             return;
         }
+        if self.drawing.sheets_list.setup {
+            self.several_setup_window(ctx);
+            return;
+        }
         let shown = self
             .current_sheet()
             .filter(|_| self.drawing.view.sheet_preview);
@@ -97,6 +101,12 @@ impl DriftApp {
         let mut typing = false;
         let mut typed = None;
         let mut group = None;
+        let alike = self
+            .drawing
+            .editor
+            .doc
+            .sheets_numbered_alike()
+            .contains(&id);
         theme::dialog(ctx, "Sheet setup")
             .open(&mut open)
             .show(ctx, |ui| {
@@ -120,7 +130,7 @@ impl DriftApp {
                         ui.push_id(("sheet_setup", id.0), |ui| {
                             ui.set_max_width(ui.available_width() - 10.0);
                             let groups = self.drawing.editor.doc.sheet_groups();
-                            typing |= sheet_section(ui, &mut sheet, &groups, &mut group);
+                            typing |= sheet_section(ui, &mut sheet, &groups, &mut group, alike);
                             paper_section(ui, &mut sheet);
                             typing |= self.title_block_section(ui, &mut sheet);
                             let issues = self.drawing.editor.doc.issues();
@@ -236,9 +246,14 @@ fn sheet_section(
     sheet: &mut Sheet,
     groups: &[String],
     group: &mut Option<crate::app::sheet_set_ui::GroupChoice>,
+    alike: bool,
 ) -> bool {
     theme::section(ui, "Sheet");
     let mut typing = text_row(ui, "Number", &mut sheet.fields.number, "A-101");
+    if alike {
+        let why = crate::app::sheet_list_ui::number_clash(&sheet.fields.number);
+        ui.colored_label(theme::warning_color(ui.visuals().dark_mode), why);
+    }
     typing |= text_row(ui, "Name", &mut sheet.name, "");
     theme::row(ui, "Status", |ui| {
         // A field of its own, with the common statuses in a menu beside it.

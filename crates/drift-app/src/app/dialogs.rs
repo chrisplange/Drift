@@ -1,5 +1,6 @@
 //! Modal prompts and windows.
 
+use crate::app::document::Confirmed;
 use crate::*;
 use drift_edit::editor::{EditError, Swap};
 use std::collections::HashMap;
@@ -55,6 +56,7 @@ impl DriftApp {
             || self.pending_model.is_some()
             || self.dropped.is_some()
             || self.lossy_save_open()
+            || self.drawing.changed_save.is_some()
             || self.file_set.as_ref().is_some_and(|s| s.folder.is_some())
             || self.files.picker_open()
     }
@@ -93,9 +95,67 @@ impl DriftApp {
         if let Some(save) = choice {
             self.drawing.lossy_save = None;
             if save {
-                self.write_file(as_new, true);
+                let confirmed = Confirmed {
+                    lossy: true,
+                    ..Confirmed::default()
+                };
+                self.write_file(as_new, confirmed);
             } else {
                 self.stop_closing();
+            }
+        }
+    }
+
+    /// Saving would go over what something else has written to the file since: ask first.
+    /// Cancel saves nothing (and whatever was to follow the save doesn't happen).
+    fn changed_save_prompt(&mut self, ctx: &egui::Context) {
+        let Some(lossy) = self.drawing.changed_save else {
+            return;
+        };
+        enum Choice {
+            Over,
+            SaveAs,
+            Cancel,
+        }
+        let mut choice = None;
+        let path = self.drawing.file.path.as_deref();
+        let name = path.map_or(self.drawing.file.name.clone(), drift_platform::file_name);
+        let modal = egui::Modal::new(egui::Id::new("changed_save"))
+            .frame(theme::dialog_frame(&ctx.style_of(ctx.theme())))
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                theme::dialog_title(ui, &format!("Save over {name}?"), false);
+                ui.label(app::document::CHANGED_SAVE);
+                ui.label(format!(
+                    "Saving over it replaces those changes (kept as {name}.bak until the next \
+                     save). To keep both, use Save As."
+                ));
+                theme::dialog_buttons(ui, |ui| {
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                    if ui.button("Save over it").clicked() {
+                        choice = Some(Choice::Over);
+                    }
+                    let dark = ui.visuals().dark_mode;
+                    if ui.add(theme::primary_button("Save As…", dark)).clicked() {
+                        choice = Some(Choice::SaveAs);
+                    }
+                });
+            });
+        if modal.should_close() && choice.is_none() {
+            choice = Some(Choice::Cancel);
+        }
+        if let Some(choice) = choice {
+            self.drawing.changed_save = None;
+            let confirmed = Confirmed {
+                lossy,
+                changed: true,
+            };
+            match choice {
+                Choice::Over => self.write_file(false, confirmed),
+                Choice::SaveAs => self.write_file(true, confirmed),
+                Choice::Cancel => self.stop_closing(),
             }
         }
     }
@@ -367,6 +427,7 @@ impl DriftApp {
         }
 
         self.lossy_save_prompt(ctx);
+        self.changed_save_prompt(ctx);
         self.replace_files_prompt(ctx);
 
         let mut open = self.benchmark.is_some();

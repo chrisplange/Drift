@@ -19,6 +19,7 @@ pub mod fonts;
 pub mod log_file;
 pub mod memory;
 mod touchpad;
+pub mod version;
 pub use touchpad::no_touchpad;
 
 /// Whether the system asks apps to keep motion down (an accessibility setting): the browser's
@@ -101,6 +102,9 @@ pub enum FileEvent {
     Opened {
         name: String,
         path: Option<FilePath>,
+        /// When the file was last changed, asked just before it was read (see
+        /// [`version::file_time`]).
+        time: Option<u64>,
         contents: Vec<u8>,
     },
     Saved {
@@ -243,6 +247,10 @@ impl Files {
                 this.post(FileEvent::Cancelled);
                 return;
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            let time = version::file_time(handle.path());
+            #[cfg(target_arch = "wasm32")]
+            let time = None;
             let contents = handle.read().await;
             #[cfg(not(target_arch = "wasm32"))]
             let path = Some(handle.path().to_owned());
@@ -251,6 +259,7 @@ impl Files {
             this.post(FileEvent::Opened {
                 name: handle.file_name(),
                 path,
+                time,
                 contents,
             });
         });
@@ -285,10 +294,12 @@ impl Files {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let time = version::file_time(path);
             self.post(match std::fs::read(path) {
                 Ok(contents) => FileEvent::Opened {
                     name,
                     path: Some(path.clone()),
+                    time,
                     contents,
                 },
                 Err(e) => FileEvent::Failed(format!("could not open {name}: {e}")),

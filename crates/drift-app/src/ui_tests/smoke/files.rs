@@ -580,6 +580,7 @@ fn smoke_files_edits_during_open_stay_in_their_drawing() {
     let text = drift_io::save(&other, &drift_io::Metadata::default());
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Other.drift".into(),
+        time: None,
         path: None,
         contents: text.into_bytes(),
     });
@@ -1005,6 +1006,7 @@ fn smoke_files_a_file_handed_over_waits_for_what_is_picked() {
         "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n50\n21\n0\n0\nENDSEC\n0\nEOF\n";
     let opened = drift_platform::FileEvent::Opened {
         name: "Picked.dxf".into(),
+        time: None,
         path: None,
         contents: dxf.into(),
     };
@@ -1292,9 +1294,15 @@ fn smoke_files_a_start_without_the_file_doesnt_make_the_session_newer() {
         assert_eq!(points(h.state()), left);
         let said = status(&h);
         assert!(said.contains("Plan.drift can't be reached"), "{said}");
-        quit(&mut h);
-        // Thursday: it is back, with Tuesday's drawing.
+        // Its drive back while Drift runs, saving asks: it isn't the version this comes from.
         std::fs::rename(&away, &file).unwrap();
+        h.state_mut().save();
+        h.run_steps(2);
+        assert!(h.state().drawing.changed_save.is_some());
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        quit(&mut h);
+        // Thursday: it is still there, with Tuesday's drawing.
         let Some(mut h) = start() else { return };
         let app = h.state();
         if unsaved {
@@ -1379,6 +1387,201 @@ fn smoke_files_what_was_left_doesnt_share_a_file_open_by_another_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Write `contents` to `file` as something else would, a minute from now.
+fn written_elsewhere(file: &std::path::Path, contents: &str) {
+    std::fs::write(file, contents).unwrap();
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+}
+
+/// `Plan.drift` (a point) open, with a point more not saved yet.
+fn opened_and_changed<'a>(
+    name: &str,
+) -> Option<(Harness<'a, crate::DriftApp>, std::path::PathBuf)> {
+    let mut doc = drift_core::Document::new();
+    doc.add_point(DVec2::ZERO);
+    let text = drift_io::save(&doc, &drift_io::Metadata::default());
+    let file = temp_file(name, "Plan.drift", text.as_bytes());
+    let mut h = harness()?;
+    h.state_mut().open_file(file.clone());
+    h.run_steps(3);
+    add_point(&mut h, DVec2::new(5.0, 5.0));
+    Some((h, file))
+}
+
+/// Saving over what something else has written to the file since it was opened asks first:
+/// Cancel leaves both as they are, "Save over it" keeps the other as the backup, and Save goes
+/// on without asking after that.
+#[test]
+fn smoke_files_saving_over_a_file_changed_elsewhere_asks_first() {
+    let Some((mut h, file)) = opened_and_changed("changed-save") else {
+        return;
+    };
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.query_by_label("Save over Plan.drift?").is_some());
+    save_png("drift_ui_changed_save.png", &mut h);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && h.state().is_dirty());
+    assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    // Not forgotten: asked again.
+    h.state_mut().save();
+    h.run_steps(2);
+    h.get_by_label("Save over it").click();
+    h.run_steps(3);
+    assert!(!h.state().is_dirty());
+    let backup = file.with_file_name("Plan.drift.bak");
+    assert_eq!(std::fs::read(&backup).unwrap(), b"theirs");
+    add_point(&mut h, DVec2::new(9.0, 9.0));
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && !h.state().is_dirty());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Save As from there leaves the other's file alone, and the drawing goes on in its own.
+#[test]
+fn smoke_files_save_as_keeps_a_file_changed_elsewhere() {
+    let Some((mut h, file)) = opened_and_changed("changed-save-as") else {
+        return;
+    };
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    h.run_steps(2);
+    h.get_by_label("Save As…").click();
+    h.run_steps(2);
+    let mine = file.with_file_name("Mine.drift");
+    // (The dialog's part: the file written, and said.)
+    std::fs::write(&mine, "mine").unwrap();
+    h.state().files.deliver(drift_platform::FileEvent::Saved {
+        name: "Mine.drift".into(),
+        path: Some(mine.clone()),
+    });
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.drawing.file.path.as_deref(), Some(mine.as_path()));
+    assert!(!app.is_dirty() && app.drawing.changed_save.is_none());
+    assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+    // The next save is of the new file, as it was written.
+    add_point(&mut h, DVec2::new(9.0, 9.0));
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && !h.state().is_dirty());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A file replaced after it was read and before the drawing is shown isn't taken for the
+/// version that was read.
+#[test]
+fn smoke_files_a_file_replaced_as_it_opens_is_another_version() {
+    let Some(mut h) = harness() else { return };
+    let mut doc = drift_core::Document::new();
+    doc.add_point(DVec2::ZERO);
+    let text = drift_io::save(&doc, &drift_io::Metadata::default());
+    let file = temp_file("replaced-open", "Plan.drift", text.as_bytes());
+    h.state_mut().open_file(file.clone());
+    written_elsewhere(&file, "theirs");
+    h.run_steps(3);
+    assert_eq!(points(h.state()), 1);
+    add_point(&mut h, DVec2::new(5.0, 5.0));
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.state().drawing.changed_save.is_some());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A drawing left behind, opened from the offer, knows the version of its file it came from.
+#[test]
+fn smoke_files_what_was_left_knows_its_files_version() {
+    let dir = scratch_dir("smoke-left-version");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(
+        &sessions,
+        &[("Plan.drift", Some(&file)), ("Newest.drift", None)],
+    );
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions);
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.run();
+    h.get_by_label("Open them").click();
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.file.path.as_deref(), Some(file.as_path()));
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.state().drawing.changed_save.is_some());
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The question about one drawing goes with a closing that is called off on another.
+#[test]
+fn smoke_files_the_question_doesnt_wait_on_a_tab_behind() {
+    let Some((mut h, file)) = opened_and_changed("changed-behind") else {
+        return;
+    };
+    let id = h.state().drawing.id;
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    assert!(h.state().drawing.changed_save.is_some());
+    h.state_mut().request(crate::Pending::New);
+    h.state_mut().stop_closing();
+    let index = h.state().tab_of(id).unwrap();
+    assert!(h.state().tab(index).unwrap().changed_save.is_none());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A file only touched since (by a backup, say), or deleted, is saved without asking.
+#[test]
+fn smoke_files_a_file_only_touched_or_gone_is_saved_without_asking() {
+    let Some((mut h, file)) = opened_and_changed("touched-save") else {
+        return;
+    };
+    let as_opened = std::fs::read_to_string(&file).unwrap();
+    written_elsewhere(&file, &as_opened);
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(h.state().drawing.changed_save.is_none() && !h.state().is_dirty());
+    add_point(&mut h, DVec2::new(9.0, 9.0));
+    std::fs::remove_file(&file).unwrap();
+    h.state_mut().save();
+    h.run_steps(3);
+    assert!(!h.state().is_dirty() && file.is_file());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Closing the drawing with Save asks too: Cancel closes nothing, and saving over it goes on
+/// to close.
+#[test]
+fn smoke_files_closing_with_save_asks_about_a_file_changed_elsewhere() {
+    let Some((mut h, file)) = opened_and_changed("changed-close") else {
+        return;
+    };
+    let id = h.state().drawing.id;
+    written_elsewhere(&file, "theirs");
+    for over in [false, true] {
+        h.state_mut().request(crate::Pending::Close(id));
+        h.run_steps(2);
+        h.get_by_label("Save").click();
+        h.run_steps(3);
+        assert_eq!(h.state().drawing.id, id, "not closed before the answer");
+        let answer = if over { "Save over it" } else { "Cancel" };
+        h.get_by_label(answer).click();
+        h.run_steps(4);
+        assert_eq!(h.state().tab_of(id).is_none(), over);
+        assert!(h.state().after_save.is_none());
+    }
+    assert_ne!(std::fs::read(&file).unwrap(), b"theirs");
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
 /// Saving, with changes or again with none, leaves nothing to recover at the next start.
 #[test]
 fn smoke_files_what_was_saved_comes_back_as_it_was() {
@@ -1394,13 +1597,13 @@ fn smoke_files_what_was_saved_comes_back_as_it_was() {
     h.state_mut().save();
     h.run_steps(3);
     eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
-    let first = h.state().drawing.file.file_time;
+    let first = h.state().drawing.file.version.time;
     assert!(first.is_some() && !h.state().is_dirty());
     // Saved again with nothing changed, later: the session follows the file.
     std::thread::sleep(std::time::Duration::from_millis(20));
     h.state_mut().save();
     h.run_steps(3);
-    assert!(h.state().drawing.file.file_time > first);
+    assert!(h.state().drawing.file.version.time > first);
     eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
     h.state_mut().session_files.release();
     let Some(mut next) = harness() else { return };
@@ -1585,6 +1788,7 @@ fn smoke_files_opening_says_what_was_cut() {
         let Some(mut h) = harness() else { return };
         h.state().files.deliver(drift_platform::FileEvent::Opened {
             name: name.into(),
+            time: None,
             path: None,
             contents: contents.into_bytes(),
         });
@@ -1623,6 +1827,7 @@ fn smoke_files_opening_beside_unsaved_work_says_each_thing_once() {
     file["walls"][0]["start"] = serde_json::json!({ "against": line.to_string() });
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Old.drift".into(),
+        time: None,
         path: None,
         contents: file.to_string().into_bytes(),
     });

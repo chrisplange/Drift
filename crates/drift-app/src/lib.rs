@@ -82,6 +82,7 @@ use drift_core::{
 };
 use drift_geom::SnapOptions;
 use drift_io::Metadata;
+use drift_platform::version::Version;
 use drift_platform::{FileEvent, FilePath, FileType, Files};
 use drift_render::Camera;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers as EguiModifiers, PointerButton};
@@ -161,6 +162,8 @@ const UNTITLED: &str = "Untitled.drift";
 const KEY_DOCUMENT: &str = "drift.document";
 const KEY_NAME: &str = "drift.name";
 const KEY_PATH: &str = "drift.path";
+/// Which version of the file it is of (see `drift_platform::version`).
+const KEY_FILE_TIME: &str = "drift.file_time";
 const KEY_DIRTY: &str = "drift.dirty";
 /// Recently opened or saved sketches, one path per line, newest first.
 const KEY_RECENT: &str = "drift.recent";
@@ -189,10 +192,8 @@ struct FileState {
     meta: Metadata,
     /// Document revision at the last save or load. `None` means never saved.
     clean_revision: Option<u64>,
-    /// When the file was last changed, as it was read or written here: which version of it the
-    /// drawing comes from (see `app::session::file_time`).
-    #[cfg(not(target_arch = "wasm32"))]
-    file_time: Option<u64>,
+    /// Which version of its file the drawing comes from: as it was last read or written here.
+    version: Version,
 }
 
 /// An action that may have to ask about unsaved changes first: closing a drawing or the
@@ -237,9 +238,8 @@ struct OpenedDrawing {
     meta: Metadata,
     /// What the status line says once it's shown.
     status: (String, bool),
-    /// Which version of its file was read (see `app::session::file_time`).
-    #[cfg(not(target_arch = "wasm32"))]
-    file_time: Option<u64>,
+    /// Which version of its file was read.
+    version: Version,
 }
 
 /// The prompt for a dimension that would over-define the sketch (#244): what would drive,
@@ -360,10 +360,14 @@ struct Drawing {
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
-    /// What the drawing carries from a newer Drift once the save in progress is written, and
-    /// the document revision that was written: edits made while Save As's picker was open
-    /// aren't in the file, so they stay unsaved.
-    saving: Option<(drift_io::Carried, u64)>,
+    /// Saving would go over a version of the file that something else has written since: the
+    /// prompt asking first is up. Whether [`Self::lossy_save`]'s was answered with "Save
+    /// anyway" before it.
+    changed_save: Option<bool>,
+    /// What the drawing carries from a newer Drift once the save in progress is written, what
+    /// the file holds then (its time still to come) and the document revision that was written:
+    /// edits made while Save As's picker was open aren't in the file, so they stay unsaved.
+    saving: Option<(drift_io::Carried, u64, Version)>,
     /// The hint that the drawing scale leaves its annotations too small to read was closed
     /// (or acted on): it isn't shown again for this drawing.
     scale_hint_closed: bool,
@@ -1160,8 +1164,7 @@ impl DriftApp {
                     path: None,
                     meta: Metadata::default(),
                     clean_revision: Some(0),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    file_time: None,
+                    version: Version::default(),
                 },
                 // The app's starting tool preferences, as `Editor::new` sets them
                 // (`auto_relations` on). The drawing in front holds the app's copy: it goes
@@ -1403,6 +1406,8 @@ impl DriftApp {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         storage.set_string(KEY_PATH, path);
+        let time = self.drawing.file.version.time;
+        storage.set_string(KEY_FILE_TIME, time.map_or(String::new(), |t| t.to_string()));
         storage.set_string(KEY_DIRTY, if self.is_dirty() { "1" } else { "0" }.into());
     }
 }

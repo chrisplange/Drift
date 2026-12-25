@@ -650,7 +650,11 @@ fn mem_torture() {
 /// A big imported drawing left parked after one more edit (#307): what the process holds
 /// for it, and how much of that the undo history is. Imports the file `DRIFT_BIG` names as
 /// geometry, makes one small edit, then reads the memory committed, before and after
-/// clearing the history; undo and redo of the edit must still work.
+/// clearing the history; undo and redo of the edit must still work. Then what it holds in a
+/// tab behind, before and after it rests (#766), and how long coming back takes.
+/// (The system's figure can stay up after the rest: what is freed is kept for the next
+/// drawing, not always given back.)
+/// `DRIFT_BIG=synthetic:7000` takes a made-up drawing of 7,000 rooms (70,000 curves).
 ///
 /// `DRIFT_BIG=<file> cargo test --release -p drift-app mem_parked_big -- --ignored --nocapture`
 #[test]
@@ -666,21 +670,29 @@ fn mem_parked_big() {
     }
     let baseline = used_mb();
     println!("\nbaseline {baseline} MB");
-    let name = std::path::Path::new(&path)
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let bytes = std::fs::read(&path).unwrap();
-    h.state_mut().begin_import(
-        &name,
-        bytes,
-        Some(crate::app::import_ui::ImportAs::Geometry),
-        0.0,
-    );
-    let mut pending = h.state_mut().pending_import.take().expect("pending");
-    h.state_mut().finish_import(&mut pending, 0.0);
-    drop(pending);
+    if let Some(rooms) = path.strip_prefix("synthetic:") {
+        let rooms = rooms.parse().expect("synthetic:<rooms>");
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        drift_io::dxf::add_to_document(&mut ed.doc, &drift_edit::test_sketches::big_drawing(rooms));
+        ed.commit_import("Import");
+    } else {
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        h.state_mut().begin_import(
+            &name,
+            bytes,
+            Some(crate::app::import_ui::ImportAs::Geometry),
+            0.0,
+        );
+        let mut pending = h.state_mut().pending_import.take().expect("pending");
+        h.state_mut().finish_import(&mut pending, 0.0);
+        drop(pending);
+    }
     for _ in 0..10 {
         frame(h);
     }
@@ -733,6 +745,33 @@ fn mem_parked_big() {
         "redo puts it back"
     );
     println!("undo and redo of the edit: ok");
+
+    // In a tab behind: as it was left, then rested, then in front again.
+    h.state_mut().perform(crate::Pending::New);
+    for _ in 0..3 {
+        frame(h);
+    }
+    let behind = used_mb();
+    let since = h.state().parked[0].behind_since.expect("behind");
+    let due = since + crate::app::drawings::REST_AFTER;
+    h.state_mut().rest_drawings_behind(due);
+    assert!(h.state().parked[0].rested);
+    let rested = used_mb();
+    println!(
+        "in a tab behind: +{} MB, rested: +{} MB",
+        behind.saturating_sub(baseline),
+        rested.saturating_sub(baseline)
+    );
+    let t = std::time::Instant::now();
+    h.state_mut().show_drawing(0);
+    h.step();
+    println!(
+        "back in front after a rest: {:.0} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    for _ in 0..3 {
+        frame(h);
+    }
 
     // What the history held: the memory freed by clearing it.
     h.state_mut().drawing.editor.history.clear();

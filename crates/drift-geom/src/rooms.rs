@@ -4,13 +4,14 @@
 //! The walls are made here with no openings cut in them, so a door, however it is drawn, never
 //! changes an area or lets one room run into the next.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use drift_core::{Bounds, DVec2, Document, EntityId, Part, Shape, WallId};
 
 use crate::BoxIndex;
-use crate::regions::{Edge, Region, RegionIndex, region_at, regions};
+use crate::regions::{Edge, Region, region_at, regions};
 
 /// Something that bounds a room, by which it is known again after an edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -84,16 +85,40 @@ pub fn point_inside(region: &Region, near: DVec2) -> DVec2 {
     best.1
 }
 
+/// Areas found together, so none over another, to find one at a point.
+struct Areas {
+    all: Vec<Region>,
+    index: BoxIndex,
+}
+
+impl Areas {
+    fn new(all: Vec<Region>) -> Self {
+        let index = BoxIndex::new(all.iter().map(|r| r.bounds));
+        Self { all, index }
+    }
+
+    /// Which `p` is in. The smallest in extent are tried first: the outline of all the walls,
+    /// with a hole for each room, is slow to ask, and what is in a room isn't in it.
+    fn at(&self, p: DVec2) -> Option<usize> {
+        let mut on = self.index.near(&Bounds { min: p, max: p });
+        let extent = |i: &usize| {
+            let b = self.all[*i].bounds;
+            (b.max - b.min).element_product()
+        };
+        on.sort_by(|a, b| extent(a).total_cmp(&extent(b)));
+        on.into_iter().find(|i| self.all[*i].contains(p))
+    }
+}
+
 /// What the walls of a drawing enclose.
 pub struct RoomWalls {
     shapes: Vec<Shape>,
     edges: Vec<RoomEdge>,
-    areas: Vec<Region>,
+    areas: Areas,
     /// Which of the areas are the insides of walls.
     material: Vec<bool>,
     /// The other areas along each edge.
     beside: HashMap<RoomEdge, Vec<usize>>,
-    index: RegionIndex,
 }
 
 impl RoomWalls {
@@ -143,29 +168,23 @@ impl RoomWalls {
             }
         }
         Self {
-            index: RegionIndex::new(&areas),
             shapes,
             edges,
-            areas,
+            areas: Areas::new(areas),
             material,
             beside,
         }
     }
 
-    fn place(&self, p: DVec2) -> Option<usize> {
-        let at = self.index.at(&self.areas, p)?;
-        self.areas.iter().position(|r| std::ptr::eq(r, at))
-    }
-
     /// Whether `p` is inside a wall.
     pub fn in_wall(&self, p: DVec2) -> bool {
-        self.place(p).is_some_and(|i| self.material[i])
+        self.areas.at(p).is_some_and(|i| self.material[i])
     }
 
     /// The area the walls alone enclose round `p`.
     pub fn at(&self, p: DVec2) -> Option<RoomArea> {
-        let i = self.place(p).filter(|i| !self.material[*i])?;
-        Some(RoomArea::of(&self.areas[i], &self.edges))
+        let i = self.areas.at(p).filter(|i| !self.material[*i])?;
+        Some(RoomArea::of(&self.areas.all[i], &self.edges))
     }
 
     /// The areas along any of `edges`: which, and what is along each.
@@ -175,7 +194,7 @@ impl RoomWalls {
     ) -> impl Iterator<Item = (&'a Region, BTreeSet<RoomEdge>)> {
         let on = edges.into_iter().filter_map(|e| self.beside.get(e));
         let on: BTreeSet<usize> = on.flatten().copied().collect();
-        let areas = on.into_iter().map(|i| &self.areas[i]);
+        let areas = on.into_iter().map(|i| &self.areas.all[i]);
         areas.map(|r| (r, along(r, &self.edges)))
     }
 
@@ -187,7 +206,10 @@ impl RoomWalls {
 
 /// What a search among lines found, and what it looked at: the same for as long as that is.
 pub struct Search {
-    pub area: Option<RoomArea>,
+    /// None if nothing closes round the point, or it is not known.
+    area: Option<RoomArea>,
+    /// Not known: there was too much about the point to look among for it alone.
+    crowded: bool,
     seen: Bounds,
     print: u64,
 }
@@ -197,7 +219,18 @@ pub struct RoomLines {
     shapes: Vec<Shape>,
     edges: Vec<RoomEdge>,
     index: BoxIndex,
+    /// Every area there is, once something needs it.
+    whole: OnceCell<Areas>,
 }
+
+/// The most curves about a point its area is looked for among: past it, all the areas are found
+/// at once, for whatever else needs them.
+const NEAR_MOST: usize = 500;
+/// The same in a drawing with more than [`WHOLE_MOST`].
+const NEAR_MOST_OF_MANY: usize = 2_000;
+/// The most curves all the areas are found among: with more there is none known where it is
+/// crowded.
+const WHOLE_MOST: usize = 30_000;
 
 impl RoomLines {
     pub fn new(walls: &RoomWalls, lines: impl IntoIterator<Item = (EntityId, Shape)>) -> Self {
@@ -210,7 +243,31 @@ impl RoomLines {
             index: BoxIndex::new(shapes.iter().map(Shape::bounds)),
             shapes,
             edges,
+            whole: OnceCell::new(),
         }
+    }
+
+    fn whole(&self) -> Option<&Areas> {
+        let few = self.shapes.len() <= WHOLE_MOST;
+        few.then(|| self.whole.get_or_init(|| Areas::new(regions(&self.shapes))))
+    }
+
+    /// The most curves to look among for one area alone.
+    fn near_most(&self) -> usize {
+        if self.shapes.len() <= WHOLE_MOST {
+            NEAR_MOST
+        } else {
+            NEAR_MOST_OF_MANY
+        }
+    }
+
+    /// What `search`, for the area round `p`, comes to.
+    pub fn area(&self, search: &Search, p: DVec2) -> Option<RoomArea> {
+        if !search.crowded {
+            return search.area.clone();
+        }
+        let whole = self.whole()?;
+        Some(RoomArea::of(&whole.all[whole.at(p)?], &self.edges))
     }
 
     fn found(&self, on: &[usize]) -> (Vec<Region>, Vec<RoomEdge>) {
@@ -259,13 +316,13 @@ impl RoomLines {
         self.print(&self.index.near(&search.seen)) == search.print
     }
 
-    /// The area walls and lines enclose round `p`. Only what is about `p` is looked at, further
-    /// out until an area closes; none too if that takes more than `most` curves.
-    pub fn at(&self, walls: &RoomWalls, p: DVec2, most: usize) -> Search {
+    /// Look for the area walls and lines enclose round `p` ([`Self::area`]). Only what is about
+    /// `p` is looked at, further out until an area closes.
+    pub fn at(&self, walls: &RoomWalls, p: DVec2) -> Search {
         // (Within walls, the lines only divide what those enclose.)
-        let place = walls.place(p);
+        let place = walls.areas.at(p);
         let in_wall = place.is_some_and(|i| walls.material[i]);
-        let mut half = match place.map(|i| walls.areas[i].bounds) {
+        let mut half = match place.map(|i| walls.areas.all[i].bounds) {
             Some(b) => (p - b.min).max(b.max - p).max_element() * 1.01,
             None => 1000.0,
         };
@@ -278,13 +335,15 @@ impl RoomLines {
             };
             half *= 2.0;
             let on = self.index.near(&seen);
+            let crowded = !in_wall && half.is_finite() && on.len() > self.near_most();
             let search = |area| Search {
                 area,
+                crowded,
                 seen,
                 print: self.print(&on),
             };
             let whole = on.len() == self.shapes.len();
-            if in_wall || on.len() > most || !half.is_finite() {
+            if in_wall || crowded || !half.is_finite() {
                 return search(None);
             }
             // (The same as in a smaller box: only what fits in it can have changed.)
@@ -311,16 +370,20 @@ impl RoomLines {
         }
     }
 
-    /// The areas wholly in `about`, less the insides of walls. None in more than `most` curves.
-    pub fn areas_in(&self, walls: &RoomWalls, about: &Bounds, most: usize) -> Vec<RoomArea> {
+    /// The areas wholly in `about`, less the insides of walls.
+    pub fn areas_in(&self, walls: &RoomWalls, about: &Bounds) -> Vec<RoomArea> {
         let on = self.index.near(about);
-        if on.len() > most {
-            return Vec::new();
-        }
-        let (found, edges) = self.found(&on);
+        let few = (on.len() <= self.near_most()).then(|| self.found(&on));
+        let (found, edges) = match &few {
+            Some((found, edges)) => (found, edges),
+            None => match self.whole() {
+                Some(whole) => (&whole.all, &self.edges),
+                None => return Vec::new(),
+            },
+        };
         let there = found.iter().filter(|r| within(r, about));
         let there = there.filter(|r| !walls.in_wall(point_inside(r, r.centroid)));
-        there.map(|r| RoomArea::of(r, &edges)).collect()
+        there.map(|r| RoomArea::of(r, edges)).collect()
     }
 }
 
@@ -367,14 +430,15 @@ mod tests {
     fn an_area_that_reached_out_of_a_box_is_taken_once_it_fits() {
         // A square on its corner, all its sides in the first box, by more than are looked at.
         let square = vec![V(2121., 0.), V(0., 2121.), V(-2121., 0.), V(0., -2121.)];
-        let far = (0..50).map(|k| {
+        let far = (0..1000).map(|k| {
             let at = V(7000.0 + f64::from(k) * 10.0, 0.0);
             vec![at, at + V(5.0, 0.0), at + V(5.0, 5.0)]
         });
         let rings: Vec<_> = std::iter::once(square).chain(far).collect();
         let walls = RoomWalls::of(&Document::new());
         let all = RoomLines::new(&walls, lines(&rings));
-        let search = all.at(&walls, DVec2::ZERO, 20);
+        let search = all.at(&walls, DVec2::ZERO);
+        assert!(!search.crowded);
         let area = search.area.as_ref().expect("the square").region.area;
         assert!((area - 2.0 * 2121.0 * 2121.0).abs() < 1.0, "{area}");
         assert!(all.as_was(&search));
@@ -390,5 +454,22 @@ mod tests {
             b: V(0., 2000.),
         };
         assert!(!RoomLines::new(&walls, near).as_was(&search));
+    }
+
+    #[test]
+    fn an_area_with_more_in_it_than_one_search_takes_is_found_all_the_same() {
+        let hall = vec![V(0., 0.), V(50e3, 0.), V(50e3, 50e3), V(0., 50e3)];
+        let seats = (0..1000).map(|k| {
+            let at = V(f64::from(k % 40) * 1000.0, f64::from(k / 40) * 1000.0) + V(5e3, 5e3);
+            vec![at, at + V(400., 0.), at + V(400., 400.)]
+        });
+        let rings: Vec<_> = std::iter::once(hall).chain(seats).collect();
+        let walls = RoomWalls::of(&Document::new());
+        let all = RoomLines::new(&walls, lines(&rings));
+        let p = V(2000.0, 2000.0);
+        let search = all.at(&walls, p);
+        assert!(search.crowded);
+        let area = all.area(&search, p).expect("the hall").region.area;
+        assert!((area - (50e3 * 50e3 - 1000.0 * 80e3)).abs() < 1.0, "{area}");
     }
 }

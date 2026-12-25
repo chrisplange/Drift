@@ -34,12 +34,6 @@ pub type RoomShapes = BTreeMap<RoomId, RoomShape>;
 /// it.
 pub(crate) type RoomsKey = (u64, Vec<(RoomId, DVec2, bool)>);
 
-/// The most curves about a point an area is looked for among: past it there is none (a drawing
-/// that has so many before an area closes has no room there).
-const MOST_LINES: usize = 20_000;
-/// And while the pointer moves, for it not to lag.
-const FEW_LINES: usize = 2_000;
-
 /// The rooms as they were when the drawing's curves last changed: what an edit's rooms are
 /// followed from.
 pub(crate) struct RoomsWere {
@@ -137,10 +131,10 @@ impl Editor {
         if let Some(s) = self.room_searches.get(&key)
             && drawn.as_was(s)
         {
-            return s.area.clone();
+            return drawn.area(s, p);
         }
-        let search = drawn.at(&walls, p, MOST_LINES);
-        let area = search.area.clone();
+        let search = drawn.at(&walls, p);
+        let area = drawn.area(&search, p);
         self.room_searches.insert(key, search);
         area
     }
@@ -155,7 +149,7 @@ impl Editor {
         let walled = self.room_area_at(p, false).filter(|_| !lines);
         walled.or_else(|| {
             let (walls, drawn) = (self.room_walls(), self.room_lines_drawn());
-            drawn.at(&walls, p, FEW_LINES).area
+            drawn.area(&drawn.at(&walls, p), p)
         })
     }
 
@@ -383,7 +377,7 @@ impl Editor {
             min: about.min - pad,
             max: about.max + pad,
         };
-        let there = self.room_lines_drawn().areas_in(&walls, &about, MOST_LINES);
+        let there = self.room_lines_drawn().areas_in(&walls, &about);
         let there = there
             .into_iter()
             .filter_map(|a| Some((a.region, was.kept(&a.edges, were)?)));

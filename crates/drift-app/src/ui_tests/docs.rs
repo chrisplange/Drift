@@ -1310,8 +1310,8 @@ fn array_preview() {
     let ctx = h.ctx.clone();
     h.state_mut()
         .run_command(&ctx, crate::commands::Command::Array(false));
-    h.state_mut().arrays.linear_count = 5;
-    h.state_mut().arrays.dx = "25".into();
+    h.state_mut().arrays.fields.linear_count = "5".into();
+    h.state_mut().arrays.fields.spacing = "25".into();
     h.run();
     h.run();
     shot("array-preview.png", &mut h);

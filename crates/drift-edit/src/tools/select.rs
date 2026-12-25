@@ -5,6 +5,7 @@ use super::picking::{
     Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, target_at,
 };
 use super::*;
+use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
 use crate::picks::{BoxMode, toggle_each};
 use drift_geom::SelectArea;
@@ -102,6 +103,8 @@ pub(super) struct Grab {
     pub(super) slides: Vec<crate::openings::Slide>,
     /// Copies of blocks moving too (as they were when the move began).
     pub(super) instances: Vec<(drift_core::InstanceId, drift_core::Instance)>,
+    /// The arrays moving whole (as they were when the move began).
+    pub(super) arrays: Vec<crate::arrays::MovingArray>,
     /// The picked sketch text and annotations moving too, as they were.
     pub(super) riders: crate::picks::Riders,
     /// A picked area or hatch moving: it lets go of curves that aren't moving with it
@@ -151,6 +154,7 @@ impl Grab {
             applied: DVec2::ZERO,
             slides: Vec::new(),
             instances: Vec::new(),
+            arrays: Vec::new(),
             riders: Default::default(),
             detach: false,
             by_mouse: None,
@@ -173,9 +177,11 @@ impl Grab {
         let moved = ed.movable_ids(picks);
         let ids = moved.ids;
         let points = ed.doc.defining_points(ids.iter().copied());
+        let instances = ed.picked_instances();
         Self {
             slides: slides_of(ed, &moved.slides),
-            instances: ed.picked_instances(),
+            arrays: ed.arrays_moving(&ids, &instances),
+            instances,
             riders: ed.riders(),
             by_mouse: Some(MouseMove { point }),
             units: Some(ed.doc.units()),
@@ -282,9 +288,12 @@ impl Grab {
         if step == DVec2::ZERO {
             return;
         }
-        if self.ids.is_empty() || ed.drag(&self.ids, step, &self.dragged()) {
+        if self.ids.is_empty()
+            || ed.drag_with_arrays(&self.ids, step, &self.dragged(), &self.arrays)
+        {
             ed.slide_openings(&self.slides, offset);
             ed.move_instances(&self.instances, offset);
+            ed.place_arrays(&self.arrays, ArrayMotion::Move(offset));
             ed.place_riders(&self.riders, &|p| p + offset);
             self.applied = offset;
             ed.region_motion = Some(crate::editor::RegionMotion::Move(offset));
@@ -744,6 +753,7 @@ impl SelectTool {
         }
         let slides = slides_of(ed, &moved.slides);
         let ids = moved.ids;
+        let arrays = ed.arrays_moving(&ids, &instances);
         let area = region.is_some() || (!picked_geometry && !ed.selected_fills.is_empty());
         ed.doc.begin();
         if area {
@@ -753,6 +763,7 @@ impl SelectTool {
         self.grab = Some(Grab {
             slides,
             instances,
+            arrays,
             riders,
             detach: area,
             ..Grab::new(ids, points, base, p.raw)
@@ -863,6 +874,7 @@ impl SelectTool {
             ed.move_instances(&grab.instances, offset);
             if ed.land_whole_move(&grab.ids, offset, &grab.dragged()) {
                 ed.slide_openings(&grab.slides, offset);
+                ed.place_arrays(&grab.arrays, ArrayMotion::Move(offset));
                 ed.place_riders(&grab.riders, &|p| p + offset);
                 ed.commit("Move");
                 return;
@@ -888,14 +900,16 @@ impl SelectTool {
         } else {
             grab.dragged()
         };
-        if !grab.ids.is_empty() && !ed.drag(&grab.ids, offset, &dragged) {
+        if !grab.ids.is_empty() && !ed.drag_with_arrays(&grab.ids, offset, &dragged, &grab.arrays) {
             // Too far for one solve (constraints pull the rest along): go in steps.
             const STEPS: u32 = 16;
             for _ in 0..STEPS {
-                ed.drag(&grab.ids, offset / f64::from(STEPS), &dragged);
+                let step = offset / f64::from(STEPS);
+                ed.drag_with_arrays(&grab.ids, step, &dragged, &grab.arrays);
             }
         }
         ed.slide_openings(&grab.slides, offset);
+        ed.place_arrays(&grab.arrays, ArrayMotion::Move(offset));
         // After the geometry, so notes land where they're taken whatever their leaders did.
         ed.place_riders(&grab.riders, &|p| p + offset);
         ed.commit("Move");
@@ -2481,7 +2495,7 @@ fn area_pick(
 ) {
     let rect = area.bounds();
     let filter = ed.prefs.pick_filter;
-    let found = area_found(ed, area, crossing);
+    let mut found = area_found(ed, area, crossing);
     let mode = BoxMode::of(mods);
     let toggle = mode == BoxMode::Toggle;
     // A box picks no active element (none was picked last).
@@ -2494,9 +2508,19 @@ fn area_pick(
     // or texts, its own fills.)
     let scoped = ed.edit_scope().is_some();
     if filter.blocks() && !scoped {
-        let copies = ed.instances_in_area(area, crossing);
+        let mut copies: BTreeSet<_> = ed.instances_in_area(area, crossing).into_iter().collect();
         any |= !copies.is_empty();
         if toggle {
+            // (An array goes whole: its curves, and its block copies.)
+            let arrays: BTreeSet<_> = (found.iter().filter_map(|c| ed.array_of(*c)))
+                .chain(copies.iter().filter_map(|i| ed.array_of_copy(*i)))
+                .collect();
+            for a in arrays.iter().filter_map(|id| ed.doc.array(*id)) {
+                copies.extend(a.made.blocks.values());
+                found.extend(a.made.curves.values());
+            }
+            found.sort_unstable();
+            found.dedup();
             toggle_each(&mut ed.selected_instances, copies);
         } else {
             ed.selected_instances.extend(copies);
@@ -2733,6 +2757,11 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     if let Some(c) = target.and_then(Pick::copy) {
         if click_one(&mut ed.selected_instances, c, mods) {
             clear_for_copy_click(ed);
+        }
+        // (An array's copy is picked, or let go, with the rest of them.)
+        match ed.array_of_copy(c) {
+            Some(a) if !ed.selected_instances.contains(&c) => ed.unpick_array(a),
+            _ => ed.expand_arrays(),
         }
         return;
     }

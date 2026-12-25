@@ -509,6 +509,22 @@ impl Editor {
     /// Move the objects by `shifts` along the axis in the open transaction, as a nudge moves
     /// what is picked. The first that isn't in its place after, if any.
     fn move_objects(&mut self, objects: &[Object], shifts: &[f64], axis: Axis) -> Option<usize> {
+        let arrays: Vec<_> = objects
+            .iter()
+            .map(|o| {
+                let picked = (&self.selection, &self.selected_instances);
+                self.arrays_moving_with(&o.ids, &o.instances, picked.0, picked.1, true)
+            })
+            .collect();
+        let missed = self.pull_objects(objects, shifts, axis);
+        for (arrays, shift) in arrays.iter().zip(shifts) {
+            self.place_arrays(arrays, crate::arrays::ArrayMotion::Move(axis.along(*shift)));
+        }
+        missed
+    }
+
+    /// [`move_objects`](Self::move_objects), but for the arrays that go whole with them.
+    fn pull_objects(&mut self, objects: &[Object], shifts: &[f64], axis: Axis) -> Option<usize> {
         let shifts = shifts.iter().map(|s| axis.along(*s));
         // Where every point of them is to be: the ones that stay too.
         let places: Vec<Vec<(EntityId, DVec2)>> = objects
@@ -736,7 +752,9 @@ impl Editor {
             .into_iter()
             .map(|(unit, members)| self.object_of(unit, &members, &faces))
             .collect();
-        let copies = self.picked_instances().into_iter().map(|copy| Object {
+        let own = self.picked_instances().into_iter();
+        let own = own.filter(|(id, _)| self.array_of_copy(*id).is_none());
+        let copies = own.map(|copy| Object {
             bounds: self.instance_bounds(copy.0),
             instances: vec![copy],
             ..Object::default()
@@ -868,6 +886,8 @@ impl Editor {
                 units.insert(Unit::Group(*g), members);
             } else if let Some(BuildHit::Opening { wall, .. }) = hit {
                 in_walls.insert(wall);
+            } else if self.array_of(id).is_some() {
+                // (It follows its source: that is the object.)
             } else if let Some(x) = self.offset_of(id) {
                 offsets.insert(x);
             } else if entity.kind.is_point() {

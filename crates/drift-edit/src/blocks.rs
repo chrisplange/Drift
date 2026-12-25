@@ -406,6 +406,9 @@ impl Editor {
         if ids.is_empty() || bounds.is_empty() {
             return Err("Select the geometry to make into a block".into());
         }
+        if let Some(why) = self.array_in_the_way(ids.iter().copied()) {
+            return Err(why.into());
+        }
         let name = name.trim();
         let name = if name.is_empty() {
             format!("Block {}", self.doc.blocks().count() + 1)
@@ -556,6 +559,7 @@ impl Editor {
             return Vec::new();
         }
         self.doc.begin();
+        self.let_go_of_arrays(&copies);
         let mut groups = Vec::new();
         let mut picked = BTreeSet::new();
         let mut levels = Levels::new();
@@ -1038,6 +1042,7 @@ impl Editor {
             return;
         }
         self.doc.begin();
+        self.let_go_of_arrays(&copies);
         let mut created = Vec::new();
         let mut levels = Levels::new();
         for id in copies {
@@ -1505,6 +1510,13 @@ impl Editor {
     /// leaves the other copies as they are.
     pub fn make_unique(&mut self) -> Option<BlockId> {
         let copies = self.picked_instances();
+        if copies
+            .iter()
+            .any(|(id, _)| self.array_of_copy(*id).is_some())
+        {
+            self.out.notice = Some(crate::arrays::FOLLOWS.into());
+            return None;
+        }
         let (_, first) = copies.first()?;
         let old = first.block;
         if copies.iter().any(|(_, i)| i.block != old) {

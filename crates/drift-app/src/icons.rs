@@ -509,6 +509,15 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.line((2.5, 15.0), (9.5, 15.0));
             p.line((6.0, 11.5), (6.0, 18.5));
         }
+        ToolKind::Array => {
+            // Three boxes in a row.
+            for x in [2.5, 8.0, 13.5] {
+                p.poly(
+                    &[(x, 7.5), (x + 4.0, 7.5), (x + 4.0, 12.5), (x, 12.5)],
+                    true,
+                );
+            }
+        }
     }
 }
 

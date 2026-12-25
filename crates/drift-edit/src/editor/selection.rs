@@ -70,6 +70,8 @@ impl Editor {
             }
             return;
         }
+        // (Before the picks are taken.)
+        let arrays = self.selected_arrays();
         self.doc.begin();
         for id in std::mem::take(&mut self.selected_texts) {
             self.doc.remove_text(id);
@@ -94,8 +96,19 @@ impl Editor {
         }
         self.selected_annotation = None;
         self.annotation_picks.clear();
+        // (An array's copy keeps the source's fill, unless the array goes, or that fill does.)
+        let kept: BTreeSet<drift_core::FillId> = (self.doc.arrays())
+            .filter(|(id, _)| !arrays.contains(id))
+            .flat_map(|(_, a)| &a.made.fills)
+            .filter(|((_, of), _)| !self.selected_fills.contains(of))
+            .map(|(_, made)| *made)
+            .collect();
         for id in std::mem::take(&mut self.selected_fills) {
-            self.doc.remove_fill(id);
+            if kept.contains(&id) {
+                self.out.notice = Some(crate::arrays::FOLLOWS.into());
+            } else {
+                self.doc.remove_fill(id);
+            }
         }
         // Picked openings go (their walls close up), not their walls.
         let mut kept_out: BTreeSet<EntityId> = BTreeSet::new();
@@ -565,6 +578,10 @@ impl Editor {
                 return set;
             }
         }
+        // A copy's curve picks its array: every copy.
+        if let Some(a) = self.array_of(id) {
+            return self.array_pick_set(a);
+        }
         let set: BTreeSet<EntityId> = match self.doc.group_of(id) {
             Some(g) if self.open_group != Some(g) => self
                 .doc
@@ -581,7 +598,7 @@ impl Editor {
     /// Widen the selection to whole groups (except the open one).
     pub fn expand_groups(&mut self) {
         // (Walls' faces picked by a box are their walls; an offset's pieces, the offset.)
-        if self.doc.has_walls() || self.doc.has_offsets() {
+        if self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays() {
             let faces: Vec<EntityId> = self
                 .selection
                 .iter()
@@ -598,6 +615,7 @@ impl Editor {
         // (A group's members on a locked or hidden layer stay out.)
         extra.retain(|id| self.can_stay_picked(*id));
         self.selection.extend(extra);
+        self.expand_arrays();
         self.sync_group_fills();
     }
 
@@ -622,6 +640,7 @@ impl Editor {
         // check, as in `pick_set`.)
         let mut built = HashMap::new();
         let mut offsets = HashMap::new();
+        let mut arrays = HashSet::new();
         let mut groups = HashSet::new();
         let mut out = BTreeSet::new();
         let gather = |set: BTreeSet<EntityId>, out: &mut BTreeSet<EntityId>| {
@@ -642,6 +661,12 @@ impl Editor {
                     .entry(x)
                     .or_insert_with(|| gather(self.offset_pick_set(x), &mut out))
             {
+                continue;
+            }
+            if let Some(a) = self.array_of(id) {
+                if arrays.insert(a) {
+                    out.extend(self.array_pick_set(a));
+                }
                 continue;
             }
             out.insert(id);

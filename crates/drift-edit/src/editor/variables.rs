@@ -40,6 +40,7 @@ impl Editor {
         }
         self.apply_wall_thickness()?;
         self.apply_offset_distance()?;
+        self.apply_array_amounts()?;
         self.apply_opening_sizes()
     }
 

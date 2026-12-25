@@ -23,6 +23,7 @@ mod active_pick_tests;
 mod align;
 mod annotate;
 mod arc;
+mod array;
 mod base_point;
 mod circle;
 pub mod corners;
@@ -87,6 +88,7 @@ pub use self::{
         CalloutTool, CentreMarkTool, ElevationTool, GridTool, NoteTool, OrdinateTool, SectionTool,
         SpotTool,
     },
+    array::ArrayTool,
     base_point::BasePointTool,
     corners::{ChamferTool, FilletTool},
     curve_ops::{ExtendTool, SplitTool, TrimTool},
@@ -344,6 +346,8 @@ pub enum ToolKind {
     BasePoint,
     /// Name an area.
     Room,
+    /// Set an array out on the canvas (from the Array section, or a drag of its handles).
+    Array,
 }
 
 impl ToolKind {
@@ -455,6 +459,7 @@ impl ToolKind {
             ToolKind::Calibrate => "Calibrate underlay",
             ToolKind::MoveUnderlay => "Move underlay",
             ToolKind::BasePoint => "Base point",
+            ToolKind::Array => "Array",
         }
     }
 
@@ -523,6 +528,7 @@ impl ToolKind {
             }
             ToolKind::MoveUnderlay => "A point on the underlay, then where it goes",
             ToolKind::BasePoint => "Click the block's base point; Enter keeps the centre",
+            ToolKind::Array => "Set an array's spacing, length or center on the canvas",
         }
     }
 
@@ -580,6 +586,7 @@ impl ToolKind {
             ToolKind::Calibrate => Box::new(UnderlayTool::new(UnderlayMode::Calibrate)),
             ToolKind::MoveUnderlay => Box::new(UnderlayTool::new(UnderlayMode::Move)),
             ToolKind::BasePoint => Box::<BasePointTool>::default(),
+            ToolKind::Array => Box::<ArrayTool>::default(),
         }
     }
 }

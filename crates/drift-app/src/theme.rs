@@ -1810,6 +1810,14 @@ pub fn field(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     response
 }
 
+/// [`field`] as the value of a [`row`]: as tall as the number fields and menus beside it.
+pub fn row_field(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    let edit = edit
+        .min_size(vec2(0.0, ROW_HEIGHT))
+        .vertical_align(egui::Align::Center);
+    field(ui, edit)
+}
+
 /// A number field (dragged or typed) that fills the width it is given, drawn as a field:
 /// its right edge is the column's.
 pub fn drag(ui: &mut egui::Ui, value: egui::DragValue<'_>) -> egui::Response {

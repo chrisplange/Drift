@@ -104,9 +104,12 @@ pub(crate) struct KeynotesWindow {
     focus_new: bool,
     /// What was refused, or done (`false`).
     said: Option<(String, bool)>,
-    /// A field of a row had the keyboard last frame, with nothing typed in it (rows pasted then
-    /// are the list's).
-    empty_focused: bool,
+    /// A field of the window had the keyboard last frame (rows pasted then are the list's).
+    focused: bool,
+    /// The field being typed in was there to be typed in this frame.
+    seen: bool,
+    /// The row to bring into sight: its key was changed, which put it elsewhere.
+    show: Option<KeynoteId>,
 }
 
 /// What the picker is choosing for.
@@ -130,6 +133,8 @@ pub(crate) struct KeynotePicker {
     /// A new keynote being typed.
     adding: Option<Keynote>,
     error: Option<String>,
+    /// Its search field, for Enter there.
+    field: Option<egui::Id>,
 }
 
 /// "1 note", "3 notes".
@@ -210,6 +215,7 @@ impl DriftApp {
             fresh: true,
             adding: None,
             error: None,
+            field: None,
         });
     }
 
@@ -245,12 +251,22 @@ impl DriftApp {
         let Some(w) = &self.drawing.keynotes_window else {
             return false;
         };
-        let free = w.empty_focused || ctx.memory(|m| m.focused().is_none());
+        let free = w.focused || ctx.memory(|m| m.focused().is_none());
         free && ctx.input(|i| {
             i.events
                 .iter()
                 .any(|e| matches!(e, egui::Event::Paste(text) if text.trim_end().contains('\t')))
         })
+    }
+
+    /// Whether Esc is the picker's, or the window's: it is in front, or typed in.
+    pub(crate) fn keynotes_take_escape(&self, ctx: &egui::Context) -> bool {
+        let front = || {
+            let top = ctx.memory(|m| m.areas().top_layer_id(egui::Order::Middle));
+            top.is_some_and(|l| l.id == egui::Id::new("keynotes"))
+        };
+        let window = self.drawing.keynotes_window.as_ref();
+        self.keynote_picker_open() || window.is_some_and(|w| w.focused || front())
     }
 
     pub(crate) fn keynotes_open(&self) -> bool {
@@ -288,7 +304,8 @@ impl DriftApp {
             }
         }
         w.listed.refresh(&self.drawing.editor.doc);
-        w.empty_focused = false;
+        w.focused = false;
+        w.seen = false;
         let (mut open, mut close) = (true, false);
         let popup_open = egui::Popup::is_any_open(ctx);
         theme::dialog(ctx, "Keynotes")
@@ -306,7 +323,8 @@ impl DriftApp {
                     .weak(),
                 );
                 ui.add_space(4.0);
-                theme::search_field(ui, &mut w.search, "Find a keynote", WIDTH);
+                let find = theme::search_field(ui, &mut w.search, "Find a keynote", WIDTH);
+                w.focused |= find.has_focus();
                 ui.add_space(4.0);
                 self.new_keynote_row(ui, &mut w);
                 ui.separator();
@@ -340,6 +358,14 @@ impl DriftApp {
                     None => ui.weak("Paste rows from a spreadsheet here: key, text, group."),
                 };
             });
+        // What is typed in a row that is no longer in sight, or as the window closes, is kept.
+        if (!w.seen || close || !open)
+            && let Some(((id, field), typed)) = w.typing.take()
+            && let Some(mut now) = self.drawing.editor.doc.keynote(id).cloned()
+        {
+            *field.of(&mut now) = typed;
+            self.apply_keynote(&mut w, id, &now);
+        }
         // (Esc in a field only leaves it.)
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let idle = !popup_open && !ctx.text_edit_focused() && !self.text_was_focused;
@@ -363,13 +389,9 @@ impl DriftApp {
             let group = egui::TextEdit::singleline(&mut w.new.group).hint_text("Group");
             let group = theme::field(ui, group.desired_width(GROUP));
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            for (field, typed) in [
-                (&key, &w.new.key),
-                (&words, &w.new.text),
-                (&group, &w.new.group),
-            ] {
+            for field in [&key, &words, &group] {
                 add |= enter && field.lost_focus();
-                w.empty_focused |= field.has_focus() && typed.is_empty();
+                w.focused |= field.has_focus();
             }
             add |= ui
                 .button("Add")
@@ -412,49 +434,54 @@ impl DriftApp {
         let text = text_width(ui);
         let mut change: Option<(KeynoteId, Keynote)> = None;
         let mut delete = None;
-        egui::ScrollArea::vertical()
-            .max_height(ROWS * (tall + ui.spacing().item_spacing.y))
-            .auto_shrink([false, true])
-            .show_rows(ui, tall, found.len(), |ui, rows| {
-                for id in found.get(rows).unwrap_or_default() {
-                    let Some(was) = self.drawing.editor.doc.keynote(*id) else {
-                        continue;
-                    };
-                    ui.horizontal(|ui| {
-                        ui.set_height(tall);
-                        for field in Field::ALL {
-                            let width = match field {
-                                Field::Key => KEY,
-                                Field::Text => text,
-                                Field::Group => GROUP,
-                            };
-                            let mut now = was.clone();
-                            if let Some(typed) = cell(ui, w, (*id, field), &now, width) {
-                                *field.of(&mut now) = typed;
-                                change = Some((*id, now));
-                            }
-                        }
-                        let used = w.listed.uses.get(id);
-                        let n = used.map_or(0, |u| u.0);
-                        let size = egui::vec2(USES, tall);
-                        let count = egui::RichText::new(n.to_string()).weak();
-                        let count = ui.add_sized(size, egui::Label::new(count));
-                        if let Some((_, on)) = used {
-                            count.on_hover_text(format!("{} on {on}", notes(n)));
-                        }
-                        let tip = match n {
-                            0 => "Delete".to_owned(),
-                            n => format!("Delete. {} that use it will read ?", notes(n)),
+        let step = tall + ui.spacing().item_spacing.y;
+        let list = egui::ScrollArea::vertical()
+            .max_height(ROWS * step)
+            .auto_shrink([false, true]);
+        let show = w.show.take();
+        let list = match show.and_then(|id| found.iter().position(|f| *f == id)) {
+            Some(k) => list.vertical_scroll_offset((k as f32 - ROWS / 2.0).max(0.0) * step),
+            None => list,
+        };
+        list.show_rows(ui, tall, found.len(), |ui, rows| {
+            for id in found.get(rows).unwrap_or_default() {
+                let Some(was) = self.drawing.editor.doc.keynote(*id) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    ui.set_height(tall);
+                    for field in Field::ALL {
+                        let width = match field {
+                            Field::Key => KEY,
+                            Field::Text => text,
+                            Field::Group => GROUP,
                         };
-                        if theme::delete_button(ui, "\u{d7}", &tip).clicked() {
-                            delete = Some((*id, n));
+                        let mut now = was.clone();
+                        if let Some(typed) = cell(ui, w, (*id, field), &now, width) {
+                            *field.of(&mut now) = typed;
+                            change = Some((*id, now));
                         }
-                    });
-                }
-            });
+                    }
+                    let used = w.listed.uses.get(id);
+                    let n = used.map_or(0, |u| u.0);
+                    let size = egui::vec2(USES, tall);
+                    let count = egui::RichText::new(n.to_string()).weak();
+                    let count = ui.add_sized(size, egui::Label::new(count));
+                    if let Some((_, on)) = used {
+                        count.on_hover_text(format!("{} on {on}", notes(n)));
+                    }
+                    let tip = match n {
+                        0 => "Delete".to_owned(),
+                        n => format!("Delete. {} that use it will read ?", notes(n)),
+                    };
+                    if theme::delete_button(ui, "\u{d7}", &tip).clicked() {
+                        delete = Some((*id, n));
+                    }
+                });
+            }
+        });
         if let Some((id, now)) = change {
-            let done = self.drawing.editor.change_keynote(id, &now);
-            w.said = done.err().map(|e| (e.to_string(), true));
+            self.apply_keynote(w, id, &now);
         }
         if let Some((id, n)) = delete {
             let key = self.drawing.editor.doc.keynote(id).map(|k| k.key.clone());
@@ -469,8 +496,25 @@ impl DriftApp {
         }
     }
 
+    /// Change keynote `id` as typed in the window, or say why not.
+    fn apply_keynote(&mut self, w: &mut KeynotesWindow, id: KeynoteId, now: &Keynote) {
+        let was = self.drawing.editor.doc.keynote(id).map(|k| k.key.clone());
+        let done = self.drawing.editor.change_keynote(id, now);
+        // (With another key it may be elsewhere in the list.)
+        if done.is_ok() && was.as_deref() != Some(now.key.trim()) {
+            w.show = Some(id);
+        }
+        w.said = done.err().map(|e| (e.to_string(), true));
+    }
+
     /// The picker, while it is open.
     pub(crate) fn keynote_picker(&mut self, ctx: &egui::Context) {
+        // The one in hand is gone from the list (undone, deleted): the tool is put down.
+        let doc = &self.drawing.editor.doc;
+        let gone = |k: KeynoteId| doc.keynote(k).is_none();
+        if self.drawing.view.keynote_tool.is_some_and(gone) {
+            self.set_tool(ToolKind::Select);
+        }
         let Some(mut p) = self.drawing.keynote_picker.take() else {
             return;
         };
@@ -510,7 +554,9 @@ impl DriftApp {
             if up {
                 p.cursor = p.cursor.saturating_sub(1);
             }
-            if enter && !p.fresh {
+            // (On a button, Enter is the button's.)
+            let on = ctx.memory(|m| m.focused());
+            if enter && !p.fresh && (on.is_none() || on == p.field) {
                 chosen = found.get(p.cursor).map(|id| Some(*id));
             }
         }
@@ -541,6 +587,7 @@ impl DriftApp {
                         ui.set_width(PICKER);
                         let field =
                             theme::search_field(ui, &mut p.search, "Find a keynote", PICKER);
+                        p.field = Some(field.id);
                         if p.fresh {
                             field.request_focus();
                         }
@@ -829,6 +876,8 @@ fn cell(
     if field.changed() {
         w.typing = Some((at, text));
     }
+    w.focused |= field.has_focus();
+    w.seen |= field.has_focus() && w.typing.as_ref().is_some_and(|(c, _)| *c == at);
     let left = field.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
     if field.lost_focus()
         && let Some((_, typed)) = w.typing.take_if(|(c, _)| *c == at)

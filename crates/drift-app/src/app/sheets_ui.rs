@@ -5762,6 +5762,7 @@ impl crate::Drawing {
                     was.is_some_and(|w| w.hidden_things != v.hidden_things)
                 });
                 let now: Vec<_> = now.map(|(id, v)| (id, v.hidden_things.clone())).collect();
+                view.doc.follow_keynotes(&self.editor.doc);
                 for (id, things) in now {
                     if let Some(mut v) = view.doc.view(id).cloned() {
                         v.hidden_things = things;

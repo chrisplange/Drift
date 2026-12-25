@@ -320,3 +320,136 @@ fn the_window_takes_pasted_rows_and_changes_what_is_on_the_sheet() {
     assert!(!h.state().keynotes_open());
     assert!(h.state().drawing.view.sheet_preview);
 }
+
+/// A cell being typed in: what is typed is kept when its row scrolls out of sight, and given up
+/// with Esc though another window is open behind.
+#[test]
+fn what_is_typed_in_the_window_is_kept_or_given_up() {
+    let Some((mut h, _)) = on_sheet(|p| {
+        for n in 1..=60 {
+            add(p, &format!("A{n}"), "Text", "");
+        }
+    }) else {
+        return;
+    };
+    h.state_mut().show_drawing_settings = true;
+    h.run();
+    h.state_mut().open_keynotes();
+    h.run();
+    h.run();
+    let type_over = |h: &mut Harness<'_, DriftApp>, field: &str, text: &str| {
+        let at = h.get_by_label(field).rect().center();
+        click(h, at);
+        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+        h.run();
+        h.event(Event::Text(text.into()));
+        h.run();
+        at
+    };
+    type_over(&mut h, "Text of A2", "Wrong");
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert_eq!(list(&h)[1], "A2|Text|", "given up");
+    assert!(h.state().keynotes_open() && h.state().show_drawing_settings);
+    // Scrolled away: it is kept.
+    let at = type_over(&mut h, "Text of A3", "Kept");
+    h.hover_at(at);
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -900.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: EguiModifiers::NONE,
+    });
+    // (A tooltip on its way in keeps painting.)
+    h.run_steps(8);
+    let empty = h.state().drawing.view.canvas_rect.left_bottom();
+    h.hover_at(empty + egui::vec2(4.0, -4.0));
+    h.run_steps(8);
+    assert!(h.query_by_label("Text of A3").is_none(), "out of sight");
+    assert_eq!(list(&h)[2], "A3|Kept|");
+    // A key changed: its row is still in sight, elsewhere in the list.
+    let mut keys = (4..60).map(|n| format!("Key of A{n}"));
+    let key = keys.find(|k| h.query_by_label(k).is_some()).unwrap();
+    type_over(&mut h, &key, "Z9");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Key of Z9").is_some());
+    // Rows pasted while a field has the keyboard are the list's.
+    let count = list(&h).len();
+    let at = h.get_by_label("Group of Z9").rect().center();
+    click(&mut h, at);
+    h.event(Event::Paste("B1\tPaint\nB2\tTile".into()));
+    h.run();
+    h.run();
+    assert_eq!(list(&h).len(), count + 2);
+}
+
+/// The one in hand undone: the next click doesn't make an ordinary note.
+#[test]
+fn a_keynote_in_hand_that_goes_is_put_down() {
+    let Some((mut h, p)) = on_sheet(|p| _ = add(p, "A3", "Board", "")) else {
+        return;
+    };
+    let id = h.state().drawing.editor.doc.keynote_by_key("A3").unwrap();
+    h.state_mut().set_tool(ToolKind::Note);
+    h.state_mut().drawing.view.keynote_tool = Some(id);
+    h.run();
+    assert_eq!(h.state().keynote_in_hand(), Some(id));
+    h.state_mut().drawing.editor.delete_keynote(id);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Select);
+    let at = on_paper(&h, V(60.0, 60.0));
+    click(&mut h, at);
+    let sheet = h.state().drawing.editor.doc.sheet(p.sheet).unwrap();
+    assert!(sheet.annotations.is_empty());
+}
+
+/// While a block is edited in place, the page is drawn from a copy of the drawing: a keynote added
+/// and placed meanwhile is on it as it will print.
+#[test]
+fn a_keynote_placed_while_a_block_is_edited_is_on_the_page() {
+    let mut on_other = None;
+    let Some((mut h, p)) = on_sheet(|p| {
+        let id = add(p, "A3", "Board", "");
+        on_other = Some(id);
+        let a = p.ed.doc.add_point(V(0.0, 500.0));
+        let b = p.ed.doc.add_point(V(100.0, 500.0));
+        let line = p.ed.doc.add_line(a, b).unwrap();
+        p.ed.selection = [line].into();
+        p.ed.make_block("Bench").unwrap();
+        let mut t = PaperTable::new(TableSource::Keynotes, V(20.0, 285.0));
+        t.shows = drift_core::Shows::Sheets;
+        p.ed.doc
+            .add_sheet_annotation(p.sheet, SheetAnnotation::Table(t))
+            .unwrap();
+    }) else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    let copy = ed.doc.instances().next().unwrap().0;
+    ed.edit_block(copy);
+    h.state_mut().show_sheet(Some(p.sheet));
+    h.run();
+    page(&mut h);
+    assert!(
+        h.state().drawing.finished_preview.is_some(),
+        "drawn from a copy"
+    );
+    let ed = &mut h.state_mut().drawing.editor;
+    let new = Keynote {
+        key: "B7".into(),
+        text: "Tile".into(),
+        group: String::new(),
+    };
+    let new = ed.new_keynote(&new).unwrap();
+    ed.add_sheet_keynote(p.sheet, &[], V(60.0, 60.0), new)
+        .unwrap();
+    ed.add_sheet_keynote(p.other, &[], V(60.0, 60.0), on_other.unwrap())
+        .unwrap();
+    let words = page(&mut h);
+    assert_eq!(words.iter().filter(|w| *w == "B7").count(), 2, "{words:?}");
+    assert!(words.iter().any(|w| w == "A3"), "{words:?}");
+}

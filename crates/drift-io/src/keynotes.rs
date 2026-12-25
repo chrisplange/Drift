@@ -56,6 +56,16 @@ pub(crate) fn insert_all(
         }
         all.push((id, keynote));
     }
+    let long = |s: &str, most: usize| s.trim().chars().count() > most;
+    let cut = all.iter().filter(|(_, k)| {
+        use drift_core::keynotes::{GROUP, KEY, TEXT};
+        long(&k.key, KEY) || long(&k.text, TEXT) || long(&k.group, GROUP)
+    });
+    match cut.count() {
+        0 => {}
+        1 => said.push("1 keynote was too long and was cut".into()),
+        n => said.push(format!("{n} keynotes were too long and were cut")),
+    }
     let as_it_is = all.iter().all(|(_, k)| k.settled() == *k);
     let changed = doc.insert_keynotes(all);
     let without = changed.iter().filter(|c| c.1.is_none()).count();

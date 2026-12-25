@@ -215,6 +215,10 @@ impl DriftApp {
         if self.modal_open() || !WINDOWS.iter().any(|id| self.window_open(id)) {
             return;
         }
+        // So do the Keynotes window, while it is in front or typed in, and the picker of one.
+        if self.keynotes_take_escape(ctx) {
+            return;
+        }
         // Typing on the sheet beside the window takes Esc first: the text goes back.
         if ctx.memory(|m| m.has_focus(super::sheet_fields::field_id())) {
             return;

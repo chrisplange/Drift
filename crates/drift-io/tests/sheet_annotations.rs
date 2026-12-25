@@ -741,7 +741,8 @@ fn keynotes_that_cant_be_kept_as_they_are_dont_refuse_the_file() {
     assert!(load_with_notes(&again).unwrap().2.is_empty());
     let long = "K".repeat(60);
     let cut = text.replace(r#""key":"A4""#, &format!(r#""key":"{long}""#));
-    let (doc, meta, _) = load_with_notes(&cut).unwrap();
+    let (doc, meta, notes) = load_with_notes(&cut).unwrap();
+    assert_eq!(notes, ["1 keynote was too long and was cut"]);
     assert!(doc.keynote_by_key(&"k".repeat(40)).is_some());
     assert!(!save(&doc, &meta).contains(&long));
     let none = text.replace(r#""key":"A4""#, r#""key":" ""#);
@@ -776,8 +777,9 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
                 &format!(r#""source":"{}""#, source.key()),
                 1,
             )
-            .replacen(r#""key":"rev""#, r#""key":"fire_rating""#, 1);
-        assert_ne!(newer, text);
+            .replacen(r#""key":"rev""#, r#""key":"fire_rating""#, 1)
+            .replacen(r#""height":2.5"#, r#""height":2.5,"shows":"sheets""#, 1);
+        assert!(newer.contains("shows"), "{newer}");
         let (doc, meta, notes) = load_with_notes(&newer).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(save(&doc, &meta), newer);

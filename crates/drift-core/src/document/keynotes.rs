@@ -171,6 +171,35 @@ impl Document {
         }
     }
 
+    /// Have the keynotes `of` has, and on each sheet the notes that write one (this drawing being
+    /// a copy of it made earlier, that is drawn in its place).
+    pub fn follow_keynotes(&mut self, of: &Document) {
+        if self.keynotes != of.keynotes {
+            let ids: BTreeSet<KeynoteId> = self
+                .keynotes
+                .keys()
+                .chain(of.keynotes.keys())
+                .copied()
+                .collect();
+            for id in ids {
+                self.touch_key(Key::Keynote(id));
+            }
+            self.keynotes = of.keynotes.clone();
+        }
+        let writes = |s: &Sheet| written_on(s).collect::<Vec<_>>();
+        let changed: Vec<(SheetId, Sheet)> = (of.sheets.iter())
+            .filter(|(id, s)| {
+                self.sheets
+                    .get(id)
+                    .is_some_and(|was| writes(was) != writes(s))
+            })
+            .map(|(id, s)| (*id, s.clone()))
+            .collect();
+        for (id, sheet) in changed {
+            self.set_sheet(id, sheet);
+        }
+    }
+
     /// How many notes write each keynote, and the numbers of the sheets they are on.
     pub fn keynote_uses(&self) -> BTreeMap<KeynoteId, (usize, Vec<&str>)> {
         let mut out: BTreeMap<KeynoteId, (usize, Vec<&str>)> = BTreeMap::new();

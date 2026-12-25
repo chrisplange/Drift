@@ -131,6 +131,38 @@ Left empty, the field shows the project's in grey ("· from project").
 A drawing from an earlier version of Drift, with the same title (or company) on every
 sheet, opens with it as the project's.
 
+### Fields of your own
+
+Under **Your own fields** in the same place, type a name such as `Phase` and choose **Add**. What
+you type beside it is on every sheet; a sheet that needs another value has its own in **Sheet
+setup**, under the title block. Write `{Phase}` where you want it: in a title block template, a
+sheet note, a table's cell or the names of exported files. **Insert field** lists it with the
+others, and a sheet index can have a column of it. The **×** beside a field takes it off the
+drawing, with every sheet's value.
+
+### Several sheets at once
+
+In the **Sheets** panel, **Shift**-click or **Ctrl**-click to pick several sheets; the one on the
+canvas stays. The filter above the list narrows it by number, name or group. Then right-click one
+of them:
+
+- **Set up 3 sheets…** opens **Sheet setup** for all of them. **Mixed** means they differ; what you
+  change goes to every one, in one undo step. Number, name, title and revisions stay each sheet's
+  own.
+- **Renumber…** counts on from the number you type under **Start at**: `A-101` gives A-101, A-102,
+  A-103. You see the old and new numbers first.
+- **Group** puts them in a group.
+
+A number that two sheets have is shown in the warning color. Drift says so but doesn't stop you.
+
+### Groups of sheets
+
+Put sheets that belong together in a group: right-click one in the Sheets panel or on its tab,
+then **Group**, or choose its **Group** in Sheet setup. The panel shows each group under its name;
+click the name to fold it. A group's sheets are always next to each other, in the tabs and in
+print too. Drag a sheet under another name to move it to that group. Right-click a name to rename
+the group or move it.
+
 ## 3. Draw a view on the canvas
 
 1. Click the **Model** tab (or **Back to model** on the rail) to go back to the model.
@@ -519,6 +551,31 @@ When what one is tied to goes, it goes the way the model's own do, in the same u
 Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
+
+### Tags
+
+A note can read what its leader points at. Point one at a door and write `{mark}`, or choose it
+from **Insert field**, which lists what that thing has:
+
+| Points at | Fields |
+|---|---|
+| A door, window or opening | `{mark}`, `{type}`, `{kind}`, `{width}`, `{leaf}`, `{height}` |
+| A block | `{type}`, `{block}` |
+| A wall | `{thickness}` |
+| A fill or hatch | `{area}` |
+
+To point a leader at a fill, **Alt**+click inside it with the Note tool, or drag a leader's end
+there.
+
+**Tag all** does it for a whole view. Right-click the view, then **Tag all**, and choose
+**Doors**, **Windows**, **Openings**, **Blocks**, **Walls** or **Fills**; beside each is how many
+have no tag yet. Doors get their mark in a circle, windows in a hexagon, blocks their type, walls
+their thickness and fills their area. Run it again after adding doors and only the new ones are
+tagged.
+
+A tag is a note: drag it, type in it, or change its frame and size in the Inspector. It follows
+the drawing, so a door given another mark, or a block that is moved, is right on every sheet. If
+the thing is deleted its tag goes too, unless you wrote words of your own in it.
 
 #### Lines on the paper
 

@@ -70,7 +70,7 @@ fn sheet_leader_spot(
     ed: &Editor,
     on: &crate::sheet_annotations::OnSheet,
     p: &Pointer,
-) -> Option<(drift_core::Anchor, Shape)> {
+) -> Option<(drift_core::Anchor, Shape, Option<drift_core::TagHost>)> {
     let view = ed.doc.view(on.viewport?.view)?;
     ed.leader_spot(p, &view.hidden_layers)
 }
@@ -95,15 +95,19 @@ impl NoteTool {
             && (self.sheet_targets.is_empty() || mods.shift || p.alt)
         {
             let to = if p.alt {
-                Some(drift_core::Anchor::Free(p.raw))
+                let hidden = ed.doc.view(viewport.view).map(|v| v.hidden_layers.clone());
+                let fill = hidden.and_then(|h| ed.fill_seen_at(p.raw, &h));
+                let fill = fill.map(drift_core::TagHost::Fill);
+                Some((drift_core::Anchor::Free(p.raw), fill))
             } else {
-                sheet_leader_spot(ed, &on, p).map(|(to, _)| to)
+                sheet_leader_spot(ed, &on, p).map(|(to, _, host)| (to, host))
             };
-            if let Some(to) = to {
+            if let Some((to, host)) = to {
                 self.sheet_targets.push(SheetTarget {
                     sheet: on.sheet,
                     viewport: Some(viewport),
                     to,
+                    host,
                 });
                 return;
             }
@@ -152,10 +156,10 @@ impl Tool for NoteTool {
                     .filter(|_| leads)
                     .and_then(|on| sheet_leader_spot(ed, &on, &p));
                 ed.hovered_midpoint = None;
-                ed.hovered = spot.and_then(|(to, _)| to.entity());
+                ed.hovered = spot.and_then(|(to, ..)| to.entity());
                 self.over_block = spot
-                    .filter(|(to, _)| to.entity().is_none())
-                    .map(|(_, shape)| shape);
+                    .filter(|(to, ..)| to.entity().is_none())
+                    .map(|(_, shape, _)| shape);
             }
             Input::Hover(p) | Input::Drag(p) => self.hover = Some(p.pos()),
             Input::Click(p, mods) if ed.on_sheet.is_some() => {

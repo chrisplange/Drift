@@ -9,7 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use drift_core::{Anchor, Bounds, DVec2, EntityId, SheetAnnotation, SheetId, ViewId, Viewport};
+use drift_core::{
+    Anchor, Bounds, DVec2, EntityId, SheetAnnotation, SheetId, TagHost, ViewId, Viewport,
+};
 
 use crate::clipboard::{Copied, Picked};
 use crate::editor::Editor;
@@ -337,9 +339,11 @@ impl Editor {
         let paper = at - from.at;
         let map = |e: EntityId| copied.entities.get(&e).copied();
         for mut a in tied {
+            let mut tagged = false;
             let kept = match &mut a {
                 SheetAnnotation::Note { at, leaders, .. } => {
                     *at += paper;
+                    let had = leaders.iter().any(|l| l.host.is_some());
                     leaders.retain_mut(|l| {
                         if l.port.is_none() {
                             // A leader to the paper moves with the note.
@@ -349,6 +353,30 @@ impl Editor {
                             return true;
                         }
                         l.port = Some(port);
+                        // (What geometry belongs to is found again when this is committed.)
+                        if let (Some(h), Anchor::Free(at)) = (l.host, l.leader.to) {
+                            let now = match h {
+                                TagHost::Copy(i) => {
+                                    copied.copies.get(&i).map(|i| TagHost::Copy(*i))
+                                }
+                                TagHost::Fill(f) => {
+                                    // (Its spot is by the copy's seed.)
+                                    l.spot = l.spot.map(|p| p + offset);
+                                    copied.fills_of.get(&f).map(|f| TagHost::Fill(*f))
+                                }
+                                TagHost::Opening(_) => {
+                                    self.opening_at(at + offset).map(TagHost::Opening)
+                                }
+                                TagHost::Wall(_) => None,
+                            };
+                            // (Nothing to read there: it goes, and a tag with it.)
+                            let Some(now) = now else {
+                                return false;
+                            };
+                            l.host = Some(now);
+                        } else {
+                            (l.host, l.spot) = (None, None);
+                        }
                         match &mut l.leader.to {
                             Anchor::Free(p) => {
                                 *p += offset;
@@ -363,6 +391,7 @@ impl Editor {
                             },
                         }
                     });
+                    tagged = had && leaders.iter().all(|l| l.port.is_none());
                     true
                 }
                 SheetAnnotation::Dimension {
@@ -413,7 +442,7 @@ impl Editor {
                 | SheetAnnotation::Symbol { .. }
                 | SheetAnnotation::Table(_) => false,
             };
-            if kept {
+            if kept && !(tagged && a.is_spent_tag()) {
                 self.renew_cloud(&mut a);
                 let _ = self.doc.add_sheet_annotation(sheet, a);
             }
@@ -520,6 +549,8 @@ mod tests {
                         t: 0.5,
                     }),
                     port: Some(port),
+                    host: None,
+                    spot: None,
                 }],
                 style: Default::default(),
                 look: Default::default(),

@@ -554,7 +554,7 @@ impl Editor {
                 |_| false,
             )
             .filter(|s| s.kind.is_point() && s.kind != drift_geom::SnapKind::Grid);
-        let (to, _) = self.leader_spot(&p, &v.hidden_layers)?;
+        let (to, ..) = self.leader_spot(&p, &v.hidden_layers)?;
         let pick = match to {
             drift_core::Anchor::Point(p) => RowEnd::Point(p),
             drift_core::Anchor::Curve { curve, .. } => {

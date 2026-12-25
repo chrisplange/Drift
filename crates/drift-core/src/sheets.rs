@@ -405,6 +405,26 @@ pub struct Project {
     /// What the files of sheets exported one by one are called, with the sheets' `{fields}`;
     /// empty for their numbers and names.
     pub file_names: String,
+    /// The fields of its own every sheet has, in order.
+    pub custom: Vec<CustomField>,
+}
+
+/// A field of the drawing's own that every sheet has (#805): Phase, Consultant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CustomField {
+    pub name: String,
+    /// What a sheet with none of its own reads.
+    pub value: String,
+}
+
+impl Project {
+    /// What custom field `name` reads on `sheet`: the sheet's own value, else the drawing's.
+    /// `None` if there is no such field.
+    pub fn custom_text(&self, sheet: &Sheet, name: &str) -> Option<String> {
+        let field = self.custom.iter().find(|f| f.name == name)?;
+        let own = sheet.custom.get(name).filter(|v| !v.trim().is_empty());
+        Some(own.unwrap_or(&field.value).clone())
+    }
 }
 
 /// Common sheet statuses, offered when setting one.
@@ -1058,6 +1078,10 @@ pub struct Sheet {
     pub locked: BTreeSet<SheetItem>,
     /// What is picked together. Each thing is in one at most, and each has two or more.
     pub groups: Vec<BTreeSet<SheetItem>>,
+    /// The group it is in among the drawing's sheets (Plans, Details); empty for none.
+    pub set_group: String,
+    /// Its own values of the project's custom fields, by name.
+    pub custom: BTreeMap<String, String>,
 }
 
 impl Sheet {
@@ -1078,6 +1102,8 @@ impl Sheet {
             order: Vec::new(),
             locked: BTreeSet::new(),
             groups: Vec::new(),
+            set_group: String::new(),
+            custom: BTreeMap::new(),
         }
     }
 

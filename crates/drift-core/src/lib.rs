@@ -36,6 +36,7 @@ pub mod shared;
 pub mod sheet_annotations;
 pub mod sheets;
 pub mod tables;
+pub mod tags;
 pub mod texts;
 pub mod title_template;
 pub mod tolerance;
@@ -84,11 +85,12 @@ pub use sheet_annotations::{
     SheetAnnotation, SheetAnnotationId, SheetLeader, Tie,
 };
 pub use sheets::{
-    Caption, CloudShow, Detail, DetailCallout, DetailShape, FieldSet, Framing, Issue, IssueId,
-    PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, SheetItem, TitleBlock,
-    TitleFields, View, ViewFrame, ViewId, ViewNumberError, Viewport,
+    Caption, CloudShow, CustomField, Detail, DetailCallout, DetailShape, FieldSet, Framing, Issue,
+    IssueId, PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, SheetItem,
+    TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError, Viewport,
 };
 pub use tables::{OpeningsShown, PaperTable, TableColumn, TableSource};
+pub use tags::TagHost;
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use title_template::{
     Pin, RevisionTable, TemplateBorder, TemplateDraw, TemplateItem, TextLook, TitleBlockTemplate,

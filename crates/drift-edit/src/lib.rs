@@ -72,6 +72,7 @@ pub mod sheet_annotations;
 pub mod sheet_copies;
 pub mod sheet_leaders;
 pub mod stack;
+pub mod tags;
 pub mod temp_dims;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(

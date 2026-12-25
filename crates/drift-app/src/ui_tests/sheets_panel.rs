@@ -288,7 +288,7 @@ fn views_on(h: &Harness<'_, DriftApp>, sheet: drift_core::SheetId) -> usize {
 
 /// Where a sheet's row is in the Sheets list (the tab bar has one of the same name, further
 /// left).
-fn sheet_row_at(h: &Harness<'_, DriftApp>, sheet: drift_core::SheetId) -> Pos2 {
+pub(super) fn sheet_row_at(h: &Harness<'_, DriftApp>, sheet: drift_core::SheetId) -> Pos2 {
     let label =
         crate::app::sheet_editor::sheet_label(h.state().drawing.editor.doc.sheet(sheet).unwrap());
     h.get_all_by_label(&label)
@@ -649,7 +649,7 @@ fn undo_depth(h: &Harness<'_, DriftApp>) -> usize {
 }
 
 /// Click at `at` with `modifiers` held.
-fn click_with(h: &mut Harness<'_, DriftApp>, at: Pos2, modifiers: EguiModifiers) {
+pub(super) fn click_with(h: &mut Harness<'_, DriftApp>, at: Pos2, modifiers: EguiModifiers) {
     h.hover_at(at);
     h.run();
     for pressed in [true, false] {
@@ -949,6 +949,8 @@ fn swapping_a_placements_view_keeps_its_place_and_title() {
                     text: "See spec".into(),
                     at: DVec2::new(40.0, 40.0),
                     leaders: vec![drift_core::SheetLeader {
+                        host: None,
+                        spot: None,
                         leader: drift_core::Leader::to(drift_core::Anchor::Free(DVec2::new(
                             100.0, 100.0,
                         ))),
@@ -1279,6 +1281,8 @@ fn duplicate_view_with_notes_and_dimensions_copies_the_sheets_note_through_it() 
                     text: "See spec".into(),
                     at: DVec2::new(40.0, 40.0),
                     leaders: vec![drift_core::SheetLeader {
+                        host: None,
+                        spot: None,
                         leader: drift_core::Leader::to(drift_core::Anchor::Free(DVec2::new(
                             100.0, 100.0,
                         ))),

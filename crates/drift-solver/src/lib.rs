@@ -2239,7 +2239,12 @@ enum Stop {
 ///
 /// `dragging` is a drag's solve (for the counts, and `fold`). `fold`: a drag's last resort
 /// (see [`SolveOptions::fold`]), where the rows' minimum change comes down as they close, so
-/// a double root of the rows is met rather than stalled a hair from it. `values` are in the
+/// a double root of the rows is met rather than stalled a hair from it. `held`: the rows hold
+/// radii a first solve left off (see `run`), so a kept length or direction has given way to
+/// them and is far off; the second stage then isn't settled by how much nearer a step would
+/// bring the shapes, which with a shape that far off leaves the geometry a tenth of a micron
+/// or more from where the shapes are nearest, wherever round-off stopped it (the heavy
+/// matrix's similarity seed 15), but by its other stops. `values` are in the
 /// component's frame, `bar` is what its stops are measured against (`bar_now` that bar where
 /// the geometry stands: the bar only ever tightens within a solve), and `shapes` are the kept
 /// shapes over its unknowns ([`reach`]).
@@ -2254,6 +2259,7 @@ fn newton(
     dragging: bool,
     across: f64,
     fold: bool,
+    held: bool,
 ) -> ComponentOutcome {
     // (The bar only ever tightens within a solve: see where the rows first hold.)
     let bar = std::cell::Cell::new(bar);
@@ -2894,7 +2900,7 @@ fn newton(
                 phi_now - phi(&terms)
             };
             // Settled where the most the step could gain is below the bar squared, or (but
-            // with `fold`, which meets every shape it can) where it would bring the shapes'
+            // with `fold`, which meets every shape it can, and `held`) where it would bring the shapes'
             // offsets, as one length, no more than a bar nearer: at a shape the relations hold
             // off, a step can gain a sliver of a large misfit (more than the bar squared) while
             // moving the misfit itself by far less than the bar, and the solve would creep on.
@@ -2902,6 +2908,7 @@ fn newton(
             if promised <= bar.get().length * bar.get().length
                 || (!fold
                     && !ablation::off(Switch::PreferenceNearerStop)
+                    && !held
                     && nearer <= bar.get().length)
             {
                 stage2(
@@ -3487,6 +3494,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 dragging,
                 across,
                 options.fold,
+                false,
             );
             // A drag's kept radii are held, and its kept lengths and directions only
             // preferred, but the second stage weighs them alike: where the move leaves no way
@@ -3543,6 +3551,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                     dragging,
                     across,
                     options.fold,
+                    true,
                 );
                 // (Both solves' iterations count, kept or not: they are the work a frame
                 // whose solves don't finish is cut off by, `Editor::drag`'s `UNFINISHED_WORK`.)

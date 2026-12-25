@@ -190,6 +190,10 @@ struct FileState {
     meta: Metadata,
     /// Document revision at the last save or load. `None` means never saved.
     clean_revision: Option<u64>,
+    /// When the file was last changed, as it was read or written here: which version of it the
+    /// drawing comes from (see `app::session::file_time`).
+    #[cfg(not(target_arch = "wasm32"))]
+    file_time: Option<u64>,
 }
 
 /// An action that may have to ask about unsaved changes first: closing a drawing or the
@@ -234,6 +238,9 @@ struct OpenedDrawing {
     meta: Metadata,
     /// What the status line says once it's shown.
     status: (String, bool),
+    /// Which version of its file was read (see `app::session::file_time`).
+    #[cfg(not(target_arch = "wasm32"))]
+    file_time: Option<u64>,
 }
 
 /// The prompt for a dimension that would over-define the sketch (#244): what would drive,
@@ -1151,6 +1158,8 @@ impl DriftApp {
                     path: None,
                     meta: Metadata::default(),
                     clean_revision: Some(0),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    file_time: None,
                 },
                 // The app's starting tool preferences, as `Editor::new` sets them
                 // (`auto_relations` on). The drawing in front holds the app's copy: it goes

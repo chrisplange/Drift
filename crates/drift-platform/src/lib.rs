@@ -668,7 +668,7 @@ mod tests {
         }
     }
 
-    /// Save As closed with Cancel sends no event, so the closing itself has to wake the app.
+    /// An export closed with Cancel sends no event, so the closing itself has to wake the app.
     #[test]
     fn a_closed_picker_wakes_the_app() {
         let wakes = Arc::new(AtomicUsize::new(0));

@@ -364,7 +364,7 @@ impl crate::DriftApp {
         rect: eframe::egui::Rect,
     ) -> Option<Frame> {
         let now = ctx.input(|i| i.time);
-        let enabled = self.animate_solves && !drift_platform::reduce_motion();
+        let enabled = self.animates();
         // Dragged on the canvas or a slider, or clicked on the canvas (a tool's edit), or a
         // tool part-way through (typed values while drawing): those move as they go.
         let allowed = ctx.dragged_id().is_none()

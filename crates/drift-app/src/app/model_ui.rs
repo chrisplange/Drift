@@ -286,6 +286,9 @@ fn place(
 pub(crate) const OFF: &str = "Views from 3D models are experimental: turn them on in \
                               Preferences → Experimental";
 
+/// The preference that turns them on.
+pub(crate) const SWITCH: &str = "Draw views from 3D models";
+
 /// Whether a palette query is one of the words for a 3D model.
 pub(crate) fn is_searched_by(query: &str) -> bool {
     let query = query.trim().to_lowercase();
@@ -305,7 +308,7 @@ impl DriftApp {
             ui.label(egui::RichText::new(text).small().weak());
         };
         small(ui, "Still taking shape: it may change between versions.");
-        theme::checkbox(ui, &mut self.model_views, "Draw views from 3D models")
+        theme::checkbox(ui, &mut self.model_views, SWITCH)
             .on_hover_text("File → Import and Open take OBJ and STL files, and dropped ones too");
         if !self.model_views {
             return;
@@ -503,7 +506,7 @@ impl DriftApp {
                 .map(|l| l.name.clone())
                 .collect()
         };
-        let animate = self.animate_solves && !drift_platform::reduce_motion();
+        let animate = self.animates();
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();

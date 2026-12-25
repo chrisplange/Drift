@@ -758,6 +758,12 @@ impl DriftApp {
         if is_sketch_file(&path) {
             self.open_path = Some(path);
             self.request(Pending::OpenPath);
+        } else if let Some(said) = path
+            .file_name()
+            .and_then(|n| app::other_cad::refusal(&n.to_string_lossy(), self.model_views))
+        {
+            // (Known by its name: a file this big can take a while to read.)
+            self.status_error_next = Some(said);
         } else if path
             .file_name()
             .is_some_and(|n| app::import_ui::importable(&n.to_string_lossy()))
@@ -1111,6 +1117,11 @@ impl DriftApp {
                     if contents.starts_with(b"%PDF") || app::import_ui::importable(&name) {
                         let as_ = import_as.unwrap_or(app::import_ui::ImportAs::NewDrawing);
                         self.begin_import(&name, contents, Some(as_), now);
+                        continue;
+                    }
+                    // Another program's file, named in the picker: what to export instead.
+                    if let Some(said) = app::other_cad::refusal(&name, self.model_views) {
+                        self.set_status(said, true, now);
                         continue;
                     }
                     // Dropped fonts and hatch patterns go into the open sketch, by their name.

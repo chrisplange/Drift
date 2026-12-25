@@ -359,9 +359,13 @@ impl DriftApp {
         // asked for of it (Zoom to Selection, the checker's Show).
         self.preview_wheel_pan(ui, &both, rect);
         let fit_frame = both.double_clicked_by(egui::PointerButton::Middle);
+        if fit_frame {
+            self.ease_zoom();
+        }
         if fit_frame || request.is_some() {
             self.fit_in_view(rect, &placed, request.filter(|_| !fit_frame));
         }
+        self.step_zoom(ui.ctx(), true);
 
         // From here the paper is where it is this frame: the frame on it, and the camera
         // that puts each model point where the view shows it.

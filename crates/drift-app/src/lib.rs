@@ -73,6 +73,7 @@ mod update;
 mod walls_from_lines_gallery;
 #[cfg(test)]
 mod walls_gallery;
+mod zoom_ease;
 
 use std::f64::consts::TAU;
 
@@ -342,6 +343,10 @@ struct Drawing {
     /// Closing Drift, "Don't save" was the answer for this drawing as it was at this
     /// document revision: it isn't asked about again while the others are.
     discard_at: Option<u64>,
+    /// Since when it has been in a tab behind (egui's time), and whether it has let go of
+    /// its big caches since (see [`Drawing::rest`]).
+    behind_since: Option<f64>,
+    rested: bool,
     /// While a Blender profile block is open for editing: the document revision last written
     /// to the profiles file beside the drawing, and when.
     live_profiles: Option<(u64, f64)>,
@@ -550,6 +555,8 @@ struct CanvasView {
     fit_target: Option<Bounds>,
     /// Last pointer position of an in-progress pan drag.
     pan_anchor: Option<egui::Pos2>,
+    /// A zoom easing into place.
+    zoom: zoom_ease::CanvasZoom,
     pointer: Option<Pointer>,
     /// Where the pointer last was on the canvas, for Move and Rotate from a menu.
     last_pointer: Option<Pointer>,
@@ -721,6 +728,7 @@ impl Default for CanvasView {
         Self {
             camera: Camera::default(),
             fit_target: None,
+            zoom: Default::default(),
             pan_anchor: None,
             pointer: None,
             last_pointer: None,
@@ -914,10 +922,13 @@ pub struct DriftApp {
     status_next: Option<String>,
     /// An error to show in the next frame (from code that doesn't know the time).
     status_error_next: Option<String>,
+    /// What was said of files dropped in the last frame that weren't opened, and whether it
+    /// is an error, while one dropped with them opens.
+    refused: Option<(String, bool)>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
     /// The Export PNG dialog, while open.
-    png_dialog: Option<app::sheets_ui::PngPrompt>,
+    png_dialog: Option<app::png_preview::PngPrompt>,
     /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
     /// and what it's on (clear, white, or clear in white ink).
     png_mode: app::sheets_ui::PngMode,
@@ -1191,6 +1202,7 @@ impl DriftApp {
             last_hatch: None,
             status_next: None,
             status_error_next: None,
+            refused: None,
             model_annotations: true,
             png_dialog: None,
             png_mode: Default::default(),
@@ -1562,6 +1574,10 @@ impl eframe::App for DriftApp {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);
         }
+        let refused = self.refused.take();
+        let said = refused
+            .as_ref()
+            .and(self.status.as_ref().map(|s| s.text.clone()));
         // What has been picked or read first: it may raise a question, which files the system
         // asks for wait for. Then those, shown at once: a question raised by this frame's input
         // is then about the one in front, not left under it.
@@ -1605,30 +1621,24 @@ impl eframe::App for DriftApp {
         if let Some(text) = self.status_error_next.take() {
             self.set_status(text, true, now);
         }
+        if let Some(refused) = refused {
+            self.keep_refused(refused, said.as_deref(), now);
+        }
         self.check_memory(now);
+        if let Some(wait) = self.rest_drawings_behind(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.updates_tick(&ctx, now);
         #[cfg(not(target_arch = "wasm32"))]
         self.link_tick(&ctx, now);
         // A sketch dropped on the window opens; another drawing asks how it comes in.
-        let (dropped, more) = ctx.input(|i| {
-            let files = &i.raw.dropped_files;
-            (files.first().map(|f| f.path().to_owned()), files.len() > 1)
+        let dropped: Vec<_> = ctx.input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_owned()).collect()
         });
-        if let Some(path) = dropped
-            && cfg!(not(target_arch = "wasm32"))
-        {
-            if more {
-                let name = path
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.set_status(
-                    format!("Several files were dropped: only {name} is opened"),
-                    false,
-                    now,
-                );
-            }
-            self.drop_file(path);
+        if !dropped.is_empty() {
+            self.drop_files(dropped, now);
         }
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();

@@ -35,6 +35,9 @@ mod edit_session_tests;
 mod export_crop_tests;
 mod flags;
 pub mod fonts;
+/// Files opened while Drift runs go to the running one (Windows).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hand_off;
 mod heads;
 mod icons;
 mod keymap;
@@ -1057,6 +1060,12 @@ pub struct DriftApp {
     model_views: bool,
     #[cfg(not(target_arch = "wasm32"))]
     link: app::link_ui::Link,
+    /// The file last said to be waiting to open (see `open_waiting`).
+    #[cfg(not(target_arch = "wasm32"))]
+    waiting_file: Option<FilePath>,
+    /// Where files the system asks for wait: `OPEN_QUEUE`, but for tests, which run at once.
+    #[cfg(not(target_arch = "wasm32"))]
+    open_queue: &'static std::sync::Mutex<Vec<FilePath>>,
 }
 
 /// Start the memory guard: past a hard limit the app ends itself rather than exhaust the
@@ -1072,11 +1081,12 @@ pub fn install_crash_log() {
 }
 
 /// Open a file the system handed the running app (macOS sends files opened from Finder as an
-/// event, not on the command line): on the next frame, into this window if it holds a new
-/// drawing nothing has been done to, else in a window of its own. Any thread.
+/// event, not on the command line; on Windows the Drift started for one hands it over, see
+/// [`hand_off`]): in a tab of its own, or in place of a new drawing nothing has been done to,
+/// on the next frame, or once what Drift is asking is answered. Any thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn queue_open(path: std::path::PathBuf) {
-    log::info!("asked to open {}", path.display());
+    log::info!("asked to open {}", drift_platform::file_name(&path));
     app::document::OPEN_QUEUE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1276,6 +1286,10 @@ impl DriftApp {
             model_views: false,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            waiting_file: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            open_queue: &app::document::OPEN_QUEUE,
         };
         // The blank drawing Drift starts with is a new one.
         app.drawing.from_new = true;
@@ -1542,6 +1556,8 @@ impl eframe::App for DriftApp {
     /// doesn't): a close request must be answered here or it goes through unasked.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_close(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        hand_off::tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1590,6 +1606,15 @@ impl eframe::App for DriftApp {
         let said = refused
             .as_ref()
             .and(self.status.as_ref().map(|s| s.text.clone()));
+        // What has been picked or read first: it may raise a question, which files the system
+        // asks for wait for. Then those, shown at once: a question raised by this frame's input
+        // is then about the one in front, not left under it.
+        self.handle_file_events(now);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = app::document::WAKE.set(ctx.clone());
+            self.open_queued();
+        }
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1630,11 +1655,6 @@ impl eframe::App for DriftApp {
         self.check_memory(now);
         if let Some(wait) = self.rest_drawings_behind(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = app::document::WAKE.set(ctx.clone());
-            self.open_queued();
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.updates_tick(&ctx, now);
@@ -1814,6 +1834,8 @@ impl eframe::App for DriftApp {
 
     /// A downloaded update starts installing as Drift goes.
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        hand_off::stop();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(plan) = self.updates.on_exit.take()
             && let Err(e) = update::install::launch(&plan)

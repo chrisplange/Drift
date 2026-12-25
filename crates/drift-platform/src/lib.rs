@@ -198,6 +198,12 @@ impl Files {
         }
     }
 
+    /// Whether events have arrived since the last [`Self::take_events`]. (A picker's answer is
+    /// among them by the time [`Self::picker_open`] says it has closed.)
+    pub fn has_events(&self) -> bool {
+        !self.events().is_empty()
+    }
+
     /// Hand the app `event` as if a dialog had sent it (tests).
     #[doc(hidden)]
     pub fn deliver(&self, event: FileEvent) {
@@ -312,10 +318,8 @@ impl Files {
                     .clone()
                     .add_filter(file_type.name, file_type.extensions)
                     .set_file_name(&name);
-                if let Some(handle) = dialog.save_file().await {
-                    let path = handle.path().to_owned();
-                    this.post(write_native(path, &contents, Backup::Keep));
-                }
+                let path = dialog.save_file().await.map(|h| h.path().to_owned());
+                this.post(saved_as(path, &contents));
             });
         }
         #[cfg(target_arch = "wasm32")]
@@ -381,6 +385,15 @@ impl Files {
             ));
         }
     }
+}
+
+/// What came of Save As's dialog. Closed without a file it says so: what was to follow the
+/// save (closing the drawing, say) is waiting on it.
+#[cfg(not(target_arch = "wasm32"))]
+fn saved_as(path: Option<PathBuf>, contents: &[u8]) -> FileEvent {
+    path.map_or(FileEvent::Cancelled, |p| {
+        write_native(p, contents, Backup::Keep)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -629,6 +642,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn save_as_says_when_its_dialog_was_closed_without_a_file() {
+        assert!(matches!(saved_as(None, b""), FileEvent::Cancelled));
+        let path = folder("save-as").join("plan.drift");
+        assert!(matches!(
+            saved_as(Some(path), b"a drawing"),
+            FileEvent::Saved { .. }
+        ));
     }
 
     #[test]

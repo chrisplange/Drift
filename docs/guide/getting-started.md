@@ -32,7 +32,7 @@ you may need **System Settings → Privacy & Security → Open Anyway** instead.
 
 Double-click a `.drift` file in Finder to open it in Drift, or use **File → Open…**, or drop
 the file on Drift's window. A file opened from Finder while Drift is open goes into the
-window if it holds a new drawing you haven't touched, else into a window of its own. (Drop a
+window if it holds a new drawing you haven't touched, else into a tab of its own. (Drop a
 DWG, DXF, SVG, PDF or Illustrator file and Drift asks whether to open it as a new drawing or
 import it into the one that's open.)
 

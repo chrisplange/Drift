@@ -53,6 +53,10 @@ class TierTests(unittest.TestCase):
                   "crates/drift-app/src/update/check.rs"):
             self.assertEqual(t(f), "gated", f)
 
+    def test_local_connections_are_gated(self):
+        for f in ("agent/link.rs", "control/mod.rs", "hand_off.rs"):
+            self.assertEqual(t(f"crates/drift-app/src/{f}"), "gated", f)
+
     def test_heavy_matrix_paths(self):
         h = lambda *fs: tier.needs_heavy(list(fs), RULES)  # noqa: E731
         self.assertTrue(h("crates/drift-core/src/walls.rs"))

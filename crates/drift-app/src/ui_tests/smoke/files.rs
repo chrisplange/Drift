@@ -921,6 +921,252 @@ fn smoke_files_files_handed_over_open_in_tabs() {
     let _ = std::fs::remove_dir_all(first.parent().unwrap());
 }
 
+/// A file handed over while a drawing's unsaved changes are asked about waits for the answer:
+/// in front, it would be the one the question names, and "Don't save" would close the other.
+#[test]
+fn smoke_files_a_file_handed_over_waits_for_an_answer() {
+    let Some(mut h) = harness() else { return };
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    let file = temp_file("handed-waits", "Handed.drift", text.as_bytes());
+    let queue: &'static std::sync::Mutex<_> = Box::leak(Box::new(vec![file.clone()].into()));
+    let _ = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
+    let id = h.state().drawing.id;
+    h.state_mut().request(crate::Pending::Close(id));
+    h.state_mut().open_queue = queue;
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.id, id, "the drawing asked about stays");
+    assert_eq!(queue.lock().unwrap().len(), 1);
+    let said = "Handed.drift opens once this is done";
+    assert!(status(&h).contains(said), "{}", status(&h));
+    // Save, and its dialog closed without a file: nothing is closed, and it opens.
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    assert_eq!(queue.lock().unwrap().len(), 1, "the save isn't done");
+    h.state()
+        .files
+        .deliver(drift_platform::FileEvent::Cancelled);
+    h.run_steps(3);
+    let app = h.state();
+    assert!(queue.lock().unwrap().is_empty());
+    assert_eq!(app.drawing_count(), 2);
+    assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A file handed over in the very frame a drawing is closed isn't put in front of the question
+/// about it. (In real frames, on a queue of its own.)
+#[test]
+fn smoke_files_a_file_handed_over_as_a_drawing_is_closed() {
+    let Some(mut h) = harness() else { return };
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    let file = temp_file("handed-closing", "Handed.drift", text.as_bytes());
+    let _ = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
+    let id = h.state().drawing.id;
+    let queue: &'static std::sync::Mutex<Vec<_>> = Box::leak(Box::default());
+    h.state_mut().open_queue = queue;
+    queue.lock().unwrap().push(file.clone());
+    // (In that frame itself: a key press sent the usual way comes a frame later.)
+    let input = h.input_mut();
+    input.events.push(egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.step();
+    h.run_steps(4);
+    let app = h.state();
+    assert!(queue.lock().unwrap().is_empty(), "a frame takes it");
+    assert!(app.tab_of(id).is_some(), "the drawing with changes is open");
+    if app.pending.is_some() {
+        assert_eq!(app.pending, Some(crate::Pending::Close(app.drawing.id)));
+    }
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A file handed over while File → Open's picker is up waits for what is picked there, and for
+/// the question that raises (how a DXF comes in), though the picker has closed by then.
+#[test]
+fn smoke_files_a_file_handed_over_waits_for_what_is_picked() {
+    let Some(mut h) = harness() else { return };
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    let file = temp_file("handed-picked", "Handed.drift", text.as_bytes());
+    let _ = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0), Fill::No);
+    let id = h.state().drawing.id;
+    let queue: &'static std::sync::Mutex<_> = Box::leak(Box::new(vec![file.clone()].into()));
+    let picker = h.state().files.picker();
+    h.state_mut().open_queue = queue;
+    h.run_steps(2);
+    assert_eq!(queue.lock().unwrap().len(), 1, "the picker is up");
+    let dxf =
+        "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n50\n21\n0\n0\nENDSEC\n0\nEOF\n";
+    let opened = drift_platform::FileEvent::Opened {
+        name: "Picked.dxf".into(),
+        path: None,
+        contents: dxf.into(),
+    };
+    // (As a picker does: its answer, then it closes. One that comes too late for a frame's
+    // file events is waited for as well.)
+    h.state().files.deliver(opened);
+    drop(picker);
+    h.state_mut().open_waiting(queue);
+    assert_eq!(queue.lock().unwrap().len(), 1, "what was picked is first");
+    h.run_steps(3);
+    let app = h.state();
+    assert!(
+        app.pending_import.is_some(),
+        "how the DXF comes in is asked"
+    );
+    assert_eq!(app.drawing.id, id, "over the drawing it was picked in");
+    assert_eq!(queue.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// "Delete them" is asked about for the drawings offered then: one offered since, for a file
+/// handed over, isn't deleted by the answer.
+#[test]
+fn smoke_files_a_session_offered_while_deleting_is_asked_about_afresh() {
+    let dir = scratch_dir("smoke-handed-delete");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(&sessions, &[("Other.drift", None), ("Newest.drift", None)]);
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions.clone());
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.run();
+    h.get_by_label("Delete them").click();
+    h.run();
+    assert!(h.query_by_label_contains("This can't be undone").is_some());
+    leave_sessions(&sessions, &[("Plan.drift", Some(&file))]);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(later).unwrap();
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert_eq!(h.state().session_files.left_behind.len(), 2);
+    assert!(h.query_by_label_contains("This can't be undone").is_none());
+    assert!(h.query_by_label("Delete them").is_some(), "asked afresh");
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files handed over aren't taken for the answer to a file picker, nor by a window that is
+/// closing; and of two to import, the second waits until the first is answered.
+#[test]
+fn smoke_files_files_handed_over_wait_their_turn() {
+    let Some(mut h) = harness() else { return };
+    let queue = std::sync::Mutex::new(vec!["a.dxf".into(), "b.dxf".into()]);
+    let left = || queue.lock().unwrap().len();
+    let app = h.state_mut();
+    let picker = app.files.picker();
+    app.open_waiting(&queue);
+    assert_eq!(left(), 2, "a picker is open");
+    drop(picker);
+    app.pick_file(crate::app::document::Picking::Logo);
+    app.open_waiting(&queue);
+    assert_eq!(left(), 2, "the file picked is on its way");
+    app.picking = None;
+    app.quit_confirmed = true;
+    app.open_waiting(&queue);
+    assert_eq!(left(), 2, "closing");
+    app.quit_confirmed = false;
+    app.cad_dialog = true;
+    app.open_waiting(&queue);
+    assert_eq!(left(), 2, "the drawing in front is being exported");
+    app.cad_dialog = false;
+    app.show_settings = true;
+    app.open_waiting(&queue);
+    assert_eq!(left(), 1, "Preferences are about none");
+    assert_eq!(app.dropped.take(), Some("a.dxf".into()));
+    app.open_waiting(&queue);
+    assert_eq!(app.dropped.take(), Some("b.dxf".into()));
+}
+
+/// A file handed over that a window which has gone left with unsaved changes opens with
+/// them, whether they were offered here or not, and is offered no more.
+#[test]
+fn smoke_files_a_file_handed_over_opens_as_it_was_left() {
+    let dir = scratch_dir("smoke-handed-left");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(
+        &sessions,
+        &[("Plan.drift", Some(&file)), ("Other.drift", None)],
+    );
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions.clone());
+    h.state_mut().restore_session(&MemoryStorage::default());
+    assert_eq!(h.state().drawing.file.name, "Other.drift");
+    assert_eq!(h.state().session_files.left_behind.len(), 1);
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+    assert!(app.is_dirty(), "with its unsaved changes");
+    assert!(!app.drawing.editor.doc.is_empty());
+    assert!(app.session_files.left_behind.is_empty());
+    // Again: it is open, and comes to the front as it is.
+    app.open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert_eq!(h.state().drawing_count(), 2);
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One left with unsaved changes before the file was last saved doesn't open in its place: its
+/// changes are older. It is kept, and one that wasn't offered here opens like any other.
+#[test]
+fn smoke_files_a_file_saved_since_opens_over_what_was_left() {
+    let dir = scratch_dir("smoke-handed-newer");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, &text).unwrap();
+    let sessions = dir.join("sessions");
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions.clone());
+    h.state_mut().restore_session(&MemoryStorage::default());
+    leave_sessions(&sessions, &[("Plan.drift", Some(&file))]);
+    let kept = sessions_in(&sessions);
+    let set = |at: std::time::SystemTime| {
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(at).unwrap();
+    };
+    let now = std::time::SystemTime::now();
+    set(now + std::time::Duration::from_secs(60));
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.file.path.as_deref(), Some(file.as_path()));
+    assert!(!h.state().is_dirty(), "the file as saved");
+    assert_eq!(sessions_in(&sessions), kept, "what was left is kept");
+    // It is offered, and opens as a drawing of its own: saved, it won't go over the file.
+    assert_eq!(h.state().session_files.left_behind.len(), 1);
+    h.get_by_label("Open them").click();
+    h.run_steps(2);
+    let recovered = &h.state().drawing;
+    assert_eq!(recovered.file.name, "Plan (recovered).drift");
+    assert!(recovered.file.path.is_none() && recovered.is_dirty());
+    let id = recovered.id;
+    h.state_mut().close_drawing(id);
+    // Not saved since: with the changes, though never offered here.
+    leave_sessions(&sessions, &[("Plan.drift", Some(&file))]);
+    let id = h.state().drawing.id;
+    h.state_mut().close_drawing(id);
+    set(now - std::time::Duration::from_secs(60));
+    h.state_mut().open_requested(vec![file.clone()]);
+    h.run_steps(3);
+    assert!(h.state().is_dirty(), "with its unsaved changes");
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Opening drawing B forgets what was picked, typed and shown of drawing A: ids in A name
 /// other things (or nothing) in B.
 #[test]

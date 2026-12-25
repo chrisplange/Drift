@@ -410,6 +410,8 @@ pub(crate) enum When {
     Curves,
     /// Something Duplicate copies: geometry, or on a sheet its views, notes and dimensions.
     Duplicable,
+    /// What Delete takes: what [`When::Picked`] is, or a room.
+    Deletable,
     /// Something Copy and Cut take: what [`When::Picked`] is, or on a sheet a view too.
     Copyable,
     /// Geometry picked, or a drawing tool in hand (it then draws construction geometry).
@@ -498,6 +500,7 @@ impl When {
             When::Picked if app.drawing.view.sheet_preview => {
                 !app.picked_sheet_annotations().is_empty()
             }
+            When::Deletable => When::Picked.holds(app) || app.picked_room().is_some(),
             When::Picked | When::Copyable => selection || ed.picks_annotations(),
             When::Selection => selection,
             When::Curves => curves,
@@ -573,9 +576,11 @@ impl When {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             When::Always | When::Debug | When::Desktop => "",
-            When::Picked | When::Duplicable | When::Copyable | When::Selection => {
-                "Pick something first"
-            }
+            When::Picked
+            | When::Deletable
+            | When::Duplicable
+            | When::Copyable
+            | When::Selection => "Pick something first",
             When::Curves => "Pick some curves first",
             When::ConstructionTarget => "Pick some curves, or take a drawing tool",
             When::TwoCurves => "Pick two or more things",
@@ -971,7 +976,10 @@ pub(crate) const RAIL: &[RailGroup] = {
                     head: tool(T::Wall),
                     more: &[K::WallsFromCurves, K::WallsFromLines],
                 },
-                Slot::one(tool(T::Opening)),
+                Slot {
+                    head: tool(T::Opening),
+                    more: &[tool(T::Room)],
+                },
                 Slot::one(tool(T::Block)),
             ],
         },
@@ -1402,7 +1410,7 @@ fn table() -> Vec<Spec> {
         .menu("Delete")
         .keys(const { &[plain(Key::Delete), plain(Key::Backspace)] })
         .guard(Guard::Idle)
-        .when(When::Picked)
+        .when(When::Deletable)
         .aliases(&["ERASE", "E"]),
         Spec::new(
             "edit.delete_view",
@@ -2189,8 +2197,8 @@ fn table() -> Vec<Spec> {
             "view.hidden_annotations",
             C::View,
             K::Toggle(ViewFlag::Hidden),
-            "Hidden annotations (faded)",
-            "Show hidden dimensions and notes, faded, to pick and show them again",
+            "Hidden things (faded)",
+            "Show what is hidden, faded, to pick and show it again",
         )
         .keys(const { &[alt(Key::H)] }),
         Spec::new(
@@ -2435,6 +2443,16 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .words("table count quantities furniture schedule"),
         Spec::new(
+            "sheet.area_schedule",
+            C::Draw,
+            K::SheetTable(TableSource::Areas),
+            "Area schedule",
+            "The drawing's rooms with their numbers and areas, and the total, on this sheet's \
+             paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table room schedule floor area total"),
+        Spec::new(
             "sheet.table",
             C::Draw,
             K::SheetTable(TableSource::Typed),
@@ -2469,6 +2487,9 @@ fn table() -> Vec<Spec> {
             .keys(const { &[shift(Key::O)] })
             .aliases(&["DOOR", "DR", "WINDOW", "WN", "OPENING"])
             .words("door window opening wall swing"),
+        tool("build.room", C::Build, ToolKind::Room)
+            .aliases(&["ROOM", "RM"])
+            .words("space zone area name number tag label"),
         tool("build.block", C::Build, ToolKind::Block)
             .keys(const { &[plain(Key::I)] })
             .aliases(&["INSERT", "I"]),
@@ -2823,7 +2844,18 @@ fn table() -> Vec<Spec> {
         )
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
-        .words("area hatch room label"),
+        .words("area hatch label"),
+        Spec::new(
+            "annotate.tag_all_rooms",
+            C::Annotate,
+            K::TagAll(TagKind::Rooms),
+            "Tag all rooms",
+            "A tag with its number, name and area for each room the picked view shows that has \
+             none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("area space label"),
         Spec::new(
             "annotate.chain_eq",
             C::Annotate,

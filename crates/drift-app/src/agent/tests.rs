@@ -2514,7 +2514,9 @@ fn a_render_has_unplaced_labels_where_they_are() {
         json!({ "dimensions": [{ "type": "radius", "curve": circle, "driven": true }] }),
     );
     let painter = s.painter();
-    // How far from the centre the dimension's lines go, in the model.
+    // How far from the centre the label is, in the model: the middle of the paper behind it. (Not
+    // how far its leader goes: that stops at the text, and all of a short one can be under it, as
+    // on Windows, whose font has taller lines.)
     let mut reach = |picture: f64| {
         let d = crate::output::view_drawing(
             &mut s.editor,
@@ -2531,8 +2533,12 @@ fn a_render_has_unplaced_labels_where_they_are() {
             .iter()
             .filter(|i| i.layer == "ANNOTATIONS")
             .filter_map(|i| match &i.prim {
-                drift_draft::page::Prim::Line(p, q) => {
-                    Some((*p - middle).length().max((*q - middle).length()) * picture)
+                drift_draft::page::Prim::Fill {
+                    rings, mask: true, ..
+                } => {
+                    let ring = &rings[0];
+                    let at = ring.iter().copied().sum::<drift_core::DVec2>() / ring.len() as f64;
+                    Some((at - middle).length() * picture)
                 }
                 _ => None,
             })

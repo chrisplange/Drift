@@ -8,7 +8,8 @@ use acadrust::entities::Dimension as Cad;
 use acadrust::xdata::XDataValue;
 use acadrust::{CadDocument, DwgReader, DxfReader, EntityType};
 use drift_core::{
-    AngleFormat, ArrowStyle, DVec2, DimNote, DraftStyle, LengthFormat, Tolerance, Units,
+    AngleFormat, ArrowStyle, DVec2, DimNote, DimTextAt, DraftStyle, ExtensionLines, LengthFormat,
+    Tolerance, Units,
 };
 use drift_draft::dims::{Dimension, Measures, TextPlace};
 use drift_draft::page::{Align, Drawing, Pen};
@@ -609,5 +610,93 @@ fn an_ordinate_has_no_alternate_units() {
         let back = dimensions(&doc);
         assert!(own(&back[0]).is_empty());
         assert_eq!(own(&back[1]), [(170, XDataValue::Integer16(0))]);
+    }
+}
+
+/// Where the text goes, and the lines over and under the value, on the side of the dimension
+/// line they are on.
+#[test]
+fn text_goes_where_the_style_has_it() {
+    for (text_at, tad, level, said) in [
+        (DimTextAt::Above, 1, false, "A\\P<>\\XB"),
+        (DimTextAt::Below, 4, false, "A\\X<>\\PB"),
+        (DimTextAt::InLine, 0, false, "A\\P<>\\PB"),
+        (DimTextAt::Horizontal, 0, true, "A\\P<>\\PB"),
+    ] {
+        let style = DraftStyle {
+            text_at,
+            ..DraftStyle::default()
+        };
+        let with = |k: usize| Dimension {
+            style,
+            note: DimNote {
+                above: "A".into(),
+                below: "B".into(),
+                ..DimNote::default()
+            },
+            ..dimension(kinds()[k].0)
+        };
+        // (A radius's text is level, all of it together, whatever the style.)
+        let d = drawing(style, Units::default(), vec![with(0), with(3)]);
+        for doc in both(&d, DxfUnits::MM) {
+            let s = doc.dim_styles.get("Drift").unwrap();
+            assert_eq!((s.dimtad, s.dimtih, s.dimtoh), (tad, level, level));
+            let texts: Vec<_> = dimensions(&doc)
+                .iter()
+                .map(|d| d.base().text_override().unwrap_or("").to_owned())
+                .collect();
+            assert_eq!(texts, [said, "A\\P<>\\PB"], "{text_at:?}");
+        }
+    }
+}
+
+/// Which extension lines there are, how long, and the lines' weight: as the drawing has them in
+/// the style, or as a dimension's own.
+#[test]
+fn lines_are_as_the_style_has_them() {
+    let plain = DraftStyle::default();
+    let other = DraftStyle {
+        extensions: ExtensionLines::End,
+        extension_length: 8.0,
+        line_weight: drift_core::LineWeight(50),
+        ..plain
+    };
+    let of = |style| Dimension {
+        style,
+        ..dimension(kinds()[0].0)
+    };
+    for doc in both(
+        &drawing(other, Units::default(), vec![of(other)]),
+        DxfUnits::MM,
+    ) {
+        let s = doc.dim_styles.get("Drift").unwrap();
+        assert_eq!((s.dimse1, s.dimse2, s.dimfxlon), (true, false, true));
+        assert!(near(s.dimfxl, 8.0));
+        assert_eq!((s.dimlwd, s.dimlwe), (50, 50));
+        let h = &doc.header;
+        assert_eq!((h.dim_suppress_ext1, h.dim_suppress_ext2), (true, false));
+        assert!(h.dim_fixed_ext_line_on && near(h.dim_fixed_ext_line_length, 8.0));
+        assert!(own(&dimensions(&doc)[0]).is_empty());
+    }
+    let hair = DraftStyle {
+        line_weight: drift_core::LineWeight::HAIRLINE,
+        ..plain
+    };
+    let dims = vec![of(plain), of(other), of(hair)];
+    for doc in both(&drawing(plain, Units::default(), dims), DxfUnits::MM) {
+        let back = dimensions(&doc);
+        assert!(own(&back[0]).is_empty());
+        let int = XDataValue::Integer16;
+        assert_eq!(
+            own(&back[1]),
+            [
+                (49, XDataValue::Real(8.0)),
+                (75, int(1)),
+                (290, int(1)),
+                (371, int(50)),
+                (372, int(50)),
+            ]
+        );
+        assert_eq!(own(&back[2]), [(371, int(13)), (372, int(13))]);
     }
 }

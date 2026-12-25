@@ -43,6 +43,8 @@ pub struct LineWeight(pub u16);
 
 impl LineWeight {
     pub const HAIRLINE: LineWeight = LineWeight(0);
+    /// What dimensions and notes print at, unless set otherwise.
+    pub const DIMENSION: LineWeight = LineWeight(18);
     /// The ISO 128 series, plus the hairline.
     pub const ISO: [LineWeight; 10] = [
         LineWeight(0),
@@ -289,6 +291,17 @@ pub struct LayerLook {
 impl LayerLook {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// This over `under`: what it doesn't set is as `under` has it, and halftone is either's.
+    #[must_use]
+    pub fn over(&self, under: &LayerLook) -> LayerLook {
+        LayerLook {
+            color: self.color.or(under.color),
+            weight: self.weight.or(under.weight),
+            line_type: self.line_type.or(under.line_type),
+            halftone: self.halftone || under.halftone,
+        }
     }
 
     /// `layer` as it looks with this: what is not set here is the layer's own.

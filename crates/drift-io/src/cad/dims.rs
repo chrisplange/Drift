@@ -18,7 +18,9 @@ use acadrust::xdata::{ExtendedDataRecord, XDataValue};
 use acadrust::{
     BlockRecord, Circle, Color, EntityType, Handle, Line, LineWeight, LwPolyline, Vector2, Vector3,
 };
-use drift_core::{AngleFormat, ArrowStyle, DVec2, DraftStyle, LengthFormat, Tolerance, Units};
+use drift_core::{
+    AngleFormat, ArrowStyle, DVec2, DimTextAt, DraftStyle, LengthFormat, Tolerance, Units,
+};
 use drift_draft::dims::{Dimension, Dims, Measures, TextPlace};
 use drift_draft::page::Item;
 
@@ -29,6 +31,9 @@ pub const STYLE: &str = "Drift";
 
 /// The most places a tolerance is written to.
 const MOST_PLACES: i16 = 8;
+
+/// What a hairline prints at (mm).
+const HAIRLINE: f64 = 0.13;
 
 impl CadWriter {
     /// The drawing's items in model space, those of its dimensions as DIMENSION entities.
@@ -205,6 +210,8 @@ impl CadWriter {
         h.dim_line_weight = d.dimlwd;
         h.dim_ext_line_weight = d.dimlwe;
         h.dim_fixed_ext_line_length = d.dimfxl;
+        h.dim_fixed_ext_line_on = d.dimfxlon;
+        (h.dim_suppress_ext1, h.dim_suppress_ext2) = (d.dimse1, d.dimse2);
         h.dim_jog_angle = d.dimjogang;
     }
 
@@ -412,9 +419,19 @@ fn text(dim: &Dimension) -> Option<String> {
     if dim.driven {
         out = format!("({out})");
     }
+    // The lines over and under the value: the one across the dimension line from it, where it
+    // stands to one side of that, is set apart (`\X`).
+    let at = match dim.what {
+        Measures::Linear { .. } => dim.style.text_at,
+        _ => DimTextAt::Horizontal,
+    };
+    let across = |side| if at == side { "\\X" } else { "\\P" };
+    if !note.above.is_empty() {
+        let over = across(DimTextAt::Below);
+        out = format!("{}{over}{out}", mtext(&note.above));
+    }
     if !note.below.is_empty() {
-        // (Under the dimension line.)
-        out += &format!("\\X{}", mtext(&note.below));
+        out += &format!("{}{}", across(DimTextAt::Above), mtext(&note.below));
     }
     (out != "<>").then_some(out)
 }
@@ -486,9 +503,27 @@ impl Look {
         d.dimdli = paper(s.text_height * 2.0);
         d.dimcen = 0.0;
         d.dimtofl = true;
-        // Text above its line and along it, or level in a break in it.
-        d.dimtad = i16::from(s.aligned_text);
-        (d.dimtih, d.dimtoh) = (!s.aligned_text, !s.aligned_text);
+        // Text over its line or under it, or in a break in it, along it or level.
+        d.dimtad = match s.text_at {
+            DimTextAt::Above => 1,
+            DimTextAt::Below => 4,
+            DimTextAt::InLine | DimTextAt::Horizontal => 0,
+        };
+        let level = !s.text_at.along();
+        (d.dimtih, d.dimtoh) = (level, level);
+        // Its extension lines: those drawn, and how far back from its line if not to what is
+        // measured.
+        (d.dimse1, d.dimse2) = (!s.extensions.shows(0), !s.extensions.shows(1));
+        if s.extension_length > 0.0 {
+            (d.dimfxlon, d.dimfxl) = (true, paper(s.extension_length));
+        }
+        // Lines of the dimension's own weight (a hairline has a width too), or else as the
+        // dimension itself.
+        if s.line_weight != drift_core::LineWeight::DIMENSION {
+            let mm = Some(s.line_weight.mm()).filter(|mm| *mm > 0.0);
+            let of = drift_core::LineWeight::nearest_cad(mm.unwrap_or(HAIRLINE));
+            (d.dimlwd, d.dimlwe) = (of.0 as i16, of.0 as i16);
+        }
         // The value.
         d.dimlfac = self.mm_per_unit / shown_mm;
         d.dimlunit = unit;
@@ -660,10 +695,13 @@ fn settings(d: &DimStyle) -> Vec<(i16, XDataValue)> {
         (45, R(d.dimrnd)),
         (47, R(d.dimtp)),
         (48, R(d.dimtm)),
+        (49, R(d.dimfxl)),
         (71, on(d.dimtol)),
         (72, on(d.dimlim)),
         (73, on(d.dimtih)),
         (74, on(d.dimtoh)),
+        (75, on(d.dimse1)),
+        (76, on(d.dimse2)),
         (77, I(d.dimtad)),
         (78, I(d.dimzin)),
         (79, I(d.dimazin)),
@@ -683,8 +721,11 @@ fn settings(d: &DimStyle) -> Vec<(i16, XDataValue)> {
         (284, I(d.dimtzin)),
         (285, I(d.dimaltz)),
         (286, I(d.dimalttz)),
+        (290, on(d.dimfxlon)),
         (343, H(d.dimblk1)),
         (344, H(d.dimblk2)),
+        (371, I(d.dimlwd)),
+        (372, I(d.dimlwe)),
     ]
 }
 

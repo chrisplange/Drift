@@ -885,6 +885,8 @@ impl DriftApp {
                 *was = text;
                 *had = style;
                 *at += by;
+                // (One that reads a room now is on the one it points into.)
+                let a = ed.seated_note(&a).unwrap_or(a);
                 ed.doc.begin();
                 ed.doc.set_sheet_annotation(sheet, id, a).is_ok()
             }

@@ -11,6 +11,7 @@ use drift_core::{
     ArrowStyle, Constraint, ConstraintId, DVec2, Document, DraftStyle, EntityId, EntityKind,
     LineKind, Tolerance, Units,
 };
+use drift_core::{DimTextAt, ExtensionLines, LineWeight};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use crate::overlay::ScreenMap;
@@ -470,8 +471,38 @@ pub struct DimStyle {
     pub arrow_len: f32,
     pub gap: f32,
     pub overshoot: f32,
-    /// ISO: linear dimension text sits above the line, parallel to it.
-    pub aligned: bool,
+    /// Where a linear dimension's value goes.
+    pub text_at: DimTextAt,
+    /// What its lines print at.
+    pub weight: LineWeight,
+    /// The extension lines drawn, and how far back from the dimension line each runs (0: to the
+    /// geometry).
+    pub extensions: ExtensionLines,
+    pub ext_length: f32,
+    /// What is behind its text is hidden.
+    pub mask: bool,
+}
+
+/// What a line of `weight` prints at (mm): a hairline has a width too.
+pub fn printed_mm(weight: LineWeight) -> f64 {
+    if weight.mm() > 0.0 {
+        weight.mm()
+    } else {
+        crate::output::HAIRLINE
+    }
+}
+
+/// The clear space (points on paper) between the middle of a dimension line of `weight` and
+/// text beside it.
+fn clearance(weight: LineWeight) -> f32 {
+    let over = (printed_mm(weight) - LineWeight::DIMENSION.mm()).max(0.0);
+    1.5 + over as f32 * PT_PER_MM / 2.0
+}
+
+/// How wide (points) a dimension's lines of `weight` are on the canvas: a point as they are
+/// unless set otherwise, and in proportion.
+fn stroke_width(weight: LineWeight) -> f32 {
+    (printed_mm(weight) / LineWeight::DIMENSION.mm()) as f32
 }
 
 impl DimStyle {
@@ -495,7 +526,12 @@ impl DimStyle {
                     arrow_len,
                     gap: pt(style.extension_gap),
                     overshoot: pt(style.extension_overshoot),
-                    aligned: style.aligned_text,
+                    // (A temporary dimension is plain, however the drawing's are.)
+                    text_at: style.text_at,
+                    weight: LineWeight::DIMENSION,
+                    extensions: ExtensionLines::Both,
+                    ext_length: 0.0,
+                    mask: true,
                 }
             }
             Sizing::Paper => {
@@ -506,7 +542,11 @@ impl DimStyle {
                     arrow_len,
                     gap: pt(style.extension_gap),
                     overshoot: pt(style.extension_overshoot),
-                    aligned: style.aligned_text,
+                    text_at: style.text_at,
+                    weight: style.line_weight,
+                    extensions: style.extensions,
+                    ext_length: pt(style.extension_length),
+                    mask: style.text_mask,
                 }
             }
         }
@@ -518,6 +558,22 @@ impl DimStyle {
     /// one's point in from outside.
     pub fn roomy(&self, len: f32) -> bool {
         len > 2.5 * self.arrow_len || self.arrows.iter().all(|a| a.fits_any_length())
+    }
+
+    /// The style as far as dimensions on one line are drawn alike by it: which extension lines
+    /// each has, and where its text is, are its own.
+    pub fn in_chain(&self) -> Self {
+        Self {
+            text_at: if self.text_at.along() {
+                DimTextAt::Above
+            } else {
+                DimTextAt::Horizontal
+            },
+            extensions: ExtensionLines::Both,
+            ext_length: 0.0,
+            mask: true,
+            ..*self
+        }
     }
 
     /// Whether neither head takes up any of the line.
@@ -1171,6 +1227,14 @@ impl Pen for ZoomPen<'_> {
         self.inner.line(&self.pts(points), stroke);
     }
 
+    fn weighted_line(&self, points: &[Pos2], stroke: Stroke, weight: LineWeight) {
+        // (The space the text leaves it is to scale, and its width isn't: never into the text.)
+        let room = self.zoom.len(2.0 * clearance(weight));
+        let width = stroke.width.min(room).max(1.0);
+        self.inner
+            .weighted_line(&self.pts(points), Stroke { width, ..stroke }, weight);
+    }
+
     fn polygon(&self, points: Vec<Pos2>, color: Color32) {
         self.inner.polygon(self.pts(&points), color);
     }
@@ -1263,16 +1327,23 @@ impl ZoomPen<'_> {
 }
 
 /// A dimension's text: the main part, an optional stacked pair (deviations or limits), a
-/// trailing part, and a line under the dimension line.
+/// trailing part, and a line over and one under the dimension line.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DimText {
     pub before: String,
     pub stack: Option<(String, String)>,
     pub after: String,
+    pub above: String,
     pub below: String,
 }
 
 impl DimText {
+    /// Whether it says nothing.
+    fn is_empty(&self) -> bool {
+        let of = [&self.before, &self.after, &self.above, &self.below];
+        self.stack.is_none() && of.into_iter().all(String::is_empty)
+    }
+
     /// The text on one line (stacked parts as `upper/lower`).
     #[cfg(test)]
     pub fn plain(&self) -> String {
@@ -1381,6 +1452,7 @@ impl DimStyle {
             arrow_len: z.len(self.arrow_len),
             gap: z.len(self.gap),
             overshoot: z.len(self.overshoot),
+            ext_length: z.len(self.ext_length),
             ..self
         }
     }
@@ -1407,6 +1479,34 @@ impl DimLayout {
             self.handle += by;
             self.text_rect = self.text_rect.translate(by);
         }
+    }
+
+    /// The box of a label that sits on its line, which the line stops at either side of. None
+    /// for one beside the line, or off it.
+    pub(crate) fn on_line_box(&self) -> Option<LabelBox> {
+        let beside = matches!(self.shape, DimShape::Linear { .. }) && self.style.text_at.beside();
+        if beside || self.off_line.is_some() || self.label.is_empty() {
+            return None;
+        }
+        // (A line's ends are round, and reach half its width past where it stops.)
+        let round = printed_mm(self.style.weight) as f32 * PT_PER_MM / 2.0;
+        Some(LabelBox {
+            center: self.text_pos,
+            half: self.text_size / 2.0 + vec2(3.0 + round, 1.0 + round),
+            angle: self.angle,
+        })
+    }
+
+    /// How far (points) a linear dimension's label dragged off its line may be and still go on
+    /// it: further where the text itself stands off.
+    pub fn snap_band(&self) -> f32 {
+        let off = (self.text_rect.center() - self.handle).length();
+        let off = if self.off_line.is_some() {
+            0.0
+        } else {
+            off + 4.0
+        };
+        label_snap_band(self.style.text).max(off)
     }
 
     fn bar_shape(&self) -> [Pos2; 4] {
@@ -1629,7 +1729,7 @@ pub(crate) fn dimension_label_own(
         text.before = format!("({}", text.before);
         text.after = format!("{})", text.after);
     }
-    text.below = note.below;
+    (text.above, text.below) = (note.above, note.below);
     text
 }
 
@@ -1642,23 +1742,101 @@ fn dir(a: Pos2, b: Pos2) -> Vec2 {
     }
 }
 
-/// Galleys of a dimension label, laid out in its own (unrotated) frame: the value's row,
-/// and under it the `below` line, `gap` lower.
+/// Galleys of a dimension label, laid out in its own (unrotated) frame: the value's row, the
+/// `above` line over it and the `below` line under it, `gaps` apart.
 struct LabelGalleys {
+    above: Option<std::sync::Arc<egui::Galley>>,
     before: std::sync::Arc<egui::Galley>,
     stack: Option<[std::sync::Arc<egui::Galley>; 2]>,
     after: std::sync::Arc<egui::Galley>,
     below: Option<std::sync::Arc<egui::Galley>>,
     /// The value's row: its width and height.
     row: Vec2,
-    gap: f32,
+    /// Where the row starts, under the `above` line.
+    row_top: f32,
+    gaps: [f32; 2],
     size: Vec2,
 }
 
-/// The gap between a label's row and its `below` line: room for the dimension line to run
-/// between them where the text sits above the line (ISO), else a little space.
-fn below_gap(straddles: bool) -> f32 {
-    if straddles { 3.0 } else { 1.0 }
+/// The gaps between a label's `above` line, its row and its `below` line: room for the
+/// dimension line to run between the row and the one across the line from it, else a little
+/// space.
+fn label_gaps(linear: bool, style: &DimStyle) -> [f32; 2] {
+    let across = 2.0 * clearance(style.weight);
+    match style.text_at {
+        DimTextAt::Above if linear => [1.0, across],
+        DimTextAt::Below if linear => [across, 1.0],
+        _ => [1.0; 2],
+    }
+}
+
+/// A box round text: its middle, half its size, and how it is turned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelBox {
+    pub center: Pos2,
+    pub half: Vec2,
+    pub angle: f32,
+}
+
+impl LabelBox {
+    /// Its corners, in order round it.
+    fn corners(&self) -> Vec<Pos2> {
+        let rot = egui::emath::Rot2::from_angle(self.angle);
+        let h = self.half;
+        [
+            vec2(-h.x, -h.y),
+            vec2(h.x, -h.y),
+            vec2(h.x, h.y),
+            vec2(-h.x, h.y),
+        ]
+        .map(|c| self.center + rot * c)
+        .to_vec()
+    }
+
+    /// Where along `a`–`b` (0 to 1) it is, if it is on it.
+    pub fn over(&self, a: Pos2, b: Pos2) -> Option<(f32, f32)> {
+        let back = egui::emath::Rot2::from_angle(-self.angle);
+        let (p, v) = (back * (a - self.center), back * (b - a));
+        let (mut from, mut to) = (0.0f32, 1.0f32);
+        for (p, v, h) in [(p.x, v.x, self.half.x), (p.y, v.y, self.half.y)] {
+            if v.abs() < 1e-6 {
+                if p.abs() >= h {
+                    return None;
+                }
+                continue;
+            }
+            let (s, t) = ((-h - p) / v, (h - p) / v);
+            from = from.max(s.min(t));
+            to = to.min(s.max(t));
+        }
+        (to > from).then_some((from, to))
+    }
+}
+
+/// The parts of the line through `points` that `of` isn't over, each still one line.
+fn outside_box(points: Vec<Pos2>, of: Option<LabelBox>) -> Vec<Vec<Pos2>> {
+    let Some(of) = of else { return vec![points] };
+    let mut out: Vec<Vec<Pos2>> = Vec::new();
+    let mut run: Vec<Pos2> = points.first().copied().into_iter().collect();
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if let Some((from, to)) = of.over(a, b) {
+            if from > 0.0 {
+                run.push(a + (b - a) * from);
+            }
+            out.push(std::mem::take(&mut run));
+            if to < 1.0 {
+                run.push(a + (b - a) * to);
+            }
+        }
+        if !run.is_empty() {
+            run.push(b);
+        }
+    }
+    out.push(run);
+    let long = |p: &Vec<Pos2>| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>() > 0.01;
+    out.retain(long);
+    out
 }
 
 fn label_galleys(
@@ -1666,7 +1844,7 @@ fn label_galleys(
     text: &DimText,
     font: f32,
     color: Color32,
-    straddles: bool,
+    gaps: [f32; 2],
 ) -> LabelGalleys {
     let main = crate::fonts::drafting_font(font, false);
     let small = crate::fonts::drafting_font(font * 0.72, false);
@@ -1686,21 +1864,56 @@ fn label_galleys(
         .y
         .max(stack.as_ref().map_or(0.0, |[u, l]| u.size().y + l.size().y));
     let row = vec2(before.size().x + stack_w + after.size().x, height);
-    let below = (!text.below.is_empty())
-        .then(|| painter.layout_no_wrap(text.below.clone(), small.clone(), color));
-    let gap = below_gap(straddles);
-    let size = match &below {
-        Some(b) => vec2(row.x.max(b.size().x), row.y + gap + b.size().y),
-        None => row,
+    let line = |t: &String| {
+        let set = || painter.layout_no_wrap(t.clone(), small.clone(), color);
+        (!t.is_empty()).then(set)
     };
+    let (above, below) = (line(&text.above), line(&text.below));
+    let row_top = above.as_ref().map_or(0.0, |a| a.size().y + gaps[0]);
+    let wide = |g: &Option<std::sync::Arc<egui::Galley>>| g.as_ref().map_or(0.0, |g| g.size().x);
+    let size = vec2(
+        row.x.max(wide(&above)).max(wide(&below)),
+        row_top + row.y + below.as_ref().map_or(0.0, |b| gaps[1] + b.size().y),
+    );
     LabelGalleys {
+        above,
         before,
         stack,
         after,
         below,
         row,
-        gap,
+        row_top,
+        gaps,
         size,
+    }
+}
+
+impl LabelGalleys {
+    /// The boxes the text hides what is behind it in, centred at `center`. `line`: which side
+    /// of the row a line runs along, over it (false) or under (true): a box ends short of it,
+    /// so there are two where there is text across it.
+    fn boxes(&self, center: Pos2, angle: f32, line: Option<bool>) -> Vec<LabelBox> {
+        let pad = vec2(3.0, 1.0);
+        let foot = self.row_top + self.row.y;
+        let spans = match line {
+            Some(true) if self.below.is_some() => {
+                vec![(-pad.y, foot), (foot + self.gaps[1], self.size.y + pad.y)]
+            }
+            Some(true) => vec![(-pad.y, foot)],
+            Some(false) if self.above.is_some() => {
+                let head = self.row_top - self.gaps[0];
+                vec![(-pad.y, head), (self.row_top, self.size.y + pad.y)]
+            }
+            Some(false) => vec![(0.0, self.size.y + pad.y)],
+            None => vec![(-pad.y, self.size.y + pad.y)],
+        };
+        let rot = egui::emath::Rot2::from_angle(angle);
+        let boxed = |(top, bottom): (f32, f32)| LabelBox {
+            center: center + rot * vec2(0.0, (top + bottom - self.size.y) / 2.0),
+            half: vec2(self.size.x / 2.0 + pad.x, (bottom - top) / 2.0),
+            angle,
+        };
+        spans.into_iter().map(boxed).collect()
     }
 }
 
@@ -1727,6 +1940,10 @@ pub trait Pen {
     /// For laying out text.
     fn painter(&self) -> &egui::Painter;
     fn line(&self, points: &[Pos2], stroke: Stroke);
+    /// A line that prints at a weight of its own; `stroke` is it on the canvas.
+    fn weighted_line(&self, points: &[Pos2], stroke: Stroke, _weight: LineWeight) {
+        self.line(points, stroke);
+    }
     /// A filled convex polygon (arrowheads).
     fn polygon(&self, points: Vec<Pos2>, color: Color32);
     fn dot(&self, at: Pos2, radius: f32, color: Color32);
@@ -1824,10 +2041,105 @@ impl Pen for egui::Painter {
     }
 }
 
+/// How a [`LinesPen`] draws lines.
+#[derive(Clone, Copy, Debug)]
+pub enum Lines {
+    /// Each at this weight.
+    At(LineWeight),
+    /// Those with a weight of their own as thin as any (Thin lines).
+    Thin,
+    /// Those as wide as on a page shown at so many points to the mm.
+    Page(f32),
+}
+
+/// A [`Pen`] that draws lines its own way with `inner`, and all else as it does.
+pub struct LinesPen<'a> {
+    pub inner: &'a dyn Pen,
+    pub lines: Lines,
+}
+
+impl Pen for LinesPen<'_> {
+    fn painter(&self) -> &egui::Painter {
+        self.inner.painter()
+    }
+
+    fn line(&self, points: &[Pos2], stroke: Stroke) {
+        match self.lines {
+            Lines::At(weight) => {
+                let width = stroke.width.max(stroke_width(weight));
+                self.inner
+                    .weighted_line(points, Stroke { width, ..stroke }, weight);
+            }
+            Lines::Thin | Lines::Page(_) => self.inner.line(points, stroke),
+        }
+    }
+
+    fn weighted_line(&self, points: &[Pos2], stroke: Stroke, weight: LineWeight) {
+        let width = match self.lines {
+            Lines::At(_) => return self.inner.weighted_line(points, stroke, weight),
+            Lines::Thin => 1.0,
+            Lines::Page(per_mm) => (printed_mm(weight) as f32 * per_mm).max(1.0),
+        };
+        self.inner.line(points, Stroke { width, ..stroke });
+    }
+
+    fn polygon(&self, points: Vec<Pos2>, color: Color32) {
+        self.inner.polygon(points, color);
+    }
+
+    fn dot(&self, at: Pos2, radius: f32, color: Color32) {
+        self.inner.dot(at, radius, color);
+    }
+
+    fn mask(&self, points: Vec<Pos2>, color: Color32) {
+        self.inner.mask(points, color);
+    }
+
+    fn band(&self, outer: Vec<Pos2>, hole: Vec<Pos2>, color: Color32, paper: Color32) {
+        self.inner.band(outer, hole, color, paper);
+    }
+
+    fn text(
+        &self,
+        top_left: Pos2,
+        galley: std::sync::Arc<egui::Galley>,
+        angle: f32,
+        color: Color32,
+    ) {
+        self.inner.text(top_left, galley, angle, color);
+    }
+
+    fn paper_text(
+        &self,
+        top_left: Pos2,
+        galley: std::sync::Arc<egui::Galley>,
+        angle: f32,
+        paper: Color32,
+    ) {
+        self.inner.paper_text(top_left, galley, angle, paper);
+    }
+
+    fn highlight(&self, rect: Rect, color: Color32) {
+        self.inner.highlight(rect, color);
+    }
+
+    fn outlined_text(
+        &self,
+        top_left: Pos2,
+        galley: &egui::Galley,
+        angle: f32,
+        color: Color32,
+    ) -> bool {
+        self.inner.outlined_text(top_left, galley, angle, color)
+    }
+}
+
 /// Graphics recorded by a [`Recorder`], in its screen space.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Recorded {
     Line(Vec<Pos2>, f32),
+    /// A line that prints at a weight of its own.
+    Weighted(Vec<Pos2>, LineWeight),
     Polygon(Vec<Pos2>),
     Mask(Vec<Pos2>),
     /// A filled shape with a hole in it (paper in the hole), see [`Pen::band`].
@@ -1879,6 +2191,12 @@ impl Pen for Recorder<'_> {
         self.items
             .borrow_mut()
             .push(Recorded::Line(points.to_vec(), stroke.width));
+    }
+
+    fn weighted_line(&self, points: &[Pos2], _stroke: Stroke, weight: LineWeight) {
+        self.items
+            .borrow_mut()
+            .push(Recorded::Weighted(points.to_vec(), weight));
     }
 
     fn polygon(&self, points: Vec<Pos2>, _color: Color32) {
@@ -1949,35 +2267,15 @@ impl Recorder<'_> {
 }
 
 /// Draw a label laid out by [`label_galleys`], centred at `center` and rotated by `angle`.
-fn paint_label(
-    pen: &dyn Pen,
-    center: Pos2,
-    angle: f32,
-    g: &LabelGalleys,
-    color: Color32,
-    background: Option<Color32>,
-) {
+fn paint_label(pen: &dyn Pen, center: Pos2, angle: f32, g: &LabelGalleys, color: Color32) {
     let rot = egui::emath::Rot2::from_angle(angle);
     let origin = -g.size / 2.0;
-    if let Some(bg) = background {
-        let pad = vec2(3.0, 1.0);
-        let (a, b) = (origin - pad, -origin + pad);
-        let corners = [
-            vec2(a.x, a.y),
-            vec2(b.x, a.y),
-            vec2(b.x, b.y),
-            vec2(a.x, b.y),
-        ]
-        .map(|c| center + rot * c)
-        .to_vec();
-        pen.mask(corners, bg);
-    }
     let place = |galley: &std::sync::Arc<egui::Galley>, local: Vec2| {
         let pos = center + rot * (origin + local);
         pen.text(pos, galley.clone(), angle, color);
     };
-    // The row, centred across the label; the line under it, too.
-    let mid = g.row.y / 2.0;
+    // The row, centred across the label; the lines over and under it, too.
+    let mid = g.row_top + g.row.y / 2.0;
     let left = (g.size.x - g.row.x) / 2.0;
     place(&g.before, vec2(left, mid - g.before.size().y / 2.0));
     let mut x = left + g.before.size().x;
@@ -1988,8 +2286,12 @@ fn paint_label(
         x += u.size().x.max(l.size().x) + 3.0;
     }
     place(&g.after, vec2(x, mid - g.after.size().y / 2.0));
+    if let Some(a) = &g.above {
+        place(a, vec2((g.size.x - a.size().x) / 2.0, 0.0));
+    }
     if let Some(b) = &g.below {
-        place(b, vec2((g.size.x - b.size().x) / 2.0, g.row.y + g.gap));
+        let top = g.row_top + g.row.y + g.gaps[1];
+        place(b, vec2((g.size.x - b.size().x) / 2.0, top));
     }
 }
 
@@ -2015,9 +2317,9 @@ fn settle_label(along: f32, len: f32, half: f32, style: &DimStyle) -> f32 {
     }
     let headless = style.headless();
     let arrows_fit = style.roomy(len);
-    // Text above the line only has to clear the extension lines; text in the line also has
+    // Text beside the line only has to clear the extension lines; text in the line also has
     // to leave the arrows visible.
-    let room = if style.aligned || headless {
+    let room = if style.text_at.beside() || headless {
         2.0 * half + 4.0
     } else {
         2.0 * half + 2.0 * style.arrow_len + 6.0
@@ -2158,7 +2460,10 @@ pub fn layout_dimension_own(
             let sweep = -(sector.sweep as f32);
             let radius = (label - center).length().max(12.0);
             // Where an end of the arc is off its line, an extension line reaches it.
-            let reach = |line: EntityId, dir: DVec2| -> Option<[Pos2; 2]> {
+            let reach = |end: usize, line: EntityId, dir: DVec2| -> Option<[Pos2; 2]> {
+                if !style.extensions.shows(end) {
+                    return None;
+                }
                 let (pa, pb) = line_points(doc, line)?;
                 let (sa, sb) = (s(pa), s(pb));
                 let tip = center + vec2(dir.x as f32, -dir.y as f32) * radius;
@@ -2173,11 +2478,15 @@ pub fn layout_dimension_own(
                 }
                 let near = if t < 0.0 { sa } else { sb };
                 let out = (tip - near).normalized();
-                Some([near + out * 2.0, tip + out * 5.0])
+                let start = match style.ext_length {
+                    fixed if fixed > 0.0 => ((tip - near).length() - fixed).max(2.0),
+                    _ => 2.0,
+                };
+                Some([near + out * start, tip + out * 5.0])
             };
             (
                 DimShape::Angular {
-                    extensions: [reach(a, sector.from), reach(b, sector.to())],
+                    extensions: [reach(0, a, sector.from), reach(1, b, sector.to())],
                     center,
                     radius,
                     start,
@@ -2319,6 +2628,7 @@ fn finish_layout(
 ) -> DimLayout {
     let s = |p: DVec2| map.to_screen(p);
     let mut shape = shape;
+    let manual = id.map_or([None; 2], |id| doc.extension_starts(id));
     if let (
         DimShape::Linear {
             p: sp,
@@ -2333,7 +2643,6 @@ fn finish_layout(
         // Where each extension line starts: where it was put by hand, else a gap past the
         // end of geometry it would run along (toward the dimension line), else a gap from
         // the measured point.
-        let manual = id.map_or([None; 2], |id| doc.extension_starts(id));
         for i in 0..2 {
             let v = d[i] - sp[i];
             let toward = (map.to_world(d[i]) - world[i]).dot(n);
@@ -2353,10 +2662,33 @@ fn finish_layout(
             ends[i] = Some((world[i], out));
         }
     }
+    if let DimShape::Linear {
+        p: sp,
+        d,
+        start,
+        ends,
+    } = &mut shape
+    {
+        // Those of a length of their own start that far back, but where one was put by hand;
+        // those not drawn have nowhere they start.
+        for i in 0..2 {
+            let len = (d[i] - sp[i]).length();
+            if len < 1e-3 {
+                continue;
+            }
+            if manual[i].is_none() && style.ext_length > 0.0 {
+                start[i] = start[i].max(len - style.ext_length);
+            }
+            if !style.extensions.shows(i) {
+                (start[i], ends[i]) = (f32::INFINITY, None);
+            }
+        }
+    }
     let driven = id.is_some_and(|id| doc.is_driven(id));
     let text = dimension_label_own(doc, id, c, own);
-    let straddles = matches!(shape, DimShape::Linear { .. }) && style.aligned;
-    let galleys = label_galleys(painter, &text, style.text, Color32::WHITE, straddles);
+    let linear = matches!(shape, DimShape::Linear { .. });
+    let gaps = label_gaps(linear, &style);
+    let galleys = label_galleys(painter, &text, style.text, Color32::WHITE, gaps);
     // A label dragged off its line sits where it was put, from the line's middle.
     let spot = id
         .and_then(|id| doc.label_spot(id))
@@ -2369,7 +2701,7 @@ fn finish_layout(
         }
         (DimShape::Linear { d, .. }, None) => {
             let u = dir(d[0], d[1]);
-            let half = if style.aligned {
+            let half = if style.text_at.along() {
                 galleys.size.x / 2.0
             } else {
                 (u.x.abs() * galleys.size.x + u.y.abs() * galleys.size.y) / 2.0
@@ -2392,20 +2724,24 @@ fn finish_layout(
         _ => text_pos,
     };
     let handle = text_pos;
-    // ISO: linear dimension text above the line and parallel to it.
+    // A linear dimension's text is parallel to its line, on it or to one side (ISO), or level.
     let (text_pos, angle) = match &shape {
         // Off its line it is centred where it was put, still parallel to the line.
-        DimShape::Linear { d, .. } if style.aligned && spot.is_some() => {
+        DimShape::Linear { d, .. } if style.text_at.along() && spot.is_some() => {
             (text_pos, reading_angle(dir(d[0], d[1])))
         }
-        DimShape::Linear { d, .. } if style.aligned => {
+        DimShape::Linear { d, .. } if style.text_at.along() => {
             let angle = reading_angle(dir(d[0], d[1]));
             let up = egui::emath::Rot2::from_angle(angle) * vec2(0.0, -1.0);
-            // The row's foot just above the line (and a `below` line just under it).
-            (
-                text_pos + up * (galleys.row.y + 1.5 - galleys.size.y / 2.0),
-                angle,
-            )
+            // The row's foot just above the line (and a `below` line just under it), or its
+            // head just under the line (and an `above` line just over it).
+            let (clear, half) = (clearance(style.weight), galleys.size.y / 2.0);
+            let by = match style.text_at {
+                DimTextAt::Above => clear + galleys.row_top + galleys.row.y - half,
+                DimTextAt::Below => galleys.row_top - clear - half,
+                DimTextAt::InLine | DimTextAt::Horizontal => 0.0,
+            };
+            (text_pos + up * by, angle)
         }
         _ => (text_pos, 0.0),
     };
@@ -2592,11 +2928,24 @@ pub fn paint_dimension(
         colors.color(state)
     };
     let style = &dim.style;
+    let own = LinesPen {
+        inner: pen,
+        lines: Lines::At(style.weight),
+    };
+    let pen: &dyn Pen = if style.weight == LineWeight::DIMENSION {
+        pen
+    } else {
+        &own
+    };
     let [first, second] = style.arrows;
     let stroke = Stroke::new(1.0, color);
+    // (A bar is no text to stop at.)
+    let label = dim.on_line_box().filter(|_| !dim.bar);
     let shaft = |points: Vec<Pos2>| {
-        if points.len() >= 2 {
-            pen.line(&points, stroke);
+        for part in outside_box(points, label) {
+            if part.len() >= 2 {
+                pen.line(&part, stroke);
+            }
         }
     };
     // In a chain, only its own share; picked, hovered or in conflict, drawn whole on top.
@@ -2643,6 +2992,20 @@ pub fn paint_dimension(
                 let points = into_head(points, first, d[0], -out, dim.cut[0], style);
                 into_head(points, second, d[1], out, dim.cut[1], style)
             };
+            // What it draws of its neighbours' lines in a chain, under its label where that is
+            // when it is at rest: they still leave it to it.
+            for part in dim.chain.iter().flat_map(|plan| &plan.line) {
+                let normal = Stroke::new(1.0, colors.color(AnnotationState::Normal));
+                let t = part.map(|p| (p - d[0]).dot(u));
+                let (from, to) = (t[0].min(t[1]), t[0].max(t[1]));
+                for (a, b) in [(from, to.min(0.0)), (from.max(len), to)] {
+                    if b - a > 1e-3 {
+                        for run in outside_box(vec![d[0] + u * a, d[0] + u * b], label) {
+                            pen.line(&run, normal);
+                        }
+                    }
+                }
+            }
             shaft(heads(vec![d[0], d[1]]));
             // Where the label sits along the line (for aligned text, its foot on the line).
             let foot = d[0] + u * (dim.text_pos - d[0]).dot(u);
@@ -2735,16 +3098,21 @@ pub fn paint_dimension(
         pen.polygon(dim.bar_shape().to_vec(), color.gamma_multiply(BAR_FADE));
         return;
     }
-    let straddles = matches!(dim.shape, DimShape::Linear { .. }) && style.aligned;
-    let galleys = label_galleys(pen.painter(), &dim.label, style.text, color, straddles);
-    paint_label(
-        pen,
-        dim.text_pos,
-        dim.angle,
-        &galleys,
-        color,
-        Some(colors.text_background),
-    );
+    let linear = matches!(dim.shape, DimShape::Linear { .. });
+    let gaps = label_gaps(linear, style);
+    let galleys = label_galleys(pen.painter(), &dim.label, style.text, color, gaps);
+    if style.mask && !dim.label.is_empty() {
+        let line = match style.text_at {
+            DimTextAt::Above => Some(true),
+            DimTextAt::Below => Some(false),
+            _ => None,
+        };
+        let line = line.filter(|_| linear && dim.off_line.is_none());
+        for b in galleys.boxes(dim.text_pos, dim.angle, line) {
+            pen.mask(b.corners(), colors.text_background);
+        }
+    }
+    paint_label(pen, dim.text_pos, dim.angle, &galleys, color);
     if state != AnnotationState::Normal {
         pen.highlight(dim.text_rect, color);
     }
@@ -4758,7 +5126,7 @@ mod tests {
     fn numbers_sit_mid_line_or_just_outside_a_tight_one() {
         // Text in the line, with arrowheads.
         let style = DimStyle {
-            aligned: false,
+            text_at: DimTextAt::Horizontal,
             arrows: [ArrowStyle::Closed; 2],
             ..DimStyle::default()
         };
@@ -4779,7 +5147,7 @@ mod tests {
         assert!((settle_label(a, len, 20.0, &style) - (len + 24.0 + a)).abs() < 1e-3);
         // Text above the line only has to fit between the extension lines.
         let iso = DimStyle {
-            aligned: true,
+            text_at: DimTextAt::Above,
             ..style
         };
         let len = 44.0 + a;
@@ -5902,5 +6270,318 @@ mod tests {
         // A faded colour is left faded.
         let faded = AnnotationColors::new(false).faded().hovered;
         assert_eq!(legible(faded, Color32::WHITE), faded);
+    }
+
+    /// A horizontal dimension 100 mm long, on paper at 1:1 with its line 20 mm over what it
+    /// measures, drawn in `style` with `note`: its layout and what it draws.
+    fn on_paper(
+        style: impl FnOnce(&mut DraftStyle),
+        note: drift_core::DimNote,
+    ) -> (DimLayout, Vec<Recorded>) {
+        let painter = painter();
+        let mut doc = Document::new();
+        let [a, b] = [0.0, 100.0].map(|x| doc.add_point(DVec2::new(x, 0.0)));
+        let c = Constraint::Distance { a, b, value: 100.0 };
+        let id = doc.add_constraint(c).unwrap();
+        doc.set_dim_note(id, Some(note));
+        let mut draft = doc.draft_style();
+        style(&mut draft);
+        doc.set_draft_style(draft);
+        let map = ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                center: DVec2::new(50.0, 0.0),
+                scale: f64::from(PT_PER_MM),
+            },
+        };
+        let space = AnnoSpace::sheet(&map, 1.0);
+        let at = Some(DVec2::new(0.0, 20.0));
+        let dim = layout_dimension(&painter, &doc, Some(id), &c, at, &space).unwrap();
+        let rec = Recorder::new(&painter);
+        let colors = AnnotationColors::new(false);
+        paint_dimension(&rec, &dim, AnnotationState::Normal, &colors);
+        (dim, rec.take())
+    }
+
+    /// The lines among what was drawn that run along x (true) or y.
+    fn runs(rec: &[Recorded], level: bool) -> Vec<[Pos2; 2]> {
+        let lines = rec.iter().filter_map(|r| match r {
+            Recorded::Line(p, _) | Recorded::Weighted(p, _) if p.len() == 2 => Some([p[0], p[1]]),
+            _ => None,
+        });
+        let on = |[a, b]: &[Pos2; 2]| {
+            let d = *b - *a;
+            if level {
+                d.y.abs() < 0.01
+            } else {
+                d.x.abs() < 0.01
+            }
+        };
+        lines.filter(on).collect()
+    }
+
+    fn value_line(dim: &DimLayout) -> f32 {
+        match &dim.shape {
+            DimShape::Linear { d, .. } => d[0].y,
+            _ => panic!("linear"),
+        }
+    }
+
+    #[test]
+    fn a_dimension_with_fixed_witness_lines_stops_short_of_the_geometry() {
+        let (dim, rec) = on_paper(|s| s.extension_length = 8.0, Default::default());
+        let line = value_line(&dim);
+        let ext = runs(&rec, false);
+        assert_eq!(ext.len(), 2, "{rec:?}");
+        for [from, to] in ext {
+            // (The geometry is 20 mm off, lower on the page.)
+            assert!((from.y - line - 8.0 * PT_PER_MM).abs() < 0.05, "{from}");
+            assert!((line - to.y - 2.0 * PT_PER_MM).abs() < 0.05, "{to}");
+        }
+        // One longer than there is room for starts a gap from the geometry, as ever.
+        let (dim, rec) = on_paper(|s| s.extension_length = 60.0, Default::default());
+        let from = runs(&rec, false)[0][0].y;
+        let gap = value_line(&dim) + (20.0 - 0.8) * PT_PER_MM;
+        assert!((from - gap).abs() < 0.05, "{from} {gap}");
+    }
+
+    #[test]
+    fn a_hidden_witness_line_is_not_drawn() {
+        let across = |e| {
+            let (dim, rec) = on_paper(|s| s.extensions = e, Default::default());
+            let grips: Vec<usize> = dim.shape.extension_grips().iter().map(|g| g.0).collect();
+            let at: Vec<f32> = runs(&rec, false).iter().map(|l| l[0].x).collect();
+            let heads = rec.iter().filter(|r| matches!(r, Recorded::Polygon(_)));
+            assert_eq!(heads.count(), 2, "its heads stay");
+            let DimShape::Linear { p, d, .. } = &dim.shape else {
+                panic!("linear")
+            };
+            let hit = [0, 1].map(|i| dim.extension_hit(p[i] + (d[i] - p[i]) * 0.5, 2.0));
+            (at.len(), grips, hit)
+        };
+        assert_eq!(across(ExtensionLines::Both), (2, vec![0, 1], [true, true]));
+        assert_eq!(across(ExtensionLines::Start), (1, vec![0], [true, false]));
+        assert_eq!(across(ExtensionLines::End), (1, vec![1], [false, true]));
+        assert_eq!(across(ExtensionLines::None), (0, vec![], [false, false]));
+        // Nor where what it measures has closed up.
+        let mut doc = Document::new();
+        let [a, b] = [0, 1].map(|_| doc.add_point(DVec2::ZERO));
+        let c = Constraint::Distance { a, b, value: 0.0 };
+        let mut style = doc.draft_style();
+        style.extensions = ExtensionLines::None;
+        doc.set_draft_style(style);
+        let map = ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: f64::from(PT_PER_MM),
+            },
+        };
+        let space = AnnoSpace::sheet(&map, 1.0);
+        let at = Some(DVec2::new(0.0, 20.0));
+        let dim = layout_dimension(&painter(), &doc, None, &c, at, &space).unwrap();
+        assert!(
+            [0, 1]
+                .iter()
+                .all(|i| dim.shape.extension_line(*i).is_none())
+        );
+    }
+
+    #[test]
+    fn text_below_sits_under_the_line() {
+        let row = |at| {
+            let (dim, _) = on_paper(|s| s.text_at = at, Default::default());
+            (
+                dim.text_pos.y - value_line(&dim),
+                dim.text_size.y,
+                dim.angle,
+            )
+        };
+        let (above, high, _) = row(DimTextAt::Above);
+        assert!((above + high / 2.0 + 1.5).abs() < 0.01, "{above}");
+        let (below, high, angle) = row(DimTextAt::Below);
+        assert!((below - high / 2.0 - 1.5).abs() < 0.01, "{below}");
+        assert_eq!((angle, row(DimTextAt::InLine).0), (0.0, 0.0));
+        // A heavier line leaves the same clear of its edge.
+        let heavy = |s: &mut DraftStyle| {
+            s.text_at = DimTextAt::Below;
+            s.line_weight = LineWeight(100);
+        };
+        let (dim, _) = on_paper(heavy, Default::default());
+        let top = dim.text_pos.y - value_line(&dim) - dim.text_size.y / 2.0;
+        assert!((top - 1.5 - 0.41 * PT_PER_MM).abs() < 0.01, "{top}");
+    }
+
+    #[test]
+    fn text_in_the_line_breaks_it_without_a_fill() {
+        for at in [DimTextAt::InLine, DimTextAt::Horizontal] {
+            let style = |s: &mut DraftStyle| {
+                s.text_at = at;
+                s.text_mask = false;
+            };
+            let (dim, rec) = on_paper(style, Default::default());
+            assert!(!rec.iter().any(|r| matches!(r, Recorded::Mask(_))));
+            let line = runs(&rec, true);
+            assert_eq!(line.len(), 2, "{line:?}");
+            let half = dim.text_size.x / 2.0;
+            for [a, b] in line {
+                let clear = |p: Pos2| (p.x - dim.text_pos.x).abs() > half + 2.9;
+                assert!(clear(a) && clear(b), "{a} {b}");
+            }
+        }
+        let (_, rec) = on_paper(|_| {}, Default::default());
+        assert_eq!(runs(&rec, true).len(), 1, "none through text over it");
+    }
+
+    #[test]
+    fn the_line_runs_between_the_value_and_text_across_it() {
+        let note = |above: &str, below: &str| drift_core::DimNote {
+            above: above.into(),
+            below: below.into(),
+            ..Default::default()
+        };
+        for weight in [LineWeight::DIMENSION, LineWeight(100)] {
+            for (at, note) in [
+                (DimTextAt::Above, note("", "STUD")),
+                (DimTextAt::Below, note("CLEAR", "")),
+            ] {
+                let style = |s: &mut DraftStyle| {
+                    s.text_at = at;
+                    s.line_weight = weight;
+                };
+                let (dim, rec) = on_paper(style, note);
+                let line = value_line(&dim);
+                assert_eq!(runs(&rec, true).len(), 1);
+                let masks = rec.iter().filter_map(|r| match r {
+                    Recorded::Mask(p) => Some(Rect::from_points(p)),
+                    _ => None,
+                });
+                let masks: Vec<Rect> = masks.collect();
+                assert_eq!(masks.len(), 2, "{at:?}");
+                let edge = printed_mm(weight) as f32 * PT_PER_MM / 2.0;
+                for m in masks {
+                    assert!(
+                        m.bottom() < line - edge || m.top() > line + edge,
+                        "{m} {line}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn over_line_text_stacks_on_a_value_above() {
+        let note = drift_core::DimNote {
+            above: "CLEAR".into(),
+            ..Default::default()
+        };
+        let (dim, rec) = on_paper(|_| {}, note);
+        let at = |t: &str| {
+            let of = rec.iter().find_map(|r| match r {
+                Recorded::Text { baseline, text, .. } if text.contains(t) => Some(baseline.y),
+                _ => None,
+            });
+            of.unwrap_or_else(|| panic!("{t}: {rec:?}"))
+        };
+        assert!(at("CLEAR") < at("100") && at("100") < value_line(&dim));
+        // The value stays where it is without it.
+        let (_, plain) = on_paper(|_| {}, Default::default());
+        let row = plain.iter().find_map(|r| match r {
+            Recorded::Text { baseline, .. } => Some(baseline.y),
+            _ => None,
+        });
+        assert!((row.unwrap() - at("100")).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_angles_extension_lines_hide_and_shorten_too() {
+        let mut doc = Document::new();
+        let p =
+            [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)].map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+        let lines = [p[1], p[2]].map(|e| doc.add_line(p[0], e).unwrap());
+        let c = Constraint::Angle {
+            a: lines[0],
+            b: lines[1],
+            degrees: 90.0,
+        };
+        let map = ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: f64::from(PT_PER_MM),
+            },
+        };
+        let mut lengths = |f: &dyn Fn(&mut DraftStyle)| {
+            let mut s = DraftStyle::default();
+            f(&mut s);
+            doc.set_draft_style(s);
+            let at = Some(DVec2::new(30.0, 30.0));
+            let space = AnnoSpace::sheet(&map, 1.0);
+            let dim = layout_dimension(&painter(), &doc, None, &c, at, &space).unwrap();
+            let DimShape::Angular { extensions, .. } = dim.shape else {
+                panic!("an angle")
+            };
+            extensions.map(|e| e.map(|[a, b]| a.distance(b) - 5.0))
+        };
+        assert!(
+            lengths(&|_| {})
+                .iter()
+                .all(|l| l.is_some_and(|l| l > 20.0 * PT_PER_MM))
+        );
+        let fixed = lengths(&|s| s.extension_length = 8.0);
+        assert!(
+            fixed
+                .iter()
+                .all(|l| (l.unwrap() - 8.0 * PT_PER_MM).abs() < 0.05),
+            "{fixed:?}"
+        );
+        let one = lengths(&|s| s.extensions = ExtensionLines::End);
+        assert!(one[0].is_none() && one[1].is_some());
+    }
+
+    #[test]
+    fn temporary_dimensions_stay_plain_and_a_heavy_line_never_reaches_its_text() {
+        let own = DraftStyle {
+            line_weight: LineWeight(70),
+            extensions: ExtensionLines::None,
+            extension_length: 5.0,
+            text_mask: false,
+            ..DraftStyle::default()
+        };
+        assert_eq!(DimStyle::of(&own), DimStyle::of(&DraftStyle::default()));
+        // On the canvas a line is as wide at any zoom, but no wider than the text leaves room.
+        struct Widths(egui::Painter, std::cell::RefCell<Vec<f32>>);
+        impl Pen for Widths {
+            fn painter(&self) -> &egui::Painter {
+                &self.0
+            }
+            fn line(&self, _: &[Pos2], stroke: Stroke) {
+                self.1.borrow_mut().push(stroke.width);
+            }
+            fn polygon(&self, _: Vec<Pos2>, _: Color32) {}
+            fn dot(&self, _: Pos2, _: f32, _: Color32) {}
+            fn mask(&self, _: Vec<Pos2>, _: Color32) {}
+            fn text(&self, _: Pos2, _: std::sync::Arc<egui::Galley>, _: f32, _: Color32) {}
+            fn highlight(&self, _: Rect, _: Color32) {}
+        }
+        let (dim, _) = on_paper(|s| s.line_weight = LineWeight(200), Default::default());
+        let width = |k: f32| {
+            let widths = Widths(painter(), Default::default());
+            let zoom = Zoom { c: Pos2::ZERO, k };
+            let pen = ZoomPen {
+                inner: &widths,
+                zoom,
+            };
+            paint_dimension(
+                &pen,
+                &dim,
+                AnnotationState::Normal,
+                &AnnotationColors::new(true),
+            );
+            widths.1.into_inner()[0]
+        };
+        assert!((width(4.0) - 200.0 / 18.0).abs() < 1e-3);
+        assert!((width(0.5) - clearance(LineWeight(200))).abs() < 1e-3);
+        assert_eq!(width(0.01), 1.0);
     }
 }

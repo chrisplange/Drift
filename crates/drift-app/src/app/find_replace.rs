@@ -203,6 +203,7 @@ impl DriftApp {
         ed.selected_region = None;
         ed.annotation_picks.clear();
         ed.selected_annotation = None;
+        ed.selected_room = None;
         self.drawing.selected_constraint = None;
         self.drawing.selected_leader = None;
     }

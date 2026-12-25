@@ -360,12 +360,13 @@ impl Editor {
         let doc = &self.doc;
         let crop = v.crop();
         let inside = |p: DVec2| p.cmpge(crop.min).all() && p.cmple(crop.max).all();
+        let gone = self.left_out(&v.hidden_layers, &v.hidden_things);
         let mut out: Vec<AnnotationRef> = doc
             .constraints()
             .filter(|(id, c)| {
                 c.is_dimension()
                     && (v.dimensions || !switches)
-                    && doc.view_could_draw_in(view, crop, *id)
+                    && doc.view_could_draw_in(view, crop, *id, &gone)
             })
             .map(|(id, _)| AnnotationRef::Dimension(id))
             .collect();
@@ -375,12 +376,7 @@ impl Editor {
             };
             let r = AnnotationRef::Annotation(id);
             let entities = a.entities();
-            let hidden = !v.hidden_layers.is_empty()
-                && !entities.is_empty()
-                && entities.iter().all(|e| {
-                    doc.get(*e)
-                        .is_some_and(|x| v.hidden_layers.contains(&x.layer))
-                });
+            let hidden = gone.all(doc, &entities);
             let seen = doc.note_text_pos(*at, leaders).is_some_and(inside)
                 || leaders
                     .iter()
@@ -538,7 +534,11 @@ impl Editor {
                             .doc
                             .views()
                             .map(|(v, _)| v)
-                            .filter(|v| *v != port.view && self.doc.in_view(*r, *v))
+                            // (A view that hides it is still one it is for.)
+                            .filter(|v| {
+                                let only = self.doc.only_in(*r);
+                                *v != port.view && only.is_none_or(|s| s.contains(v))
+                            })
                             .collect();
                         if others.is_empty() {
                             let mut shown = self.doc.shown(*r);

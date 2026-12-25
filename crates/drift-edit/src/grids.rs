@@ -235,6 +235,8 @@ impl Editor {
             self.doc.set_shown(r(far), self.doc.shown(r(id)));
             self.doc
                 .set_style_override(r(far), self.doc.style_override(r(id)));
+            let of = drift_core::ViewThing::Mark;
+            self.doc.carry_thing(of(r(id)), &[of(r(far))]);
         }
         if heads[0] || !heads[1] {
             let _ = self.doc.set_annotation(id, piece(line, [heads[0], false]));

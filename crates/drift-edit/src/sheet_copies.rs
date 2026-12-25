@@ -325,7 +325,14 @@ impl Editor {
             let mut l = *l;
             l.port = to.port;
             l.leader.to = to.leader.to;
-            (l.host, l.spot) = (to.host, None);
+            let room = match (l.host, to.leader.to) {
+                // (A tag of a room, put on it in another view.)
+                (Some(drift_core::TagHost::Room(_)), Anchor::Free(p)) if to.port.is_some() => {
+                    self.room_round(p).map(drift_core::TagHost::Room)
+                }
+                _ => None,
+            };
+            (l.host, l.spot) = (room.or(to.host), None);
             Some(l)
         };
         // What followed a style that was changed since is as the style is now.

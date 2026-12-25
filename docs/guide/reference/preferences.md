@@ -125,7 +125,7 @@ says in the status bar what it just did.
 | **Sketch status colors** (off: each curve's own or its layer's color) | Shift+C | Yes |
 | **Always show end points** (off: only on hovered or picked curves; an arc's or circle's centre shows only while it is hovered or picked, and while the pointer moves in from it to the centre) | Shift+Alt+V | Yes |
 | **Dimensions and notes** | Alt+D | No: shown again at each start |
-| **Hidden annotations (faded)** | Alt+H | Yes |
+| **Hidden things (faded)** | Alt+H | Yes |
 | **Relations** (**Off**, **Picked only**: the relations of what is picked, on everything each one holds, or **All**) | Alt+R steps through them | Yes |
 | **Curvature combs** (on picked Bézier curves, while 50 or fewer are picked) | | Yes |
 | **View crops** | Shift+Alt+B | Yes |
@@ -161,7 +161,8 @@ drawing rather than as a preference:
 - **Drafting:** **ISO 129** or **ASME Y14.5**, then **Annotation scale** (the scale the
   model's dimensions and notes are laid out for, from the shared scale menu or typed), text height, **Arrows**, **Arrow size**, **Marks** (section
   and elevation marks: **Teardrop ring**, **Solid teardrop** or **Ring with caption**),
-  **Ext. gap**, **Ext. past**, text placement, **Zeros**, **Dual units**, **Colour** and the
+  **Ext. gap**, **Ext. past**, **Ext. lines**, **Ext. length**, **Dim. lines**, **Value**,
+  **Fill background**, **Zeros**, **Dual units**, **Colour** and the
   drawing's **Font**. A picked dimension or annotation can override these (all but the
   scale and the marks) for itself; see [The drafting style](../tutorials/09-annotation.md#the-drafting-style).
 

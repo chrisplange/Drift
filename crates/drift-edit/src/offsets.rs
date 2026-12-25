@@ -304,7 +304,13 @@ impl Editor {
         self.doc.begin();
         let mut pieces: BTreeSet<EntityId> = BTreeSet::new();
         for x in offsets {
-            pieces.extend(self.offset_curves(*x));
+            let own = self.offset_curves(*x);
+            let of: Vec<_> = own
+                .iter()
+                .map(|e| drift_core::ViewThing::Curve(*e))
+                .collect();
+            self.doc.carry_thing(drift_core::ViewThing::Offset(*x), &of);
+            pieces.extend(own);
             self.doc.remove_offset(*x);
         }
         let ok = self.commit("Detach offset");
@@ -374,22 +380,15 @@ pub(crate) fn copied_as_records(
 }
 
 /// Copies of the `records` whose source curves `curves` maps, into `dst`, with nothing made
-/// yet (see [`Editor::copy_offsets_onto`]).
+/// yet (see [`Editor::copy_offsets_onto`]). Each one's copy, if it has one.
 pub(crate) fn copy_offsets(
     records: &[Offset],
     dst: &mut Document,
     curves: &dyn Fn(EntityId) -> Option<EntityId>,
     mirrored: bool,
-) {
-    for o in records {
-        let Some(source) = o
-            .source
-            .iter()
-            .map(|c| curves(*c))
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
+) -> Vec<Option<OffsetId>> {
+    let mut copy_of = |o: &Offset| {
+        let source: Vec<_> = o.source.iter().map(|c| curves(*c)).collect::<Option<_>>()?;
         let whole = o.source.len() == 1
             && matches!(
                 dst.get(source[0]).map(|e| e.kind),
@@ -400,8 +399,9 @@ pub(crate) fn copy_offsets(
         if mirrored && !whole {
             copy.side = o.side.flipped();
         }
-        let _ = dst.add_offset(copy);
-    }
+        dst.add_offset(copy).ok()
+    };
+    records.iter().map(&mut copy_of).collect()
 }
 
 /// An offset's distance dimension as drawn: from the source curve the dimension sits on

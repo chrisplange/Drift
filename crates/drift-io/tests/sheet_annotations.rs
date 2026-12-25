@@ -168,6 +168,11 @@ fn every_kind_of_sheet_annotation_round_trips() {
                 String::new()
             },
             tolerance: tolerances[i % tolerances.len()].clone(),
+            above: if i == 2 {
+                "CLEAR".into()
+            } else {
+                String::new()
+            },
             below: if i == 1 {
                 "TO FACE".into()
             } else {
@@ -178,7 +183,8 @@ fn every_kind_of_sheet_annotation_round_trips() {
         let look = StyleOverride {
             text_height: (i % 2 == 0).then_some(2.5),
             arrow: (i % 3 == 0).then_some(ArrowStyle::Tick),
-            aligned_text: (i == 4).then_some(false),
+            text_at: (i == 4).then_some(drift_core::DimTextAt::Horizontal),
+            line_weight: (i == 2).then_some(drift_core::LineWeight(35)),
             color: (i == 5).then_some(Some(drift_core::Rgb([200, 0, 0]))),
             ..StyleOverride::default()
         };
@@ -664,7 +670,7 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 6);
+    assert_eq!(seen, 5);
 }
 
 #[test]
@@ -3395,4 +3401,235 @@ fn a_view_an_older_build_changed_lets_go_of_its_template() {
     assert_eq!(back.view(plan).unwrap().template, id);
     let t = back.view_template(id.unwrap()).unwrap();
     assert_eq!(t.hidden_layers, Some(Default::default()));
+}
+
+/// A plan that hides a line, a text and a dimension and has another line look its own way.
+fn picky() -> (Document, drift_core::ViewId, [drift_core::ViewThing; 4]) {
+    use drift_core::{AnnotationRef, LayerLook, LineType, LineWeight, Rgb, SketchText, ViewThing};
+    let mut doc = Document::new();
+    let p = [0.0, 100.0, 200.0].map(|x| doc.add_point(V(x, 0.0)));
+    let l = [0, 1].map(|k| doc.add_line(p[k], p[k + 1]).unwrap());
+    let text = doc.add_text(SketchText::new("HALL", V(0.0, 10.0), 5.0));
+    let (a, b) = (p[0], p[1]);
+    let dim = doc
+        .add_constraint(Constraint::Distance { a, b, value: 100.0 })
+        .unwrap();
+    let things = [
+        ViewThing::Curve(l[0]),
+        ViewThing::Text(text),
+        ViewThing::Mark(AnnotationRef::Dimension(dim)),
+        ViewThing::Curve(l[1]),
+    ];
+    let crop = Bounds {
+        min: V(0.0, -50.0),
+        max: V(200.0, 50.0),
+    };
+    let mut view = View::new("Plan", crop, 10.0);
+    view.hidden_things.extend(&things[..3]);
+    let look = LayerLook {
+        color: Some(Rgb([0, 150, 0])),
+        weight: Some(LineWeight(70)),
+        line_type: Some(LineType::Dashed),
+        halftone: true,
+    };
+    view.thing_looks.insert(things[3], look);
+    let view = doc.add_view(view);
+    (doc, view, things)
+}
+
+#[test]
+fn a_views_hidden_and_restyled_things_round_trip() {
+    let (doc, _, things) = picky();
+    let saved = save(&doc, &Metadata::default());
+    let hidden = format!(
+        r#""hidden_things":["{}","{}","{}"]"#,
+        things[0], things[1], things[2]
+    );
+    assert!(saved.contains(&hidden), "{saved}");
+    let look = format!(
+        r##""thing_looks":[{{"of":"{}","color":"#009600","weight":0.7,"linetype":"dashed","halftone":true}}]"##,
+        things[3]
+    );
+    assert!(saved.contains(&look), "{saved}");
+    let (back, meta, notes) = load_with_notes(&saved).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &meta), saved);
+    let (_, plain) = tied();
+    assert!(!plain.contains("hidden_things") && !plain.contains("thing_looks"));
+    assert!(load(&saved.replace("#009600", "green")).is_err());
+    assert!(load(&saved.replace(r#""weight":0.7"#, r#""weight":-1.0"#)).is_err());
+}
+
+#[test]
+fn things_a_view_hides_that_are_gone_are_dropped() {
+    let (mut doc, view, things) = picky();
+    let saved = save(&doc, &Metadata::default());
+    // Named in the file, and not there.
+    let gone = saved
+        .replace(&format!(r#"["{}","#, things[0]), r#"["e990","#)
+        .replace(&format!(r#""of":"{}""#, things[3]), r#""of":"e991""#);
+    assert_ne!(gone, saved);
+    let (back, meta, notes) = load_with_notes(&gone).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    let v = back.view(view).unwrap();
+    assert_eq!(v.hidden_things, [things[1], things[2]].into());
+    assert!(v.thing_looks.is_empty());
+    assert!(!save(&back, &meta).contains("e99"));
+    // A kind this build lacks: let go of, and said.
+    let strange = saved.replace(&format!(r#"["{}","#, things[0]), r#"["ab12","#);
+    let (back, _, notes) = load_with_notes(&strange).unwrap();
+    assert_eq!(back.view(view).unwrap().hidden_things.len(), 2);
+    assert_eq!(
+        notes,
+        [
+            "View Plan: 1 thing it hides or restyles that this version of Drift doesn't know was \
+          let go of"
+        ]
+    );
+    // Deleted since: it isn't written, though the view still names it for an undo.
+    let drift_core::ViewThing::Curve(line) = things[0] else {
+        panic!("a line")
+    };
+    doc.delete([line]);
+    assert!(doc.view(view).unwrap().hidden_things.contains(&things[0]));
+    let (back, _, _) = load_with_notes(&save(&doc, &Metadata::default())).unwrap();
+    assert!(!back.view(view).unwrap().hidden_things.contains(&things[0]));
+}
+
+/// How a dimension is drawn (54.8): on it, in a named style and in the drawing's, and text over
+/// its line. What an older build set, and what no dimension can have, win over it.
+#[test]
+fn a_dimensions_graphics_round_trip() {
+    use drift_core::{AnnotationRef, DimTextAt, ExtensionLines, LineWeight, NamedStyle};
+    let mut doc = Document::new();
+    let [a, b] = [V(0.0, 0.0), V(1000.0, 0.0)].map(|p| doc.add_point(p));
+    let c = Constraint::Distance {
+        a,
+        b,
+        value: 1000.0,
+    };
+    let id = doc.add_constraint(c).unwrap();
+    let dim = AnnotationRef::Dimension(id);
+    let bare = save(&doc, &Metadata::default());
+    for field in ["text_at", "line_weight", "extension", "text_mask", "above"] {
+        assert!(!bare.contains(&format!("\"{field}")), "{field}");
+    }
+    let look = StyleOverride {
+        text_at: Some(DimTextAt::Below),
+        line_weight: Some(LineWeight(35)),
+        extensions: Some(ExtensionLines::Start),
+        extension_length: Some(8.0),
+        text_mask: Some(false),
+        ..Default::default()
+    };
+    doc.add_named_style(NamedStyle {
+        name: "Site".into(),
+        look,
+        note: None,
+    })
+    .unwrap();
+    doc.set_style_override(dim, look);
+    let note = DimNote {
+        above: "CLEAR OPENING".into(),
+        ..Default::default()
+    };
+    doc.set_dim_note(id, Some(note));
+    for at in DimTextAt::ALL {
+        doc.set_draft_style(drift_core::DraftStyle {
+            text_at: at,
+            line_weight: LineWeight(50),
+            extensions: ExtensionLines::None,
+            extension_length: 6.0,
+            text_mask: false,
+            ..doc.draft_style()
+        });
+        let saved = save(&doc, &Metadata::default());
+        let (back, _) = load(&saved).unwrap();
+        assert_eq!(back, doc, "{at:?}");
+        assert_eq!(save(&back, &Metadata::default()), saved);
+    }
+    let saved = save(&doc, &Metadata::default());
+    let set = r#""aligned_text":true,"text_at":"below","line_weight":0.35,"extensions":"start","extension_length":8.0,"text_mask":false"#;
+    assert_eq!(saved.matches(set).count(), 2, "{saved}");
+    let own = |text: &str| {
+        let odd = saved.replace(set, text);
+        load(&odd).unwrap().0.style_override(dim)
+    };
+    // Set level by a build that knows no more than that; or a word this one doesn't know.
+    let at = |text: &str| own(text).text_at;
+    let level = Some(DimTextAt::Horizontal);
+    assert_eq!(at(r#""aligned_text":false,"text_at":"below""#), level);
+    assert_eq!(
+        at(r#""aligned_text":true,"text_at":"in_line""#),
+        Some(DimTextAt::Above)
+    );
+    assert_eq!(
+        at(r#""aligned_text":true,"text_at":"beyond""#),
+        Some(DimTextAt::Above)
+    );
+    assert_eq!(at(r#""text_at":"below""#), None);
+    // Set here after that, it stays set: the word left over is not kept as a newer build's.
+    let odd = saved.replace(set, r#""aligned_text":false,"text_at":"below""#);
+    let (mut odd, meta) = load(&odd).unwrap();
+    let above = StyleOverride {
+        text_at: Some(DimTextAt::Above),
+        ..Default::default()
+    };
+    odd.set_style_override(dim, above);
+    let (again, _) = load(&save(&odd, &meta)).unwrap();
+    assert_eq!(again.style_override(dim), above);
+    let odd = own(r#""line_weight":-1.0,"extensions":"all","extension_length":1e9"#);
+    assert_eq!(odd, StyleOverride::default());
+}
+
+/// Where the drawing's values go, changed by a build that doesn't know the word, and then here to
+/// each place: that is where they are when it is opened again.
+#[test]
+fn no_word_left_over_moves_a_drawings_values() {
+    use drift_core::{DimTextAt, DraftStyle, Standard};
+    let of = |standard, text_at| DraftStyle {
+        text_at,
+        // (Not the default, to be written at all.)
+        scale: 50.0,
+        ..DraftStyle::preset(standard)
+    };
+    let standards = [Standard::Iso, Standard::Asme];
+    let all = || {
+        standards
+            .into_iter()
+            .flat_map(|s| DimTextAt::ALL.map(|t| of(s, t)))
+    };
+    for was in all() {
+        let mut doc = Document::new();
+        doc.set_draft_style(was);
+        let saved = save(&doc, &Metadata::default());
+        for theirs in all() {
+            // The older build writes all it knows, and puts the word back.
+            let aligned = theirs.text_at.along() && theirs.text_at.beside();
+            let name = |s| if s == Standard::Iso { "iso" } else { "asme" };
+            let had = was.text_at.beside();
+            let there = saved
+                .replace(
+                    &format!(r#""standard":"{}""#, name(was.standard)),
+                    &format!(r#""standard":"{}""#, name(theirs.standard)),
+                )
+                .replace(
+                    &format!(r#""aligned_text":{had}"#),
+                    &format!(r#""aligned_text":{aligned}"#),
+                );
+            let (opened, meta) = load(&there).unwrap();
+            assert_eq!(opened.draft_style().text_at.beside(), aligned);
+            for want in all() {
+                let mut now = opened.clone();
+                now.set_draft_style(want);
+                let (back, _) = load(&save(&now, &meta)).unwrap();
+                assert_eq!(
+                    back.draft_style().text_at,
+                    want.text_at,
+                    "{was:?} {there} {want:?}"
+                );
+            }
+        }
+    }
 }

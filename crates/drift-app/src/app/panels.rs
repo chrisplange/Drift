@@ -2983,7 +2983,7 @@ mod pick_memo_tests {
         let width = ed
             .add_variable("W", "30", drift_core::units::Kind::Length)
             .unwrap();
-        let knob = ed
+        let mut knob = ed
             .add_variable("Knob", "1", drift_core::units::Kind::YesNo)
             .unwrap();
         let (a, b) = match ed.doc.get(lines[0]).unwrap().kind {
@@ -3012,7 +3012,7 @@ mod pick_memo_tests {
         let mut memo = PickMemo::default();
         check(&mut memo, &ed, 0, "at the start");
         for step in 1..300 {
-            let what = match rnd(14) {
+            let what = match rnd(17) {
                 0..=2 => "picks",
                 3 => "a move",
                 4 => "frames of a move",
@@ -3024,9 +3024,50 @@ mod pick_memo_tests {
                 10 => "undo",
                 11 => "a centre mark",
                 12 => "a condition",
+                13 => "a layer's color",
+                14 => "the yes/no value's kind",
+                15 => "the yes/no value",
                 _ => "redo",
             };
+            // (Half the time one of the picks: a change to anything else changes no answer.)
+            let one_picked: Vec<EntityId> = (ed.selection.iter().copied())
+                .filter(|id| lines.contains(id))
+                .collect();
+            let any_line = |rnd: &mut dyn FnMut(usize) -> usize| {
+                if !one_picked.is_empty() && rnd(2) == 0 {
+                    one_picked[rnd(one_picked.len())]
+                } else {
+                    lines[rnd(lines.len())]
+                }
+            };
             match what {
+                "a layer's color" => {
+                    let id = if rnd(2) == 0 {
+                        other
+                    } else {
+                        ed.doc.current_layer()
+                    };
+                    let mut l = ed.doc.layer(id).unwrap().clone();
+                    l.color = [None, Some(drift_core::Rgb([200, 30, 30]))][rnd(2)];
+                    ed.update_layer(id, l);
+                }
+                "the yes/no value's kind" => {
+                    let kind = [
+                        drift_core::units::Kind::YesNo,
+                        drift_core::units::Kind::Number,
+                    ][rnd(2)];
+                    let _ = ed.set_variable_kind(knob, kind);
+                }
+                "the yes/no value" => {
+                    // (Gone, and another made for the conditions to come.)
+                    if ed.remove_variable(knob).is_ok() || ed.doc.variable(knob).is_none() {
+                        check(&mut memo, &ed, step, "the yes/no value gone");
+                        let name = format!("Knob{step}");
+                        knob = ed
+                            .add_variable(&name, "1", drift_core::units::Kind::YesNo)
+                            .unwrap();
+                    }
+                }
                 "a centre mark" => {
                     ed.doc.begin();
                     let mark = drift_core::Annotation::CentreMark { curve: circle };
@@ -3134,7 +3175,7 @@ mod pick_memo_tests {
                     let _ = ed.set_dimension_text(dim, &format!("{}", 26 + rnd(8)));
                 }
                 "a restyle" => {
-                    let id = lines[rnd(lines.len())];
+                    let id = any_line(&mut rnd);
                     ed.doc.begin();
                     ed.doc.set_style(
                         id,
@@ -3147,7 +3188,7 @@ mod pick_memo_tests {
                     ed.commit("Style");
                 }
                 "a layer" => {
-                    let id = lines[rnd(lines.len())];
+                    let id = any_line(&mut rnd);
                     ed.doc.begin();
                     let _ = ed.doc.set_entity_layer(id, other);
                     ed.commit("Layer");

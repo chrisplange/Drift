@@ -627,9 +627,9 @@ struct TransactionMoves<'a> {
     ed: &'a Editor,
     /// Everything the transaction touched.
     touched: Vec<EntityId>,
-    /// How far each touched point moved (None: new), once anything asks for one that isn't
-    /// told by `everything` ([`point_moved`](Self::point_moved)).
-    points: std::cell::OnceCell<HashMap<EntityId, Option<DVec2>>>,
+    /// How far each touched point moved (None: new), in id order: a list, as it is made each
+    /// frame of a drag, of every point of a big drawing, for a few of them (#253).
+    points: Vec<(EntityId, Option<DVec2>)>,
     /// How far everything touched moved, if it all moved as one (and not by nothing): then
     /// nothing touched moved otherwise.
     common: Option<DVec2>,
@@ -640,16 +640,22 @@ struct TransactionMoves<'a> {
 
 impl<'a> TransactionMoves<'a> {
     fn of(ed: &'a Editor) -> Self {
+        // (In id order, and so the points.)
         let touched = ed.doc.entities_touched_in_transaction();
+        let mut points: Vec<(EntityId, Option<DVec2>)> = Vec::with_capacity(touched.len());
         // Whether everything touched moved as one (`common`, to well within rounding): every
         // touched point by it, every touched curve unchanged with all its points touched.
         // Then nothing touched moved otherwise.
         let mut common: Option<DVec2> = None;
         let mut as_one = true;
-        let mut moved_points = 0;
         for &e in &touched {
-            if let Some(d) = Self::looked_up(ed, e) {
-                moved_points += 1;
+            if let Ok(now) = ed.doc.point(e) {
+                let was = match ed.doc.entity_before_transaction(e).map(|e| e.kind) {
+                    Some(drift_core::EntityKind::Point(p)) => Some(p),
+                    _ => None,
+                };
+                let d = was.map(|was| now - was);
+                points.push((e, d));
                 match (d, common) {
                     (None, _) => as_one = false,
                     (Some(d), None) => common = Some(d),
@@ -676,7 +682,7 @@ impl<'a> TransactionMoves<'a> {
         // no such curve: a loose point, or the end of a curve on a hidden layer, which a move
         // of all that shows leaves where it was.)
         let everything = common.is_some()
-            && (moved_points == ed.doc.iter().filter(|(_, e)| e.kind.is_point()).count()
+            && (points.len() == ed.doc.iter().filter(|(_, e)| e.kind.is_point()).count()
                 || ed.doc.iter().all(|(id, e)| {
                     e.kind.is_point()
                         || ed.index.shape(id).is_none()
@@ -685,40 +691,16 @@ impl<'a> TransactionMoves<'a> {
         Self {
             ed,
             touched,
-            points: Default::default(),
+            points,
             common,
             everything,
         }
     }
 
-    /// How far touched point `p` moved (None: new), as the drawing tells it. None: no point.
-    fn looked_up(ed: &Editor, p: EntityId) -> Option<Option<DVec2>> {
-        let now = ed.doc.point(p).ok()?;
-        let was = match ed.doc.entity_before_transaction(p).map(|e| e.kind) {
-            Some(drift_core::EntityKind::Point(was)) => Some(was),
-            _ => None,
-        };
-        Some(was.map(|was| now - was))
-    }
-
     /// How far point `p` moved (None: new). None: the transaction didn't touch it.
     fn point_moved(&self, p: EntityId) -> Option<Option<DVec2>> {
-        // (When everything moved as one only the fills' own curves are asked about: a list of
-        // every point of a big drawing would be made each frame for a few of them, #253.)
-        if self.everything {
-            return (self.ed.doc.touched_in_transaction(p))
-                .then(|| Self::looked_up(self.ed, p))
-                .flatten();
-        }
-        self.points
-            .get_or_init(|| {
-                self.touched
-                    .iter()
-                    .filter_map(|&e| Some((e, Self::looked_up(self.ed, e)?)))
-                    .collect()
-            })
-            .get(&p)
-            .copied()
+        let at = self.points.binary_search_by_key(&p, |(id, _)| *id).ok()?;
+        Some(self.points[at].1)
     }
 
     /// How far an entity moved as one: its points all by the same offset, nothing else of
@@ -1052,10 +1034,13 @@ impl SolidBoxes {
             }
             slack = slack.max(self.slack + off.max_element());
         }
+        // (`by` and the sum are rounded too: a move far out and back leaves a small `shift`
+        // that is off by the rounding out there.)
+        let far = self.shift.abs().max(by.abs()).max_element();
         Some(Self {
             tree: self.tree.clone(),
             shift: self.shift + by,
-            slack,
+            slack: slack + 2.0 * f64::EPSILON * far,
         })
     }
 }
@@ -4185,6 +4170,22 @@ mod tests {
                     .collect();
                 assert_eq!(found, looked);
             }
+            // Boxes that only just touch a curve's, on either side.
+            for (id, _, b) in &solid.curves {
+                for near in [
+                    Bounds {
+                        min: b.max,
+                        max: b.max + 1.0,
+                    },
+                    Bounds {
+                        min: b.min - 1.0,
+                        max: b.min,
+                    },
+                ] {
+                    let found = solid.near(&near);
+                    assert!(found.iter().any(|c| c.0 == *id), "{id:?} missed");
+                }
+            }
         };
         let mut solid = made(&shapes);
         check(&solid, origin);
@@ -4240,6 +4241,57 @@ mod tests {
         shapes[last].0 = doc.add_point(DVec2::ZERO);
         let swapped = made(&shapes).carrying(&other);
         assert!(swapped.boxes.get().is_none(), "one is another");
+    }
+
+    /// A drawing moved far out and back is still found by a box that only just touches it:
+    /// how far it went is off by the rounding out there.
+    #[test]
+    fn a_curve_moved_far_out_and_back_is_found_in_the_tree_it_had() {
+        let mut seed = 5u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        let id = Document::new().add_point(DVec2::ZERO);
+        let mut kept = 0;
+        for _ in 0..4000 {
+            let mut a = DVec2::new(rnd(), rnd()) * 100.0;
+            let mut b = a + DVec2::new(rnd(), rnd()) * 50.0;
+            let made = |a: DVec2, b: DVec2| {
+                let shape = Shape::Line { a, b };
+                SolidCurves::new(vec![(id, shape, shape.bounds())])
+            };
+            let mut solid = made(a, b);
+            for _ in 0..=SolidCurves::UNTREED {
+                solid.near(&solid.curves[0].2);
+            }
+            let far = DVec2::new(rnd(), rnd()) * 2e10;
+            let near = DVec2::new(rnd(), rnd());
+            for d in [near, far, -far, near] {
+                (a, b) = (a + d, b + d);
+                solid = made(a, b).carrying(&solid);
+                if solid.boxes.get().is_none() {
+                    break;
+                }
+                kept += 1;
+                let on = solid.curves[0].2;
+                for near in [
+                    Bounds {
+                        min: on.max,
+                        max: on.max + 1.0,
+                    },
+                    Bounds {
+                        min: on.min - 1.0,
+                        max: on.min,
+                    },
+                ] {
+                    assert_eq!(solid.near(&near).len(), 1, "missed after {d}");
+                }
+            }
+        }
+        assert!(kept > 8000, "kept {kept} times");
     }
 
     #[test]

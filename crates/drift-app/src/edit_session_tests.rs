@@ -323,6 +323,7 @@ fn the_assistant_keeps_drifts_tool_preferences_on_a_new_drawing() {
     let before = ed.prefs.clone();
     let live = LiveDoc {
         editor: &mut ed,
+        version: Default::default(),
         path: None,
         meta: Default::default(),
         ctx: eframe::egui::Context::default(),

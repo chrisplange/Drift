@@ -19,6 +19,7 @@ pub mod fonts;
 pub mod log_file;
 pub mod memory;
 mod touchpad;
+pub mod version;
 pub use touchpad::no_touchpad;
 
 /// Whether the system asks apps to keep motion down (an accessibility setting): the browser's

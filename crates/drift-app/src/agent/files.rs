@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use drift_core::{DVec2, Document, LengthFormat, Units};
+use drift_platform::version::{Version, file_time};
 use serde_json::{Value, json};
 
 use super::args;
@@ -90,12 +91,14 @@ pub(super) fn new_drawing(s: &mut Session, a: &Value) -> Res {
     }
     s.replace(doc);
     s.path = None;
+    s.version = Version::default();
     s.meta = drift_io::Metadata::default();
     Ok(json!({ "created": true, "sketch": s.status() }))
 }
 
 pub(super) fn open(s: &mut Session, a: &Value) -> Res {
     let path = resolve(s, args::str_(a, "path")?, true)?;
+    let time = file_time(&path);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", shown(&path)))?;
     let (mut doc, meta, mut notes) = drift_io::load_with_notes(&text).map_err(|e| e.to_string())?;
     // A file from before drawings kept their rules gets Drift's, as in the app.
@@ -108,6 +111,7 @@ pub(super) fn open(s: &mut Session, a: &Value) -> Res {
     notes.extend(s.editor.out.info.clone());
     s.meta = meta;
     s.path = Some(path.clone());
+    s.version = Version::new(time, text.as_bytes());
     let mut v = super::inspect::info(s)?;
     if !notes.is_empty() {
         v["notes"] = json!(notes);
@@ -138,16 +142,29 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
     s.meta.generator = Some(format!("Drift {}", drift_platform::VERSION));
     // (Mid block edit, as if it had finished, #322.)
     let saved = drift_io::save_checked(&s.editor.doc_as_saved(), &s.meta);
-    if saved.loses_newer_data && args::opt_bool(a, "anyway")? != Some(true) {
+    // (Another file than the drawing's own is replaced, as asked.)
+    let own = s.path.as_deref().is_some_and(|p| {
+        let whole = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        whole(p) == whole(&path)
+    });
+    let mut why = Vec::new();
+    if saved.loses_newer_data {
+        why.push(crate::app::document::LOSSY_SAVE);
+    }
+    if own && s.version.changed(&path) {
+        why.push(crate::app::document::CHANGED_SAVE);
+    }
+    if !why.is_empty() && args::opt_bool(a, "anyway")? != Some(true) {
         return Err(format!(
             "{} Nothing was saved. Save with \"anyway\": true to save all the same, or to a new \
              `path` (with \"anyway\": true) to keep this file as it is.",
-            crate::app::document::LOSSY_SAVE
+            why.join(" ")
         ));
     }
     drift_platform::write_atomic(&path, saved.text.as_bytes(), drift_platform::Backup::Keep)
         .map_err(|e| format!("{}: {e}", shown(&path)))?;
     s.meta.carried = saved.carried;
+    s.version = Version::new(file_time(&path), saved.text.as_bytes());
     // The Blender profiles beside it, as saving in the app writes them.
     let blocks = s.editor.blocks_as_drawn();
     let profiles =
@@ -161,6 +178,7 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
     if let Some(live) = &mut s.live {
         live.saved = Some(super::LiveChange::Saved {
             path: path.clone(),
+            version: s.version,
             meta,
             revision: s.editor.doc.revision(),
         });

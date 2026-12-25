@@ -185,6 +185,7 @@ impl Editor {
             ed.doc.add_sheet_annotation(
                 sheet,
                 SheetAnnotation::Note {
+                    reads: None,
                     text: String::new(),
                     at,
                     leaders,
@@ -463,6 +464,7 @@ impl Editor {
                     })
                     .collect();
                 Some(SheetAnnotation::Note {
+                    reads: None,
                     text: words.clone(),
                     at,
                     leaders,
@@ -837,6 +839,7 @@ mod tests {
             if let SheetAnnotation::Dimension { port, .. } = a {
                 let port = *port;
                 *a = SheetAnnotation::Note {
+                    reads: None,
                     text: "Bar".into(),
                     at: V(10.0, 10.0),
                     leaders: vec![drift_core::SheetLeader {

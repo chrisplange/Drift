@@ -365,7 +365,9 @@ struct Drawing {
     /// The named style open there.
     open_style: Option<drift_core::StyleId>,
     /// The layer whose look in a view is open in that view's Inspector.
-    open_look: Option<(drift_core::ViewId, drift_core::LayerId)>,
+    open_look: Option<(app::view_templates_ui::LookOf, drift_core::LayerId)>,
+    /// The view template open in Drawing settings.
+    open_template: Option<drift_core::ViewTemplateId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
@@ -640,6 +642,9 @@ struct CanvasView {
     /// The shape the next detail is drawn as.
     detail_shape: drift_core::DetailShape,
     callout_drag: Option<app::detail_ui::CalloutDrag>,
+    /// The placement just chosen for something that names a view to read, till its other
+    /// changes are written.
+    placement_chosen: Option<app::placement_ui::Chosen>,
     /// Linework being drawn on the sheet's paper, and a picked line's grip being dragged.
     paper_draw: Option<app::sheet_draw::PaperDraw>,
     paper_grip: Option<app::sheet_draw::PaperGripDrag>,
@@ -775,6 +780,7 @@ impl Default for CanvasView {
             detail_draft: None,
             detail_shape: Default::default(),
             callout_drag: None,
+            placement_chosen: None,
             paper_draw: None,
             paper_grip: None,
             table_edge: None,

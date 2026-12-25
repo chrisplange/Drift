@@ -322,6 +322,7 @@ mod tests {
         assert_eq!(next_mark_label(&doc, false), "1");
         for label in ["A", "C"] {
             doc.add_annotation(Annotation::Section {
+                set: Default::default(),
                 via: Vec::new(),
                 a: DVec2::ZERO,
                 b: DVec2::X,
@@ -333,6 +334,7 @@ mod tests {
             .unwrap();
         }
         doc.add_annotation(Annotation::Elevation {
+            set: Default::default(),
             more: Vec::new(),
             at: DVec2::ZERO,
             angle: 0.0,

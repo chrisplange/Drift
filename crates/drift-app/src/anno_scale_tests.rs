@@ -111,6 +111,7 @@ fn drawing(n: f64) -> Document {
     })
     .unwrap();
     doc.add_annotation(Annotation::Section {
+        set: Default::default(),
         via: Vec::new(),
         a: DVec2::new(-50.0, 150.0),
         b: DVec2::new(450.0, 150.0),
@@ -121,6 +122,7 @@ fn drawing(n: f64) -> Document {
     })
     .unwrap();
     doc.add_annotation(Annotation::Elevation {
+        set: Default::default(),
         more: Vec::new(),
         at: DVec2::new(200.0, -80.0),
         angle: 90.0,

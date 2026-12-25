@@ -205,7 +205,9 @@ pub const EXTENSION: &str = "drift";
 /// and how a placement prints (`colours`, `halftone` and `clear` in a sheet's `viewports`);
 /// and what is exported (`exported` on a sheet, `file_names` in `project`).
 /// 54.1 adds what a sheet note's leader points at (`host`, `host_at`, `host_spot`); 54.2 fields
-/// of the drawing's own (`sheet_fields`) and a sheet's values of them and its group (`set`).
+/// of the drawing's own (`sheet_fields`) and a sheet's values of them and its group (`set`); 54.3 view templates
+/// (`view_templates`) and the one a view follows (`template`); 54.4 what marks say and where they
+/// are drawn (`port`, `coarsest`, `note`, `bubble`) and the view a sheet note reads (`reads`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1133,6 +1135,9 @@ struct FileRecord {
     /// The styles they can follow, by name.
     #[serde(default)]
     named_styles: Vec<drafting::NamedStyleRecord>,
+    /// The drawing's view templates (54.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    view_templates: Vec<sheets::ViewTemplateRecord>,
     /// Imported hatch patterns, as `.pat` text.
     #[serde(default)]
     patterns: Option<String>,
@@ -1542,6 +1547,9 @@ struct FileOut<'a> {
     shown: Vec<drafting::ShownRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     named_styles: Vec<drafting::NamedStyleRecord>,
+    /// The drawing's view templates (54.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    view_templates: Vec<sheets::ViewTemplateRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     styles: Vec<drafting::StyleRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1599,6 +1607,10 @@ struct AsRead {
     /// The sheets whose own annotations were (v45).
     sheets: Vec<(drift_core::SheetId, drift_core::Sheet)>,
     layers: lost_layers::LostLayers,
+    /// The views that let go of their template, or whose layers were gone (54.3).
+    views: Vec<(drift_core::ViewId, drift_core::View)>,
+    /// The marks that let go of a view, or of a placement of one, that isn't there.
+    marks: Vec<(drift_core::AnnotationId, drift_core::Annotation)>,
 }
 
 /// [`file_out`], with what is in `as_read` written as it is there instead of as `doc` has it:
@@ -1748,7 +1760,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .collect(),
         annotations: doc
             .annotations()
-            .map(|(id, a)| drafting::annotation_record(id, a))
+            .map(|(id, a)| {
+                let was = as_read.marks.iter().find(|(i, _)| *i == id);
+                drafting::annotation_record(id, was.map_or(a, |(_, a)| a))
+            })
             .collect(),
         shown: shown_refs
             .into_iter()
@@ -1759,13 +1774,21 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .iter()
             .map(drafting::named_style_record)
             .collect(),
+        view_templates: doc
+            .view_templates()
+            .iter()
+            .map(sheets::view_template_record)
+            .collect(),
         styles: doc
             .style_overrides()
             .map(|(r, s)| drafting::override_record(r, &s))
             .collect(),
         views: doc
             .views()
-            .map(|(id, v)| sheets::view_record(id, v))
+            .map(|(id, v)| {
+                let was = as_read.views.iter().find(|(i, _)| *i == id);
+                sheets::view_record(id, was.map_or(v, |(_, v)| v))
+            })
             .collect(),
         sheets: doc
             .sheets()
@@ -2036,7 +2059,15 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
     links::insert_all(&mut doc, file.linked_views, file.links)?;
-    read_views(&mut doc, file.views, only_in)?;
+    // (Before the views, which are checked against them.)
+    for r in file.view_templates {
+        let (id, template) = sheets::parse_view_template(r)?;
+        if doc.view_template(id).is_some() {
+            return Err(LoadError::DuplicateId(id.to_string()));
+        }
+        doc.insert_view_template(id, template);
+    }
+    let mut views = read_views(&mut doc, &mut said, file.views, only_in)?;
     // (Before the sheets, whose rows are checked against it.)
     for r in file.issues {
         let (id, issue) = sheets::parse_issue(r)?;
@@ -2045,8 +2076,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.insert_issue(id, issue);
     }
-    let sheets = read_sheets(&mut doc, &mut said, file.sheets)?;
-    unpoint_marks(&mut doc)?;
+    let mut sheets = read_sheets(&mut doc, &mut said, file.sheets)?;
+    let marks = unpoint_marks(&mut doc, &mut views, &mut sheets)?;
     if let Some(d) = file.drafting {
         // As saved: the views' switches and the labels are read as they were (#426).
         doc.restore_draft_style(drafting::parse_draft(d)?);
@@ -2106,7 +2137,13 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     read_measurements(&mut doc, &mut said, file.measurements)?;
     read_options(&mut doc, &mut said, file.options, &sections)?;
-    Ok((doc, file.meta, said, AsRead { sheets, layers }))
+    let as_read = AsRead {
+        sheets,
+        layers,
+        views,
+        marks,
+    };
+    Ok((doc, file.meta, said, as_read))
 }
 
 /// The file's entities, each checked on its own (its ids, its look, a position or radius
@@ -2655,24 +2692,48 @@ fn read_groups_and_paths(
 }
 
 /// The model's views, and what is drawn in some of them only (`only_in`, from
-/// [`read_shown_and_styles`]).
+/// [`read_shown_and_styles`]). Handed back: those that were repaired, as the file had them.
 fn read_views(
     doc: &mut Document,
+    said: &mut Vec<String>,
     records: Vec<sheets::ViewRecord>,
     only_in: Vec<(drift_core::AnnotationRef, Vec<drift_core::ViewId>)>,
-) -> Result<(), LoadError> {
+) -> Result<Vec<(drift_core::ViewId, drift_core::View)>, LoadError> {
+    let mut as_read = Vec::new();
     for r in records {
         let id_text = r.id.clone();
         let (id, mut view) = sheets::parse_view(r)?;
         if doc.view(id).is_some() {
             return Err(LoadError::DuplicateId(id_text));
         }
+        let before = view.clone();
         // A layer that's gone hides nothing.
         view.hidden_layers.retain(|l| doc.layer(*l).is_some());
         view.layer_looks.retain(|l, _| doc.layer(*l).is_some());
+        // A view has what its template sets: one that doesn't was changed by a build that
+        // doesn't know templates, and is as it was left there, following none.
+        if let Some(t) = view.template.map(|t| doc.view_template(t).cloned()) {
+            if let Some(t) = t.as_ref().filter(|t| !t.fits(&view)) {
+                said.push(format!(
+                    "View {}: its settings no longer matched view template {} and are its own now",
+                    view.title(),
+                    t.name,
+                ));
+            }
+            if !t.is_some_and(|t| t.fits(&view)) {
+                view.template = None;
+            }
+        }
+        if view != before {
+            as_read.push((id, before));
+        }
         doc.insert_view(id, view);
     }
     // A detail of a view that's gone stays, with no callout.
+    keep_views(&mut as_read, doc, &|v| {
+        let parent = v.detail.as_ref().and_then(|d| d.parent);
+        parent.is_some_and(|p| doc.view(p).is_none())
+    });
     let orphans: Vec<_> = doc
         .views()
         .filter(|(_, v)| {
@@ -2700,7 +2761,20 @@ fn read_views(
         }
         doc.set_only_in(of, views);
     }
-    Ok(())
+    Ok(as_read)
+}
+
+/// Keep, as the file had them, the views `which` says, but for those kept already.
+fn keep_views(
+    as_read: &mut Vec<(drift_core::ViewId, drift_core::View)>,
+    doc: &Document,
+    which: &dyn Fn(&drift_core::View) -> bool,
+) {
+    for (id, v) in doc.views().filter(|(_, v)| which(v)) {
+        if as_read.iter().all(|(kept, _)| *kept != id) {
+            as_read.push((id, v.clone()));
+        }
+    }
 }
 
 /// The file's sheets, and the model views made of the views a sheet held itself before v27.
@@ -2811,21 +2885,39 @@ fn read_sheets(
     Ok(sheets_as_read)
 }
 
-/// A mark pointing at a view that isn't there points at nothing.
-fn unpoint_marks(doc: &mut Document) -> Result<(), LoadError> {
-    let dead: Vec<_> = doc
+/// A mark pointing at a view that isn't there points at nothing, and what names a placement
+/// that isn't there, or shows another view, names none: it reads the first, as a build that
+/// doesn't know placements drew it. `views` and `sheets` are those repaired so far as the file
+/// had them, and get these; handed back are the marks.
+fn unpoint_marks(
+    doc: &mut Document,
+    views: &mut Vec<(drift_core::ViewId, drift_core::View)>,
+    sheets: &mut Vec<(drift_core::SheetId, drift_core::Sheet)>,
+) -> Result<Vec<(drift_core::AnnotationId, drift_core::Annotation)>, LoadError> {
+    let loose = doc.loose_ports();
+    let named = |id| loose.marks.iter().any(|(m, _)| *m == id);
+    let as_read: Vec<_> = doc
         .annotations()
-        .filter(|(_, a)| a.views().any(|v| doc.view(v).is_none()))
-        .map(|(id, a)| {
-            let mut a = a.clone();
-            a.unlink(&|v| doc.view(v).is_none());
-            (id, a)
-        })
+        .filter(|(id, a)| named(*id) || a.views().any(|v| doc.view(v).is_none()))
+        .map(|(id, a)| (id, a.clone()))
         .collect();
-    for (id, a) in dead {
-        doc.set_annotation(id, a).map_err(LoadError::Document)?;
+    for (id, _) in &loose.views {
+        let was = doc.view(*id).filter(|_| views.iter().all(|(v, _)| v != id));
+        views.extend(was.map(|v| (*id, v.clone())));
     }
-    Ok(())
+    for (id, _) in &loose.sheets {
+        let was = doc
+            .sheet(*id)
+            .filter(|_| sheets.iter().all(|(s, _)| s != id));
+        sheets.extend(was.map(|s| (*id, s.clone())));
+    }
+    for (id, a) in &as_read {
+        let mut a = a.clone();
+        a.unlink(&|v| doc.view(v).is_none());
+        doc.set_annotation(*id, a).map_err(LoadError::Document)?;
+    }
+    doc.settle_ports();
+    Ok(as_read)
 }
 
 /// The file's variables.
@@ -4522,6 +4614,7 @@ mod tests {
             200.0,
         ));
         doc.add_annotation(drift_core::Annotation::Section {
+            set: Default::default(),
             via: Vec::new(),
             a: DVec2::new(-50.0, 0.0),
             b: DVec2::new(50.0, 0.0),
@@ -4532,6 +4625,7 @@ mod tests {
         })
         .unwrap();
         doc.add_annotation(drift_core::Annotation::Elevation {
+            set: Default::default(),
             more: Vec::new(),
             at: DVec2::new(0.0, -60.0),
             angle: 90.0,

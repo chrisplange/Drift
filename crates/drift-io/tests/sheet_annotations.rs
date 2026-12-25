@@ -225,6 +225,7 @@ fn every_kind_of_sheet_annotation_round_trips() {
     paper.leader.end = LeaderEnd::None;
     paper.leader.shoulder_len = 5.0;
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "SEE DETAIL 3 \"A\"".into(),
         at: V(200.0, 250.0),
         leaders: vec![bent, curved, model_point, paper],
@@ -1200,6 +1201,7 @@ fn every_head_frame_and_attachment_round_trips() {
             })
             .unwrap();
         d.add(SheetAnnotation::Note {
+            reads: None,
             text: "S".into(),
             at: V(50.0, 50.0),
             leaders: leaders
@@ -1266,6 +1268,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     let model = save(&d.doc, &Metadata::default());
     let mut d = drawing();
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1297,6 +1300,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     }
     // And one can't be put on a sheet.
     let bad = SheetAnnotation::Note {
+        reads: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1343,6 +1347,7 @@ fn tied() -> (Drawing, String) {
         Some(V(0.0, -8.0)),
     ));
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "WALL".into(),
         at: V(60.0, 260.0),
         leaders: vec![
@@ -1957,6 +1962,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             frame,
             height,
         } => SheetAnnotation::Note {
+            reads: None,
             text: text.clone(),
             at: *at,
             leaders: leaders
@@ -2456,6 +2462,7 @@ fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
     on.set_look(followed);
     let on = doc.add_sheet_annotation(sheet, on).unwrap();
     let mut text = SheetAnnotation::Note {
+        reads: None,
         text: "Oak".into(),
         at: V(50.0, 50.0),
         leaders: Vec::new(),
@@ -3247,4 +3254,145 @@ fn sheets_moved_and_changed_by_an_older_build_find_their_groups_again() {
         ],
         &[("3", "", "3"), ("1", "", "1"), ("2", "", "2")],
     );
+}
+
+/// Two views following one template that leaves out layer `Walls` and the fills, and has layer
+/// `Notes` in halftone; a second one that sets that all layers show.
+fn templated() -> (Document, [drift_core::ViewId; 2], [drift_core::LayerId; 2]) {
+    use drift_core::{Layer, LayerLook, ViewTemplate};
+    let mut doc = Document::new();
+    let layers = ["Walls", "Notes"].map(|n| doc.add_layer(Layer::new(n)));
+    let crop = Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 500.0),
+    };
+    let look = LayerLook {
+        halftone: true,
+        ..Default::default()
+    };
+    let id = doc.add_view_template(ViewTemplate {
+        name: "Bare".into(),
+        fills: Some(false),
+        texts: Some(true),
+        hidden_layers: Some([layers[0]].into()),
+        layer_looks: Some([(layers[1], look)].into()),
+        ..Default::default()
+    });
+    let all = ViewTemplate {
+        name: "All layers".into(),
+        hidden_layers: Some(Default::default()),
+        ..Default::default()
+    };
+    doc.add_view_template(all).unwrap();
+    let views = ["Plan", "Section"].map(|n| {
+        let mut v = View::new(n, crop, 10.0);
+        v.template = id.ok();
+        doc.add_view(v)
+    });
+    (doc, views, layers)
+}
+
+#[test]
+fn a_view_template_round_trips_and_a_dangling_one_is_dropped() {
+    let (_, plain) = tied();
+    assert!(!plain.contains("\"view_templates\"") && !plain.contains("\"template\""));
+    let (doc, [plan, _], _) = templated();
+    let saved = save(&doc, &Metadata::default());
+    assert_eq!(
+        saved
+            .matches(r#""name":"All layers","hidden_layers":[]"#)
+            .count(),
+        1,
+        "{saved}"
+    );
+    let (back, _, notes) = load_with_notes(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    // The list gone, the views look as they did and follow nothing, for good.
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    file.as_object_mut().unwrap().remove("view_templates");
+    let (back, meta, notes) = load_with_notes(&file.to_string()).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    let (now, was) = (back.view(plan).unwrap(), doc.view(plan).unwrap());
+    assert_eq!(now.template, None);
+    assert_eq!((&now.hidden_layers, now.fills), (&was.hidden_layers, false));
+    assert!(!save(&back, &meta).contains("\"template\""));
+    // Ids of the wrong form, and two of one id, are refused.
+    let id = was.template.unwrap().to_string();
+    let one = format!("\"template\":\"{id}\"");
+    assert_eq!(saved.matches(&one).count(), 2);
+    assert!(load(&saved.replace(&one, "\"template\":\"x\"")).is_err());
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let list = file["view_templates"].as_array_mut().unwrap();
+    let again = list[0].clone();
+    list.push(again);
+    assert!(load(&file.to_string()).is_err());
+}
+
+/// A style and a template can have one number between them: 2.0.7 can put back a style with an
+/// option that this build has given to a template since.
+#[test]
+fn a_view_template_and_a_named_style_can_share_a_number() {
+    let (doc, [plan, _], _) = templated();
+    let id = doc.view(plan).unwrap().template.unwrap();
+    let mut file: serde_json::Value =
+        serde_json::from_str(&save(&doc, &Metadata::default())).unwrap();
+    file["named_styles"] = serde_json::json!([{"id": id.to_string(), "name": "Sizes"}]);
+    let (back, meta) = load(&file.to_string()).unwrap();
+    let both = |doc: &Document| (doc.named_styles().len(), doc.view_templates().len());
+    assert_eq!(both(&back), (1, 2));
+    let (back, _) = load(&save(&back, &meta)).unwrap();
+    assert_eq!(both(&back), (1, 2));
+    assert_eq!(back.view(plan).unwrap().template, Some(id));
+}
+
+#[test]
+fn a_view_an_older_build_changed_lets_go_of_its_template() {
+    let (doc, [plan, section], [walls, _]) = templated();
+    let saved = save(&doc, &Metadata::default());
+    let id = doc.view(plan).unwrap().template;
+    let changed = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        change(&mut file);
+        load_with_notes(&file.to_string()).unwrap()
+    };
+    // The fills shown there again: as it was left, its own.
+    let (back, meta, notes) = changed(&|f| {
+        f["views"][0].as_object_mut().unwrap().remove("fills");
+    });
+    let now = back.view(plan).unwrap();
+    assert!(now.fills && now.template.is_none());
+    assert_eq!(back.view(section).unwrap().template, id);
+    assert_eq!(
+        notes,
+        ["View Plan: its settings no longer matched view template Bare and are its own now"]
+    );
+    assert!(!meta.carried.any(), "nothing of a newer Drift's");
+    let again = save(&back, &meta);
+    let (back, _, notes) = load_with_notes(&again).unwrap();
+    assert_eq!(back.view(plan).unwrap().template, None);
+    assert_eq!(notes, Vec::<String>::new());
+    // Something the template doesn't set: it follows it still.
+    let (back, _, notes) = changed(&|f| f["views"][0]["construction"] = true.into());
+    let now = back.view(plan).unwrap();
+    assert!(now.construction && now.template == id && notes.is_empty());
+    // A layer deleted there went from the views, and is in the template yet.
+    let (back, _, notes) = changed(&|f| {
+        let gone = walls.to_string();
+        f["layers"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|l| l["id"] != gone.as_str());
+        for k in 0..2 {
+            f["views"][k]
+                .as_object_mut()
+                .unwrap()
+                .remove("hidden_layers");
+        }
+    });
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(back.view(plan).unwrap().template, id);
+    let t = back.view_template(id.unwrap()).unwrap();
+    assert_eq!(t.hidden_layers, Some(Default::default()));
 }

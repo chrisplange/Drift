@@ -7346,6 +7346,7 @@ fn mixed_fixture() -> (
     let section = ed
         .doc
         .add_annotation(Annotation::Section {
+            set: Default::default(),
             via: Vec::new(),
             a: v(40.0, -5.0),
             b: v(40.0, 5.0),

@@ -946,6 +946,7 @@ fn swapping_a_placements_view_keeps_its_place_and_title() {
             .add_sheet_annotation(
                 one,
                 drift_core::SheetAnnotation::Note {
+                    reads: None,
                     text: "See spec".into(),
                     at: DVec2::new(40.0, 40.0),
                     leaders: vec![drift_core::SheetLeader {
@@ -1278,6 +1279,7 @@ fn duplicate_view_with_notes_and_dimensions_copies_the_sheets_note_through_it() 
             .add_sheet_annotation(
                 one,
                 drift_core::SheetAnnotation::Note {
+                    reads: None,
                     text: "See spec".into(),
                     at: DVec2::new(40.0, 40.0),
                     leaders: vec![drift_core::SheetLeader {

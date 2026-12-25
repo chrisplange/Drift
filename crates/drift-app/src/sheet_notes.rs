@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use drift_core::{
     AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, Owners, PlacedView, Sheet,
-    SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost, TitleFields,
+    SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost, TitleFields, ViewRef,
 };
 use drift_draft::sheet::sheet_token;
 use drift_edit::tags::TagAreas;
@@ -251,12 +251,13 @@ pub fn layout_sheet_dimension(
 
 /// The fields a sheet note's text can name beside the sheet's own
 /// ([`drift_core::title_template::TOKENS`]), as `{token}`, and what each is. They read the
-/// view the note's first leader into a view points into; in a note with no such leader each
-/// writes its stand-in (`{view|-}`), or stays as written.
-pub const VIEW_TOKENS: [(&str, &str); 3] = [
-    ("view", "The name of the view its leader points into"),
+/// view the note names, or else the one its first leader into a view points into; in a note
+/// with neither each writes its stand-in (`{view|-}`), or stays as written.
+pub const VIEW_TOKENS: [(&str, &str); 4] = [
+    ("view", "The name of the view it reads"),
     ("view_scale", "That view's scale"),
-    ("view_number", "That view's number on the sheet"),
+    ("view_number", "That view's number on its sheet"),
+    ("view_sheet", "The number of the sheet that view is on"),
 ];
 
 /// What a field of a note reads.
@@ -448,25 +449,30 @@ impl<'a> SheetFields<'a> {
 
     /// A note's `text` as it is drawn and printed: each `{token}` filled from the sheet's
     /// fields as its title block reads them (`{number}`, `{rev}`, `{scale}`, `{project}`,
-    /// ...), and `{view}`, `{view_scale}` and `{view_number}` from the view the first of
-    /// `leaders` into a view points into.
+    /// ...), and `{view}`, `{view_scale}`, `{view_number}` and `{view_sheet}` from the view the
+    /// note `names`, or else the one the first of `leaders` into a view points into.
     ///
     /// - `{mark}`, `{type}`, `{thickness}`, `{area}` and the rest of
     ///   [`drift_core::tags::TOKENS`] read from the first door, wall, block or fill that
     ///   `leaders` point at and that has one.
     /// - An empty field writes its stand-in (`{client|TBC}`), or nothing.
-    /// - A view's field in a note with no leader into a view writes its stand-in
+    /// - A view's field in a note with neither writes its stand-in
     ///   (`{view|-}`), or stays as written.
     /// - Anything else in braces stays as written, and `{{number}}` is `{number}` as written.
     /// - A note that would read nothing at all (`{client}` alone, with no client yet) reads
     ///   as it is written, so it can be seen and picked.
     ///
     /// The note itself keeps `text`.
-    pub fn fill<'t>(&self, text: &'t str, leaders: &[SheetLeader]) -> Cow<'t, str> {
+    pub fn fill<'t>(
+        &self,
+        text: &'t str,
+        leaders: &[SheetLeader],
+        names: Option<ViewRef>,
+    ) -> Cow<'t, str> {
         if !text.contains('{') {
             return Cow::Borrowed(text);
         }
-        let filled = self.filled(text, leaders);
+        let filled = self.filled(text, leaders, names);
         if filled == text || (filled.trim().is_empty() && !text.trim().is_empty()) {
             Cow::Borrowed(text)
         } else {
@@ -478,26 +484,45 @@ impl<'a> SheetFields<'a> {
     /// ([`Self::fill`]), but one that reads nothing is nothing (its cell is still there).
     pub fn fill_cell(&self, text: &str) -> String {
         if text.contains('{') {
-            self.filled(text, &[])
+            self.filled(text, &[], None)
         } else {
             text.to_owned()
         }
     }
 
-    fn filled(&self, text: &str, leaders: &[SheetLeader]) -> String {
+    fn filled(&self, text: &str, leaders: &[SheetLeader], names: Option<ViewRef>) -> String {
         let (doc, sheet) = (self.doc, self.sheet);
         let reads = self.reads();
         let project = doc.project();
         let port = leaders.iter().find_map(|l| l.port);
-        let view = port.and_then(|p| doc.port_view(sheet, p));
+        // The view's name, scale, number and sheet.
+        let or_dash = |s: &str| if s.is_empty() { "–" } else { s }.to_owned();
+        let named = names.and_then(|r| {
+            let v = doc.view(r.view)?;
+            let at = doc.placement_read(r.view, r.port);
+            let port = at.and_then(|(s, k)| doc.sheet(s)?.viewports.get(k));
+            let scale = port
+                .and_then(|p| doc.framed(p))
+                .map_or(v.scale, |v| v.scale);
+            let (number, on) = doc
+                .view_reference_at(r.view, r.port)
+                .unwrap_or_else(|| (or_dash(""), or_dash("")));
+            Some((v.title().to_owned(), scale, number, on))
+        });
+        let view = named.or_else(|| {
+            let v = port.and_then(|p| doc.port_view(sheet, p))?;
+            let on = or_dash(reads.fields.number.trim());
+            Some((v.title().to_owned(), v.scale, v.number.clone(), on))
+        });
         let imperial = !doc.units().length.is_metric();
         let value = |token: &str| {
             let read = match token {
-                "view" => view.as_ref().map(|v| v.title().to_owned()),
+                "view" => view.as_ref().map(|v| v.0.clone()),
                 "view_scale" => view
                     .as_ref()
-                    .map(|v| drift_core::sheets::scale_label(v.scale, imperial)),
-                "view_number" => view.as_ref().map(|v| v.number.clone()),
+                    .map(|v| drift_core::sheets::scale_label(v.1, imperial)),
+                "view_number" => view.as_ref().map(|v| v.2.clone()),
+                "view_sheet" => view.as_ref().map(|v| v.3.clone()),
                 t if drift_core::tags::is_token(t) => self.host_reads(t, leaders),
                 "sheet" | "sheet_no" | "sheets" => reads.place.and_then(|place| {
                     sheet_token(
@@ -592,6 +617,7 @@ pub fn layout_sheet_annotation_as(
             at,
             leaders,
             style: note_style,
+            reads,
             ..
         } => {
             let space = paper_space(paper);
@@ -611,7 +637,7 @@ pub fn layout_sheet_annotation_as(
             let text = if written {
                 Cow::Borrowed(text.as_str())
             } else {
-                on.fill(text, leaders)
+                on.fill(text, leaders, *reads)
             };
             let mut layout = notes::layout_note(
                 painter,
@@ -908,6 +934,7 @@ pub(crate) mod tests {
         /// "DOOR" at (300, 220) with a leader to the line's middle through the view.
         pub fn note(&mut self) -> SheetAnnotationId {
             let note = SheetAnnotation::Note {
+                reads: None,
                 text: "DOOR".into(),
                 at: V(300.0, 220.0),
                 leaders: vec![SheetLeader::through(
@@ -1087,8 +1114,11 @@ pub(crate) mod tests {
         assert_eq!(leaders[0].leader.to, Anchor::Free(V(500.0, 200.0)));
         // A field its door hasn't got stays as written, or writes its stand-in.
         let on = SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap());
-        assert_eq!(on.fill("{thickness} {area|-}", leaders), "{thickness} -");
-        assert_eq!(on.fill("{mark}", &[]), "{mark}");
+        assert_eq!(
+            on.fill("{thickness} {area|-}", leaders, None),
+            "{thickness} -"
+        );
+        assert_eq!(on.fill("{mark}", &[], None), "{mark}");
     }
 
     #[test]
@@ -1172,7 +1202,7 @@ pub(crate) mod tests {
                 _ => Vec::new(),
             };
             SheetFields::of(&p.ed.doc, s)
-                .fill(text, &leaders)
+                .fill(text, &leaders, None)
                 .into_owned()
         };
         // The sheet's fields as its title block reads them, and its place among the sheets.
@@ -1203,7 +1233,7 @@ pub(crate) mod tests {
         assert_eq!(read(&p, p.sheet, "{view|-}"), "Plan");
         assert_eq!(read(&p, p.sheet, "{x} {} {number"), "{x} {} {number");
         assert!(matches!(
-            SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap()).fill("DOOR", &[]),
+            SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap()).fill("DOOR", &[], None),
             Cow::Borrowed("DOOR")
         ));
         // A doubled brace opens no field: the token as written, for a note about one.
@@ -1224,7 +1254,7 @@ pub(crate) mod tests {
         p.ed.doc.add_sheet_annotation(p.other, second).unwrap();
         let doc = &p.ed.doc;
         let (first, other) = (doc.sheet(p.sheet).unwrap(), doc.sheet(p.other).unwrap());
-        let place = |on: SheetFields| on.fill("{sheet}", &[]).into_owned();
+        let place = |on: SheetFields| on.fill("{sheet}", &[], None).into_owned();
         assert_eq!(place(SheetFields::of(doc, first)), "1 / 2");
         assert_eq!(place(SheetFields::of(doc, other)), "2 / 2");
         // A copy with something changed is still that sheet: found by what it holds.
@@ -1251,7 +1281,7 @@ pub(crate) mod tests {
         assert_eq!(place(SheetFields::at(doc3, &held, third)), "3 / 3");
         assert_eq!(place(SheetFields::of(doc3, &held)), "{sheet}");
         assert_eq!(
-            SheetFields::of(doc3, &held).fill("{sheet|?} {sheets} {name}", &[]),
+            SheetFields::of(doc3, &held).fill("{sheet|?} {sheets} {name}", &[], None),
             "? {sheets} held"
         );
         assert_eq!(place(SheetFields::of(&Document::new(), &blank)), "{sheet}");
@@ -1481,7 +1511,7 @@ pub(crate) mod tests {
         assert!(rect.width() > 30.0, "wide enough to pick: {rect:?}");
         let read = |p: &Plan, text: &str| {
             SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap())
-                .fill(text, &[])
+                .fill(text, &[], None)
                 .into_owned()
         };
         assert_eq!(
@@ -1795,6 +1825,7 @@ pub(crate) mod tests {
         let mut p = plan();
         p.dimension();
         let far = SheetAnnotation::Note {
+            reads: None,
             text: "FAR".into(),
             at: V(300.0, 220.0),
             leaders: vec![SheetLeader::through(p.port, Anchor::Free(V(1e300, -1e300)))],
@@ -2044,5 +2075,53 @@ pub(crate) mod tests {
         assert!(layouts[0].hit(d.text_rect.center()));
         assert!(layouts[0].hit(paper.to_screen(V(160.0, 140.0))));
         assert!(!layouts[0].hit(paper.to_screen(V(160.0, 200.0))));
+    }
+
+    #[test]
+    fn a_note_reads_the_view_it_names() {
+        let mut p = plan();
+        let crop = drift_core::Bounds {
+            min: V(0.0, 0.0),
+            max: V(100.0, 100.0),
+        };
+        let other =
+            p.ed.doc
+                .add_view(drift_core::View::new("Stair", crop, 20.0));
+        let mut s = p.ed.doc.sheet(p.other).unwrap().clone();
+        s.fields.number = "A-201".into();
+        p.ed.doc.set_sheet(p.other, s);
+        let all = "{view} {view_scale} {view_number}/{view_sheet}";
+        let read = |p: &Plan, names| {
+            let leaders = [SheetLeader::through(p.port, drift_core::Anchor::Point(p.a))];
+            SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap())
+                .fill(all, &leaders, names)
+                .into_owned()
+        };
+        // Naming none, its leader's; naming one on no sheet, its name and scale.
+        assert_eq!(read(&p, None), "Plan 1:10 1/–");
+        let stair = |port| Some(ViewRef { view: other, port });
+        assert_eq!(read(&p, stair(None)), "Stair 1:20 –/–");
+        // On another sheet, twice, the second at a scale of its own.
+        let mut s = p.ed.doc.sheet(p.other).unwrap().clone();
+        let first = s.viewports.len();
+        for x in [100.0, 200.0] {
+            s.viewports
+                .push(drift_core::Viewport::new(other, V(x, 100.0)));
+        }
+        p.ed.doc.set_sheet(p.other, s);
+        let sheet = p.ed.doc.sheet(p.other).unwrap().clone();
+        let mut placed = p.ed.doc.placed_views(&sheet).remove(first + 1);
+        (placed.own, placed.scale) = (true, 5.0);
+        p.ed.doc.set_placed_view(p.other, first + 1, &placed);
+        let mut placed =
+            p.ed.doc
+                .placed_views(p.ed.doc.sheet(p.other).unwrap())
+                .remove(first + 1);
+        placed.scale = 5.0;
+        p.ed.doc.set_placed_view(p.other, first + 1, &placed);
+        let port = p.ed.doc.tie_viewport(p.other, first + 1);
+        let n = first + 1;
+        assert_eq!(read(&p, stair(None)), format!("Stair 1:20 {n}/A-201"));
+        assert_eq!(read(&p, stair(port)), format!("Stair 1:5 {}/A-201", n + 1));
     }
 }

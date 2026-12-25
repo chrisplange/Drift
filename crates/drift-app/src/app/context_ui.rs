@@ -976,6 +976,7 @@ impl DriftApp {
             if let Some(view) = self.drawing.picked_view {
                 let actions = crate::app::sheets_ui::ViewActions {
                     place: self.place_target(view),
+                    templates: self.template_choices(&[view]),
                     duplicate: true,
                     delete: Some(!self.drawing.editor.doc.sheets_showing(view).is_empty()),
                     ..Default::default()

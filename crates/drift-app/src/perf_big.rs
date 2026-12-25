@@ -7,8 +7,9 @@
 //! file `DRIFT_BIG` names, imported as `DRIFT_MODE` (`geometry`, the default, or
 //! `underlay`); `DRIFT_BIG=synthetic:8000` imports [`big_drawing`] of 8,000 rooms instead.
 //! `perf_big_drag` drags one curve, 1000 scattered curves, every curve and every point of
-//! the `DRIFT_BIG` file (as geometry), calling `Editor::drag` and then with the Select tool
-//! (`DRIFT_CASE` picks one by the start of its name), with the frame after each step.
+//! the `DRIFT_BIG` drawing (a file as geometry, or `synthetic:N`), calling `Editor::drag` and
+//! then with the Select tool (`DRIFT_CASE` picks one by the start of its name), with the
+//! frame after each step.
 //!
 //! The ones without a window (`perf_big_synthetic`, `fixtures_save`) are drift-edit's
 //! `perf_big`.
@@ -26,6 +27,12 @@ use drift_edit::test_sketches::big_drawing;
 
 fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
+}
+
+/// The rooms of [`big_drawing`] a `DRIFT_BIG` of `synthetic` or `synthetic:N` asks for.
+fn synthetic_cells(path: &str) -> Option<usize> {
+    let n = path.strip_prefix("synthetic")?;
+    Some(n.trim_start_matches(':').parse().unwrap_or(8_000))
 }
 
 fn phase(
@@ -63,9 +70,7 @@ fn perf_big() {
         Ok("underlay") => ImportAs::Underlay,
         _ => ImportAs::Geometry,
     };
-    let synthetic = path
-        .strip_prefix("synthetic")
-        .map(|n| n.trim_start_matches(':').parse().unwrap_or(8_000));
+    let synthetic = synthetic_cells(&path);
     let mut h = Harness::builder()
         .with_size([1920.0, 1080.0])
         .wgpu()
@@ -310,16 +315,23 @@ fn perf_big_drag() {
         .wgpu()
         .build_eframe(|cc| crate::DriftApp::new(cc));
     h.run();
-    let name = std::path::Path::new(&path)
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let bytes = std::fs::read(&path).unwrap();
-    h.state_mut()
-        .begin_import(&name, bytes, Some(ImportAs::Geometry), 0.0);
-    let mut pending = h.state_mut().pending_import.take().expect("pending");
-    h.state_mut().finish_import(&mut pending, 0.0);
+    if let Some(cells) = synthetic_cells(&path) {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        drift_io::dxf::add_to_document(&mut ed.doc, &big_drawing(cells));
+        ed.commit_import("Import");
+    } else {
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        h.state_mut()
+            .begin_import(&name, bytes, Some(ImportAs::Geometry), 0.0);
+        let mut pending = h.state_mut().pending_import.take().expect("pending");
+        h.state_mut().finish_import(&mut pending, 0.0);
+    }
     let fit = h.state().fit_bounds();
     h.state_mut().drawing.view.fit_target = Some(fit);
     h.run();
@@ -555,9 +567,7 @@ fn perf_big_save() {
         .ok()
         .and_then(|r| r.parse().ok())
         .unwrap_or(5);
-    let synthetic = path
-        .strip_prefix("synthetic")
-        .map(|n| n.trim_start_matches(':').parse().unwrap_or(8_000));
+    let synthetic = synthetic_cells(&path);
     let doc = if let Some(cells) = synthetic {
         let mut ed = Editor::new(Document::new());
         ed.doc.begin();

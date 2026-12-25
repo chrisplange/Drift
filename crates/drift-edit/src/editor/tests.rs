@@ -2238,3 +2238,97 @@ mod big_moves {
         assert!(moves > 8 && kept > 4, "{moves} moves, {kept} kept");
     }
 }
+
+/// A big pick isn't gone through on every sync (#253), but what can't stay picked goes from it
+/// as from a small one: its layer locked or hidden, itself deleted, or picked again since.
+#[test]
+fn a_big_pick_loses_what_cant_stay_picked() {
+    let mut ed = Editor::new(Document::new());
+    let other = ed.add_layer("Other");
+    ed.doc.begin();
+    let lines: Vec<EntityId> = (0..600)
+        .map(|k| {
+            let a = ed.doc.add_point(DVec2::new(f64::from(k), 0.0));
+            let b = ed.doc.add_point(DVec2::new(f64::from(k), 5.0));
+            let line = ed.doc.add_line(a, b).unwrap();
+            if k % 2 == 0 {
+                ed.doc.set_entity_layer(line, other).unwrap();
+            }
+            line
+        })
+        .collect();
+    ed.commit("Lines");
+    let all: BTreeSet<EntityId> = lines.iter().copied().collect();
+    let odd: BTreeSet<EntityId> = lines.iter().copied().skip(1).step_by(2).collect();
+    ed.selection = all.clone();
+    ed.sync();
+    assert_eq!(ed.selection, all);
+    assert!(ed.kept_picks.is_some(), "a big pick's answer kept");
+    let set = |ed: &mut Editor, visible: bool, locked: bool| {
+        let mut l = ed.doc.layer(other).unwrap().clone();
+        (l.visible, l.locked) = (visible, locked);
+        ed.update_layer(other, l);
+        ed.sync();
+    };
+    for (visible, locked) in [(true, true), (false, false)] {
+        set(&mut ed, visible, locked);
+        assert_eq!(ed.selection, odd, "visible {visible}, locked {locked}");
+        // Picked again as it was, in the same drawing.
+        ed.selection = all.clone();
+        ed.sync();
+        assert_eq!(ed.selection, odd, "picked again");
+        set(&mut ed, true, false);
+        ed.selection = all.clone();
+        ed.sync();
+        assert_eq!(ed.selection, all);
+    }
+    ed.doc.begin();
+    ed.doc.delete([lines[7]]);
+    ed.commit("Delete");
+    ed.sync();
+    assert!(!ed.selection.contains(&lines[7]));
+    assert_eq!(ed.selection.len(), 599);
+}
+
+/// The dimensions offered count only what one can measure: a line picked with any number of
+/// pen curves still offers its length, three lines nothing.
+#[test]
+fn dimensions_are_offered_for_what_can_be_measured_in_a_big_pick() {
+    let mut ed = Editor::new(Document::new());
+    ed.doc.begin();
+    let mut at = 0.0;
+    let mut point = |ed: &mut Editor| {
+        at += 1.0;
+        ed.doc.add_point(DVec2::new(at, at * at % 13.0))
+    };
+    let pens: Vec<EntityId> = (0..300)
+        .map(|_| {
+            let p: Vec<EntityId> = (0..4).map(|_| point(&mut ed)).collect();
+            ed.doc.add_bezier(p[0], p[1], p[2], p[3]).unwrap()
+        })
+        .collect();
+    let lines: Vec<EntityId> = [(0.0, 7.0), (40.0, 90.0), (300.0, 20.0)]
+        .into_iter()
+        .map(|(x, y)| {
+            let a = ed.doc.add_point(DVec2::new(x, y));
+            let b = ed.doc.add_point(DVec2::new(x + 10.0 + y, y + 3.0));
+            ed.doc.add_line(a, b).unwrap()
+        })
+        .collect();
+    ed.commit("Curves");
+    let offered =
+        |ed: &Editor| -> Vec<&str> { ed.dimension_options().iter().map(|o| o.label).collect() };
+    ed.selection = pens.iter().copied().chain([lines[0]]).collect();
+    assert_eq!(offered(&ed), ["Length"]);
+    ed.selection.insert(lines[1]);
+    assert_eq!(offered(&ed), ["Angle"]);
+    ed.selection.insert(lines[2]);
+    assert!(offered(&ed).is_empty(), "three lines");
+    // Lines picked by their midpoints are points to measure between, not lines.
+    ed.selection = lines[..2].iter().copied().collect();
+    ed.selected_midpoints = ed.selection.clone();
+    assert_eq!(
+        offered(&ed),
+        ["Distance", "Horizontal distance", "Vertical distance"]
+    );
+}

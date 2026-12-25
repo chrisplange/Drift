@@ -214,6 +214,8 @@ pub fn field_spans(text: &str) -> Vec<Range<usize>> {
 pub enum DimPart {
     Prefix,
     Suffix,
+    /// The line over the dimension line.
+    Above,
     /// The line under the dimension line.
     Below,
     /// The text shown instead of the value.
@@ -221,9 +223,10 @@ pub enum DimPart {
 }
 
 impl DimPart {
-    pub const ALL: [DimPart; 4] = [
+    pub const ALL: [DimPart; 5] = [
         DimPart::Prefix,
         DimPart::Suffix,
+        DimPart::Above,
         DimPart::Below,
         DimPart::Value,
     ];
@@ -232,6 +235,7 @@ impl DimPart {
         match self {
             DimPart::Prefix => "prefix",
             DimPart::Suffix => "suffix",
+            DimPart::Above => "text over the line",
             DimPart::Below => "text below",
             DimPart::Value => "replaced value",
         }
@@ -241,6 +245,7 @@ impl DimPart {
         match self {
             DimPart::Prefix => &note.prefix,
             DimPart::Suffix => &note.suffix,
+            DimPart::Above => &note.above,
             DimPart::Below => &note.below,
             DimPart::Value => &note.text,
         }
@@ -250,6 +255,7 @@ impl DimPart {
         match self {
             DimPart::Prefix => &mut note.prefix,
             DimPart::Suffix => &mut note.suffix,
+            DimPart::Above => &mut note.above,
             DimPart::Below => &mut note.below,
             DimPart::Value => &mut note.text,
         }

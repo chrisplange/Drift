@@ -212,7 +212,10 @@ pub const EXTENSION: &str = "drift";
 /// are drawn (`port`, `coarsest`, `note`, `bubble`) and the view a sheet note reads (`reads`);
 /// 54.5 arrays (`arrays`); 54.6 what a view hides and has look its own way, thing by
 /// thing (`hidden_things`, `thing_looks`); 54.7 rooms (`rooms`), which a leader's
-/// `host` can be.
+/// `host` can be;
+/// 54.8 how dimensions are drawn (`text_at`,
+/// `line_weight`, `extensions`, `extension_length` and `text_mask` in a style and in `drafting`),
+/// and text over their line (`above`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -566,6 +569,9 @@ struct ConstraintRecord {
     /// A line of text under the dimension line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     below: Option<String>,
+    /// And over it (54.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    above: Option<String>,
     /// Text shown instead of the value (`EQ`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
@@ -1683,6 +1689,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
                 r.suffix = (!n.suffix.is_empty()).then(|| n.suffix.clone());
                 r.tol = drafting::tolerance_record(&n.tolerance);
                 r.below = (!n.below.is_empty()).then(|| n.below.clone());
+                r.above = (!n.above.is_empty()).then(|| n.above.clone());
                 r.text = (!n.text.is_empty()).then(|| n.text.clone());
             }
             r
@@ -2431,6 +2438,7 @@ fn read_constraints(
             rec.prefix.take(),
             rec.suffix.take(),
             rec.tol.take(),
+            rec.above.take(),
             rec.below.take(),
             rec.text.take(),
         );
@@ -4564,6 +4572,11 @@ mod tests {
                     prefix: "4×".into(),
                     suffix: "THRU".into(),
                     tolerance: t,
+                    above: if k == 2 {
+                        "CLEAR".into()
+                    } else {
+                        String::new()
+                    },
                     // A line under one, text instead of the value on another.
                     below: if k == 0 {
                         "TO FACE OF STUD".into()

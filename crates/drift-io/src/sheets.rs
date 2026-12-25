@@ -847,6 +847,9 @@ enum SheetAnnotationRecord {
         tol: Option<ToleranceRecord>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below: Option<String>,
+        /// Over the dimension line (54.8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        above: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1120,6 +1123,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 suffix: some(&note.suffix),
                 tol: crate::drafting::tolerance_record(&note.tolerance),
                 below: some(&note.below),
+                above: some(&note.above),
                 text: some(&note.text),
                 style: look(own),
             }
@@ -1352,6 +1356,7 @@ fn parse_sheet_annotation(
             suffix,
             tol,
             below,
+            above,
             text,
             style,
         } => {
@@ -1390,7 +1395,7 @@ fn parse_sheet_annotation(
                         at,
                         leader: label_leader.unwrap_or(true),
                     }),
-                note: crate::drafting::dim_note(prefix, suffix, tol, below, text)
+                note: crate::drafting::dim_note(prefix, suffix, tol, above, below, text)
                     .unwrap_or_default(),
                 look: look(&id, style)?,
             };

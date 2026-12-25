@@ -949,6 +949,10 @@ fn a_style_is_renamed_changed_and_deleted_in_drawing_settings() {
     h.run();
     save_png("drift_ui_named_styles.png", &mut h);
     // Its arrows: what follows it takes them. (The drawing's own row is the first one.)
+    let arrows = h.query_all_by_label("Arrows").last().expect("the row");
+    arrows.scroll_to_me();
+    h.run();
+    h.run();
     let tick = |h: &mut Harness<'_, DriftApp>| {
         let label = h
             .query_all_by_label("Arrows")
@@ -1155,6 +1159,9 @@ fn a_sheet_dimension_takes_two_decimals_of_its_own() {
     h.state_mut().pick_sheet_annotations([ids[0]].into());
     h.run();
     h.run();
+    h.get_by_label("Decimals").scroll_to_me();
+    h.run();
+    h.run();
     let steps = depth(&h);
     type_on_row(&mut h, "Decimals", "2");
     assert_eq!(look(&annotation(&h, &p, ids[0])).decimals, Some(2));
@@ -1246,4 +1253,85 @@ fn decimals_are_offered_where_any_picked_one_has_them() {
             .and_then(|n| n.accesskit_node().value())
     };
     assert_eq!(says(&h).as_deref(), Some("Drawing's"));
+}
+
+#[test]
+fn several_sheet_dimensions_take_a_line_weight_and_a_place_for_their_value() {
+    use drift_core::{DimTextAt, LineWeight};
+    let two = |p: &mut Plan| vec![p.dimension(), p.dimension()];
+    let Some((mut h, p, ids)) = picked_on_sheet(two) else {
+        return;
+    };
+    let row = |h: &mut Harness<'_, DriftApp>, name: &str| {
+        h.get_by_label(name).scroll_to_me();
+        h.run();
+        h.run();
+        on_row(h, name, Role::ComboBox)[0]
+    };
+    let steps = depth(&h);
+    let menu = row(&mut h, "Line weight");
+    assert_eq!(menu_text(&h, menu), "0.18 mm");
+    choose(&mut h, menu, "0.50 mm");
+    assert_eq!(depth(&h), steps + 1);
+    let menu = row(&mut h, "Value");
+    assert_eq!(menu_text(&h, menu), "Above");
+    choose(&mut h, menu, "Below");
+    let menu = row(&mut h, "Ext. length");
+    choose(&mut h, menu, "Fixed");
+    assert_eq!(depth(&h), steps + 3);
+    for id in &ids {
+        let look = look(&annotation(&h, &p, *id));
+        assert_eq!(look.line_weight, Some(LineWeight(50)));
+        assert_eq!(look.text_at, Some(DimTextAt::Below));
+        assert_eq!(look.extension_length, Some(8.0));
+    }
+    save_png("drift_ui_dimension_graphics.png", &mut h);
+    h.state_mut().undo();
+    h.run();
+    assert_eq!(look(&annotation(&h, &p, ids[0])).extension_length, None);
+}
+
+#[test]
+fn a_drawings_dimensions_are_all_set_in_drawing_settings_and_one_goes_its_own_way() {
+    use drift_core::{AnnotationRef, ExtensionLines, StyleOverride};
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let p = [0.0, 100.0].map(|x| ed.doc.add_point(DVec2::new(x, 0.0)));
+    let c = Constraint::Distance {
+        a: p[0],
+        b: p[1],
+        value: 100.0,
+    };
+    let id = ed.doc.add_constraint(c).unwrap();
+    ed.commit("Dimension");
+    let mut style = ed.doc.draft_style();
+    (style.extension_length, style.extensions) = (8.0, ExtensionLines::End);
+    ed.doc.set_draft_style(style);
+    let own = StyleOverride {
+        extension_length: Some(0.0),
+        extensions: Some(ExtensionLines::Both),
+        ..Default::default()
+    };
+    let of = AnnotationRef::Dimension(id);
+    assert_eq!(
+        crate::annotations::dimension_style(&ed.doc, Some(id)),
+        style
+    );
+    ed.doc.set_style_override(of, own);
+    let now = crate::annotations::dimension_style(&ed.doc, Some(id));
+    assert_eq!(now, drift_core::DraftStyle::iso());
+    h.state_mut().drawing.selected_constraint = Some(id);
+    h.run();
+    h.run();
+    // Text over its line, typed in the Inspector.
+    h.get_by_label("Over line").scroll_to_me();
+    h.run();
+    h.run();
+    let field = on_row(&h, "Over line", Role::TextInput)[0];
+    click(&mut h, field.center());
+    h.event(Event::Text("CLEAR".into()));
+    h.run();
+    let note = h.state().drawing.editor.doc.dim_note(id).cloned();
+    assert_eq!(note.map(|n| n.above).as_deref(), Some("CLEAR"));
 }

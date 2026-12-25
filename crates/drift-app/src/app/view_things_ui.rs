@@ -342,6 +342,7 @@ impl DriftApp {
                 under: over.map(|o| o.frame.bounds()).collect(),
             };
             let painter = painter.with_clip_rect(view_clip(painter, &paper, v));
+            let zoom = self.drawing.view.preview.zoom;
             let ed = &mut self.drawing.editor;
             for t in &v.hidden_things {
                 if !ed.doc.thing_exists(*t) || !t.takes_look() || !ed.thing_would_draw(v, *t) {
@@ -373,7 +374,12 @@ impl DriftApp {
                     space.layout_dimension(&painter, doc, Some(id), c, space.placement(doc, id))
                 });
                 if let Some(layout) = layout.filter(|l| seen.has(paper.to_world(l.text_pos))) {
-                    space.paint_dimension(&painter, &layout, state, &colors);
+                    space.paint_dimension(
+                        &crate::app::sheet_annot_ui::page_pen(&painter, zoom),
+                        &layout,
+                        state,
+                        &colors,
+                    );
                 }
             }
             for l in space.layout_annotations(&painter, doc) {

@@ -240,10 +240,11 @@ impl Space<'_> {
 /// `pen`, as the view has the thing it draws look: over its own colour, weight and line type.
 fn restyled(look: Option<&LayerLook>, pen: Pen) -> Pen {
     let Some(look) = look else { return pen };
-    let width = |w: drift_core::LineWeight| if w.mm() > 0.0 { w.mm() } else { HAIRLINE };
     Pen {
         color: look.color.unwrap_or(pen.color),
-        width: look.weight.map_or(pen.width, width),
+        width: look
+            .weight
+            .map_or(pen.width, crate::annotations::printed_mm),
         line_type: look.line_type.unwrap_or(pen.line_type),
         halftone: pen.halftone || look.halftone,
         ..pen
@@ -1480,8 +1481,12 @@ fn push_recorded(
     };
     for r in recorded {
         let paper_text = matches!(r, Recorded::Text { paper: true, .. });
+        let pen = match &r {
+            Recorded::Weighted(_, w) => Pen::new(crate::annotations::printed_mm(*w)),
+            _ => pen,
+        };
         let prim = match r {
-            Recorded::Line(points, _) => {
+            Recorded::Line(points, _) | Recorded::Weighted(points, _) => {
                 let points: Vec<DVec2> = points.into_iter().map(to_page).collect();
                 if points.len() == 2 {
                     Prim::Line(points[0], points[1])
@@ -4533,5 +4538,59 @@ mod tests {
         assert_eq!([0, 1].map(|k| marks(&d, frames[k])), [0, 1]);
         assert!((filled(&d, frames[0]) - whole).abs() < 1.0);
         assert!(through(&d, frames[0]) < through(&plain, frames[0]));
+    }
+
+    #[test]
+    fn a_dimension_prints_at_its_own_line_weight() {
+        use drift_core::{AnnotationRef, Constraint, LineWeight, StyleOverride};
+        let mut p = crate::sheet_notes::tests::plan();
+        // The model's own in the view, and the sheet's: each with a neighbour as they come.
+        let c = Constraint::Distance {
+            a: p.a,
+            b: p.b,
+            value: 1000.0,
+        };
+        let own = StyleOverride {
+            line_weight: Some(LineWeight(50)),
+            ..Default::default()
+        };
+        for (y, own) in [(15.0, own), (25.0, StyleOverride::default())] {
+            let id = p.ed.doc.add_constraint(c).unwrap();
+            p.ed.place_dimension(id, DVec2::new(0.0, y));
+            p.ed.doc
+                .set_style_override(AnnotationRef::Dimension(id), own);
+        }
+        let on_sheet = p.dimension();
+        let doc = &mut p.ed.doc;
+        let mut a = doc.sheet_annotation(p.sheet, on_sheet).unwrap().clone();
+        a.set_look(StyleOverride {
+            line_weight: Some(LineWeight::HAIRLINE),
+            ..Default::default()
+        });
+        doc.set_sheet_annotation(p.sheet, on_sheet, a).unwrap();
+        let painter = crate::sheet_notes::tests::painter();
+        let mut patterns = PatternLibrary::default();
+        let pages = sheet_pages(&mut p.ed, &mut patterns, &painter, "", PdfPlacement::Fit);
+        // How thick the lines square to the measured one are, by how far off it they reach.
+        let mut widths: Vec<(i64, f64)> = pages[0]
+            .items
+            .iter()
+            .filter(|i| i.layer == ANNOTATION_LAYER)
+            .filter_map(|i| match i.prim {
+                Prim::Line(a, b) if (a.x - b.x).abs() < 1e-6 => {
+                    let far = |p: DVec2| p.y - 150.0;
+                    let far = if far(a).abs() > far(b).abs() {
+                        far(a)
+                    } else {
+                        far(b)
+                    };
+                    Some((far.round() as i64, i.pen.width))
+                }
+                _ => None,
+            })
+            .collect();
+        widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        widths.dedup();
+        assert_eq!(widths, [(-12, HAIRLINE), (17, 0.5), (27, THIN)]);
     }
 }

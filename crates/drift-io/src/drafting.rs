@@ -3,10 +3,10 @@
 
 use drift_core::{
     Anchor, AngleFormat, Annotation, AnnotationId, AnnotationRef, ArrowStyle, Attach, DVec2,
-    DimNote, Document, DocumentError, DraftStyle, EntityId, Fill, FillId, FillKind, Hatch,
-    LastShape, LayerId, Leader, LeaderEnd, LeaderShape, LineWeight, MOST_DECIMALS, MarkStyle,
-    NamedStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Rgb, Shown, SlopeFormat, SpotKind,
-    Standard, StyleId, StyleOverride, TextAlign, Tolerance,
+    DimNote, DimTextAt, Document, DocumentError, DraftStyle, EntityId, ExtensionLines, Fill,
+    FillId, FillKind, Hatch, LastShape, LayerId, Leader, LeaderEnd, LeaderShape, LineWeight,
+    MOST_DECIMALS, MarkStyle, NamedStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Rgb,
+    Shown, SlopeFormat, SpotKind, Standard, StyleId, StyleOverride, TextAlign, Tolerance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1144,6 +1144,7 @@ pub(crate) fn dim_note(
     prefix: Option<String>,
     suffix: Option<String>,
     tol: Option<ToleranceRecord>,
+    above: Option<String>,
     below: Option<String>,
     text: Option<String>,
 ) -> Option<DimNote> {
@@ -1151,6 +1152,7 @@ pub(crate) fn dim_note(
         prefix: prefix.unwrap_or_default(),
         suffix: suffix.unwrap_or_default(),
         tolerance: parse_tolerance(tol),
+        above: above.unwrap_or_default(),
         below: below.unwrap_or_default(),
         text: text.unwrap_or_default(),
     };
@@ -1243,6 +1245,18 @@ pub(crate) struct StyleRecord {
     extension_overshoot: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aligned_text: Option<bool>,
+    /// Where a dimension's value goes, with `aligned_text` (54.8): [`text_at`]. The rest of a
+    /// dimension's graphics too; one no dimension can have is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line_weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extensions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extension_length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_mask: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trailing_zeros: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1265,6 +1279,39 @@ pub(crate) struct StyleRecord {
     color: Option<String>,
 }
 
+/// Where a dimension's value goes, as `aligned_text` and `text_at`. The first is all that builds
+/// before 54.8 know, and what they set wins: the second says no more than which of two it is. It
+/// is always written: left out, one an older build left that no longer holds would be taken for a
+/// newer build's, and kept.
+fn text_fields(at: DimTextAt) -> (bool, Option<String>) {
+    let (aligned, at) = match at {
+        DimTextAt::Above => (true, "above"),
+        DimTextAt::Below => (true, "below"),
+        DimTextAt::InLine => (false, "in_line"),
+        DimTextAt::Horizontal => (false, "horizontal"),
+    };
+    (aligned, Some(at.to_owned()))
+}
+
+/// The two read back: a `text_at` that isn't of its `aligned_text` is passed over.
+fn text_at(aligned: bool, at: Option<&str>) -> DimTextAt {
+    match (aligned, at) {
+        (true, Some("below")) => DimTextAt::Below,
+        (true, _) => DimTextAt::Above,
+        (false, Some("in_line")) => DimTextAt::InLine,
+        (false, _) => DimTextAt::Horizontal,
+    }
+}
+
+fn weight_of(mm: Option<f64>) -> Option<LineWeight> {
+    mm.filter(|w| w.is_finite() && *w >= 0.0)
+        .map(LineWeight::nearest_cad)
+}
+
+fn extension_length_of(mm: Option<f64>) -> Option<f64> {
+    mm.filter(|v| (0.0..=drift_core::drafting::EXTENSION_MOST).contains(v))
+}
+
 pub(crate) fn override_record(r: AnnotationRef, s: &StyleOverride) -> StyleRecord {
     look_record(
         match r {
@@ -1277,6 +1324,7 @@ pub(crate) fn override_record(r: AnnotationRef, s: &StyleOverride) -> StyleRecor
 
 /// `s` as a record of `of` (empty: a record that sits inside what it styles).
 pub(crate) fn look_record(of: String, s: &StyleOverride) -> StyleRecord {
+    let (aligned_text, text_at) = s.text_at.map(text_fields).unzip();
     StyleRecord {
         of,
         named: s.named.map(|id| id.to_string()),
@@ -1286,7 +1334,12 @@ pub(crate) fn look_record(of: String, s: &StyleOverride) -> StyleRecord {
         arrow_size: s.arrow_size,
         extension_gap: s.extension_gap,
         extension_overshoot: s.extension_overshoot,
-        aligned_text: s.aligned_text,
+        aligned_text,
+        text_at: text_at.flatten(),
+        line_weight: s.line_weight.map(LineWeight::mm),
+        extensions: s.extensions.map(|e| e.key().to_owned()),
+        extension_length: s.extension_length,
+        text_mask: s.text_mask,
         trailing_zeros: s.trailing_zeros,
         leading_zero: s.leading_zero,
         alt_units: s.alt_units.map(|u| match u {
@@ -1347,7 +1400,13 @@ pub(crate) fn parse_look(id: &str, r: StyleRecord) -> Result<StyleOverride, Load
         arrow_size: size(r.arrow_size, "arrow_size", f64::MIN_POSITIVE)?,
         extension_gap: size(r.extension_gap, "extension_gap", 0.0)?,
         extension_overshoot: size(r.extension_overshoot, "extension_overshoot", 0.0)?,
-        aligned_text: r.aligned_text,
+        text_at: r
+            .aligned_text
+            .map(|aligned| text_at(aligned, r.text_at.as_deref())),
+        line_weight: weight_of(r.line_weight),
+        extensions: r.extensions.as_deref().and_then(ExtensionLines::parse),
+        extension_length: extension_length_of(r.extension_length),
+        text_mask: r.text_mask,
         trailing_zeros: r.trailing_zeros,
         leading_zero: r.leading_zero,
         alt_units: match r.alt_units.as_deref() {
@@ -1475,9 +1534,26 @@ pub(crate) struct DraftRecord {
     /// as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
+    /// How dimensions are drawn (54.8), spelled as a [`StyleRecord`]'s: each absent as it was
+    /// before there were any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line_weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extensions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extension_length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_mask: Option<bool>,
 }
 
 pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
+    let (aligned_text, text_at) = text_fields(s.text_at);
+    // (Left out where it is as ISO has it, as a drawing from before was written. Whatever word is
+    // left over beside that is not of it, and any other place is written over it.)
+    let plain = s.standard == Standard::Iso && s.text_at == DimTextAt::Above;
+    let text_at = text_at.filter(|_| !plain);
     (*s != DraftStyle::default()).then(|| DraftRecord {
         standard: match s.standard {
             Standard::Iso => "iso",
@@ -1489,7 +1565,7 @@ pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
         arrow_size: s.arrow_size,
         extension_gap: s.extension_gap,
         extension_overshoot: s.extension_overshoot,
-        aligned_text: s.aligned_text,
+        aligned_text,
         trailing_zeros: s.trailing_zeros,
         leading_zero: s.leading_zero,
         alt_units: s.alt_units.and_then(|u| {
@@ -1501,6 +1577,11 @@ pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
         scale: s.scale,
         color: s.color.map(Rgb::hex),
         mark: (s.mark != MarkStyle::default()).then(|| s.mark.key().to_owned()),
+        text_at,
+        line_weight: (s.line_weight != LineWeight::DIMENSION).then(|| s.line_weight.mm()),
+        extensions: (s.extensions != ExtensionLines::Both).then(|| s.extensions.key().to_owned()),
+        extension_length: (s.extension_length > 0.0).then_some(s.extension_length),
+        text_mask: (!s.text_mask).then_some(false),
     })
 }
 
@@ -1536,7 +1617,15 @@ pub(crate) fn parse_draft(r: DraftRecord) -> Result<DraftStyle, LoadError> {
         arrow_size: positive(r.arrow_size, "arrow_size")?,
         extension_gap: non_negative(r.extension_gap, "extension_gap")?,
         extension_overshoot: non_negative(r.extension_overshoot, "extension_overshoot")?,
-        aligned_text: r.aligned_text,
+        text_at: text_at(r.aligned_text, r.text_at.as_deref()),
+        line_weight: weight_of(r.line_weight).unwrap_or(LineWeight::DIMENSION),
+        extensions: r
+            .extensions
+            .as_deref()
+            .and_then(ExtensionLines::parse)
+            .unwrap_or_default(),
+        extension_length: extension_length_of(r.extension_length).unwrap_or(0.0),
+        text_mask: r.text_mask.unwrap_or(true),
         trailing_zeros: r.trailing_zeros,
         leading_zero: r.leading_zero,
         alt_units: match &r.alt_units {

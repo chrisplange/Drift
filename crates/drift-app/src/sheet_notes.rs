@@ -26,7 +26,7 @@ use crate::overlay::ScreenMap;
 #[derive(Clone, Debug)]
 pub enum SheetShape {
     Note(NoteLayout),
-    Dimension(DimLayout),
+    Dimension(Box<DimLayout>),
     /// A line, a fill, a symbol, a table or a revision cloud on the paper. The page draws it; this is its
     /// outline, for picking it and showing it picked.
     Line(crate::sheet_lines::LineLayout),
@@ -158,8 +158,9 @@ pub fn model_annotation_at(
 fn dimension_segments(d: &DimLayout) -> Vec<[Pos2; 2]> {
     use crate::annotations::DimShape;
     match &d.shape {
-        DimShape::Linear { p, d: line, .. } => {
-            vec![[line[0], line[1]], [p[0], line[0]], [p[1], line[1]]]
+        DimShape::Linear { d: line, .. } => {
+            let ext = (0..2).filter_map(|i| d.shape.extension_line(i));
+            std::iter::once(*line).chain(ext).collect()
         }
         DimShape::Radius { tip, from, .. } => vec![[*tip, *from], [*from, d.text_pos]],
         DimShape::Diameter { ends } => vec![[ends[0], ends[1]]],
@@ -649,7 +650,7 @@ pub fn layout_sheet_annotation_as(
                 layout_sheet_dimension(painter, doc, paper, &view, measure, *label, &own)?;
             Some(SheetLayout {
                 id,
-                shape: SheetShape::Dimension(layout),
+                shape: SheetShape::Dimension(Box::new(layout)),
                 space,
                 style,
             })
@@ -834,7 +835,7 @@ fn merge_sheet_chains(out: &mut [SheetLayout]) {
     let mut dims: Vec<DimLayout> = out
         .iter()
         .filter_map(|l| match &l.shape {
-            SheetShape::Dimension(d) => Some(d.clone()),
+            SheetShape::Dimension(d) => Some((**d).clone()),
             SheetShape::Note(_) | SheetShape::Line(_) => None,
         })
         .collect();
@@ -862,7 +863,7 @@ pub fn chain_of(layouts: &[SheetLayout], id: SheetAnnotationId) -> Vec<SheetAnno
     let (keys, laid): (Vec<_>, Vec<DimLayout>) = layouts
         .iter()
         .filter_map(|l| match &l.shape {
-            SheetShape::Dimension(d) => Some(((l.id, l.style.color), d.clone())),
+            SheetShape::Dimension(d) => Some(((l.id, l.style.color), (**d).clone())),
             SheetShape::Note(_) | SheetShape::Line(_) => None,
         })
         .unzip();

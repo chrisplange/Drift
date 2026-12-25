@@ -143,7 +143,11 @@ impl StyleOverride {
             arrow_size,
             extension_gap,
             extension_overshoot,
-            aligned_text,
+            extensions,
+            extension_length,
+            line_weight,
+            text_at,
+            text_mask,
             trailing_zeros,
             leading_zero,
             alt_units,
@@ -163,7 +167,11 @@ impl StyleOverride {
             was.extension_overshoot,
             now.extension_overshoot,
         );
-        follow(aligned_text, was.aligned_text, now.aligned_text);
+        follow(extensions, was.extensions, now.extensions);
+        follow(extension_length, was.extension_length, now.extension_length);
+        follow(line_weight, was.line_weight, now.line_weight);
+        follow(text_at, was.text_at, now.text_at);
+        follow(text_mask, was.text_mask, now.text_mask);
         follow(trailing_zeros, was.trailing_zeros, now.trailing_zeros);
         follow(leading_zero, was.leading_zero, now.leading_zero);
         follow(alt_units, was.alt_units, now.alt_units);

@@ -916,7 +916,14 @@ fn copies_follow_a_radius_or_a_scale_as_it_is_dragged() {
     ed.doc.begin();
     assert!(ed.drag_radius(k, 5.0));
     assert_eq!(radius(&ed, copy), 5.0);
-    assert!(ed.scale_geometry(&[k], &[c].into(), v(0.0, 0.0), DVec2::splat(2.0), false));
+    assert!(ed.scale_geometry(
+        &[k],
+        &[c].into(),
+        v(0.0, 0.0),
+        DVec2::splat(2.0),
+        false,
+        &[]
+    ));
     assert_eq!(radius(&ed, copy), 10.0);
 }
 

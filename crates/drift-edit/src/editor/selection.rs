@@ -72,6 +72,7 @@ impl Editor {
         }
         // (Before the picks are taken.)
         let arrays = self.selected_arrays();
+        self.settle_open_array();
         self.doc.begin();
         self.leave_out_picked();
         for id in std::mem::take(&mut self.selected_texts) {

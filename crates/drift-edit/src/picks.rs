@@ -244,7 +244,7 @@ impl Editor {
                 BoxUnit::Offset(x)
             } else if let Some(a) = self.array_of(id) {
                 let place = || self.array_place(CopyPart::Entity(id)).map(|(_, k)| k);
-                BoxUnit::Array(a, (self.open_array() == Some(a)).then(place).flatten())
+                BoxUnit::Array(a, (self.opened_array() == Some(a)).then(place).flatten())
             } else {
                 match groups.get(&id) {
                     Some(g) if self.open_group != Some(*g) => BoxUnit::Group(*g),

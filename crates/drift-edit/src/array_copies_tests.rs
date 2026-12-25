@@ -122,6 +122,7 @@ fn deleted_copies_are_left_out_and_come_back() {
     assert!(near(&starts(&ed, id), &at(&[1.0, 3.0, 4.0])));
     assert_eq!(ed.doc.fills().count(), 4);
     assert!(ed.selection.is_empty());
+    assert_eq!(ed.open_array(), Some(id));
     assert!(up_to_date(&ed));
     // Fewer, then more: the place stays empty.
     for n in [2.0, 5.0] {
@@ -304,6 +305,20 @@ fn a_handle_keeps_the_rows_direction() {
         ed.undo();
         ed.undo();
     }
+    // One that runs backwards, by a spacing below 0: the way its copies go.
+    let mut layout = row(4.0, -40.0);
+    if let ArrayLayout::Linear { direction, .. } = &mut layout {
+        *direction = 30.0.into();
+    }
+    let id = array(&mut ed, &ids, layout);
+    let along = DVec2::from_angle(f64::to_radians(210.0));
+    let mut tool = on_canvas(&mut ed, id, CanvasSet::Spacing, true);
+    let to = v(5.0, 5.0) + along * 55.0 + along.perp() * 0.4;
+    tool.handle(Input::DragEnd(pointer(to), Modifiers::default()), &mut ed);
+    let ArrayLayout::Linear { direction, .. } = &ed.doc.array(id).unwrap().layout else {
+        panic!()
+    };
+    assert!((direction.value.rem_euclid(360.0) - 210.0).abs() < 1e-6);
 }
 
 /// Scaled whole, an array scales its spacing, and a ring where its center is; its source
@@ -318,8 +333,9 @@ fn an_array_scales_whole() {
         .into_iter()
         .collect();
     let scale = |ed: &mut Editor, by: DVec2| {
+        let arrays = ed.arrays_moving(&ids, &[]);
         ed.doc.begin();
-        assert!(ed.scale_geometry(&ids, &points, v(0.0, 0.0), by, false));
+        assert!(ed.scale_geometry(&ids, &points, v(0.0, 0.0), by, false, &arrays));
         assert!(ed.commit("Scale"));
     };
     let id = array(&mut ed, &ids, row(3.0, 40.0));
@@ -451,4 +467,247 @@ fn copies_come_and_go_among_other_edits() {
             ed.undo();
         }
     }
+}
+
+fn shift() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Default::default()
+    }
+}
+
+/// The array is open no more once something else is picked, by any means, and Esc and Delete
+/// are for that.
+#[test]
+fn picks_elsewhere_close_the_array() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(5.0, 50.0));
+    let (k, _) = hole(&mut ed, v(0.0, 90.0));
+    let text = ed.add_text(drift_core::SketchText::new("Here", v(100.0, 90.0), 8.0));
+    let mut tool = ToolKind::Select.create();
+    let boxed = |ed: &mut Editor, tool: &mut Box<dyn Tool>, a: DVec2, b: DVec2| {
+        tool.handle(Input::DragStart(pointer(a), Modifiers::default()), ed);
+        tool.handle(Input::Drag(pointer(b)), ed);
+        tool.handle(Input::DragEnd(pointer(b), Modifiers::default()), ed);
+    };
+    // A text.
+    ed.open_array_at(id, 2);
+    click(&mut ed, &mut tool, v(103.0, 93.0), Modifiers::default());
+    assert_eq!(ed.selected_texts, [text].into());
+    assert_eq!(ed.open_array(), None);
+    assert!(tool.cancel(&mut ed));
+    assert!(ed.selection.is_empty() && ed.selected_texts.is_empty());
+    assert_eq!(ed.open_array(), None);
+    // A line's midpoint, a box round something else, a box round nothing.
+    ed.open_array_at(id, 2);
+    click(&mut ed, &mut tool, v(5.0, 0.0), Modifiers::default());
+    assert!(!ed.selected_midpoints.is_empty());
+    assert_eq!(ed.open_array(), None);
+    ed.open_array_at(id, 2);
+    boxed(&mut ed, &mut tool, v(-20.0, 70.0), v(20.0, 110.0));
+    assert!(ed.selection.contains(&k));
+    assert_eq!(ed.open_array(), None);
+    ed.open_array_at(id, 2);
+    boxed(&mut ed, &mut tool, v(-20.0, 170.0), v(20.0, 210.0));
+    assert_eq!(ed.open_array(), None);
+    // With a copy among them it stays open, by the copy.
+    ed.open_array_at(id, 2);
+    boxed(&mut ed, &mut tool, v(20.0, 200.0), v(80.0, -20.0));
+    assert_eq!(picked(&ed), [1]);
+    ed.open_array_at(id, 2);
+    click(&mut ed, &mut tool, v(103.0, 93.0), shift());
+    assert_eq!((picked(&ed), ed.selected_texts.len()), (vec![2], 1));
+    // Another array made meanwhile is the one picked.
+    ed.open_array_at(id, 2);
+    let other = array(&mut ed, &[k], row(3.0, 50.0));
+    assert_eq!(ed.array_handles().map(|(x, _)| x), Some(other));
+}
+
+/// Shift-click on another array picks it beside the open one's copy; Delete does what each
+/// pick says.
+#[test]
+fn another_array_is_picked_beside_an_open_ones_copy() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let (k, _) = hole(&mut ed, v(0.0, 90.0));
+    let other = array(&mut ed, &[k], row(4.0, 50.0));
+    let id = array(&mut ed, &ids, row(5.0, 50.0));
+    ed.open_array_at(id, 3);
+    let mut tool = ToolKind::Select.create();
+    let on = ed.doc.array(other).unwrap().made.curves[&(1, k)];
+    let Some(drift_core::Shape::Circle { center, radius }) = ed.doc.shape(on) else {
+        panic!()
+    };
+    let at = center + v(0.0, radius);
+    click(&mut ed, &mut tool, at, shift());
+    assert_eq!(picked(&ed), [3]);
+    assert_eq!(ed.selected_arrays(), [other].into());
+    one_step(&mut ed, |ed| ed.delete_selection());
+    assert!(ed.doc.array(other).is_none());
+    assert_eq!(starts(&ed, id).len(), 3);
+}
+
+/// In the open array a double-click on another copy, inside its fill too, picks that copy;
+/// a Ctrl-click lets a boxed copy go with its fill.
+#[test]
+fn a_double_click_in_the_open_array_picks_the_copy() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.add_fill_at(v(5.0, 5.0)).unwrap();
+    let id = array(&mut ed, &ids, row(5.0, 50.0));
+    let mut tool = ToolKind::Select.create();
+    double_click(&mut ed, &mut tool, v(55.0, 5.0));
+    double_click(&mut ed, &mut tool, v(105.0, 5.0));
+    assert_eq!((ed.open_array(), picked(&ed)), (Some(id), vec![2]));
+    let (a, b) = (v(162.0, -5.0), v(45.0, 15.0));
+    tool.handle(Input::DragStart(pointer(a), Modifiers::default()), &mut ed);
+    tool.handle(Input::Drag(pointer(b)), &mut ed);
+    tool.handle(Input::DragEnd(pointer(b), Modifiers::default()), &mut ed);
+    assert_eq!(picked(&ed), [1, 2, 3]);
+    let ctrl = Modifiers {
+        command: true,
+        ..Default::default()
+    };
+    click(&mut ed, &mut tool, v(103.0, 0.0), ctrl);
+    assert_eq!(picked(&ed), [1, 3]);
+    ed.delete_selection();
+    assert_eq!(ed.out.notice, None);
+    assert_eq!(starts(&ed, id).len(), 2);
+}
+
+/// What is drawn in an empty place is picked by a click there, not the place filled.
+#[test]
+fn a_mark_gives_way_to_what_is_drawn_there() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(4.0, 50.0));
+    ed.leave_out(id, &places(&[2])).unwrap();
+    ed.doc.begin();
+    let (a, b) = (v(80.0, 5.0), v(140.0, 5.0));
+    let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    ed.selection = ed.array_pick_set(id);
+    let mut tool = ToolKind::Select.create();
+    click(&mut ed, &mut tool, v(105.0, 5.0), Modifiers::default());
+    assert_eq!(ed.selection, [line].into());
+    assert_eq!(starts(&ed, id).len(), 2);
+}
+
+/// A slider swept down and back leaves everything as it was: the copies, what is on them, and
+/// what is picked.
+#[test]
+fn a_slider_swept_down_and_up_loses_nothing() {
+    let mut ed = Editor::default();
+    let n = ed.add_variable("N", "5", Kind::Number).unwrap();
+    let ids = square(&mut ed);
+    let mut layout = row(5.0, 50.0);
+    if let ArrayLayout::Linear {
+        sizing: Sizing::Spacing { count, .. },
+        ..
+    } = &mut layout
+    {
+        *count = ed.array_amount("N", Kind::Number).unwrap();
+    }
+    let id = array(&mut ed, &ids, layout);
+    // A line from the last copy's corner, and everything grouped.
+    let corner = *(ed.doc.array(id).unwrap().made.points.iter())
+        .find(|((k, _), _)| *k == 4)
+        .unwrap()
+        .1;
+    ed.doc.begin();
+    let far = ed.doc.add_point(v(400.0, 90.0));
+    ed.doc.add_line(corner, far).unwrap();
+    ed.commit("Line");
+    ed.selection.extend(&ids);
+    ed.make_group();
+    ed.selection = ed.array_pick_set(id);
+    let (before, picks) = (ed.doc.clone(), ed.selection.clone());
+    for to in [4.0, 1.0, 0.0, 2.0, 7.0, 5.0] {
+        // (None at all can't be made: refused, and the last value stays.)
+        assert_eq!(ed.scrub_variable(n, to), to > 0.0);
+    }
+    ed.end_scrub();
+    assert!(ed.doc == before);
+    assert_eq!(ed.selection, picks);
+    // Let go at another count, the array is still picked whole.
+    ed.scrub_variable(n, 7.0);
+    ed.end_scrub();
+    assert_eq!(ed.selected_arrays(), [id].into());
+    assert_eq!(starts(&ed, id).len(), 6);
+    assert!(up_to_date(&ed));
+}
+
+/// Exploding a block that isn't in the open array leaves the array as it is; exploding every
+/// copy, the array goes.
+#[test]
+fn explode_detaches_only_what_it_explodes() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(4.0, 50.0));
+    let (k, _) = hole(&mut ed, v(0.0, 90.0));
+    ed.selection = [k].into();
+    let block = ed.make_block("Hole").unwrap();
+    ed.open_array_at(id, 2);
+    ed.selected_instances = [block].into();
+    ed.explode_selected();
+    assert!(ed.doc.array(id).unwrap().skip.is_empty());
+    let source = ed
+        .doc
+        .array(id)
+        .map(|a| a.source.iter().copied().collect::<BTreeSet<_>>())
+        .unwrap();
+    assert_eq!(source.len(), 4);
+    let (k, _) = hole(&mut ed, v(0.0, 190.0));
+    ed.selection = [k].into();
+    let block = ed.make_block("Other").unwrap();
+    let draft = ed.array_draft(&[], &[block], row(4.0, 50.0), ArrayBase::default());
+    let of_blocks = ed.make_array(draft).unwrap();
+    ed.open_array_at(of_blocks, 1);
+    ed.selected_instances = (ed.doc.array(of_blocks).unwrap().made.blocks.values())
+        .copied()
+        .collect();
+    ed.explode_selected();
+    assert!(ed.doc.array(of_blocks).is_none());
+    assert_eq!(ed.doc.instances().count(), 1);
+}
+
+/// Scaled whole with an offset in the source, the spacing scales; a row of upright lines stretched from its side keeps its source on that side.
+#[test]
+fn arrays_scale_by_their_handles() {
+    let scale = |ed: &mut Editor, handle: (i8, i8), by: DVec2| {
+        let frame = ed.transform_box().expect("a box");
+        let points = ed.doc.defining_points(frame.ids.iter().copied());
+        let anchor = frame.anchor(handle.0, handle.1, false);
+        let arrays = ed.arrays_moving(&frame.ids, &[]);
+        ed.doc.begin();
+        assert!(ed.scale_geometry(&frame.ids, &points, anchor, by, false, &arrays));
+        assert!(ed.commit("Scale"));
+    };
+    // An upright line, the row's left side taken out by half.
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let (a, b) = (
+        ed.doc.add_point(v(0.0, 0.0)),
+        ed.doc.add_point(v(0.0, 40.0)),
+    );
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    let id = array(&mut ed, &[line], row(3.0, 50.0));
+    ed.selection.insert(line);
+    scale(&mut ed, (-1, 0), v(1.5, 1.0));
+    assert!((ed.doc.point(a).unwrap().x + 50.0).abs() < 1e-6);
+    assert!((spacing(&ed, id) - 75.0).abs() < 1e-6);
+    // With an offset, which keeps its distance.
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let x = ed.offset(ids[0], 2.0, v(5.0, 5.0)).unwrap();
+    let mut source = ids.clone();
+    source.extend(ed.offset_curves(x));
+    let id = array(&mut ed, &source, row(3.0, 40.0));
+    ed.selection.extend(&source);
+    scale(&mut ed, (1, 1), v(2.0, 2.0));
+    assert!((spacing(&ed, id) - 80.0).abs() < 1e-6);
+    assert!(up_to_date(&ed));
 }

@@ -1360,6 +1360,7 @@ impl Tool for SelectTool {
     fn handle(&mut self, input: Input, ed: &mut Editor) {
         self.lasso_mode = ed.prefs.select_lasso;
         self.forget_rest();
+        ed.settle_open_array();
         self.handle_select(input, ed);
         self.note_rest(ed);
     }
@@ -1372,6 +1373,7 @@ impl Tool for SelectTool {
 
     fn cancel(&mut self, ed: &mut Editor) -> bool {
         ed.pick_cycle.reset();
+        ed.settle_open_array();
         if self.cancel_grab(ed) || self.cancel_spin(ed) || self.cancel_sizing(ed) {
             return true;
         }
@@ -2241,8 +2243,13 @@ fn pick_shape(ed: &mut Editor, fill: drift_core::FillId, outline: Vec<EntityId>)
 /// A click with no move under way.
 fn click(ed: &mut Editor, p: &Pointer, mods: Modifiers) {
     // The mark of an array's empty place: its copy is put back.
+    // (Something drawn there is picked first.)
     if is_plain(mods)
         && let Some((id, place)) = ed.marked_place_at(p.raw, p.tolerance)
+        && !matches!(
+            target_at(ed, p, Purpose::Click),
+            Some(Pick::Geometry(_) | Pick::Copy(_) | Pick::Text(_))
+        )
     {
         if let Err(e) = ed.put_copies_back(id, &[place].into()) {
             ed.out.notice = Some(e.to_string());
@@ -2358,14 +2365,15 @@ fn drag_scale(
     if wanted != *applied {
         ed.doc.rollback();
         ed.doc.begin();
-        if ed.scale_geometry(&frame.ids, points, anchor, scale, dims) {
+        let arrays = ed.arrays_moving(&frame.ids, &[]);
+        if ed.scale_geometry(&frame.ids, points, anchor, scale, dims, &arrays) {
             *applied = wanted;
         } else {
             // Impossible: stay at the last scale that worked.
             ed.doc.rollback();
             ed.doc.begin();
             if let Some((a, s, d)) = *applied {
-                ed.scale_geometry(&frame.ids, points, a, s, d);
+                ed.scale_geometry(&frame.ids, points, a, s, d, &arrays);
             }
         }
         ed.region_motion =
@@ -2553,6 +2561,9 @@ fn area_pick(
             ed.selected_texts.extend(texts);
         }
     }
+    if !any && mode == BoxMode::Replace {
+        ed.open_array = None;
+    }
     if !any && !filter.is_all() {
         filtered_out_box(ed, area, crossing);
     }
@@ -2577,14 +2588,16 @@ pub(super) fn end_scale(
     // Applied again in one step from the original geometry.
     ed.doc.rollback();
     if let Some((anchor, scale, dims)) = applied.filter(|(_, s, _)| *s != DVec2::ONE) {
+        let was = ed.bounds_of(&frame.ids);
         ed.doc.begin();
-        if ed.scale_geometry(&frame.ids, points, anchor, scale, dims) {
+        let arrays = ed.arrays_moving(&frame.ids, &[]);
+        if ed.scale_geometry(&frame.ids, points, anchor, scale, dims, &arrays) {
             if let Some(seed) = &mut ed.selected_region {
                 *seed = anchor + (*seed - anchor) * scale;
             }
             // Dimensions held it all at its size: say so, and how to scale
             // them with it, rather than seem to do nothing.
-            if !dims && scale_held(ed, frame, scale) {
+            if !dims && scale_held(ed, frame, was, scale) {
                 ed.doc.rollback();
                 ed.out.notice = Some(
                     "Its size is held by a dimension: hold Alt while you scale \
@@ -2604,9 +2617,16 @@ pub(super) fn end_scale(
 
 /// Whether what `frame` is around is still the size it was, along every axis `scale`
 /// changes.
-fn scale_held(ed: &Editor, frame: &crate::transform::TransformBox, scale: DVec2) -> bool {
+fn scale_held(
+    ed: &Editor,
+    frame: &crate::transform::TransformBox,
+    was: Option<Bounds>,
+    scale: DVec2,
+) -> bool {
+    // (Of the same curves both times: the frame may be round an array's copies too.)
+    let was = was.unwrap_or(frame.bounds);
     ed.bounds_of(&frame.ids).is_some_and(|after| {
-        let (was, now) = (frame.bounds.max - frame.bounds.min, after.max - after.min);
+        let (was, now) = (was.max - was.min, after.max - after.min);
         let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.max(1.0);
         (scale.x == 1.0 || same(was.x, now.x)) && (scale.y == 1.0 || same(was.y, now.y))
     })
@@ -2987,8 +3007,9 @@ fn double_click(ed: &mut Editor, p: &Pointer) {
         Some(Pick::Fill(f)) => Some(CopyPart::Fill(f)),
         _ => None,
     };
+    // (Or into a block copy, once in.)
     if let Some((id, place)) = part.and_then(|part| ed.array_place(part))
-        && ed.open_array() != Some(id)
+        && !(ed.opened_array() == Some(id) && matches!(part, Some(CopyPart::Block(_))))
     {
         ed.open_array_at(id, place);
         return;

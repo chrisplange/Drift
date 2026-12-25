@@ -13,7 +13,7 @@ use drift_core::tolerance;
 use drift_core::{Bounds, Constraint, DVec2, EntityId, EntityKind};
 use drift_solver::Param;
 
-use crate::arrays::ArrayMotion;
+use crate::arrays::{ArrayMotion, MovingArray};
 use crate::editor::Editor;
 
 /// The smallest a scale may shrink to along an axis (no flipping through zero).
@@ -309,6 +309,9 @@ impl Editor {
     /// the stretch runs along it (angles are left alone). Returns false if the solve
     /// conflicts.
     ///
+    /// The arrays `arrays` scale whole ([`arrays_moving`](Self::arrays_moving), taken before
+    /// the transaction).
+    ///
     /// Circles stay circles: they scale with a scale that keeps the shape, keep their size
     /// when stretched along one axis, and otherwise take the mean of the two factors.
     pub fn scale_geometry(
@@ -318,9 +321,9 @@ impl Editor {
         anchor: DVec2,
         scale: DVec2,
         dimensions: bool,
+        arrays: &[MovingArray],
     ) -> bool {
         let to = |p: DVec2| anchor + (p - anchor) * scale;
-        let arrays = self.arrays_moving(ids, &[]);
         // The box of what scales: the curves, and standalone points scaled with them (not
         // a curve's own points, such as an arc's centre).
         let own = self.doc.defining_points(ids.iter().copied());
@@ -338,6 +341,10 @@ impl Editor {
             }
             (!b.is_empty()).then_some(b)
         };
+        let sized = extent(self).map_or(DVec2::ONE, |b| {
+            let along = |d: f64| f64::from(d > tolerance::NONE);
+            DVec2::new(along(b.max.x - b.min.x), along(b.max.y - b.min.y))
+        });
         // Where the anchor is in the box, along each axis (0 at its low side, 1 at its high).
         let fraction = extent(self).map(|b| {
             let size = b.max - b.min;
@@ -411,7 +418,9 @@ impl Editor {
         // it, and the rest is where the scale put it.
         let part_locked = locked.iter().any(|(id, _)| points.contains(id));
         if !part_locked && let (Some(fraction), Some(after)) = (fraction, extent(self)) {
-            let shift = anchor - (after.min + (after.max - after.min) * fraction);
+            let mut shift = anchor - (after.min + (after.max - after.min) * fraction);
+            // (With no size along an axis, the anchor has no place in it there.)
+            shift *= sized;
             if shift.length() > tolerance::same(anchor.abs().max_element()) {
                 self.doc.translate(points.iter().copied(), shift);
                 self.put_back(&locked);
@@ -422,7 +431,7 @@ impl Editor {
         self.index.update_moved(&self.doc, scope.iter().copied());
         if ok {
             self.place_arrays(
-                &arrays,
+                arrays,
                 ArrayMotion::Scale {
                     anchor,
                     scale,
@@ -625,7 +634,7 @@ mod tests {
 
         // Doubled from the bottom-left corner: the width holds, the height doubles.
         ed.doc.begin();
-        assert!(ed.scale_geometry(&b.ids, &points, v(0.0, 0.0), v(2.0, 2.0), false));
+        assert!(ed.scale_geometry(&b.ids, &points, v(0.0, 0.0), v(2.0, 2.0), false, &[]));
         ed.commit("Scale");
         let size = ed.doc.point(c[2]).unwrap() - ed.doc.point(c[0]).unwrap();
         assert!(
@@ -641,7 +650,7 @@ mod tests {
 
         // With the dimensions scaled too, it all doubles, and so does the 10.
         ed.doc.begin();
-        assert!(ed.scale_geometry(&b.ids, &points, v(0.0, 0.0), v(2.0, 2.0), true));
+        assert!(ed.scale_geometry(&b.ids, &points, v(0.0, 0.0), v(2.0, 2.0), true, &[]));
         ed.commit("Scale");
         let size = ed.doc.point(c[2]).unwrap() - ed.doc.point(c[0]).unwrap();
         assert!((size - v(20.0, 12.0)).length() < 1e-6, "{size:?}");
@@ -653,7 +662,7 @@ mod tests {
         ed.doc.remove_constraint(width);
         ed.commit("No width");
         ed.doc.begin();
-        assert!(ed.scale_geometry(&b.ids, &points, v(0.0, 0.0), v(1.5, 1.0), false));
+        assert!(ed.scale_geometry(&b.ids, &points, v(0.0, 0.0), v(1.5, 1.0), false, &[]));
         ed.commit("Stretch");
         let size = ed.doc.point(c[2]).unwrap() - ed.doc.point(c[0]).unwrap();
         assert!((size - v(15.0, 6.0)).length() < 1e-6, "{size:?}");
@@ -674,7 +683,7 @@ mod tests {
         assert_eq!(b.bounds.min, v(-2.0, -2.0));
         let points = ed.doc.defining_points(b.ids.iter().copied());
         ed.doc.begin();
-        assert!(ed.scale_geometry(&b.ids, &points, v(-2.0, -2.0), v(3.0, 3.0), false));
+        assert!(ed.scale_geometry(&b.ids, &points, v(-2.0, -2.0), v(3.0, 3.0), false, &[]));
         ed.commit("Scale");
         assert_eq!(drift_solver::radius_of(&ed.doc, circle), Some(6.0));
         assert!(ed.doc.point(o).unwrap().distance(v(4.0, 4.0)) < 1e-9);

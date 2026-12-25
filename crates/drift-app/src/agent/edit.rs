@@ -181,8 +181,9 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
                 None => ed.bounds_of(&ids).ok_or("nothing to scale")?.center(),
             };
             let points = ed.doc.defining_points(ids.iter().copied());
+            let arrays = arrays_among(ed, &ids);
             ed.doc.begin();
-            if !ed.scale_geometry(&ids, &points, about, factor, true) {
+            if !ed.scale_geometry(&ids, &points, about, factor, true, &arrays) {
                 ed.doc.rollback();
                 ed.sync();
                 return Err("its constraints don't allow that size".into());

@@ -68,10 +68,13 @@ impl ArrayTool {
         if self.picking_base {
             self.to = None;
         } else {
-            let own = match &on.array.layout {
-                ArrayLayout::Linear { direction, .. } if on.id.is_some() => Some(direction.value),
-                _ => None,
-            };
+            // (The way its copies go: backwards, by a spacing below 0, isn't its direction.)
+            let own = on
+                .id
+                .and_then(|_| match ed.array_steps(&on.array).ok()?.step {
+                    drift_core::Step::Move(d) => Some(d.to_angle().to_degrees()),
+                    drift_core::Step::Turn { .. } => None,
+                });
             let to = Self::target(p, self.from, own, on.set == CanvasSet::Center);
             on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
             self.to = Some(to);

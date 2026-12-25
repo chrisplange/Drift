@@ -270,7 +270,14 @@ fn rotated_and_scaled_outlines_keep_their_fills_through_later_edits() {
         let points = with_points(&ed, &sides);
         ed.doc.begin();
         if scale {
-            assert!(ed.scale_geometry(&sides, &points, v(40.0, 20.0), DVec2::splat(0.5), false));
+            assert!(ed.scale_geometry(
+                &sides,
+                &points,
+                v(40.0, 20.0),
+                DVec2::splat(0.5),
+                false,
+                &[]
+            ));
         } else {
             let (ok, _) = ed.rotate_geometry(&sides, &points, v(100.0, 0.0), 37.0);
             assert!(ok);

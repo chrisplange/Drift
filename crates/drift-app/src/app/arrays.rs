@@ -741,7 +741,13 @@ impl DriftApp {
             .pointer
             .and_then(|p| self.drawing.editor.array_handle_at(p.raw, p.tolerance))
             .map(|(_, set)| set);
-        for (at, set) in handles {
+        // (A handle at an empty place is still dragged from its mark.)
+        let marks = self.drawing.editor.marked_places().map(|(_, p)| p);
+        let marked = |at: &drift_core::DVec2| {
+            let mut places = marks.iter().flatten();
+            places.any(|(_, p)| p.distance(*at) <= 1e-9 * at.abs().max_element().max(1.0))
+        };
+        for (at, set) in handles.into_iter().filter(|(at, _)| !marked(at)) {
             let c = map.to_screen(at);
             let r = if lit == Some(set) { 6.0 } else { 4.5 };
             let stroke = egui::Stroke::new(if lit == Some(set) { 2.0 } else { 1.5 }, colors.window);

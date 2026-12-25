@@ -31,9 +31,39 @@ fn at_place(
 }
 
 impl Editor {
-    /// The array open for its copies to be picked one by one.
+    /// The array open for its copies to be picked one by one: until something is picked and
+    /// none of it is in the array, however it was picked.
     pub fn open_array(&self) -> Option<ArrayId> {
+        let id = self.open_array?;
+        let made = &self.doc.array(id)?.made;
+        let picked =
+            |c: &EntityId| self.selection.contains(c) || self.selected_midpoints.contains(c);
+        let inside = made.entities().any(|c| picked(&c))
+            || made
+                .blocks
+                .values()
+                .any(|i| self.selected_instances.contains(i))
+            || made.fills.values().any(|f| self.selected_fills.contains(f));
+        let nothing = self.selection.is_empty()
+            && self.selected_midpoints.is_empty()
+            && self.selected_instances.is_empty()
+            && self.selected_fills.is_empty()
+            && self.selected_region.is_none()
+            && !self.picks_annotations();
+        (inside || nothing).then_some(id)
+    }
+
+    /// The open array while an input picks: as it was when the input began, whatever has been
+    /// picked or let go since ([`settle_open_array`](Self::settle_open_array)).
+    pub(crate) fn opened_array(&self) -> Option<ArrayId> {
         self.open_array.filter(|id| self.doc.array(*id).is_some())
+    }
+
+    /// Forget the open array once it is open no more, before the picks change again.
+    pub(crate) fn settle_open_array(&mut self) {
+        if self.open_array.is_some() && self.open_array().is_none() {
+            self.open_array = None;
+        }
     }
 
     /// Open array `id` with the copy at `place` picked.
@@ -64,6 +94,10 @@ impl Editor {
         self.selected_instances = blocks;
         self.selected_fills.clear();
         self.selected_region = None;
+        self.selected_midpoints.clear();
+        self.selected_texts.clear();
+        self.selected_annotation = None;
+        self.annotation_picks.clear();
         self.set_active(None);
     }
 
@@ -94,21 +128,25 @@ impl Editor {
     }
 
     /// Click on `part` of an array's copy: the array is picked, or in the open one the copy.
-    /// `add` keeps the other picks; `toggle` lets it go if it was picked. Another array, or
-    /// what is no copy, closes the open one.
+    /// `add` keeps the other picks, and an array open beside this one; `toggle` lets it go if
+    /// it was picked.
     pub(crate) fn click_copy(&mut self, part: CopyPart, add: bool, toggle: bool) -> bool {
         let Some((id, place)) = self.array_place(part) else {
             return false;
         };
-        if self.open_array() != Some(id) {
+        if !add && !toggle && self.opened_array() != Some(id) {
             self.open_array = None;
         }
-        let only = self.open_array().map(|_| place);
+        let only = (self.opened_array() == Some(id)).then_some(place);
         let Some(a) = self.doc.array(id) else {
             return false;
         };
         let (curves, blocks) = at_place(&a.made, only);
         let (curves, blocks): (BTreeSet<_>, BTreeSet<_>) = (curves.collect(), blocks.collect());
+        let fills: Vec<FillId> = (a.made.fills.iter())
+            .filter(|((k, _), _)| only.is_none_or(|p| p == *k))
+            .map(|(_, f)| *f)
+            .collect();
         if !add && !toggle {
             self.pick_copies(id, only);
         } else if toggle
@@ -117,6 +155,8 @@ impl Editor {
         {
             self.selection.retain(|c| !curves.contains(c));
             self.selected_instances.retain(|i| !blocks.contains(i));
+            // (A box may have picked its fill too.)
+            self.selected_fills.retain(|f| !fills.contains(f));
         } else {
             self.selection.extend(&curves);
             self.selected_instances.extend(blocks);
@@ -145,7 +185,7 @@ impl Editor {
                 continue;
             };
             let made = &a.made;
-            let places: Option<BTreeSet<u32>> = (self.open_array() == Some(id)).then(|| {
+            let places: Option<BTreeSet<u32>> = (self.opened_array() == Some(id)).then(|| {
                 let of = |(k, _): &(u32, EntityId)| *k;
                 (made.curves.iter().chain(&made.points))
                     .filter(|(_, c)| curves.contains(c))

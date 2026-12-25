@@ -172,6 +172,14 @@ pub(crate) type BlockAreas = (
     std::rc::Rc<crate::blocks::ItemAreas>,
 );
 
+/// A variable's slider being dragged.
+struct Scrub {
+    id: VariableId,
+    /// What was picked when it began: copies that come and go with the slider stay picked.
+    curves: BTreeSet<EntityId>,
+    blocks: BTreeSet<drift_core::InstanceId>,
+}
+
 #[derive(Default)]
 pub struct Editor {
     pub doc: Document,
@@ -289,7 +297,7 @@ pub struct Editor {
     /// isn't free, so not every frame).
     active_option: std::cell::Cell<Option<(u64, Option<VariantId>)>>,
     /// A variable being scrubbed with a slider: its expression before the scrub started.
-    scrubbing: Option<(VariableId, String)>,
+    scrubbing: Option<Scrub>,
     /// Closed regions of the solid curves, and what they were found from.
     pub(crate) regions: Option<(RegionsKey, Regions)>,
     /// The picked region as a move found it (see [`region`](Editor::region)).
@@ -655,6 +663,8 @@ impl Editor {
             self.reach = None;
         }
         self.drop_stale_seg();
+        // (Once what is gone is picked no more.)
+        self.settle_open_array();
     }
 
     /// Whether `id` stays picked (as of the last [`sync`](Self::sync)).

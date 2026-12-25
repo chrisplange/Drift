@@ -285,7 +285,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
   - The exported library has one file for each parametric family, its sizes as types; the plain blocks (doors, windows, kitchen, bath, laundry) are one file for each size.
 - Arrays, limits (#874):
   - An array of walls, of texts or notes, of another array's copies, or made while a block is edited is plain copies, and Drift says so. So are arrays made over the AI link and by Drift script, and arrays from drawings made before.
-  - Copies are placed after the solve: a relation or dimension, driving or reference, can't be put on one (Detach first), and a copy can't be edited or left out alone.
+  - Copies are placed after the solve: a relation or dimension, driving or reference, can't be put on one (Detach first), and a copy can't be edited alone.
   - Combine, Make block, and Walls from lines or curves leave an array's source and copies alone: Detach first. Copies are drawn with their source: Arrange moves them together.
   - An array copied, pasted or mirrored gives plain copies. There is no second direction, and no array along a path.
 - Parametric blocks, limits (#607):

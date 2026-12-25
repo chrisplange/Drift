@@ -112,13 +112,22 @@ impl Editor {
     /// source or copies of are detached, so the other copies stay, and it is said. One copy of
     /// the open array is detached by itself.
     pub(crate) fn let_go_of_arrays(&mut self, copies: &[InstanceId]) {
-        if let Some((id, places)) = self.picked_copies()
+        if let Some((id, picked)) = self.picked_copies()
             && let Some(a) = self.doc.array(id)
-            && !a.blocks.iter().any(|i| copies.contains(i))
-            && (a.made.blocks.iter()).all(|((k, _), i)| places.contains(k) || !copies.contains(i))
         {
-            self.let_go_of_copies(id, &places);
-            self.open_array = None;
+            let at: BTreeSet<u32> = (a.made.blocks.iter())
+                .filter(|(_, i)| copies.contains(i))
+                .map(|((k, _), _)| *k)
+                .collect();
+            let source = a.blocks.iter().any(|i| copies.contains(i));
+            // (With none left, it is the array that goes, below.)
+            let all = (a.made.curves.keys().map(|(k, _)| k))
+                .chain(a.made.blocks.keys().map(|(k, _)| k))
+                .all(|k| at.contains(k));
+            if !at.is_empty() && !all && !source && at.is_subset(&picked) {
+                self.let_go_of_copies(id, &at);
+                self.open_array = None;
+            }
         }
         let mut left = false;
         let mut arrays: Vec<ArrayId> = Vec::new();
@@ -472,13 +481,16 @@ impl Editor {
         went
     }
 
-    /// Whether the source of `was` is where `to` takes it.
-    fn array_landed(&self, was: &MovingArray, to: impl Fn(DVec2) -> DVec2) -> bool {
+    /// Whether the source of `was` is where `to` takes it. (`offsets`: an offset's pieces
+    /// too, which keep their distance when what they are of is scaled.)
+    fn array_landed(&self, was: &MovingArray, offsets: bool, to: impl Fn(DVec2) -> DVec2) -> bool {
         let near = |now: Option<DVec2>, at: DVec2| {
             let at = to(at);
             now.is_some_and(|p| p.distance(at) <= 1e-6 * at.abs().max_element().max(1.0))
         };
-        (was.points.iter()).all(|(p, at)| near(self.doc.point(*p).ok(), *at))
+        (was.points.iter())
+            .filter(|(p, _)| offsets || self.offset_of(*p).is_none())
+            .all(|(p, at)| near(self.doc.point(*p).ok(), *at))
             && (was.blocks.iter()).all(|(i, at)| near(self.doc.instance(*i).map(|i| i.at), *at))
     }
 
@@ -513,12 +525,12 @@ impl Editor {
                 ArrayMotion::Turn { pivot, degrees } => {
                     let rotor = drift_core::blocks::exact_rotor(degrees);
                     let turn = move |p: DVec2| pivot + rotor.rotate(p - pivot);
-                    self.array_landed(was, turn)
+                    self.array_landed(was, true, turn)
                         .then(|| Box::new(turn) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
                 ArrayMotion::Scale { anchor, scale, .. } => {
                     let to = move |p: DVec2| anchor + (p - anchor) * scale;
-                    self.array_landed(was, to)
+                    self.array_landed(was, false, to)
                         .then(|| Box::new(to) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
             };
@@ -751,6 +763,7 @@ impl Editor {
                 self.out.notice.take().unwrap_or_default(),
             ));
         }
+        self.open_array = None;
         self.selection = self.array_pick_set(id);
         self.selected_instances = self
             .doc

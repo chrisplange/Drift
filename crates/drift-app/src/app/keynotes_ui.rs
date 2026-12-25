@@ -781,7 +781,7 @@ impl DriftApp {
 
 /// How wide a row's text is: what its other fields leave.
 fn text_width(ui: &egui::Ui) -> f32 {
-    let gaps = 5.0 * ui.spacing().item_spacing.x + 30.0;
+    let gaps = 5.0 * ui.spacing().item_spacing.x;
     WIDTH - KEY - GROUP - USES - DELETE - gaps
 }
 

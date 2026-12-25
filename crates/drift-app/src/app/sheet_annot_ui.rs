@@ -1028,7 +1028,12 @@ impl DriftApp {
         layouts: &[SheetLayout],
         dark: bool,
     ) {
-        let colors = AnnotationColors::new(dark);
+        // (Behind their text is the paper, as on the page.)
+        let colors = AnnotationColors {
+            text_background: AnnotationColors::paper(self.paper_is_dark(painter.ctx()))
+                .text_background,
+            ..AnnotationColors::new(dark)
+        };
         let picked = self.picked_sheet_annotations();
         let hovered = self
             .drawing

@@ -1150,8 +1150,15 @@ impl DriftApp {
         };
         theme::fade_bottom(ui, output, behind);
         self.dock_view.content.insert(p, output.content_size.y);
-        // Wider than it is shown (scrolled only up and down, the rest is cut off).
-        let over = (output.content_size.x - output.inner_rect.width()).max(0.0);
+        // Wider than it is shown (scrolled only up and down, the rest is cut off). The area
+        // takes in the pane's right margin (see `theme::pane_scroll`), which the Inspector
+        // keeps clear: its ticks and fields would otherwise end against the window's edge.
+        let margin = if p == Panel::Inspector {
+            theme::PANE_MARGIN
+        } else {
+            0.0
+        };
+        let over = (output.content_size.x - (output.inner_rect.width() - margin)).max(0.0);
         self.dock_view.overflow.insert(p, over);
     }
 

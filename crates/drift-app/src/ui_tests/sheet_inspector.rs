@@ -1247,3 +1247,39 @@ fn decimals_are_offered_where_any_picked_one_has_them() {
     };
     assert_eq!(says(&h).as_deref(), Some("Drawing's"));
 }
+
+#[test]
+fn a_narrow_inspector_keeps_its_right_margin() {
+    let Some((mut h, _)) = super::sheet_annotations::on_sheet() else {
+        return;
+    };
+    let at = super::sheet_annotations::on_paper(&h, V(200.0, 175.0));
+    click(&mut h, at);
+    h.run();
+    h.run();
+    // Drag the dock's edge as far right as it goes.
+    let shows = h.get_by_label("Shows").rect();
+    let from = egui::pos2(shows.left() - crate::theme::PANE_MARGIN + 1.0, 400.0);
+    h.hover_at(from);
+    h.run_steps(2);
+    button(&h, from, true);
+    h.run_steps(2);
+    for i in 1..=30 {
+        h.hover_at(from + egui::vec2(12.0 * i as f32, 0.0));
+        h.run_steps(1);
+    }
+    button(&h, from + egui::vec2(360.0, 0.0), false);
+    h.run_steps(6);
+    assert!(h.get_by_label("Shows").rect().left() > shows.left() + 30.0);
+    let edge = h.ctx.content_rect().right() - crate::theme::PANE_MARGIN;
+    for role in [Role::CheckBox, Role::ComboBox, Role::TextInput] {
+        for node in h.query_all(egui_kittest::kittest::by().role(role)) {
+            let r = node.rect();
+            // (The Inspector's: right of where its labels start.)
+            if r.left() > shows.left() {
+                assert!(r.right() <= edge + 0.5, "{role:?} {r:?} past {edge}");
+            }
+        }
+    }
+    save_png("drift_ui_narrow_inspector.png", &mut h);
+}

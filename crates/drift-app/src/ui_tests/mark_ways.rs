@@ -50,6 +50,7 @@ fn near(a: &[DVec2], b: &[DVec2]) -> bool {
 #[test]
 fn a_section_is_jogged_and_its_corners_dragged() {
     let straight = Annotation::Section {
+        set: Default::default(),
         a: V(-50.0, 0.0),
         b: V(50.0, 0.0),
         via: Vec::new(),
@@ -96,6 +97,7 @@ fn a_section_is_jogged_and_its_corners_dragged() {
 #[test]
 fn an_elevation_looks_more_ways_and_makes_a_view_of_each() {
     let one = Annotation::Elevation {
+        set: Default::default(),
         at: V(0.0, 0.0),
         angle: 90.0,
         label: "1".into(),
@@ -198,6 +200,7 @@ fn mark_ways_for_review() {
         let section = ed
             .doc
             .add_annotation(Annotation::Section {
+                set: Default::default(),
                 a: V(-70.0, -20.0),
                 b: V(70.0, 0.0),
                 via: vec![V(0.0, -20.0), V(0.0, 0.0)],
@@ -212,6 +215,7 @@ fn mark_ways_for_review() {
             (35.0, ["A-201", "A-201", "A-202", ""]),
         ] {
             let arm = |k: usize| drift_core::Arm {
+                port: None,
                 angle: 90.0 * (k + 1) as f64,
                 label: (k + 1).to_string(),
                 sheet: sheets[k].into(),
@@ -219,6 +223,7 @@ fn mark_ways_for_review() {
             };
             ed.doc
                 .add_annotation(Annotation::Elevation {
+                    set: Default::default(),
                     at: V(x, 45.0),
                     angle: 90.0,
                     label: "1".into(),

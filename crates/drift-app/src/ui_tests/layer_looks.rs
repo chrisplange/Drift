@@ -13,7 +13,7 @@ fn looks(h: &Harness<'_, DriftApp>, p: &Plan) -> Vec<(LayerId, LayerLook)> {
 }
 
 /// The menu on the row labelled `row`, opened, and `item` chosen from it.
-fn choose(h: &mut Harness<'_, DriftApp>, row: &str, item: &str) {
+pub(super) fn choose(h: &mut Harness<'_, DriftApp>, row: &str, item: &str) {
     let label = h.query_all_by_label(row).last().expect("the row").rect();
     let menu = h
         .query_all(egui_kittest::kittest::by().role(Role::ComboBox))

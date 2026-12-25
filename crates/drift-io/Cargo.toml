@@ -37,6 +37,8 @@ proptest = "1"
 
 [features]
 dwg = ["dep:acadrust"]
+# The test-only `model::test_models`, for drift-edit's tests; nothing else should turn it on.
+test-support = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 lopdf = { version = "0.45", default-features = false, features = ["wasm_js"] }

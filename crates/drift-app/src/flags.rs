@@ -280,6 +280,7 @@ fn fit_in(
 /// Lay out a flag at `c` looking along `look` (a unit vector on screen), reading `label` and,
 /// if not empty, `sheet`, for text of size `font`: its pieces in drawing order. `line` is
 /// the way from the flag to its cutting line (a section's), which a caption keeps clear of.
+/// `note` is written beside it, whatever its style.
 ///
 /// Text inside the circle always fits inside it: the label is as large as the circle holds
 /// (smaller when long), and the sheet under it no more than [`SHEET_TO_LABEL`] of the
@@ -293,6 +294,7 @@ pub fn flag(
     line: Option<Vec2>,
     label: &str,
     sheet: &str,
+    note: &str,
     font: f32,
     marks: &mut Vec<Mark>,
 ) {
@@ -327,23 +329,30 @@ pub fn flag(
             Mark::Text(t, size)
         }
     };
+    // Beside the ring, away from the wedge, level with its middle: a caption's sheet, and the
+    // mark's note. Outside it, so as large as other annotation text whatever its length.
+    let caption = if style == MarkStyle::Caption {
+        sheet
+    } else {
+        ""
+    };
+    let beside = [caption, note.trim()].join(" ");
+    let beside = beside.trim();
+    let aside = (!beside.is_empty()).then(|| {
+        let gap = (0.35 * r).max(6.0);
+        let size = (0.5 * r).max(sheet_size(r, font));
+        let (at, anchor) = if caption_side(look, line) {
+            (c + vec2(r + gap, 0.0), Anchor::Left)
+        } else {
+            (c - vec2(r + gap, 0.0), Anchor::Right)
+        };
+        Mark::Text(caps_at(painter, beside, at, anchor, size, false), size)
+    });
     if sheet.is_empty() || style == MarkStyle::Caption {
         // The label alone, as large as the ring holds with a margin.
         let size = fit_in(painter, label, 0.95 * r, true, 0.0, inner, r);
         marks.push(ink(caps_at(painter, label, c, Anchor::Middle, size, true)));
-        if !sheet.is_empty() {
-            // The sheet beside the ring, away from the wedge, level with its middle: outside
-            // it, so as large as other annotation text whatever its length.
-            let gap = (0.35 * r).max(6.0);
-            let size = (0.5 * r).max(sheet_size(r, font));
-            let (at, anchor) = if caption_side(look, line) {
-                (c + vec2(r + gap, 0.0), Anchor::Left)
-            } else {
-                (c - vec2(r + gap, 0.0), Anchor::Right)
-            };
-            let t = caps_at(painter, sheet, at, anchor, size, false);
-            marks.push(Mark::Text(t, size));
-        }
+        marks.extend(aside);
         return;
     }
     // The label over the sheet: over a short rule inside the ring, or (cut out of the solid
@@ -384,6 +393,7 @@ pub fn flag(
         size,
         false,
     )));
+    marks.extend(aside);
 }
 
 /// Lay out a section's cutting line through `points` (none in the same place as the next): a
@@ -432,12 +442,14 @@ pub fn cutting_line(points: &[Pos2], r: f32, marks: &mut Vec<Mark>) -> [(Pos2, V
 
 /// Lay out an elevation mark at `c` that looks several ways, each a direction on screen (a unit
 /// vector), a number and a sheet: one ring with a wedge for each way, its number just past the
-/// wedge's tip. The sheet is in the ring when they are all on one, else after each number.
+/// wedge's tip, and `note` after it. The sheet is in the ring when they are all on one, else
+/// after each number.
 pub fn arms(
     painter: &egui::Painter,
     style: MarkStyle,
     c: Pos2,
     ways: &[(Vec2, String, String)],
+    note: &str,
     font: f32,
     marks: &mut Vec<Mark>,
 ) {
@@ -479,6 +491,7 @@ pub fn arms(
             ("", sheet) => sheet.to_owned(),
             (label, sheet) => format!("{label} / {sheet}"),
         };
+        let said = format!("{said} {}", note.trim()).trim().to_owned();
         if said.is_empty() {
             continue;
         }
@@ -568,6 +581,7 @@ pub fn preview(ui: &mut egui::Ui, style: MarkStyle, paper: egui::Color32) -> egu
             None,
             "A",
             "2",
+            "",
             font,
             &mut marks,
         );
@@ -654,6 +668,44 @@ mod tests {
     }
 
     #[test]
+    fn a_label_stands_beside_the_flag() {
+        let painter = painter();
+        let (c, font) = (egui::pos2(0.0, 0.0), 12.0);
+        let r = flag_radius(font);
+        for style in MarkStyle::ALL {
+            for (sheet, note, want) in [
+                (
+                    "A-301",
+                    "SIM",
+                    if style == MarkStyle::Caption {
+                        "A-301 SIM"
+                    } else {
+                        "SIM"
+                    },
+                ),
+                ("", " SIM ", "SIM"),
+            ] {
+                let mut marks = Vec::new();
+                let look = vec2(1.0, 0.0);
+                flag(
+                    &painter, style, c, look, None, "A", sheet, note, font, &mut marks,
+                );
+                let beside: Vec<_> = marks
+                    .iter()
+                    .filter_map(|m| match m {
+                        Mark::Text(t, _) if t.text.contains("SIM") => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(beside.len(), 1, "{style:?}");
+                assert_eq!(beside[0].text, want, "{style:?}");
+                // Clear of the ring, away from the wedge.
+                assert!(beside[0].rect.right() < c.x - r, "{style:?}");
+            }
+        }
+    }
+
+    #[test]
     fn captions_go_away_from_the_wedge() {
         assert!(caption_on_right(vec2(-1.0, 0.0)));
         assert!(caption_on_right(vec2(0.0, 1.0)));
@@ -679,6 +731,7 @@ mod tests {
                 None,
                 "A",
                 "A-301",
+                "",
                 font,
                 &mut marks,
             );
@@ -772,7 +825,7 @@ mod tests {
                 for sheet in ["", "A-301"] {
                     let mut marks = Vec::new();
                     flag(
-                        &painter, style, c, look, None, "12", sheet, font, &mut marks,
+                        &painter, style, c, look, None, "12", sheet, "", font, &mut marks,
                     );
                     let texts = texts(&marks);
                     assert_eq!(texts.len(), 1 + usize::from(!sheet.is_empty()));
@@ -826,6 +879,7 @@ mod tests {
                         None,
                         label,
                         sheet,
+                        "",
                         font,
                         &mut marks,
                     );
@@ -861,6 +915,7 @@ mod tests {
                     None,
                     "A",
                     "A-301",
+                    "",
                     font,
                     &mut marks,
                 );
@@ -895,6 +950,7 @@ mod tests {
                     None,
                     "1",
                     "A-401",
+                    "",
                     font,
                     &mut marks,
                 );
@@ -966,6 +1022,7 @@ mod tests {
 
     fn section(via: Vec<drift_core::DVec2>, b: drift_core::DVec2) -> drift_core::Annotation {
         drift_core::Annotation::Section {
+            set: Default::default(),
             a: drift_core::DVec2::ZERO,
             b,
             via,
@@ -1046,12 +1103,14 @@ mod tests {
     #[test]
     fn a_four_way_mark_draws_four_wedges_each_with_its_number() {
         let arm = |angle: f64, label: &str, sheet: &str| drift_core::Arm {
+            port: None,
             angle,
             label: label.into(),
             sheet: sheet.into(),
             view: None,
         };
         let mark = |sheets: [&str; 4]| drift_core::Annotation::Elevation {
+            set: Default::default(),
             at: drift_core::DVec2::ZERO,
             angle: 90.0,
             label: "1".into(),

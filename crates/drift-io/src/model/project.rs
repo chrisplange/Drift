@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use drift_core::{DVec2, DVec3, Shape};
 
 use super::arcs::{Circle, runs, start_at_arc_end, start_at_corner};
+use super::edges::{circled, sharp};
 use super::lines::{Ellipse, Ink, Linework, joined, less};
 use super::mesh::Mesh;
 
@@ -17,6 +18,10 @@ use super::mesh::Mesh;
 /// twelve-sided prism, at 30°, aren't whatever the file's rounding): under it they are facets
 /// of one round surface.
 pub(super) const CREASE: f64 = 0.857_167_3;
+
+/// A face seen at less than this (the sine of about 1°) may be edge-on but for how its file
+/// rounds its corners.
+const EDGE_ON: f64 = 0.02;
 
 /// Where a view is looked at from: `right` × `up` = `toward`, the way to the looker.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,7 +74,9 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
         .collect();
     let mut front = Front::new(mesh, camera, size);
     let nearest = nearest(mesh, camera, &edges);
-    let mut near = Vec::new();
+    let round = edges.iter().any(|e| e.round.is_some());
+    let surfaces = round.then(|| Surfaces::new(mesh, &normals));
+    let (mut near, mut own) = (Vec::new(), Vec::new());
     for e in edges
         .iter()
         .zip(nearest)
@@ -83,14 +90,27 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
         }
         let depth = (a.dot(camera.toward), b.dot(camera.toward));
         near.clear();
+        // The surfaces it is an outline of: one it is within, or that ends in it edge-on.
+        own.clear();
+        if let Some(s) = &surfaces {
+            let outline =
+                |t: &usize| e.round.is_some() || normals[*t].dot(camera.toward).abs() < EDGE_ON;
+            own.extend(s.beside(e).filter(outline).map(|t| s.of[t]));
+        }
         front.hides(p, q, depth, &mut near, |t| {
-            e.round.is_some_and(|beside| {
-                let tri = mesh.triangles[t];
-                (tri.contains(&e.a) || tri.contains(&e.b))
-                    // (The same way: the face a bore breaks out through at a slant may be
-                    // near level with its wall, but looks the other way, and hides it.)
-                    && beside.iter().any(|n| n.dot(normals[t]) > CREASE)
-            })
+            let tri = mesh.triangles[t];
+            if let Some(beside) = e.round
+                && (tri.contains(&e.a) || tri.contains(&e.b))
+                // (The same way: the face a bore breaks out through at a slant may be
+                // near level with its wall, but looks the other way, and hides it.)
+                && beside.iter().any(|n| n.dot(normals[t]) > CREASE)
+            {
+                Hides::Nothing
+            } else if surfaces.as_ref().is_some_and(|s| own.contains(&s.of[t])) {
+                Hides::Within
+            } else {
+                Hides::ToBorder
+            }
         });
         if let Some(cut) = cut
             && depth.0.min(depth.1) < cut - size * 1e-6
@@ -130,6 +150,57 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
     }
     out.shapes = work.shapes();
     out
+}
+
+/// Which triangles are on one surface: they run on into each other without an edge.
+struct Surfaces {
+    /// Each triangle's, by a number those on it share.
+    of: Vec<u32>,
+    /// Each mesh edge, its lower vertex first, with a triangle on it and whether that runs
+    /// along it from the lower; in order.
+    sides: Vec<((u32, u32), u32, bool)>,
+}
+
+impl Surfaces {
+    fn new(mesh: &Mesh, normals: &[DVec3]) -> Self {
+        let mut sides = Vec::with_capacity(mesh.triangles.len() * 3);
+        for (i, t) in mesh.triangles.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                sides.push(((a.min(b), a.max(b)), i as u32, a < b));
+            }
+        }
+        sides.sort_unstable();
+        fn first(of: &mut [u32], mut i: u32) -> u32 {
+            while of[i as usize] != i {
+                of[i as usize] = of[of[i as usize] as usize];
+                i = of[i as usize];
+            }
+            i
+        }
+        let mut of: Vec<u32> = (0..mesh.triangles.len() as u32).collect();
+        for beside in sides.chunk_by(|a, b| a.0 == b.0) {
+            if let [(_, f, fwd), (_, g, gwd)] = *beside {
+                let (n, m) = (normals[f as usize], normals[g as usize]);
+                if n.dot(if fwd == gwd { -m } else { m }) >= CREASE {
+                    let (f, g) = (first(&mut of, f), first(&mut of, g));
+                    of[f.max(g) as usize] = f.min(g);
+                }
+            }
+        }
+        for i in 0..of.len() as u32 {
+            of[i as usize] = first(&mut of, i);
+        }
+        Self { of, sides }
+    }
+
+    /// The triangles beside an edge.
+    fn beside(&self, e: &Edge) -> impl Iterator<Item = usize> {
+        let key = (e.a.min(e.b), e.a.max(e.b));
+        let i = self.sides.partition_point(|s| s.0 < key);
+        let sides = self.sides[i..].iter().take_while(move |s| s.0 == key);
+        sides.map(|s| s.1 as usize)
+    }
 }
 
 /// Which edges have no other straight before them, end for end (as the rims of the fins of a
@@ -215,112 +286,35 @@ fn edges(
     size: f64,
     section: Option<&Section>,
 ) -> (Vec<Edge>, Vec<Circle>) {
-    // Each edge's faces, and whether the face runs along it from the lower vertex. (Ordered,
-    // so the same model always makes the same drawing.)
-    let mut faces: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
-    for (i, t) in mesh.triangles.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            faces
-                .entry((a.min(b), a.max(b)))
-                .or_default()
-                .push((i, a < b));
+    let side = |n: DVec3| {
+        let d = n.dot(camera.toward);
+        if d > 1e-6 {
+            1
+        } else if d < -1e-6 {
+            -1
+        } else {
+            0
         }
-    }
-    let mut sharp = Vec::new();
+    };
     let mut round = Vec::new();
-    for (&(a, b), faces) in &faces {
-        match faces[..] {
-            [(f, fwd), (g, gwd)] => {
-                let n = normals[f];
-                // (Faces wound opposite ways, as sloppy files have them.)
-                let m = if fwd == gwd { -normals[g] } else { normals[g] };
-                if n.dot(m) < CREASE {
-                    sharp.push((a, b));
-                } else {
-                    let side = |n: DVec3| {
-                        let d = n.dot(camera.toward);
-                        if d > 1e-6 {
-                            1
-                        } else if d < -1e-6 {
-                            -1
-                        } else {
-                            0
-                        }
-                    };
-                    if side(n) != side(m) {
-                        round.push(Edge {
-                            a,
-                            b,
-                            round: Some([n, m]),
-                            circle: None,
-                        });
-                    }
-                }
+    let sharp = sharp(
+        mesh,
+        normals,
+        // The cut's own outline is drawn as such.
+        |a, b| section.is_some_and(|s| s.on_cut(a) && s.on_cut(b)),
+        |a, b, [n, m]| {
+            if side(n) != side(m) {
+                round.push(Edge {
+                    a,
+                    b,
+                    round: Some([n, m]),
+                    circle: None,
+                });
             }
-            // The cut's own outline is drawn as such.
-            [_] if section.is_some_and(|s| s.on_cut(a) && s.on_cut(b)) => {}
-            _ => sharp.push((a, b)),
-        }
-    }
-    let (mut edges, circles) = circled(mesh, &sharp, size);
-    edges.extend(round);
-    (edges, circles)
-}
-
-/// The sharp edges, with the circles that runs of them go round.
-fn circled(mesh: &Mesh, sharp: &[(u32, u32)], size: f64) -> (Vec<Edge>, Vec<Circle>) {
-    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (i, (a, b)) in sharp.iter().enumerate() {
-        at.entry(*a).or_default().push(i);
-        at.entry(*b).or_default().push(i);
-    }
-    let mut circle_of: Vec<Option<usize>> = vec![None; sharp.len()];
-    let mut circles = Vec::new();
-    let mut used = vec![false; sharp.len()];
-    // From where chains end first, then what is left: closed ones.
-    let ends = (0..sharp.len()).flat_map(|i| [(i, sharp[i].0), (i, sharp[i].1)]);
-    let ends = ends.filter(|(_, v)| at.get(v).is_some_and(|e| e.len() != 2));
-    let rest = (0..sharp.len()).map(|i| (i, sharp[i].0));
-    for (first, from) in ends.chain(rest) {
-        if used[first] {
-            continue;
-        }
-        let mut chain = Vec::new();
-        let mut points = vec![from];
-        let (mut e, mut v) = (first, from);
-        loop {
-            used[e] = true;
-            chain.push(e);
-            v = if sharp[e].0 == v {
-                sharp[e].1
-            } else {
-                sharp[e].0
-            };
-            points.push(v);
-            match at.get(&v).map(Vec::as_slice) {
-                Some([a, b]) => e = if *a == e { *b } else { *a },
-                _ => break,
-            }
-            if used[e] {
-                break;
-            }
-        }
-        let closed = points.len() > 3 && points.first() == points.last();
-        let mut points: Vec<DVec3> = points.iter().map(|i| mesh.vertices[*i as usize]).collect();
-        if closed {
-            let start = start_at_arc_end(&mut points, size);
-            let edges = chain.len();
-            chain.rotate_left(start % edges);
-        }
-        for run in runs(&points, size) {
-            circles.push(run.circle);
-            for e in &chain[run.first..run.first + run.edges] {
-                circle_of[*e] = Some(circles.len() - 1);
-            }
-        }
-    }
-    let edges = sharp
+        },
+    );
+    let (circle_of, circles) = circled(&mesh.vertices, &sharp, size);
+    let mut edges: Vec<Edge> = sharp
         .iter()
         .zip(circle_of)
         .map(|((a, b), circle)| Edge {
@@ -330,7 +324,21 @@ fn circled(mesh: &Mesh, sharp: &[(u32, u32)], size: f64) -> (Vec<Edge>, Vec<Circ
             circle,
         })
         .collect();
+    edges.extend(round);
     (edges, circles)
+}
+
+/// How much of what is behind it a triangle hides.
+#[derive(Clone, Copy, PartialEq)]
+enum Hides {
+    /// All of it, up to what is along its border: the line between two facets of a face
+    /// mustn't show what the face hides. (Along an outline, the outline itself is drawn there.)
+    ToBorder,
+    /// Not what is along its border. A surface's own outline can be as near as that to a facet
+    /// it isn't on: those between may be all but edge-on, as the middle one of a rounded edge
+    /// is seen at 45°.
+    Within,
+    Nothing,
 }
 
 /// A triangle as it lies on the view.
@@ -496,15 +504,15 @@ impl Front {
         }
     }
 
-    /// The parts (0 to 1) of the edge from `p` to `q` that triangles are in front of, less those
-    /// `skip` passes over. No more are looked for once all of it is.
+    /// The parts (0 to 1) of the edge from `p` to `q` that triangles are in front of, as far as
+    /// `how` says each hides it. No more are looked for once all of it is.
     fn hides(
         &mut self,
         p: DVec2,
         q: DVec2,
         depth: (f64, f64),
         out: &mut Vec<(f64, f64)>,
-        skip: impl Fn(usize) -> bool,
+        how: impl Fn(usize) -> Hides,
     ) {
         self.edge += 1;
         let far = depth.0.min(depth.1);
@@ -531,8 +539,12 @@ impl Front {
                             continue;
                         }
                         if let Some(facet) = &self.facets[t]
-                            && let Some(span) = facet.hides(p, q, depth, self.tol)
-                            && !skip(t)
+                            && let Some(span) = facet.hides(p, q, depth, self.tol, self.tol)
+                            && let Some(span) = match how(t) {
+                                Hides::ToBorder => Some(span),
+                                Hides::Within => facet.hides(p, q, depth, self.tol, -self.tol),
+                                Hides::Nothing => None,
+                            }
                         {
                             out.push(span);
                             if out.len() >= before + 16 || whole(&[span]) {
@@ -567,7 +579,15 @@ fn across_band(a: DVec2, b: DVec2, bottom: f64, top: f64) -> (f64, f64) {
 }
 
 impl Facet {
-    fn hides(&self, p: DVec2, q: DVec2, depth: (f64, f64), tol: f64) -> Option<(f64, f64)> {
+    /// The part of an edge it is in front of, `border` out from its own (or in, if negative).
+    fn hides(
+        &self,
+        p: DVec2,
+        q: DVec2,
+        depth: (f64, f64),
+        tol: f64,
+        border: f64,
+    ) -> Option<(f64, f64)> {
         let (mut s, mut t) = (0.0f64, 1.0f64);
         // Keep where `from + (to - from)·x` is over zero.
         let mut keep = |from: f64, to: f64| {
@@ -590,9 +610,7 @@ impl Facet {
         for i in 0..3 {
             let (a, b) = (self.at[i], self.at[(i + 1) % 3]);
             let side = (b - a).normalize_or_zero();
-            // On its border is behind it: the line between two facets of a face mustn't show
-            // what the face hides. (Along an outline, the outline itself is drawn there.)
-            if !keep(side.perp_dot(p - a) + tol, side.perp_dot(q - a) + tol) {
+            if !keep(side.perp_dot(p - a) + border, side.perp_dot(q - a) + border) {
                 return None;
             }
         }

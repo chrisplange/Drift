@@ -386,6 +386,7 @@ impl DriftApp {
             }
             Command::Arrange(how) => self.arrange(ctx, how),
             Command::ArrangeViews(front) => self.arrange_views(front, now),
+            Command::TagAll(kind) => self.tag_all(ctx, kind, now),
             Command::Rename => self.start_rename(),
             Command::Ungroup => {
                 self.drawing.editor.ungroup();
@@ -498,7 +499,15 @@ impl DriftApp {
                 }
             }
             Command::Construction => self.toggle_construction(now),
-            Command::ZoomToFit => self.drawing.view.fit_target = Some(self.fit_bounds()),
+            Command::ZoomToFit => {
+                self.ease_zoom();
+                if self.drawing.view.sheet_preview {
+                    // (0 is fitted on the next frame.)
+                    self.drawing.view.preview.zoom = 0.0;
+                } else {
+                    self.drawing.view.fit_target = Some(self.fit_bounds());
+                }
+            }
             Command::ZoomToSelection => {
                 self.zoom_to_selection();
             }
@@ -520,6 +529,7 @@ impl DriftApp {
             Command::DrawingSettings => self.open_drawing_settings(ctx),
             Command::CollectRevisions => self.collect_revisions(ctx.input(|i| i.time)),
             Command::SheetSetup => self.open_shown_sheet_setup(ctx),
+            Command::RenumberSheets => self.start_renumber(),
             Command::TracePreviousSheet => self.trace_previous_sheet(),
             Command::SheetSymbol(pick) => self.start_symbol(pick),
             Command::SheetCloud => {

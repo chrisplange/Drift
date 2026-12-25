@@ -541,6 +541,8 @@ pub(crate) enum AnnotationRecord {
         /// The view the mark points at (`w3`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<String>,
+        #[serde(flatten)]
+        set: MarkSetRecord,
     },
     Elevation {
         id: String,
@@ -554,6 +556,8 @@ pub(crate) enum AnnotationRecord {
         /// The other ways it looks (v53).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         more: Vec<ArmRecord>,
+        #[serde(flatten)]
+        set: MarkSetRecord,
     },
     /// A grid line's name and bubbles (v53).
     Grid {
@@ -592,6 +596,49 @@ pub(crate) enum AnnotationRecord {
     },
 }
 
+/// What a section or elevation mark, or a detail's callout, says beside its number and sheet,
+/// and where it is drawn (54.4).
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct MarkSetRecord {
+    /// The viewport of its view it reads (`r14`); absent is the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<String>,
+    /// The coarsest scale (1 : n) it is drawn at on sheets; absent is any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    coarsest: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    note: String,
+}
+
+pub(crate) fn mark_set_record(set: &drift_core::MarkSet) -> MarkSetRecord {
+    MarkSetRecord {
+        port: set.port.map(|p| p.to_string()),
+        coarsest: set.coarsest,
+        note: set.note.clone(),
+    }
+}
+
+/// The settings of the mark, or the detail view, `id`.
+pub(crate) fn parse_mark_set(id: &str, r: MarkSetRecord) -> Result<drift_core::MarkSet, LoadError> {
+    let set = drift_core::MarkSet {
+        port: parse_port(r.port.as_deref())?,
+        coarsest: r.coarsest,
+        note: r.note,
+    };
+    if !set.holds() {
+        return Err(LoadError::InvalidField {
+            id: id.to_owned(),
+            field: "coarsest",
+        });
+    }
+    Ok(set)
+}
+
+pub(crate) fn parse_port(port: Option<&str>) -> Result<Option<drift_core::PortId>, LoadError> {
+    let port = port.map(|p| crate::parse_prefixed(p, 'r').map(drift_core::PortId));
+    port.transpose()
+}
+
 /// One of the other ways an elevation mark looks.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ArmRecord {
@@ -601,6 +648,9 @@ pub(crate) struct ArmRecord {
     sheet: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     view: Option<String>,
+    /// The viewport of the view it reads (54.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<String>,
 }
 
 fn no_offset(v: &[f64; 2]) -> bool {
@@ -677,6 +727,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             flip,
             view,
             via,
+            set,
         } => AnnotationRecord::Section {
             id,
             a: a.to_array(),
@@ -686,6 +737,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             flip: *flip,
             via: via.iter().map(DVec2::to_array).collect(),
             view: view.map(|v| v.to_string()),
+            set: mark_set_record(set),
         },
         Annotation::Elevation {
             at,
@@ -694,6 +746,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             sheet,
             view,
             more,
+            set,
         } => AnnotationRecord::Elevation {
             id,
             at: at.to_array(),
@@ -708,8 +761,10 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
                     label: arm.label.clone(),
                     sheet: arm.sheet.clone(),
                     view: arm.view.map(|v| v.to_string()),
+                    port: arm.port.map(|p| p.to_string()),
                 })
                 .collect(),
+            set: mark_set_record(set),
         },
         Annotation::Grid {
             line,
@@ -901,7 +956,9 @@ pub(crate) fn parse_annotation(
             flip,
             via,
             view,
+            set,
         } => {
+            let set = parse_mark_set(&id, set)?;
             let (a, b) = (finite(&id, a)?, finite(&id, b)?);
             if via.len() > drift_core::MOST_CORNERS {
                 return Err(LoadError::InvalidField { id, field: "via" });
@@ -921,6 +978,7 @@ pub(crate) fn parse_annotation(
                     sheet,
                     flip,
                     view,
+                    set,
                 },
             )
         }
@@ -932,7 +990,9 @@ pub(crate) fn parse_annotation(
             sheet,
             view,
             more,
+            set,
         } => {
+            let set = parse_mark_set(&id, set)?;
             let view = parse_view_link(view.as_deref())?;
             let at = finite(&id, at)?;
             if !angle.is_finite() || more.iter().any(|arm| !arm.angle.is_finite()) {
@@ -949,6 +1009,7 @@ pub(crate) fn parse_annotation(
                         label: arm.label,
                         sheet: arm.sheet,
                         view: parse_view_link(arm.view.as_deref())?,
+                        port: parse_port(arm.port.as_deref())?,
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
@@ -961,6 +1022,7 @@ pub(crate) fn parse_annotation(
                     sheet,
                     view,
                     more,
+                    set,
                 },
             )
         }

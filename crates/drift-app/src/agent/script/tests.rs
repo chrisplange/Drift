@@ -3679,7 +3679,9 @@ fn a_fill_hidden_under_a_piece_is_warned_of() {
 #[test]
 #[ignore = "pictures to look at"]
 fn sketched_plan_pictures() {
-    use crate::agent::raster::{Ground, PngSize, model_png, preview};
+    use crate::agent::raster::{
+        Ground, PngSize, fitting, model_png, png_plan, preview, preview_part,
+    };
     use crate::agent::sketch::SketchStyle;
     let mut s = Session::new();
     run(&mut s, include_str!("plans/cottage.txt"));
@@ -3700,8 +3702,19 @@ fn sketched_plan_pictures() {
         let png = model_png(&d, n, PngSize::Width(3000), Ground::Clear, style).unwrap();
         let export = t.elapsed();
         let t = std::time::Instant::now();
-        preview(&d, n, drift_core::DVec2::new(880.0, 560.0), false, style).unwrap();
-        eprintln!("{name}: export {export:?}, preview {:?}", t.elapsed());
+        let k = fitting(&d, n, drift_core::DVec2::new(880.0, 560.0), style);
+        let all = preview(&d, n, k, false, style).unwrap();
+        let shown = t.elapsed();
+        // Zoomed in to the picture's own pixels, a little more than the preview shows.
+        let k = png_plan(&d, n, PngSize::Auto).unwrap().pen_k;
+        let (middle, half) = (
+            all.at + all.size() / 2.0,
+            drift_core::DVec2::splat(650.0 / k),
+        );
+        let t = std::time::Instant::now();
+        preview_part(&d, n, k, [middle - half, middle + half], false, style).unwrap();
+        let part = t.elapsed();
+        eprintln!("{name}: export {export:?}, preview {shown:?}, zoomed in {part:?}");
         std::fs::write(dir.join(format!("sketch_{name}.png")), png).unwrap();
         let png = model_png(&d, n, PngSize::Width(3000), Ground::WhiteInk, style).unwrap();
         std::fs::write(dir.join(format!("sketch_{name}_white.png")), png).unwrap();

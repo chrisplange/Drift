@@ -71,6 +71,7 @@ mod update;
 mod walls_from_lines_gallery;
 #[cfg(test)]
 mod walls_gallery;
+mod zoom_ease;
 
 use std::f64::consts::TAU;
 
@@ -340,6 +341,10 @@ struct Drawing {
     /// Closing Drift, "Don't save" was the answer for this drawing as it was at this
     /// document revision: it isn't asked about again while the others are.
     discard_at: Option<u64>,
+    /// Since when it has been in a tab behind (egui's time), and whether it has let go of
+    /// its big caches since (see [`Drawing::rest`]).
+    behind_since: Option<f64>,
+    rested: bool,
     /// While a Blender profile block is open for editing: the document revision last written
     /// to the profiles file beside the drawing, and when.
     live_profiles: Option<(u64, f64)>,
@@ -361,7 +366,9 @@ struct Drawing {
     /// The named style open there.
     open_style: Option<drift_core::StyleId>,
     /// The layer whose look in a view is open in that view's Inspector.
-    open_look: Option<(drift_core::ViewId, drift_core::LayerId)>,
+    open_look: Option<(app::view_templates_ui::LookOf, drift_core::LayerId)>,
+    /// The view template open in Drawing settings.
+    open_template: Option<drift_core::ViewTemplateId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
@@ -492,6 +499,9 @@ struct Drawing {
     picked_view: Option<drift_core::ViewId>,
     /// The Sheets panel's Views list: its filter, and the views picked in it.
     views_list: app::sheets_ui::ViewsList,
+    sheets_list: app::sheet_list_ui::SheetsList,
+    /// The Renumber dialog, while open.
+    renumber: Option<app::sheet_list_ui::Renumber>,
     /// A view placed on sheets that Delete was pressed for, waiting for a yes.
     confirm_delete_view: Option<drift_core::ViewId>,
     /// A sheet with views on it that Delete sheet was chosen for, waiting for a yes.
@@ -500,6 +510,12 @@ struct Drawing {
     confirm_delete_block: Option<drift_core::BlockId>,
     /// The Rename dialog (F2), while open.
     renaming: Option<app::rename_ui::Renaming>,
+    /// The New group dialog of the Sheets list, while open.
+    naming_group: Option<app::sheet_set_ui::NamingGroup>,
+    /// The groups folded in the Sheets list.
+    folded_groups: std::collections::BTreeSet<String>,
+    /// The name being typed for a new field of the drawing's own.
+    new_field: String,
     /// The type picker of the picked copies' block, while open.
     type_picker: Option<app::type_picker::TypePicker>,
     /// The types table of a parametric block, while its window is open.
@@ -548,6 +564,8 @@ struct CanvasView {
     fit_target: Option<Bounds>,
     /// Last pointer position of an in-progress pan drag.
     pan_anchor: Option<egui::Pos2>,
+    /// A zoom easing into place.
+    zoom: zoom_ease::CanvasZoom,
     pointer: Option<Pointer>,
     /// Where the pointer last was on the canvas, for Move and Rotate from a menu.
     last_pointer: Option<Pointer>,
@@ -625,6 +643,9 @@ struct CanvasView {
     /// The shape the next detail is drawn as.
     detail_shape: drift_core::DetailShape,
     callout_drag: Option<app::detail_ui::CalloutDrag>,
+    /// The placement just chosen for something that names a view to read, till its other
+    /// changes are written.
+    placement_chosen: Option<app::placement_ui::Chosen>,
     /// Linework being drawn on the sheet's paper, and a picked line's grip being dragged.
     paper_draw: Option<app::sheet_draw::PaperDraw>,
     paper_grip: Option<app::sheet_draw::PaperGripDrag>,
@@ -651,6 +672,8 @@ struct CanvasView {
     /// written instead: the one being typed in place, while its `{fields}` would read
     /// otherwise filled.
     sheet_note_written: Option<drift_core::SheetAnnotationId>,
+    /// The areas the notes of the sheet shown write, as its page was last drawn.
+    tag_areas: std::rc::Rc<drift_edit::tags::TagAreas>,
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
@@ -719,6 +742,7 @@ impl Default for CanvasView {
         Self {
             camera: Camera::default(),
             fit_target: None,
+            zoom: Default::default(),
             pan_anchor: None,
             pointer: None,
             last_pointer: None,
@@ -757,6 +781,7 @@ impl Default for CanvasView {
             detail_draft: None,
             detail_shape: Default::default(),
             callout_drag: None,
+            placement_chosen: None,
             paper_draw: None,
             paper_grip: None,
             table_edge: None,
@@ -767,6 +792,7 @@ impl Default for CanvasView {
             sheet_note_typing: None,
             sheet_note_caret: None,
             sheet_note_written: None,
+            tag_areas: Default::default(),
             sheet_note_placed: None,
             last_click: None,
             paired_double: false,
@@ -800,6 +826,8 @@ pub struct DriftApp {
     snaps_before: Option<drift_geom::SnapKinds>,
     smart_guides: app::smart_guides::SmartGuides,
     files: Files,
+    /// When the system's file picker opened (egui time), while one is open.
+    picker_since: Option<f64>,
     pending: Option<Pending>,
     status: Option<Status>,
     show_shortcuts: bool,
@@ -912,10 +940,13 @@ pub struct DriftApp {
     status_next: Option<String>,
     /// An error to show in the next frame (from code that doesn't know the time).
     status_error_next: Option<String>,
+    /// What was said of files dropped in the last frame that weren't opened, and whether it
+    /// is an error, while one dropped with them opens.
+    refused: Option<(String, bool)>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
     /// The Export PNG dialog, while open.
-    png_dialog: Option<app::sheets_ui::PngPrompt>,
+    png_dialog: Option<app::png_preview::PngPrompt>,
     /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
     /// and what it's on (clear, white, or clear in white ink).
     png_mode: app::sheets_ui::PngMode,
@@ -1087,6 +1118,8 @@ impl DriftApp {
 
         let ctx = cc.egui_ctx.clone();
         let files = Files::new(move || ctx.request_repaint());
+        #[cfg(not(target_arch = "wasm32"))]
+        let files = files.owned_by(cc);
 
         let mut app = Self {
             parked: Vec::new(),
@@ -1122,6 +1155,7 @@ impl DriftApp {
             snaps_before: None,
             smart_guides: Default::default(),
             files,
+            picker_since: None,
             pending: None,
             status: None,
             show_shortcuts: false,
@@ -1186,6 +1220,7 @@ impl DriftApp {
             last_hatch: None,
             status_next: None,
             status_error_next: None,
+            refused: None,
             model_annotations: true,
             png_dialog: None,
             png_mode: Default::default(),
@@ -1553,6 +1588,10 @@ impl eframe::App for DriftApp {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);
         }
+        let refused = self.refused.take();
+        let said = refused
+            .as_ref()
+            .and(self.status.as_ref().map(|s| s.text.clone()));
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1587,7 +1626,13 @@ impl eframe::App for DriftApp {
         if let Some(text) = self.status_error_next.take() {
             self.set_status(text, true, now);
         }
+        if let Some(refused) = refused {
+            self.keep_refused(refused, said.as_deref(), now);
+        }
         self.check_memory(now);
+        if let Some(wait) = self.rest_drawings_behind(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = app::document::WAKE.set(ctx.clone());
@@ -1598,24 +1643,12 @@ impl eframe::App for DriftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.link_tick(&ctx, now);
         // A sketch dropped on the window opens; another drawing asks how it comes in.
-        let (dropped, more) = ctx.input(|i| {
-            let files = &i.raw.dropped_files;
-            (files.first().map(|f| f.path().to_owned()), files.len() > 1)
+        let dropped: Vec<_> = ctx.input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_owned()).collect()
         });
-        if let Some(path) = dropped
-            && cfg!(not(target_arch = "wasm32"))
-        {
-            if more {
-                let name = path
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.set_status(
-                    format!("Several files were dropped: only {name} is opened"),
-                    false,
-                    now,
-                );
-            }
-            self.drop_file(path);
+        if !dropped.is_empty() {
+            self.drop_files(dropped, now);
         }
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();

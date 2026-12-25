@@ -100,6 +100,10 @@ An elevation can look up to four ways: pick it and tick **Left**, **Behind** or 
 **Also looks**. Each way has its own number and view, and **Make view** (right-click the mark)
 makes a view for every way that has none.
 
+**Beside it** writes a short label next to a mark, such as `SIM`. **Hide → Below a scale** leaves
+the mark off views on sheets at a smaller scale; you still see it in the model. If the view a mark
+points at is placed more than once, **Reads** chooses which placement's number and sheet it shows.
+
 ### Grid lines
 
 1. Choose **Grid line** (in the **Section mark** flyout, or the **Annotate** menu) and click

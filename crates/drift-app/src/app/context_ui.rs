@@ -265,14 +265,11 @@ impl DriftApp {
     /// layer menu and two colour swatches. Each swatch edits the colour of the selection
     /// itself or of its layer (which everything on the layer follows unless overridden).
     fn selection_look(&mut self, ui: &mut egui::Ui) {
-        let ed = &self.drawing.editor;
+        let d = &mut self.drawing;
+        let curves = d.pick_memo.curves(&d.editor);
+        let mixed = !d.pick_memo.one_layer(&d.editor);
+        let ed = &d.editor;
         let dark = ui.visuals().dark_mode;
-        let curves: Vec<drift_core::EntityId> = ed
-            .selection
-            .iter()
-            .copied()
-            .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
-            .collect();
         let fills: Vec<drift_core::FillId> = ed
             .selected_fills
             .iter()
@@ -290,9 +287,6 @@ impl DriftApp {
         let Some(layer) = ed.doc.layer(layer_id).cloned() else {
             return;
         };
-        let mixed = curves
-            .iter()
-            .any(|id| ed.doc.get(*id).is_some_and(|e| e.layer != layer_id));
         let layers: Vec<(drift_core::LayerId, String)> = ed
             .doc
             .layers()
@@ -982,6 +976,7 @@ impl DriftApp {
             if let Some(view) = self.drawing.picked_view {
                 let actions = crate::app::sheets_ui::ViewActions {
                     place: self.place_target(view),
+                    templates: self.template_choices(&[view]),
                     duplicate: true,
                     delete: Some(!self.drawing.editor.doc.sheets_showing(view).is_empty()),
                     ..Default::default()

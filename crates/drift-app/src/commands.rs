@@ -32,6 +32,7 @@ use crate::icons::Glyph;
 use drift_edit::distribute::Axis;
 use drift_edit::editor::{PickFilter, PickKind};
 use drift_edit::stack::Arrange;
+use drift_edit::tags::TagKind;
 use drift_edit::tools::ToolKind;
 
 /// Something Drift can do. The registry describes each; `DriftApp::run_command` does it.
@@ -123,6 +124,8 @@ pub(crate) enum Command {
     /// On a sheet: the picked views drawn over the sheet's other views (`true`), or under
     /// them.
     ArrangeViews(bool),
+    /// On a sheet: a tag for each thing of a kind the picked view shows without one.
+    TagAll(drift_edit::tags::TagKind),
     Duplicate,
     Group,
     Rename,
@@ -195,6 +198,7 @@ pub(crate) enum Command {
     /// Make the sheets' own revisions the drawing's.
     CollectRevisions,
     SheetSetup,
+    RenumberSheets,
     /// Lock what is picked on the sheet shown, or unlock it.
     LockOnSheet(bool),
     TracePreviousSheet,
@@ -1203,6 +1207,16 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .aliases(&["PAGESETUP"])
         .words("page paper size orientation landscape portrait plot style title block revision"),
+        Spec::new(
+            "file.renumber_sheets",
+            C::File,
+            K::RenumberSheets,
+            "Renumber sheets…",
+            "Number the sheets picked in the Sheets panel, or all of them, one after another \
+             from a number you type",
+        )
+        .when(When::Sheet)
+        .words("number sequence order"),
         Spec::new(
             "file.import",
             C::File,
@@ -2750,6 +2764,66 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .aliases(&["REVCLOUD"])
         .words("bubble change issue delta tag"),
+        Spec::new(
+            "annotate.tag_all_doors",
+            C::Annotate,
+            K::TagAll(TagKind::Doors),
+            "Tag all doors",
+            "A tag with its mark for each door the picked view shows that has none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("mark schedule label"),
+        Spec::new(
+            "annotate.tag_all_windows",
+            C::Annotate,
+            K::TagAll(TagKind::Windows),
+            "Tag all windows",
+            "A tag with its mark for each window the picked view shows that has none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("mark schedule label"),
+        Spec::new(
+            "annotate.tag_all_openings",
+            C::Annotate,
+            K::TagAll(TagKind::Openings),
+            "Tag all openings",
+            "A tag with its mark for each cased opening the picked view shows that has none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("mark label"),
+        Spec::new(
+            "annotate.tag_all_blocks",
+            C::Annotate,
+            K::TagAll(TagKind::Blocks),
+            "Tag all blocks",
+            "A tag with its type for each block the picked view shows that has none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("symbol type label"),
+        Spec::new(
+            "annotate.tag_all_walls",
+            C::Annotate,
+            K::TagAll(TagKind::Walls),
+            "Tag all walls",
+            "A tag with its thickness for each wall the picked view shows that has none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("thickness label"),
+        Spec::new(
+            "annotate.tag_all_fills",
+            C::Annotate,
+            K::TagAll(TagKind::Fills),
+            "Tag all fills",
+            "A tag with its area for each fill the picked view shows that has none",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("area hatch room label"),
         Spec::new(
             "annotate.chain_eq",
             C::Annotate,

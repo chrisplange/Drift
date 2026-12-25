@@ -366,11 +366,14 @@ impl TitleBlockTemplate {
     }
 
     /// The tokens its texts name that Drift doesn't know, each once.
-    pub fn unknown_tokens(&self) -> Vec<String> {
+    /// (`custom`: the drawing's own fields.)
+    pub fn unknown_tokens(&self, custom: &[crate::CustomField]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut look = |s: &str| {
             for t in tokens(s) {
-                if !TOKENS.iter().any(|(k, _)| *k == t) && !out.iter().any(|o| o == t) {
+                let known =
+                    TOKENS.iter().any(|(k, _)| *k == t) || custom.iter().any(|f| f.name == t);
+                if !known && !out.iter().any(|o| o == t) {
                     out.push(t.to_owned());
                 }
             }
@@ -385,6 +388,44 @@ impl TitleBlockTemplate {
         }
         out
     }
+}
+
+/// The names besides [`TOKENS`] and [`tags::TOKENS`](crate::tags::TOKENS) that a note reads
+/// otherwise, or will.
+const RESERVED: [&str; 6] = [
+    "view",
+    "view_scale",
+    "view_number",
+    "view_sheet",
+    "room",
+    "room_number",
+];
+
+/// How long a custom field's name can be.
+pub const FIELD_NAME: usize = 40;
+
+/// Why `name` can't be a new field of a drawing that has `custom`.
+pub fn field_name_refusal(name: &str, custom: &[crate::CustomField]) -> Option<String> {
+    let name = name.trim();
+    let same = |k: &str| k.to_lowercase() == name.to_lowercase();
+    if name.is_empty() {
+        return Some("Type a name".into());
+    }
+    if name.contains(['{', '}', '|']) || name.chars().any(char::is_control) {
+        return Some("A name can't have { } or |".into());
+    }
+    if name.chars().count() > FIELD_NAME {
+        return Some(format!("A name can have {FIELD_NAME} letters"));
+    }
+    // (The sheet's fields in any case; the rest, which are plain words, as they are written.)
+    if TOKENS.iter().any(|(k, _)| same(k))
+        || RESERVED.contains(&name)
+        || crate::tags::is_token(name)
+    {
+        return Some(format!("{{{name}}} is a name Drift uses"));
+    }
+    let there = custom.iter().find(|f| same(f.name.trim()))?;
+    Some(format!("There is a {} field already", there.name))
 }
 
 /// The name of a `{token}`'s inside: `company` of `company|Title`.
@@ -539,7 +580,44 @@ mod tests {
             ],
             revisions: RevisionTable::Boxed,
         };
-        assert_eq!(t.unknown_tokens(), ["job", "phase"]);
+        assert_eq!(t.unknown_tokens(&[]), ["job", "phase"]);
+        let field = |name: &str| crate::CustomField {
+            name: name.into(),
+            ..Default::default()
+        };
+        assert_eq!(t.unknown_tokens(&[field("phase")]), ["job"]);
         assert_eq!(t.fallback(), TitleBlock::None);
+    }
+
+    #[test]
+    fn a_field_name_that_clashes_is_refused() {
+        let custom = [crate::CustomField {
+            name: "Phase".into(),
+            value: String::new(),
+        }];
+        let refused = |n: &str| field_name_refusal(n, &custom);
+        for ok in [
+            "Consultant",
+            " Fire rating ",
+            "Area",
+            "Block",
+            "Größe",
+            "View",
+        ] {
+            assert_eq!(refused(ok), None, "{ok}");
+        }
+        for (bad, why) in [
+            ("  ", "Type a name"),
+            ("a{b", "A name can't have { } or |"),
+            ("a|b", "A name can't have { } or |"),
+            ("Title", "{Title} is a name Drift uses"),
+            ("area", "{area} is a name Drift uses"),
+            ("view", "{view} is a name Drift uses"),
+            ("phase", "There is a Phase field already"),
+        ] {
+            assert_eq!(refused(bad).as_deref(), Some(why), "{bad}");
+        }
+        assert!(refused(&"x".repeat(FIELD_NAME)).is_none());
+        assert!(refused(&"x".repeat(FIELD_NAME + 1)).is_some());
     }
 }

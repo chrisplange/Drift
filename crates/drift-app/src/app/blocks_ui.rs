@@ -993,15 +993,15 @@ impl DriftApp {
     /// a block is edited, and wherever the drawing has a yes/no value to show them by.
     pub(crate) fn shown_when_section(&mut self, ui: &mut egui::Ui) {
         use drift_core::ShownWhen;
-        let ed = &self.drawing.editor;
-        let Some(picked) = ed.picked_shown_when() else {
-            return;
-        };
-        let values = ed.yes_no_variables();
-        let editing = ed.block_edit.is_some();
+        let d = &mut self.drawing;
+        let values = d.editor.yes_no_variables();
+        let editing = d.editor.block_edit.is_some();
         if !editing && values.is_empty() {
             return;
         }
+        let Some(picked) = d.pick_memo.shown_when(&d.editor) else {
+            return;
+        };
         let said = |when: Option<ShownWhen>| match when {
             None => "Always".to_owned(),
             Some(s) => {

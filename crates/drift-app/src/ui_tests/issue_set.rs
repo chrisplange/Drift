@@ -7,7 +7,9 @@ use crate::app::issue_set::{FILE_NAMES, FileSet, file_names};
 use crate::app::sheets_ui::Output;
 
 /// The app with a sheet for each of `sheets`: (number, name).
-fn with_sheets(sheets: &[(&str, &str)]) -> Option<(Harness<'static, DriftApp>, Vec<SheetId>)> {
+pub(super) fn with_sheets(
+    sheets: &[(&str, &str)],
+) -> Option<(Harness<'static, DriftApp>, Vec<SheetId>)> {
     let mut h = harness()?;
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
@@ -63,7 +65,7 @@ fn left_out(h: &Harness<'_, DriftApp>) -> Vec<bool> {
     doc.sheets().map(|(_, s)| !s.exported).collect()
 }
 
-const THREE: [(&str, &str); 3] = [
+pub(super) const THREE: [(&str, &str); 3] = [
     ("A-101", "Ground floor"),
     ("A-102", "First floor"),
     ("A-201", "Sections"),

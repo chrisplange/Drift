@@ -34,7 +34,7 @@ pub(crate) const COPIED_VIEW: &str = "Drift sheet view";
 /// they were picked: once it is something else they no longer count.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AnnoSet {
-    sheet: SheetId,
+    pub(crate) sheet: SheetId,
     with: PickKey,
     ids: BTreeSet<SheetAnnotationId>,
     /// The note among them that was picked first (of several picked at once, the oldest):
@@ -484,12 +484,9 @@ impl DriftApp {
     pub(crate) fn sheet_layouts(&self, ctx: &egui::Context, sheet: &Sheet) -> Vec<SheetLayout> {
         let rect = self.drawing.view.canvas_rect;
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
-        sheet_notes::layout_sheet_annotations(
-            &painter,
-            &self.drawing.editor.doc,
-            sheet,
-            &self.paper_map(rect),
-        )
+        let on = sheet_notes::SheetFields::of(&self.drawing.editor.doc, sheet)
+            .with_areas(self.drawing.view.tag_areas.clone());
+        sheet_notes::layout_sheet_annotations_typing(&painter, &on, &self.paper_map(rect), None)
     }
 
     /// Whether anything that Copy and Shift+D take is picked on the sheet shown: a view, a
@@ -695,7 +692,8 @@ impl DriftApp {
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
         let from = from.unwrap_or_else(|| {
             let doc = &self.drawing.editor.doc;
-            let on = sheet_notes::SheetFields::at(doc, &fitted.sheet, sheet);
+            let on = sheet_notes::SheetFields::at(doc, &fitted.sheet, sheet)
+                .with_areas(self.drawing.view.tag_areas.clone());
             let b: Bounds = fitted
                 .items
                 .iter()
@@ -871,7 +869,8 @@ impl DriftApp {
             painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
         }
         // (The sheet they are held over, whose place a note's `{sheet}` reads.)
-        let on = sheet_notes::SheetFields::at(&ed.doc, &fitted.sheet, grab.sheet);
+        let on = sheet_notes::SheetFields::at(&ed.doc, &fitted.sheet, grab.sheet)
+            .with_areas(self.drawing.view.tag_areas.clone());
         for a in &fitted.items {
             let id = SheetAnnotationId(0);
             if let Some(l) = sheet_notes::layout_sheet_annotation(painter, &on, &map, id, a) {

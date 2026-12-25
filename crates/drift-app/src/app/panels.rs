@@ -10,9 +10,10 @@ use crate::*;
 /// drawing's make-up apart from its fills ([`Document::make_up`](drift_core::Document::make_up):
 /// entities added, removed, rewired or restyled, relations, dimensions, variables, layers,
 /// walls), not on where anything is: the relations offered, the picked curves' kinds and
-/// layers, and the relations and dimensions on them. With tens of thousands of curves
-/// picked, finding them again every frame took most of a frame (#253). None of them reads a
-/// fill, so a drag carrying a hatch along (which rewrites it every frame) keeps them.
+/// layers, the relations and dimensions on them, and what each row says of them all. With
+/// tens of thousands of curves picked, finding them again every frame took most of a frame
+/// (#253). None of them reads a fill, so a drag carrying a hatch along (which rewrites it
+/// every frame) keeps them.
 #[derive(Default)]
 pub(crate) struct PickMemo {
     key: Option<PickKey>,
@@ -22,6 +23,13 @@ pub(crate) struct PickMemo {
     constraints: Option<Vec<drift_core::ConstraintId>>,
     summary: Option<String>,
     curve_layers: Option<CurveLayers>,
+    curves: Option<std::rc::Rc<[drift_core::EntityId]>>,
+    one_layer: Option<bool>,
+    line_kind: Option<Option<LineKind>>,
+    by_layer: Option<Option<crate::colour::Follows>>,
+    unmarked: Option<std::rc::Rc<[drift_core::EntityId]>>,
+    combed: Option<std::rc::Rc<[drift_core::EntityId]>>,
+    curves_shown: Option<Option<drift_edit::parametric::PickedShown>>,
     /// How many times it was emptied (tests).
     made: usize,
 }
@@ -124,6 +132,139 @@ impl PickMemo {
         debug_assert_eq!(layers, picked_curve_layers(ed), "the picks' layers, kept");
         layers
     }
+
+    /// The picked curves (not points).
+    pub(crate) fn curves(&mut self, ed: &Editor) -> std::rc::Rc<[drift_core::EntityId]> {
+        let curves = self
+            .for_picks(ed)
+            .curves
+            .get_or_insert_with(|| picked_curves(ed).into())
+            .clone();
+        debug_assert_eq!(*curves, *picked_curves(ed), "the picked curves, kept");
+        curves
+    }
+
+    /// Whether the picked curves are all on one layer.
+    pub(crate) fn one_layer(&mut self, ed: &Editor) -> bool {
+        let one = *self
+            .for_picks(ed)
+            .one_layer
+            .get_or_insert_with(|| picked_on_one_layer(ed));
+        debug_assert_eq!(one, picked_on_one_layer(ed), "whether on one layer, kept");
+        one
+    }
+
+    /// The kind of line shown for the picked curves: theirs, or solid when they differ (none
+    /// with no curve picked).
+    pub(crate) fn line_kind(&mut self, ed: &Editor) -> Option<LineKind> {
+        let kind = *self
+            .for_picks(ed)
+            .line_kind
+            .get_or_insert_with(|| picked_line_kind(ed));
+        debug_assert_eq!(kind, picked_line_kind(ed), "the kind of line shown, kept");
+        kind
+    }
+
+    /// What "By layer" shows as for the picked curves
+    /// ([`by_layer_follows`](crate::layers_ui::by_layer_follows)).
+    pub(crate) fn by_layer(&mut self, ed: &Editor) -> Option<crate::colour::Follows> {
+        let find = || crate::layers_ui::by_layer_follows(&ed.doc, &picked_curves(ed));
+        let follows = *self.for_picks(ed).by_layer.get_or_insert_with(find);
+        debug_assert_eq!(follows, find(), "what By layer shows, kept");
+        follows
+    }
+
+    /// The picked circles and arcs without a centre mark.
+    pub(crate) fn unmarked(&mut self, ed: &Editor) -> std::rc::Rc<[drift_core::EntityId]> {
+        let unmarked = self
+            .for_picks(ed)
+            .unmarked
+            .get_or_insert_with(|| picked_unmarked(ed).into())
+            .clone();
+        debug_assert_eq!(*unmarked, *picked_unmarked(ed), "the unmarked, kept");
+        unmarked
+    }
+
+    /// The picked Béziers to draw combs on ([`Editor::combed_curves`]).
+    pub(crate) fn combed(&mut self, ed: &Editor) -> std::rc::Rc<[drift_core::EntityId]> {
+        let combed = self
+            .for_picks(ed)
+            .combed
+            .get_or_insert_with(|| ed.combed_curves().into())
+            .clone();
+        debug_assert_eq!(*combed, *ed.combed_curves(), "the combed curves, kept");
+        combed
+    }
+
+    /// When a block shows what is picked ([`Editor::picked_shown_when`]): the curves' part is
+    /// kept, the fills' (which the make-up doesn't tell of) looked at.
+    pub(crate) fn shown_when(
+        &mut self,
+        ed: &Editor,
+    ) -> Option<drift_edit::parametric::PickedShown> {
+        let curves = *self
+            .for_picks(ed)
+            .curves_shown
+            .get_or_insert_with(|| ed.picked_curves_shown());
+        let shown = ed.picked_shown_with(curves);
+        debug_assert_eq!(shown, ed.picked_shown_when(), "when the picks show, kept");
+        shown
+    }
+}
+
+pub(crate) fn picked_curves(ed: &Editor) -> Vec<drift_core::EntityId> {
+    ed.selection
+        .iter()
+        .copied()
+        .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
+        .collect()
+}
+
+pub(crate) fn picked_on_one_layer(ed: &Editor) -> bool {
+    let mut layers = ed
+        .selection
+        .iter()
+        .filter_map(|id| ed.doc.get(*id))
+        .filter(|e| !e.kind.is_point())
+        .map(|e| e.layer);
+    let first = layers.next();
+    layers.all(|l| Some(l) == first)
+}
+
+pub(crate) fn picked_line_kind(ed: &Editor) -> Option<LineKind> {
+    let mut kinds = ed
+        .selection
+        .iter()
+        .filter_map(|id| ed.doc.get(*id))
+        .filter(|e| !e.kind.is_point())
+        .map(|e| e.style);
+    let first = kinds.next()?;
+    Some(if kinds.all(|k| k == first) {
+        first
+    } else {
+        LineKind::Solid
+    })
+}
+
+pub(crate) fn picked_unmarked(ed: &Editor) -> Vec<drift_core::EntityId> {
+    let marked: std::collections::HashSet<drift_core::EntityId> = ed
+        .doc
+        .annotations()
+        .filter_map(|(_, a)| match a {
+            drift_core::Annotation::CentreMark { curve } => Some(*curve),
+            _ => None,
+        })
+        .collect();
+    ed.selection
+        .iter()
+        .copied()
+        .filter(|id| {
+            matches!(
+                ed.doc.get(*id).map(|e| e.kind),
+                Some(drift_core::EntityKind::Circle { .. } | drift_core::EntityKind::Arc { .. })
+            ) && !marked.contains(id)
+        })
+        .collect()
 }
 
 pub(crate) fn relation_labels(ed: &Editor) -> Vec<&'static str> {
@@ -1286,6 +1427,7 @@ impl DriftApp {
         let target = percent / 100.0 * 96.0 / drift_core::units::MM_PER_INCH;
         // (On a sheet, or round a view entered on one, it is the sheet that is zoomed,
         // about the middle of what shows.)
+        self.ease_zoom();
         if self.paper_shown() {
             self.drawing.view.preview.zoom = (target as f32).clamp(0.05, 200.0);
             return;
@@ -1346,6 +1488,7 @@ impl DriftApp {
             bounds.min -= pad;
             bounds.max += pad;
         }
+        self.ease_zoom();
         self.drawing.view.fit_target = Some(bounds);
         true
     }
@@ -1667,17 +1810,9 @@ impl DriftApp {
             }
         }
 
-        let ed = &self.drawing.editor;
-        let curves: Vec<_> = selection
-            .iter()
-            .filter_map(|id| ed.doc.get(*id))
-            .filter(|e| !e.kind.is_point())
-            .collect();
-        if !curves.is_empty() {
+        let d = &mut self.drawing;
+        if let Some(shown) = d.pick_memo.line_kind(&d.editor) {
             theme::section(ui, "Appearance");
-            let current = curves[0].style;
-            let uniform = curves.iter().all(|e| e.style == current);
-            let shown = if uniform { current } else { LineKind::Solid };
             if let Some(style) = theme::segmented(
                 ui,
                 shown,
@@ -2167,6 +2302,7 @@ impl DriftApp {
 
     /// Zoom by a factor about the middle of the canvas (the sheet's, on a sheet).
     fn zoom_by(&mut self, factor: f64) {
+        self.ease_zoom();
         if self.paper_shown() {
             let zoom = &mut self.drawing.view.preview.zoom;
             *zoom = (*zoom * factor as f32).clamp(0.05, 200.0);
@@ -2205,7 +2341,11 @@ impl DriftApp {
     /// sheets. A click opens Drawing settings, where it is set.
     fn annotation_scale_readout(&mut self, ui: &mut egui::Ui) {
         // Shown at another size than they print at (#426): said, and a click goes to print size.
-        let ratio = self.anno_space(&self.canvas_map()).print_ratio();
+        let mut map = self.canvas_map();
+        if !self.paper_shown() {
+            map.camera.scale = self.shown_scale();
+        }
+        let ratio = self.anno_space(&map).print_ratio();
         if !self.paper_shown() && self.show_dimensions && (ratio - 1.0).abs() > 0.01 {
             let text = if ratio < 1.0 {
                 "Larger than print"
@@ -2261,11 +2401,7 @@ impl DriftApp {
                 self.zoom_by(step);
             }
             // Zoom as a percentage of real size on a 96 dpi screen.
-            let scale = if self.paper_shown() {
-                f64::from(self.drawing.view.preview.zoom)
-            } else {
-                self.drawing.view.camera.scale
-            };
+            let scale = self.shown_scale();
             let zoom = scale * drift_core::units::MM_PER_INCH / 96.0 * 100.0;
             let button = ui
                 .add(
@@ -2795,6 +2931,25 @@ mod pick_memo_tests {
             picked_curve_layers(ed),
             "{step}: {what}"
         );
+        assert_eq!(*memo.curves(ed), *picked_curves(ed), "{step}: {what}");
+        assert_eq!(
+            memo.one_layer(ed),
+            picked_on_one_layer(ed),
+            "{step}: {what}"
+        );
+        assert_eq!(
+            memo.by_layer(ed),
+            crate::layers_ui::by_layer_follows(&ed.doc, &picked_curves(ed)),
+            "{step}: {what}"
+        );
+        assert_eq!(memo.line_kind(ed), picked_line_kind(ed), "{step}: {what}");
+        assert_eq!(*memo.unmarked(ed), *picked_unmarked(ed), "{step}: {what}");
+        assert_eq!(*memo.combed(ed), *ed.combed_curves(), "{step}: {what}");
+        assert_eq!(
+            memo.shown_when(ed),
+            ed.picked_shown_when(),
+            "{step}: {what}"
+        );
     }
 
     #[test]
@@ -2820,6 +2975,9 @@ mod pick_memo_tests {
             let b = doc.add_point(DVec2::new(k as f64 * 7.0 + 5.0, 70.0));
             lines.push(doc.add_line(a, b).unwrap());
         }
+        let p = [(80.0, 60.0), (85.0, 70.0), (90.0, 70.0), (95.0, 60.0)]
+            .map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+        doc.add_bezier(p[0], p[1], p[2], p[3]).unwrap();
         let mut ed = Editor::new(doc);
         ed.sync();
         let other = ed.add_layer("Other");
@@ -2828,6 +2986,9 @@ mod pick_memo_tests {
         ed.settle_areas();
         let width = ed
             .add_variable("W", "30", drift_core::units::Kind::Length)
+            .unwrap();
+        let mut knob = ed
+            .add_variable("Knob", "1", drift_core::units::Kind::YesNo)
             .unwrap();
         let (a, b) = match ed.doc.get(lines[0]).unwrap().kind {
             drift_core::EntityKind::Line { a, b } => (a, b),
@@ -2855,7 +3016,7 @@ mod pick_memo_tests {
         let mut memo = PickMemo::default();
         check(&mut memo, &ed, 0, "at the start");
         for step in 1..300 {
-            let what = match rnd(12) {
+            let what = match rnd(17) {
                 0..=2 => "picks",
                 3 => "a move",
                 4 => "frames of a move",
@@ -2865,9 +3026,80 @@ mod pick_memo_tests {
                 8 => "a restyle",
                 9 => "a layer",
                 10 => "undo",
+                11 => "a centre mark",
+                12 => "a condition",
+                13 => "a layer's color",
+                14 => "the yes/no value's kind",
+                15 => "the yes/no value",
                 _ => "redo",
             };
+            // (Half the time one of the picks: a change to anything else changes no answer.)
+            let one_picked: Vec<EntityId> = (ed.selection.iter().copied())
+                .filter(|id| lines.contains(id))
+                .collect();
+            let any_line = |rnd: &mut dyn FnMut(usize) -> usize| {
+                if !one_picked.is_empty() && rnd(2) == 0 {
+                    one_picked[rnd(one_picked.len())]
+                } else {
+                    lines[rnd(lines.len())]
+                }
+            };
             match what {
+                "a layer's color" => {
+                    let id = if rnd(2) == 0 {
+                        other
+                    } else {
+                        ed.doc.current_layer()
+                    };
+                    let mut l = ed.doc.layer(id).unwrap().clone();
+                    l.color = [None, Some(drift_core::Rgb([200, 30, 30]))][rnd(2)];
+                    ed.update_layer(id, l);
+                }
+                "the yes/no value's kind" => {
+                    let kind = [
+                        drift_core::units::Kind::YesNo,
+                        drift_core::units::Kind::Number,
+                    ][rnd(2)];
+                    let _ = ed.set_variable_kind(knob, kind);
+                }
+                "the yes/no value" => {
+                    // (Gone, and another made for the conditions to come.)
+                    if ed.remove_variable(knob).is_ok() || ed.doc.variable(knob).is_none() {
+                        check(&mut memo, &ed, step, "the yes/no value gone");
+                        let name = format!("Knob{step}");
+                        knob = ed
+                            .add_variable(&name, "1", drift_core::units::Kind::YesNo)
+                            .unwrap();
+                    }
+                }
+                "a centre mark" => {
+                    ed.doc.begin();
+                    let mark = drift_core::Annotation::CentreMark { curve: circle };
+                    let on = ed.doc.annotations().find(|(_, a)| **a == mark);
+                    match on.map(|(id, _)| id) {
+                        Some(id) => {
+                            ed.doc.remove_annotation(id);
+                        }
+                        None => {
+                            let _ = ed.doc.add_annotation(mark);
+                        }
+                    }
+                    ed.commit("Center mark");
+                }
+                "a condition" => {
+                    // (On what is picked, and the hatch picked with it half the time: a fill's
+                    // own condition, which the make-up doesn't tell of.)
+                    if rnd(2) == 0 {
+                        ed.selected_fills = [hatch].into();
+                    }
+                    let when = (rnd(3) > 0).then(|| drift_core::ShownWhen {
+                        variable: knob,
+                        is: rnd(2) == 0,
+                    });
+                    let _ = ed.set_picked_shown_when(when);
+                    check(&mut memo, &ed, step, "a condition, its fill picked");
+                    ed.selected_fills.clear();
+                }
                 "picks" => {
                     let n = rnd(8);
                     let mut picks = std::collections::BTreeSet::new();
@@ -2947,7 +3179,7 @@ mod pick_memo_tests {
                     let _ = ed.set_dimension_text(dim, &format!("{}", 26 + rnd(8)));
                 }
                 "a restyle" => {
-                    let id = lines[rnd(lines.len())];
+                    let id = any_line(&mut rnd);
                     ed.doc.begin();
                     ed.doc.set_style(
                         id,
@@ -2960,7 +3192,7 @@ mod pick_memo_tests {
                     ed.commit("Style");
                 }
                 "a layer" => {
-                    let id = lines[rnd(lines.len())];
+                    let id = any_line(&mut rnd);
                     ed.doc.begin();
                     let _ = ed.doc.set_entity_layer(id, other);
                     ed.commit("Layer");

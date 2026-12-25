@@ -90,9 +90,16 @@ impl eframe::egui::DroppedFile for Dropped {
 
 /// Drop a file on the window.
 pub(super) fn drop_file(h: &mut Harness<'_, DriftApp>, path: &std::path::Path) {
-    h.input_mut()
-        .dropped_files
-        .push(std::sync::Arc::new(Dropped(path.to_owned())));
+    drop_files(h, &[path]);
+}
+
+/// Drop several files on the window at once.
+pub(super) fn drop_files(h: &mut Harness<'_, DriftApp>, paths: &[&std::path::Path]) {
+    for path in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path.to_path_buf())));
+    }
     h.run();
     h.run();
 }

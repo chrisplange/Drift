@@ -219,7 +219,7 @@ impl Space<'_> {
                 .map(|a| a.shown_with())
                 .unwrap_or_default(),
         };
-        self.view.is_none_or(|v| doc.in_view(r, v))
+        self.view.is_none_or(|v| doc.mark_in_view(r, v, self.n))
             && self.only.is_none_or(|o| o.takes(r, &entities()))
     }
 
@@ -1284,6 +1284,7 @@ fn sheet_annotations(
     patterns: &PatternLibrary,
     painter: &egui::Painter,
     sheet: &Sheet,
+    areas: std::rc::Rc<drift_edit::tags::TagAreas>,
     d: &mut Drawing,
 ) {
     if sheet.annotations.is_empty() {
@@ -1308,9 +1309,9 @@ fn sheet_annotations(
             d.items.push(item(ANNOTATION_LAYER, pen, prim, None));
         }
     };
-    let on = crate::sheet_notes::SheetFields::of(doc, sheet);
+    let on = crate::sheet_notes::SheetFields::of(doc, sheet).with_areas(areas);
     // (Laid out together, so dimensions on one line are drawn as one chain.)
-    for layout in crate::sheet_notes::layout_sheet_annotations(painter, doc, sheet, &paper) {
+    for layout in crate::sheet_notes::layout_sheet_annotations_typing(painter, &on, &paper, None) {
         match sheet.annotations.get(&layout.id) {
             Some(SheetAnnotation::Line { shape, pen, ends }) => {
                 lines(
@@ -1704,7 +1705,8 @@ pub(crate) fn uncropped_sheet(
         logo.as_ref(),
         &mut d,
     );
-    sheet_annotations(ed, patterns, painter, sheet, &mut d);
+    let areas = ed.tag_areas(sheet);
+    sheet_annotations(ed, patterns, painter, sheet, areas, &mut d);
     // The rest in the sheet's colours: what the preview shows is what prints.
     d.set_colours_after(views_end, sheet.colours);
     d.fade_halftones();
@@ -3687,6 +3689,7 @@ mod tests {
                 ..drift_core::DraftStyle::default()
             });
             doc.add_annotation(drift_core::Annotation::Elevation {
+                set: Default::default(),
                 more: Vec::new(),
                 at: DVec2::ZERO,
                 angle: 30.0,
@@ -3740,6 +3743,7 @@ mod tests {
                 ..drift_core::DraftStyle::default()
             });
             doc.add_annotation(drift_core::Annotation::Elevation {
+                set: Default::default(),
                 more: Vec::new(),
                 at: DVec2::ZERO,
                 angle: 30.0,
@@ -4239,5 +4243,51 @@ mod tests {
         let page =
             |clear: bool| two_ports(SheetColours::Colour, round, move |p| p[0].clear = clear).0;
         assert_eq!(page(true), page(false));
+    }
+
+    /// A mark left out below a scale is off a view's page past it, and in the model still.
+    #[test]
+    fn a_mark_past_its_scale_is_off_the_page_and_in_the_model() {
+        use drift_core::{Annotation, MarkSet, Sheet, View, Viewport};
+        let v = DVec2::new;
+        for (limit, drawn) in [(50.0, true), (20.0, false)] {
+            let mut doc = Document::new();
+            let mut style = doc.draft_style();
+            style.scale = 50.0;
+            doc.set_draft_style(style);
+            doc.add_annotation(Annotation::Elevation {
+                at: v(500.0, 500.0),
+                angle: 0.0,
+                label: "77".into(),
+                sheet: String::new(),
+                view: None,
+                more: Vec::new(),
+                set: MarkSet {
+                    coarsest: Some(limit),
+                    note: "SIM".into(),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+            let crop = drift_core::Bounds {
+                min: v(0.0, 0.0),
+                max: v(1000.0, 1000.0),
+            };
+            let view = doc.add_view(View::new("Plan", crop, 50.0));
+            let mut sheet = Sheet::new("A-101");
+            sheet.viewports.push(Viewport::new(view, v(100.0, 100.0)));
+            let id = doc.add_sheet(sheet);
+            let sheet = doc.sheet(id).unwrap().clone();
+            let views = doc.placed_views(&sheet);
+            let mut ed = Editor::new(doc);
+            let has = |d: &Drawing| {
+                let is = |i: &drift_draft::page::Item| matches!(&i.prim, Prim::Text { text, .. } if text == "77");
+                d.items.iter().any(is)
+            };
+            let library = PatternLibrary::default();
+            let page = sheet_drawing(&mut ed, &library, &painter(), &sheet, &views, (1, 1));
+            assert_eq!(has(&page), drawn, "1:{limit}");
+            assert!(has(&model_drawing(&mut ed, &library, &painter())));
+        }
     }
 }

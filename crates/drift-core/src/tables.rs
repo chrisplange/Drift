@@ -12,6 +12,9 @@ use crate::openings::{FamilyKind, OpeningId, mark_order, marks_text};
 use crate::sheet_annotations::PAPER_REACH;
 use crate::{Document, Sheet};
 
+/// What the key of a sheet index's column of a custom field begins with: `field:Phase`.
+pub const FIELD_COLUMN: &str = "field:";
+
 /// The most a table can have (a file with more is refused).
 pub const MAX_COLUMNS: usize = 40;
 pub const MAX_ROWS: usize = 1_000;
@@ -377,7 +380,8 @@ impl PaperTable {
             return &c.title;
         }
         let offered = self.source.columns().iter().find(|(k, ..)| *k == c.key);
-        offered.map_or(c.key.as_str(), |(_, heading, _)| heading)
+        let own = || c.key.strip_prefix(FIELD_COLUMN).unwrap_or(&c.key);
+        offered.map_or_else(own, |(_, heading, _)| heading)
     }
 
     pub fn set_title(&mut self, text: &str) {
@@ -422,6 +426,16 @@ impl PaperTable {
             r.insert(at, String::new());
         }
         true
+    }
+
+    /// Add a column of the drawing's custom field `name` to a sheet index, headed by it.
+    pub fn insert_field_column(&mut self, name: &str) -> bool {
+        let added = self.source == TableSource::Sheets
+            && self.insert_column(usize::MAX, &format!("{FIELD_COLUMN}{name}"), 35.0);
+        if let Some(c) = self.columns.last_mut().filter(|_| added) {
+            c.title = cut(name);
+        }
+        added
     }
 
     /// Take column `at` out with its cells. False for the last one left.
@@ -544,31 +558,34 @@ impl Document {
         rows
     }
 
-    fn opening_rows(&self, shown: OpeningsShown, each: bool, keys: &[&str]) -> Vec<Vec<String>> {
-        let units = self.units();
+    /// What a schedule or a tag writes of an opening for `key`: empty for what it hasn't got.
+    pub fn opening_cell(&self, o: &crate::Opening, key: &str) -> String {
         let size = |v: f64| {
             if v > 0.0 {
-                units.format_length(v)
+                self.units().format_length(v)
             } else {
                 String::new()
             }
         };
-        let cell = |row: &[&crate::Opening], key: &str| {
-            let Some(o) = row.first() else {
-                return String::new();
-            };
-            match key {
-                "mark" => marks_text(row.iter().filter_map(|o| o.mark.as_deref())),
-                "type" => o.type_text(),
-                // (Only a door or a window has something in it.)
-                "leaf" if o.kind() == FamilyKind::Opening => String::new(),
-                "leaf" => size(o.leaf),
-                "width" => size(o.width),
-                "height" => size(o.height),
-                "count" => row.len().to_string(),
-                "kind" => o.kind().label().to_owned(),
-                _ => String::new(),
-            }
+        match key {
+            "mark" => o.mark.clone().unwrap_or_default(),
+            "type" => o.type_text(),
+            // (Only a door or a window has something in it.)
+            "leaf" if o.kind() == FamilyKind::Opening => String::new(),
+            "leaf" => size(o.leaf),
+            "width" => size(o.width),
+            "height" => size(o.height),
+            "kind" => o.kind().label().to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn opening_rows(&self, shown: OpeningsShown, each: bool, keys: &[&str]) -> Vec<Vec<String>> {
+        let cell = |row: &[&crate::Opening], key: &str| match (key, row.first()) {
+            (_, None) => String::new(),
+            ("mark", _) => marks_text(row.iter().filter_map(|o| o.mark.as_deref())),
+            ("count", _) => row.len().to_string(),
+            (_, Some(o)) => self.opening_cell(o, key),
         };
         self.opening_groups(shown, each)
             .iter()
@@ -648,7 +665,10 @@ impl Document {
                         "status" => s.fields.status.clone(),
                         "scale" => self.sheet_scale_text(s),
                         "paper" => s.paper.label(),
-                        _ => String::new(),
+                        _ => key
+                            .strip_prefix(FIELD_COLUMN)
+                            .and_then(|name| self.project().custom_text(s, name))
+                            .unwrap_or_default(),
                     })
                 })
                 .collect(),
@@ -801,6 +821,34 @@ mod tests {
             max: V(100.0, 100.0),
         };
         doc.add_view(View::new(name, crop, scale))
+    }
+
+    #[test]
+    fn a_custom_field_is_a_column_of_the_sheet_index() {
+        let mut doc = Document::new();
+        let mut project = doc.project().clone();
+        project.custom.push(crate::CustomField {
+            name: "Phase".into(),
+            value: "2".into(),
+        });
+        doc.set_project(project);
+        doc.add_sheet(sheet("A-100", "Cover", Vec::new()));
+        let mut own = sheet("A-101", "Plan", Vec::new());
+        own.custom.insert("Phase".into(), "3".into());
+        own.custom.insert("Gone".into(), "x".into());
+        doc.add_sheet(own);
+        let mut t = PaperTable::new(TableSource::Sheets, V(0.0, 0.0));
+        assert!(t.insert_field_column("Phase") && !t.insert_field_column("Phase"));
+        let last = t.columns.len() - 1;
+        assert_eq!(t.heading(last), "Phase");
+        let cells = doc.rows_of(&t);
+        let phases: Vec<&str> = cells.iter().map(|r| r[last].as_str()).collect();
+        assert_eq!(phases, ["2", "3"]);
+        let keys = ["field:Gone", "field:"];
+        assert_eq!(doc.table_rows(TableSource::Sheets, &keys)[1], ["", ""]);
+        // (No other table has them.)
+        let mut t = PaperTable::new(TableSource::Views, V(0.0, 0.0));
+        assert!(!t.insert_field_column("Phase"));
     }
 
     #[test]

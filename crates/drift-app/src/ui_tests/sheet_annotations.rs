@@ -2316,6 +2316,9 @@ fn note_words(h: &Harness<'_, DriftApp>, sheet: SheetId, id: SheetAnnotationId) 
 fn insert_field(h: &mut Harness<'_, DriftApp>, row: &str) {
     h.get_by_label("Insert field").click();
     h.run();
+    h.get_by_label(row).scroll_to_me();
+    h.run();
+    h.run();
     h.get_by_label(row).click();
     h.run();
     h.run();

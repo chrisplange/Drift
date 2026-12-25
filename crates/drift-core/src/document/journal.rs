@@ -36,6 +36,7 @@ pub(super) enum Key {
     Project,
     Issues,
     NamedStyles,
+    ViewTemplates,
     Fonts,
     Sheet(SheetId),
     View(ViewId),
@@ -82,6 +83,7 @@ pub(super) enum Record {
     Project(Box<crate::Project>),
     Issues(Shared<Vec<(crate::IssueId, crate::Issue)>>),
     NamedStyles(Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>),
+    ViewTemplates(Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
     View(Box<View>),
@@ -139,6 +141,16 @@ impl Record {
             }
             Record::Variable(v) => v.name.len() + v.expr.len(),
             Record::Expression(e) => e.len(),
+            Record::ViewTemplates(all) => all
+                .values()
+                .map(|t| {
+                    let look = size_of::<(crate::LayerId, crate::LayerLook)>();
+                    size_of::<(crate::ViewTemplateId, crate::ViewTemplate)>()
+                        + t.name.len()
+                        + t.hidden_layers.as_ref().map_or(0, set)
+                        + t.layer_looks.as_ref().map_or(0, |l| l.len() * look)
+                })
+                .sum(),
             Record::NamedStyles(all) => all
                 .values()
                 .map(|s| size_of::<(crate::StyleId, crate::NamedStyle)>() + s.name.len())
@@ -645,6 +657,8 @@ impl Document {
             Key::Wall(w) => {
                 record(self.wall_before_transaction(*w)) == record(self.walls.get(w).cloned())
             }
+            // (A tag's leader follows its opening; no solve sees a sheet.)
+            Key::Sheet(_) => true,
             _ => false,
         })
     }
@@ -792,6 +806,8 @@ impl Document {
         // New curves join their figures in their own step (not curves a restore put back).
         if self.journal.is_some() && !std::mem::take(&mut self.restored) {
             self.figure_new_curves();
+            self.settle_tags();
+            self.settle_ports();
         }
         self.restored = false;
         self.unfigured_pieces.clear();
@@ -910,6 +926,7 @@ impl Document {
             Key::Project => Some(Record::Project(Box::new(self.project.clone()))),
             Key::Issues => Some(Record::Issues(self.issues.clone())),
             Key::NamedStyles => Some(Record::NamedStyles(self.named_styles.clone())),
+            Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
             Key::Fonts => Some(Record::Fonts(self.fonts.clone())),
             Key::Sheet(id) => self
                 .sheets
@@ -1154,6 +1171,8 @@ impl Document {
             (Key::Issues, _) => {}
             (Key::NamedStyles, Some(Record::NamedStyles(s))) => self.named_styles = s,
             (Key::NamedStyles, _) => {}
+            (Key::ViewTemplates, Some(Record::ViewTemplates(t))) => self.view_templates = t,
+            (Key::ViewTemplates, _) => {}
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
             (Key::Text(id), Some(Record::Text(t))) => {
@@ -1295,6 +1314,7 @@ impl Document {
         keys.push(Key::Project);
         keys.push(Key::Issues);
         keys.push(Key::NamedStyles);
+        keys.push(Key::ViewTemplates);
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));

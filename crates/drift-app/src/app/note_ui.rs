@@ -1,6 +1,7 @@
 //! Drafting annotations in the app: picking, dragging and editing notes and callouts on the
 //! canvas, the note text editor, and the inspector for a picked annotation.
 
+use crate::app::placement_ui::{NamesView, Placement, reads_row};
 use drift_core::{
     Anchor, Annotation, AnnotationId, Attach, Leader, LeaderEnd, LeaderShape, NoteFrame, NoteStyle,
     OrdinateAxis, TextAlign,
@@ -103,7 +104,8 @@ const PLUS_OUT: f32 = 14.0;
 pub(crate) fn note_layout_grips(l: &NoteLayout) -> Vec<(egui::Pos2, LeaderGrip)> {
     let mut grips = Vec::new();
     for (k, leader) in l.leaders.iter().enumerate() {
-        if let Some(tip) = leader.points.first() {
+        // (Not one under its own text, with no line to it: the text is what is taken hold of.)
+        if let [tip, _, ..] = &leader.points[..] {
             grips.push((*tip, LeaderGrip::Tip(k)));
         }
         if let Some(bend) = leader.bend {
@@ -184,15 +186,17 @@ pub(crate) fn paint_grips(painter: &egui::Painter, grips: &[(egui::Pos2, LeaderG
     }
 }
 
-/// A section or elevation mark's label, and the view it points at or the sheet it names.
+/// A section or elevation mark's label, and the view it points at (as placement `port` of it
+/// says) or the sheet it names. Returns another placement chosen.
 pub(crate) fn mark_fields(
     ui: &mut egui::Ui,
     doc: &drift_core::Document,
     label: &mut String,
     sheet: &mut String,
     view: &mut Option<drift_core::ViewId>,
+    port: Option<drift_core::PortId>,
     example: &str,
-) {
+) -> Option<Placement> {
     theme::row(ui, "Label", |ui| {
         crate::theme::field(
             ui,
@@ -219,19 +223,7 @@ pub(crate) fn mark_fields(
             );
     });
     match *view {
-        Some(v) => {
-            let (number, on) = doc
-                .view_reference(v)
-                .unwrap_or_else(|| ("–".to_owned(), "–".to_owned()));
-            theme::row(ui, "Reads", |ui| {
-                let r = ui.label(format!("{number} / {on}"));
-                if number == "–" {
-                    r.on_hover_text("The view isn't on a sheet yet");
-                } else {
-                    r.on_hover_text("The view's number on its sheet, and the sheet's number");
-                }
-            });
-        }
+        Some(v) => return reads_row(ui, doc, v, port, "First placed"),
         None => {
             theme::row(ui, "On sheet", |ui| {
                 crate::theme::field(
@@ -246,6 +238,7 @@ pub(crate) fn mark_fields(
             });
         }
     }
+    None
 }
 
 impl DriftApp {
@@ -1350,24 +1343,8 @@ impl DriftApp {
 
     /// "Add centre marks" for selected circles and arcs that don't have one yet.
     pub(crate) fn centre_mark_button(&mut self, ui: &mut egui::Ui) {
-        let doc = &self.drawing.editor.doc;
-        let unmarked: Vec<drift_core::EntityId> = self
-            .drawing
-            .editor
-            .selection
-            .iter()
-            .copied()
-            .filter(|id| {
-                matches!(
-                    doc.get(*id).map(|e| e.kind),
-                    Some(
-                        drift_core::EntityKind::Circle { .. } | drift_core::EntityKind::Arc { .. }
-                    )
-                ) && !doc
-                    .annotations()
-                    .any(|(_, a)| matches!(a, Annotation::CentreMark { curve } if curve == id))
-            })
-            .collect();
+        let d = &mut self.drawing;
+        let unmarked = d.pick_memo.unmarked(&d.editor);
         if unmarked.is_empty() {
             return;
         }
@@ -1383,7 +1360,7 @@ impl DriftApp {
             .clicked()
         {
             self.drawing.editor.doc.begin();
-            for curve in unmarked {
+            for &curve in unmarked.iter() {
                 let _ = self
                     .drawing
                     .editor
@@ -1419,6 +1396,8 @@ impl DriftApp {
         let r = drift_core::AnnotationRef::Annotation(id);
         let drawn = self.drawing.editor.doc.draft_style_for(r);
         let mut edited = a.clone();
+        // Another placement of the view a mark points at, and by which way.
+        let mut chosen = None;
         match &mut edited {
             Annotation::Note {
                 text,
@@ -1676,10 +1655,12 @@ impl DriftApp {
                 );
             }
             Annotation::Section { .. } => {
-                crate::app::mark_ui::section_rows(ui, &self.drawing.editor.doc, &mut edited);
+                let doc = &self.drawing.editor.doc;
+                chosen = crate::app::mark_ui::section_rows(ui, doc, &mut edited);
             }
             Annotation::Elevation { .. } => {
-                crate::app::mark_ui::elevation_rows(ui, &self.drawing.editor.doc, &mut edited);
+                let doc = &self.drawing.editor.doc;
+                chosen = crate::app::mark_ui::elevation_rows(ui, doc, &mut edited);
             }
             Annotation::Grid {
                 name, heads, shift, ..
@@ -1697,6 +1678,9 @@ impl DriftApp {
             // A value dragged or typed is one undo step.
             let key = format!("notes {}", id.0);
             self.commit_typing("Edit note", Some(&key));
+        }
+        if let Some((way, at)) = chosen {
+            self.read_placement(NamesView::Mark(id, way), at);
         }
         if matches!(a, Annotation::Grid { .. }) {
             self.not_a_grid_line(ui, id);

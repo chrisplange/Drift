@@ -205,7 +205,8 @@ impl DriftApp {
         }
         if on {
             ui.add_space(2.0);
-            self.stroke_rows(ui, curves, "shape");
+            let by_layer = crate::layers_ui::by_layer_follows(&self.drawing.editor.doc, curves);
+            self.stroke_rows(ui, curves, by_layer, "shape");
         } else {
             theme::hint(
                 ui,

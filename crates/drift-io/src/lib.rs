@@ -85,6 +85,7 @@ pub mod profiles;
 mod rooms;
 mod sheets;
 // What the CAD writers share: layer naming, line types, text escaping.
+mod arrays;
 mod links;
 mod offsets;
 mod style;
@@ -208,9 +209,11 @@ pub const EXTENSION: &str = "drift";
 /// 54.1 adds what a sheet note's leader points at (`host`, `host_at`, `host_spot`); 54.2 fields
 /// of the drawing's own (`sheet_fields`) and a sheet's values of them and its group (`set`); 54.3 view templates
 /// (`view_templates`) and the one a view follows (`template`); 54.4 what marks say and where they
-/// are drawn (`port`, `coarsest`, `note`, `bubble`) and the view a sheet note reads (`reads`); 54.6
-/// what a view hides and has look its own way, thing by thing (`hidden_things`, `thing_looks`);
-/// 54.7 rooms (`rooms`), which a leader's `host` can be; 54.8 how dimensions are drawn (`text_at`,
+/// are drawn (`port`, `coarsest`, `note`, `bubble`) and the view a sheet note reads (`reads`);
+/// 54.5 arrays (`arrays`); 54.6 what a view hides and has look its own way, thing by
+/// thing (`hidden_things`, `thing_looks`); 54.7 rooms (`rooms`), which a leader's
+/// `host` can be;
+/// 54.8 how dimensions are drawn (`text_at`,
 /// `line_weight`, `extensions`, `extension_length` and `text_mask` in a style and in `drafting`),
 /// and text over their line (`above`).
 /// Breaking: `reader` is 54 too.
@@ -1207,6 +1210,10 @@ struct FileRecord {
     /// Offsets of chains of curves and what they made (an addition at 44: fixture v44.1).
     #[serde(default)]
     offsets: Vec<offsets::OffsetRecord>,
+    /// Arrays of curves and block copies and what they made (an addition at 54: fixture
+    /// v54.5).
+    #[serde(default)]
+    arrays: Vec<arrays::ArrayRecord>,
     /// Drawings made against another part of the drawing, and what in them follows it (v54).
     #[serde(default)]
     linked_views: Vec<links::LinkedViewRecord>,
@@ -1598,6 +1605,8 @@ struct FileOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     offsets: Vec<offsets::OffsetRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    arrays: Vec<arrays::ArrayRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     linked_views: Vec<links::LinkedViewRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     links: Vec<links::LinkRecord>,
@@ -1913,6 +1922,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .offsets()
             .map(|(id, o)| offsets::offset_record(doc, id, o))
             .collect(),
+        arrays: doc
+            .arrays()
+            .map(|(id, a)| arrays::array_record(doc, id, a))
+            .collect(),
         linked_views: doc
             .linked_views()
             .map(|(id, v)| links::linked_view_record(id, v))
@@ -2085,6 +2098,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     insert_figures(&mut doc, file.figures)?;
     said.extend(walls::insert_walls(&mut doc, file.walls)?);
     said.extend(offsets::insert_all(&mut doc, file.offsets)?);
+    said.extend(arrays::insert_all(&mut doc, file.arrays)?);
     walls::insert_property_dims(&mut doc, file.property_dims)?;
     said.extend(openings::insert_all(&mut doc, file.openings)?);
     links::insert_all(&mut doc, file.linked_views, file.links)?;

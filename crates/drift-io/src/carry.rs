@@ -195,10 +195,12 @@ fn strings(value: &serde_json::Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Spelled as the file's ids are: a lowercase letter, then digits.
+/// Spelled as the file's ids are: a lowercase letter (or an array's `A`), then digits.
 fn is_id(s: &str) -> bool {
     let mut bytes = s.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b == b'A')
         && bytes.len() > 0
         && bytes.all(|b| b.is_ascii_digit())
 }
@@ -492,6 +494,13 @@ fn layout(entries: &[(String, String)]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What newer data names is an id whatever its kind's letter: an array's is a capital.
+    #[test]
+    fn every_kind_of_id_is_one() {
+        assert!(["e12", "x900", "A900"].iter().all(|s| is_id(s)));
+        assert!(!["A", "B3", "A3b", "12", ""].iter().any(|s| is_id(s)));
+    }
 
     #[test]
     fn layout_is_what_save_writes() {

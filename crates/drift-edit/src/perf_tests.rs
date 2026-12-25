@@ -1893,6 +1893,61 @@ fn perf_items_and_copy_hover() {
     assert!(hover.0 < 0.5, "copy hover {:.2} ms", hover.0);
 }
 
+/// An array of 500 filled rectangles (#874): made again from nothing changed, its spacing and
+/// its count changed, and twenty drag frames of a corner of its source, every copy following
+/// each frame.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_arrays() {
+    use drift_core::{ArrayBase, ArrayLayout, Sizing};
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)]
+        .map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+    let lines: Vec<EntityId> = (0..4)
+        .map(|k| ed.doc.add_line(corners[k], corners[(k + 1) % 4]).unwrap())
+        .collect();
+    ed.commit("Rectangle");
+    ed.add_fill_at(DVec2::new(5.0, 3.0)).unwrap();
+    let row = |count: f64, spacing: f64| ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: Sizing::Spacing {
+            count: count.into(),
+            spacing: spacing.into(),
+        },
+        clear: false,
+    };
+    let time = |what: &str, f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        eprintln!("  {what}: {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
+    };
+    let draft = ed.array_draft(&lines, &[], row(500.0, 15.0), ArrayBase::default());
+    let mut id = None;
+    time("make 500", &mut || {
+        id = Some(ed.make_array(draft.clone()).unwrap())
+    });
+    let id = id.unwrap();
+    time("regenerate (nothing changed)", &mut || {
+        drift_geom::arrays::regenerate(&mut ed.doc);
+    });
+    for (what, count, spacing) in [("spacing", 500.0, 16.0), ("count to 400", 400.0, 16.0)] {
+        time(what, &mut || {
+            ed.edit_array(id, "Array", |a| a.layout = row(count, spacing))
+                .unwrap();
+        });
+    }
+    ed.doc.begin();
+    time("20 drag frames of the source", &mut || {
+        for _ in 0..20 {
+            ed.drag(&[corners[2]], DVec2::new(0.1, 0.05), &[]);
+        }
+    });
+    time("commit the drag", &mut || {
+        ed.commit("Drag");
+    });
+}
+
 /// A hundred rectangle offsets (#247): made again from nothing changed, one source corner
 /// moved and committed (the regeneration of the offsets the edit touched), and twenty drag
 /// frames of one source point of a pen-curve offset (re-fitted every frame). New lines with

@@ -377,6 +377,9 @@ impl Editor {
                 "A wall can't be combined: its lines follow it. Explode it first",
             ));
         }
+        if let Some(why) = self.array_in_the_way(picked.iter().copied()) {
+            return Err(refused(why));
+        }
         if !offsets.is_empty() {
             return Err(refused(
                 "An offset can't be combined: its curves follow their source. Detach it first",
@@ -497,7 +500,7 @@ impl Editor {
     /// Whether a curve is a wall's (its centreline's too) or an offset's: never one a combine
     /// may keep, change or delete.
     fn follows_something(&self, id: EntityId) -> bool {
-        self.build_at(id).is_some() || self.offset_of(id).is_some()
+        self.build_at(id).is_some() || self.offset_of(id).is_some() || self.array_of(id).is_some()
     }
 
     /// The closed shapes the curves `picked` make, each all picked, and the curves left over.
@@ -1138,6 +1141,9 @@ impl Replacing {
             .any(|(_, o)| o.source.iter().any(|c| curves.contains(c)))
         {
             return Err("An offset follows a picked shape: detach the offset first".into());
+        }
+        if let Some(why) = ed.array_in_the_way(curves.iter().copied()) {
+            return Err(why.into());
         }
         let found = ed.fill_shapes();
         let mut areas = Vec::new();

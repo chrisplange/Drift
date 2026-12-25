@@ -488,8 +488,8 @@ leaders has its own end (an arrow, a tick, a dot, a box and more) beside it, and
 leaders** sets them together; **End size** and **Attach** under them are for the leader you
 have picked, or all of them (see [Leaders](09-annotation.md)). A dimension can have a
 different head at each end: **Arrows › Different ends**. Both have a **Drafting style** section, the same as the model's: a dimension's
-text height, arrows and arrow size, extension gap and how far the lines run past, aligned
-text, zeros, dual units and colour, and a note's arrow size and colour, each the drawing's
+text height, arrows and arrow size, extension lines, line weight, where its value goes
+and its background, zeros, dual units and colour, and a note's arrow size and colour, each the drawing's
 until you change it, with a reset arrow to go back. Each change is one undo step; a run of
 typing in one field (a note's text, a dimension's prefix or a tolerance's size or fit) is
 one step too.

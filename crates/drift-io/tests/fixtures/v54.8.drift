@@ -174,7 +174,22 @@
     {"type":"line","id":"e151","a":"e149","b":"e150","style":"construction"},
     {"type":"point","id":"e152","at":[11900.0,-8900.0]},
     {"type":"point","id":"e153","at":[11900.0,-6900.0]},
-    {"type":"line","id":"e154","a":"e152","b":"e153"}
+    {"type":"line","id":"e154","a":"e152","b":"e153"},
+    {"type":"point","id":"e155","at":[20000.0,0.0]},
+    {"type":"point","id":"e156","at":[20100.0,0.0]},
+    {"type":"point","id":"e157","at":[20050.0,80.0]},
+    {"type":"line","id":"e158","a":"e155","b":"e156"},
+    {"type":"circle","id":"e159","center":"e157","radius":20.0},
+    {"type":"point","id":"e160","at":[20000.0,500.0]},
+    {"type":"point","id":"e161","at":[20100.0,500.0]},
+    {"type":"point","id":"e162","at":[20050.0,580.0]},
+    {"type":"line","id":"e163","a":"e160","b":"e161"},
+    {"type":"circle","id":"e164","center":"e162","radius":20.0},
+    {"type":"point","id":"e165","at":[20000.0,1500.0]},
+    {"type":"point","id":"e166","at":[20100.0,1500.0]},
+    {"type":"point","id":"e167","at":[20050.0,1580.0]},
+    {"type":"line","id":"e168","a":"e165","b":"e166"},
+    {"type":"circle","id":"e169","center":"e167","radius":20.0}
   ],
   "constraints": [
     {"type":"fix","id":"c1","point":"e1","at":[0.0,0.0]},
@@ -228,21 +243,21 @@
     {"id":"h50","name":"Clear sizes","look":{"arrow":"tick","arrow_far":"open_dot"}},
     {"id":"h51","name":"Finishes","look":{"color":"none"},"note":{"frame":"box","bold":true,"height":3.0}},
     {"id":"h52","name":"Levels","look":{"trailing_zeros":true,"unit":"m","decimals":3,"angles":"dms"}},
-    {"id":"h68","name":"Site sizes","look":{"aligned_text":false,"text_at":"in_line","line_weight":0.35,"extensions":"start","extension_length":0.0,"text_mask":true}}
+    {"id":"h71","name":"Site sizes","look":{"aligned_text":false,"text_at":"in_line","line_weight":0.35,"extensions":"start","extension_length":0.0,"text_mask":true}}
   ],
   "view_templates": [
     {"id":"h62","name":"Plans","dimensions":true,"notes":true,"fills":true,"texts":false,"opening_marks":true,"hidden_layers":[],"layer_looks":[{"layer":"l0","color":"#0060a0","weight":0.5,"linetype":"dashed","halftone":true}]}
   ],
   "rooms": [
-    {"id":"h64","name":"Kitchen","number":"1.04","at":[1000.0,1000.0]},
-    {"id":"h65","name":"Dining","at":[2500.0,1000.0],"lines":true}
+    {"id":"h67","name":"Kitchen","number":"1.04","at":[1000.0,1000.0]},
+    {"id":"h68","name":"Dining","at":[2500.0,1000.0],"lines":true}
   ],
   "views": [
     {"id":"w12","name":"Plan","scale":50.0,"center":[2100.0,1500.0],"size":[5200.0,4000.0],"layer_looks":[{"layer":"l0","color":"#0060a0","weight":0.5,"linetype":"dashed","halftone":true}],"hidden_things":["t11","n9"],"thing_looks":[{"of":"e5","color":"#009600","weight":0.7,"linetype":"dashed","halftone":true}],"texts":false,"opening_marks":true,"template":"h62"},
     {"id":"w36","name":"Detail A","scale":20.0,"center":[3600.0,2400.0],"size":[900.0,600.0],"detail":{"parent":"w12","label":"A","shape":"rectangle","angle":0.5,"bubble":12.0,"port":"r37","coarsest":50.0,"note":"SIM"}}
   ],
   "sheets": [
-    {"id":"s13","name":"A-101","paper":"A3","listed":false,"exported":false,"viewports":[{"view":"w12","at":[200.0,150.0],"id":"r14","number":"1","title_offset":[15.0,-3.5],"title_text":"Living room","title_rule":75.0,"title_bar":true,"title_references":true},{"view":"w36","at":[320.0,90.0],"id":"r37","number":"5","framing":{"view":"w36","scale":25.0,"center":[2100.0,1500.0],"size":[1000.0,500.0],"dimensions":false,"notes":true},"colours":"greyscale","halftone":true,"clear":true}],"title_block":"none","template":{"name":"Fixture block","border":{"left":15.0,"margin":10.0,"pen":0.25,"color":"#111114"},"size":[390.0,24.0],"stretch":true,"items":[{"a":[0.0,24.0],"b":[390.0,24.0],"pen":0.6,"pin":"stretch","type":"line"},{"at":[4.0,9.0],"bold":true,"height":5.0,"pin":"stretch","text":"{company|Untitled} {title}","type":"text","width":300.0},{"label":"Drawing number","max":[390.0,12.0],"min":[330.0,0.0],"min_width":200.0,"pin":"right","size":3.0,"type":"cell","value":"{number}"}],"revisions":"hairline"},"fields":{},"revisions":[{"rev":"0","description":"For comment"},{"rev":"A","date":"2026-12-01","description":"First issue","by":"CL","issue":"j46"}],"annotations":[{"type":"dimension","id":"a28","port":"r14","measure":{"type":"horizontal_distance","a":"e1","b":"e2"},"label":[0.0,-8.0],"label_at":[-6.0,-4.5],"suffix":"CLEAR","style":{"named":"h50","text_height":2.5,"arrow":"tick","arrow_far":"open_dot","decimals":1,"round":0.5}},{"type":"note","id":"a29","text":"SEE DETAIL 3","at":[300.0,220.0],"leaders":[{"port":"r14","leader":{"to":{"curve":"e6","t":0.25},"end":"dot"}},{"leader":{"to":{"at":[310.0,200.0]}}}],"frame":"box","bold":true},{"type":"line","id":"a30","points":[[40.0,60.0],[40.0,250.0],[60.0,250.0]],"weight":0.7,"linetype":"phantom","end":"arrow"},{"type":"line","id":"a31","center":[320.0,90.0],"radius":12.5,"weight":0.25,"linetype":"dashed","color":"#c02020"},{"type":"line","id":"a32","center":[100.0,40.0],"radius":20.0,"from":0.0,"to":1.5,"weight":0.25,"start":"dot","end":"triangle"},{"type":"note","id":"a33","text":"2","at":[270.0,50.0],"leaders":[{"leader":{"to":{"at":[250.0,40.0]},"end":"box","size":4.0,"attach":"bottom"}}],"frame":"triangle"},{"type":"region","id":"a39","points":[[330.0,20.0],[380.0,20.0],[380.0,45.0],[330.0,45.0]],"fill":{"type":"paper"}},{"type":"region","id":"a40","center":[40.0,150.0],"radius":8.0,"fill":{"type":"hatch","pattern":"ANSI31","scale":0.5,"origin":[2.0,3.0],"color":"#2060a0"},"outline":{"weight":0.25}},{"type":"symbol","id":"a41","kind":"north_arrow","at":[395.0,275.0],"angle":30.0,"size":15.0},{"type":"symbol","id":"a42","kind":"scale_bar","at":[150.0,60.0],"port":"r14","length":60.0},{"type":"symbol","id":"a43","kind":"break_line","at":[20.0,200.0],"angle":90.0,"length":42.0},{"type":"symbol","id":"a44","kind":"block","at":[360.0,240.0],"block":"b6","scale":0.05},{"type":"table","id":"a45","at":[300.0,90.0],"source":"sheets","columns":[{"key":"number","width":20.0},{"key":"name","title":"Drawing","width":55.0},{"key":"rev","width":12.0},{"key":"rev_date","width":25.0}],"rows":[["S-101","Foundations","",""]],"title":"Drawing list","height":2.0},{"type":"cloud","id":"a48","port":"r14","points":[[100.0,200.0],[1000.0,200.0],[1000.0,800.0],[100.0,800.0]],"issue":"j46","tag":[40.0,25.5],"arc":6.0},{"type":"cloud","id":"a49","points":[[330.0,40.0],[370.0,40.0],[370.0,65.0],[330.0,65.0]],"arc":8.0},{"type":"table","id":"a59","at":[300.0,60.0],"source":"openings","columns":[{"key":"mark","width":35.0},{"key":"type","width":65.0},{"key":"leaf","width":22.0},{"key":"width","width":27.0},{"key":"height","width":28.0},{"key":"count","width":23.0}],"title":"Door schedule","only":"doors","each":true},{"type":"note","id":"a61","text":"{mark}","at":[250.0,250.0],"leaders":[{"port":"r14","leader":{"to":{"at":[12000.0,1500.0]}},"host":"o6","host_at":[12000.0,1500.0]}],"frame":"circle"},{"type":"note","id":"a63","text":"SEE {view_number}/{view_sheet}","at":[60.0,40.0],"reads":{"view":"w36"}},{"type":"note","id":"a66","text":"{room_number} {room}\n{area}","at":[240.0,240.0],"leaders":[{"port":"r14","leader":{"to":{"at":[1000.0,1000.0]}},"host":"h64","host_at":[1000.0,1000.0],"host_spot":[1000.0,1000.0]}]},{"type":"table","id":"a67","at":[300.0,45.0],"source":"areas","columns":[{"key":"number","width":20.0},{"key":"name","width":70.0},{"key":"area","width":30.0}],"title":"Area schedule"}],"order":["a39","a45","a59","a67","a30","a31","a32","a41","a42","a43","a44","a48","a49","a28","a29","a33","a40","a61","a63","a66"],"locked":["r14"],"groups":[["r14","a29"]],"set":{"sheet":["","A-101"],"group":"Plans","custom":{"Phase":"3"}}}
+    {"id":"s13","name":"A-101","paper":"A3","listed":false,"exported":false,"viewports":[{"view":"w12","at":[200.0,150.0],"id":"r14","number":"1","title_offset":[15.0,-3.5],"title_text":"Living room","title_rule":75.0,"title_bar":true,"title_references":true},{"view":"w36","at":[320.0,90.0],"id":"r37","number":"5","framing":{"view":"w36","scale":25.0,"center":[2100.0,1500.0],"size":[1000.0,500.0],"dimensions":false,"notes":true},"colours":"greyscale","halftone":true,"clear":true}],"title_block":"none","template":{"name":"Fixture block","border":{"left":15.0,"margin":10.0,"pen":0.25,"color":"#111114"},"size":[390.0,24.0],"stretch":true,"items":[{"a":[0.0,24.0],"b":[390.0,24.0],"pen":0.6,"pin":"stretch","type":"line"},{"at":[4.0,9.0],"bold":true,"height":5.0,"pin":"stretch","text":"{company|Untitled} {title}","type":"text","width":300.0},{"label":"Drawing number","max":[390.0,12.0],"min":[330.0,0.0],"min_width":200.0,"pin":"right","size":3.0,"type":"cell","value":"{number}"}],"revisions":"hairline"},"fields":{},"revisions":[{"rev":"0","description":"For comment"},{"rev":"A","date":"2026-12-01","description":"First issue","by":"CL","issue":"j46"}],"annotations":[{"type":"dimension","id":"a28","port":"r14","measure":{"type":"horizontal_distance","a":"e1","b":"e2"},"label":[0.0,-8.0],"label_at":[-6.0,-4.5],"suffix":"CLEAR","style":{"named":"h50","text_height":2.5,"arrow":"tick","arrow_far":"open_dot","decimals":1,"round":0.5}},{"type":"note","id":"a29","text":"SEE DETAIL 3","at":[300.0,220.0],"leaders":[{"port":"r14","leader":{"to":{"curve":"e6","t":0.25},"end":"dot"}},{"leader":{"to":{"at":[310.0,200.0]}}}],"frame":"box","bold":true},{"type":"line","id":"a30","points":[[40.0,60.0],[40.0,250.0],[60.0,250.0]],"weight":0.7,"linetype":"phantom","end":"arrow"},{"type":"line","id":"a31","center":[320.0,90.0],"radius":12.5,"weight":0.25,"linetype":"dashed","color":"#c02020"},{"type":"line","id":"a32","center":[100.0,40.0],"radius":20.0,"from":0.0,"to":1.5,"weight":0.25,"start":"dot","end":"triangle"},{"type":"note","id":"a33","text":"2","at":[270.0,50.0],"leaders":[{"leader":{"to":{"at":[250.0,40.0]},"end":"box","size":4.0,"attach":"bottom"}}],"frame":"triangle"},{"type":"region","id":"a39","points":[[330.0,20.0],[380.0,20.0],[380.0,45.0],[330.0,45.0]],"fill":{"type":"paper"}},{"type":"region","id":"a40","center":[40.0,150.0],"radius":8.0,"fill":{"type":"hatch","pattern":"ANSI31","scale":0.5,"origin":[2.0,3.0],"color":"#2060a0"},"outline":{"weight":0.25}},{"type":"symbol","id":"a41","kind":"north_arrow","at":[395.0,275.0],"angle":30.0,"size":15.0},{"type":"symbol","id":"a42","kind":"scale_bar","at":[150.0,60.0],"port":"r14","length":60.0},{"type":"symbol","id":"a43","kind":"break_line","at":[20.0,200.0],"angle":90.0,"length":42.0},{"type":"symbol","id":"a44","kind":"block","at":[360.0,240.0],"block":"b6","scale":0.05},{"type":"table","id":"a45","at":[300.0,90.0],"source":"sheets","columns":[{"key":"number","width":20.0},{"key":"name","title":"Drawing","width":55.0},{"key":"rev","width":12.0},{"key":"rev_date","width":25.0}],"rows":[["S-101","Foundations","",""]],"title":"Drawing list","height":2.0},{"type":"cloud","id":"a48","port":"r14","points":[[100.0,200.0],[1000.0,200.0],[1000.0,800.0],[100.0,800.0]],"issue":"j46","tag":[40.0,25.5],"arc":6.0},{"type":"cloud","id":"a49","points":[[330.0,40.0],[370.0,40.0],[370.0,65.0],[330.0,65.0]],"arc":8.0},{"type":"table","id":"a59","at":[300.0,60.0],"source":"openings","columns":[{"key":"mark","width":35.0},{"key":"type","width":65.0},{"key":"leaf","width":22.0},{"key":"width","width":27.0},{"key":"height","width":28.0},{"key":"count","width":23.0}],"title":"Door schedule","only":"doors","each":true},{"type":"note","id":"a61","text":"{mark}","at":[250.0,250.0],"leaders":[{"port":"r14","leader":{"to":{"at":[12000.0,1500.0]}},"host":"o6","host_at":[12000.0,1500.0]}],"frame":"circle"},{"type":"note","id":"a63","text":"SEE {view_number}/{view_sheet}","at":[60.0,40.0],"reads":{"view":"w36"}},{"type":"note","id":"a69","text":"{room_number} {room}\n{area}","at":[240.0,240.0],"leaders":[{"port":"r14","leader":{"to":{"at":[1000.0,1000.0]}},"host":"h67","host_at":[1000.0,1000.0],"host_spot":[1000.0,1000.0]}]},{"type":"table","id":"a70","at":[300.0,45.0],"source":"areas","columns":[{"key":"number","width":20.0},{"key":"name","width":70.0},{"key":"area","width":30.0}],"title":"Area schedule"}],"order":["a39","a45","a59","a70","a30","a31","a32","a41","a42","a43","a44","a48","a49","a28","a29","a33","a40","a61","a63","a69"],"locked":["r14"],"groups":[["r14","a29"]],"set":{"sheet":["","A-101"],"group":"Plans","custom":{"Phase":"3"}}}
   ],
   "groups": [
     {"id":"g5","name":"Column","members":["e9","e10"]}
@@ -270,7 +285,10 @@
   "instances": [
     {"id":"i7","block":"b6","at":[1000.0,1000.0]},
     {"id":"i8","block":"b6","at":[1600.0,1000.0]},
-    {"id":"i35","block":"b34","at":[2400.0,2600.0],"set":1}
+    {"id":"i35","block":"b34","at":[2400.0,2600.0],"set":1},
+    {"id":"i64","block":"b6","at":[21000.0,-19000.0],"angle":90.0},
+    {"id":"i65","block":"b6","at":[41000.0,1000.0],"angle":180.0},
+    {"id":"i66","block":"b6","at":[21000.0,21000.0],"angle":270.0}
   ],
   "block_points": [
     {"id":"e133","copy":"i7","curve":0,"spot":"start"},
@@ -301,6 +319,10 @@
   "offsets": [
     {"id":"x8","source":["e116","e117","e118","e119"],"side":"right","distance":50.0,"curves":{"e116.0":"e126","e117.0":"e127","e118.0":"e128","e119.0":"e129"},"points":{"start:e116.0":"e122","start:e117.0":"e123","start:e118.0":"e124","start:e119.0":"e125"}},
     {"id":"x10","source":["e121"],"side":"right","distance":25.0,"curves":{"e121.0":"e130"}}
+  ],
+  "arrays": [
+    {"id":"A17","source":["e158","e159"],"layout":"linear","spacing":400.0,"length":1500.0,"direction":90.0,"clear":true,"base_point":"e156","skip":[2],"curves":{"1.e158":"e163","1.e159":"e164","3.e158":"e168","3.e159":"e169"},"points":{"1.e155":"e160","1.e156":"e161","1.e157":"e162","3.e155":"e165","3.e156":"e166","3.e157":"e167"}},
+    {"id":"A18","blocks":["i7"],"layout":"circular","count":{"value":4.0,"expr":"2 * 2"},"center":[21000.0,1000.0],"angle":360.0,"base":[5.0,0.0],"copies":{"1.i7":"i64","2.i7":"i65","3.i7":"i66"}}
   ],
   "linked_views": [
     {"id":"z11","from":{"at":[7000.0,-1000.0],"along":[1.0,0.0]},"to":{"at":[7000.0,-9000.0],"along":[1.0,0.0]},"reach":[-500.0,3000.0],"mark":"n60","near":0.0,"depth":5000.0,"crop":[-500.0,9000.0],"auto":true}

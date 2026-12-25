@@ -949,6 +949,10 @@ fn a_style_is_renamed_changed_and_deleted_in_drawing_settings() {
     h.run();
     save_png("drift_ui_named_styles.png", &mut h);
     // Its arrows: what follows it takes them. (The drawing's own row is the first one.)
+    let arrows = h.query_all_by_label("Arrows").last().expect("the row");
+    arrows.scroll_to_me();
+    h.run();
+    h.run();
     let tick = |h: &mut Harness<'_, DriftApp>| {
         let label = h
             .query_all_by_label("Arrows")
@@ -1153,6 +1157,9 @@ fn a_sheet_dimension_takes_two_decimals_of_its_own() {
     let was = label(&h, &p, ids[0]);
     assert_eq!(was, "~1333.333");
     h.state_mut().pick_sheet_annotations([ids[0]].into());
+    h.run();
+    h.run();
+    h.get_by_label("Decimals").scroll_to_me();
     h.run();
     h.run();
     let steps = depth(&h);

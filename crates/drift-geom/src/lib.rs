@@ -10,6 +10,7 @@
     clippy::unimplemented
 )]
 
+pub mod arrays;
 pub mod combine;
 mod index;
 pub mod intersect;

@@ -164,8 +164,8 @@ Double-click a dimension's value. Under the value field are:
 Pick a dimension (click its value once) for more in the **Inspector**:
 
 - **Prefix** and **Suffix**, and the same chips.
-- **Under line:** a second line of text under the dimension line, such as
-  `TO FACE OF STUD`.
+- **Over line** and **Under line:** a line of text over the dimension line, such as
+  `CLEAR OPENING`, and one under it, such as `TO FACE OF STUD`.
 - **Show instead:** text shown in place of the value, such as `EQ`. The dimension still
   holds its value; only the text changes. (Dual units aren't shown with it.)
 - **Tolerance:** what the size may be off by, written after the value. The menu starts at
@@ -245,6 +245,15 @@ settings… → Drafting**:
 - Text height, **Arrows** (closed, open, tick, heavy tick, dot, open dot, box, triangle, loop
   or none) and **Arrow size**, extension line gap and overshoot (**Ext. gap**, **Ext. past**), leading and trailing **Zeros**, and
   **Dual units**.
+- **Ext. lines:** which extension lines are drawn: **Both**, **Start only**, **End only** or
+  **None**. Where two dimensions meet, the line they share shows if either has it. **Ext. length**
+  runs them to the geometry, or makes each a **Fixed** length back from the dimension line; one you
+  have dragged by its grip stays where you put it.
+- **Dim. lines** (**Line weight** on one dimension): how thick a dimension's lines print. Ordinates,
+  levels, notes and callouts keep to 0.18 mm.
+- **Value:** where a linear dimension's value goes: **Above**, **In line**, **Below**, or
+  **Horizontal**. The line stops either side of a value set in it.
+- **Fill background:** hides what is behind a dimension's text. Turn it off to see through it.
 - **Marks**, how section and elevation marks are drawn: **Teardrop ring** (a ring with a
   solid pointer, the label over a short rule and the sheet under it), **Solid teardrop**
   (one solid shape with the label and sheet cut out of it; the default) or **Ring with
@@ -284,8 +293,8 @@ the drawing, so a later change to the drawing's style still reaches it.
   it, in the model and on sheets, except what you changed on one of them yourself. Change it in
   **File → Drawing settings → Named styles**, or change one of its followers and press **Update
   style**.
-- Text height (0.5 to 100 mm), arrows and arrow size, a dimension's extension gap and how
-  far its lines run past, aligned text, zeros, dual units and colour can be overridden. The
+- Text height (0.5 to 100 mm), arrows and arrow size, a dimension's extension lines, line
+  weight, value and background, zeros, dual units and colour can be overridden. The
   standard and the scale belong to the drawing.
 - For a different head at each end of a dimension, choose **Different ends** at the foot of
   its **Arrows** menu: the row becomes **Start** and **End**. The reset arrow beside **End**

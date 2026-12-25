@@ -1,6 +1,7 @@
 //! A Blender-style modal rotate (R) of the selection, run by the select tool.
 
 use super::*;
+use crate::arrays::ArrayMotion;
 
 /// Pointer angles within this many degrees of a multiple of 15° stick to it.
 const MAGNET_DEG: f64 = 2.0;
@@ -28,6 +29,8 @@ pub(super) struct Spin {
     pub(super) applied: Option<f64>,
     /// Copies of blocks turning too (as they were when the rotate began).
     pub(super) instances: Vec<(drift_core::InstanceId, drift_core::Instance)>,
+    /// The arrays turning whole (as they were when the rotate began).
+    pub(super) arrays: Vec<crate::arrays::MovingArray>,
     /// The picked sketch text and annotations turning too, as they were.
     pub(super) riders: crate::picks::Riders,
     /// Begun by dragging a turn handle: letting go places it.
@@ -58,6 +61,8 @@ impl Spin {
                 ed.rotate_geometry(&self.ids, &self.points, self.pivot, angle);
             }
             ed.rotate_instances(&self.instances, self.pivot, angle);
+            let (pivot, degrees) = (self.pivot, angle);
+            ed.place_arrays(&self.arrays, ArrayMotion::Turn { pivot, degrees });
             ed.place_riders(&self.riders, &turn(self.pivot, angle));
         }
         ed.region_motion = Some(crate::editor::RegionMotion::Turn {
@@ -198,10 +203,12 @@ impl SelectTool {
             return false;
         };
         let points = ed.doc.defining_points(ids.iter().copied());
+        let arrays = ed.arrays_moving(&ids, &instances);
         ed.doc.begin();
         self.spin = Some(Spin {
             ids,
             points,
+            arrays,
             pivot,
             reference: DVec2::X,
             pointer: p.raw,
@@ -235,9 +242,11 @@ impl SelectTool {
             return false;
         }
         let points = ed.doc.defining_points(frame.ids.iter().copied());
+        let arrays = ed.arrays_moving(&frame.ids, &[]);
         ed.doc.begin();
         self.spin = Some(Spin {
             ids: frame.ids.clone(),
+            arrays,
             points,
             pivot,
             reference,
@@ -282,6 +291,8 @@ impl SelectTool {
             ed.out.notice = Some("Can't rotate it that way: its constraints don't allow it".into());
             return;
         }
+        let (pivot, degrees) = (spin.pivot, angle);
+        ed.place_arrays(&spin.arrays, ArrayMotion::Turn { pivot, degrees });
         ed.place_riders(&spin.riders, &turn(spin.pivot, angle));
         if crate::editor::is_quarter_turn(angle) {
             ed.restore_after_rotation(&removed, angle);

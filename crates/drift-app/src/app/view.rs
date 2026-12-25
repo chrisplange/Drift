@@ -1617,6 +1617,7 @@ impl DriftApp {
         let shown_box = if self.pie.is_none() {
             let frame = self.paint_transform_box(&painter, &map, &colors, dark);
             self.paint_opening_arrows(&painter, &map, &colors);
+            self.paint_array_handles(&painter, &map, &colors);
             frame
         } else {
             None
@@ -1900,6 +1901,7 @@ impl DriftApp {
             if self.refuse_on_closed_layer() {
                 self.drawing.refused_drag = true;
             } else {
+                self.drag_array_handle(&p);
                 self.tool_input(Input::DragStart(p, mods));
             }
         }
@@ -2176,6 +2178,7 @@ impl DriftApp {
         // The tool is done (a base point picked, say): back to the select tool.
         if std::mem::take(&mut self.drawing.editor.out.tool_done) {
             self.set_tool(ToolKind::Select);
+            self.take_array_from_canvas(ui.input(|i| i.time));
         }
         // A view just drawn: picked, with the select tool, to name and reframe.
         // (Asked for from a sheet: it goes on that sheet.)

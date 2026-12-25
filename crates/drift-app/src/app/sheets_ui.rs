@@ -513,13 +513,13 @@ fn view_row(
 fn view_name_row(ui: &mut egui::Ui, name: &mut String) -> bool {
     let mut typing = false;
     theme::row(ui, "Name", |ui| {
-        typing |= ui
-            .add(
-                egui::TextEdit::singleline(name)
-                    .hint_text("Plan, Detail A…")
-                    .desired_width(ui.available_width()),
-            )
-            .changed();
+        typing |= crate::theme::row_field(
+            ui,
+            egui::TextEdit::singleline(name)
+                .hint_text("Plan, Detail A…")
+                .desired_width(ui.available_width()),
+        )
+        .changed();
     });
     typing
 }
@@ -1424,26 +1424,6 @@ impl DriftApp {
 
     /// Export PNG's look: clean, or by hand and how.
     fn png_style_rows(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if theme::radio(ui, !self.png_by_hand, "Clean").clicked() {
-                self.png_by_hand = false;
-            }
-            for (name, hint, preset) in SketchStyle::PRESETS {
-                let on = self.png_by_hand && self.png_sketch_style.looks_like(&preset);
-                if theme::radio(ui, on, name).on_hover_text(hint).clicked() {
-                    self.png_by_hand = true;
-                    self.png_sketch_style = SketchStyle {
-                        seed: self.png_sketch_style.seed,
-                        ..preset
-                    };
-                }
-            }
-        });
-        if !self.png_by_hand {
-            return;
-        }
-        ui.add_space(6.0);
-        let style = &mut self.png_sketch_style;
         // A row's name, the names all as wide.
         let named = |ui: &mut egui::Ui, name: &str| {
             let left = egui::Layout::left_to_right(egui::Align::Center);
@@ -1453,20 +1433,69 @@ impl DriftApp {
             })
             .inner
         };
+        let preset = SketchStyle::PRESETS
+            .iter()
+            .find(|(_, _, p)| self.png_sketch_style.looks_like(p));
+        let look = match preset {
+            _ if !self.png_by_hand => "Clean",
+            Some((name, ..)) => name,
+            None => "Custom",
+        };
+        ui.horizontal(|ui| {
+            named(ui, "Style");
+            egui::ComboBox::from_id_salt("png_look")
+                .icon(theme::combo_icon)
+                .selected_text(look)
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(!self.png_by_hand, "Clean").clicked() {
+                        self.png_by_hand = false;
+                    }
+                    for (name, hint, preset) in SketchStyle::PRESETS {
+                        let on = look == name;
+                        if ui.selectable_label(on, name).on_hover_text(hint).clicked() {
+                            self.png_by_hand = true;
+                            self.png_sketch_style = SketchStyle {
+                                seed: self.png_sketch_style.seed,
+                                ..preset
+                            };
+                        }
+                    }
+                });
+        });
+        if !self.png_by_hand {
+            return;
+        }
+        ui.add_space(6.0);
+        let style = &mut self.png_sketch_style;
         ui.horizontal(|ui| {
             named(ui, "Lines");
-            theme::radio_value(ui, &mut style.medium, Medium::Felt, "Felt pen");
-            theme::radio_value(ui, &mut style.medium, Medium::Pencil, "Pencil");
+            ui.allocate_ui(egui::vec2(160.0, 24.0), |ui| {
+                ui.set_width(160.0);
+                let media = [(Medium::Felt, "Felt pen"), (Medium::Pencil, "Pencil")];
+                if let Some(to) = theme::segmented(ui, style.medium, &media) {
+                    style.medium = to;
+                }
+            });
         });
         ui.horizontal(|ui| {
             named(ui, "Tone").on_hover_text("How filled areas are shaded");
-            theme::radio_value(ui, &mut style.tone, Tone::Wash, "Colored pencil");
-            theme::radio_value(ui, &mut style.tone, Tone::Marker, "Marker");
-        });
-        ui.horizontal(|ui| {
-            named(ui, "");
-            theme::radio_value(ui, &mut style.tone, Tone::Lines, "Fine lines");
-            theme::radio_value(ui, &mut style.tone, Tone::Water, "Watercolor");
+            let tones = [
+                (Tone::Wash, "Colored pencil"),
+                (Tone::Marker, "Marker"),
+                (Tone::Lines, "Fine lines"),
+                (Tone::Water, "Watercolor"),
+            ];
+            let shown = tones.iter().find(|(t, _)| *t == style.tone);
+            egui::ComboBox::from_id_salt("png_tone")
+                .icon(theme::combo_icon)
+                .selected_text(shown.map_or("", |(_, name)| name))
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for (tone, name) in tones {
+                        ui.selectable_value(&mut style.tone, tone, name);
+                    }
+                });
         });
         let mut loose = style.looseness * 100.0;
         let row =
@@ -5111,7 +5140,7 @@ impl DriftApp {
     /// A scale menu: the one scale list, the drawing's units' scales first, and a typed
     /// custom scale.
     pub(crate) fn scale_menu(&self, ui: &mut egui::Ui, id: &str, scale: &mut f64) {
-        crate::app::scale_menu::scale_menu(ui, id, scale, self.imperial(), 110.0);
+        crate::app::scale_menu::scale_menu(ui, id, scale, self.imperial(), ui.available_width());
     }
 
     /// The picked view's settings in the Inspector, on a sheet: the view's own (shared by every
@@ -5156,6 +5185,7 @@ impl DriftApp {
             let (dimensions, notes) = (by(set.dimensions.is_some()), by(set.notes.is_some()));
             // What the view draws, in two even columns.
             theme::row(ui, "Shows", |ui| {
+                let two = two_columns(ui, "Opening marks", "Notes");
                 egui::Grid::new("view_show")
                     .num_columns(2)
                     .spacing([16.0, 4.0])
@@ -5163,11 +5193,12 @@ impl DriftApp {
                         // (With a scale of its own, a placement has its own of these two.)
                         if !original.own {
                             let by = [dimensions.as_deref(), notes.as_deref()];
-                            annotation_switches(ui, &mut view, by);
+                            annotation_switches(ui, &mut view, by, two);
                         }
                         let by_name = by(set.construction.is_some());
                         let on = &mut view.construction;
                         set_tick(ui, on, "Construction", CONSTRUCTION_TIP, by_name.as_deref());
+                        next_cell(ui, two);
                         let by_name = by(set.fills.is_some());
                         let tip = "Fills and hatches, in this view";
                         set_tick(ui, &mut view.fills, "Fills", tip, by_name.as_deref());
@@ -5177,6 +5208,7 @@ impl DriftApp {
                         let tip = "Each door's, window's and opening's mark, beside it";
                         let on = &mut view.opening_marks;
                         set_tick(ui, on, "Opening marks", tip, by_name.as_deref());
+                        next_cell(ui, two);
                         let by_name = by(set.texts.is_some());
                         let tip = "The model's text (the Text tool's), in this view";
                         set_tick(ui, &mut view.texts, "Text", tip, by_name.as_deref());
@@ -5214,25 +5246,29 @@ impl DriftApp {
             if original.own {
                 typing |= self.view_crop_rows(ui, sheet, original, &mut view);
                 theme::row(ui, "Shows", |ui| {
+                    let two = two_columns(ui, "Dimensions", "Notes");
                     egui::Grid::new("own_view_show")
                         .num_columns(2)
                         .spacing([16.0, 4.0])
-                        .show(ui, |ui| annotation_switches(ui, &mut view, [None; 2]));
+                        .show(ui, |ui| annotation_switches(ui, &mut view, [None; 2], two));
                 });
             }
             self.view_number_row(ui, sheet, picked, &mut view);
             theme::row(ui, "Prints", |ui| {
+                let two = two_columns(ui, "Halftone", "See-through");
                 egui::Grid::new("placed_view_show")
                     .num_columns(2)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         crate::theme::checkbox(ui, &mut view.title, "Title")
                             .on_hover_text("Its name and scale, written under it");
+                        next_cell(ui, two);
                         crate::theme::checkbox(ui, &mut view.border, "Border")
                             .on_hover_text("Print the frame's outline");
                         ui.end_row();
                         crate::theme::checkbox(ui, &mut view.halftone, "Halftone")
                             .on_hover_text("All of it at half strength, on this sheet");
+                        next_cell(ui, two);
                         // (Paper is what a round detail's corners are hidden by, and a view
                         // that fills the sheet has none.)
                         let round = view.is_round();
@@ -5392,7 +5428,7 @@ impl DriftApp {
             let field = egui::TextEdit::singleline(&mut text)
                 .char_limit(drift_core::sheets::VIEW_NUMBER_LENGTH)
                 .desired_width(60.0);
-            response = Some(ui.add(field).on_hover_text(
+            response = Some(theme::row_field(ui, field).on_hover_text(
                 "Its number on this sheet: in its title, and in the section and elevation \
                  marks that point at it. It stays when views are added, removed or put in \
                  another order",
@@ -5739,11 +5775,38 @@ impl crate::Drawing {
     }
 }
 
+/// Whether two columns of ticks fit what is left of a row, `left` and `right` being each
+/// column's longest label. A narrow pane lists them in one.
+fn two_columns(ui: &egui::Ui, left: &str, right: &str) -> bool {
+    // (A tick is its box, a gap and its words; 16 between the columns.)
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let tick = |label: &str| {
+        let words =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE);
+        14.0 + ui.spacing().icon_spacing + words.size().x
+    };
+    tick(left) + 16.0 + tick(right) <= ui.available_width()
+}
+
+/// Between the two ticks of a grid row: with one column, the second goes under the first.
+fn next_cell(ui: &mut egui::Ui, two_columns: bool) {
+    if !two_columns {
+        ui.end_row();
+    }
+}
+
 /// The Dimensions and Notes switches of a placed view, a row of the grid they are in. `by`: the
 /// template that sets each, which greys it.
-fn annotation_switches(ui: &mut egui::Ui, view: &mut PlacedView, by: [Option<&str>; 2]) {
+fn annotation_switches(
+    ui: &mut egui::Ui,
+    view: &mut PlacedView,
+    by: [Option<&str>; 2],
+    two_columns: bool,
+) {
     let tip = "Dimensions and ordinates, in this view";
     set_tick(ui, &mut view.dimensions, "Dimensions", tip, by[0]);
+    next_cell(ui, two_columns);
     let tip = "Notes and callouts, in this view";
     set_tick(ui, &mut view.notes, "Notes", tip, by[1]);
     ui.end_row();

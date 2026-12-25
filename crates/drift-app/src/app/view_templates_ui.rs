@@ -139,7 +139,8 @@ impl DriftApp {
                         ui.horizontal(|ui| {
                             let mut text: String =
                                 ui.data(|d| d.get_temp(typed)).unwrap_or_default();
-                            let field = ui.add(
+                            let field = crate::theme::field(
+                                ui,
                                 egui::TextEdit::singleline(&mut text)
                                     .hint_text("New from this")
                                     .desired_width(120.0),

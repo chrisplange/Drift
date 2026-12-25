@@ -105,7 +105,8 @@ impl DriftApp {
         let mut bad = false;
         ui.horizontal(|ui| {
             ui.label("Distance");
-            let r = ui.add(
+            let r = crate::theme::field(
+                ui,
                 egui::TextEdit::singleline(&mut text)
                     .desired_width(80.0)
                     .hint_text(default),

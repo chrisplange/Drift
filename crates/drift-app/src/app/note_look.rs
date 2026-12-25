@@ -72,20 +72,6 @@ pub(crate) fn kind_buttons(ui: &mut egui::Ui, styles: &[NoteStyle]) -> Option<No
     edit
 }
 
-/// Bold, Italic and Underline as ticks.
-pub(crate) fn kind_ticks(ui: &mut egui::Ui, styles: &[NoteStyle]) -> Option<NoteEdit> {
-    let mut edit: Option<NoteEdit> = None;
-    for kind in KINDS {
-        let is = all_are(styles, kind);
-        let mut on = is == Some(true);
-        let tick = crate::theme::Checkbox::new(&mut on, key_of(kind).0).indeterminate(is.is_none());
-        if ui.add(tick).on_hover_text(tip(kind)).changed() {
-            edit = Some(NoteEdit::new(move |s| s.set_whole(kind, on)));
-        }
-    }
-    edit
-}
-
 /// How far the lines of `styles`' notes are apart.
 pub(crate) fn spacing_field(
     ui: &mut egui::Ui,
@@ -128,20 +114,14 @@ pub(crate) fn angle_field(ui: &mut egui::Ui, width: f32, styles: &[NoteStyle]) -
 }
 
 /// What is before each paragraph of `styles`' notes.
-pub(crate) fn list_menu(
-    ui: &mut egui::Ui,
-    width: Option<f32>,
-    styles: &[NoteStyle],
-) -> Option<NoteEdit> {
+pub(crate) fn list_menu(ui: &mut egui::Ui, width: f32, styles: &[NoteStyle]) -> Option<NoteEdit> {
     let first = styles.first()?.list;
     let mixed = differ(styles.iter().map(|s| s.list));
     let mut edit = None;
-    let mut menu = egui::ComboBox::from_id_salt("note-list")
+    let menu = egui::ComboBox::from_id_salt("note-list")
         .icon(crate::theme::combo_icon)
-        .selected_text(if mixed { "Mixed" } else { first.label() });
-    if let Some(w) = width {
-        menu = menu.width(w);
-    }
+        .selected_text(if mixed { "Mixed" } else { first.label() })
+        .width(width);
     menu.show_ui(ui, |ui| {
         for list in NoteList::ALL {
             let on = !mixed && first == list;

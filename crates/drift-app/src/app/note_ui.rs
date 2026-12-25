@@ -1516,7 +1516,7 @@ impl DriftApp {
                 });
                 theme::row(ui, "List", |ui| {
                     let w = ui.available_width();
-                    if let Some(edit) = list_menu(ui, Some(w), &all) {
+                    if let Some(edit) = list_menu(ui, w, &all) {
                         set = Some(edit);
                     }
                 });
@@ -1870,7 +1870,7 @@ impl DriftApp {
         });
         theme::row(ui, "List", |ui| {
             let w = ui.available_width();
-            if let Some(edit) = list_menu(ui, Some(w), &styles) {
+            if let Some(edit) = list_menu(ui, w, &styles) {
                 change = Some(("list", edit.set));
             }
         });

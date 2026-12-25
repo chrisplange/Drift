@@ -1477,7 +1477,7 @@ impl DriftApp {
             .iter()
             .map(|r| match r {
                 AnnotationRef::Annotation(id) => match doc.annotation(*id)? {
-                    drift_core::Annotation::Note { style, .. } => Some(*style),
+                    drift_core::Annotation::Note { style, .. } => Some(style.clone()),
                     _ => None,
                 },
                 AnnotationRef::Dimension(_) => None,

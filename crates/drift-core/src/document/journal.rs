@@ -185,8 +185,15 @@ impl Record {
                 })
                 .sum(),
             Record::Annotation(a) => match &**a {
-                Annotation::Note { text, leaders, .. } => {
-                    text.len() + std::mem::size_of_val(leaders.as_slice())
+                Annotation::Note {
+                    text,
+                    leaders,
+                    style,
+                    ..
+                } => {
+                    text.len()
+                        + std::mem::size_of_val(leaders.as_slice())
+                        + std::mem::size_of_val(style.runs.as_slice())
                 }
                 _ => 0,
             },

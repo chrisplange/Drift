@@ -1,6 +1,7 @@
 //! A sheet's own annotations on the sheet canvas (#432): the Note and Dimension tools
 //! working there, and picking, dragging, editing and deleting what they made.
 
+use crate::app::note_look::{TYPED_ANGLE, TYPED_SPACING};
 use crate::app::placement_ui::{NamesView, Placement, reads_row};
 use drift_core::{
     DVec2, LeaderEnd, PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
@@ -58,6 +59,21 @@ pub(crate) fn page_pen(painter: &egui::Painter, zoom: f32) -> crate::annotations
     crate::annotations::LinesPen {
         inner: painter,
         lines: crate::annotations::Lines::Page(zoom),
+    }
+}
+
+/// Whether a note `a` has another value of its text's than it had (`was`).
+fn set<T: PartialEq>(
+    was: Option<&SheetAnnotation>,
+    a: &SheetAnnotation,
+    of: fn(&drift_core::NoteStyle) -> T,
+) -> bool {
+    match (was, a) {
+        (
+            Some(SheetAnnotation::Note { style: was, .. }),
+            SheetAnnotation::Note { style: now, .. },
+        ) => of(was) != of(now),
+        _ => false,
     }
 }
 
@@ -1336,8 +1352,11 @@ impl DriftApp {
         let resized = doc
             .sheet_annotation(sheet, id)
             .is_some_and(|was| sizes(was) != sizes(&a));
+        let was = doc.sheet_annotation(sheet, id);
         let label = match (&a, typing) {
             // (A field of its own, so not one step with the text's typing.)
+            (SheetAnnotation::Note { .. }, true) if set(was, &a, |s| s.angle) => TYPED_ANGLE,
+            (SheetAnnotation::Note { .. }, true) if set(was, &a, |s| s.spacing) => TYPED_SPACING,
             (SheetAnnotation::Note { .. }, true) if resized => "Edit sheet leader end size",
             (SheetAnnotation::Note { .. }, true) => "Edit sheet note text",
             (SheetAnnotation::Note { .. }, false) => "Edit sheet note",
@@ -1592,8 +1611,21 @@ impl DriftApp {
                 }
                 ui.add_space(6.0);
                 let unit = self.drawing.editor.doc.units().text_size_unit();
-                if let Some(edit) = sheet_note_rows(ui, &[*style], &draft, unit) {
-                    edit(style);
+                if let SheetAnnotation::Note { text: was, .. } = &original
+                    && was != text
+                {
+                    // (What is bold goes on being, as the words round it change.)
+                    let caret = egui::TextEdit::load_state(ui.ctx(), field.id)
+                        .and_then(|state| state.cursor.char_range())
+                        .map(|r| r.primary.index.0);
+                    let runs = &style.runs;
+                    style.runs = drift_core::note_runs::followed_runs(runs, was, text, caret);
+                }
+                let all = [style.clone()];
+                let font = self.note_font_row(ui, &all);
+                if let Some(edit) = sheet_note_rows(ui, &all, &draft, unit).or(font) {
+                    (edit.set)(style);
+                    typing |= edit.typed.is_some();
                 }
                 // Where its text's middle is, typed: from the drawing area's lower left (as
                 // a view's X and Y are its frame's middle).
@@ -1701,7 +1733,7 @@ impl DriftApp {
                         own: &[*look],
                         styles: styles.clone(),
                         for_notes: Some(true),
-                        notes: &[Some(*style)],
+                        notes: &[Some(style.clone())],
                         of_style: false,
                         text_height: false,
                         arrows: false,

@@ -1189,6 +1189,7 @@ fn opening_marks(
 /// Dimensions and notes, drawn through a recorder at the drawing scale and mapped onto the
 /// page.
 fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing) {
+    note_fonts_known(ed);
     let doc = &ed.doc;
     let space = anno_space(s);
     let (map, pt_per_world) = (&space.map, space.map.camera.scale);
@@ -1330,6 +1331,7 @@ fn sheet_annotations(
     areas: std::rc::Rc<drift_edit::tags::TagAreas>,
     d: &mut Drawing,
 ) {
+    note_fonts_known(ed);
     if sheet.annotations.is_empty() {
         return;
     }
@@ -1479,7 +1481,20 @@ fn push_recorded(
         color: drift_core::Rgb([255, 255, 255]),
         ..pen
     };
+    // Where the last text written ends.
+    let mut line: Option<DVec2> = None;
+    // Where the line of a note being written a piece at a time starts among the items: at a view's
+    // edge it is there whole or not at all, as other text is.
+    let mut row: Option<usize> = None;
     for r in recorded {
+        if let Recorded::Text { piece: Some(p), .. } = &r {
+            if p.starts {
+                keep_whole(&mut row, clip, d);
+            }
+            row.get_or_insert(d.items.len());
+        } else {
+            keep_whole(&mut row, clip, d);
+        }
         let paper_text = matches!(r, Recorded::Text { paper: true, .. });
         let pen = match &r {
             Recorded::Weighted(_, w) => Pen::new(crate::annotations::printed_mm(*w)),
@@ -1559,28 +1574,100 @@ fn push_recorded(
                 bold,
                 italic,
                 paper: _,
-            } => Prim::Text {
-                at: to_page(baseline),
-                height: len(size) * drift_draft::font::cap_ratio(),
+                piece,
+            } => {
                 // Screen angles turn clockwise (y down); page angles counter-clockwise.
-                angle: -f64::from(angle),
-                align: Align::Left,
-                text,
-                style: drift_draft::page::TextStyle {
-                    bold,
-                    italic,
-                    tracking: 0.0,
-                },
-                font: None,
-            },
+                let angle = -f64::from(angle);
+                let crate::annotations::Piece {
+                    font,
+                    joined,
+                    underline,
+                    ..
+                } = piece.unwrap_or_default();
+                let style = notes::page_style(font.as_ref(), bold, italic);
+                let height = len(size) * notes::page_cap(font.as_ref());
+                let wide =
+                    |t: &str| drift_draft::page::line_width_in(t, height, style, font.as_ref());
+                // The pieces of a line follow each other as wide as they are on the page.
+                let start = match line {
+                    Some(next) if joined => next,
+                    _ => to_page(baseline),
+                };
+                let along = DVec2::from_angle(angle);
+                line = Some(start + along * wide(&text));
+                let letters = text.trim_start();
+                let at = start + along * wide(&text[..text.len() - letters.len()]);
+                let letters = letters.trim_end().to_owned();
+                let rule = underline.and_then(|on| notes::underlined(&text, on, &wide));
+                if let Some(ends) = rule {
+                    let down = along.perp() * (len(size) * f64::from(notes::UNDERLINE));
+                    let [a, b] = ends.map(|x| start + along * x - down);
+                    let rule = Prim::Line(a, b);
+                    if prim_is_finite(&rule) {
+                        d.items.push(item(ANNOTATION_LAYER, pen, rule, clip));
+                    }
+                }
+                let whole = !joined && underline.is_none();
+                Prim::Text {
+                    at: if whole { start } else { at },
+                    height,
+                    angle,
+                    align: Align::Left,
+                    // (A line of its own is written as it always was, spaces and all.)
+                    text: if whole { text } else { letters },
+                    style,
+                    font,
+                }
+            }
         };
         // (Nothing that isn't a number reaches a page: a place too far off to draw exactly
         // is left out rather than written as `inf` or `NaN`.)
         // Text cut out of a solid mark is written in the paper's colour.
         let pen = if paper_text { paper_pen } else { pen };
-        if prim_is_finite(&prim) {
+        let blank = matches!(&prim, Prim::Text { text, .. } if text.is_empty());
+        if prim_is_finite(&prim) && !blank {
             d.items.push(item(ANNOTATION_LAYER, pen, prim, clip));
         }
+    }
+    keep_whole(&mut row, clip, d);
+}
+
+/// The line of text from `row` on, all of it if any is in `clip`, or none.
+fn keep_whole(row: &mut Option<usize>, clip: Option<Bounds>, d: &mut Drawing) {
+    let (Some(from), Some(clip)) = (row.take(), clip) else {
+        return;
+    };
+    let mut all = Bounds::EMPTY;
+    for it in d.items.iter().skip(from) {
+        if let Prim::Text {
+            at,
+            height,
+            angle,
+            align,
+            text,
+            style,
+            font,
+        } = &it.prim
+        {
+            let wide = drift_draft::page::line_width_in(text, *height, *style, font.as_ref());
+            let b = drift_draft::crop::text_box(*at, *height, *angle, *align, wide);
+            all.include(b.min);
+            all.include(b.max);
+        }
+    }
+    if all.intersects(&clip) {
+        for it in d.items.iter_mut().skip(from) {
+            it.clip = None;
+        }
+    } else {
+        d.items.truncate(from);
+    }
+}
+
+/// Have the fonts notes have of their own at hand, bold ones too.
+fn note_fonts_known(ed: &Editor) {
+    for font in ed.doc.note_fonts() {
+        ed.ensure_text_font(font, true);
     }
 }
 
@@ -2401,6 +2488,11 @@ pub(crate) fn paint_drawing_on(
                         angle.to_degrees(),
                         style.tracking,
                     );
+                    let contours = if style.italic {
+                        drift_draft::outline::slanted(contours, start, *angle)
+                    } else {
+                        contours
+                    };
                     fill_outlines(p, &contours, &to_screen, color);
                     continue;
                 }
@@ -2411,6 +2503,7 @@ pub(crate) fn paint_drawing_on(
                         font_id: egui::FontId::new(size, family),
                         color,
                         extra_letter_spacing: style.tracking as f32 * size,
+                        italics: style.italic,
                         ..Default::default()
                     },
                 );
@@ -2759,6 +2852,110 @@ mod tests {
             })
             .map(|(k, _)| k)
             .collect()
+    }
+
+    /// A drawing with one free note.
+    fn noted(text: &str, style: drift_core::NoteStyle) -> Editor {
+        let mut doc = drift_core::Document::new();
+        let note = drift_core::Annotation::Note {
+            text: text.to_owned(),
+            at: DVec2::new(30.0, 20.0),
+            leaders: Vec::new(),
+            style,
+        };
+        doc.add_annotation(note).unwrap();
+        Editor::new(doc)
+    }
+
+    /// A line of a note with bold and underlined words is a text for each, one after another as
+    /// wide as they are on the page, with a line under what is underlined; and in a font of the
+    /// note's own, its capitals are as high as any.
+    #[test]
+    fn a_notes_parts_follow_each_other_on_the_page() {
+        use drift_core::note_runs::RunKind;
+        for font in [None, Some(drift_core::TextFont::Mono)] {
+            let mut style = drift_core::NoteStyle {
+                height: Some(3.5),
+                font: font.clone(),
+                ..Default::default()
+            };
+            style.set_part(RunKind::Bold, 4..10, true);
+            style.set_part(RunKind::Underline, 4..10, true);
+            let mut ed = noted("SEE DETAIL A", style);
+            let d = model_page(&mut ed, &PatternLibrary::default(), &painter(), None, true);
+            let mut ends: Option<f64> = None;
+            let mut said = Vec::new();
+            for it in &d.items {
+                let Prim::Text {
+                    at,
+                    height,
+                    text,
+                    style,
+                    font: of,
+                    ..
+                } = &it.prim
+                else {
+                    continue;
+                };
+                assert_eq!(*of, font);
+                assert!((height - 3.5).abs() < 0.02, "{height}");
+                let wide = |t: &str, bold| {
+                    let style = drift_draft::page::TextStyle { bold, ..*style };
+                    drift_draft::page::line_width_in(t, *height, style, of.as_ref())
+                };
+                if let Some(end) = ends {
+                    let gap = at.x - end;
+                    assert!(gap > 0.0 && gap < wide("  ", false), "{text}: {gap}");
+                }
+                ends = Some(at.x + wide(text.trim_end(), style.bold));
+                // (The monospaced font has no bold.)
+                assert_eq!(style.bold, font.is_none() && text == "DETAIL");
+                said.push(text.trim().to_owned());
+            }
+            assert_eq!(said, ["SEE", "DETAIL", "A"]);
+            let lines = d.items.iter().filter(|i| matches!(i.prim, Prim::Line(..)));
+            assert_eq!(lines.count(), 1, "one line under DETAIL");
+        }
+    }
+
+    /// A line of a note at the edge of a view is there whole or not at all, however many parts it
+    /// is written in.
+    #[test]
+    fn a_notes_line_is_whole_at_a_views_edge() {
+        let mut style = drift_core::NoteStyle::default();
+        style.set_part(drift_core::note_runs::RunKind::Underline, 4..10, true);
+        let ed = noted("SEE DETAIL A", style);
+        let painter = painter();
+        let map = crate::overlay::ScreenMap {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: 4.0,
+            },
+        };
+        let space = crate::annotations::AnnoSpace::sheet(&map, 1.0);
+        let layout = notes::layout_annotations(&painter, &ed.doc, &space).remove(0);
+        let recorder = Recorder::new(&painter);
+        let colors = AnnotationColors::new(false);
+        let look = crate::annotations::DimStyle::default();
+        notes::paint_annotation(&recorder, &layout, AnnotationState::Normal, &colors, &look);
+        let all = recorder.take();
+        // (The note's middle is at 30, 20.)
+        let written = |min: f64, max: f64| {
+            let clip = Bounds {
+                min: DVec2::new(min, 0.0),
+                max: DVec2::new(max, 40.0),
+            };
+            let mut d = Drawing::new(DVec2::ZERO);
+            let to_page = |p: Pos2| map.to_world(p);
+            let len = |v: f32| f64::from(v) / 4.0;
+            push_recorded(all.clone(), &to_page, &len, Some(clip), &mut d);
+            assert!(d.items.iter().all(|i| i.clip.is_none()));
+            d.items.len()
+        };
+        assert_eq!(written(-100.0, 100.0), 4, "three texts and a line");
+        assert_eq!(written(30.0, 100.0), 4, "all of a line that is part in");
+        assert_eq!(written(80.0, 100.0), 0);
     }
 
     /// Printed, every table's chairs' paper fills come first, then the chairs, then the

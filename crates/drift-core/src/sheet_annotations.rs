@@ -570,14 +570,17 @@ impl SheetAnnotation {
         let given = self.clone();
         match (&mut *self, was) {
             (
-                SheetAnnotation::Note { at, leaders, .. },
+                SheetAnnotation::Note {
+                    at, leaders, style, ..
+                },
                 SheetAnnotation::Note {
                     at: was_at,
                     leaders: had,
+                    style: was_style,
                     ..
                 },
             ) => {
-                *at = *was_at;
+                (*at, style.angle) = (*was_at, was_style.angle);
                 if leaders.len() == had.len() {
                     for (l, was) in leaders.iter_mut().zip(had) {
                         (l.port, l.leader.to) = (was.port, was.leader.to);
@@ -837,8 +840,7 @@ impl SheetAnnotation {
             } => {
                 paper(*at)
                     && look_ok(look)
-                    && style.height.is_none_or(|h| h.is_finite() && h > 0.0)
-                    && style.wrap.is_none_or(|w| w.is_finite() && w > 0.0)
+                    && style.is_valid()
                     && leaders.iter().all(|l| {
                         let to_ok = match l.leader.to {
                             Anchor::Free(p) if l.port.is_none() => paper(p),
@@ -974,7 +976,7 @@ impl SheetAnnotation {
                     text: text.clone(),
                     at: *at,
                     leaders,
-                    style: *style,
+                    style: style.clone(),
                     look: *look,
                 })
             }

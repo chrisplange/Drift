@@ -464,7 +464,7 @@ impl Editor {
                     text: words.clone(),
                     at,
                     leaders,
-                    style: *style,
+                    style: style.clone(),
                     look,
                 })
             }

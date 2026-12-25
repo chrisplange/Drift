@@ -325,7 +325,10 @@ impl Editor {
             self.selected_midpoints.clear();
             self.selected_instances.clear();
             self.selected_fills.clear();
+            // (Its rooms are where it had them: they are followed from here on, however late.)
+            self.note_rooms();
             if !self.commit(&label) {
+                self.note_rooms();
                 return Err(EditError::Conflict);
             }
             return Ok(());

@@ -1293,7 +1293,7 @@ impl DriftApp {
 
     /// Write a changed annotation back: one undo step, or (typing) merged into the step the
     /// same annotation's typing began.
-    fn update_sheet_annotation(
+    pub(crate) fn update_sheet_annotation(
         &mut self,
         sheet: SheetId,
         id: SheetAnnotationId,
@@ -1331,6 +1331,8 @@ impl DriftApp {
             (SheetAnnotation::Table(_), _) => "Edit table",
             (SheetAnnotation::Cloud(_), _) => "Edit revision cloud",
         };
+        // (One that reads a room now is on the one it points into.)
+        let a = self.drawing.editor.seated_note(&a).unwrap_or(a);
         self.drawing.editor.doc.begin();
         if self
             .drawing

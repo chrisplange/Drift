@@ -126,7 +126,9 @@ impl DriftApp {
         let other = d.selected_constraint.is_some()
             || d.selected_leader.is_some()
             || d.picked_view.is_some();
-        d.editor.picked_room().filter(|_| !other)
+        // (On a sheet, what is picked is the sheet's.)
+        let hidden = d.view.sheet_preview;
+        d.editor.picked_room().filter(|_| !other && !hidden)
     }
 
     /// A click on a room's label picks the room, and one more on it goes past, to what is under
@@ -153,7 +155,11 @@ impl DriftApp {
         let clicked = response.clicked_by(egui::PointerButton::Primary);
         let twice = response.double_clicked_by(egui::PointerButton::Primary);
         let ed = &self.drawing.editor;
-        let lit = ed.hovered.is_some() || ed.hovered_text.is_some();
+        // (Not a fill: a hatched floor is under all of it.)
+        let lit = ed.hovered.is_some()
+            || ed.hovered_text.is_some()
+            || ed.hovered_instance.is_some()
+            || ed.hovered_seg.is_some();
         let picked = ed.selected_room;
         let on = on.map(|l| l.id).filter(|id| {
             let again = clicked && !twice && picked == Some(*id);

@@ -294,9 +294,19 @@ impl RoomLines {
                 round = region_at(&found, p).map(|r| RoomArea::of(r, &edges));
             }
             // (One that reaches out of the box may be cut by what wasn't looked at.)
-            let fits = |a: &RoomArea| whole || within(&a.region, &seen);
-            if whole || round.as_ref().is_some_and(fits) {
-                return search(round.filter(fits));
+            let fits = |a: &RoomArea| within(&a.region, &seen);
+            if whole {
+                // (There being nothing further out was part of the answer.)
+                return Search {
+                    seen: Bounds {
+                        min: DVec2::NEG_INFINITY,
+                        max: DVec2::INFINITY,
+                    },
+                    ..search(round)
+                };
+            }
+            if round.as_ref().is_some_and(fits) {
+                return search(round);
             }
         }
     }

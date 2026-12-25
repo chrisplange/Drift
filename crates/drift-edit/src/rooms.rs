@@ -68,12 +68,18 @@ impl RoomsWere {
 }
 
 impl Was {
-    /// How much of what bounded it bounds an area with `edges`, if that is it still: with
-    /// nothing along it that was there and wasn't its own, and half of its own at least.
+    /// Whether an area with `edges` is it or a part of it: with some of its own along it, and
+    /// nothing that was there and wasn't.
+    fn still(&self, edges: &BTreeSet<RoomEdge>, were: &RoomsWere) -> bool {
+        let known = |e: &RoomEdge| self.edges.contains(e) || !were.has(e);
+        !edges.is_disjoint(&self.edges) && edges.iter().all(known)
+    }
+
+    /// How much of what bounded it bounds an area its point isn't in, if that is it still: half
+    /// at least.
     fn kept(&self, edges: &BTreeSet<RoomEdge>, were: &RoomsWere) -> Option<usize> {
         let own = edges.intersection(&self.edges).count();
-        let known = |e: &RoomEdge| self.edges.contains(e) || !were.has(e);
-        (own > 0 && own * 2 >= self.edges.len() && edges.iter().all(known)).then_some(own)
+        (own * 2 >= self.edges.len() && self.still(edges, were)).then_some(own)
     }
 }
 
@@ -296,10 +302,7 @@ impl Editor {
             };
             let lines = room.lines || !was.lines.is_empty();
             let now = self.room_area_at(room.at, lines);
-            if now
-                .as_ref()
-                .is_some_and(|a| was.kept(&a.edges, &were).is_some())
-            {
+            if now.as_ref().is_some_and(|a| was.still(&a.edges, &were)) {
                 continue;
             }
             let Some((region, kept)) = self.room_from(was, &were, lines) else {
@@ -387,36 +390,40 @@ impl Editor {
         best(there.collect(), by)
     }
 
+    /// Note `a` with its leaders on the rooms they are in, if it reads one and that changes it.
+    pub fn seated_note(&self, a: &SheetAnnotation) -> Option<SheetAnnotation> {
+        let SheetAnnotation::Note { text, leaders, .. } = a else {
+            return None;
+        };
+        if self.doc.rooms().len() == 0 || !drift_core::tags::reads_host(text) {
+            return None;
+        }
+        let room = |l: &drift_core::SheetLeader| match l.leader.to {
+            Anchor::Free(p) if l.port.is_some() => self.room_for_leader(p, text, l.host),
+            _ => None,
+        };
+        let rooms: Vec<Option<RoomId>> = leaders.iter().map(room).collect();
+        if rooms.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut a = a.clone();
+        if let SheetAnnotation::Note { leaders, .. } = &mut a {
+            for (l, room) in leaders.iter_mut().zip(rooms) {
+                if let Some(room) = room {
+                    (l.host, l.spot) = (Some(TagHost::Room(room)), None);
+                }
+            }
+        }
+        Some(a)
+    }
+
     /// Give the leaders of sheet notes that read a room the one they are in, where nothing they
     /// point at says it.
     fn seat_room_notes(&mut self) {
         let mut seated = Vec::new();
         for (sheet, s) in self.doc.sheets() {
             for (id, a) in &s.annotations {
-                let SheetAnnotation::Note { text, leaders, .. } = a else {
-                    continue;
-                };
-                if !drift_core::tags::reads_host(text) {
-                    continue;
-                }
-                let rooms: Vec<Option<RoomId>> = leaders
-                    .iter()
-                    .map(|l| match l.leader.to {
-                        Anchor::Free(p) if l.port.is_some() => {
-                            self.room_for_leader(p, text, l.host)
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if rooms.iter().any(Option::is_some) {
-                    let mut a = a.clone();
-                    if let SheetAnnotation::Note { leaders, .. } = &mut a {
-                        for (l, room) in leaders.iter_mut().zip(rooms) {
-                            if let Some(room) = room {
-                                (l.host, l.spot) = (Some(TagHost::Room(room)), None);
-                            }
-                        }
-                    }
+                if let Some(a) = self.seated_note(a) {
                     seated.push((sheet, *id, a));
                 }
             }
@@ -861,20 +868,26 @@ mod tests {
 
     #[test]
     fn a_saved_option_puts_its_rooms_back_where_it_had_them() {
-        let (mut ed, _, ends, rooms) = bays(false);
-        step(&mut ed, |doc| doc.remove_room(rooms[2]));
-        let was = ed.doc.room(rooms[0]).unwrap().at;
-        let saved = ed.doc.clone();
-        ed.repick_room_at(rooms[0], V(7500.0, 1500.0)).unwrap();
-        step(&mut ed, |doc| {
-            let at = doc.point(ends[3][0]).unwrap();
-            doc.set_point(ends[3][0], at + V(100.0, 0.0)).unwrap();
-        });
-        ed.doc.begin();
-        ed.doc.restore_sketch(&saved);
-        ed.commit("Option");
-        assert_eq!(ed.doc.room(rooms[0]).unwrap().at, was);
-        assert_eq!(area(&mut ed, rooms[0]), Some(2800.0 * 2800.0));
+        for deferred in [false, true] {
+            let (mut ed, _, ends, rooms) = bays(false);
+            step(&mut ed, |doc| doc.remove_room(rooms[2]));
+            if deferred {
+                ed.add_fill_at(V(4500.0, 1500.0)).unwrap();
+                ed.areas.defer = Some(true);
+            }
+            let was = ed.doc.room(rooms[0]).unwrap().at;
+            let option = ed.save_option("A", true);
+            ed.repick_room_at(rooms[0], V(7500.0, 1500.0)).unwrap();
+            step(&mut ed, |doc| {
+                let at = doc.point(ends[3][0]).unwrap();
+                doc.set_point(ends[3][0], at + V(100.0, 0.0)).unwrap();
+            });
+            ed.settle_areas();
+            ed.apply_variant(option).unwrap();
+            ed.settle_areas();
+            assert_eq!(ed.doc.room(rooms[0]).unwrap().at, was, "{deferred}");
+            assert_eq!(area(&mut ed, rooms[0]), Some(2800.0 * 2800.0));
+        }
     }
 
     #[test]
@@ -907,5 +920,52 @@ mod tests {
             let a = f.ed.doc.sheet_annotation(sheet, of).unwrap();
             assert_eq!(a.hosts().next(), host, "{text}");
         }
+    }
+
+    #[test]
+    fn a_lone_room_of_lines_closed_again_has_its_area_back() {
+        let mut doc = Document::new();
+        let p = [(0.0, 0.0), (6000.0, 0.0), (6000.0, 3000.0), (0.0, 3000.0)]
+            .map(|(x, y)| doc.add_point(V(x, y)));
+        let sides: Vec<_> = (0..4)
+            .map(|k| doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+            .collect();
+        let mut ed = Editor::new(doc);
+        let id = ed.add_room_at(V(1000.0, 1500.0), true).unwrap();
+        assert_eq!(area(&mut ed, id), Some(18.0e6));
+        ed.selection = [sides[1]].into();
+        ed.delete_selection();
+        assert_eq!(area(&mut ed, id), None);
+        assert!(ed.undo());
+        assert_eq!(area(&mut ed, id), Some(18.0e6));
+    }
+
+    #[test]
+    fn a_room_divided_stays_on_its_points_side_however_small() {
+        // A T: a bar across the top, and the room's point in the stem.
+        let ring = [
+            (0., 3000.),
+            (3000., 3000.),
+            (3000., 0.),
+            (5000., 0.),
+            (5000., 3000.),
+            (8000., 3000.),
+            (8000., 6000.),
+            (0., 6000.),
+        ];
+        let mut doc = Document::new();
+        let p = ring.map(|(x, y)| doc.add_point(V(x, y)));
+        for k in 0..8 {
+            wall(&mut doc, p[k], p[(k + 1) % 8]);
+        }
+        drift_geom::walls::regenerate(&mut doc);
+        let mut ed = Editor::new(doc);
+        let at = V(4000.0, 1000.0);
+        let id = ed.add_room_at(at, false).unwrap();
+        step(&mut ed, |doc| {
+            wall(doc, p[1], p[4]);
+        });
+        assert_eq!(ed.doc.room(id).unwrap().at, at);
+        assert_eq!(area(&mut ed, id), Some(1800.0 * 2800.0));
     }
 }

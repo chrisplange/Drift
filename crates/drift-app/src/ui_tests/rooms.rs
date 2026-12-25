@@ -128,6 +128,33 @@ fn the_room_tool_names_an_area_and_its_tag_reads_the_area() {
     let notes = doc.sheet(sheet).unwrap().annotations.values();
     let hosts: Vec<TagHost> = notes.flat_map(SheetAnnotation::hosts).collect();
     assert!(matches!(hosts[..], [TagHost::Room(_)]));
+    // A note pointed at the bare floor reads the room as soon as its field is typed.
+    let ed = &mut h.state_mut().drawing.editor;
+    let port = ed.doc.sheet(sheet).unwrap().viewports[0].id.unwrap();
+    let mut note = SheetAnnotation::note("", V(40.0, 40.0));
+    if let SheetAnnotation::Note { leaders, .. } = &mut note {
+        let to = drift_core::Anchor::Free(V(600.0, 600.0));
+        leaders.push(drift_core::SheetLeader::through(port, to));
+    }
+    ed.doc.begin();
+    let id = ed.doc.add_sheet_annotation(sheet, note.clone()).unwrap();
+    ed.commit("Note");
+    let offered = h.state().host_fields(sheet, &note);
+    assert!(offered.iter().any(|(key, _)| *key == "room"));
+    if let SheetAnnotation::Note { text, .. } = &mut note {
+        *text = "SEE {room}".into();
+    }
+    h.state_mut().update_sheet_annotation(sheet, id, note, true);
+    h.run();
+    h.run();
+    let page = said(&h);
+    assert!(page.iter().any(|t| t == "SEE Living room"), "{page:?}");
+    // A room picked in the model isn't deleted from a sheet.
+    let (room, _) = h.state().drawing.editor.doc.rooms().next().unwrap();
+    let app = h.state_mut();
+    app.pick_sheet_annotations(Default::default());
+    app.drawing.editor.selected_room = Some(room);
+    assert!(!crate::commands::When::Deletable.holds(app));
 }
 
 #[test]

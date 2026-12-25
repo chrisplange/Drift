@@ -169,6 +169,7 @@ impl DriftApp {
                         .and_then(|p| p.file_name())
                         .map_or(UNTITLED.into(), |n| n.to_string_lossy().into_owned());
                     self.open_drawing(*doc, name, path, meta, true);
+                    self.drawing.note_file_time();
                 }
                 // The assistant's own switch, which it needn't be told of.
                 self.link.on.insert(job.client, self.drawing.id);
@@ -187,6 +188,7 @@ impl DriftApp {
                 self.drawing.file.clean_revision = Some(revision);
                 self.remember(path.clone());
                 self.drawing.file.path = Some(path);
+                self.drawing.note_file_time();
             }
             None => {
                 // What the call made is picked, so it shows on the canvas.

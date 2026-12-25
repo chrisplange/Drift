@@ -54,17 +54,23 @@ Check your build in **Help → About Drift**.
 ## Session and autosave
 
 Drift keeps your session (the open sketch, whether or not it's saved) and restores it on the
-next start: every ten seconds when something changed, and when you quit. Each window keeps
-its own, in the `sessions` folder of Drift's data folder. A new window takes over the most
-recent session that a closed window left, and the status line says **Restored … from your
-last session**. A window opened for a file (double-clicked) takes over only that file's
-session, if one was left with unsaved changes, so you get those changes rather than the file
-as last saved; so does one opened from the file manager while Drift runs. If the file has been
-saved since, the file opens, and what was left is offered beside it. If other windows left
-drawings with unsaved changes (after a crash, say), or sessions that can't be read, a
-**Drawings left open** window offers **Open them** (each in a tab of its own), **Later** (asks
-again next time) or **Delete them** (asks once to be sure). One whose file is open, or has been
-saved since, opens as a drawing of its own, marked **(recovered)**: saving it asks where. In a browser, saving downloads the file, and the drawing is kept in the browser between visits.
+next start: every ten seconds when something changed, and when you quit. Each window keeps its
+own, in the `sessions` folder of Drift's data folder. A new window takes over the most recent
+session that a closed window left, and the status line says **Restored … from your last
+session**. If a file has been saved since its session was kept (from another computer, say), it
+comes back as it is now; changes left unsaved before that open as a drawing of their own,
+marked **(recovered)**, and saving it asks where. If the file can't be reached (its drive is
+away), the drawing comes back as you left it and the status line says so: look at the file
+before saving over it. It is compared with the file again at the next start, unless you saved
+it. A window opened for a file (double-clicked) takes over only that file's session, if one was
+left with unsaved changes, so you get those changes rather than the file as last saved; so does
+one opened from the file manager while Drift runs. If the file has been saved since, the file
+opens, and what was left is offered beside it. If other windows left drawings with unsaved
+changes (after a crash, say), or sessions that can't be read, a **Drawings left open** window
+offers **Open them** (each in a tab of its own), **Later** (asks again next time) or **Delete
+them** (asks once to be sure). One whose file is open, or has been saved since, opens as
+**(recovered)** too. In a browser, saving downloads the file, and the drawing is kept in the
+browser between visits.
 
 To install an update, close your other Drift windows first: the installer can't close them,
 so with another window open Drift says so instead of starting it.

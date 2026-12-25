@@ -8,12 +8,12 @@ use crate::*;
 /// The justifications, as the bar and Inspector show them.
 const JUSTIFY: [(Justify, &str); 3] = [
     (Justify::Left, "Left face"),
-    (Justify::Centre, "Centre"),
+    (Justify::Centre, "Center"),
     (Justify::Right, "Right face"),
 ];
 
 impl DriftApp {
-    /// The Wall tool's bar: `Thickness [ … ▾ ] · Left face | Centre | Right face · Straight |
+    /// The Wall tool's bar: `Thickness [ … ▾ ] · Left face | Center | Right face · Straight |
     /// Arc · ☐ Fill [Solid ▾ ■]`. What is set here is kept for the next drawing too.
     pub(crate) fn wall_tool_bar(&mut self, ui: &mut egui::Ui) {
         let units = self.drawing.editor.doc.units();
@@ -137,7 +137,8 @@ impl DriftApp {
         };
         let mut commit = None;
         theme::row(ui, "Thickness", |ui| {
-            let r = ui.add(
+            let r = crate::theme::row_field(
+                ui,
                 egui::TextEdit::singleline(&mut text)
                     .desired_width(
                         ui.available_width() - theme::ROW_HEIGHT - ui.spacing().item_spacing.x,

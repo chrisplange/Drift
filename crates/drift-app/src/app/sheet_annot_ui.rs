@@ -1600,23 +1600,19 @@ impl DriftApp {
                 if let Some(area) = area {
                     let tip = "The middle of its text, from the lower left corner of the \
                                sheet's drawing area";
-                    egui::Grid::new("sheet-note-place")
-                        .num_columns(2)
-                        .spacing([10.0, 6.0])
-                        .show(ui, |ui| {
-                            for (label, k) in [("X", 0), ("Y", 1)] {
-                                ui.label(label);
-                                typing |= crate::app::sheets_ui::paper_place(
-                                    ui,
-                                    90.0,
-                                    &mut at[k],
-                                    area.min[k],
-                                    imperial,
-                                    tip,
-                                );
-                                ui.end_row();
-                            }
+                    for (label, k) in [("X", 0), ("Y", 1)] {
+                        theme::row(ui, label, |ui| {
+                            let w = ui.available_width();
+                            typing |= crate::app::sheets_ui::paper_place(
+                                ui,
+                                w,
+                                &mut at[k],
+                                area.min[k],
+                                imperial,
+                                tip,
+                            );
                         });
+                    }
                 }
                 theme::section(ui, "Leaders");
                 // Every leader's end at once, with more than one to set.
@@ -1736,13 +1732,16 @@ impl DriftApp {
                     let radius = matches!(measure, drift_core::Constraint::Radius { .. });
                     // (A sheet dimension keeps no number of its own: it reads what it
                     // measures.)
-                    ui.horizontal(|ui| {
-                        ui.label("Shows");
-                        if ui.selectable_label(radius, "Radius").clicked() && !radius {
-                            *measure = drift_core::Constraint::Radius { curve, value };
-                        }
-                        if ui.selectable_label(!radius, "Diameter").clicked() && radius {
-                            *measure = drift_core::Constraint::Diameter { curve, value };
+                    theme::row(ui, "Shows", |ui| {
+                        let options = [(true, "Radius"), (false, "Diameter")];
+                        match theme::segmented(ui, radius, &options) {
+                            Some(true) if !radius => {
+                                *measure = drift_core::Constraint::Radius { curve, value };
+                            }
+                            Some(false) if radius => {
+                                *measure = drift_core::Constraint::Diameter { curve, value };
+                            }
+                            _ => {}
                         }
                     });
                     ui.add_space(6.0);
@@ -1772,28 +1771,23 @@ impl DriftApp {
                     .weak(),
                 );
                 ui.add_space(6.0);
-                egui::Grid::new("sheet-dim-text")
-                    .num_columns(2)
-                    .spacing([10.0, 6.0])
-                    .show(ui, |ui| {
-                        for (name, field, hint) in [
-                            ("Prefix", &mut note.prefix, "4×"),
-                            ("Suffix", &mut note.suffix, "TYP"),
-                            ("Over line", &mut note.above, "CLEAR OPENING"),
-                            ("Under line", &mut note.below, "TO FACE OF STUD"),
-                            ("Text", &mut note.text, "instead of the value"),
-                        ] {
-                            ui.label(name);
-                            typing |= crate::theme::field(
-                                ui,
-                                egui::TextEdit::singleline(field)
-                                    .hint_text(hint)
-                                    .desired_width(150.0),
-                            )
-                            .changed();
-                            ui.end_row();
-                        }
+                for (name, field, hint) in [
+                    ("Prefix", &mut note.prefix, "4×"),
+                    ("Suffix", &mut note.suffix, "TYP"),
+                    ("Over line", &mut note.above, "CLEAR OPENING"),
+                    ("Under line", &mut note.below, "TO FACE OF STUD"),
+                    ("Text", &mut note.text, "instead of the value"),
+                ] {
+                    theme::row(ui, name, |ui| {
+                        typing |= crate::theme::row_field(
+                            ui,
+                            egui::TextEdit::singleline(field)
+                                .hint_text(hint)
+                                .desired_width(ui.available_width()),
+                        )
+                        .changed();
                     });
+                }
                 let units = self.drawing.editor.doc.units();
                 let angle = matches!(measure, drift_core::Constraint::Angle { .. });
                 // (Its sizes and fit are typed as its text is: one undo step for a run.)

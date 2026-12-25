@@ -1589,6 +1589,7 @@ impl DriftApp {
         // The viewport chosen for a scale bar to read.
         let mut bar_view = None;
         // A cloud is to be for a revision made for it.
+        let mut said = None;
         let mut new_revision = false;
         // What the Drafting style rows asked for.
         let style_change;
@@ -1898,8 +1899,9 @@ impl DriftApp {
             SheetAnnotation::Table(t) => {
                 let doc = &self.drawing.editor.doc;
                 if let Some(s) = doc.sheet(sheet) {
-                    let on = sheet_notes::SheetFields::at(doc, s, sheet);
-                    crate::app::sheet_table_ui::table_rows(ui, &on, t, area, imperial);
+                    let on = sheet_notes::SheetFields::at(doc, s, sheet)
+                        .with_facts(self.drawing.view.facts.clone());
+                    said = crate::app::sheet_table_ui::table_rows(ui, &on, t, area, imperial);
                 }
                 style_change = crate::app::drafting_ui::StyleChange::NONE;
             }
@@ -1946,6 +1948,9 @@ impl DriftApp {
         self.write_chosen_placement();
         if new_revision && !delete {
             self.new_cloud_revision(sheet, &[id]);
+        }
+        if let Some((keys, words)) = said.filter(|_| !delete) {
+            self.say_in_legends(&keys, &words, &format!("legend {id} {keys:?}"));
         }
         if let Some(index) = bar_view.filter(|_| !delete) {
             self.point_scale_bar(sheet, id, index);

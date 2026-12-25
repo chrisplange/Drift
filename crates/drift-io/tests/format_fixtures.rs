@@ -359,6 +359,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(rooms, want, "{}", at("rooms"));
+        // (54.11) What legends say.
+        let want = if (version, addition) >= (54, 11) {
+            fixture_legend_words()
+        } else {
+            vec![]
+        };
+        assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -777,6 +784,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                         + 2 * usize::from((version, addition) >= (54, 7))
                         + usize::from((version, addition) >= (54, 9))
                         + 2 * usize::from((version, addition) >= (54, 10))
+                        + usize::from((version, addition) >= (54, 11))
                 }
                 53 => 12,
                 45.. => 2,
@@ -822,6 +830,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             };
             want.extend(((version, addition) >= (54, 7)).then(fixture_areas));
             want.extend(((version, addition) >= (54, 10)).then(fixture_keynote_list));
+            want.extend(((version, addition) >= (54, 11)).then(fixture_legend));
             assert_eq!(schedule, want, "{}", at("the schedule"));
             let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
             assert!(!listed[0], "{}", at("listed"));
@@ -2307,6 +2316,12 @@ fn fixture_drawing() -> Document {
     doc.add_sheet_annotation(id, note).unwrap();
     let list = drift_core::SheetAnnotation::Table(fixture_keynote_list());
     doc.add_sheet_annotation(id, list).unwrap();
+    // (54.11) A legend with an order of its own and a row left out, and what legends say.
+    for (key, text) in fixture_legend_words() {
+        doc.set_legend_words(&[key], &text);
+    }
+    let legend = drift_core::SheetAnnotation::Table(fixture_legend());
+    doc.add_sheet_annotation(id, legend).unwrap();
     doc
 }
 
@@ -2338,6 +2353,44 @@ fn fixture_keynote_list() -> drift_core::PaperTable {
     drift_core::PaperTable {
         shows: drift_core::Shows::All,
         ..drift_core::PaperTable::new(source, DVec2::new(20.0, 60.0))
+    }
+}
+
+/// What legends say of a hatch, a fill, a line type and a layer (54.11).
+fn fixture_legend_words() -> Vec<(drift_core::LegendKey, String)> {
+    use drift_core::{LegendInk, LegendKey};
+    let on = drift_core::LayerId::DEFAULT;
+    let hatch = LegendKey::Hatch {
+        pattern: "ansi31".into(),
+        background: Some(drift_core::Rgb([240, 230, 210])),
+        ink: LegendInk::Own(drift_core::Rgb([120, 90, 60])),
+    };
+    let solid = LegendKey::Solid {
+        opacity: 35,
+        ink: LegendInk::Layer(on),
+    };
+    let dashed = LegendKey::LineType(drift_core::LineType::Dashed);
+    [
+        (hatch, "Brick, existing"),
+        (solid, "New wall"),
+        (dashed, "Overhead"),
+        (LegendKey::Layer(on), "As built"),
+    ]
+    .map(|(k, t)| (k, t.to_owned()))
+    .to_vec()
+}
+
+/// A legend of the line types of every sheet (54.11).
+fn fixture_legend() -> drift_core::PaperTable {
+    use drift_core::{LegendKey::LineType, LineType as T};
+    let source = drift_core::TableSource::LineTypes;
+    drift_core::PaperTable {
+        shows: drift_core::Shows::Sheets,
+        legend: drift_core::LegendSet {
+            order: vec![LineType(T::Hidden), LineType(T::Continuous)],
+            hidden: vec![LineType(T::Phantom)],
+        },
+        ..drift_core::PaperTable::new(source, DVec2::new(300.0, 120.0))
     }
 }
 

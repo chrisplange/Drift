@@ -50,6 +50,7 @@ pub mod grids;
 pub mod guides;
 pub mod keynotes;
 pub mod labels;
+pub mod legends;
 pub mod library;
 pub mod match_props;
 pub mod measure;

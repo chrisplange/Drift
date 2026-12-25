@@ -15,6 +15,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 | Families | Blocks, with a library of US doors, windows, cabinets, fixtures and furniture, named "Family – Type". [Blocks](tutorials/07-blocks.md). No parametric blocks yet: each size is its own block. Doors and windows hosted in walls have their own tool, **Opening** (Shift+O), with US or metric families and types ([Doors and windows](tutorials/15-openings.md)). |
 | Sheets, views, view titles, scales | Views are drawn on the canvas with the **View** tool (a named crop at a scale) and dragged onto sheets from the **Views** list. Reframe a view's crop and every sheet it's on follows. Unlike Revit, a view can go on several sheets. Each placed view has a title and a number. Architectural and engineering scales are there. [Sheets and output](tutorials/10-sheets-and-output.md). |
 | Keynotes and the keynote file | [Keynotes](tutorials/10-sheets-and-output.md#keynotes) on sheets. **Import…** in the Keynotes window reads your keynote file; import it again after a change. They are placed by hand, not read from a material or an element. |
+| Legends | [Tables](tutorials/10-sheets-and-output.md#legends) that fill themselves with the patterns, line types, layers or block types a sheet's views draw. No legend components to place; type what each means once for all sheets. |
 | Crop region, Crop Region Visible | A view's crop shows on the canvas with its name, with grips to reframe it. **View → View crops** (Shift+Alt+B) shows or hides them all, a view's **Crop** switch just that one. Crops are rectangles, not rotated, and never print. No separate annotation crop yet: dimensions and notes are cut at the crop. |
 | Hide in view / hide on sheet | Each dimension and note can be off the canvas and / or off sheets. Not per view yet. |
 | Drafting vs model patterns | The same distinction for hatches. |
@@ -25,7 +26,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 | Constraints (padlocks, EQ) | Full sketch relations and driving dimensions, as in SolidWorks (below). |
 
 What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, doors and windows
-([Walls](tutorials/14-walls.md)), with rooms, and with door, window, block and area schedules on sheets, but there are no levels or wall types.
+([Walls](tutorials/14-walls.md)), with rooms, and with door, window, block and area schedules and legends on sheets, but there are no levels or wall types.
 
 ## From AutoCAD
 

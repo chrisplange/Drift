@@ -488,11 +488,12 @@ fn block_items(
 
 /// A block of the drawing as a symbol on a sheet's paper: `scale` paper mm to a mm of it, its
 /// lines in their own weights and its hatches at their size on paper, whatever a view's
-/// scale. What it would take from a layer is plain ink.
+/// scale. It is drawn with a set of values, and what it would take from a layer is `on`'s.
 fn block_symbol(
     ed: &Editor,
     patterns: &PatternLibrary,
-    block: drift_core::BlockId,
+    (block, set): (drift_core::BlockId, u32),
+    on: &drift_core::Layer,
     (at, angle, scale): (DVec2, f64, f64),
     d: &mut Drawing,
 ) {
@@ -503,18 +504,17 @@ fn block_symbol(
         no_layer: true,
         ..paper_space(&NOTHING, scale)
     };
-    let ink = drift_core::Layer {
-        color: None,
-        weight: drift_core::LineWeight(25),
-        line_type: LineType::Continuous,
-        ..drift_core::Layer::new("0")
-    };
+    let (drawn, fills) = b.drawn(set);
+    let mut fills = fills.to_vec();
+    for f in fills.iter_mut().filter(|f| f.color.is_none()) {
+        f.color = on.fill_colour();
+    }
     let mut items = block_items(
         ed,
         patterns,
         &local,
-        (&b.items, &b.fills),
-        (LayerId::DEFAULT, &ink),
+        (drawn, &fills),
+        (LayerId::DEFAULT, on),
     );
     for it in &mut items {
         if matches!(it.prim, Prim::Fill { .. }) {
@@ -534,11 +534,101 @@ fn block_symbol(
         scale: 1.0,
         mirror: false,
     };
-    one.items
-        .push(item(ANNOTATION_LAYER, Pen::new(0.25), insert, None));
+    let pen = pen_for(LineKind::Solid, Default::default(), on);
+    one.items.push(item(ANNOTATION_LAYER, pen, insert, None));
     let placed = one.exploded().into_owned().items;
     d.items
         .extend(placed.into_iter().filter(|i| prim_is_finite(&i.prim)));
+}
+
+/// What a legend draws beside its rows, each in its box on the paper: fills and lines as the views
+/// print them, a block at its size there or smaller.
+fn legend_swatches(
+    ed: &Editor,
+    patterns: &PatternLibrary,
+    swatches: &[(&drift_core::LegendRow, Bounds)],
+    d: &mut Drawing,
+) {
+    use drift_core::Swatch;
+    for (row, b) in swatches {
+        let (size, middle) = (b.size(), b.center());
+        if size.min_element() <= 0.0 {
+            continue;
+        }
+        let from = d.items.len();
+        match &row.swatch {
+            Swatch::Fill { style, scale } => {
+                let c = [
+                    b.min,
+                    DVec2::new(b.max.x, b.min.y),
+                    b.max,
+                    DVec2::new(b.min.x, b.max.y),
+                ];
+                let ring = drift_core::PaperShape::Polyline {
+                    points: c.to_vec(),
+                    closed: true,
+                };
+                let mut style = style.clone();
+                if let FillKind::Hatch(h) = &mut style.kind {
+                    // (At its size on this paper; smaller if its rows would be too far apart to
+                    // tell it by.)
+                    let paper = if h.model { h.scale / scale } else { h.scale };
+                    let apart = patterns.get(&h.pattern).map_or(0.0, |p| p.max_spacing());
+                    let most = size.min_element() / 2.0;
+                    h.scale = if apart * paper > most {
+                        most / apart
+                    } else {
+                        paper
+                    };
+                    (h.model, h.origin) = (true, b.min);
+                }
+                let paper = paper_space(&NOTHING, 1.0);
+                if let Some(region) = crate::sheet_lines::region_of(&ring) {
+                    let on = (&paper, Some(*b));
+                    paint_area(patterns, &style, &region, on, ANNOTATION_LAYER, d);
+                }
+                let outline = Prim::Polyline {
+                    points: c.to_vec(),
+                    closed: true,
+                };
+                d.push(ANNOTATION_LAYER, Pen::new(THIN), outline);
+            }
+            Swatch::Line {
+                color,
+                weight,
+                line_type,
+            } => {
+                let pen = Pen::new(weight.mm().max(HAIRLINE))
+                    .with_color(color.unwrap_or(Pen::BLACK))
+                    .with_type(*line_type);
+                let [a, z] = [b.min.x, b.max.x].map(|x| DVec2::new(x, middle.y));
+                d.push(ANNOTATION_LAYER, pen, Prim::Line(a, z));
+            }
+            Swatch::Block {
+                block,
+                set,
+                scale,
+                on,
+            } => {
+                let its = ed.doc.block(*block).map(|b| b.bounds_of(*set));
+                let Some(its) = its.filter(|b| !b.is_empty()) else {
+                    continue;
+                };
+                let fits = size / its.size().max(DVec2::splat(1e-9));
+                let scale = scale.min(fits.min_element());
+                let at = middle - its.center() * scale;
+                block_symbol(ed, patterns, (*block, *set), on, (at, 0.0, scale), d);
+            }
+        }
+        // As the view it is met in prints; the sheet's own colours go over it with the rest.
+        let its = d.items.get_mut(from..).unwrap_or_default();
+        if let Some(colours) = row.printed.colours {
+            drift_draft::page::recolour(its, colours);
+        }
+        for i in its.iter_mut().filter(|_| row.printed.halftone) {
+            i.pen.halftone = true;
+        }
+    }
 }
 
 /// A copy's curves in place: those `under` its block's fills, or the rest.
@@ -1328,7 +1418,7 @@ fn sheet_annotations(
     patterns: &PatternLibrary,
     painter: &egui::Painter,
     sheet: &Sheet,
-    areas: std::rc::Rc<drift_edit::tags::TagAreas>,
+    facts: std::rc::Rc<drift_edit::legends::SheetFacts>,
     d: &mut Drawing,
 ) {
     note_fonts_known(ed);
@@ -1354,7 +1444,7 @@ fn sheet_annotations(
             d.items.push(item(ANNOTATION_LAYER, pen, prim, None));
         }
     };
-    let on = crate::sheet_notes::SheetFields::of(doc, sheet).with_areas(areas);
+    let on = crate::sheet_notes::SheetFields::of(doc, sheet).with_facts(facts);
     // (Laid out together, so dimensions on one line are drawn as one chain.)
     for layout in crate::sheet_notes::layout_sheet_annotations_typing(painter, &on, &paper, None) {
         match sheet.annotations.get(&layout.id) {
@@ -1384,10 +1474,18 @@ fn sheet_annotations(
                 let (texts, boxes) = (tables::texts(&on, t), tables::boxes(&on, t));
                 let height = tables::text_height(doc, t);
                 drift_draft::table::draw_table(&texts, &boxes, height, ANNOTATION_LAYER, d);
+                legend_swatches(ed, patterns, &tables::swatches(&on, t, &boxes), d);
             }
             Some(SheetAnnotation::Symbol { what, at, angle }) => {
                 if let drift_core::PaperSymbol::Block { block, scale } = *what {
-                    block_symbol(ed, patterns, block, (*at, *angle, scale), d);
+                    let ink = drift_core::Layer {
+                        color: None,
+                        weight: drift_core::LineWeight(25),
+                        line_type: LineType::Continuous,
+                        ..drift_core::Layer::new("0")
+                    };
+                    let as_drawn = (block, drift_core::blocks::AS_DRAWN);
+                    block_symbol(ed, patterns, as_drawn, &ink, (*at, *angle, scale), d);
                 } else {
                     let scale = crate::sheet_symbols::view_scale(doc, sheet, what);
                     lines(
@@ -1843,8 +1941,9 @@ pub(crate) fn uncropped_sheet(
         logo.as_ref(),
         &mut d,
     );
-    let areas = ed.tag_areas(sheet);
-    sheet_annotations(ed, patterns, painter, sheet, areas, &mut d);
+    let id = crate::sheet_notes::sheet_id_of(&ed.doc, sheet);
+    let facts = ed.sheet_facts(id.unwrap_or_default(), sheet, None);
+    sheet_annotations(ed, patterns, painter, sheet, facts, &mut d);
     // The rest in the sheet's colours: what the preview shows is what prints.
     d.set_colours_after(views_end, sheet.colours);
     d.fade_halftones();

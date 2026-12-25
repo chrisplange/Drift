@@ -18,8 +18,6 @@ pub const TITLE: f64 = 1.4;
 const TITLE_ROW: f64 = 2.6;
 /// The most characters of a cell looked at to fit it.
 const LOOKED_AT: usize = 500;
-/// Said in a table of a source this build doesn't fill.
-pub const NEWER: &str = "Needs a newer Drift";
 
 /// Where a table's parts are on the paper (mm).
 #[derive(Clone, Debug, PartialEq)]
@@ -144,8 +142,6 @@ pub struct TableTexts {
     pub across: Vec<usize>,
     /// So many of the first rows are broken into lines (`\n`), each from the top of its cell.
     pub broken: usize,
-    /// Written across the first row in place of its cells.
-    pub notice: Option<&'static str>,
 }
 
 /// Where a cell's text starts, on its baseline, in text `height` high.
@@ -208,7 +204,6 @@ pub fn draw_table(
         d.push(layer, Pen::new(width), Prim::Line(a, b));
     };
     let level = |y: f64| (DVec2::new(min.x, y), DVec2::new(max.x, y));
-    let notice = usize::from(texts.notice.is_some());
     for (k, row) in boxes.cells.iter().enumerate() {
         // (The last row's is the outer rule.)
         if let Some(cell) = row.first()
@@ -220,10 +215,9 @@ pub fn draw_table(
     }
     let above = boxes.headings.first().map(|h| h.min.y);
     // (None through what is written across a row.)
-    let across = texts.across.iter().map(|k| k + notice);
-    let across: Vec<&Bounds> = (texts.notice.iter().map(|_| 0))
-        .chain(across)
-        .filter_map(|k| boxes.cells.get(k)?.first())
+    let across = texts.across.iter();
+    let across: Vec<&Bounds> = across
+        .filter_map(|k| boxes.cells.get(*k)?.first())
         .collect();
     for x in boxes.edges.iter().take(boxes.edges.len().saturating_sub(1)) {
         let mut from = max.y;
@@ -259,13 +253,7 @@ pub fn draw_table(
     for (b, text) in boxes.headings.iter().zip(&texts.headings) {
         write(d, layer, b, text, height, TextStyle::BOLD);
     }
-    if let (Some(said), Some(row)) = (texts.notice, boxes.cells.first())
-        && let (Some(a), Some(b)) = (row.first(), row.last())
-    {
-        let all = a.union(*b);
-        write(d, layer, &all, said, height, TextStyle::REGULAR);
-    }
-    let cells = boxes.cells.iter().skip(notice).zip(&texts.rows);
+    let cells = boxes.cells.iter().zip(&texts.rows);
     for (k, (row, cells)) in cells.enumerate() {
         if texts.across.contains(&k)
             && let (Some(a), Some(b), Some(text)) = (row.first(), row.last(), cells.first())
@@ -385,33 +373,6 @@ mod tests {
                 assert!(end <= column + 1e-6, "{text} in {width}");
             }
         }
-    }
-
-    #[test]
-    fn a_reserved_source_says_it_needs_a_newer_drift() {
-        let boxes = table_boxes(
-            DVec2::new(0.0, 100.0),
-            &[30.0, 30.0],
-            &[5.5; 2],
-            false,
-            true,
-            2.5,
-        );
-        let table = TableTexts {
-            headings: vec!["Mark".into(), "Type".into()],
-            rows: vec![vec!["D9".into(), "Hatch".into()]],
-            notice: Some(NEWER),
-            ..TableTexts::default()
-        };
-        let mut d = Drawing::new(DVec2::new(420.0, 297.0));
-        draw_table(&table, &boxes, 2.5, "ANNOTATIONS", &mut d);
-        let words: Vec<String> = texts(&d).into_iter().map(|(t, ..)| t).collect();
-        assert_eq!(words, ["Mark", "Type", NEWER, "D9", "Hatch"]);
-        // No column rule through what it says.
-        let said = boxes.cells[0][0];
-        let middle = (said.min.y + said.max.y) / 2.0;
-        assert!(!d.items.iter().any(|i| matches!(i.prim, Prim::Line(a, b)
-            if a.x == b.x && a.y.min(b.y) < middle && a.y.max(b.y) > middle)));
     }
 
     #[test]

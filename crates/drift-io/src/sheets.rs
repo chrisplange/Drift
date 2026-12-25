@@ -959,6 +959,9 @@ enum SheetAnnotationRecord {
         /// those its own sheet does, as is one this build doesn't know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shows: Option<String>,
+        /// A legend's own order, and the rows it leaves out (54.11).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legend: Option<crate::legends::LegendSetRecord>,
     },
     /// A revision cloud (v53): its corners (model mm seen through viewport `port`, or paper mm
     /// without one), the drawing's revision it is for, the middle of its tag (paper mm from
@@ -1064,7 +1067,11 @@ fn parse_region_fill(id: &str, mut r: PocheRecord) -> Result<FillStyle, LoadErro
     Ok(fill)
 }
 
-fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetAnnotationRecord {
+fn sheet_annotation_record(
+    doc: &drift_core::Document,
+    id: SheetAnnotationId,
+    a: &SheetAnnotation,
+) -> SheetAnnotationRecord {
     let look = |look: &StyleOverride| {
         (!look.is_empty()).then(|| crate::drafting::look_record(String::new(), look))
     };
@@ -1273,6 +1280,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             only: (t.openings != OpeningsShown::All).then(|| t.openings.key().into()),
             each: t.each,
             shows: (t.shows != Shows::Sheet).then(|| t.shows.key().into()),
+            legend: crate::legends::set_record(doc, &t.legend),
         },
         SheetAnnotation::Cloud(c) => SheetAnnotationRecord::Cloud {
             id: id.to_string(),
@@ -1599,6 +1607,7 @@ fn parse_sheet_annotation(
             only,
             each,
             shows,
+            legend,
         } => {
             let bad = |field| LoadError::InvalidField {
                 id: id.clone(),
@@ -1625,6 +1634,9 @@ fn parse_sheet_annotation(
                     .unwrap_or_default(),
                 each,
                 shows: shows.as_deref().and_then(Shows::parse).unwrap_or_default(),
+                legend: legend
+                    .map(|l| crate::legends::parse_set(&l))
+                    .unwrap_or_default(),
             };
             if let Some(field) = t.fault() {
                 return Err(bad(field));
@@ -1764,7 +1776,7 @@ fn parse_items(keys: &[String]) -> std::collections::BTreeSet<SheetItem> {
     keys.iter().filter_map(item).collect()
 }
 
-pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
+pub(crate) fn sheet_record(doc: &drift_core::Document, id: SheetId, s: &Sheet) -> SheetRecord {
     let f = &s.fields;
     SheetRecord {
         id: id.to_string(),
@@ -1838,7 +1850,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
         annotations: s
             .annotations
             .iter()
-            .map(|(id, a)| sheet_annotation_record(*id, a))
+            .map(|(id, a)| sheet_annotation_record(doc, *id, a))
             .collect(),
         order: s.order.iter().map(ToString::to_string).collect(),
         locked: s.locked.iter().map(item_key).collect(),

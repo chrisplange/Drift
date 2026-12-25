@@ -3289,7 +3289,7 @@ impl DriftApp {
         let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
             &painter,
             &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id)
-                .with_areas(self.drawing.view.tag_areas.clone())
+                .with_facts(self.drawing.view.facts.clone())
                 .with_left_out(&self.drawing.editor),
             &paper,
             self.typed_sheet_note(id),
@@ -3407,7 +3407,7 @@ impl DriftApp {
             let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
                 &painter,
                 &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id)
-                    .with_areas(self.drawing.view.tag_areas.clone())
+                    .with_facts(self.drawing.view.facts.clone())
                     .with_left_out(&self.drawing.editor),
                 &paper,
                 self.typed_sheet_note(id),
@@ -3440,19 +3440,26 @@ impl DriftApp {
         // The note being typed in place is left off the page while its fields would read
         // filled there: it is drawn over the page as written (`paint_sheet_annotations`).
         // (A fill's area may be found only after the edit that changed it.)
-        let areas = self.drawing.editor.tag_areas(sheet);
+        let placing = match self.paper_tool() {
+            Some(crate::app::sheet_draw::PaperTool::Table(source)) => Some(source),
+            _ => None,
+        };
+        let facts = self
+            .drawing
+            .finished_for_preview()
+            .sheet_facts(id, sheet, placing);
         let written = self.typed_sheet_note(id).filter(|n| {
             matches!(
                 sheet.annotations.get(n),
                 Some(drift_core::SheetAnnotation::Note { text, leaders, reads, keynote, .. })
                     if crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, sheet, id)
-                        .with_areas(areas.clone())
+                        .with_facts(facts.clone())
                         .fill(text, leaders, crate::sheet_notes::Named { view: *reads, keynote: *keynote })
                         != text.as_str()
             )
         });
         let stale = self.drawing.view.sheet_note_written != written
-            || self.drawing.view.tag_areas != areas
+            || self.drawing.view.facts != facts
             || !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
         let without;
         let sheet = match written {
@@ -3466,7 +3473,7 @@ impl DriftApp {
         };
         if stale {
             self.drawing.view.sheet_note_written = written;
-            self.drawing.view.tag_areas = areas;
+            self.drawing.view.facts = facts;
             let d = self.sheet_page(painter, id, sheet);
             self.drawing.preview_cache = Some((revision, id, d));
         }
@@ -5763,6 +5770,8 @@ impl crate::Drawing {
                 });
                 let now: Vec<_> = now.map(|(id, v)| (id, v.hidden_things.clone())).collect();
                 view.doc.follow_keynotes(&self.editor.doc);
+                view.doc
+                    .put_legend_words(self.editor.doc.all_legend_words().to_vec());
                 for (id, things) in now {
                     if let Some(mut v) = view.doc.view(id).cloned() {
                         v.hidden_things = things;

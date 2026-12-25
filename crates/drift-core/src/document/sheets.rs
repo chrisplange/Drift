@@ -122,12 +122,11 @@ impl Document {
         let mut read = false;
         for a in sheet.annotations.values_mut() {
             if let SheetAnnotation::Table(t) = a {
-                // (Only a list of keynotes has a choice of sheets, and what a newer Drift fills
-                // may.)
-                let other = t.source != crate::TableSource::Keynotes && !t.source.is_reserved();
-                if other && t.shows != crate::Shows::Sheet {
+                if !t.source.shows().contains(&t.shows) {
                     (t.shows, read) = (crate::Shows::Sheet, true);
                 }
+                let source = t.source;
+                read |= t.legend.retain(|k| k.source() == source);
             }
             if let SheetAnnotation::Note {
                 reads,

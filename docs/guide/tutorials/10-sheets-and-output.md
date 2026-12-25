@@ -758,7 +758,7 @@ used it read `?`, so you can find them; undo brings it back.
 
 #### Tables on the paper
 
-**Table** on the sheet's rail opens a menu of eight. One click puts the table's top left corner,
+**Table** on the sheet's rail opens a menu of them. One click puts the table's top left corner,
 and the tool is put down.
 
 - **Sheet index:** every sheet of the drawing, in the order of their tabs, with its number, name,
@@ -771,6 +771,8 @@ and the tool is put down.
 - **Block schedule:** how many copies there are of each block and type.
 - **Area schedule:** the [rooms](15-openings.md#rooms), by number, with their areas and the total.
 - **Keynotes:** the keys and texts of the [keynotes](#keynotes) on this sheet.
+- **Pattern**, **Line type**, **Layer** and **Block type legend:** what this sheet's views draw,
+  each beside a sample. See [Legends](#legends).
 - **Typed table:** rows and columns of your own.
 
 All but the last follow the drawing: rename a sheet, or place a door, and its row changes. **Add row** in the
@@ -781,6 +783,21 @@ Double-click a cell, a heading or the title to type in it. **Tab** goes to the n
 and the other fields work as they do in notes. Right-click for rows and columns, and drag a
 column's edge to change its width. The Inspector has the table's source, headings, text height and
 columns; drag a column by its dots there to change the order. A table too long for the sheet isn't split: the Inspector says that it runs off.
+
+#### Legends
+
+A legend fills itself from the sheet's views: hide a layer in a view, or move its crop, and the
+rows follow. **Shows** in the Inspector lists what every sheet's views draw instead, for a cover
+sheet.
+
+- Double-click a description to type what it means (`Existing brick`). The words belong to the
+  drawing, so you type them once and every legend says them. Empty them, and it reads the
+  pattern's, layer's or block's own name again.
+- Right-click a row to **Hide row**, for what needs no explaining; **Show all rows** brings them
+  back.
+- In the Inspector, **Rows** lists them all: drag one by its dots, untick it, or type its words.
+- Fills of one pattern and color are one row, whatever their angle or scale. Give a second
+  material a color or a pattern of its own.
 
 The same five tools draw in the model once you are inside a view: double-click a view on
 the sheet to enter it, and every tool and key is the model's there until Esc or **Finish**

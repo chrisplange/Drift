@@ -75,6 +75,7 @@ mod dxf_import;
 mod fonts;
 mod icc;
 mod keynotes;
+mod legends;
 mod openings;
 pub mod pdf;
 mod pdf_glyphs;
@@ -219,7 +220,8 @@ pub const EXTENSION: &str = "drift";
 /// and text over their line (`above`); 54.9 how a note's text is set (`font`, `underline`,
 /// `spacing`, `list`, `angle`, and `runs`, its parts set their own way); 54.10 keynotes
 /// (`keynotes`), the one a sheet note writes (`keynote`) and which a list of them has (`shows` in
-/// a table).
+/// a table); 54.11 what legends say (`legend_words`), and how each is arranged (`legend` in a
+/// table).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1159,6 +1161,9 @@ struct FileRecord {
     /// The drawing's keynotes (54.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keynotes: Vec<keynotes::KeynoteRecord>,
+    /// What its legends say (54.11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legend_words: Vec<legends::LegendWordsRecord>,
     /// Imported hatch patterns, as `.pat` text.
     #[serde(default)]
     patterns: Option<String>,
@@ -1581,6 +1586,9 @@ struct FileOut<'a> {
     /// The drawing's keynotes (54.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keynotes: Vec<keynotes::KeynoteRecord>,
+    /// What its legends say (54.11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legend_words: Vec<legends::LegendWordsRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     styles: Vec<drafting::StyleRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1820,6 +1828,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             Some(as_read) => as_read.clone(),
             None => doc.keynotes().map(keynotes::keynote_record).collect(),
         },
+        legend_words: legends::words_out(doc),
         styles: doc
             .style_overrides()
             .map(|(r, s)| drafting::override_record(r, &s))
@@ -1849,7 +1858,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .map(|(id, s)| {
                 let was = as_read.sheets.iter().find(|(i, _)| *i == id);
                 let s = was.map_or(s, |(_, s)| s);
-                sheets::sheet_record(id, s)
+                sheets::sheet_record(doc, id, s)
             })
             .collect(),
         groups: doc
@@ -2134,6 +2143,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         doc.insert_room(id, room);
     }
     let keynotes = keynotes::insert_all(&mut doc, file.keynotes, &mut said)?;
+    legends::read_words(&mut doc, &file.legend_words);
     let mut views = read_views(&mut doc, &mut said, file.views, only_in)?;
     // (Before the sheets, whose rows are checked against it.)
     for r in file.issues {

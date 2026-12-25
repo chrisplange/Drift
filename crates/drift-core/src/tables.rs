@@ -24,8 +24,7 @@ pub const MAX_TEXT: usize = 2_000;
 pub const WIDTHS: std::ops::RangeInclusive<f64> = 2.0..=1_000.0;
 pub const HEIGHTS: std::ops::RangeInclusive<f64> = 0.5..=100.0;
 
-/// What a table's rows come from. The reserved ones are kept in a drawing and drawn as a
-/// note that they need a newer Drift: this build has no rows for them.
+/// What a table's rows come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TableSource {
     /// Typed by hand: all its rows are its own.
@@ -40,6 +39,7 @@ pub enum TableSource {
     Blocks,
     Areas,
     Keynotes,
+    /// Legends: what the views draw, each beside a sample ([`crate::legends`]).
     Patterns,
     LineTypes,
     Layers,
@@ -64,16 +64,26 @@ impl TableSource {
         TableSource::Layers,
         TableSource::BlockTypes,
     ];
-    /// The ones this build fills, in the order they are offered.
-    pub const DRAWN: [TableSource; 8] = [
-        TableSource::Sheets,
-        TableSource::Revisions,
-        TableSource::Views,
-        TableSource::Openings,
-        TableSource::Blocks,
-        TableSource::Areas,
-        TableSource::Keynotes,
-        TableSource::Typed,
+    /// Them all in the order they are offered: lists, schedules, legends, and one typed by hand.
+    pub const OFFERED: [&'static [TableSource]; 4] = [
+        &[
+            TableSource::Sheets,
+            TableSource::Revisions,
+            TableSource::Views,
+        ],
+        &[
+            TableSource::Openings,
+            TableSource::Blocks,
+            TableSource::Areas,
+        ],
+        &[
+            TableSource::Keynotes,
+            TableSource::Patterns,
+            TableSource::LineTypes,
+            TableSource::Layers,
+            TableSource::BlockTypes,
+        ],
+        &[TableSource::Typed],
     ];
 
     pub fn key(self) -> &'static str {
@@ -114,14 +124,24 @@ impl TableSource {
         }
     }
 
-    /// Whether the drawing fills it (or will, in a newer Drift).
+    /// Whether the drawing fills it.
     pub fn is_live(self) -> bool {
         self != TableSource::Typed
     }
 
-    /// Whether this build has no rows for it.
-    pub fn is_reserved(self) -> bool {
-        !Self::DRAWN.contains(&self)
+    /// Whether it is a legend: what the views draw, each beside a sample.
+    pub fn is_legend(self) -> bool {
+        use TableSource as T;
+        matches!(self, T::Patterns | T::LineTypes | T::Layers | T::BlockTypes)
+    }
+
+    /// Whose things it can list; the first until another is picked.
+    pub fn shows(self) -> &'static [Shows] {
+        match self {
+            TableSource::Keynotes => &Shows::ALL,
+            _ if self.is_legend() => &[Shows::Sheet, Shows::Sheets],
+            _ => &[Shows::Sheet],
+        }
     }
 
     /// The columns it offers.
@@ -173,7 +193,28 @@ impl TableSource {
                 ("text", "Keynote", 110.0),
                 ("group", "Group", 40.0),
             ],
-            _ => &[],
+            TableSource::Patterns => &[
+                ("swatch", "Pattern", 20.0),
+                ("description", "Description", 60.0),
+                ("name", "Name", 35.0),
+            ],
+            TableSource::LineTypes => &[
+                ("swatch", "Line", 40.0),
+                ("description", "Description", 60.0),
+                ("name", "Line type", 30.0),
+            ],
+            TableSource::Layers => &[
+                ("swatch", "Line", 40.0),
+                ("description", "Description", 60.0),
+                ("name", "Layer", 40.0),
+            ],
+            TableSource::BlockTypes => &[
+                ("swatch", "Symbol", 25.0),
+                ("description", "Description", 60.0),
+                ("block", "Block", 45.0),
+                ("type", "Type", 40.0),
+            ],
+            TableSource::Typed => &[],
         }
     }
 
@@ -184,6 +225,7 @@ impl TableSource {
             TableSource::Sheets => all.get(..4).unwrap_or(all),
             TableSource::Openings => all.get(..6).unwrap_or(all),
             TableSource::Keynotes => all.get(..2).unwrap_or(all),
+            _ if self.is_legend() => all.get(..2).unwrap_or(all),
             _ => all,
         }
     }
@@ -334,8 +376,10 @@ pub struct PaperTable {
     /// An opening schedule's: which it lists, and whether each has a row of its own.
     pub openings: OpeningsShown,
     pub each: bool,
-    /// Which keynotes a list of them has.
+    /// Whose things a list of keynotes or a legend has ([`TableSource::shows`]).
     pub shows: Shows,
+    /// A legend's order, and the rows it leaves out.
+    pub legend: crate::LegendSet,
 }
 
 /// `text` as a table keeps it: no longer than [`MAX_TEXT`].
@@ -358,6 +402,7 @@ impl PaperTable {
             openings: OpeningsShown::All,
             each: false,
             shows: Shows::Sheet,
+            legend: crate::LegendSet::default(),
         };
         t.set_source(source);
         t
@@ -388,7 +433,7 @@ impl PaperTable {
         let untitled = self.title.is_empty() || self.title == self.usual_title();
         self.source = source;
         (self.openings, self.each) = (OpeningsShown::All, false);
-        self.shows = Shows::Sheet;
+        (self.shows, self.legend) = (Shows::Sheet, crate::LegendSet::default());
         if untitled {
             self.title = self.usual_title().to_owned();
         }
@@ -582,7 +627,7 @@ pub(crate) fn is_iso_date(s: &str) -> bool {
 }
 
 /// A view's number as it sorts: whole numbers first, by value, then the rest as text.
-fn number_order(n: &str) -> (bool, u64, String) {
+pub fn number_order(n: &str) -> (bool, u64, String) {
     match n.trim().parse::<u64>() {
         Ok(v) => (false, v, String::new()),
         Err(_) => (true, 0, n.trim().to_owned()),
@@ -849,7 +894,8 @@ impl Document {
     }
 
     /// The rows the drawing gives a table of `source`, a cell for each of `keys` (empty for a
-    /// key it doesn't know). None for a typed table, or a source this build doesn't fill.
+    /// key it doesn't know). None for a typed table, or for a legend, whose rows are found with the
+    /// drawing's areas.
     pub fn table_rows(&self, source: TableSource, keys: &[&str]) -> Vec<Vec<String>> {
         let row = |cell: &dyn Fn(&str) -> String| keys.iter().map(|k| cell(k)).collect();
         match source {

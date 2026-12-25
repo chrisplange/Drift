@@ -766,20 +766,16 @@ fn keynotes_that_cant_be_kept_as_they_are_dont_refuse_the_file() {
 }
 
 #[test]
-fn a_reserved_table_source_opens_and_saves_unchanged() {
+fn a_column_of_a_newer_drifts_is_kept() {
     let (d, text) = tables();
-    let mut seen = 0;
-    for source in TableSource::ALL.into_iter().filter(|s| s.is_reserved()) {
-        // One of a newer Drift's, with a column this build doesn't know.
+    for source in TableSource::ALL.into_iter().filter(|s| s.is_live()) {
         let newer = text
             .replacen(
                 r#""source":"sheets""#,
                 &format!(r#""source":"{}""#, source.key()),
                 1,
             )
-            .replacen(r#""key":"rev""#, r#""key":"fire_rating""#, 1)
-            .replacen(r#""height":2.5"#, r#""height":2.5,"shows":"sheets""#, 1);
-        assert!(newer.contains("shows"), "{newer}");
+            .replacen(r#""key":"rev""#, r#""key":"fire_rating""#, 1);
         let (doc, meta, notes) = load_with_notes(&newer).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(save(&doc, &meta), newer);
@@ -790,9 +786,127 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
                 .values()
                 .any(|a| matches!(a, SheetAnnotation::Table(t) if t.source == source))
         );
-        seen += 1;
     }
-    assert_eq!(seen, 4);
+}
+
+/// A drawing whose legends say something of one of each kind of thing, and the words.
+fn legends() -> (Drawing, Vec<drift_core::LegendKey>) {
+    use drift_core::{LegendInk, LegendKey};
+    let mut d = drawing();
+    let layer = d.doc.add_layer(drift_core::Layer::new("Demolished"));
+    let set = drift_core::ValueSet {
+        name: "Queen".into(),
+        ..Default::default()
+    };
+    let block = d.doc.add_block(drift_core::Block {
+        name: "Bed".into(),
+        sketch: Some(Document::new().into()),
+        sets: [(3, set)].into_iter().collect(),
+        ..Default::default()
+    });
+    let keys = vec![
+        LegendKey::Hatch {
+            pattern: "ansi31".into(),
+            background: None,
+            ink: LegendInk::Layer(layer),
+        },
+        LegendKey::Hatch {
+            pattern: "earth".into(),
+            background: Some(Rgb([0xf2, 0xea, 0xd8])),
+            ink: LegendInk::Own(Rgb([0x7a, 0x5c, 0x3a])),
+        },
+        LegendKey::Solid {
+            opacity: 35,
+            ink: LegendInk::Layer(layer),
+        },
+        LegendKey::LineType(LineType::Dashed),
+        LegendKey::Layer(layer),
+        LegendKey::Block { block, of: None },
+        LegendKey::Block { block, of: Some(3) },
+    ];
+    for (k, key) in keys.iter().enumerate() {
+        let text = format!("Words {k}");
+        d.doc.set_legend_words(std::slice::from_ref(key), &text);
+    }
+    (d, keys)
+}
+
+fn legend_of(doc: &Document, source: TableSource) -> PaperTable {
+    let mut all = doc.sheets().flat_map(|(_, s)| s.annotations.values());
+    all.find_map(|a| match a {
+        SheetAnnotation::Table(t) if t.source == source => Some(t.clone()),
+        _ => None,
+    })
+    .expect("the legend")
+}
+
+#[test]
+fn a_legend_and_its_words_round_trip() {
+    let (mut d, keys) = legends();
+    for source in TableSource::ALL.into_iter().filter(|s| s.is_legend()) {
+        let mut t = PaperTable::new(source, V(20.0, 280.0));
+        let its = keys.iter().filter(|k| k.source() == source);
+        t.legend.order = its.clone().cloned().collect();
+        t.legend.hidden = its.take(1).cloned().collect();
+        t.shows = drift_core::Shows::Sheets;
+        d.add(SheetAnnotation::Table(t));
+    }
+    let text = round_trip(&d.doc);
+    for want in [
+        r##"{"hatch":"earth","color":"#7a5c3a","background":"#f2ead8","text":"Words 1"}"##,
+        r#""solid":35.0"#,
+        r#"{"line_type":"dashed","text":"Words 3"}"#,
+        r#""type":3,"text":"Words 6""#,
+        r#""shows":"sheets","legend":{"order":[{"line_type":"dashed"}],"hidden":[{"line_type":"dashed"}]}"#,
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    // Nothing is written of a legend that sets nothing.
+    let mut d = drawing();
+    let t = PaperTable::new(TableSource::Layers, V(20.0, 280.0));
+    d.add(SheetAnnotation::Table(t));
+    assert!(!round_trip(&d.doc).contains(r#""legend"#));
+}
+
+#[test]
+fn what_a_legend_says_of_what_is_gone_or_unknown_is_dropped() {
+    let (mut d, keys) = legends();
+    let mut t = PaperTable::new(TableSource::Layers, V(20.0, 280.0));
+    t.legend.hidden = vec![keys[4].clone()];
+    d.add(SheetAnnotation::Table(t));
+    let mut t = PaperTable::new(TableSource::LineTypes, V(20.0, 180.0));
+    t.legend.order = vec![keys[3].clone()];
+    d.add(SheetAnnotation::Table(t));
+    let text = save(&d.doc, &Metadata::default());
+    // Its layer deleted: the words stay for Undo, and go with the save.
+    let drift_core::LegendKey::Layer(layer) = keys[4] else {
+        unreachable!()
+    };
+    d.doc.remove_layer(layer).unwrap();
+    assert_eq!(d.doc.all_legend_words().len(), 7);
+    let (back, ..) = load_with_notes(&save(&d.doc, &Metadata::default())).unwrap();
+    assert_eq!(back.all_legend_words().len(), 4);
+    assert!(legend_of(&back, TableSource::Layers).legend.is_empty());
+    // Of a kind this build doesn't know, said twice, not whole, or blank.
+    let newer = text
+        .replace(
+            r#"{"line_type":"dashed","text""#,
+            r#"{"finish":"oak","text""#,
+        )
+        .replace(r#""solid":35.0"#, r#""solid":350.0"#)
+        .replace(r##""color":"#7a5c3a""##, r#""color":"brown""#)
+        .replace(r#""text":"Words 4""#, r#""text":"  ""#);
+    let (back, _, notes) = load_with_notes(&newer).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.all_legend_words().len(), 3);
+    assert_eq!(
+        legend_of(&back, TableSource::LineTypes).legend.order.len(),
+        1
+    );
+    // On a table of another source: 2.0.7 keeps them where the source is changed.
+    let other = text.replace(r#""source":"line_types""#, r#""source":"revisions""#);
+    let (back, ..) = load_with_notes(&other).unwrap();
+    assert!(legend_of(&back, TableSource::Revisions).legend.is_empty());
 }
 
 #[test]
@@ -2255,6 +2369,15 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 text_height: *height,
                 openings: drift_core::OpeningsShown::All,
                 each: false,
+                legend: if source == TableSource::LineTypes {
+                    let key = drift_core::LegendKey::LineType;
+                    drift_core::LegendSet {
+                        order: vec![key(LineType::Hidden), key(LineType::Center)],
+                        hidden: vec![key(LineType::ALL[rows.len() % 5])],
+                    }
+                } else {
+                    drift_core::LegendSet::default()
+                },
             })
         }
         Made::Symbol {

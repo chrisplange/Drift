@@ -2463,6 +2463,42 @@ fn table() -> Vec<Spec> {
         .when(When::Sheet)
         .words("table list notes key"),
         Spec::new(
+            "sheet.pattern_legend",
+            C::Draw,
+            K::SheetTable(TableSource::Patterns),
+            "Pattern legend",
+            "The hatches and fills the views on this sheet draw, each beside a sample",
+        )
+        .when(When::Sheet)
+        .words("table key hatch material fill"),
+        Spec::new(
+            "sheet.line_type_legend",
+            C::Draw,
+            K::SheetTable(TableSource::LineTypes),
+            "Line type legend",
+            "The line types the views on this sheet draw, each beside a sample",
+        )
+        .when(When::Sheet)
+        .words("table key dashes"),
+        Spec::new(
+            "sheet.layer_legend",
+            C::Draw,
+            K::SheetTable(TableSource::Layers),
+            "Layer legend",
+            "The layers the views on this sheet draw, each with its line",
+        )
+        .when(When::Sheet)
+        .words("table key"),
+        Spec::new(
+            "sheet.block_legend",
+            C::Draw,
+            K::SheetTable(TableSource::BlockTypes),
+            "Block type legend",
+            "The blocks the views on this sheet show and their types, each beside its symbol",
+        )
+        .when(When::Sheet)
+        .words("table key symbol furniture"),
+        Spec::new(
             "file.keynotes",
             C::File,
             K::Keynotes,

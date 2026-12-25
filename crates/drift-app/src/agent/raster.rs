@@ -32,6 +32,11 @@ pub(crate) struct Canvas {
     white_ink: bool,
     /// Clear pixels between the picture's edges and the page.
     inset: f64,
+    /// The pixels of the whole picture left of and above this one: more than none when only
+    /// part of it is drawn.
+    start: [u32; 2],
+    /// Only part of a picture: what is well off it needn't be drawn.
+    part: bool,
 }
 
 fn color(c: Rgb, alpha: f64) -> Color {
@@ -59,6 +64,8 @@ impl Canvas {
             transparent: false,
             page_height: page_size.y,
             inset: 0.0,
+            start: [0; 2],
+            part: false,
             white_ink: false,
         })
     }
@@ -73,6 +80,8 @@ impl Canvas {
             transparent: true,
             page_height: page_size.y,
             inset: 0.0,
+            start: [0; 2],
+            part: false,
             white_ink: false,
         })
     }
@@ -109,8 +118,8 @@ impl Canvas {
 
     fn px(&self, p: DVec2) -> (f32, f32) {
         (
-            (p.x * self.k + self.inset) as f32,
-            ((self.page_height - p.y) * self.k + self.inset) as f32,
+            (p.x * self.k + self.inset - f64::from(self.start[0])) as f32,
+            ((self.page_height - p.y) * self.k + self.inset - f64::from(self.start[1])) as f32,
         )
     }
 
@@ -159,6 +168,29 @@ impl Canvas {
         };
         self.pixmap
             .draw_pixmap(0, 0, picture.as_ref(), &paint, t, None);
+    }
+
+    /// Whether any of an item could show in it, however far a hand strays.
+    fn sees(&self, it: &drift_draft::page::Item, sketch: Option<SketchStyle>) -> bool {
+        let mut b = it.bounds();
+        if b.is_empty() {
+            return true;
+        }
+        if let Prim::Text {
+            at, height, text, ..
+        } = &it.prim
+        {
+            // (Its box is a level line's: turned, or of several lines, it goes further.)
+            let lines = text.lines().count() as f64;
+            let far = DVec2::splat(b.size().max_element() + 2.0 * lines * height);
+            (b.min, b.max) = (*at - far, *at + far);
+        }
+        // (Paper mm: no line is as wide as this.)
+        const WIDEST: f64 = 5.0;
+        let stray = ((sketch.map_or(0.0, |s| s.margin()) + WIDEST) * self.pen_k) as f32;
+        let ((x0, y1), (x1, y0)) = (self.px(b.min), self.px(b.max));
+        let (w, h) = (self.pixmap.width() as f32, self.pixmap.height() as f32);
+        x1 > -stray && x0 < w + stray && y1 > -stray && y0 < h + stray
     }
 
     fn path(&self, pts: &[DVec2], closed: bool) -> Option<tiny_skia::Path> {
@@ -536,6 +568,7 @@ fn draw(
             paper,
             px: canvas.pen_k,
             inset: canvas.inset,
+            start: canvas.start,
             height: canvas.page_height * paper,
         };
         Hand::new(style, frame, &d, canvas.white_ink)
@@ -578,7 +611,10 @@ fn draw(
         .iter()
         .position(|it| matches!(it.prim, Prim::Fill { mask: true, .. }))
         .unwrap_or(d.items.len());
-    for it in &d.items[..first_mask] {
+    let seen: Vec<bool> = (d.items.iter())
+        .map(|it| !canvas.part || canvas.sees(it, sketch))
+        .collect();
+    for (it, _) in (d.items[..first_mask].iter().zip(&seen)).filter(|(_, seen)| **seen) {
         if let Prim::Fill { rings, .. } = &it.prim {
             match &mut hand {
                 Some(hand) => hand.fill(&mut canvas.pixmap, rings, it.pen.color),
@@ -589,6 +625,7 @@ fn draw(
     between(canvas);
     for (k, it) in d.items.iter().enumerate() {
         match &it.prim {
+            _ if !seen[k] => {}
             Prim::Fill { mask: false, .. } if k < first_mask => {}
             Prim::Fill { mask: true, .. } if patches.iter().any(|p| p.index == k) => {
                 let texts = (patches.iter().filter(|p| p.index == k)).flat_map(|p| &p.texts);
@@ -838,27 +875,51 @@ pub(crate) fn png_plan(d: &Drawing, n: f64, size: PngSize) -> Option<PngPlan> {
     })
 }
 
-/// Draw model page `d` cropped to what's drawn, at `pen_k` pixels per paper mm.
+/// Draw model page `d` at `pen_k` pixels per paper mm: all of it, or the `part` of its
+/// picture from the first pixel given, as many across and down as the second.
+fn draw_page(
+    d: &Drawing,
+    n: f64,
+    pen_k: f64,
+    white_ink: bool,
+    sketch: Option<SketchStyle>,
+    part: Option<([u32; 2], [u32; 2])>,
+) -> Result<Pixmap, String> {
+    let (start, [w, h]) = part.unwrap_or(([0; 2], page_pixels(d, n, pen_k, sketch)));
+    let mut canvas = Canvas::clear(w, h, d.size, pen_k).ok_or("the picture is too big")?;
+    canvas.k = pen_k / n;
+    canvas.inset = page_inset(pen_k, sketch);
+    canvas.start = start;
+    canvas.part = part.is_some();
+    canvas.white_ink = white_ink;
+    draw(&mut canvas, d, |_| {}, sketch);
+    Ok(canvas.pixmap)
+}
+
+/// Pixels left round a page for what a hand draws past it.
+fn page_inset(pen_k: f64, sketch: Option<SketchStyle>) -> f64 {
+    sketch.map_or(0.0, |s| (s.margin() * pen_k).ceil())
+}
+
+/// The size in pixels of a whole page's picture, before it is cropped.
+fn page_pixels(d: &Drawing, n: f64, pen_k: f64, sketch: Option<SketchStyle>) -> [u32; 2] {
+    let inset = page_inset(pen_k, sketch);
+    let k = pen_k / n;
+    [d.size.x, d.size.y].map(|mm| ((mm * k + 2.0 * inset).ceil() as u32).max(1))
+}
+
+/// Draw model page `d` cropped to what's drawn, at `pen_k` pixels per paper mm; and where
+/// the page's top left is from the picture's (pixels).
 fn draw_cropped(
     d: &Drawing,
     n: f64,
     pen_k: f64,
     white_ink: bool,
     sketch: Option<SketchStyle>,
-) -> Result<Pixmap, String> {
-    let k = pen_k / n;
-    let size = d.size;
-    let inset = sketch.map_or(0.0, |s| (s.margin() * pen_k).ceil());
-    let (w, h) = (
-        ((size.x * k + 2.0 * inset).ceil() as u32).max(1),
-        ((size.y * k + 2.0 * inset).ceil() as u32).max(1),
-    );
-    let mut canvas = Canvas::clear(w, h, size, pen_k).ok_or("the picture is too big")?;
-    canvas.k = k;
-    canvas.inset = inset;
-    canvas.white_ink = white_ink;
-    draw(&mut canvas, d, |_| {}, sketch);
-    crop(&canvas.pixmap, PAD_PX).ok_or_else(|| "nothing to draw".into())
+) -> Result<(Pixmap, DVec2), String> {
+    let page = draw_page(d, n, pen_k, white_ink, sketch, None)?;
+    let (picture, from) = crop(&page, PAD_PX).ok_or("nothing to draw")?;
+    Ok((picture, DVec2::splat(page_inset(pen_k, sketch)) - from))
 }
 
 /// A model page (`d`, at 1 : 1 with its annotations and line types sized for 1 : `n`) as a
@@ -888,7 +949,7 @@ pub(crate) fn model_picture(
     let n = if n > 0.0 { n } else { 1.0 };
     let white_ink = ground == Ground::WhiteInk;
     let plan = png_plan(d, n, size).ok_or("nothing to draw")?;
-    let mut pixmap = draw_cropped(d, n, plan.pen_k, white_ink, sketch)?;
+    let (mut pixmap, _) = draw_cropped(d, n, plan.pen_k, white_ink, sketch)?;
     let mut ppi = plan.ppi();
     // An exact width or height: what's drawn measured, drawn again to fit, then set in a
     // picture of just that size.
@@ -901,7 +962,7 @@ pub(crate) fn model_picture(
         let pad = 2 * PAD_PX;
         if got != want && got > pad && want > pad {
             let k = plan.pen_k * f64::from(want - pad) / f64::from(got - pad);
-            pixmap = draw_cropped(d, n, k, white_ink, sketch)?;
+            (pixmap, _) = draw_cropped(d, n, k, white_ink, sketch)?;
             ppi = k * INCH;
         }
         let (w, h) = match size {
@@ -937,22 +998,121 @@ pub(crate) fn model_picture(
     Ok((pixmap, ppi))
 }
 
-/// A model page as [`model_picture`] draws it, no more than `most` pixels: to look at while
-/// choosing how.
+/// A picture to look at while choosing how it is drawn, and where it is on the page: in
+/// paper mm, right and down from the page's top left.
+pub(crate) struct Preview {
+    pub pixmap: Pixmap,
+    pub at: DVec2,
+    /// Pixels per paper mm.
+    pub pen_k: f64,
+}
+
+impl Preview {
+    /// The size of what is drawn in all of a picture, without the clear pixels round it (mm).
+    pub fn drawn(&self) -> DVec2 {
+        self.size() - DVec2::splat(f64::from(2 * PAD_PX) / self.pen_k)
+    }
+
+    /// Its width and height on paper (mm).
+    pub fn size(&self) -> DVec2 {
+        DVec2::new(self.pixmap.width().into(), self.pixmap.height().into()) / self.pen_k
+    }
+}
+
+/// Pixels per paper mm of the picture [`model_picture`] makes at an exact width or height
+/// (`size`, not reduced), as near as `drawn`, all that is drawn as measured (paper mm), says.
+/// Before drawing, [`png_plan`] goes by text's boxes and knows nothing of what a hand adds.
+pub(crate) fn exact_pen_k(size: PngSize, drawn: DVec2) -> Option<f64> {
+    let pad = f64::from(2 * PAD_PX);
+    let (px, mm) = match size {
+        PngSize::Width(w) => (w, drawn.x),
+        PngSize::Height(h) => (h, drawn.y),
+        PngSize::Auto | PngSize::Ppi(_) => return None,
+    };
+    (mm > 0.0 && f64::from(px) > pad).then(|| (f64::from(px) - pad) / mm)
+}
+
+/// Pixels per paper mm that make a page's picture no more than `most` pixels.
+pub(crate) fn fitting(d: &Drawing, n: f64, most: DVec2, sketch: Option<SketchStyle>) -> f64 {
+    let n = if n > 0.0 { n } else { 1.0 };
+    let stray = sketch.map_or(0.0, |s| 2.0 * s.margin());
+    let page = (d.size / n + DVec2::splat(stray)).max(DVec2::splat(1e-6));
+    (most / page).min_element()
+}
+
+/// A model page as [`model_picture`] draws it at `pen_k` pixels per paper mm.
 pub(crate) fn preview(
     d: &Drawing,
     n: f64,
-    most: DVec2,
+    pen_k: f64,
     white_ink: bool,
     sketch: Option<SketchStyle>,
-) -> Result<Pixmap, String> {
+) -> Result<Preview, String> {
     let n = if n > 0.0 { n } else { 1.0 };
-    let stray = sketch.map_or(0.0, |s| 2.0 * s.margin());
-    let page = d.size / n + DVec2::splat(stray);
-    if page.min_element() <= 0.0 {
+    if d.size.min_element() <= 0.0 || pen_k <= 0.0 {
         return Err("nothing to draw".into());
     }
-    draw_cropped(d, n, (most / page).min_element(), white_ink, sketch)
+    let (pixmap, page) = draw_cropped(d, n, pen_k, white_ink, sketch)?;
+    Ok(Preview {
+        pixmap,
+        at: -page / pen_k,
+        pen_k,
+    })
+}
+
+/// The part of a model page's picture from `lo` to `hi` (paper mm, as [`Preview::at`]) at
+/// `pen_k` pixels per paper mm: the very pixels [`model_picture`] makes there at that size.
+/// `None` when it is all off the page.
+pub(crate) fn preview_part(
+    d: &Drawing,
+    n: f64,
+    pen_k: f64,
+    [lo, hi]: [DVec2; 2],
+    white_ink: bool,
+    sketch: Option<SketchStyle>,
+) -> Option<Preview> {
+    let n = if n > 0.0 { n } else { 1.0 };
+    let inset = page_inset(pen_k, sketch);
+    let page = page_pixels(d, n, pen_k, sketch);
+    let clamped = |v: f64, most: u32| v.clamp(0.0, f64::from(most)) as u32;
+    let pixel = |p: DVec2| {
+        let q = p * pen_k + DVec2::splat(inset);
+        [clamped(q.x.round(), page[0]), clamped(q.y.round(), page[1])]
+    };
+    let (from, to) = (pixel(lo), pixel(hi));
+    if to[0] <= from[0] || to[1] <= from[1] {
+        return None;
+    }
+    // (Paint looks at what is round it, so a little more is drawn and cut off.)
+    let more = sketch.map_or(0, |_| super::sketch::reach(pen_k));
+    let start = from.map(|v| v.saturating_sub(more));
+    let end = [0, 1].map(|i| (to[i] + more).min(page[i]));
+    let size = [end[0] - start[0], end[1] - start[1]];
+    let drawn = draw_page(d, n, pen_k, white_ink, sketch, Some((start, size))).ok()?;
+    let pixmap = cut(
+        &drawn,
+        [from[0] - start[0], from[1] - start[1]],
+        [to[0] - from[0], to[1] - from[1]],
+    )?;
+    Some(Preview {
+        pixmap,
+        at: (DVec2::new(from[0].into(), from[1].into()) - DVec2::splat(inset)) / pen_k,
+        pen_k,
+    })
+}
+
+/// The pixels of `p` from `at`, `size` of them across and down.
+fn cut(p: &Pixmap, at: [u32; 2], size: [u32; 2]) -> Option<Pixmap> {
+    let mut out = Pixmap::new(size[0], size[1])?;
+    out.draw_pixmap(
+        -(at[0] as i32),
+        -(at[1] as i32),
+        p.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    Some(out)
 }
 
 /// A picture's pixels as straight (not premultiplied) RGBA bytes, for the clipboard.
@@ -1004,8 +1164,9 @@ fn crc32(bytes: &[u8]) -> u32 {
     !c
 }
 
-/// The pixels with anything drawn (alpha above zero), with `pad` clear pixels round them.
-fn crop(p: &Pixmap, pad: u32) -> Option<Pixmap> {
+/// The pixels with anything drawn (alpha above zero), with `pad` clear pixels round them; and
+/// where they start in `p`.
+fn crop(p: &Pixmap, pad: u32) -> Option<(Pixmap, DVec2)> {
     let w = p.width();
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for (i, px) in p.pixels().iter().enumerate() {
@@ -1030,7 +1191,8 @@ fn crop(p: &Pixmap, pad: u32) -> Option<Pixmap> {
         Transform::identity(),
         None,
     );
-    Some(out)
+    let from = DVec2::new(x0.into(), y0.into()) - DVec2::splat(pad.into());
+    Some((out, from))
 }
 
 #[cfg(test)]
@@ -1098,7 +1260,8 @@ mod tests {
             ..SketchStyle::default()
         };
         for sketch in [None, Some(ruled)] {
-            let pixmap = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), false, sketch).unwrap();
+            let k = fitting(&d, 1.0, DVec2::new(1100.0, 6000.0), sketch);
+            let pixmap = preview(&d, 1.0, k, false, sketch).unwrap().pixmap;
             // (Cropped to the lines: 100 mm across, the top one 25 above the bottom one.)
             let k = f64::from(pixmap.width() - 2 * PAD_PX) / 100.0;
             let ink = |x: f64, y: f64| {
@@ -1143,7 +1306,8 @@ mod tests {
         });
         text.layer = crate::output::ANNOTATION_LAYER.into();
         d.items = vec![tint, mask, text];
-        let p = preview(&d, 1.0, DVec2::new(1100.0, 6000.0), false, None).unwrap();
+        let k = fitting(&d, 1.0, DVec2::new(1100.0, 6000.0), None);
+        let p = preview(&d, 1.0, k, false, None).unwrap().pixmap;
         let clear = (100..500)
             .flat_map(|y| (100..900).map(move |x| (x, y)))
             .filter(|(x, y)| p.pixel(*x, *y).is_none_or(|p| p.alpha() < 255))
@@ -1269,6 +1433,126 @@ mod tests {
         };
         assert!((1000..1030).contains(&width(0.0)), "{}", width(0.0));
         assert!(width(3.0) > width(0.0) + 25, "{}", width(3.0));
+    }
+
+    #[test]
+    fn a_part_of_the_picture_is_the_pictures_own_pixels() {
+        // Toned all over, with a line across and lettering: every kind of ink in it.
+        let ring = [(5.0, 5.0), (105.0, 5.0), (105.0, 55.0), (5.0, 55.0)].map(DVec2::from);
+        let mut d = square_page();
+        let mut tint = item(Prim::Fill {
+            rings: vec![ring.to_vec()],
+            triangles: Vec::new(),
+            mask: false,
+        });
+        tint.pen = tint.pen.with_color(Rgb([150, 170, 190]));
+        d.items.insert(0, tint);
+        d.items.push(item(Prim::Line(
+            DVec2::new(5.0, 12.0),
+            DVec2::new(105.0, 51.0),
+        )));
+        d.items.push(item(Prim::Text {
+            at: DVec2::new(45.0, 28.0),
+            height: 6.0,
+            angle: 0.0,
+            align: Align::Left,
+            text: "HALL".into(),
+            style: drift_draft::page::TextStyle::REGULAR,
+            font: None,
+        }));
+        // Up into the part from well below it.
+        d.items.push(item(Prim::Text {
+            at: DVec2::new(65.0, 6.0),
+            height: 3.0,
+            angle: std::f64::consts::FRAC_PI_2,
+            align: Align::Left,
+            text: "UP THE STAIRS TO THE ATTIC".into(),
+            style: drift_draft::page::TextStyle::REGULAR,
+            font: None,
+        }));
+        let looks = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
+        for sketch in [None].into_iter().chain(looks) {
+            let k = 9.0;
+            let (whole, page) = draw_cropped(&d, 1.0, k, false, sketch).unwrap();
+            let area = [DVec2::new(37.3, 21.7), DVec2::new(71.9, 44.1)];
+            let part = preview_part(&d, 1.0, k, area, false, sketch).unwrap();
+            assert!(
+                (part.at - area[0]).abs().max_element() <= 1.0 / k,
+                "{sketch:?}"
+            );
+            assert!((part.size() - (area[1] - area[0])).abs().max_element() <= 1.0 / k);
+            let from = part.at * k + page;
+            let (w, h) = (part.pixmap.width(), part.pixmap.height());
+            let (mut off, mut inked, mut worst) = (0, 0, 0);
+            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                let a = part.pixmap.pixel(x, y).unwrap();
+                let (u, v) = (from.x.round() as u32 + x, from.y.round() as u32 + y);
+                let b = whole.pixel(u, v).unwrap();
+                let far = [
+                    a.red().abs_diff(b.red()),
+                    a.green().abs_diff(b.green()),
+                    a.blue().abs_diff(b.blue()),
+                    a.alpha().abs_diff(b.alpha()),
+                ];
+                // (An edge can round the other way, counted from another corner.)
+                let far = far.into_iter().max().unwrap_or(0);
+                off += usize::from(far > 2);
+                worst = worst.max(far);
+                inked += usize::from(b.alpha() > 0);
+            }
+            assert!(inked > (w * h / 2) as usize, "{sketch:?}: {inked} inked");
+            assert!(
+                off < (w * h / 200) as usize && worst < 40,
+                "{sketch:?}: {off} of {}, by {worst} at most",
+                w * h
+            );
+        }
+        // Off the page there is nothing.
+        let off = [DVec2::splat(500.0), DVec2::splat(600.0)];
+        assert!(preview_part(&d, 1.0, 9.0, off, false, None).is_none());
+    }
+
+    #[test]
+    fn an_exact_size_is_worked_out_from_what_is_drawn() {
+        let looks = SketchStyle::PRESETS.map(|(_, _, s)| Some(s));
+        let d = square_page();
+        let mut furthest = 0.0_f64;
+        for sketch in [None].into_iter().chain(looks) {
+            for (n, size) in [
+                (1.0, PngSize::Width(1200)),
+                (10.0, PngSize::Width(1200)),
+                (10.0, PngSize::Height(700)),
+            ] {
+                let (_, ppi) = model_picture(&d, n, size, Ground::Clear, sketch).unwrap();
+                let made = ppi / INCH;
+                let k = fitting(&d, n, DVec2::new(840.0, 824.0), sketch);
+                let drawn = preview(&d, n, k, false, sketch).unwrap().drawn();
+                let near = exact_pen_k(size, drawn).unwrap() / made;
+                assert!((near - 1.0).abs() < 0.01, "{sketch:?} {n} {size:?}: {near}");
+                let planned = png_plan(&d, n, size).unwrap().pen_k / made;
+                furthest = furthest.max((planned - 1.0).abs());
+            }
+        }
+        assert!(furthest > 0.05, "the plan alone is not enough: {furthest}");
+        assert_eq!(exact_pen_k(PngSize::Auto, DVec2::ONE), None);
+    }
+
+    #[test]
+    fn a_preview_fits_and_knows_where_it_is() {
+        let d = square_page();
+        let most = DVec2::splat(900.0);
+        for sketch in [None, Some(SketchStyle::PRAIRIE)] {
+            let k = fitting(&d, 1.0, most, sketch);
+            let p = preview(&d, 1.0, k, false, sketch).unwrap();
+            assert!(f64::from(p.pixmap.width()) <= most.x + f64::from(2 * PAD_PX));
+            if sketch.is_none() {
+                // The square starts 5 mm in from the page's corner, less the clear pixels.
+                let corner = p.at + DVec2::splat(f64::from(PAD_PX) / k);
+                let near = (corner - DVec2::splat(5.0)).abs().max_element();
+                assert!(near < 3.0 / k, "{corner}");
+                assert!((p.size().x - 100.0).abs() < 20.0 / k);
+            }
+        }
     }
 
     fn decode(bytes: &[u8]) -> Pixmap {

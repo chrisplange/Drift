@@ -497,7 +497,15 @@ impl DriftApp {
                 }
             }
             Command::Construction => self.toggle_construction(now),
-            Command::ZoomToFit => self.drawing.view.fit_target = Some(self.fit_bounds()),
+            Command::ZoomToFit => {
+                self.ease_zoom();
+                if self.drawing.view.sheet_preview {
+                    // (0 is fitted on the next frame.)
+                    self.drawing.view.preview.zoom = 0.0;
+                } else {
+                    self.drawing.view.fit_target = Some(self.fit_bounds());
+                }
+            }
             Command::ZoomToSelection => {
                 self.zoom_to_selection();
             }

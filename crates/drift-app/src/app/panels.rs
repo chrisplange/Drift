@@ -1426,6 +1426,7 @@ impl DriftApp {
         let target = percent / 100.0 * 96.0 / drift_core::units::MM_PER_INCH;
         // (On a sheet, or round a view entered on one, it is the sheet that is zoomed,
         // about the middle of what shows.)
+        self.ease_zoom();
         if self.paper_shown() {
             self.drawing.view.preview.zoom = (target as f32).clamp(0.05, 200.0);
             return;
@@ -1486,6 +1487,7 @@ impl DriftApp {
             bounds.min -= pad;
             bounds.max += pad;
         }
+        self.ease_zoom();
         self.drawing.view.fit_target = Some(bounds);
         true
     }
@@ -2299,6 +2301,7 @@ impl DriftApp {
 
     /// Zoom by a factor about the middle of the canvas (the sheet's, on a sheet).
     fn zoom_by(&mut self, factor: f64) {
+        self.ease_zoom();
         if self.paper_shown() {
             let zoom = &mut self.drawing.view.preview.zoom;
             *zoom = (*zoom * factor as f32).clamp(0.05, 200.0);
@@ -2337,7 +2340,11 @@ impl DriftApp {
     /// sheets. A click opens Drawing settings, where it is set.
     fn annotation_scale_readout(&mut self, ui: &mut egui::Ui) {
         // Shown at another size than they print at (#426): said, and a click goes to print size.
-        let ratio = self.anno_space(&self.canvas_map()).print_ratio();
+        let mut map = self.canvas_map();
+        if !self.paper_shown() {
+            map.camera.scale = self.shown_scale();
+        }
+        let ratio = self.anno_space(&map).print_ratio();
         if !self.paper_shown() && self.show_dimensions && (ratio - 1.0).abs() > 0.01 {
             let text = if ratio < 1.0 {
                 "Larger than print"
@@ -2393,11 +2400,7 @@ impl DriftApp {
                 self.zoom_by(step);
             }
             // Zoom as a percentage of real size on a 96 dpi screen.
-            let scale = if self.paper_shown() {
-                f64::from(self.drawing.view.preview.zoom)
-            } else {
-                self.drawing.view.camera.scale
-            };
+            let scale = self.shown_scale();
             let zoom = scale * drift_core::units::MM_PER_INCH / 96.0 * 100.0;
             let button = ui
                 .add(

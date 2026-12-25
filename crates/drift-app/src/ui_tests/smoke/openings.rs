@@ -291,21 +291,6 @@ fn smoke_openings_split_their_wall_into_pieces() {
     assert!(!doc.constraints().any(|(id, _)| doc.is_driven(id)));
 }
 
-/// A harness whose frames are 20 ms apart: several to a solve easing into place.
-fn easing_harness() -> Option<Harness<'static, DriftApp>> {
-    if !crate::test_gpu::available() {
-        return None;
-    }
-    let mut h = Harness::builder()
-        .with_size([1280.0, 800.0])
-        .with_step_dt(0.02)
-        .with_max_steps(60)
-        .wgpu_setup(crate::test_gpu::setup())
-        .build_eframe(|cc| DriftApp::new(cc));
-    h.run();
-    Some(h)
-}
-
 /// A door moved by its Offset in the Inspector eases into place without the walls
 /// wobbling: the faces slide and the poché is made again from them each frame, so the walls
 /// away from the door stay exactly as they are (carried by one map, the whole poché slid

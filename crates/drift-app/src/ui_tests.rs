@@ -104,6 +104,8 @@ mod parameters;
 mod pick_filters;
 /// The three pies: the snap pie's switches, flicks, taps, keys and switching.
 mod pies;
+/// Zooming into Export PNG's preview.
+mod png_preview;
 mod preferences;
 /// The quick-constrain bar on the canvas, and the message above it.
 mod quick_bar;
@@ -162,6 +164,8 @@ mod walls;
 mod weld;
 /// A block's yes/no values: shown by one, and ticked on a copy (#820).
 mod yes_no_values;
+/// Zooms a click or a command asks for ease into place.
+mod zoom_ease;
 
 /// The app at 1280 × 800, or `None` (the test skips) without a graphics adapter; with
 /// `DRIFT_REQUIRE_GPU=1` that fails instead ([`crate::test_gpu`]).
@@ -186,6 +190,21 @@ fn harness_sized(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
         .options_mut(|o| o.input_options.max_click_duration = 60.0);
     harness.run();
     Some(harness)
+}
+
+/// A harness whose frames are 20 ms apart: several to what eases into place.
+fn easing_harness() -> Option<Harness<'static, DriftApp>> {
+    if !crate::test_gpu::available() {
+        return None;
+    }
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_step_dt(0.02)
+        .with_max_steps(60)
+        .wgpu_setup(crate::test_gpu::setup())
+        .build_eframe(|cc| DriftApp::new(cc));
+    h.run();
+    Some(h)
 }
 
 /// Screen position of a world point on the canvas.

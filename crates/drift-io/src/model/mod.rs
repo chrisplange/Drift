@@ -9,6 +9,8 @@ mod edges;
 mod faces;
 mod lines;
 mod mesh;
+#[cfg(test)]
+mod outline_tests;
 mod project;
 mod solid;
 #[cfg(any(test, feature = "test-support"))]

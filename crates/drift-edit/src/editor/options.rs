@@ -351,7 +351,21 @@ impl Editor {
 
     /// Dimensions that fit the current selection, at the geometry's current values.
     pub fn dimension_options(&self) -> Vec<ConstraintOption> {
-        let sel = self.classify_selection();
+        // (No dimension is of more than two things: a big pick isn't sorted by kind to find
+        // that out, every frame, #253.)
+        const MOST: usize = 2;
+        let picks = self.constraint_picks();
+        let measurable = picks.iter().filter(|id| {
+            self.doc.get(**id).is_some_and(|e| match e.kind {
+                EntityKind::Point(_) | EntityKind::Circle { .. } | EntityKind::Arc { .. } => true,
+                EntityKind::Line { .. } => !self.selected_midpoints.contains(id),
+                _ => false,
+            })
+        });
+        if self.selected_midpoints.len() + measurable.take(MOST + 1).count() > MOST {
+            return Vec::new();
+        }
+        let sel = self.classify(&picks);
         // Points and midpoints (a line id standing for its midpoint) both count as points.
         let mut refs = sel.points.clone();
         refs.extend(sel.midpoints.iter().copied());
@@ -452,12 +466,8 @@ impl Editor {
         out
     }
 
-    /// The picks relations and dimensions are offered for, by kind (a wall picked by a
-    /// click, its segment clicked: see [`constraint_picks`](Self::constraint_picks)).
-    pub(super) fn classify_selection(&self) -> SelectionKinds {
-        self.classify(&self.constraint_picks())
-    }
-
+    /// The picks relations and dimensions are offered for
+    /// ([`constraint_picks`](Self::constraint_picks)), by kind.
     fn classify(&self, picks: &BTreeSet<EntityId>) -> SelectionKinds {
         let mut kinds = SelectionKinds {
             midpoints: self.selected_midpoints.iter().copied().collect(),

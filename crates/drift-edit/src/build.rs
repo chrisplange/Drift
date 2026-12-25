@@ -6,13 +6,14 @@
 //!
 //! An offset's pieces aren't build objects: they keep their own path (`offsets.rs`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use drift_core::{
     Constraint, ConstraintId, CornerKey, DVec2, Document, EndKey, EntityId, FillId, OpeningId,
     Owner, Owners, Part, Station, Wall, WallId,
 };
+use drift_geom::IdSet;
 
 use crate::editor::Editor;
 
@@ -354,9 +355,9 @@ impl Editor {
 
     /// The walls' segments picked, and the faces, ends and corners they made (what lights up
     /// with them).
-    pub(crate) fn picked_pieces(&self) -> HashSet<EntityId> {
+    pub(crate) fn picked_pieces(&self) -> IdSet {
         if !self.doc.has_walls() {
-            return HashSet::new();
+            return IdSet::default();
         }
         let of = |w| (w, self.segs_among(w, &self.selection));
         let walls: Vec<_> = self.selected_walls().into_iter().map(of).collect();
@@ -365,9 +366,9 @@ impl Editor {
 
     /// What a click where the pointer is would pick of walls, by what it makes: a segment's
     /// faces, ends and corners.
-    pub(crate) fn hovered_pieces(&self) -> HashSet<EntityId> {
+    pub(crate) fn hovered_pieces(&self) -> IdSet {
         if !self.doc.has_walls() {
-            return HashSet::new();
+            return IdSet::default();
         }
         let at = match self.hovered {
             Some(h) => self.build_at(h),
@@ -385,7 +386,7 @@ impl Editor {
                 let seg = self.doc.opening(opening).map(|o| o.seg);
                 (wall, seg.into_iter().collect())
             }
-            None => return HashSet::new(),
+            None => return IdSet::default(),
         };
         self.pieces(std::iter::once((wall, &segs)))
     }
@@ -427,11 +428,8 @@ impl Editor {
     }
 
     /// What those segments of walls make: faces, ends and corners (jambs are openings').
-    fn pieces<'a>(
-        &self,
-        walls: impl Iterator<Item = (WallId, &'a BTreeSet<u16>)>,
-    ) -> HashSet<EntityId> {
-        let mut out = HashSet::new();
+    fn pieces<'a>(&self, walls: impl Iterator<Item = (WallId, &'a BTreeSet<u16>)>) -> IdSet {
+        let mut out = IdSet::default();
         for (id, segs) in walls {
             let Some(w) = self.doc.wall(id) else {
                 continue;

@@ -38,54 +38,89 @@ impl Editor {
     /// The picked curves (not the points they stand on) and fills: what a yes/no value of a
     /// block made of them can show.
     fn picked_showable(&self) -> (Vec<EntityId>, Vec<FillId>) {
+        (self.picked_showable_curves(), self.picked_showable_fills())
+    }
+
+    /// See [`picked_showable`](Self::picked_showable).
+    fn picked_showable_curves(&self) -> Vec<EntityId> {
         let on_curves = self.doc.defining_points(
             self.selection
                 .iter()
                 .copied()
                 .filter(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point())),
         );
-        let curves = self
-            .selection
+        self.selection
             .iter()
             .copied()
             .filter(|id| self.doc.get(*id).is_some() && !on_curves.contains(id))
             .filter(|id| !is_reference(&self.doc, *id))
-            .collect();
-        let fills = self
-            .selected_fills
+            .collect()
+    }
+
+    /// See [`picked_showable`](Self::picked_showable).
+    fn picked_showable_fills(&self) -> Vec<FillId> {
+        self.selected_fills
             .iter()
             .copied()
             .filter(|f| self.doc.fill(*f).is_some())
-            .collect();
-        (curves, fills)
+            .collect()
     }
 
     /// When a block shows the picked curves and fills (`None`: none are picked).
     pub fn picked_shown_when(&self) -> Option<PickedShown> {
-        let (curves, fills) = self.picked_showable();
-        // (One by a variable that is gone, or no longer yes/no, says nothing.)
-        let live = |s: Option<ShownWhen>| {
-            s.filter(|s| {
-                self.doc
-                    .variable(s.variable)
-                    .is_some_and(|v| v.kind == Kind::YesNo)
+        self.picked_shown_with(self.picked_curves_shown())
+    }
+
+    /// When a block shows the picked curves (`None`: none are picked). It depends only on
+    /// what is picked and the drawing's make-up apart from its fills
+    /// ([`Document::make_up`](drift_core::Document::make_up)): with tens of thousands of
+    /// curves picked, the Inspector keeps it from frame to frame (#253).
+    pub fn picked_curves_shown(&self) -> Option<PickedShown> {
+        let curves = self.picked_showable_curves();
+        self.shown_of(curves.iter().map(|id| self.doc.shown_when(*id)), None)
+    }
+
+    /// [`picked_shown_when`](Self::picked_shown_when), given what it is for the picked curves
+    /// alone ([`picked_curves_shown`](Self::picked_curves_shown)).
+    pub fn picked_shown_with(&self, curves: Option<PickedShown>) -> Option<PickedShown> {
+        let fills = self.picked_showable_fills();
+        self.shown_of(
+            fills
+                .iter()
+                .map(|f| self.doc.fill(*f).and_then(|f| f.shown)),
+            curves,
+        )
+    }
+
+    /// What "Shown when" says for things with the conditions `whens`, after those `before`
+    /// is of. (One by a variable that is gone, or no longer yes/no, says nothing.)
+    fn shown_of(
+        &self,
+        whens: impl Iterator<Item = Option<ShownWhen>>,
+        before: Option<PickedShown>,
+    ) -> Option<PickedShown> {
+        whens
+            .map(|s| {
+                s.filter(|s| {
+                    self.doc
+                        .variable(s.variable)
+                        .is_some_and(|v| v.kind == Kind::YesNo)
+                })
             })
-        };
-        let all: Vec<Option<ShownWhen>> = curves
-            .iter()
-            .map(|id| live(self.doc.shown_when(*id)))
-            .chain(
-                fills
-                    .iter()
-                    .map(|f| live(self.doc.fill(*f).and_then(|f| f.shown))),
-            )
-            .collect();
-        let first = *all.first()?;
-        Some(PickedShown {
-            when: first,
-            mixed: all.iter().any(|s| *s != first),
-            count: all.len(),
-        })
+            .fold(before, |so_far, when| {
+                Some(match so_far {
+                    None => PickedShown {
+                        when,
+                        mixed: false,
+                        count: 1,
+                    },
+                    Some(s) => PickedShown {
+                        when: s.when,
+                        mixed: s.mixed || s.when != when,
+                        count: s.count + 1,
+                    },
+                })
+            })
     }
 
     /// Say when a block shows the picked curves and fills (`None`: always). One undo step.

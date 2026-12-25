@@ -155,6 +155,19 @@ impl SolveMotion {
         if changed.entities.is_empty() {
             return;
         }
+        if !gate.allowed {
+            // A drag or a tool moves things every frame: what is under way stops where the
+            // geometry is. (Where everything went is kept, how it got there isn't asked: a
+            // drag of a big drawing would list every point each frame for nothing, #253.)
+            for &id in &changed.entities {
+                match Datum::of(doc, id) {
+                    Some(d) => self.known.insert(id, d),
+                    None => self.known.remove(&id),
+                };
+            }
+            self.run = None;
+            return;
+        }
         let mut moves = HashMap::new();
         // Points that came or went: the drawing's make-up changed, not only where things are.
         let mut remade = false;
@@ -177,12 +190,6 @@ impl SolveMotion {
                     .unwrap_or(was);
                 moves.insert(id, (from, to));
             }
-        }
-        if !gate.allowed {
-            // A drag or a tool moves things every frame: what is under way stops where the
-            // geometry is.
-            self.run = None;
-            return;
         }
         // What was still easing in carries on from where it is shown.
         if let Some(run) = self.run.take() {
@@ -357,7 +364,7 @@ impl crate::DriftApp {
         rect: eframe::egui::Rect,
     ) -> Option<Frame> {
         let now = ctx.input(|i| i.time);
-        let enabled = self.animate_solves && !drift_platform::reduce_motion();
+        let enabled = self.animates();
         // Dragged on the canvas or a slider, or clicked on the canvas (a tool's edit), or a
         // tool part-way through (typed values while drawing): those move as they go.
         let allowed = ctx.dragged_id().is_none()
@@ -600,6 +607,32 @@ mod tests {
         let b = doc.add_point(DVec2::new(10.0, 0.0));
         let l = doc.add_line(a, b).unwrap();
         (doc, a, b, l)
+    }
+
+    #[test]
+    fn what_a_drag_moved_and_made_eases_from_where_the_drag_left_it() {
+        let (mut doc, _, b, _) = line();
+        let mut m = SolveMotion::default();
+        m.observe(&doc, 0.0, ON);
+        let drag = Gate {
+            allowed: false,
+            ..ON
+        };
+        // Dragged, with a point made and one gone on the way: nothing eases.
+        doc.set_point(b, DVec2::new(40.0, 0.0)).unwrap();
+        let made = doc.add_point(DVec2::new(1.0, 1.0));
+        let gone = doc.add_point(DVec2::new(2.0, 2.0));
+        m.observe(&doc, 1.0, drag);
+        assert!(!m.animating());
+        doc.delete([gone]);
+        m.observe(&doc, 1.1, drag);
+        assert!(!m.known.contains_key(&gone));
+        // Then solved: from where the drag left them.
+        doc.set_point(b, DVec2::new(50.0, 0.0)).unwrap();
+        doc.set_point(made, DVec2::new(5.0, 1.0)).unwrap();
+        m.observe(&doc, 2.0, ON);
+        assert_eq!(m.shown_point(b, 2.0), Some(DVec2::new(40.0, 0.0)));
+        assert_eq!(m.shown_point(made, 2.0), Some(DVec2::new(1.0, 1.0)));
     }
 
     #[test]

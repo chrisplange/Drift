@@ -23,8 +23,11 @@ use crate::tags::TagAreas;
 pub struct SheetFacts {
     pub areas: Rc<TagAreas>,
     /// The rows of its legends, in their usual order, by what each lists and whose.
-    legends: Vec<((TableSource, Shows), Rc<Vec<LegendRow>>)>,
+    legends: Vec<(Listed, Rc<Vec<LegendRow>>)>,
 }
+
+/// What a legend lists, and whose.
+type Listed = (TableSource, Shows);
 
 impl SheetFacts {
     pub fn of_areas(areas: Rc<TagAreas>) -> Self {

@@ -105,15 +105,13 @@ pub(crate) fn table_rows(
                 });
         });
     }
-    if t.source == TableSource::Keynotes {
-        if doc.row_count_on(t, &on.table_on(&|_| None)) == 0 {
-            let said = match t.shows {
-                Shows::Sheet => "Nothing to list: no keynote on this sheet",
-                Shows::Sheets => "Nothing to list: no keynote on any sheet",
-                Shows::All => "Nothing to list: the drawing has no keynotes",
-            };
-            ui.label(egui::RichText::new(said).small().weak());
-        }
+    if t.source == TableSource::Keynotes && doc.row_count_on(t, &on.table_on(&|_| None)) == 0 {
+        let said = match t.shows {
+            Shows::Sheet => "Nothing to list: no keynote on this sheet",
+            Shows::Sheets => "Nothing to list: no keynote on any sheet",
+            Shows::All => "Nothing to list: the drawing has no keynotes",
+        };
+        ui.label(egui::RichText::new(said).small().weak());
     }
     header_and_height(ui, doc, &mut [&mut *t]);
     if let Some(area) = area {

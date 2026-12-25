@@ -138,7 +138,7 @@ mod tests {
         };
         assert_eq!(
             kept(&doc).legend.hidden,
-            [dashed.clone()],
+            std::slice::from_ref(&dashed),
             "none of a layer"
         );
         assert_eq!(kept(&doc).shows, crate::Shows::Sheets);

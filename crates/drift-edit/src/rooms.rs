@@ -24,7 +24,7 @@ impl RoomShape {
     /// Its area in mm², if it is its own.
     pub fn own(&self) -> Option<f64> {
         let own = self.area.as_ref().filter(|_| self.shares.is_none());
-        own.map(|a| a.region.area)
+        own.map(|a| a.region.exact_area())
     }
 }
 
@@ -686,14 +686,14 @@ mod tests {
 
     #[test]
     fn rooms_go_with_a_plan_moved_whole() {
-        for off in [DVec2::ZERO, V(5.0e8, 6.0e8)] {
+        for off in [DVec2::ZERO, V(5.0e8, 6.0e8), V(5.0e9, 5.9e9)] {
             let mut f = flat_at(off);
             let big = f.ed.add_room_at(V(1000.0, 1000.0) + off, false).unwrap();
             let small = f.ed.add_room_at(V(5000.0, 1000.0) + off, false).unwrap();
             // (So far that the first room's point is in the second's place, or in none.)
             for by in [V(4000.0, 0.0), V(0.0, 90_000.0)] {
                 slide(&mut f, &[0, 1, 2, 3, 4, 5], by);
-                let near = |a: Option<f64>, b: f64| (a.unwrap() - b).abs() < 1000.0;
+                let near = |a: Option<f64>, b: f64| (a.unwrap() - b).abs() < 100.0;
                 assert!(near(area(&mut f.ed, big), 3800.0 * 2800.0), "{off} {by}");
                 assert!(near(area(&mut f.ed, small), 1800.0 * 2800.0), "{off} {by}");
             }

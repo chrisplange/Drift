@@ -306,7 +306,7 @@ impl Editor {
             let shapes = self.fill_shapes();
             out.extend(hosts.iter().filter_map(|h| match h {
                 TagHost::Fill(f) => {
-                    let shape = shapes.get(&f).filter(|s| !s.lost)?;
+                    let shape = shapes.get(f).filter(|s| !s.lost)?;
                     Some((*h, shape.region.area))
                 }
                 _ => None,

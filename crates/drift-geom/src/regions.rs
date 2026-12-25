@@ -100,9 +100,9 @@ impl Edge {
     }
 
     /// Twice the signed area this edge contributes to a loop (shoelace plus the circular
-    /// segment between chord and arc), with `o` as the origin.
-    fn area2(&self, o: DVec2) -> f64 {
-        let (p, q) = (self.start() - o, self.end() - o);
+    /// segment between chord and arc).
+    fn area2(&self) -> f64 {
+        let (p, q) = (self.start(), self.end());
         let chord = p.perp_dot(q);
         match *self {
             Edge::Line { .. } => chord,
@@ -210,11 +210,16 @@ impl Loop {
         c
     }
 
+    /// [`Self::signed_area`] measured from its own start: far from the origin the products of
+    /// whole coordinates lose what it covers.
+    fn area_near(&self) -> f64 {
+        let o = self.edges.first().map_or(DVec2::ZERO, Edge::start);
+        self.edges.iter().map(|e| e.moments(o).0).sum()
+    }
+
     /// Signed area: positive counter-clockwise.
     pub fn signed_area(&self) -> f64 {
-        // (About its own start: far off, the products of whole coordinates lose what it covers.)
-        let o = self.edges.first().map_or(DVec2::ZERO, Edge::start);
-        self.edges.iter().map(|e| e.area2(o)).sum::<f64>() / 2.0
+        self.edges.iter().map(Edge::area2).sum::<f64>() / 2.0
     }
 
     pub fn length(&self) -> f64 {
@@ -372,6 +377,11 @@ impl Region {
         };
         r.centroid = centroid(&r);
         r
+    }
+
+    /// Its area as exactly as its coordinates give it, however far off they are.
+    pub fn exact_area(&self) -> f64 {
+        self.outer.area_near() + self.holes.iter().map(Loop::area_near).sum::<f64>()
     }
 
     pub fn contains(&self, p: DVec2) -> bool {

@@ -70,6 +70,7 @@ mod update;
 mod walls_from_lines_gallery;
 #[cfg(test)]
 mod walls_gallery;
+mod zoom_ease;
 
 use std::f64::consts::TAU;
 
@@ -557,6 +558,8 @@ struct CanvasView {
     fit_target: Option<Bounds>,
     /// Last pointer position of an in-progress pan drag.
     pan_anchor: Option<egui::Pos2>,
+    /// A zoom easing into place.
+    zoom: zoom_ease::CanvasZoom,
     pointer: Option<Pointer>,
     /// Where the pointer last was on the canvas, for Move and Rotate from a menu.
     last_pointer: Option<Pointer>,
@@ -730,6 +733,7 @@ impl Default for CanvasView {
         Self {
             camera: Camera::default(),
             fit_target: None,
+            zoom: Default::default(),
             pan_anchor: None,
             pointer: None,
             last_pointer: None,
@@ -924,10 +928,13 @@ pub struct DriftApp {
     status_next: Option<String>,
     /// An error to show in the next frame (from code that doesn't know the time).
     status_error_next: Option<String>,
+    /// What was said of files dropped in the last frame that weren't opened, and whether it
+    /// is an error, while one dropped with them opens.
+    refused: Option<(String, bool)>,
     /// Model exports (SVG and PDF at 1 : 1) include dimensions and notes.
     model_annotations: bool,
     /// The Export PNG dialog, while open.
-    png_dialog: Option<app::sheets_ui::PngPrompt>,
+    png_dialog: Option<app::png_preview::PngPrompt>,
     /// Export PNG's choices, kept while Drift runs: how it's sized, its PPI and pixels,
     /// and what it's on (clear, white, or clear in white ink).
     png_mode: app::sheets_ui::PngMode,
@@ -1194,6 +1201,7 @@ impl DriftApp {
             last_hatch: None,
             status_next: None,
             status_error_next: None,
+            refused: None,
             model_annotations: true,
             png_dialog: None,
             png_mode: Default::default(),
@@ -1559,6 +1567,10 @@ impl eframe::App for DriftApp {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);
         }
+        let refused = self.refused.take();
+        let said = refused
+            .as_ref()
+            .and(self.status.as_ref().map(|s| s.text.clone()));
         self.handle_file_events(now);
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1593,6 +1605,9 @@ impl eframe::App for DriftApp {
         if let Some(text) = self.status_error_next.take() {
             self.set_status(text, true, now);
         }
+        if let Some(refused) = refused {
+            self.keep_refused(refused, said.as_deref(), now);
+        }
         self.check_memory(now);
         if let Some(wait) = self.rest_drawings_behind(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1607,24 +1622,12 @@ impl eframe::App for DriftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.link_tick(&ctx, now);
         // A sketch dropped on the window opens; another drawing asks how it comes in.
-        let (dropped, more) = ctx.input(|i| {
-            let files = &i.raw.dropped_files;
-            (files.first().map(|f| f.path().to_owned()), files.len() > 1)
+        let dropped: Vec<_> = ctx.input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_owned()).collect()
         });
-        if let Some(path) = dropped
-            && cfg!(not(target_arch = "wasm32"))
-        {
-            if more {
-                let name = path
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.set_status(
-                    format!("Several files were dropped: only {name} is opened"),
-                    false,
-                    now,
-                );
-            }
-            self.drop_file(path);
+        if !dropped.is_empty() {
+            self.drop_files(dropped, now);
         }
         // Text placed but left empty goes once it's no longer picked.
         let keep = self.drawing.editor.sole_text();

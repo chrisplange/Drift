@@ -360,7 +360,7 @@ fn shift_and_ctrl_pick_segments_one_by_one() {
 #[test]
 fn a_segment_lights_up_alone() {
     let (mut ed, l, ..) = l_and_t();
-    let lit = |ed: &Editor, pieces: std::collections::HashSet<EntityId>, seg: u16| {
+    let lit = |ed: &Editor, pieces: drift_geom::IdSet, seg: u16| {
         let faces = made(ed, l, |p| matches!(p, Part::Left | Part::Right));
         for (k, id) in faces {
             assert_eq!(pieces.contains(&id), k == seg, "{k:?}");

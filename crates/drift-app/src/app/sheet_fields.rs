@@ -634,7 +634,18 @@ impl DriftApp {
         // Undone or changed elsewhere while typing: shown as it is.
         if !waits(edit.field) && !edit.starting {
             let text = self.field_text(&sheet, &views, edit.field, edit.kept);
-            if text != edit.text {
+            // (A legend's row reads its name again as soon as it is emptied: not the box.)
+            let same = match edit.field {
+                SheetField::LegendText(id, row) => {
+                    let kept = |t: &str| {
+                        let row = self.legend_row(edit.sheet, id, row)?;
+                        Some(crate::app::sheet_table_ui::kept_words(&row, t))
+                    };
+                    kept(&text) == kept(&edit.text)
+                }
+                _ => text == edit.text,
+            };
+            if !same {
                 edit.text = text;
                 edit.merge = false;
             }

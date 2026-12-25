@@ -1654,6 +1654,8 @@ struct AsRead {
     marks: Vec<(drift_core::AnnotationId, drift_core::Annotation)>,
     /// The keynotes, if any was.
     keynotes: Option<Vec<keynotes::KeynoteRecord>>,
+    /// What legends say, if any of it was dropped.
+    legend_words: Option<Vec<legends::LegendWordsRecord>>,
 }
 
 /// [`file_out`], with what is in `as_read` written as it is there instead of as `doc` has it:
@@ -1828,7 +1830,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             Some(as_read) => as_read.clone(),
             None => doc.keynotes().map(keynotes::keynote_record).collect(),
         },
-        legend_words: legends::words_out(doc),
+        legend_words: match &as_read.legend_words {
+            Some(as_read) => as_read.clone(),
+            None => legends::words_out(doc),
+        },
         styles: doc
             .style_overrides()
             .map(|(r, s)| drafting::override_record(r, &s))
@@ -1857,8 +1862,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .sheets()
             .map(|(id, s)| {
                 let was = as_read.sheets.iter().find(|(i, _)| *i == id);
-                let s = was.map_or(s, |(_, s)| s);
-                sheets::sheet_record(doc, id, s)
+                match was {
+                    Some((_, was)) => sheets::sheet_record(None, id, was),
+                    None => sheets::sheet_record(Some(doc), id, s),
+                }
             })
             .collect(),
         groups: doc
@@ -2143,7 +2150,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         doc.insert_room(id, room);
     }
     let keynotes = keynotes::insert_all(&mut doc, file.keynotes, &mut said)?;
-    legends::read_words(&mut doc, &file.legend_words);
+    let legend_words = legends::read_words(&mut doc, file.legend_words);
     let mut views = read_views(&mut doc, &mut said, file.views, only_in)?;
     // (Before the sheets, whose rows are checked against it.)
     for r in file.issues {
@@ -2220,6 +2227,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         views,
         marks,
         keynotes,
+        legend_words,
     };
     Ok((doc, file.meta, said, as_read))
 }
@@ -2917,7 +2925,20 @@ fn read_sheets(
             let changed = hosted
                 .annotations
                 .iter()
-                .filter(|(a, was)| sheet.annotations.get(a) != Some(was))
+                .filter(|(a, was)| match (sheet.annotations.get(a), was) {
+                    // (What a legend was to do with rows it can't have isn't missed.)
+                    (
+                        Some(drift_core::SheetAnnotation::Table(now)),
+                        drift_core::SheetAnnotation::Table(was),
+                    ) => {
+                        let legend = now.legend.clone();
+                        *now != drift_core::PaperTable {
+                            legend,
+                            ..was.clone()
+                        }
+                    }
+                    (now, was) => now != Some(*was),
+                })
                 .count()
                 + gone;
             if changed > 0 {

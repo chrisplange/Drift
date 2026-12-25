@@ -491,6 +491,137 @@ fn words_typed_while_a_block_is_edited_are_on_the_page() {
     assert!(words(&mut h).iter().any(|w| w == "New wall"));
 }
 
+/// Words that begin with what the row is called, typed over it, and a row emptied and typed again:
+/// in the Inspector and on the sheet.
+#[test]
+fn words_that_begin_as_the_name_does_are_typed_whole() {
+    let mut p = plan();
+    let id = hatched(&mut p);
+    let Some(mut h) = on_sheet(&p) else { return };
+    pick(&mut h, id);
+    let kept = |h: &Harness<'_, DriftApp>| {
+        let all = h.state().drawing.editor.doc.all_legend_words();
+        all.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()
+    };
+    let type_in = |h: &mut Harness<'_, DriftApp>, text: &str| {
+        for c in text.chars() {
+            h.event(Event::Text(c.into()));
+            h.run();
+        }
+    };
+    let field =
+        |h: &Harness<'_, DriftApp>| h.get_by_label("What legends say of Solid").rect().center();
+    let at = field(&h);
+    click(&mut h, at);
+    type_in(&mut h, "Solid grey");
+    assert_eq!(kept(&h), ["Solid grey"]);
+    // Undone while the field has the keyboard, it is empty.
+    undo(&mut h);
+    assert!(kept(&h).is_empty());
+    h.key_press(Key::Escape);
+    h.run();
+    // On the sheet: emptied, it stays empty to type in.
+    let at = on_paper(&h, cell(&h, &p, id, (1, 1)).center());
+    double_click(&mut h, at);
+    let from = depth(&h);
+    let typed = |h: &Harness<'_, DriftApp>| {
+        let edit = h.state().drawing.view.field_edit.as_ref();
+        edit.map(|e| e.text.clone())
+    };
+    assert_eq!(typed(&h).as_deref(), Some("Solid"));
+    h.key_press(Key::End);
+    h.run();
+    type_in(&mut h, " wall");
+    assert_eq!(typed(&h).as_deref(), Some("Solid wall"));
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    h.run();
+    h.key_press(Key::Backspace);
+    h.run();
+    h.run();
+    assert_eq!(typed(&h).as_deref(), Some(""));
+    assert!(kept(&h).is_empty());
+    type_in(&mut h, "Brick");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(kept(&h), ["Brick"]);
+    assert_eq!(depth(&h), from + 1, "one visit, one step");
+}
+
+/// A view changed while a block is edited in place: the legend is of the view as it is drawn.
+#[test]
+fn a_layer_hidden_while_a_block_is_edited_leaves_the_legend() {
+    let mut p = plan();
+    hatched(&mut p);
+    let doc = &mut p.ed.doc;
+    let tint = doc.layers().find(|(_, l)| l.name == "Tint").unwrap().0;
+    let a = doc.add_point(V(0.0, -300.0));
+    let b = doc.add_point(V(100.0, -300.0));
+    let line = doc.add_line(a, b).unwrap();
+    p.ed.selection = [line].into();
+    p.ed.make_block("Bench").unwrap();
+    let Some(mut h) = on_sheet(&p) else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let copy = ed.doc.instances().next().unwrap().0;
+    ed.edit_block(copy);
+    h.state_mut().show_sheet(Some(p.sheet));
+    assert!(words(&mut h).iter().any(|w| w == "Solid"));
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut v = ed.doc.view(p.view).unwrap().clone();
+    v.hidden_layers.insert(tint);
+    ed.doc.begin();
+    ed.doc.set_view(p.view, v);
+    ed.commit("Hide layer");
+    assert!(!words(&mut h).iter().any(|w| w == "Solid"));
+    let walks = h
+        .state()
+        .drawing
+        .finished_preview
+        .as_ref()
+        .unwrap()
+        .1
+        .legend_walks;
+    for _ in 0..5 {
+        h.step();
+    }
+    let now = h
+        .state()
+        .drawing
+        .finished_preview
+        .as_ref()
+        .unwrap()
+        .1
+        .legend_walks;
+    assert_eq!(walks, now, "nothing to look for at rest");
+}
+
+/// A legend held by the pointer over a sheet without one is as tall as it will be.
+#[test]
+fn a_legend_being_pasted_has_its_rows() {
+    let mut p = plan();
+    let id = hatched(&mut p);
+    let mut other = p.ed.doc.sheet(p.other).unwrap().clone();
+    let port = drift_core::Viewport::new(p.view, V(200.0, 150.0));
+    other.viewports.push(port);
+    p.ed.doc.set_sheet(p.other, other);
+    let Some(mut h) = on_sheet(&p) else { return };
+    pick(&mut h, id);
+    h.event(Event::Copy);
+    h.run();
+    let clip = h.state().drawing.view.sheet_clipboard.as_ref();
+    let text = clip.expect("copied").1.clone();
+    h.state_mut().show_sheet(Some(p.other));
+    h.run();
+    let at = on_paper(&h, V(200.0, 250.0));
+    h.hover_at(at);
+    h.run();
+    h.event(Event::Paste(text));
+    h.run();
+    h.run();
+    assert!(h.state().drawing.view.sheet_grab.is_some(), "held");
+    let facts = &h.state().drawing.view.facts;
+    assert_eq!(facts.legend(TableSource::Patterns, Shows::Sheet).len(), 2);
+}
+
 /// A legend is asked for several times a frame, and looked for once.
 #[test]
 fn a_sheet_at_rest_looks_for_nothing() {

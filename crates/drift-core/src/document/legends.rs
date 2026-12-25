@@ -158,4 +158,29 @@ mod tests {
             "no whole list of these"
         );
     }
+    /// However a type goes (here with the block's sketch), what legends said of it goes too: the
+    /// next one made has its number.
+    #[test]
+    fn a_type_that_goes_takes_what_legends_say_of_it() {
+        let mut doc = Document::new();
+        let set = crate::ValueSet {
+            name: "Queen".into(),
+            ..Default::default()
+        };
+        let block = doc.add_block(crate::Block {
+            name: "Bed".into(),
+            sketch: Some(Document::new().into()),
+            sets: [(1, set)].into_iter().collect(),
+            ..Default::default()
+        });
+        let key = |of| LegendKey::Block { block, of };
+        doc.set_legend_words(&[key(Some(1)), key(None)], "Queen bed");
+        let mut b = doc.block(block).unwrap().clone();
+        (b.sketch, b.sets) = (None, Default::default());
+        doc.set_block(block, b);
+        assert_eq!(
+            doc.all_legend_words(),
+            [(key(None), "Queen bed".to_owned())]
+        );
+    }
 }

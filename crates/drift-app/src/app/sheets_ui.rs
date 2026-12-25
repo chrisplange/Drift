@@ -3440,14 +3440,18 @@ impl DriftApp {
         // The note being typed in place is left off the page while its fields would read
         // filled there: it is drawn over the page as written (`paint_sheet_annotations`).
         // (A fill's area may be found only after the edit that changed it.)
-        let placing = match self.paper_tool() {
-            Some(crate::app::sheet_draw::PaperTool::Table(source)) => Some(source),
-            _ => None,
-        };
+        // (With the legend being placed, and those held by the pointer.)
+        let mut legends = Vec::new();
+        if let Some(crate::app::sheet_draw::PaperTool::Table(source)) = self.paper_tool() {
+            legends.push((source, drift_core::Shows::Sheet));
+        }
+        if let Some(grab) = &self.drawing.view.sheet_grab {
+            legends.extend(grab.copies.legends());
+        }
         let facts = self
             .drawing
             .finished_for_preview()
-            .sheet_facts(id, sheet, placing);
+            .sheet_facts(id, sheet, &legends);
         let written = self.typed_sheet_note(id).filter(|n| {
             matches!(
                 sheet.annotations.get(n),
@@ -5763,21 +5767,17 @@ impl crate::Drawing {
         }
         match &mut self.finished_preview {
             Some((_, view)) => {
-                // (What a view hides is asked of the drawing itself for dimensions and notes.)
-                let now = self.editor.doc.views().filter(|(id, v)| {
-                    let was = view.doc.view(*id);
-                    was.is_some_and(|w| w.hidden_things != v.hidden_things)
-                });
-                let now: Vec<_> = now.map(|(id, v)| (id, v.hidden_things.clone())).collect();
+                // (Its legends read the views as they are now, and what is theirs is asked of
+                // it for notes too.)
+                let now = self.editor.doc.views();
+                let now = now.filter(|(id, v)| view.doc.view(*id) != Some(*v));
+                let now: Vec<_> = now.map(|(id, v)| (id, v.clone())).collect();
+                for (id, v) in now {
+                    view.doc.insert_view(id, v);
+                }
                 view.doc.follow_keynotes(&self.editor.doc);
                 view.doc
                     .put_legend_words(self.editor.doc.all_legend_words().to_vec());
-                for (id, things) in now {
-                    if let Some(mut v) = view.doc.view(id).cloned() {
-                        v.hidden_things = things;
-                        view.doc.set_view(id, v);
-                    }
-                }
                 view
             }
             None => &mut self.editor,

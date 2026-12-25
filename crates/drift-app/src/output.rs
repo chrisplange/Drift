@@ -1942,7 +1942,7 @@ pub(crate) fn uncropped_sheet(
         &mut d,
     );
     let id = crate::sheet_notes::sheet_id_of(&ed.doc, sheet);
-    let facts = ed.sheet_facts(id.unwrap_or_default(), sheet, None);
+    let facts = ed.sheet_facts(id.unwrap_or_default(), sheet, &[]);
     sheet_annotations(ed, patterns, painter, sheet, facts, &mut d);
     // The rest in the sheet's colours: what the preview shows is what prints.
     d.set_colours_after(views_end, sheet.colours);

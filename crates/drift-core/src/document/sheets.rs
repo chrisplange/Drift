@@ -126,7 +126,7 @@ impl Document {
                     (t.shows, read) = (crate::Shows::Sheet, true);
                 }
                 let source = t.source;
-                read |= t.legend.retain(|k| k.source() == source);
+                read |= t.legend.retain(|k| k.source() == source && k.is_in(self));
             }
             if let SheetAnnotation::Note {
                 reads,

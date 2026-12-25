@@ -115,34 +115,38 @@ impl<'a> Seen<'a> {
         }
     }
 
-    /// Whether any of the way through `points` is in what it shows.
-    fn crosses(&self, points: &[DVec2]) -> bool {
+    /// Whether any of the way through `points` is in what it shows, or `inside` its edge.
+    fn crosses(&self, points: &[DVec2], inside: f64) -> bool {
         if let [p] = points {
-            return self.has(*p);
+            return self.has(*p, inside);
         }
+        let crop = Bounds {
+            min: self.crop.min + inside,
+            max: self.crop.max - inside,
+        };
         points.windows(2).any(|w| {
             let [a, b] = [w[0], w[1]];
             if self.round {
                 let c = self.crop.center();
                 let along = b - a;
                 let t = (c - a).dot(along) / along.length_squared().max(f64::MIN_POSITIVE);
-                self.has(a + along * t.clamp(0.0, 1.0))
+                self.has(a + along * t.clamp(0.0, 1.0), inside)
             } else {
-                self.crop.clip_segment(a, b).is_some()
+                crop.clip_segment(a, b).is_some()
             }
         })
     }
 
-    fn has(&self, p: DVec2) -> bool {
+    fn has(&self, p: DVec2, inside: f64) -> bool {
         if self.round {
-            p.distance(self.crop.center()) <= self.crop.size().x * 0.5
+            p.distance(self.crop.center()) <= self.crop.size().x * 0.5 - inside
         } else {
-            p.cmpge(self.crop.min).all() && p.cmple(self.crop.max).all()
+            p.cmpge(self.crop.min + inside).all() && p.cmple(self.crop.max - inside).all()
         }
     }
 
     fn shape(&self, shape: &Shape) -> bool {
-        self.crop.intersects(&shape.bounds()) && self.crosses(&shape.flatten(self.tolerance))
+        self.crop.intersects(&shape.bounds()) && self.crosses(&shape.flatten(self.tolerance), 0.0)
     }
 
     /// Whether any of a filled area shows. (All of a joined wall's, though part of it is hidden.)
@@ -153,7 +157,8 @@ impl<'a> Seen<'a> {
         let edge = std::iter::once(&r.outer).chain(&r.holes).any(|l| {
             let mut ring = l.polygon(self.tolerance);
             ring.extend(ring.first().copied());
-            self.crosses(&ring)
+            // (One that only comes up to the crop's edge isn't seen.)
+            self.crosses(&ring, self.tolerance)
         });
         edge || r.contains(self.crop.center())
     }
@@ -314,20 +319,23 @@ impl Rows {
             Swatch::Fill { style, scale }
         };
         match had {
-            Some(k) => self.rows[k].swatch = swatch,
+            Some(k) => {
+                self.rows[k].printed = v.printed(on, None);
+                self.rows[k].swatch = swatch;
+            }
             None => self.push(key, swatch, v.printed(on, None)),
         }
     }
 }
 
 impl Editor {
-    /// What `sheet`'s tables and tags read ([`SheetFacts`]), and a legend of `also` were it put
-    /// there. Nothing is looked for unless something on it reads it.
+    /// What `sheet`'s tables and tags read ([`SheetFacts`]), and the legends of `also` were they
+    /// put there. Nothing is looked for unless something on it reads it.
     pub fn sheet_facts(
         &mut self,
         id: SheetId,
         sheet: &Sheet,
-        also: Option<TableSource>,
+        also: &[(TableSource, Shows)],
     ) -> Rc<SheetFacts> {
         let mut wanted: BTreeSet<(usize, usize)> = BTreeSet::new();
         let place = |source: TableSource, shows: Shows| {
@@ -342,8 +350,8 @@ impl Editor {
                 wanted.extend(place(t.source, t.shows));
             }
         }
-        if let Some(source) = also.filter(|s| s.is_legend()) {
-            wanted.extend(place(source, Shows::Sheet));
+        for (source, shows) in also.iter().filter(|(s, _)| s.is_legend()) {
+            wanted.extend(place(*source, *shows));
         }
         let legends = wanted.into_iter().map(|(source, shows)| {
             let of = (TableSource::ALL[source], Shows::ALL[shows]);
@@ -535,7 +543,7 @@ impl Editor {
             rows.layer(v, t.layer, true, || {
                 let near = |b: Bounds| v.crop.center().clamp(b.min, b.max);
                 let outline = self.text_outline(id).filter(|_| !v.out.text(id));
-                outline.is_some_and(|o| v.crop.intersects(&o.bounds) && v.has(near(o.bounds)))
+                outline.is_some_and(|o| v.crop.intersects(&o.bounds) && v.has(near(o.bounds), 0.0))
             });
         }
         for (id, c, layer, _) in self.copies_in(v) {
@@ -849,6 +857,53 @@ mod tests {
     }
 
     #[test]
+    fn a_hatch_up_to_the_crops_edge_is_not_listed() {
+        let mut doc = Document::new();
+        filled(
+            &mut doc,
+            V(0.0, 0.0),
+            100.0,
+            hatch("ANSI31"),
+            LayerId::DEFAULT,
+        );
+        filled(
+            &mut doc,
+            V(200.0, 0.0),
+            100.0,
+            hatch("ANSI32"),
+            LayerId::DEFAULT,
+        );
+        let v = view(&mut doc, V(100.0, 0.0), V(400.0, 100.0));
+        let on = sheet(&mut doc, "A", &[v]);
+        let mut ed = Editor::new(doc);
+        assert_eq!(names(&mut ed, on, TableSource::Patterns), ["ANSI32"]);
+        // (Its outline is drawn there.)
+        assert_eq!(names(&mut ed, on, TableSource::Layers).len(), 1);
+    }
+
+    /// A layer met by its fill in one view and by its lines in the next is as the next prints it.
+    #[test]
+    fn a_layers_line_prints_as_the_view_it_is_met_in() {
+        let mut doc = Document::new();
+        filled(
+            &mut doc,
+            V(0.0, 0.0),
+            1000.0,
+            hatch("ANSI31"),
+            LayerId::DEFAULT,
+        );
+        let inside = view(&mut doc, V(400.0, 400.0), V(600.0, 600.0));
+        let all = view(&mut doc, V(-50.0, -50.0), V(1050.0, 1050.0));
+        let on = sheet(&mut doc, "A", &[inside, all]);
+        let mut s = doc.sheet(on).unwrap().clone();
+        s.viewports[0].halftone = true;
+        doc.set_sheet(on, s);
+        let mut ed = Editor::new(doc);
+        let found = rows(&mut ed, on, TableSource::Layers, Shows::Sheet);
+        assert!(matches!(found[0].swatch, Swatch::Line { .. }) && !found[0].printed.halftone);
+    }
+
+    #[test]
     fn a_round_view_lists_only_what_is_in_its_circle() {
         let mut doc = Document::new();
         filled(
@@ -1087,7 +1142,7 @@ mod tests {
         let table = PaperTable::new(TableSource::Patterns, V(20.0, 280.0));
         let mut s = ed.doc.sheet(on).unwrap().clone();
         assert_eq!(
-            ed.sheet_facts(on, &s, None)
+            ed.sheet_facts(on, &s, &[])
                 .legend(TableSource::Patterns, Shows::Sheet),
             []
         );
@@ -1095,13 +1150,13 @@ mod tests {
         let id = drift_core::SheetAnnotationId(900);
         s.annotations.insert(id, SheetAnnotation::Table(table));
         for _ in 0..5 {
-            let facts = ed.sheet_facts(on, &s, None);
+            let facts = ed.sheet_facts(on, &s, &[]);
             assert_eq!(facts.legend(TableSource::Patterns, Shows::Sheet).len(), 1);
         }
         assert_eq!(ed.legend_walks, 1);
         // Moved on the paper: the same rows. Cropped off the hatch: none.
         s.viewports[0].at.x += 10.0;
-        ed.sheet_facts(on, &s, None);
+        ed.sheet_facts(on, &s, &[]);
         assert_eq!(ed.legend_walks, 1);
         // While an edit is under way the rows stay.
         ed.doc.begin();

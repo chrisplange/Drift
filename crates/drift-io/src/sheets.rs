@@ -1068,7 +1068,7 @@ fn parse_region_fill(id: &str, mut r: PocheRecord) -> Result<FillStyle, LoadErro
 }
 
 fn sheet_annotation_record(
-    doc: &drift_core::Document,
+    doc: Option<&drift_core::Document>,
     id: SheetAnnotationId,
     a: &SheetAnnotation,
 ) -> SheetAnnotationRecord {
@@ -1776,7 +1776,12 @@ fn parse_items(keys: &[String]) -> std::collections::BTreeSet<SheetItem> {
     keys.iter().filter_map(item).collect()
 }
 
-pub(crate) fn sheet_record(doc: &drift_core::Document, id: SheetId, s: &Sheet) -> SheetRecord {
+/// `doc`: the drawing it is written of; none for a sheet as it was read.
+pub(crate) fn sheet_record(
+    doc: Option<&drift_core::Document>,
+    id: SheetId,
+    s: &Sheet,
+) -> SheetRecord {
     let f = &s.fields;
     SheetRecord {
         id: id.to_string(),

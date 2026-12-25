@@ -1,5 +1,6 @@
 //! What legends say, and how each is arranged, in a file (54.11).
 
+use drift_core::tables::MAX_TEXT;
 use drift_core::{BlockId, Document, LegendInk, LegendKey, LegendSet, LineType, Rgb};
 use serde::{Deserialize, Serialize};
 
@@ -135,22 +136,37 @@ pub(crate) fn words_out(doc: &Document) -> Vec<LegendWordsRecord> {
     .collect()
 }
 
-/// Read them: those for what isn't there, or is of a kind this build doesn't know, are dropped.
-pub(crate) fn read_words(doc: &mut Document, records: &[LegendWordsRecord]) {
-    for r in records {
-        let key = parse_key(&r.of).filter(|k| k.is_in(doc));
-        let new = |k: &LegendKey| doc.all_legend_words().iter().all(|(w, _)| w != k);
-        if let Some(key) = key.filter(new) {
-            doc.set_legend_words(&[key], &r.text);
+/// Read them. Dropped are those for what isn't there, blank ones and one said twice, and those of a
+/// kind this build doesn't know. Handed back: the records as the file had them, if any was
+/// dropped that this build does know.
+pub(crate) fn read_words(
+    doc: &mut Document,
+    records: Vec<LegendWordsRecord>,
+) -> Option<Vec<LegendWordsRecord>> {
+    let mut met = std::collections::HashSet::new();
+    let mut words = Vec::new();
+    let mut dropped = false;
+    for r in &records {
+        let Some(key) = parse_key(&r.of) else {
+            continue;
+        };
+        let text: String = r.text.chars().take(MAX_TEXT).collect();
+        if key.is_in(doc) && !text.trim().is_empty() && met.insert(key.clone()) {
+            dropped |= text.len() != r.text.len();
+            words.push((key, text));
+        } else {
+            dropped = true;
         }
     }
+    doc.put_legend_words(words);
+    dropped.then_some(records)
 }
 
-/// A legend's arrangement as it is written: nothing of what is gone.
-pub(crate) fn set_record(doc: &Document, set: &LegendSet) -> Option<LegendSetRecord> {
+/// A legend's arrangement as it is written: nothing of what isn't in `doc`, if that is given.
+pub(crate) fn set_record(doc: Option<&Document>, set: &LegendSet) -> Option<LegendSetRecord> {
     let keys = |all: &[LegendKey]| -> Vec<LegendKeyRecord> {
         all.iter()
-            .filter(|k| k.is_in(doc))
+            .filter(|k| doc.is_none_or(|d| k.is_in(d)))
             .map(key_record)
             .collect()
     };

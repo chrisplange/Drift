@@ -172,7 +172,7 @@ pub(crate) type LegendWords = (Vec<LegendKey>, String);
 /// `typed` as it is kept for `row`: nothing where it only says what the row is called, which it
 /// goes on following.
 pub(crate) fn kept_words(row: &LegendRow, typed: &str) -> String {
-    if typed.trim() == row.says {
+    if typed.trim().is_empty() || typed.trim() == row.says {
         String::new()
     } else {
         typed.to_owned()
@@ -229,8 +229,17 @@ fn legend_section(ui: &mut egui::Ui, on: &SheetFields, t: &mut PaperTable) -> Op
                 if tick.on_hover_text("Show in this legend").changed() {
                     set.show(r, on);
                 }
-                let mut typed = doc.legend_words(r).unwrap_or_default().to_owned();
+                let kept = doc.legend_words(r).unwrap_or_default();
+                // (While it is typed in, what is typed stays, though it says no more than the
+                // row's name so far.)
+                let id = ui.make_persistent_id("legend-words");
+                let typed = ui.data(|d| d.get_temp::<String>(id));
+                let typed = typed.filter(|t| {
+                    ui.memory(|m| m.has_focus(id)) && kept_words(r, t) == kept_words(r, kept)
+                });
+                let mut typed = typed.unwrap_or_else(|| kept.to_owned());
                 let field = egui::TextEdit::singleline(&mut typed)
+                    .id(id)
                     .hint_text(r.says.as_str())
                     .desired_width(ui.available_width());
                 let field = theme::field(ui, field);
@@ -244,6 +253,7 @@ fn legend_section(ui: &mut egui::Ui, on: &SheetFields, t: &mut PaperTable) -> Op
                 {
                     words = Some((r.keys.clone(), kept_words(r, &typed)));
                 }
+                ui.data_mut(|d| d.insert_temp(id, typed));
             });
             places.push(line.response.rect);
         });

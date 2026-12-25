@@ -909,6 +909,56 @@ fn what_a_legend_says_of_what_is_gone_or_unknown_is_dropped() {
     assert!(legend_of(&back, TableSource::Revisions).legend.is_empty());
 }
 
+/// A type deleted in 2.0.7, which keeps what this build's legends say of it: that isn't put on the
+/// next type made here, which has its number, now or once it is saved.
+#[test]
+fn what_legends_said_of_a_type_deleted_elsewhere_is_not_the_next_ones() {
+    use drift_core::LegendKey;
+    let (mut d, keys) = legends();
+    let queen = keys[6].clone();
+    let LegendKey::Block { block, .. } = queen else {
+        unreachable!()
+    };
+    for k in &keys[..6] {
+        d.doc.set_legend_words(std::slice::from_ref(k), "");
+    }
+    let mut t = PaperTable::new(TableSource::BlockTypes, V(20.0, 280.0));
+    t.legend.hidden = vec![queen.clone()];
+    d.add(SheetAnnotation::Table(t));
+    let text = save(&d.doc, &Metadata::default());
+    let without = text.replace(r#""type":3"#, r#""type":4"#);
+    assert_ne!(text, without);
+    let (mut doc, meta, notes) = load_with_notes(&without).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(doc.all_legend_words().is_empty());
+    assert!(legend_of(&doc, TableSource::BlockTypes).legend.is_empty());
+    let mut b = doc.block(block).unwrap().clone();
+    let set = drift_core::ValueSet {
+        name: "King".into(),
+        ..Default::default()
+    };
+    b.sets.insert(4, set);
+    doc.set_block(block, b);
+    let (doc, ..) = load_with_notes(&save(&doc, &meta)).unwrap();
+    assert!(doc.all_legend_words().is_empty());
+    assert!(legend_of(&doc, TableSource::BlockTypes).legend.is_empty());
+}
+
+/// So many that looking through them all for each would take minutes.
+#[test]
+fn very_many_legend_words_open() {
+    let mut d = drawing();
+    let key = |k| drift_core::LegendKey::Hatch {
+        pattern: format!("p{k}"),
+        background: None,
+        ink: drift_core::LegendInk::Own(Rgb([0; 3])),
+    };
+    let many = (0..60_000).map(|k| (key(k), "x".to_owned())).collect();
+    d.doc.put_legend_words(many);
+    let (back, ..) = load_with_notes(&save(&d.doc, &Metadata::default())).unwrap();
+    assert_eq!(back.all_legend_words().len(), 60_000);
+}
+
 #[test]
 fn a_sheet_left_out_of_the_index_round_trips() {
     let mut d = drawing();

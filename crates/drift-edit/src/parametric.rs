@@ -1065,18 +1065,8 @@ impl Editor {
         // (A dimension on a curve the copy no longer shows goes with the change.)
         let measured = |doc: &Document| doc.constraint_count() + doc.measurements().count();
         let before = measured(&self.doc);
-        // (A type that goes takes what legends say of it along: the next one made has its number.)
-        let types = |b: &Block| -> BTreeSet<u32> { b.types().iter().map(|t| t.0).collect() };
-        let had = self.doc.block(id).map(types).unwrap_or_default();
-        let gone: BTreeSet<u32> = had.difference(&types(&block)).copied().collect();
         self.doc.begin();
         self.doc.set_block(id, block);
-        if !gone.is_empty() {
-            self.doc.forget_in_legends(|k| {
-                use drift_core::LegendKey::Block;
-                matches!(k, Block { block, of: Some(t) } if *block == id && gone.contains(t))
-            });
-        }
         for (copy, i) in changed {
             let _ = self.doc.set_instance(copy, i);
         }

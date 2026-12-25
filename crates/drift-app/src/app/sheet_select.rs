@@ -73,7 +73,7 @@ impl AnnoMove {
 #[derive(Clone, Debug)]
 pub(crate) struct SheetGrab {
     sheet: SheetId,
-    copies: SheetCopies,
+    pub(crate) copies: SheetCopies,
     /// The paper point that goes to the pointer.
     from: DVec2,
     label: &'static str,
@@ -690,10 +690,11 @@ impl DriftApp {
         let rect = self.drawing.view.canvas_rect;
         let map = self.paper_map(rect);
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
+        let facts = self.drawing.finished_for_preview();
+        let facts = facts.sheet_facts(sheet, &fitted.sheet, &copies.legends());
         let from = from.unwrap_or_else(|| {
             let doc = &self.drawing.editor.doc;
-            let on = sheet_notes::SheetFields::at(doc, &fitted.sheet, sheet)
-                .with_facts(self.drawing.view.facts.clone());
+            let on = sheet_notes::SheetFields::at(doc, &fitted.sheet, sheet).with_facts(facts);
             let b: Bounds = fitted
                 .items
                 .iter()

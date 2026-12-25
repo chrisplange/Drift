@@ -44,7 +44,7 @@ pub struct NoteText {
 /// Room round a text's own box in its bounds: beside it, and over and under it.
 const TEXT_ROOM: egui::Vec2 = vec2(3.0, 1.0);
 /// Room between a text's bounds and its frame.
-const FRAME_ROOM: f32 = 2.0;
+pub(crate) const FRAME_ROOM: f32 = 2.0;
 
 impl NoteText {
     /// The text laid out in `color`.

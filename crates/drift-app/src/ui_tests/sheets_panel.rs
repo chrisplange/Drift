@@ -949,6 +949,8 @@ fn swapping_a_placements_view_keeps_its_place_and_title() {
                     text: "See spec".into(),
                     at: DVec2::new(40.0, 40.0),
                     leaders: vec![drift_core::SheetLeader {
+                        host: None,
+                        spot: None,
                         leader: drift_core::Leader::to(drift_core::Anchor::Free(DVec2::new(
                             100.0, 100.0,
                         ))),
@@ -1279,6 +1281,8 @@ fn duplicate_view_with_notes_and_dimensions_copies_the_sheets_note_through_it() 
                     text: "See spec".into(),
                     at: DVec2::new(40.0, 40.0),
                     leaders: vec![drift_core::SheetLeader {
+                        host: None,
+                        spot: None,
                         leader: drift_core::Leader::to(drift_core::Anchor::Free(DVec2::new(
                             100.0, 100.0,
                         ))),

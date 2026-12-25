@@ -657,6 +657,8 @@ struct CanvasView {
     /// written instead: the one being typed in place, while its `{fields}` would read
     /// otherwise filled.
     sheet_note_written: Option<drift_core::SheetAnnotationId>,
+    /// The areas the notes of the sheet shown write, as its page was last drawn.
+    tag_areas: std::rc::Rc<drift_edit::tags::TagAreas>,
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
@@ -774,6 +776,7 @@ impl Default for CanvasView {
             sheet_note_typing: None,
             sheet_note_caret: None,
             sheet_note_written: None,
+            tag_areas: Default::default(),
             sheet_note_placed: None,
             last_click: None,
             paired_double: false,

@@ -161,6 +161,9 @@ move an opening, pick it or the piece of wall beside it and type into its
 - **Exploded:** the wall becomes plain lines, and so does each opening's symbol.
 - **Copied:** the copy has the openings too.
 
+To put marks on a sheet as notes you can move, use
+[Tag all](10-sheets-and-output.md#tags).
+
 If a change leaves an opening where it can't be cut (across a corner, or with another wall
 teed into it), the wall is drawn whole there and a notice says which opening doesn't fit.
 Slide it clear and it cuts again.

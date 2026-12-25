@@ -520,6 +520,31 @@ Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
 
+### Tags
+
+A note can read what its leader points at. Point one at a door and write `{mark}`, or choose it
+from **Insert field**, which lists what that thing has:
+
+| Points at | Fields |
+|---|---|
+| A door, window or opening | `{mark}`, `{type}`, `{kind}`, `{width}`, `{leaf}`, `{height}` |
+| A block | `{type}`, `{block}` |
+| A wall | `{thickness}` |
+| A fill or hatch | `{area}` |
+
+To point a leader at a fill, **Alt**+click inside it with the Note tool, or drag a leader's end
+there.
+
+**Tag all** does it for a whole view. Right-click the view, then **Tag all**, and choose
+**Doors**, **Windows**, **Openings**, **Blocks**, **Walls** or **Fills**; beside each is how many
+have no tag yet. Doors get their mark in a circle, windows in a hexagon, blocks their type, walls
+their thickness and fills their area. Run it again after adding doors and only the new ones are
+tagged.
+
+A tag is a note: drag it, type in it, or change its frame and size in the Inspector. It follows
+the drawing, so a door given another mark, or a block that is moved, is right on every sheet. If
+the thing is deleted its tag goes too, unless you wrote words of your own in it.
+
 #### Lines on the paper
 
 While a sheet is shown, **Line** (L), **Rectangle** (R), **Circle** (C) and **Arc** (A), by

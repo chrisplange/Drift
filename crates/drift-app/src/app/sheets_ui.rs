@@ -3061,7 +3061,8 @@ impl DriftApp {
         let laid_out_at = self.drawing.editor.doc.revision();
         let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
             &painter,
-            &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id),
+            &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id)
+                .with_areas(self.drawing.view.tag_areas.clone()),
             &paper,
             self.typed_sheet_note(id),
         );
@@ -3176,7 +3177,8 @@ impl DriftApp {
         } else if let Some(now) = self.drawing.editor.doc.sheet(id).cloned() {
             let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
                 &painter,
-                &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id),
+                &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id)
+                    .with_areas(self.drawing.view.tag_areas.clone()),
                 &paper,
                 self.typed_sheet_note(id),
             );
@@ -3207,16 +3209,20 @@ impl DriftApp {
         let revision = self.drawing.editor.doc.revision();
         // The note being typed in place is left off the page while its fields would read
         // filled there: it is drawn over the page as written (`paint_sheet_annotations`).
+        // (A fill's area may be found only after the edit that changed it.)
+        let areas = self.drawing.editor.tag_areas(sheet);
         let written = self.typed_sheet_note(id).filter(|n| {
             matches!(
                 sheet.annotations.get(n),
                 Some(drift_core::SheetAnnotation::Note { text, leaders, .. })
                     if crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, sheet, id)
+                        .with_areas(areas.clone())
                         .fill(text, leaders)
                         != text.as_str()
             )
         });
         let stale = self.drawing.view.sheet_note_written != written
+            || self.drawing.view.tag_areas != areas
             || !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
         let without;
         let sheet = match written {
@@ -3230,6 +3236,7 @@ impl DriftApp {
         };
         if stale {
             self.drawing.view.sheet_note_written = written;
+            self.drawing.view.tag_areas = areas;
             let d = self.sheet_page(painter, id, sheet);
             self.drawing.preview_cache = Some((revision, id, d));
         }
@@ -3359,6 +3366,7 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
                 self.bring_menu(ui);
+                self.tag_all_menu(ui);
                 ui.separator();
                 // Several things picked: line them up, or space them evenly.
                 if self.can_align_on_sheet().0 {

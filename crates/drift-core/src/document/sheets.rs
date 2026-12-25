@@ -111,7 +111,228 @@ impl Document {
         for p in &mut sheet.viewports {
             p.framing = p.framing.filter(crate::Framing::holds);
         }
-        sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions
+        let hosts = self.keep_on_hosts(sheet);
+        sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions || hosts
+    }
+
+    /// The leaders of `sheet` whose geometry is gone while the opening or wall it was part of
+    /// is there (a door that became one of another type) point at that instead, and a tag
+    /// left without what it reads goes. Returns whether anything changed.
+    fn keep_on_hosts(&self, sheet: &mut Sheet) -> bool {
+        use crate::TagHost;
+        use crate::sheet_annotations::Tie;
+        if !sheet
+            .annotations
+            .values()
+            .any(|a| a.hosts().next().is_some())
+        {
+            return false;
+        }
+        let ports: BTreeSet<PortId> = sheet.viewports.iter().filter_map(|p| p.id).collect();
+        let mut changed = false;
+        sheet.annotations.retain(|_, a| {
+            let SheetAnnotation::Note { leaders, .. } = a else {
+                return true;
+            };
+            let had = leaders.iter().any(|l| l.host.is_some());
+            let mut lost = false;
+            leaders.retain_mut(|l| {
+                let Some(host) = l.host else {
+                    return true;
+                };
+                if !l.port.is_some_and(|p| ports.contains(&p)) {
+                    lost = true;
+                    return false;
+                }
+                if self.tie_holds(Tie::Anchor(&l.leader.to)) {
+                    return true;
+                }
+                let to = match host {
+                    // (The middle may not be made again yet: it is put there when the edit
+                    // is committed.)
+                    TagHost::Opening(o) => self.opening_middle(o).map(Anchor::Free).or_else(|| {
+                        let wall = self.openings.get(&o)?.wall;
+                        self.anchor_pos(&self.on_centreline(wall)?)
+                            .map(Anchor::Free)
+                    }),
+                    TagHost::Wall(w) => self.on_centreline(w),
+                    TagHost::Copy(_) | TagHost::Fill(_) => None,
+                };
+                match to {
+                    Some(to) => l.leader.to = to,
+                    None => lost = true,
+                }
+                changed = true;
+                to.is_some()
+            });
+            changed |= lost;
+            !(had && lost && a.is_spent_tag())
+        });
+        changed
+    }
+
+    /// Where a leader's free spot `at` on `host` is now: the middle of an opening; where it
+    /// was put on a block's copy, wherever that went; on a fill that moved from under it,
+    /// the fill's seed. `goes_by` is what it goes by ([`crate::SheetLeader::spot`]), set the
+    /// first time.
+    fn spot_on(&self, host: crate::TagHost, at: DVec2, goes_by: &mut Option<DVec2>) -> DVec2 {
+        use crate::TagHost;
+        match host {
+            TagHost::Opening(o) => {
+                *goes_by = None;
+                self.opening_middle(o).unwrap_or(at)
+            }
+            TagHost::Copy(i) => match self.instances.get(&i) {
+                Some(i) => i.apply(*goes_by.get_or_insert_with(|| i.invert(at))),
+                None => at,
+            },
+            TagHost::Fill(f) => match self.fills.get(&f).map(|f| f.seed) {
+                Some(seed) if *goes_by.get_or_insert(seed) != seed => {
+                    *goes_by = Some(seed);
+                    seed
+                }
+                _ => at,
+            },
+            TagHost::Wall(_) => at,
+        }
+    }
+
+    /// A spot on wall `w`'s centreline: the middle of its first piece.
+    fn on_centreline(&self, w: crate::WallId) -> Option<Anchor> {
+        let path = self.paths.get(&self.walls.get(&w)?.centre)?;
+        // (One of them may be on its way out.)
+        let mut there = path
+            .curves
+            .iter()
+            .filter_map(|c| Some((*c, self.shape(*c)?)));
+        let (curve, shape) = there.next()?;
+        let t = match shape {
+            crate::Shape::Arc { start, sweep, .. } => start + sweep / 2.0,
+            _ => 0.5,
+        };
+        Some(Anchor::Curve { curve, t })
+    }
+
+    /// The end of an edit: each leader through a view knows what it points at. One on an
+    /// opening is put at its middle; one on something that has gone lets go of it (with its
+    /// spot, for an opening's); and a tag left without what it reads goes.
+    pub(super) fn settle_tags(&mut self) {
+        let touched = |id: &SheetId| {
+            let journal = self.journal.as_ref();
+            journal.is_some_and(|j| j.contains_key(&Key::Sheet(*id)))
+        };
+        let on = |l: &crate::SheetLeader| l.port.is_some() && l.leader.to.entity().is_some();
+        let leaders = |s: &Sheet, f: &dyn Fn(&crate::SheetLeader) -> bool| {
+            let mut notes = s.annotations.values();
+            notes.any(
+                |a| matches!(a, SheetAnnotation::Note { leaders, .. } if leaders.iter().any(f)),
+            )
+        };
+        let ids: Vec<SheetId> = self
+            .sheets
+            .iter()
+            .filter(|(id, s)| leaders(s, &|l| l.host.is_some()) || touched(id) && leaders(s, &on))
+            .map(|(id, _)| *id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let owners = self.wall_owners();
+        for id in ids {
+            let mut sheet = self.sheets[&id].clone();
+            self.settle_hosts(&mut sheet, &owners);
+            // (It settles and tidies the sheet, and writes it only if something changed.)
+            self.set_sheet(id, sheet);
+        }
+    }
+
+    /// `sheet`'s leaders as [`settle_tags`](Self::settle_tags) leaves them, `owners` being
+    /// the drawing's.
+    fn settle_hosts(&self, sheet: &mut Sheet, owners: &crate::Owners) {
+        use crate::TagHost;
+        sheet.annotations.retain(|_, a| {
+            let SheetAnnotation::Note { leaders, .. } = a else {
+                return true;
+            };
+            let had = leaders.iter().any(|l| l.host.is_some());
+            leaders.retain_mut(|l| {
+                if l.port.is_none() {
+                    (l.host, l.spot) = (None, None);
+                    return true;
+                }
+                // (Geometry that belongs to nothing yet, as a piece of a wall just cut does
+                // until the walls are made again, leaves it as it was.)
+                let of = l.leader.to.entity();
+                if let Some(of) = of.and_then(|e| crate::tags::host_in(owners, e)) {
+                    l.host = Some(of);
+                }
+                let Some(host) = l.host else {
+                    return true;
+                };
+                let free = matches!(l.leader.to, Anchor::Free(_));
+                if !self.host_exists(host) {
+                    (l.host, l.spot) = (None, None);
+                    return !(free && matches!(host, TagHost::Opening(_)));
+                }
+                let Anchor::Free(at) = &mut l.leader.to else {
+                    l.spot = None;
+                    return true;
+                };
+                let now = self.spot_on(host, *at, &mut l.spot);
+                if now.distance(*at) > crate::tolerance::same(now.abs().max_element()) {
+                    *at = now;
+                }
+                true
+            });
+            !(had && a.is_spent_tag())
+        });
+    }
+
+    /// A sheet from a file, its leaders' hosts checked against the drawing: `moved` are the
+    /// leaders (by note and place) a build that doesn't know hosts pointed elsewhere, which
+    /// let go of theirs. One on geometry has what that belongs to. Returns how many notes
+    /// went with what they read from, or let go of it.
+    pub fn settle_read_hosts(
+        &self,
+        sheet: &mut Sheet,
+        moved: &[(SheetAnnotationId, usize)],
+    ) -> usize {
+        if !sheet
+            .annotations
+            .values()
+            .any(|a| a.hosts().next().is_some())
+        {
+            return 0;
+        }
+        let owners = self.wall_owners();
+        for (id, a) in &mut sheet.annotations {
+            let SheetAnnotation::Note { leaders, .. } = a else {
+                continue;
+            };
+            for (k, l) in leaders.iter_mut().enumerate() {
+                if moved.contains(&(*id, k)) {
+                    (l.host, l.spot) = (None, None);
+                } else if let Some(e) = l.leader.to.entity().filter(|_| l.host.is_some())
+                    && self.contains(e)
+                {
+                    l.host = crate::tags::host_in(&owners, e);
+                }
+            }
+        }
+        // (Only those with a host: an older drawing's notes read as they are.)
+        let mut hosted = sheet.clone();
+        hosted.annotations.retain(|_, a| a.hosts().next().is_some());
+        let had: Vec<SheetAnnotationId> = hosted.annotations.keys().copied().collect();
+        self.settle_hosts(&mut hosted, &owners);
+        let mut gone = 0;
+        for id in had {
+            let was = sheet.annotations.remove(&id);
+            let now = hosted.annotations.remove(&id);
+            let count = |a: &Option<SheetAnnotation>| a.as_ref().map(|a| a.hosts().count());
+            gone += usize::from(count(&was) != count(&now));
+            sheet.annotations.extend(now.map(|a| (id, a)));
+        }
+        gone
     }
 
     /// Insert a sheet with a known id (loading a file). An annotation of it tied to a
@@ -402,9 +623,27 @@ impl Document {
     /// Give openings without a mark one if `now`, taking the place of `was`, lists them.
     fn mark_for(&mut self, was: Option<&SheetAnnotation>, now: &SheetAnnotation) {
         let lists = |a: &SheetAnnotation| matches!(a, SheetAnnotation::Table(t) if t.source == crate::TableSource::Openings);
-        if lists(now) && !was.is_some_and(lists) {
+        if lists(now) && !was.is_some_and(lists) || self.reads_a_mark(now) {
             self.mark_openings();
         }
+    }
+
+    /// Whether `a` is a note with an opening's mark in it, pointing at one.
+    fn reads_a_mark(&self, a: &SheetAnnotation) -> bool {
+        let SheetAnnotation::Note { text, leaders, .. } = a else {
+            return false;
+        };
+        if self.unmarked_openings() == 0
+            || !crate::title_template::tokens(text).any(|t| t == "mark")
+        {
+            return false;
+        }
+        let owners = self.wall_owners();
+        leaders.iter().any(|l| {
+            let of = l.leader.to.entity();
+            let of = of.and_then(|e| crate::tags::host_in(&owners, e));
+            matches!(of.or(l.host), Some(crate::TagHost::Opening(_)))
+        })
     }
 
     pub fn remove_sheet_annotation(&mut self, sheet: SheetId, id: SheetAnnotationId) {
@@ -457,7 +696,12 @@ impl Document {
             },
             Some(port) => {
                 let view = self.port_view(sheet, port)?;
-                Some(view.to_paper(self.anchor_pos(&l.leader.to)?))
+                // (On an opening or a block's copy, as it is now: it may be sliding.)
+                let at = match (l.host, l.leader.to) {
+                    (Some(host), Anchor::Free(at)) => self.spot_on(host, at, &mut { l.spot }),
+                    _ => self.anchor_pos(&l.leader.to)?,
+                };
+                Some(view.to_paper(at))
             }
         }
     }

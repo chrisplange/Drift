@@ -88,11 +88,25 @@ pub fn drafting_font(size: f32, bold: bool) -> FontId {
 }
 
 /// The fonts the screen's text renderer is given: the drawing's (by where it is kept), and those
-/// notes have of their own, by name.
+/// notes have of their own.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Given {
     drawing: Option<usize>,
-    notes: Vec<String>,
+    notes: Vec<NoteFaces>,
+}
+
+/// A font notes have of their own: its name, and where its face and its bold one are kept (each
+/// with its index), so a file added for it later is given too.
+type NoteFaces = (String, [Option<(usize, u32)>; 2]);
+
+/// The faces `font` is set in here, the bold one if it has one.
+fn faces(font: &TextFont) -> [Option<(Arc<Vec<u8>>, u32)>; 2] {
+    [false, true].map(|bold| drift_draft::outline::face_of(font, bold))
+}
+
+/// Whether `font` has a bold face that is known.
+pub fn has_bold(font: &TextFont) -> bool {
+    drift_draft::outline::face_of(font, true).is_some()
 }
 
 /// Where the screen's text renderer is with the drawing's fonts.
@@ -101,8 +115,8 @@ pub(crate) enum ScreenFont {
     /// The interface font (no font of the drawing's).
     #[default]
     Standard,
-    /// Given to the renderer this frame: usable from the next.
-    Loading(Given),
+    /// Given to the renderer this frame, with these families for notes: usable from the next.
+    Loading(Given, HashSet<String>),
     Ready(Given),
 }
 
@@ -117,7 +131,14 @@ pub(crate) fn sync_screen(ctx: &egui::Context, editor: &Editor, state: &mut Scre
     own.dedup();
     let want = Given {
         drawing: font.as_ref().map(|f| Rc::as_ptr(f) as usize),
-        notes: own.iter().map(TextFont::name).collect(),
+        notes: own
+            .iter()
+            .map(|f| {
+                editor.ensure_text_font(f, true);
+                let at = |(data, index): (Arc<Vec<u8>>, u32)| (Arc::as_ptr(&data) as usize, index);
+                (f.name(), faces(f).map(|face| face.map(at)))
+            })
+            .collect(),
     };
     if want == Given::default() {
         *state = ScreenFont::Standard;
@@ -128,26 +149,24 @@ pub(crate) fn sync_screen(ctx: &egui::Context, editor: &Editor, state: &mut Scre
     match state {
         ScreenFont::Ready(have) if *have == want => false,
         // Handed over last frame: the renderer has it now.
-        ScreenFont::Loading(have) if *have == want => {
+        ScreenFont::Loading(have, families) if *have == want => {
+            let families = std::mem::take(families);
+            FOR_NOTES.with(|f| *f.borrow_mut() = families);
             *state = ScreenFont::Ready(want);
             let bold = font.as_ref().is_some_and(|f| f.bold.is_some());
             ON_SCREEN.with(|s| s.set((font.is_some(), bold)));
-            let mut have = HashSet::new();
-            for f in &own {
-                have.insert(note_family(f, false));
-                if drift_draft::outline::face_of(f, true).is_some() {
-                    have.insert(note_family(f, true));
-                }
-            }
-            FOR_NOTES.with(|f| *f.borrow_mut() = have);
             true
         }
-        ScreenFont::Standard | ScreenFont::Ready(_) | ScreenFont::Loading(_) => {
+        ScreenFont::Standard | ScreenFont::Ready(_) | ScreenFont::Loading(..) => {
             // (The drawing's own is there still, if it is the one there was: only what is new is
             // waited for.)
             let had = match &*state {
                 ScreenFont::Ready(have) => have.drawing,
-                _ => None,
+                // (What was handed over last frame is there now, in place of what notes had.)
+                ScreenFont::Standard | ScreenFont::Loading(..) => {
+                    FOR_NOTES.with(|f| f.borrow_mut().clear());
+                    None
+                }
             };
             if had.is_none() || had != want.drawing {
                 ON_SCREEN.with(|s| s.set((false, false)));
@@ -170,19 +189,23 @@ pub(crate) fn sync_screen(ctx: &egui::Context, editor: &Editor, state: &mut Scre
                     insert(&face.data, face.index, FAMILY_BOLD, crate::theme::bold());
                 }
             }
+            let mut families = HashSet::new();
             for f in &own {
-                editor.ensure_text_font(f, true);
-                for (bold, behind) in [
-                    (false, FontFamily::Proportional),
-                    (true, crate::theme::bold()),
-                ] {
-                    if let Some((data, index)) = drift_draft::outline::face_of(f, bold) {
-                        insert(&data, index, &note_family(f, bold), behind);
+                for (bold, face) in [false, true].into_iter().zip(faces(f)) {
+                    let behind = if bold {
+                        crate::theme::bold()
+                    } else {
+                        FontFamily::Proportional
+                    };
+                    if let Some((data, index)) = face {
+                        let family = note_family(f, bold);
+                        insert(&data, index, &family, behind);
+                        families.insert(family);
                     }
                 }
             }
             ctx.set_fonts(fonts);
-            *state = ScreenFont::Loading(want);
+            *state = ScreenFont::Loading(want, families);
             ctx.request_repaint();
             false
         }
@@ -236,4 +259,73 @@ pub(crate) fn reset_screen() {
     ON_SCREEN.with(|s| s.set((false, false)));
     FOR_NOTES.with(|f| f.borrow_mut().clear());
     drift_draft::font::set_drawing_font(None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fonts of notes changed again and again, a frame apart: what a note is set in is always
+    /// there (egui panics at a family it hasn't), and is right two frames after.
+    #[test]
+    fn a_notes_font_changed_every_frame_is_always_there() {
+        reset_screen();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let editor = |font: Option<TextFont>| {
+            let mut doc = drift_core::Document::new();
+            doc.add_annotation(drift_core::Annotation::Note {
+                text: "A".into(),
+                at: drift_core::DVec2::ZERO,
+                leaders: Vec::new(),
+                style: drift_core::NoteStyle {
+                    font,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+            Editor::new(doc)
+        };
+        let (mono, sans) = (TextFont::Mono, TextFont::Sans);
+        let eds = [
+            editor(Some(mono.clone())),
+            editor(Some(sans.clone())),
+            editor(None),
+        ];
+        let mut state = ScreenFont::default();
+        let mut frame = |ed: &Editor| {
+            let mut now = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                sync_screen(ui.ctx(), ed, &mut state);
+                for font in [&mono, &sans] {
+                    for bold in [false, true] {
+                        let id = note_font(12.0, Some(font), bold);
+                        now = Some(id.family.clone())
+                            .filter(|f| font_of(f).is_some())
+                            .or(now.take());
+                        ui.painter()
+                            .layout_no_wrap("A".into(), id, egui::Color32::WHITE);
+                    }
+                }
+            });
+            out.textures_delta.clear();
+            now
+        };
+        for order in [
+            [0, 0, 0, 1, 0, 1, 0],
+            [0, 1, 2, 0, 2, 1, 0],
+            [0, 0, 2, 2, 0, 0, 1],
+        ] {
+            for k in order {
+                frame(&eds[k]);
+            }
+        }
+        for (k, want) in [(0, &mono), (1, &sans)] {
+            frame(&eds[k]);
+            frame(&eds[k]);
+            let family = frame(&eds[k]).unwrap();
+            assert_eq!(font_of(&family), Some((want.clone(), false)));
+        }
+        reset_screen();
+    }
 }

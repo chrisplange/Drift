@@ -2001,14 +2001,15 @@ pub trait Pen {
         color: Color32,
     ) {
         let rot = egui::emath::Rot2::from_angle(angle);
-        for piece in &note.pieces {
+        for (piece, (start, line)) in note.pieces.iter().zip(note.placed()) {
             if !piece.text.trim().is_empty() {
                 let (galley, base) = piece.galley(self.painter(), note, color);
-                self.text(center + rot * (piece.at - base), galley, angle, color);
+                let at = vec2(start, piece.at.y) - base;
+                self.text(center + rot * at, galley, angle, color);
             }
-            if let Some(line) = piece.underline.filter(|_| !self.greeked(note.size)) {
-                let under = piece.at + vec2(0.0, crate::notes::UNDERLINE * note.size);
-                let ends = line.map(|x| center + rot * (under + vec2(x, 0.0)));
+            if let Some(line) = line.filter(|_| !self.greeked(note.size)) {
+                let under = piece.at.y + crate::notes::UNDERLINE * note.size;
+                let ends = line.map(|x| center + rot * vec2(x, under));
                 self.line(&ends, Stroke::new(1.0, color));
             }
         }
@@ -2185,7 +2186,7 @@ pub struct Piece {
     pub font: Option<drift_core::TextFont>,
     pub joined: bool,
     pub starts: bool,
-    pub underlined: bool,
+    pub underline: Option<[bool; 2]>,
 }
 
 /// Graphics recorded by a [`Recorder`], in its screen space.
@@ -2314,7 +2315,7 @@ impl Pen for Recorder<'_> {
                 font: note.font.clone(),
                 joined: p.joined,
                 starts: p.starts,
-                underlined: p.underline.is_some(),
+                underline: p.underline,
             }),
         }));
     }

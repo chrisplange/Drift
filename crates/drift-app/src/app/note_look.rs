@@ -113,7 +113,11 @@ pub(crate) fn spacing_field(
 pub(crate) fn angle_field(ui: &mut egui::Ui, width: f32, styles: &[NoteStyle]) -> Option<NoteEdit> {
     let mixed = differ(styles.iter().map(|s| s.angle));
     let mut angle = styles.first()?.angle;
-    let mut field = egui::DragValue::new(&mut angle).speed(0.5).suffix("°");
+    let mut field = egui::DragValue::new(&mut angle)
+        .speed(0.5)
+        .suffix("°")
+        // (One typed is taken when it is whole: -9 would read as 351 before the 0 of -90.)
+        .update_while_editing(false);
     if mixed {
         field = field.suffix("").custom_formatter(|_, _| "Mixed".to_owned());
     }

@@ -1581,21 +1581,11 @@ fn push_recorded(
                 let crate::annotations::Piece {
                     font,
                     joined,
-                    underlined: underline,
+                    underline,
                     ..
                 } = piece.unwrap_or_default();
-                let style = drift_draft::page::TextStyle {
-                    // (A note's own font with no bold face is regular, as it is on screen.)
-                    bold: bold && font.as_ref().is_none_or(has_bold),
-                    italic,
-                    tracking: 0.0,
-                };
-                let cap = font
-                    .as_ref()
-                    .map_or_else(drift_draft::font::cap_ratio, |f| {
-                        drift_draft::outline::cap_ratio_of(f)
-                    });
-                let height = len(size) * cap;
+                let style = notes::page_style(font.as_ref(), bold, italic);
+                let height = len(size) * notes::page_cap(font.as_ref());
                 let wide =
                     |t: &str| drift_draft::page::line_width_in(t, height, style, font.as_ref());
                 // The pieces of a line follow each other as wide as they are on the page.
@@ -1608,15 +1598,16 @@ fn push_recorded(
                 let letters = text.trim_start();
                 let at = start + along * wide(&text[..text.len() - letters.len()]);
                 let letters = letters.trim_end().to_owned();
-                if underline && !letters.is_empty() {
-                    let under =
-                        at - along.perp() * (len(size) * f64::from(crate::notes::UNDERLINE));
-                    let rule = Prim::Line(under, under + along * wide(&letters));
+                let rule = underline.and_then(|on| notes::underlined(&text, on, &wide));
+                if let Some(ends) = rule {
+                    let down = along.perp() * (len(size) * f64::from(notes::UNDERLINE));
+                    let [a, b] = ends.map(|x| start + along * x - down);
+                    let rule = Prim::Line(a, b);
                     if prim_is_finite(&rule) {
                         d.items.push(item(ANNOTATION_LAYER, pen, rule, clip));
                     }
                 }
-                let whole = !joined && !underline;
+                let whole = !joined && underline.is_none();
                 Prim::Text {
                     at: if whole { start } else { at },
                     height,
@@ -1678,11 +1669,6 @@ fn note_fonts_known(ed: &Editor) {
     for font in ed.doc.note_fonts() {
         ed.ensure_text_font(font, true);
     }
-}
-
-/// Whether `font` has a bold face that is known here.
-fn has_bold(font: &drift_core::TextFont) -> bool {
-    drift_draft::outline::face_of(font, true).is_some()
 }
 
 /// Whether every number of an annotation's page item is finite.

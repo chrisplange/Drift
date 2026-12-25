@@ -79,8 +79,71 @@ pub struct NotePiece {
     pub joined: bool,
     /// It is the first of its line (what is before a paragraph is, of that).
     pub starts: bool,
-    /// Where it is underlined: from and to, along it from its start.
-    pub underline: Option<[f32; 2]>,
+    /// It is underlined; and whether the line goes on from the piece before it, and on into the
+    /// next (over the spaces between).
+    pub underline: Option<[bool; 2]>,
+}
+
+/// From where to where along `text`, `wide` as it is set, a line under it goes ([`NotePiece`]).
+pub fn underlined(text: &str, on: [bool; 2], wide: &dyn Fn(&str) -> f64) -> Option<[f64; 2]> {
+    let from = if on[0] {
+        0
+    } else {
+        text.len() - text.trim_start().len()
+    };
+    let to = if on[1] {
+        text.len()
+    } else {
+        text.trim_end().len()
+    };
+    (from < to).then(|| [wide(&text[..from]), wide(&text[..to])])
+}
+
+impl NotePieces {
+    /// How `piece` is set on the page.
+    pub fn style(&self, piece: &NotePiece) -> drift_draft::page::TextStyle {
+        page_style(self.font.as_ref(), piece.bold, piece.italic)
+    }
+
+    /// Where each piece starts and its line under it, along its row from the note's middle: the
+    /// pieces of a line follow each other as wide as they are on the page. (The text is laid out
+    /// small, its letters' widths rounded, and drawn at any size.)
+    pub fn placed(&self) -> Vec<(f32, Option<[f32; 2]>)> {
+        let font = self.font.as_ref();
+        let height = f64::from(self.size) * page_cap(font);
+        let mut end = 0.0;
+        let place = |p: &NotePiece| {
+            let style = self.style(p);
+            let wide = |t: &str| drift_draft::page::line_width_in(t, height, style, font);
+            let start = if p.joined { end } else { p.at.x };
+            end = start + wide(&p.text) as f32;
+            let line = p.underline.and_then(|on| underlined(&p.text, on, &wide));
+            (start, line.map(|l| l.map(|x| start + x as f32)))
+        };
+        self.pieces.iter().map(place).collect()
+    }
+}
+
+/// How text of a note in `font` (`None`: the drawing's) is set on the page: a font of its own with
+/// no bold face is regular there, as it is on screen.
+pub fn page_style(
+    font: Option<&drift_core::TextFont>,
+    bold: bool,
+    italic: bool,
+) -> drift_draft::page::TextStyle {
+    drift_draft::page::TextStyle {
+        bold: bold && font.is_none_or(crate::fonts::has_bold),
+        italic,
+        tracking: 0.0,
+    }
+}
+
+/// Capital height over the size of `font` on the page.
+pub fn page_cap(font: Option<&drift_core::TextFont>) -> f64 {
+    font.map_or_else(
+        drift_draft::font::cap_ratio,
+        drift_draft::outline::cap_ratio_of,
+    )
 }
 
 /// A note's text to be drawn a piece at a time.
@@ -298,20 +361,22 @@ impl NoteText {
                         italic: s.italic,
                         joined: last.is_some(),
                         starts: last.is_none() && !marked,
-                        underline: None,
+                        underline: s.underline.then_some([false; 2]),
                     });
                     last = Some(span);
                 }
                 if let Some(p) = pieces.last_mut() {
                     p.text.push(c);
-                    if s.underline && !c.is_whitespace() {
-                        let (from, to) = (x - p.at.x, x - p.at.x + glyph.advance_width);
-                        let start = p.underline.map_or(from, |u| u[0]);
-                        p.underline = Some([start, to]);
-                    }
                 }
             }
             at += usize::from(row.ends_with_newline);
+        }
+        for k in 1..pieces.len() {
+            let [a, b] = [k - 1, k].map(|k| pieces[k].underline);
+            if let (true, Some(a), Some(b)) = (pieces[k].joined, a, b) {
+                pieces[k - 1].underline = Some([a[0], true]);
+                pieces[k].underline = Some([true, b[1]]);
+            }
         }
         Some(NotePieces {
             pieces,
@@ -1562,7 +1627,7 @@ pub fn layout_annotations(
                 // The label sits just past the leader's end, reading along it.
                 let probe = place_text(painter, text.clone(), se, angle, font);
                 let half = match axis {
-                    OrdinateAxis::X => probe.rect.height() / 2.0,
+                    OrdinateAxis::X => probe.half.x - TEXT_ROOM.x + TEXT_ROOM.y,
                     OrdinateAxis::Y => probe.rect.width() / 2.0,
                 };
                 let t = place_text(painter, text, se + away * (half + 2.0), angle, font);
@@ -2619,9 +2684,31 @@ mod tests {
                 piece: Some(p),
                 text,
                 ..
-            } if p.underlined => Some(text.trim().to_owned()),
+            } if p.underline.is_some() => Some(text.trim().to_owned()),
             _ => None,
         });
         assert_eq!(under.as_deref(), Some("DETAIL"));
+        // Under all of a note, it runs on through a bold word and the spaces round it.
+        let mut style = NoteStyle {
+            underline: true,
+            ..NoteStyle::default()
+        };
+        style.set_part(drift_core::note_runs::RunKind::Bold, 4..10, true);
+        let painter = painter();
+        let t = set_text(
+            &painter,
+            "SEE DETAIL A".into(),
+            Pos2::ZERO,
+            &style,
+            12.0,
+            1e4,
+        );
+        let pieces = t.pieces(&t.set(&painter, Color32::WHITE)).unwrap();
+        let lines: Vec<_> = pieces.placed().into_iter().filter_map(|p| p.1).collect();
+        assert_eq!(lines.len(), 3);
+        assert!(
+            lines.windows(2).all(|w| (w[0][1] - w[1][0]).abs() < 0.01),
+            "{lines:?}"
+        );
     }
 }

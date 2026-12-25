@@ -1341,3 +1341,49 @@ fn a_drawings_dimensions_are_all_set_in_drawing_settings_and_one_goes_its_own_wa
     let note = h.state().drawing.editor.doc.dim_note(id).cloned();
     assert_eq!(note.map(|n| n.above).as_deref(), Some("CLEAR"));
 }
+
+/// A note's angle typed a letter at a time: -90 is 270, not what 351 with a 0 after it is. And how
+/// it is set, for two notes at once, a step each.
+#[test]
+fn notes_are_turned_and_set_from_the_inspector() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| vec![p.note(), p.note()]) else {
+        return;
+    };
+    let styles = |h: &Harness<'_, DriftApp>| {
+        ids.iter()
+            .map(|id| match annotation(h, &p, *id) {
+                SheetAnnotation::Note { style, .. } => style,
+                a => panic!("{a:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = depth(&h);
+    type_on_row(&mut h, "Angle", "-90");
+    assert!(
+        styles(&h).iter().all(|s| s.angle == 270.0),
+        "{:?}",
+        styles(&h)
+    );
+    assert_eq!(depth(&h), before + 1);
+    type_on_row(&mut h, "Spacing", "1.5");
+    assert!(styles(&h).iter().all(|s| s.spacing == Some(1.5)));
+    assert_eq!(depth(&h), before + 2);
+    let menu = on_row(&h, "List", Role::ComboBox)[0];
+    choose(&mut h, menu, "Numbers");
+    assert!(
+        styles(&h)
+            .iter()
+            .all(|s| s.list == drift_core::NoteList::Numbers)
+    );
+    assert_eq!(depth(&h), before + 3);
+    let menu = on_row(&h, "Font", Role::ComboBox)[0];
+    choose(&mut h, menu, "Monospace");
+    assert!(
+        styles(&h)
+            .iter()
+            .all(|s| s.font == Some(drift_core::TextFont::Mono))
+    );
+    assert_eq!(depth(&h), before + 4);
+    h.run();
+    save_png("drift_ui_sheet_notes_set.png", &mut h);
+}

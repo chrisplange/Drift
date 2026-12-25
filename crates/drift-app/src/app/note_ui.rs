@@ -41,8 +41,6 @@ pub(crate) struct NoteEdit {
     touched: bool,
     /// When the caret last moved (it blinks after a while still).
     blink: f64,
-    /// The texts there were, and the parts each had set their own way.
-    runs: Vec<(String, Vec<drift_core::NoteRun>)>,
 }
 
 impl NoteEdit {
@@ -63,7 +61,6 @@ impl NoteEdit {
             set_cursor: None,
             grip: false,
             touched: false,
-            runs: Vec::new(),
             blink: 0.0,
         }
     }
@@ -100,9 +97,6 @@ pub(crate) enum LeaderGrip {
 /// The width a note first wraps at when Wrap is ticked (paper mm), in the model and on a
 /// sheet.
 pub(crate) const WRAP_START: f64 = 40.0;
-
-/// How many texts of a note being typed are remembered with what was bold in them.
-const REMEMBERED: usize = 200;
 
 /// How far a "+" grip sits from the side of a note's text (points).
 const PLUS_OUT: f32 = 14.0;
@@ -1186,22 +1180,12 @@ impl DriftApp {
             })
             .inner;
         if response.changed() && typed != words {
-            // What is bold goes on being, as the words round it change; and words taken back are
-            // as they were.
-            edit.runs.push((words.clone(), restyled.runs.clone()));
-            let had = edit.runs.iter().rev().find(|(text, _)| *text == typed);
-            restyled.runs = match had {
-                Some((_, runs)) => runs.clone(),
-                None => {
-                    let now = egui::TextEdit::load_state(ctx, field)
-                        .and_then(|state| state.cursor.char_range())
-                        .map(|r| r.primary.index.0);
-                    drift_core::note_runs::followed_runs(&restyled.runs, &words, &typed, now)
-                }
-            };
-            if edit.runs.len() > REMEMBERED {
-                edit.runs.remove(0);
-            }
+            // What is bold goes on being, as the words round it change.
+            let caret = egui::TextEdit::load_state(ctx, field)
+                .and_then(|state| state.cursor.char_range())
+                .map(|r| r.primary.index.0);
+            restyled.runs =
+                drift_core::note_runs::followed_runs(&restyled.runs, &words, &typed, caret);
             let mut to = text.clone();
             to.text = if typed.is_empty() {
                 " ".to_owned()

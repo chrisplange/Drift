@@ -102,7 +102,24 @@ pub fn followed_runs(runs: &[NoteRun], old: &str, new: &str, caret: Option<usize
         let suffix = after.clamp(short.saturating_sub(prefix), suffix.min(short));
         (short - suffix, suffix)
     };
-    let (p, q, r) = (prefix, was.len() - suffix, now.len() - suffix);
+    replaced_runs(
+        runs,
+        prefix..was.len() - suffix,
+        now.len() - prefix - suffix,
+        now.len(),
+    )
+}
+
+/// What became of `runs` when the characters `part` of a text were made `with` others, `count`
+/// characters in all then: those take the style of the first of what they are in place of, or of
+/// what they come after.
+pub fn replaced_runs(
+    runs: &[NoteRun],
+    part: Range<usize>,
+    with: usize,
+    count: usize,
+) -> Vec<NoteRun> {
+    let (p, q, r) = (part.start, part.end, part.start + with);
     let past = |i: usize| i - q + r;
     let start = |s: usize| match s {
         s if s < p => s,
@@ -130,7 +147,7 @@ pub fn followed_runs(runs: &[NoteRun], old: &str, new: &str, caret: Option<usize
             ..*run
         }
     });
-    settled_runs(moved.collect(), now.len())
+    settled_runs(moved.collect(), count)
 }
 
 impl NoteStyle {

@@ -647,9 +647,14 @@ impl Editor {
             for m in at.iter().rev() {
                 let mut now = text.clone();
                 now.replace_range(m.clone(), with);
-                let caret = text[..m.start].chars().count() + with.chars().count();
-                style.runs =
-                    drift_core::note_runs::followed_runs(&style.runs, &text, &now, Some(caret));
+                let from = text[..m.start].chars().count();
+                let part = from..from + text[m.clone()].chars().count();
+                style.runs = drift_core::note_runs::replaced_runs(
+                    &style.runs,
+                    part,
+                    with.chars().count(),
+                    now.chars().count(),
+                );
                 text = now;
             }
         };
@@ -1139,5 +1144,8 @@ mod tests {
         assert_eq!(runs(&ed), want);
         ed.replace_text(&find("floor"), "BOARDS", &Scope::Drawing);
         assert_eq!(runs(&ed).1, "BOARDS");
+        // All of what is put in place of it, though it ends as the old words did.
+        ed.replace_text(&find("boards"), "SKIRTING BOARDS", &Scope::Drawing);
+        assert_eq!(runs(&ed).1, "SKIRTING BOARDS");
     }
 }

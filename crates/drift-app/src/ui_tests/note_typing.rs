@@ -413,7 +413,15 @@ fn ctrl_b_on_a_selection_bolds_only_that_part() {
     h.event(Event::Text("X".into()));
     h.run();
     assert_eq!(bold(&h), [(5, 7, Some(true))]);
-    // The words typed over a bold one and taken back in the field are bold again.
+    // A letter taken off the end of the note leaves it bold, however the note was typed.
+    h.key_press(Key::End);
+    h.run();
+    h.key_press(Key::Backspace);
+    h.run();
+    assert_eq!(words(&h, id), "XSEE DETAILS ");
+    assert_eq!(bold(&h), [(5, 7, Some(true))]);
+    h.event(Event::Text("A".into()));
+    h.run();
     let at = at_char(&h, id, 7);
     clicks(&mut h, at, 2);
     h.event(Event::Text("Q".into()));

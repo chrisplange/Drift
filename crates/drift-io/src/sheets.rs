@@ -11,8 +11,9 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
-use drift_core::{LayerId, NoteFrame, SheetItem, TextAlign};
+use drift_core::{LayerId, LayerLook, NoteFrame, SheetItem, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
+use drift_core::{ViewTemplate, ViewTemplateId};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
@@ -304,6 +305,128 @@ pub(crate) struct ViewRecord {
     /// Set for a detail view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<DetailRecord>,
+    /// The view template it follows (54.3), whose settings it has written out too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<String>,
+}
+
+/// Settings of views under a name (54.3). One left out is left to each view: a list that is
+/// there and empty is set.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ViewTemplateRecord {
+    pub(crate) id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dimensions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    construction: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fills: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    texts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opening_marks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hidden_layers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layer_looks: Option<Vec<LayerLookRecord>>,
+}
+
+pub(crate) fn view_template_record(
+    (id, t): (&ViewTemplateId, &ViewTemplate),
+) -> ViewTemplateRecord {
+    let layers =
+        |h: &std::collections::BTreeSet<LayerId>| h.iter().map(LayerId::to_string).collect();
+    ViewTemplateRecord {
+        id: id.to_string(),
+        name: t.name.clone(),
+        dimensions: t.dimensions,
+        notes: t.notes,
+        construction: t.construction,
+        fills: t.fills,
+        texts: t.texts,
+        opening_marks: t.opening_marks,
+        hidden_layers: t.hidden_layers.as_ref().map(layers),
+        layer_looks: t.layer_looks.as_ref().map(look_records),
+    }
+}
+
+pub(crate) fn parse_view_template(
+    r: ViewTemplateRecord,
+) -> Result<(ViewTemplateId, ViewTemplate), LoadError> {
+    let id = parse_prefixed(&r.id, 'h')?;
+    if id >= u32::MAX / 2 {
+        return Err(LoadError::BadId(r.id));
+    }
+    let hidden = r.hidden_layers.as_deref().map(parse_layers).transpose()?;
+    let looks = r.layer_looks.as_deref().map(|l| parse_looks(&r.id, l));
+    let template = ViewTemplate {
+        name: r.name,
+        dimensions: r.dimensions,
+        notes: r.notes,
+        construction: r.construction,
+        fills: r.fills,
+        opening_marks: r.opening_marks,
+        texts: r.texts,
+        hidden_layers: hidden,
+        layer_looks: looks.transpose()?,
+    };
+    Ok((ViewTemplateId(id), template))
+}
+
+fn look_records(looks: &std::collections::BTreeMap<LayerId, LayerLook>) -> Vec<LayerLookRecord> {
+    let looks = looks.iter().filter(|(_, l)| !l.is_empty());
+    looks
+        .map(|(id, l)| LayerLookRecord {
+            layer: id.to_string(),
+            color: l.color.map(Rgb::hex),
+            weight: l.weight.map(LineWeight::mm),
+            linetype: l.line_type.map(|t| t.name().to_owned()),
+            halftone: l.halftone,
+        })
+        .collect()
+}
+
+fn parse_layers(layers: &[String]) -> Result<std::collections::BTreeSet<LayerId>, LoadError> {
+    layers.iter().map(|l| crate::parse_layer_id(l)).collect()
+}
+
+/// The looks of layers of the view or the view template `id`.
+fn parse_looks(
+    id: &str,
+    records: &[LayerLookRecord],
+) -> Result<std::collections::BTreeMap<LayerId, LayerLook>, LoadError> {
+    let bad = |field| LoadError::MissingField {
+        id: id.to_owned(),
+        field,
+    };
+    let mut looks = std::collections::BTreeMap::new();
+    for l in records {
+        let layer = crate::parse_layer_id(&l.layer)?;
+        let look = LayerLook {
+            color: match &l.color {
+                Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
+                None => None,
+            },
+            weight: match l.weight {
+                Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
+                w => w.map(LineWeight::nearest_cad),
+            },
+            // (One this build doesn't know, or none at all, is the layer's.)
+            line_type: l
+                .linetype
+                .as_deref()
+                .and_then(LineType::from_name)
+                .filter(|t| t.is_stroked()),
+            halftone: l.halftone,
+        };
+        if !look.is_empty() {
+            looks.insert(layer, look);
+        }
+    }
+    Ok(looks)
 }
 
 /// How a layer looks in a view: what it sets, spelled as the layer's own is.
@@ -346,18 +469,7 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
         construction: v.construction,
         crop: v.crop_visible,
         hidden_layers: v.hidden_layers.iter().map(LayerId::to_string).collect(),
-        layer_looks: v
-            .layer_looks
-            .iter()
-            .filter(|(_, l)| !l.is_empty())
-            .map(|(id, l)| LayerLookRecord {
-                layer: id.to_string(),
-                color: l.color.map(Rgb::hex),
-                weight: l.weight.map(LineWeight::mm),
-                linetype: l.line_type.map(|t| t.name().to_owned()),
-                halftone: l.halftone,
-            })
-            .collect(),
+        layer_looks: look_records(&v.layer_looks),
         fills: v.fills,
         texts: v.texts,
         opening_marks: v.opening_marks,
@@ -367,6 +479,7 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
             shape: (d.shape != DetailShape::Circle).then(|| d.shape.key().into()),
             angle: d.angle,
         }),
+        template: v.template.map(|t| t.to_string()),
     }
 }
 
@@ -386,35 +499,10 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         return Err(bad("size"));
     }
     let id = ViewId(parse_prefixed(&r.id, 'w')?);
-    let hidden_layers = r
-        .hidden_layers
-        .iter()
-        .map(|l| crate::parse_layer_id(l))
-        .collect::<Result<_, _>>()?;
-    let mut layer_looks = std::collections::BTreeMap::new();
-    for l in &r.layer_looks {
-        let layer = crate::parse_layer_id(&l.layer)?;
-        let look = drift_core::LayerLook {
-            color: match &l.color {
-                Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
-                None => None,
-            },
-            weight: match l.weight {
-                Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
-                w => w.map(LineWeight::nearest_cad),
-            },
-            // (One this build doesn't know, or none at all, is the layer's.)
-            line_type: l
-                .linetype
-                .as_deref()
-                .and_then(LineType::from_name)
-                .filter(|t| t.is_stroked()),
-            halftone: l.halftone,
-        };
-        if !look.is_empty() {
-            layer_looks.insert(layer, look);
-        }
-    }
+    let hidden_layers = parse_layers(&r.hidden_layers)?;
+    let layer_looks = parse_looks(&r.id, &r.layer_looks)?;
+    let template = r.template.as_deref().map(|t| parse_prefixed(t, 'h'));
+    let template = template.transpose()?.map(ViewTemplateId);
     let detail = r
         .detail
         .map(|d| {
@@ -452,6 +540,7 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         texts: r.texts,
         opening_marks: r.opening_marks,
         detail,
+        template,
     };
     Ok((id, view))
 }

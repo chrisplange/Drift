@@ -943,9 +943,13 @@ impl Document {
     }
 
     pub fn add_view(&mut self, view: View) -> ViewId {
+        let view = self.stamped(view.settled());
+        if view.opening_marks && view.template.is_some() {
+            self.mark_openings();
+        }
         let id = ViewId(self.next_drafting());
         self.touch_key(Key::View(id));
-        self.views.insert(id, view.settled());
+        self.views.insert(id, view);
         id
     }
 
@@ -960,17 +964,22 @@ impl Document {
     /// A change of scale that leaves the Dimensions and Notes switches as they were, while
     /// they are still as a new view's are ([`View::has_default_switches`]), sets them as a
     /// new view's at the new scale: on at the annotation scale, off at any other (#426).
-    /// Switches set by hand stay.
+    /// Switches set by hand stay. What the template it follows sets is the template's.
     pub fn set_view(&mut self, id: ViewId, view: View) {
         let mut view = view.settled();
         if let Some(was) = self.views.get(&id) {
             let annotation = self.draft_style().scale;
             if !crate::sheets::same_scale(was.scale, view.scale)
-                && was.has_default_switches(annotation)
+                && self.switches_follow_scale(was, annotation)
                 && (view.dimensions, view.notes) == (was.dimensions, was.notes)
             {
                 view = view.annotated_for(annotation);
             }
+        }
+        view = self.stamped(view);
+        // (Marks shown for the first time: what has none gets one.)
+        if view.opening_marks && self.views.get(&id).is_some_and(|v| !v.opening_marks) {
+            self.mark_openings();
         }
         if self.views.get(&id).is_some_and(|v| *v != view) {
             self.touch_key(Key::View(id));
@@ -1324,10 +1333,6 @@ impl Document {
         let view_id = port.view;
         let was = port.framing;
         let made_round = placed.is_round() && !view.is_round();
-        // (Marks shown for the first time: what has none gets one.)
-        if placed.opening_marks && !view.opening_marks {
-            self.mark_openings();
-        }
         placed.apply(&mut view, port);
         let annotation = self.draft_style().scale;
         if let (Some(was), Some(now)) = (was, &mut port.framing) {

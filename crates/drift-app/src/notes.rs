@@ -100,21 +100,25 @@ pub fn underlined(text: &str, on: [bool; 2], wide: &dyn Fn(&str) -> f64) -> Opti
 }
 
 impl NotePieces {
-    /// How `piece` is set on the page.
-    pub fn style(&self, piece: &NotePiece) -> drift_draft::page::TextStyle {
-        page_style(self.font.as_ref(), piece.bold, piece.italic)
-    }
-
     /// Where each piece starts and its line under it, along its row from the note's middle: the
-    /// pieces of a line follow each other as wide as they are on the page. (The text is laid out
-    /// small, its letters' widths rounded, and drawn at any size.)
-    pub fn placed(&self) -> Vec<(f32, Option<[f32; 2]>)> {
-        let font = self.font.as_ref();
-        let height = f64::from(self.size) * page_cap(font);
+    /// pieces of a line follow each other as wide as they are drawn. `drawn` gives a piece as it
+    /// is, and how much bigger it is to be. (The text is laid out small, its letters' places
+    /// rounded, and drawn at any size.)
+    pub fn placed(
+        &self,
+        drawn: &dyn Fn(&NotePiece) -> (std::sync::Arc<egui::Galley>, f32),
+    ) -> Vec<(f32, Option<[f32; 2]>)> {
         let mut end = 0.0;
         let place = |p: &NotePiece| {
-            let style = self.style(p);
-            let wide = |t: &str| drift_draft::page::line_width_in(t, height, style, font);
+            let (galley, k) = drawn(p);
+            let glyphs = galley.rows.first().map_or(&[][..], |r| &r.row.glyphs);
+            let left = glyphs.first().map_or(0.0, |g| g.pos.x);
+            // As far as the end of `t`, the start of its text.
+            let wide = |t: &str| {
+                let last = t.chars().count().min(glyphs.len()).checked_sub(1);
+                let to = last.and_then(|k| glyphs.get(k));
+                f64::from(to.map_or(0.0, |g| (g.pos.x + g.advance_width - left) * k))
+            };
             let start = if p.joined { end } else { p.at.x };
             end = start + wide(&p.text) as f32;
             let line = p.underline.and_then(|on| underlined(&p.text, on, &wide));
@@ -2704,7 +2708,11 @@ mod tests {
             1e4,
         );
         let pieces = t.pieces(&t.set(&painter, Color32::WHITE)).unwrap();
-        let lines: Vec<_> = pieces.placed().into_iter().filter_map(|p| p.1).collect();
+        let lines: Vec<_> = pieces
+            .placed(&|p| (p.galley(&painter, &pieces, Color32::WHITE).0, 1.0))
+            .into_iter()
+            .filter_map(|p| p.1)
+            .collect();
         assert_eq!(lines.len(), 3);
         assert!(
             lines.windows(2).all(|w| (w[0][1] - w[1][0]).abs() < 0.01),

@@ -436,6 +436,31 @@ fn ctrl_b_on_a_selection_bolds_only_that_part() {
     assert!(notes(&h)[0].2.underline);
 }
 
+/// Words deleted while typing and taken back with Ctrl+Z are bold where they were.
+#[test]
+fn words_taken_back_while_typing_are_bold_again() {
+    let Some(mut h) = harness() else { return };
+    let id = place_note(&mut h);
+    h.event(Event::Text("SEE DETAIL A".into()));
+    h.run();
+    let at = at_char(&h, id, 6);
+    clicks(&mut h, at, 2);
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::B);
+    h.run();
+    let was = notes(&h)[0].2.clone();
+    assert_eq!(was.runs.len(), 1);
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    h.run();
+    h.key_press(Key::Backspace);
+    h.run();
+    assert_eq!(words(&h, id), "");
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::Z);
+    h.run();
+    h.run();
+    assert_eq!(words(&h, id), "SEE DETAIL A");
+    assert_eq!(notes(&h)[0].2, was);
+}
+
 /// The caret goes where a turned, numbered note is clicked, and stands as the note does.
 #[test]
 fn the_caret_is_on_a_turned_numbered_note() {

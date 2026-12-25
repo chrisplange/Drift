@@ -1205,6 +1205,16 @@ impl ZoomPen<'_> {
                 .collect();
             return ShownText::Greeked(bars);
         }
+        ShownText::Set(self.set_shown(galley, size, shown))
+    }
+
+    /// `galley`, set at `size`, set as it is shown at `shown`.
+    fn set_shown(
+        &self,
+        galley: &std::sync::Arc<egui::Galley>,
+        size: f32,
+        shown: f32,
+    ) -> std::sync::Arc<egui::Galley> {
         let raster = ladder(shown);
         let f = raster / size;
         let mut job = (*galley.job).clone();
@@ -1217,9 +1227,9 @@ impl ZoomPen<'_> {
         // Scaled the rest of the way: to the size it is shown at.
         let r = shown / raster;
         if (r - 1.0).abs() < 1e-5 {
-            ShownText::Set(set)
+            set
         } else {
-            ShownText::Set(std::sync::Arc::new(scale_galley(&set, r)))
+            std::sync::Arc::new(scale_galley(&set, r))
         }
     }
 }
@@ -1281,6 +1291,21 @@ impl Pen for ZoomPen<'_> {
 
     fn highlight(&self, rect: Rect, color: Color32) {
         self.inner.highlight(self.zoom.rect(rect), color);
+    }
+
+    fn as_drawn(
+        &self,
+        galley: std::sync::Arc<egui::Galley>,
+    ) -> (std::sync::Arc<egui::Galley>, f32) {
+        let Some(font) = galley.job.sections.first().map(|s| &s.format.font_id) else {
+            return (galley, 1.0);
+        };
+        let shown = self.zoom.len(font.size) * crate::fonts::cap_correction(&font.family);
+        if self.greeked(font.size) || shown < GREEK_PT {
+            return (galley, 1.0);
+        }
+        let set = self.set_shown(&galley, font.size, shown);
+        (set, 1.0 / self.zoom.len(1.0))
     }
 
     fn greeked(&self, size: f32) -> bool {
@@ -1988,6 +2013,14 @@ pub trait Pen {
     }
     /// A picked or hovered outline (screen only).
     fn highlight(&self, rect: Rect, color: Color32);
+    /// Text on one line laid out in `galley`, as it is drawn here, and how many times bigger that
+    /// is to be to be as it was laid out.
+    fn as_drawn(
+        &self,
+        galley: std::sync::Arc<egui::Galley>,
+    ) -> (std::sync::Arc<egui::Galley>, f32) {
+        (galley, 1.0)
+    }
     /// Whether text at `size` is too small here to be shown as letters.
     fn greeked(&self, _size: f32) -> bool {
         false
@@ -2001,7 +2034,9 @@ pub trait Pen {
         color: Color32,
     ) {
         let rot = egui::emath::Rot2::from_angle(angle);
-        for (piece, (start, line)) in note.pieces.iter().zip(note.placed()) {
+        let drawn =
+            |p: &crate::notes::NotePiece| self.as_drawn(p.galley(self.painter(), note, color).0);
+        for (piece, (start, line)) in note.pieces.iter().zip(note.placed(&drawn)) {
             if !piece.text.trim().is_empty() {
                 let (galley, base) = piece.galley(self.painter(), note, color);
                 let at = vec2(start, piece.at.y) - base;

@@ -785,4 +785,42 @@ mod tests {
         }
         assert!(level >= 3, "{rec:?}");
     }
+
+    #[test]
+    fn a_neighbours_line_stays_whole_when_the_one_beside_it_is_picked() {
+        // The narrow one's value is pushed onto its neighbour's line; shown as a bar, it goes
+        // back to its middle, and picked it is drawn whole there.
+        let mut dims = vec![dim(0.0, 200.0, 40.0), dim(200.0, 215.0, 150.0)];
+        for d in &mut dims {
+            d.label.before = "15".into();
+            d.style.text_at = drift_core::DimTextAt::InLine;
+        }
+        dims[1].pushed = Some(crate::annotations::Pushed::ShownOnly);
+        merge_lined_up(&mut dims, |_, _| ());
+        dims[1].make_bar();
+        dims[1].bar = false;
+        let painter = painter();
+        let rec = Recorder::new(&painter);
+        let colors = AnnotationColors::new(false);
+        for (d, state) in dims
+            .iter()
+            .zip([AnnotationState::Normal, AnnotationState::Selected])
+        {
+            crate::annotations::paint_dimension(&rec, d, state, &colors);
+        }
+        let on = |x: f32| {
+            rec.items.borrow().iter().any(|r| match r {
+                Recorded::Line(p, _) => {
+                    let (a, b) = (p[0], p[p.len() - 1]);
+                    a.y.abs() < 0.01
+                        && b.y.abs() < 0.01
+                        && (a.x.min(b.x)..=a.x.max(b.x)).contains(&x)
+                }
+                _ => false,
+            })
+        };
+        for x in [100.0, 145.0, 150.0, 155.0, 180.0] {
+            assert!(on(x), "a hole at {x}");
+        }
+    }
 }

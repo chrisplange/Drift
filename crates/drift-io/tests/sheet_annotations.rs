@@ -3569,6 +3569,67 @@ fn a_dimensions_graphics_round_trip() {
         Some(DimTextAt::Above)
     );
     assert_eq!(at(r#""text_at":"below""#), None);
+    // Set here after that, it stays set: the word left over is not kept as a newer build's.
+    let odd = saved.replace(set, r#""aligned_text":false,"text_at":"below""#);
+    let (mut odd, meta) = load(&odd).unwrap();
+    let above = StyleOverride {
+        text_at: Some(DimTextAt::Above),
+        ..Default::default()
+    };
+    odd.set_style_override(dim, above);
+    let (again, _) = load(&save(&odd, &meta)).unwrap();
+    assert_eq!(again.style_override(dim), above);
     let odd = own(r#""line_weight":-1.0,"extensions":"all","extension_length":1e9"#);
     assert_eq!(odd, StyleOverride::default());
+}
+
+/// Where the drawing's values go, changed by a build that doesn't know the word, and then here to
+/// each place: that is where they are when it is opened again.
+#[test]
+fn no_word_left_over_moves_a_drawings_values() {
+    use drift_core::{DimTextAt, DraftStyle, Standard};
+    let of = |standard, text_at| DraftStyle {
+        text_at,
+        // (Not the default, to be written at all.)
+        scale: 50.0,
+        ..DraftStyle::preset(standard)
+    };
+    let standards = [Standard::Iso, Standard::Asme];
+    let all = || {
+        standards
+            .into_iter()
+            .flat_map(|s| DimTextAt::ALL.map(|t| of(s, t)))
+    };
+    for was in all() {
+        let mut doc = Document::new();
+        doc.set_draft_style(was);
+        let saved = save(&doc, &Metadata::default());
+        for theirs in all() {
+            // The older build writes all it knows, and puts the word back.
+            let aligned = theirs.text_at.along() && theirs.text_at.beside();
+            let name = |s| if s == Standard::Iso { "iso" } else { "asme" };
+            let had = was.text_at.beside();
+            let there = saved
+                .replace(
+                    &format!(r#""standard":"{}""#, name(was.standard)),
+                    &format!(r#""standard":"{}""#, name(theirs.standard)),
+                )
+                .replace(
+                    &format!(r#""aligned_text":{had}"#),
+                    &format!(r#""aligned_text":{aligned}"#),
+                );
+            let (opened, meta) = load(&there).unwrap();
+            assert_eq!(opened.draft_style().text_at.beside(), aligned);
+            for want in all() {
+                let mut now = opened.clone();
+                now.set_draft_style(want);
+                let (back, _) = load(&save(&now, &meta)).unwrap();
+                assert_eq!(
+                    back.draft_style().text_at,
+                    want.text_at,
+                    "{was:?} {there} {want:?}"
+                );
+            }
+        }
+    }
 }

@@ -1280,14 +1280,17 @@ pub(crate) struct StyleRecord {
 }
 
 /// Where a dimension's value goes, as `aligned_text` and `text_at`. The first is all that builds
-/// before 54.8 know, and what they set wins: the second says no more than which of two it is.
+/// before 54.8 know, and what they set wins: the second says no more than which of two it is. It
+/// is always written: left out, one an older build left that no longer holds would be taken for a
+/// newer build's, and kept.
 fn text_fields(at: DimTextAt) -> (bool, Option<String>) {
-    match at {
-        DimTextAt::Above => (true, None),
-        DimTextAt::Below => (true, Some("below".into())),
-        DimTextAt::InLine => (false, Some("in_line".into())),
-        DimTextAt::Horizontal => (false, None),
-    }
+    let (aligned, at) = match at {
+        DimTextAt::Above => (true, "above"),
+        DimTextAt::Below => (true, "below"),
+        DimTextAt::InLine => (false, "in_line"),
+        DimTextAt::Horizontal => (false, "horizontal"),
+    };
+    (aligned, Some(at.to_owned()))
 }
 
 /// The two read back: a `text_at` that isn't of its `aligned_text` is passed over.
@@ -1547,6 +1550,10 @@ pub(crate) struct DraftRecord {
 
 pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
     let (aligned_text, text_at) = text_fields(s.text_at);
+    // (Left out where it is as ISO has it, as a drawing from before was written. Whatever word is
+    // left over beside that is not of it, and any other place is written over it.)
+    let plain = s.standard == Standard::Iso && s.text_at == DimTextAt::Above;
+    let text_at = text_at.filter(|_| !plain);
     (*s != DraftStyle::default()).then(|| DraftRecord {
         standard: match s.standard {
             Standard::Iso => "iso",

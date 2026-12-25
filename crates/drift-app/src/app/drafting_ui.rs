@@ -871,7 +871,10 @@ fn extension_length_field(ui: &mut egui::Ui, width: f32, values: &[f64]) -> Opti
     let mut set = None;
     ui.horizontal(|ui| {
         let to = choice_menu(ui, "dim_ext_length", (menu, hint), &fixed, &all, label);
-        set = to.map(|f| if f { EXTENSION_LENGTH } else { 0.0 });
+        // (The length one of them has, for them all.)
+        let length = values.iter().copied().find(|v| *v > 0.0);
+        let length = length.unwrap_or(EXTENSION_LENGTH);
+        set = to.map(|f| if f { length } else { 0.0 });
         if all_fixed && let Some(&first) = values.first() {
             let mut v = first;
             let mixed = differ(values.iter().copied());

@@ -2616,6 +2616,7 @@ fn finish_layout(
 ) -> DimLayout {
     let s = |p: DVec2| map.to_screen(p);
     let mut shape = shape;
+    let manual = id.map_or([None; 2], |id| doc.extension_starts(id));
     if let (
         DimShape::Linear {
             p: sp,
@@ -2630,7 +2631,6 @@ fn finish_layout(
         // Where each extension line starts: where it was put by hand, else a gap past the
         // end of geometry it would run along (toward the dimension line), else a gap from
         // the measured point.
-        let manual = id.map_or([None; 2], |id| doc.extension_starts(id));
         for i in 0..2 {
             let v = d[i] - sp[i];
             let toward = (map.to_world(d[i]) - world[i]).dot(n);
@@ -2649,6 +2649,14 @@ fn finish_layout(
             };
             ends[i] = Some((world[i], out));
         }
+    }
+    if let DimShape::Linear {
+        p: sp,
+        d,
+        start,
+        ends,
+    } = &mut shape
+    {
         // Those of a length of their own start that far back, but where one was put by hand;
         // those not drawn have nowhere they start.
         for i in 0..2 {
@@ -2972,6 +2980,20 @@ pub fn paint_dimension(
                 let points = into_head(points, first, d[0], -out, dim.cut[0], style);
                 into_head(points, second, d[1], out, dim.cut[1], style)
             };
+            // What it draws of its neighbours' lines in a chain, under its label where that is
+            // when it is at rest: they still leave it to it.
+            for part in dim.chain.iter().flat_map(|plan| &plan.line) {
+                let normal = Stroke::new(1.0, colors.color(AnnotationState::Normal));
+                let t = part.map(|p| (p - d[0]).dot(u));
+                let (from, to) = (t[0].min(t[1]), t[0].max(t[1]));
+                for (a, b) in [(from, to.min(0.0)), (from.max(len), to)] {
+                    if b - a > 1e-3 {
+                        for run in outside_box(vec![d[0] + u * a, d[0] + u * b], label) {
+                            pen.line(&run, normal);
+                        }
+                    }
+                }
+            }
             shaft(heads(vec![d[0], d[1]]));
             // Where the label sits along the line (for aligned text, its foot on the line).
             let foot = d[0] + u * (dim.text_pos - d[0]).dot(u);
@@ -6329,6 +6351,28 @@ mod tests {
         assert_eq!(across(ExtensionLines::Start), (1, vec![0], [true, false]));
         assert_eq!(across(ExtensionLines::End), (1, vec![1], [false, true]));
         assert_eq!(across(ExtensionLines::None), (0, vec![], [false, false]));
+        // Nor where what it measures has closed up.
+        let mut doc = Document::new();
+        let [a, b] = [0, 1].map(|_| doc.add_point(DVec2::ZERO));
+        let c = Constraint::Distance { a, b, value: 0.0 };
+        let mut style = doc.draft_style();
+        style.extensions = ExtensionLines::None;
+        doc.set_draft_style(style);
+        let map = ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                center: DVec2::ZERO,
+                scale: f64::from(PT_PER_MM),
+            },
+        };
+        let space = AnnoSpace::sheet(&map, 1.0);
+        let at = Some(DVec2::new(0.0, 20.0));
+        let dim = layout_dimension(&painter(), &doc, None, &c, at, &space).unwrap();
+        assert!(
+            [0, 1]
+                .iter()
+                .all(|i| dim.shape.extension_line(*i).is_none())
+        );
     }
 
     #[test]

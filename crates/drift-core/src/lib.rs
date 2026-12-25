@@ -60,9 +60,9 @@ pub use document::{
 pub use drafting::{
     Anchor, AngleFormat, Annotation, AnnotationId, AnnotationRef, Arm, ArrowStyle, Attach, DimNote,
     DraftStyle, Fill, FillId, FillKind, FillStyle, GRID_SHIFT_MAX, Hatch, LabelSpot, LastShape,
-    Leader, LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS, MOST_DECIMALS, MarkStyle, NoteFrame,
-    NoteStyle, OrdinateAxis, OutlineEdge, SPOT_REACH, Shown, SlopeFormat, SpotKind, SpotValue,
-    Standard, StyleOverride, Tolerance,
+    Leader, LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS, MOST_DECIMALS, MarkSet, MarkStyle,
+    NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, SPOT_REACH, Shown, SlopeFormat, SpotKind,
+    SpotValue, Standard, StyleOverride, Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
@@ -83,12 +83,13 @@ pub use shape::{CanvasImage, DofState, Emphasis, FillMesh, LineKind, Shape, Sket
 pub use shared::Shared;
 pub use sheet_annotations::{
     MAX_PAPER_POINTS, PAPER_REACH, PaperPen, PaperShape, PaperSymbol, PortId, RevisionCloud,
-    SheetAnnotation, SheetAnnotationId, SheetLeader, Tie,
+    SheetAnnotation, SheetAnnotationId, SheetLeader, Tie, ViewRef,
 };
 pub use sheets::{
-    Caption, CloudShow, CustomField, Detail, DetailCallout, DetailShape, FieldSet, Framing, Issue,
-    IssueId, PaperSize, PlacedView, Project, Revision, Sheet, SheetColours, SheetId, SheetItem,
-    TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError, Viewport,
+    CalloutBubble, Caption, CloudShow, CustomField, Detail, DetailCallout, DetailShape, FieldSet,
+    Framing, Issue, IssueId, PaperSize, PlacedView, Project, Revision, Sheet, SheetColours,
+    SheetId, SheetItem, TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError,
+    Viewport,
 };
 pub use tables::{OpeningsShown, PaperTable, TableColumn, TableSource};
 pub use tags::TagHost;

@@ -365,3 +365,218 @@ fn a_callout_under_a_moved_title_is_still_what_a_drag_takes() {
     let now = doc.sheet(p.sheet).unwrap().viewports[0].caption.offset;
     assert_eq!(now, V(140.0, 50.0), "the title stays");
 }
+
+/// Detail `id`'s callout on the sheet: its bubble's leader where it leaves the outline, and its
+/// ring's middle.
+fn bubble(h: &Harness<'_, DriftApp>, p: &Plan) -> (DVec2, DVec2) {
+    let doc = &h.state().drawing.editor.doc;
+    let sheet = doc.sheet(p.sheet).unwrap();
+    let parent = &doc.placed_views(sheet)[0];
+    let c = doc.detail_callouts(sheet, parent).remove(0);
+    drift_draft::sheet::callout_bubble(parent, &c).expect("a bubble")
+}
+
+#[test]
+fn dragging_a_callouts_bubble_keeps_its_leader_on_the_outline() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let id = detail(&mut h);
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut v = ed.doc.view(id).unwrap().clone();
+    let d = v.detail.as_mut().unwrap();
+    (d.bubble, d.angle) = (Some(8.0), std::f64::consts::FRAC_PI_2);
+    ed.doc.set_view(id, v.clone());
+    h.run();
+    h.run();
+    save_png("drift_ui_callout_bubble.png", &mut h);
+    let middle = V(250.0, 150.0);
+    let r = v.size.x / 2.0 / 10.0;
+    let depth = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.history.undo_depth();
+    let steps = depth(&h);
+    // Held off its middle, and dragged round and out: the ring goes as far as the pointer.
+    let (_, was) = bubble(&h, &p);
+    let by = V(-60.0, 10.0);
+    drag(&mut h, was + V(1.0, 1.0), was + V(1.0, 1.0) + by);
+    let (from, ring) = bubble(&h, &p);
+    assert!(ring.distance(was + by) < 0.8, "{ring} {was}");
+    assert!((from.distance(middle) - r).abs() < 0.1, "on the outline");
+    assert!((ring - middle).normalize().dot((from - middle).normalize()) > 0.9999);
+    let now = h.state().drawing.editor.doc.view(id).unwrap().clone();
+    assert_eq!((now.center, now.size), (v.center, v.size));
+    assert_eq!(depth(&h), steps + 1);
+    // Into the outline: against it, and no further.
+    drag(&mut h, ring, middle + (ring - middle) * 0.1);
+    let (from, ring) = bubble(&h, &p);
+    assert!((ring.distance(from) - drift_draft::sheet::BUBBLE_RADIUS).abs() < 1e-6);
+    h.state_mut().drawing.editor.undo();
+    h.state_mut().drawing.editor.undo();
+    h.run();
+    assert!(bubble(&h, &p).1.distance(was) < 1e-9);
+}
+
+/// The row labelled `label` in the Inspector, scrolled to.
+fn row(h: &mut Harness<'_, DriftApp>, label: &str) -> egui::Rect {
+    for _ in 0..2 {
+        h.query_all_by_label(label)
+            .last()
+            .expect(label)
+            .scroll_to_me();
+        h.run();
+        h.run();
+    }
+    h.query_all_by_label(label).last().expect(label).rect()
+}
+
+/// The menu on the row at `label`, clicked open.
+fn open_menu(h: &mut Harness<'_, DriftApp>, label: egui::Rect) {
+    let menu = egui_kittest::kittest::by().role(egui::accesskit::Role::ComboBox);
+    let menu = h
+        .query_all(menu)
+        .map(|n| n.rect())
+        .find(|r| (r.center().y - label.center().y).abs() < 8.0 && r.left() > label.left())
+        .expect("its menu");
+    super::sheet_annotations::click(h, menu.center());
+}
+
+#[test]
+fn the_placement_a_callout_reads_is_chosen_in_the_inspector() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let id = detail(&mut h);
+    // A second placement of it, on the other sheet, by a viewport with no id.
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut s = ed.doc.sheet(p.other).unwrap().clone();
+    s.fields.number = "A-501".into();
+    s.viewports
+        .push(drift_core::Viewport::new(id, V(90.0, 90.0)));
+    let k = s.viewports.len() - 1;
+    ed.doc.set_sheet(p.other, s);
+    h.run();
+    h.run();
+    row(&mut h, "Bubble");
+    h.get_by_label("Bubble").click();
+    h.run();
+    h.run();
+    let callout = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let sheet = doc.sheet(p.sheet).unwrap();
+        let c = doc
+            .detail_callouts(sheet, &doc.placed_views(sheet)[0])
+            .remove(0);
+        c.bubble.map(|b| (b.number, b.sheet))
+    };
+    assert_eq!(callout(&h), Some(("2".into(), "–".into())));
+    let steps = h.state().drawing.editor.history.undo_depth();
+    let reads = row(&mut h, "Reads");
+    save_png("drift_ui_callout_rows.png", &mut h);
+    open_menu(&mut h, reads);
+    let want = format!("{} / A-501", k + 1);
+    let at = h.get_by_label(&want).rect().center();
+    super::sheet_annotations::click(&mut h, at);
+    h.run();
+    assert_eq!(callout(&h), Some(((k + 1).to_string(), "A-501".into())));
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), steps + 1);
+    let doc = &h.state().drawing.editor.doc;
+    assert!(doc.sheet(p.other).unwrap().viewports[k].id.is_some());
+}
+
+#[test]
+fn a_section_names_a_placement_and_a_label_typed_is_one_step() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut s = ed.doc.sheet(p.other).unwrap().clone();
+    s.fields.number = "A-501".into();
+    s.viewports
+        .push(drift_core::Viewport::new(p.view, V(90.0, 90.0)));
+    let k = s.viewports.len() - 1;
+    ed.doc.set_sheet(p.other, s);
+    let mark = drift_core::Annotation::Section {
+        a: V(0.0, -50.0),
+        b: V(900.0, -50.0),
+        via: Vec::new(),
+        label: "A".into(),
+        sheet: String::new(),
+        flip: false,
+        view: Some(p.view),
+        set: Default::default(),
+    };
+    let mark = ed.doc.add_annotation(mark).unwrap();
+    ed.selected_annotation = Some(mark);
+    h.state_mut().show_sheet(None);
+    h.state_mut().show_panel(crate::dock::Panel::Inspector);
+    h.run();
+    h.run();
+    let set = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.annotation(mark).unwrap().set().unwrap().clone()
+    };
+    let depth = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.history.undo_depth();
+    let steps = depth(&h);
+    let reads = row(&mut h, "Reads");
+    open_menu(&mut h, reads);
+    let at = h
+        .get_by_label(&format!("{} / A-501", k + 1))
+        .rect()
+        .center();
+    super::sheet_annotations::click(&mut h, at);
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    let port = doc.sheet(p.other).unwrap().viewports[k].id;
+    assert!(port.is_some());
+    assert_eq!(set(&h).port, port);
+    assert_eq!(depth(&h), steps + 1);
+    // Typed letter by letter.
+    let field = |h: &Harness<'_, DriftApp>| {
+        let by = egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput);
+        h.get(by.label("Beside it")).rect()
+    };
+    row(&mut h, "Beside it");
+    let at = field(&h).center();
+    super::sheet_annotations::click(&mut h, at);
+    for c in ["S", "I", "M"] {
+        h.event(egui::Event::Text(c.into()));
+        h.run();
+    }
+    assert_eq!(set(&h).note, "SIM");
+    assert_eq!(depth(&h), steps + 2);
+    // Left out below a scale, from the drawing's to start with.
+    row(&mut h, "Below a scale");
+    h.get_by_label("Below a scale").click();
+    h.run();
+    let scale = h.state().drawing.editor.doc.draft_style().scale;
+    assert_eq!(set(&h).coarsest, Some(scale));
+    save_png("drift_ui_mark_set.png", &mut h);
+}
+
+#[test]
+fn a_note_given_a_view_to_read_says_its_number_and_sheet() {
+    let Some((mut h, p)) = on_sheet() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let note = drift_core::SheetAnnotation::note("SEE", V(60.0, 60.0));
+    let id = ed.doc.add_sheet_annotation(p.sheet, note).unwrap();
+    h.state_mut().pick_sheet_annotations([id].into());
+    h.run();
+    h.run();
+    let steps = h.state().drawing.editor.history.undo_depth();
+    let view = row(&mut h, "View");
+    open_menu(&mut h, view);
+    let title = h
+        .state()
+        .drawing
+        .editor
+        .doc
+        .view(p.view)
+        .unwrap()
+        .title()
+        .to_owned();
+    let at = h.query_all_by_label(&title).last().unwrap().rect().center();
+    super::sheet_annotations::click(&mut h, at);
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    let Some(drift_core::SheetAnnotation::Note { text, reads, .. }) =
+        doc.sheet_annotation(p.sheet, id)
+    else {
+        panic!("the note")
+    };
+    assert_eq!(text, "SEE {view_number}/{view_sheet}");
+    assert_eq!(reads.map(|r| (r.view, r.port)), Some((p.view, None)));
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), steps + 1);
+}

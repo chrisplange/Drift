@@ -578,28 +578,37 @@ pub fn chamfer_text(doc: &Document, line: EntityId, style: &DraftStyle) -> Optio
 /// own label and sheet. Worked out as it is drawn, so renumbering a sheet or moving a view
 /// follows. `None` for other annotations.
 pub fn mark_reference(doc: &Document, a: &Annotation) -> Option<(String, String)> {
-    let (label, sheet, view) = match a {
+    let (label, sheet, link) = match a {
         Annotation::Section {
-            label, sheet, view, ..
+            label,
+            sheet,
+            view,
+            set,
+            ..
         }
         | Annotation::Elevation {
-            label, sheet, view, ..
-        } => (label, sheet, *view),
+            label,
+            sheet,
+            view,
+            set,
+            ..
+        } => (label, sheet, (*view, set.port)),
         _ => return None,
     };
-    Some(reference(doc, label, sheet, view))
+    Some(reference(doc, label, sheet, link))
 }
 
-/// What a flag of `label` and `sheet`, linked to `view` if it is, reads.
+/// What a flag of `label` and `sheet`, linked to a view (as the placement of it says) if it is,
+/// reads.
 fn reference(
     doc: &Document,
     label: &str,
     sheet: &str,
-    view: Option<drift_core::ViewId>,
+    (view, port): (Option<drift_core::ViewId>, Option<drift_core::PortId>),
 ) -> (String, String) {
     match view {
         Some(v) => doc
-            .view_reference(v)
+            .view_reference_at(v, port)
             .unwrap_or_else(|| ("–".to_owned(), "–".to_owned())),
         None => (label.to_owned(), sheet.to_owned()),
     }
@@ -1048,6 +1057,7 @@ pub fn layout_annotations(
             marks: Vec::new(),
         };
         let (label, sheet) = mark_reference(doc, a).unwrap_or_default();
+        let beside = a.set().map_or("", |s| s.note.as_str());
         let mark = match style.mark {
             drift_core::MarkStyle::Solid if !space.knockout => drift_core::MarkStyle::Ring,
             m => m,
@@ -1107,6 +1117,7 @@ pub fn layout_annotations(
                         Some(-out),
                         &label,
                         &sheet,
+                        beside,
                         font,
                         &mut layout.marks,
                     );
@@ -1118,7 +1129,8 @@ pub fn layout_annotations(
                     .into_iter()
                     .map(|arm| {
                         let d = DVec2::from_angle(arm.angle.to_radians());
-                        let (label, sheet) = reference(doc, &arm.label, &arm.sheet, arm.view);
+                        let (label, sheet) =
+                            reference(doc, &arm.label, &arm.sheet, (arm.view, arm.port));
                         (vec2(d.x as f32, -d.y as f32), label, sheet)
                     })
                     .collect();
@@ -1131,11 +1143,20 @@ pub fn layout_annotations(
                         None,
                         &label,
                         &sheet,
+                        beside,
                         font,
                         &mut layout.marks,
                     );
                 } else {
-                    crate::flags::arms(painter, mark, s(*at), &ways, font, &mut layout.marks);
+                    crate::flags::arms(
+                        painter,
+                        mark,
+                        s(*at),
+                        &ways,
+                        beside,
+                        font,
+                        &mut layout.marks,
+                    );
                 }
             }
             Annotation::Grid {
@@ -1707,6 +1728,7 @@ mod tests {
         });
         let d = DVec2::from_angle(angle.to_radians()) * 60.0;
         doc.add_annotation(Annotation::Section {
+            set: Default::default(),
             via: Vec::new(),
             a: -d,
             b: d,
@@ -1717,6 +1739,7 @@ mod tests {
         })
         .unwrap();
         doc.add_annotation(Annotation::Elevation {
+            set: Default::default(),
             more: Vec::new(),
             at: DVec2::new(0.0, -100.0),
             angle,

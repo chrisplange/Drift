@@ -117,6 +117,7 @@ impl DriftApp {
                 .filter(|(_, arm)| arm.view.is_none())
                 .map(|(k, arm)| {
                     let mark = Annotation::Elevation {
+                        set: Default::default(),
                         at: *at,
                         angle: arm.angle,
                         label: arm.label,
@@ -234,6 +235,7 @@ mod tests {
 
     fn section(a: [f64; 2], b: [f64; 2], flip: bool) -> Annotation {
         Annotation::Section {
+            set: Default::default(),
             via: Vec::new(),
             a: DVec2::from_array(a),
             b: DVec2::from_array(b),
@@ -270,6 +272,7 @@ mod tests {
     fn an_elevation_crops_the_model_in_front_of_it() {
         let model = bounds([0.0, 0.0], [1000.0, 600.0]);
         let mark = |at: [f64; 2], angle: f64| Annotation::Elevation {
+            set: Default::default(),
             more: Vec::new(),
             at: DVec2::from_array(at),
             angle,
@@ -302,6 +305,7 @@ mod tests {
         let model = bounds([0.0, 0.0], [100.0, 80.0]);
         for flip in [false, true] {
             let mark = Annotation::Section {
+                set: Default::default(),
                 a: DVec2::new(-10.0, 30.0),
                 b: DVec2::new(110.0, 50.0),
                 via: vec![DVec2::new(50.0, 30.0), DVec2::new(50.0, 50.0)],

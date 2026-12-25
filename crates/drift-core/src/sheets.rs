@@ -500,7 +500,14 @@ pub struct Detail {
     pub shape: DetailShape,
     /// Where the letter sits round the outline (radians counter-clockwise from +x).
     pub angle: f64,
+    /// Set for a callout that is a bubble, its number over its sheet, in place of the letter:
+    /// how long the leader to it is (paper mm), straight out from the outline along `angle`.
+    pub bubble: Option<f64>,
+    pub set: crate::MarkSet,
 }
+
+/// The longest leader a callout's bubble has (paper mm).
+pub const BUBBLE_LEADER_MAX: f64 = 500.0;
 
 impl Detail {
     pub fn new(parent: ViewId, label: impl Into<String>) -> Self {
@@ -509,6 +516,8 @@ impl Detail {
             label: label.into(),
             shape: DetailShape::Circle,
             angle: std::f64::consts::FRAC_PI_4,
+            bubble: None,
+            set: crate::MarkSet::default(),
         }
     }
 
@@ -528,8 +537,22 @@ pub struct DetailCallout {
     pub half: DVec2,
     pub shape: DetailShape,
     pub angle: f64,
-    /// Its letter, and the sheet it is on when that is another one.
+    /// Its letter, the sheet it is on when that is another one, and what is written beside it.
     pub text: String,
+    /// What is drawn in place of that, for a bubble.
+    pub bubble: Option<CalloutBubble>,
+}
+
+/// A detail callout's bubble.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalloutBubble {
+    /// How long the leader to it is (paper mm).
+    pub leader: f64,
+    /// The detail's number on its sheet, and that sheet's.
+    pub number: String,
+    pub sheet: String,
+    /// Written beside it.
+    pub note: String,
 }
 
 /// The `n`th detail letter (from 0): `A`…`Z` less I, O and Q (ASME Y14.3), then `AA`….
@@ -663,6 +686,12 @@ impl View {
     pub(crate) fn settled(mut self) -> Self {
         if self.is_round() && self.size.x != self.size.y {
             self.size = DVec2::splat(self.size.min_element());
+        }
+        if let Some(d) = &mut self.detail {
+            d.bubble = d.bubble.filter(|l| (0.0..=BUBBLE_LEADER_MAX).contains(l));
+            if !d.set.holds() {
+                d.set.coarsest = None;
+            }
         }
         self
     }

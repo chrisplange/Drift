@@ -655,6 +655,7 @@ impl Tool for SectionTool {
                         return;
                     }
                     let mark = Annotation::Section {
+                        set: Default::default(),
                         a,
                         b: p.pos(),
                         via: std::mem::take(&mut self.via),
@@ -772,6 +773,7 @@ impl Tool for ElevationTool {
                     self.at = None;
                     self.lock = None;
                     let mark = Annotation::Elevation {
+                        set: Default::default(),
                         at,
                         angle,
                         label: labels::next_mark_label(&ed.doc, false),

@@ -382,6 +382,7 @@ fn tag(kind: TagKind, port: drift_core::PortId, host: TagHost, to: Anchor) -> Sh
         ..Leader::to(to)
     };
     SheetAnnotation::Note {
+        reads: None,
         text: text.to_owned(),
         at: DVec2::ZERO,
         leaders: vec![SheetLeader {

@@ -294,6 +294,29 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         let names = if left { "{number}_{rev}" } else { "" };
         assert_eq!(doc.project().file_names, names, "{}", at("files' names"));
+        // (54.4) A note that reads a view, and a detail's callout that is a bubble.
+        let noted = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
+        let read: Vec<_> = noted().filter_map(view_read).collect();
+        let detail = doc
+            .views()
+            .find_map(|(id, v)| Some((id, v.detail.as_ref()?)));
+        if (version, addition) >= (54, 4) {
+            let (id, detail) = detail.unwrap();
+            assert_eq!(
+                read,
+                [drift_core::ViewRef {
+                    view: id,
+                    port: None
+                }]
+            );
+            let (bubble, set) = fixture_callout(&doc, id);
+            assert_eq!((detail.bubble, &detail.set), (Some(bubble), &set));
+            assert!(doc.loose_ports() == Default::default(), "{}", at("ports"));
+        } else {
+            assert!(read.is_empty(), "{}", at("notes that read a view"));
+            let plain = |d: &drift_core::Detail| d.bubble.is_none() && d.set == Default::default();
+            assert!(detail.is_none_or(|(_, d)| plain(d)), "{}", at("callout"));
+        }
         // (54.3) A view template, and the view that follows it.
         let plan = doc.views().next();
         if (version, addition) >= (54, 3) {
@@ -363,7 +386,11 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .map(|(_, a)| a.clone())
             .collect();
         if version >= 53 {
-            assert_eq!(marks, fixture_marks(&doc), "{}", at("marks"));
+            let mut want = fixture_marks(&doc);
+            if (version, addition) >= (54, 4) {
+                say_more(&doc, &mut want);
+            }
+            assert_eq!(marks, want, "{}", at("marks"));
         }
         assert_eq!(
             doc.annotations().count() - marks.len(),
@@ -649,7 +676,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(
             own - lines.len(),
             match version {
-                54.. => 13 + usize::from((version, addition) >= (54, 1)),
+                54.. => {
+                    13 + usize::from((version, addition) >= (54, 1))
+                        + usize::from((version, addition) >= (54, 4))
+                }
                 53 => 12,
                 45.. => 2,
                 _ => 0,
@@ -718,10 +748,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 .collect();
             assert_eq!(kinds, [(true, false), (false, true)], "{}", at("regions"));
             let sheet = doc.sheets().next().unwrap().1;
-            // (All there was before the tag of 54.1, which came after.)
+            // (All there was before the tag of 54.1 and the note of 54.4, which came after.)
             let order = sheet.drawing_order().into_iter().rev();
             let mut order = order.filter_map(|id| sheet.annotations.get(&id));
-            let top = order.find(|a| a.hosts().next().is_none());
+            let top = order.find(|a| a.hosts().next().is_none() && view_read(a).is_none());
             assert!(
                 matches!(
                     top,
@@ -1290,6 +1320,7 @@ fn fixture_marks(doc: &Document) -> Vec<Annotation> {
             ["", "", ""],
         ),
         Annotation::Section {
+            set: Default::default(),
             a: DVec2::new(-300.0, 1500.0),
             b: DVec2::new(4500.0, 1800.0),
             via: vec![DVec2::new(2000.0, 1500.0), DVec2::new(2000.0, 1800.0)],
@@ -1299,6 +1330,7 @@ fn fixture_marks(doc: &Document) -> Vec<Annotation> {
             view: None,
         },
         Annotation::Elevation {
+            set: Default::default(),
             at: DVec2::new(2000.0, 1000.0),
             angle: 90.0,
             label: "1".into(),
@@ -1306,12 +1338,14 @@ fn fixture_marks(doc: &Document) -> Vec<Annotation> {
             view: None,
             more: vec![
                 drift_core::Arm {
+                    port: None,
                     angle: 180.0,
                     label: "2".into(),
                     sheet: "A-202".into(),
                     view: None,
                 },
                 drift_core::Arm {
+                    port: None,
                     angle: 0.0,
                     label: "3".into(),
                     sheet: String::new(),
@@ -2062,7 +2096,79 @@ fn fixture_drawing() -> Document {
     let mut view = doc.view(plan).unwrap().clone();
     view.template = Some(template);
     doc.set_view(plan, view);
+    // (54.4) What marks say and where they are drawn, and a note that reads a view.
+    let marks = fixture_marks(&doc);
+    let ids: Vec<_> = doc
+        .annotations()
+        .filter(|(_, a)| marks.contains(a) && a.set().is_some())
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for id in ids {
+        let mut a = [doc.annotation(id).unwrap().clone()];
+        say_more(&doc, &mut a);
+        let [a] = a;
+        doc.set_annotation(id, a).unwrap();
+    }
+    let (of, mut view) = doc
+        .views()
+        .find(|(_, v)| v.detail.is_some())
+        .map(|(id, v)| (id, v.clone()))
+        .unwrap();
+    let (bubble, set) = fixture_callout(&doc, of);
+    let callout = view.detail.as_mut().unwrap();
+    (callout.bubble, callout.set) = (Some(bubble), set);
+    doc.set_view(of, view);
+    let mut note =
+        drift_core::SheetAnnotation::note("SEE {view_number}/{view_sheet}", DVec2::new(60.0, 40.0));
+    if let drift_core::SheetAnnotation::Note { reads, .. } = &mut note {
+        *reads = Some(drift_core::ViewRef {
+            view: of,
+            port: None,
+        });
+    }
+    doc.add_sheet_annotation(id, note).unwrap();
     doc
+}
+
+/// The first placement of `view`.
+fn placement(doc: &Document, view: drift_core::ViewId) -> Option<drift_core::PortId> {
+    let (sheet, k) = doc.placements(view).next()?;
+    doc.sheet(sheet)?.viewports[k].id
+}
+
+/// The marks of the model as they are from 54.4: a section left out below the plan's scale,
+/// and an elevation whose third way names a placement.
+fn say_more(doc: &Document, marks: &mut [Annotation]) {
+    let (plan, view) = doc.views().next().unwrap();
+    for a in marks {
+        match a {
+            Annotation::Section { set, .. } => {
+                set.coarsest = Some(view.scale);
+                set.note = "TYP".into();
+            }
+            Annotation::Elevation { more, .. } => more[1].port = placement(doc, plan),
+            _ => {}
+        }
+    }
+}
+
+/// How long the leader of detail `id`'s bubble is, and what its callout says (54.4).
+fn fixture_callout(doc: &Document, id: drift_core::ViewId) -> (f64, drift_core::MarkSet) {
+    let set = drift_core::MarkSet {
+        port: placement(doc, id),
+        coarsest: Some(doc.views().next().unwrap().1.scale),
+        note: "SIM".into(),
+    };
+    (12.0, set)
+}
+
+/// The view a sheet's note reads (54.4).
+fn view_read(a: &drift_core::SheetAnnotation) -> Option<drift_core::ViewRef> {
+    match a {
+        drift_core::SheetAnnotation::Note { reads, .. } => *reads,
+        _ => None,
+    }
 }
 
 /// All that `plan` has but its construction, which is left to each view (54.3).
@@ -2106,6 +2212,7 @@ fn add_linked_view(doc: &mut Document) {
     use drift_geom::links::{Names, point_source, regenerate};
     let mark = doc
         .add_annotation(Annotation::Elevation {
+            set: Default::default(),
             at: DVec2::new(7000.0, -1000.0),
             angle: 90.0,
             more: Default::default(),
@@ -2416,6 +2523,7 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
     doc.add_sheet_annotation(
         sheet,
         SheetAnnotation::Note {
+            reads: None,
             text: "SEE DETAIL 3".into(),
             at: DVec2::new(300.0, 220.0),
             leaders: vec![to_wall, SheetLeader::on_paper(DVec2::new(310.0, 200.0))],
@@ -2483,6 +2591,7 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
     doc.add_sheet_annotation(
         sheet,
         SheetAnnotation::Note {
+            reads: None,
             text: "2".into(),
             at: DVec2::new(270.0, 50.0),
             leaders: vec![delta],

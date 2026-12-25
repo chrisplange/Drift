@@ -1506,6 +1506,7 @@ impl DriftApp {
             }
         }
         self.update_sheet(id, sheet, view, typing);
+        self.write_chosen_placement();
         // (After the sheet's own fields are written: this changes the sheet too.)
         if let Some(how) = bring {
             self.bring_view_annotations(how);

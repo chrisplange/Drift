@@ -138,14 +138,22 @@ pub struct Files {
     wake: Waker,
     /// How many file pickers are open.
     pickers: Arc<AtomicUsize>,
+    /// What every picker starts from: it holds the window they belong to
+    /// ([`Files::owned_by`]).
+    dialog: rfd::AsyncFileDialog,
 }
 
-/// An open file picker: counted by [`Files::picker_open`] until it is dropped.
-pub struct Picker(Arc<AtomicUsize>);
+/// An open file picker: counted by [`Files::picker_open`] until it is dropped, which wakes the
+/// app (a picker closed without an answer may send no event).
+pub struct Picker {
+    open: Arc<AtomicUsize>,
+    wake: Waker,
+}
 
 impl Drop for Picker {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.open.fetch_sub(1, Ordering::Relaxed);
+        (self.wake)();
     }
 }
 
@@ -155,7 +163,23 @@ impl Files {
             events: Arc::default(),
             wake: Arc::new(wake),
             pickers: Arc::default(),
+            dialog: rfd::AsyncFileDialog::new(),
         }
+    }
+
+    /// Make `window` the owner of the file pickers on Windows: they stay in front of it, and it
+    /// takes no input while one is open. macOS already attaches them to the app's main window;
+    /// elsewhere they stay windows of their own.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn owned_by(
+        mut self,
+        window: &(impl raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle),
+    ) -> Self {
+        if cfg!(windows) {
+            self.dialog = self.dialog.set_parent(window);
+        }
+        self
     }
 
     /// Whether a file picker is open. Its answer replaces or saves the document, so the app
@@ -168,7 +192,10 @@ impl Files {
     /// do this themselves; tests use it to stand in for one.
     pub fn picker(&self) -> Picker {
         self.pickers.fetch_add(1, Ordering::Relaxed);
-        Picker(self.pickers.clone())
+        Picker {
+            open: self.pickers.clone(),
+            wake: self.wake.clone(),
+        }
     }
 
     /// Hand the app `event` as if a dialog had sent it (tests).
@@ -202,8 +229,10 @@ impl Files {
         let picker = self.picker();
         spawn(async move {
             let _picker = picker;
-            let dialog =
-                rfd::AsyncFileDialog::new().add_filter(file_type.name, file_type.extensions);
+            let dialog = this
+                .dialog
+                .clone()
+                .add_filter(file_type.name, file_type.extensions);
             let Some(handle) = dialog.pick_file().await else {
                 this.post(FileEvent::Cancelled);
                 return;
@@ -229,7 +258,7 @@ impl Files {
             let picker = self.picker();
             spawn(async move {
                 let _picker = picker;
-                this.post(match rfd::AsyncFileDialog::new().pick_folder().await {
+                this.post(match this.dialog.clone().pick_folder().await {
                     Some(folder) => FileEvent::Folder(folder.path().to_owned()),
                     None => FileEvent::Cancelled,
                 });
@@ -278,7 +307,9 @@ impl Files {
             let picker = self.picker();
             spawn(async move {
                 let _picker = picker;
-                let dialog = rfd::AsyncFileDialog::new()
+                let dialog = this
+                    .dialog
+                    .clone()
                     .add_filter(file_type.name, file_type.extensions)
                     .set_file_name(&name);
                 if let Some(handle) = dialog.save_file().await {
@@ -305,7 +336,9 @@ impl Files {
             let picker = self.picker();
             spawn(async move {
                 let _picker = picker;
-                let dialog = rfd::AsyncFileDialog::new()
+                let dialog = this
+                    .dialog
+                    .clone()
                     .add_filter(file_type.name, file_type.extensions)
                     .set_file_name(&name);
                 if let Some(handle) = dialog.save_file().await {
@@ -610,6 +643,22 @@ mod tests {
         ] {
             assert_eq!(plain_name(name), plain);
         }
+    }
+
+    /// Save As closed with Cancel sends no event, so the closing itself has to wake the app.
+    #[test]
+    fn a_closed_picker_wakes_the_app() {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        let files = Files::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let picker = files.picker();
+        assert!(files.picker_open());
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        drop(picker);
+        assert!(!files.picker_open());
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
     }
 
     #[test]

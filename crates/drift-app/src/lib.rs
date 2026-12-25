@@ -825,6 +825,8 @@ pub struct DriftApp {
     snaps_before: Option<drift_geom::SnapKinds>,
     smart_guides: app::smart_guides::SmartGuides,
     files: Files,
+    /// When the system's file picker opened (egui time), while one is open.
+    picker_since: Option<f64>,
     pending: Option<Pending>,
     status: Option<Status>,
     show_shortcuts: bool,
@@ -1111,6 +1113,8 @@ impl DriftApp {
 
         let ctx = cc.egui_ctx.clone();
         let files = Files::new(move || ctx.request_repaint());
+        #[cfg(not(target_arch = "wasm32"))]
+        let files = files.owned_by(cc);
 
         let mut app = Self {
             parked: Vec::new(),
@@ -1146,6 +1150,7 @@ impl DriftApp {
             snaps_before: None,
             smart_guides: Default::default(),
             files,
+            picker_since: None,
             pending: None,
             status: None,
             show_shortcuts: false,

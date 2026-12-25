@@ -5775,6 +5775,19 @@ impl crate::Drawing {
                 for (id, v) in now {
                     view.doc.insert_view(id, v);
                 }
+                // (And which views each sheet has, for a legend of them all.)
+                let live = &self.editor.doc;
+                let gone = view.doc.sheets().map(|(id, _)| id);
+                let gone: Vec<_> = gone.filter(|id| live.sheet(*id).is_none()).collect();
+                for id in gone {
+                    view.doc.remove_sheet(id);
+                }
+                for (id, s) in live.sheets() {
+                    let was = view.doc.sheet(id);
+                    if was.is_none_or(|w| w.viewports != s.viewports || w.listed != s.listed) {
+                        view.doc.insert_sheet(id, s.clone());
+                    }
+                }
                 view.doc.follow_keynotes(&self.editor.doc);
                 view.doc
                     .put_legend_words(self.editor.doc.all_legend_words().to_vec());

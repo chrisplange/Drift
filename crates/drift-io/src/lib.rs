@@ -2931,10 +2931,12 @@ fn read_sheets(
                         Some(drift_core::SheetAnnotation::Table(now)),
                         drift_core::SheetAnnotation::Table(was),
                     ) => {
-                        let legend = now.legend.clone();
+                        let (legend, shows) = (now.legend.clone(), now.shows);
+                        let was = was.clone();
                         *now != drift_core::PaperTable {
                             legend,
-                            ..was.clone()
+                            shows,
+                            ..was
                         }
                     }
                     (now, was) => now != Some(*was),

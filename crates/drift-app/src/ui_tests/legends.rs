@@ -551,7 +551,7 @@ fn words_that_begin_as_the_name_does_are_typed_whole() {
 #[test]
 fn a_layer_hidden_while_a_block_is_edited_leaves_the_legend() {
     let mut p = plan();
-    hatched(&mut p);
+    let id = hatched(&mut p);
     let doc = &mut p.ed.doc;
     let tint = doc.layers().find(|(_, l)| l.name == "Tint").unwrap().0;
     let a = doc.add_point(V(0.0, -300.0));
@@ -572,6 +572,26 @@ fn a_layer_hidden_while_a_block_is_edited_leaves_the_legend() {
     ed.doc.set_view(p.view, v);
     ed.commit("Hide layer");
     assert!(!words(&mut h).iter().any(|w| w == "Solid"));
+    // One of every sheet follows what is placed on another.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let crop = Bounds {
+        min: V(-500.0, -500.0),
+        max: V(1500.0, 500.0),
+    };
+    let whole = ed.doc.add_view(drift_core::View::new("Whole", crop, 10.0));
+    let mut s = ed.doc.sheet(p.other).unwrap().clone();
+    let port = drift_core::Viewport::new(whole, V(200.0, 150.0));
+    s.viewports.push(port);
+    ed.doc.set_sheet(p.other, s);
+    let Some(SheetAnnotation::Table(mut t)) = ed.doc.sheet_annotation(p.sheet, id).cloned() else {
+        panic!("a table");
+    };
+    t.shows = Shows::Sheets;
+    let t = SheetAnnotation::Table(t);
+    ed.doc.set_sheet_annotation(p.sheet, id, t).unwrap();
+    ed.commit("Place view");
+    assert!(words(&mut h).iter().any(|w| w == "Solid"));
     let walks = h
         .state()
         .drawing

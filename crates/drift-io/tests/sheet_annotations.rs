@@ -876,6 +876,7 @@ fn what_a_legend_says_of_what_is_gone_or_unknown_is_dropped() {
     d.add(SheetAnnotation::Table(t));
     let mut t = PaperTable::new(TableSource::LineTypes, V(20.0, 180.0));
     t.legend.order = vec![keys[3].clone()];
+    t.shows = drift_core::Shows::Sheets;
     d.add(SheetAnnotation::Table(t));
     let text = save(&d.doc, &Metadata::default());
     // Its layer deleted: the words stay for Undo, and go with the save.
@@ -905,7 +906,8 @@ fn what_a_legend_says_of_what_is_gone_or_unknown_is_dropped() {
     );
     // On a table of another source: 2.0.7 keeps them where the source is changed.
     let other = text.replace(r#""source":"line_types""#, r#""source":"revisions""#);
-    let (back, ..) = load_with_notes(&other).unwrap();
+    let (back, _, notes) = load_with_notes(&other).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
     assert!(legend_of(&back, TableSource::Revisions).legend.is_empty());
 }
 

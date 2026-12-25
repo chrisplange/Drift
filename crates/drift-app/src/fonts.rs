@@ -303,7 +303,8 @@ mod tests {
                         now = Some(id.family.clone())
                             .filter(|f| font_of(f).is_some())
                             .or(now.take());
-                        ui.painter()
+                        let _ = ui
+                            .painter()
                             .layout_no_wrap("A".into(), id, egui::Color32::WHITE);
                     }
                 }

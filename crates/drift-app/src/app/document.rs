@@ -505,7 +505,11 @@ impl DriftApp {
                     }
                     let found = !claimed.restored.is_empty();
                     let mut restored: Vec<String> = Vec::new();
+                    let mut saved_since: Vec<String> = Vec::new();
                     for (slot, kept) in claimed.restored {
+                        let file = kept.path.clone();
+                        let kept = self.beside_its_file(kept);
+                        let beside_file = file.filter(|_| kept.path.is_none());
                         let name = kept.name.clone();
                         let path = kept.path.map(|p| p.to_string_lossy().into_owned());
                         // (The first takes the place of the blank drawing Drift starts
@@ -523,6 +527,8 @@ impl DriftApp {
                             Ok(()) => {
                                 self.session_files.attach(self.drawing.id, slot);
                                 restored.push(name);
+                                saved_since
+                                    .extend(beside_file.map(|f| drift_platform::file_name(&f)));
                             }
                             // Not kept as a file elsewhere: nothing is written over it.
                             Err(true) => self.session_files.hold(slot),
@@ -537,13 +543,23 @@ impl DriftApp {
                             && !self.drawing.editor.out.has_message()
                             && self.status_next.is_none()
                         {
-                            self.status_next = Some(match restored.as_slice() {
+                            let mut said = match restored.as_slice() {
                                 [name] => format!("Restored {name} from your last session"),
                                 all => format!(
                                     "Restored {} drawings from your last session",
                                     all.len()
                                 ),
-                            });
+                            };
+                            if !saved_since.is_empty() {
+                                let have = if saved_since.len() == 1 {
+                                    "has"
+                                } else {
+                                    "have"
+                                };
+                                let names = saved_since.join(", ");
+                                said += &format!(": {names} {have} been saved since");
+                            }
+                            self.status_next = Some(said);
                         }
                     }
                     // The list of what is open is there from the start.

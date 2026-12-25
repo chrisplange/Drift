@@ -10,7 +10,9 @@
 //! behind and goes on with it. Of the drawings that were open beside it, the one that was in
 //! front comes back, and so does every one with unsaved changes; the others are in their
 //! files (and in the recent files), and their sessions are deleted. A window opened for a file
-//! takes over only a session of that same file. Other windows' sessions with unsaved changes
+//! takes over only a session of that same file. A session older than its file, which has been
+//! saved since, never comes back under the file's name with what it held (see
+//! [`beside_its_file`](crate::DriftApp::beside_its_file)). Other windows' sessions with unsaved changes
 //! (or that can't be read) are offered: to open here, or to delete. Ones without unsaved
 //! changes are deleted.
 //!
@@ -732,15 +734,8 @@ impl crate::DriftApp {
         let mut opened = 0;
         for (file, _) in &offered {
             let left = Slot::take_over(file);
-            opened += usize::from(left.is_some_and(|(slot, mut kept)| {
-                // Of a file that is open here, or has been saved since: a drawing of its
-                // own, so that saving it asks where and doesn't put the older over the newer.
-                let newer = |p: &PathBuf| self.tab_with_file(p).is_some() || !stands_for(&kept, p);
-                if kept.path.as_ref().is_some_and(newer) {
-                    kept.path = None;
-                    let stem = kept.name.strip_suffix(".drift").unwrap_or(&kept.name);
-                    kept.name = format!("{stem} (recovered).drift");
-                }
+            opened += usize::from(left.is_some_and(|(slot, kept)| {
+                let kept = self.beside_its_file(kept);
                 self.open_left(slot, kept)
             }));
         }
@@ -751,6 +746,35 @@ impl crate::DriftApp {
                 format!("Opened {opened} drawings as they were left")
             });
         }
+    }
+
+    /// A kept session as it is to be opened. One whose file is open here, or has been saved
+    /// since, mustn't be saved over that file: it holds an older drawing. With unsaved changes
+    /// it becomes a drawing of its own, "(recovered)", and saving it asks where. With none, the
+    /// file as it is now takes its place (saving again with nothing changed makes a file newer
+    /// than its session, so this is an everyday case); if that can't be read, it too becomes a
+    /// drawing of its own, not saved anywhere.
+    pub(crate) fn beside_its_file(&self, mut kept: Kept) -> Kept {
+        let Some(path) = kept.path.clone() else {
+            return kept;
+        };
+        let open = self.tab_with_file(&path).is_some();
+        if !open && stands_for(&kept, &path) {
+            return kept;
+        }
+        if !open
+            && !kept.dirty
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && crate::app::document::read_drawing(&text).is_ok()
+        {
+            kept.text = text;
+            return kept;
+        }
+        kept.path = None;
+        kept.dirty = true;
+        let stem = kept.name.strip_suffix(".drift").unwrap_or(&kept.name);
+        kept.name = format!("{stem} (recovered).drift");
+        kept
     }
 
     /// Open a session left behind, taken over, in a tab, and go on with it. Whether it opened.

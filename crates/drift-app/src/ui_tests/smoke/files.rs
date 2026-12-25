@@ -1120,6 +1120,144 @@ fn smoke_files_a_file_handed_over_opens_as_it_was_left() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A window started with no file, in place of one that left `Plan.drift` (a point) in its
+/// session: with unsaved changes or not, and its file (two points) saved `since` seconds after
+/// it, or gone.
+fn restarted<'a>(
+    name: &str,
+    unsaved: bool,
+    since: Option<i64>,
+) -> Option<(Harness<'a, crate::DriftApp>, std::path::PathBuf)> {
+    let dir = scratch_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, sessions) = (dir.join("Plan.drift"), dir.join("sessions"));
+    let drawing = |points: usize| {
+        let mut doc = drift_core::Document::new();
+        for i in 0..points {
+            doc.add_point(DVec2::new(i as f64, 0.0));
+        }
+        drift_io::save(&doc, &drift_io::Metadata::default())
+    };
+    let window = crate::app::session::Window::claim(&sessions, false, None)
+        .unwrap()
+        .window;
+    let mut slot = window.slot().unwrap();
+    let stamp = crate::app::session::Stamp {
+        revision: 1,
+        name: "Plan.drift".into(),
+        path: Some(file.clone()),
+        dirty: unsaved,
+    };
+    slot.write(stamp, || drawing(1)).unwrap();
+    drop((slot, window));
+    if let Some(since) = since {
+        std::fs::write(&file, drawing(2)).unwrap();
+        let by = std::time::Duration::from_secs(since.unsigned_abs());
+        let now = std::time::SystemTime::now();
+        let at = if since < 0 { now - by } else { now + by };
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(at).unwrap();
+    }
+    let mut h = harness()?;
+    h.state_mut().session_files.dir = Some(sessions);
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.run_steps(2);
+    Some((h, file))
+}
+
+fn points(app: &crate::DriftApp) -> usize {
+    app.drawing.editor.doc.iter().count()
+}
+
+/// Unsaved changes older than the file come back at a plain start as a drawing of their own:
+/// saved under the file's name, they would go over what was saved since.
+#[test]
+fn smoke_files_unsaved_work_older_than_its_file_comes_back_beside_it() {
+    let Some((mut h, file)) = restarted("smoke-older-unsaved", true, Some(60)) else {
+        return;
+    };
+    let app = h.state();
+    assert_eq!(app.drawing.file.path, None, "saving it asks where");
+    assert_eq!(app.drawing.file.name, "Plan (recovered).drift");
+    assert!(app.is_dirty());
+    assert_eq!(points(app), 1, "what was left");
+    let said = status(&h);
+    assert!(said.contains("Plan.drift has been saved since"), "{said}");
+    // The next autosave keeps it as it is now.
+    eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+    h.state_mut().session_files.release();
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = h.state().session_files.dir.clone();
+    next.state_mut().restore_session(&MemoryStorage::default());
+    assert_eq!(next.state().drawing.file.name, "Plan (recovered).drift");
+    assert_eq!(next.state().drawing.file.path, None);
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// With nothing unsaved, a file saved since comes back as it is now (saving it again with
+/// nothing changed is enough for that: the session isn't written again).
+#[test]
+fn smoke_files_a_file_saved_since_comes_back_as_it_is_now() {
+    let Some((mut h, file)) = restarted("smoke-older-saved", false, Some(60)) else {
+        return;
+    };
+    let app = h.state();
+    assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+    assert_eq!(app.drawing.file.name, "Plan.drift");
+    assert_eq!(points(app), 2, "the file");
+    assert!(!app.is_dirty());
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Saved since, but by something that left a file Drift can't read: what the session held comes
+/// back on its own, unsaved, and the file is left as it is.
+#[test]
+fn smoke_files_a_session_comes_back_beside_a_file_that_cant_be_read() {
+    let Some((mut h, file)) = restarted("smoke-older-unread", false, Some(60)) else {
+        return;
+    };
+    // (Opened as it was; closed, and the file spoilt before the next start.)
+    eframe::App::save(h.state_mut(), &mut MemoryStorage::default());
+    h.state_mut().session_files.release();
+    std::fs::write(&file, "not a drawing").unwrap();
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    let Some(mut next) = harness() else { return };
+    next.state_mut().session_files.dir = h.state().session_files.dir.clone();
+    next.state_mut().restore_session(&MemoryStorage::default());
+    let app = next.state();
+    assert_eq!(app.drawing.file.name, "Plan (recovered).drift");
+    assert_eq!((points(app), app.is_dirty()), (2, true));
+    assert_eq!(app.drawing.file.path, None);
+    assert_eq!(std::fs::read(&file).unwrap(), b"not a drawing");
+    next.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A session as new as its file, or whose file has gone, comes back under its name.
+#[test]
+fn smoke_files_a_session_newer_than_its_file_comes_back_under_its_name() {
+    for (name, unsaved, since) in [
+        ("smoke-newer-unsaved", true, Some(-60)),
+        ("smoke-newer-saved", false, Some(-60)),
+        ("smoke-gone-unsaved", true, None),
+        ("smoke-gone-saved", false, None),
+    ] {
+        let Some((mut h, file)) = restarted(name, unsaved, since) else {
+            return;
+        };
+        let app = h.state();
+        assert_eq!(app.drawing.file.path.as_deref(), Some(file.as_path()));
+        assert_eq!(app.drawing.file.name, "Plan.drift", "{name}");
+        assert_eq!((points(app), app.is_dirty()), (1, unsaved), "{name}");
+        h.state_mut().session_files.release();
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+}
+
 /// One left with unsaved changes before the file was last saved doesn't open in its place: its
 /// changes are older. It is kept, and one that wasn't offered here opens like any other.
 #[test]

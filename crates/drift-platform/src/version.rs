@@ -44,8 +44,11 @@ impl Version {
         let (Some(was), Some(now)) = (self.time, file_time(path)) else {
             return false;
         };
-        !same_time(was, now)
-            && (self.sum.is_none() || std::fs::read(path).map(|c| sum(&c)).ok() != self.sum)
+        match self.sum {
+            // (Its contents tell, however close the times: they are read only if those differ.)
+            Some(_) => was != now && std::fs::read(path).ok().map(|c| sum(&c)) != self.sum,
+            None => !same_time(was, now),
+        }
     }
 }
 
@@ -79,6 +82,8 @@ mod tests {
         assert!(!read.changed(&path), "only its time");
         write("two", 60);
         assert!(read.changed(&path));
+        write("two", 1);
+        assert!(read.changed(&path), "soon after");
         // Kept without its contents, its time says it alone; nothing known says nothing.
         let time_only = Version { sum: None, ..read };
         write("one", 60);

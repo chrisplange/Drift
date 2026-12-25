@@ -83,7 +83,8 @@ If something else has changed the file since you opened or last saved it (anothe
 through a synced folder, another program, another Drift), saving asks **Save over NAME?**.
 **Save As…** keeps both, **Save over it** replaces the other version (kept as
 `<name>.drift.bak` until the next save), and **Cancel** saves nothing. A file that was only
-copied or touched, with the same contents, is saved as usual.
+copied or touched, with the same contents, is saved as usual (but asked about once after a
+restart, when only its time is known).
 
 Drift's log, `drift.log`, is in its data folder beside `crash.log` (**Help → Show logs
 folder**). It records opens, saves, imports and failures, with file names only, never what is

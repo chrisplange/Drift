@@ -162,6 +162,8 @@ const UNTITLED: &str = "Untitled.drift";
 const KEY_DOCUMENT: &str = "drift.document";
 const KEY_NAME: &str = "drift.name";
 const KEY_PATH: &str = "drift.path";
+/// Which version of the file it is of (see `drift_platform::version`).
+const KEY_FILE_TIME: &str = "drift.file_time";
 const KEY_DIRTY: &str = "drift.dirty";
 /// Recently opened or saved sketches, one path per line, newest first.
 const KEY_RECENT: &str = "drift.recent";
@@ -363,8 +365,8 @@ struct Drawing {
     /// anyway" before it.
     changed_save: Option<bool>,
     /// What the drawing carries from a newer Drift once the save in progress is written, what
-    /// the file holds then (its time still to come) and the document revision that was written: edits made while Save As's picker was open
-    /// aren't in the file, so they stay unsaved.
+    /// the file holds then (its time still to come) and the document revision that was written:
+    /// edits made while Save As's picker was open aren't in the file, so they stay unsaved.
     saving: Option<(drift_io::Carried, u64, Version)>,
     /// The hint that the drawing scale leaves its annotations too small to read was closed
     /// (or acted on): it isn't shown again for this drawing.
@@ -1404,6 +1406,8 @@ impl DriftApp {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         storage.set_string(KEY_PATH, path);
+        let time = self.drawing.file.version.time;
+        storage.set_string(KEY_FILE_TIME, time.map_or(String::new(), |t| t.to_string()));
         storage.set_string(KEY_DIRTY, if self.is_dirty() { "1" } else { "0" }.into());
     }
 }

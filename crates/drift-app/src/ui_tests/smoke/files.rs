@@ -580,6 +580,7 @@ fn smoke_files_edits_during_open_stay_in_their_drawing() {
     let text = drift_io::save(&other, &drift_io::Metadata::default());
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Other.drift".into(),
+        time: None,
         path: None,
         contents: text.into_bytes(),
     });
@@ -1005,6 +1006,7 @@ fn smoke_files_a_file_handed_over_waits_for_what_is_picked() {
         "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n50\n21\n0\n0\nENDSEC\n0\nEOF\n";
     let opened = drift_platform::FileEvent::Opened {
         name: "Picked.dxf".into(),
+        time: None,
         path: None,
         contents: dxf.into(),
     };
@@ -1471,6 +1473,71 @@ fn smoke_files_save_as_keeps_a_file_changed_elsewhere() {
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
+/// A file replaced after it was read and before the drawing is shown isn't taken for the
+/// version that was read.
+#[test]
+fn smoke_files_a_file_replaced_as_it_opens_is_another_version() {
+    let Some(mut h) = harness() else { return };
+    let mut doc = drift_core::Document::new();
+    doc.add_point(DVec2::ZERO);
+    let text = drift_io::save(&doc, &drift_io::Metadata::default());
+    let file = temp_file("replaced-open", "Plan.drift", text.as_bytes());
+    h.state_mut().open_file(file.clone());
+    written_elsewhere(&file, "theirs");
+    h.run_steps(3);
+    assert_eq!(points(h.state()), 1);
+    add_point(&mut h, DVec2::new(5.0, 5.0));
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.state().drawing.changed_save.is_some());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// A drawing left behind, opened from the offer, knows the version of its file it came from.
+#[test]
+fn smoke_files_what_was_left_knows_its_files_version() {
+    let dir = scratch_dir("smoke-left-version");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.drift");
+    let text = drift_io::save(&drift_core::Document::new(), &Default::default());
+    std::fs::write(&file, text).unwrap();
+    let sessions = dir.join("sessions");
+    leave_sessions(
+        &sessions,
+        &[("Plan.drift", Some(&file)), ("Newest.drift", None)],
+    );
+    let Some(mut h) = harness() else { return };
+    h.state_mut().session_files.dir = Some(sessions);
+    h.state_mut().restore_session(&MemoryStorage::default());
+    h.run();
+    h.get_by_label("Open them").click();
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.file.path.as_deref(), Some(file.as_path()));
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    h.run_steps(2);
+    assert!(h.state().drawing.changed_save.is_some());
+    h.state_mut().session_files.release();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The question about one drawing goes with a closing that is called off on another.
+#[test]
+fn smoke_files_the_question_doesnt_wait_on_a_tab_behind() {
+    let Some((mut h, file)) = opened_and_changed("changed-behind") else {
+        return;
+    };
+    let id = h.state().drawing.id;
+    written_elsewhere(&file, "theirs");
+    h.state_mut().save();
+    assert!(h.state().drawing.changed_save.is_some());
+    h.state_mut().request(crate::Pending::New);
+    h.state_mut().stop_closing();
+    let index = h.state().tab_of(id).unwrap();
+    assert!(h.state().tab(index).unwrap().changed_save.is_none());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
 /// A file only touched since (by a backup, say), or deleted, is saved without asking.
 #[test]
 fn smoke_files_a_file_only_touched_or_gone_is_saved_without_asking() {
@@ -1721,6 +1788,7 @@ fn smoke_files_opening_says_what_was_cut() {
         let Some(mut h) = harness() else { return };
         h.state().files.deliver(drift_platform::FileEvent::Opened {
             name: name.into(),
+            time: None,
             path: None,
             contents: contents.into_bytes(),
         });
@@ -1759,6 +1827,7 @@ fn smoke_files_opening_beside_unsaved_work_says_each_thing_once() {
     file["walls"][0]["start"] = serde_json::json!({ "against": line.to_string() });
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Old.drift".into(),
+        time: None,
         path: None,
         contents: file.to_string().into_bytes(),
     });

@@ -602,8 +602,10 @@ impl DriftApp {
         let dirty = storage.get_string(KEY_DIRTY).as_deref() == Some("1");
         let name = storage.get_string(KEY_NAME);
         let path = storage.get_string(KEY_PATH);
-        if let Err(hold) = self.restore_text(&text, name, path, dirty, dir, false) {
-            self.hold_session = hold;
+        let time = storage.get_string(KEY_FILE_TIME);
+        match self.restore_text(&text, name, path, dirty, dir, false) {
+            Ok(()) => self.drawing.file.version.time = time.and_then(|t| t.parse().ok()),
+            Err(hold) => self.hold_session = hold,
         }
     }
 
@@ -841,8 +843,10 @@ impl DriftApp {
     pub(crate) fn stop_closing(&mut self) {
         self.after_save = None;
         self.drawing.discard_at = None;
+        self.drawing.changed_save = None;
         for drawing in &mut self.parked {
             drawing.discard_at = None;
+            drawing.changed_save = None;
         }
     }
 
@@ -1152,6 +1156,7 @@ impl DriftApp {
                 FileEvent::Opened {
                     name,
                     path,
+                    time,
                     contents,
                 } => {
                     let lower = name.to_ascii_lowercase();
@@ -1191,9 +1196,6 @@ impl DriftApp {
                         self.set_status(format!("{name} is already open"), false, now);
                         continue;
                     }
-                    // (Before it is made sense of, which can take a while: a file changed
-                    // meanwhile isn't the version read.)
-                    let time = path.as_deref().and_then(drift_platform::version::file_time);
                     let version = Version::new(time, &contents);
                     let text = String::from_utf8_lossy(&contents);
                     let started = web_time::Instant::now();

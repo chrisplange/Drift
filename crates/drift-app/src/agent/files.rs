@@ -157,8 +157,13 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
     if !why.is_empty() && args::opt_bool(a, "anyway")? != Some(true) {
         return Err(format!(
             "{} Nothing was saved. Save with \"anyway\": true to save all the same, or to a new \
-             `path` (with \"anyway\": true) to keep this file as it is.",
-            why.join(" ")
+             `path`{} to keep this file as it is.",
+            why.join(" "),
+            if saved.loses_newer_data {
+                " (with \"anyway\": true)"
+            } else {
+                ""
+            }
         ));
     }
     drift_platform::write_atomic(&path, saved.text.as_bytes(), drift_platform::Backup::Keep)

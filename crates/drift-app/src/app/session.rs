@@ -10,9 +10,9 @@
 //! behind and goes on with it. Of the drawings that were open beside it, the one that was in
 //! front comes back, and so does every one with unsaved changes; the others are in their
 //! files (and in the recent files), and their sessions are deleted. A window opened for a file
-//! takes over only a session of that same file. A session older than its file, which has been
-//! saved since, never comes back under the file's name with what it held (see
-//! [`beside_its_file`](crate::DriftApp::beside_its_file)). Other windows' sessions with unsaved changes
+//! takes over only a session of that same file. Each session keeps which version of its file the
+//! drawing comes from: when the file there is another, the session doesn't come back under the
+//! file's name with what it held (see [`beside_its_file`](crate::DriftApp::beside_its_file)). Other windows' sessions with unsaved changes
 //! (or that can't be read) are offered: to open here, or to delete. Ones without unsaved
 //! changes are deleted.
 //!
@@ -30,6 +30,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use serde_json::{Value, json};
@@ -43,6 +44,9 @@ pub(crate) struct Kept {
     pub(crate) path: Option<PathBuf>,
     /// It had unsaved changes.
     pub(crate) dirty: bool,
+    /// Which version of its file the drawing comes from (see [`file_time`]). None from a Drift
+    /// that didn't keep it.
+    pub(crate) file_time: Option<u64>,
     /// When it was written, in milliseconds since 1970.
     at: u64,
 }
@@ -55,7 +59,19 @@ pub(crate) struct Stamp {
     pub(crate) name: String,
     pub(crate) path: Option<PathBuf>,
     pub(crate) dirty: bool,
+    pub(crate) file_time: Option<u64>,
 }
+
+/// What to say of a session that doesn't come back just as it was kept.
+pub(crate) struct Note {
+    pub(crate) said: String,
+    /// Something was left out.
+    pub(crate) warn: bool,
+}
+
+/// How long a start may wait, in all, to learn whether files have been saved since: one on a
+/// network drive that has gone can take the system half a minute to give up on.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(3);
 
 /// One drawing's session file, held for as long as the drawing is open.
 pub(crate) struct Slot {
@@ -112,15 +128,47 @@ fn try_lock(file: &Path) -> Option<File> {
     Some(lock)
 }
 
+/// When the file at `path` was last changed, in milliseconds since 1970: which version of it
+/// there is. None if it isn't there, or can't be reached.
+pub(crate) fn file_time(path: &Path) -> Option<u64> {
+    let changed = std::fs::metadata(path).ok()?.modified().ok()?;
+    let since = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_millis() as u64)
+}
+
+/// [`file_time`], waiting no longer than what is left of `patience`. (A file that can't be
+/// reached in time counts as one that isn't there.)
+fn file_time_soon(path: &Path, patience: &mut Duration) -> Option<u64> {
+    if patience.is_zero() {
+        return None;
+    }
+    let from = Instant::now();
+    let (send, time) = std::sync::mpsc::channel();
+    let path = path.to_owned();
+    std::thread::Builder::new()
+        .name("drift-file-time".into())
+        .spawn(move || send.send(file_time(&path)))
+        .ok()?;
+    let time = time.recv_timeout(*patience).ok().flatten();
+    *patience = patience.saturating_sub(from.elapsed());
+    time
+}
+
+/// Whether the file, last changed at `now`, is still the version the kept drawing comes from.
+/// (To two seconds, which is as finely as some disks and sync programs keep the time. A session
+/// from a Drift that didn't keep the version is taken to come from a file no newer than it is.)
+fn same_version(kept: &Kept, now: u64) -> bool {
+    match kept.file_time {
+        Some(was) => was.abs_diff(now) <= 2000,
+        None => kept.at >= now,
+    }
+}
+
 /// Whether a kept session is of the file at `path`, and what to open for it: not one the file
 /// has been saved after, whose changes are older than what is in the file.
 fn stands_for(kept: &Kept, path: &Path) -> bool {
-    let saved = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as u64);
-    kept.path.as_deref().is_some_and(|p| same_file(p, path)) && kept.at >= saved
+    kept.path.as_deref().is_some_and(|p| same_file(p, path))
+        && file_time(path).is_none_or(|now| same_version(kept, now))
 }
 
 /// The sessions in `dir` with unsaved changes to the file at `path` that no running window
@@ -157,6 +205,7 @@ pub(crate) fn read(session: &Path) -> Option<Kept> {
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from),
             dirty: value.get("dirty")?.as_bool()?,
+            file_time: value.get("file_time").and_then(Value::as_u64),
             at: value.get("at").and_then(Value::as_u64).unwrap_or(0),
         })
     };
@@ -504,6 +553,7 @@ impl Slot {
             "name": stamp.name,
             "path": path,
             "dirty": stamp.dirty,
+            "file_time": stamp.file_time,
             "at": at,
             "document": document,
         });
@@ -629,6 +679,13 @@ impl SessionFiles {
     }
 }
 
+impl crate::Drawing {
+    /// Its file has just been read or written: which version that is.
+    pub(crate) fn note_file_time(&mut self) {
+        self.file.file_time = self.file.path.as_deref().and_then(file_time);
+    }
+}
+
 impl crate::DriftApp {
     /// How many other Drift windows are running (0 without session files).
     pub(crate) fn other_windows(&self) -> usize {
@@ -711,6 +768,7 @@ impl crate::DriftApp {
                 name: drawing.file.name.clone(),
                 path: drawing.file.path.clone(),
                 dirty: drawing.is_dirty(),
+                file_time: drawing.file.file_time,
             };
             let (editor, meta) = (&mut drawing.editor, &drawing.file.meta);
             if let Err(e) = slot.write(stamp, || crate::session_text(editor, meta)) {
@@ -732,10 +790,11 @@ impl crate::DriftApp {
     fn open_left_behind(&mut self) {
         let offered = std::mem::take(&mut self.session_files.left_behind);
         let mut opened = 0;
+        let mut patience = PATIENCE;
         for (file, _) in &offered {
             let left = Slot::take_over(file);
             opened += usize::from(left.is_some_and(|(slot, kept)| {
-                let kept = self.beside_its_file(kept);
+                let (kept, _) = self.beside_its_file(kept, &mut patience);
                 self.open_left(slot, kept)
             }));
         }
@@ -748,41 +807,80 @@ impl crate::DriftApp {
         }
     }
 
-    /// A kept session as it is to be opened. One whose file is open here, or has been saved
-    /// since, mustn't be saved over that file: it holds an older drawing. With unsaved changes
-    /// it becomes a drawing of its own, "(recovered)", and saving it asks where. With none, the
-    /// file as it is now takes its place (saving again with nothing changed makes a file newer
-    /// than its session, so this is an everyday case); if that can't be read, it too becomes a
-    /// drawing of its own, not saved anywhere.
-    pub(crate) fn beside_its_file(&self, mut kept: Kept) -> Kept {
+    /// A kept session as it is to be opened, and what to say of it if that isn't just as it was
+    /// kept. One whose file is open here, or has been saved since, mustn't be saved over that
+    /// file: it holds an older drawing. With unsaved changes it becomes a drawing of its own,
+    /// "(recovered)", and saving it asks where. With none, the file as it is now takes its
+    /// place; if that can't be read, it too becomes a drawing of its own, not saved anywhere.
+    ///
+    /// A file that isn't there, or isn't reached within `patience`, leaves the session as it
+    /// was kept, the version it comes from with it, and says so: at the next start it is
+    /// compared again.
+    pub(crate) fn beside_its_file(
+        &self,
+        mut kept: Kept,
+        patience: &mut Duration,
+    ) -> (Kept, Option<Note>) {
         let Some(path) = kept.path.clone() else {
-            return kept;
+            return (kept, None);
         };
-        let open = self.tab_with_file(&path).is_some();
-        if !open && stands_for(&kept, &path) {
-            return kept;
+        let now = file_time_soon(&path, patience);
+        // (Whether two paths name one file asks the disk: not once a file wasn't reached in
+        // time, for this one or one before it.)
+        let open = (0..self.drawing_count())
+            .filter_map(|i| self.tab(i)?.file.path.as_deref())
+            .any(|p| *p == path || (now.is_some() && same_file(p, &path)));
+        let file = file_name(&path);
+        let same = now.is_none_or(|now| same_version(&kept, now));
+        if !open && same {
+            // (Kept by an older Drift, with its file away: no file that turns up is taken for
+            // the one it comes from.)
+            kept.file_time = now.or(kept.file_time).or(Some(kept.at));
+            let away = now.is_none().then(|| Note {
+                said: format!("{file} can't be reached, and may have been saved since"),
+                warn: false,
+            });
+            return (kept, away);
         }
         if !open
             && !kept.dirty
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && crate::app::document::read_drawing(&text).is_ok()
+            && let Ok(contents) = std::fs::read(&path)
+            && let text = String::from_utf8_lossy(&contents)
+            && let Ok((.., left_out)) = crate::app::document::read_drawing(&text)
         {
-            kept.text = text;
-            return kept;
+            kept.text = text.into_owned();
+            kept.file_time = now;
+            let mut said = format!("{file} has been saved since, and is as it is now");
+            if !left_out.is_empty() {
+                said += &format!(
+                    ", leaving out what no longer applies: {}. Save to keep it that way",
+                    left_out.join(", ")
+                );
+            }
+            let warn = !left_out.is_empty();
+            return (kept, Some(Note { said, warn }));
         }
         kept.path = None;
+        kept.file_time = None;
         kept.dirty = true;
         let stem = kept.name.strip_suffix(".drift").unwrap_or(&kept.name);
         kept.name = format!("{stem} (recovered).drift");
-        kept
+        let said = if open {
+            format!("{file} is open already")
+        } else {
+            format!("{file} has been saved since")
+        };
+        (kept, Some(Note { said, warn: false }))
     }
 
     /// Open a session left behind, taken over, in a tab, and go on with it. Whether it opened.
     fn open_left(&mut self, slot: Slot, kept: Kept) -> bool {
+        let file_time = kept.file_time;
         let path = kept.path.map(|p| p.to_string_lossy().into_owned());
         let dir = drift_platform::crash::data_dir();
         match self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir, true) {
             Ok(()) => {
+                self.drawing.file.file_time = file_time;
                 self.session_files.attach(self.drawing.id, slot);
                 return true;
             }
@@ -929,6 +1027,7 @@ mod tests {
             name: name.into(),
             path: None,
             dirty,
+            file_time: None,
         }
     }
 
@@ -1063,6 +1162,23 @@ mod tests {
         assert_eq!(names(&next), ["B.drift"]);
         assert_eq!(next.others.len(), 1);
         drop(next);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file's version is asked for only while there is patience left, which the asking uses up;
+    /// without it the file counts as away, not as another version.
+    #[test]
+    fn a_files_version_is_waited_for_only_so_long() {
+        let dir = folder("patience");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Plan.drift");
+        std::fs::write(&file, "").unwrap();
+        let mut patience = Duration::from_secs(60);
+        assert_eq!(file_time_soon(&file, &mut patience), file_time(&file));
+        assert!(patience < Duration::from_secs(60) && !patience.is_zero());
+        assert_eq!(file_time_soon(&dir.join("gone"), &mut patience), None);
+        let mut none = Duration::ZERO;
+        assert_eq!(file_time_soon(&file, &mut none), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

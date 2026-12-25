@@ -181,6 +181,8 @@ impl DriftApp {
             path,
             meta,
             clean_revision: clean.then_some(revision),
+            #[cfg(not(target_arch = "wasm32"))]
+            file_time: None,
         };
         // The tool preferences carry over to the next drawing: the editor of the drawing in
         // front holds the app's copy. Nothing else of that drawing does: its ids name other
@@ -505,12 +507,15 @@ impl DriftApp {
                     }
                     let found = !claimed.restored.is_empty();
                     let mut restored: Vec<String> = Vec::new();
-                    let mut saved_since: Vec<String> = Vec::new();
+                    // What is said of those that don't come back just as they were kept, and
+                    // whether that is a warning.
+                    let mut notes: Vec<String> = Vec::new();
+                    let mut warn = false;
+                    let mut patience = app::session::PATIENCE;
                     for (slot, kept) in claimed.restored {
-                        let file = kept.path.clone();
-                        let kept = self.beside_its_file(kept);
-                        let beside_file = file.filter(|_| kept.path.is_none());
+                        let (kept, note) = self.beside_its_file(kept, &mut patience);
                         let name = kept.name.clone();
+                        let file_time = kept.file_time;
                         let path = kept.path.map(|p| p.to_string_lossy().into_owned());
                         // (The first takes the place of the blank drawing Drift starts
                         // with; the rest get tabs of their own.)
@@ -526,9 +531,12 @@ impl DriftApp {
                         match opened {
                             Ok(()) => {
                                 self.session_files.attach(self.drawing.id, slot);
+                                self.drawing.file.file_time = file_time;
                                 restored.push(name);
-                                saved_since
-                                    .extend(beside_file.map(|f| drift_platform::file_name(&f)));
+                                if let Some(note) = note {
+                                    warn |= note.warn;
+                                    notes.push(note.said);
+                                }
                             }
                             // Not kept as a file elsewhere: nothing is written over it.
                             Err(true) => self.session_files.hold(slot),
@@ -538,11 +546,11 @@ impl DriftApp {
                     if !restored.is_empty() {
                         self.show_drawing(claimed.front.min(restored.len() - 1));
                         // Said, so drawings taken over don't appear unexplained (unless a
-                        // note about the last run already says so).
-                        if self.unrestored.is_none()
-                            && !self.drawing.editor.out.has_message()
-                            && self.status_next.is_none()
-                        {
+                        // note about the last run already says so, or there is something else
+                        // to say and they are just as they were).
+                        let quiet =
+                            self.drawing.editor.out.has_message() || self.status_next.is_some();
+                        if self.unrestored.is_none() && !(quiet && notes.is_empty()) {
                             let mut said = match restored.as_slice() {
                                 [name] => format!("Restored {name} from your last session"),
                                 all => format!(
@@ -550,16 +558,19 @@ impl DriftApp {
                                     all.len()
                                 ),
                             };
-                            if !saved_since.is_empty() {
-                                let have = if saved_since.len() == 1 {
-                                    "has"
-                                } else {
-                                    "have"
-                                };
-                                let names = saved_since.join(", ");
-                                said += &format!(": {names} {have} been saved since");
+                            if !notes.is_empty() {
+                                said += &format!(": {}", notes.join("; "));
+                                // (With what opening them had to change, as in `show_opened`.)
+                                let info = self.drawing.editor.out.info.take();
+                                for more in info.into_iter().chain(self.status_next.take()) {
+                                    said += &format!(" · {more}");
+                                }
                             }
-                            self.status_next = Some(said);
+                            if warn {
+                                self.status_error_next = Some(said);
+                            } else {
+                                self.status_next = Some(said);
+                            }
                         }
                     }
                     // The list of what is open is there from the start.
@@ -1156,6 +1167,10 @@ impl DriftApp {
                         self.set_status(format!("{name} is already open"), false, now);
                         continue;
                     }
+                    // (Before it is made sense of, which can take a while: a file changed
+                    // meanwhile isn't the version read.)
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let file_time = path.as_deref().and_then(app::session::file_time);
                     let text = String::from_utf8_lossy(&contents);
                     let started = web_time::Instant::now();
                     match read_drawing(&text) {
@@ -1179,6 +1194,8 @@ impl DriftApp {
                                 name,
                                 path,
                                 meta,
+                                #[cfg(not(target_arch = "wasm32"))]
+                                file_time,
                                 status: (status, !dropped.is_empty()),
                             };
                             let (status, warn) = opened.status.clone();
@@ -1211,6 +1228,8 @@ impl DriftApp {
                     drawing.file.name = name.clone();
                     if path.is_some() {
                         drawing.file.path = path;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        drawing.note_file_time();
                     }
                     // What was written: edits made while Save As's picker was open stay
                     // unsaved.
@@ -1287,6 +1306,10 @@ impl DriftApp {
             self.remember(p.clone());
         }
         self.open_drawing(o.doc, o.name, o.path, o.meta, true);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.drawing.file.file_time = o.file_time;
+        }
         // What opening it had to change is said after what the file lost, not in its place.
         // (`status_next` is set where an old drawing takes Drift's rules.)
         let info = self.drawing.editor.out.info.take();

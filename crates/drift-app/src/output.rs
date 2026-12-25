@@ -2333,7 +2333,7 @@ pub(crate) fn paint_drawing_on(
         let line = |pts: Vec<Pos2>, corners: bool| {
             if dashes.len() >= 2 && dashes[0] > 1.0 {
                 let phase = it.pen.dash_offset * f64::from(px);
-                crate::overlay::dashed_from(p, &pts, stroke, dashes[0], dashes[1], phase);
+                crate::overlay::dashed_from(p, &pts, stroke, &dashes, phase);
             } else {
                 round(&pts, corners);
                 stroke_path(p, &pts, false, stroke);

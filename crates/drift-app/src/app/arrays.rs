@@ -500,6 +500,9 @@ impl DriftApp {
     /// The Inspector for an array picked by its copies. False when none is, or other things
     /// are picked with it.
     pub(crate) fn array_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.copies_inspector(ui) {
+            return true;
+        }
         let ed = &self.drawing.editor;
         let picked = ed.selected_arrays();
         let (Some(&id), 1) = (picked.first(), picked.len()) else {
@@ -519,7 +522,99 @@ impl DriftApp {
         app::panels::title(ui, Some(ToolKind::Array), &format!("Array {id}"), &detail);
         theme::section(ui, "Array");
         self.array_settings(ui, id);
+        theme::hint(
+            ui,
+            "Double-click a copy to pick it by itself: to leave it out, or to detach it",
+        );
         true
+    }
+
+    /// The Inspector for copies picked by themselves, in the open array.
+    fn copies_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+        let ed = &self.drawing.editor;
+        let Some((id, places)) = ed.picked_copies() else {
+            return false;
+        };
+        let Some(a) = ed.doc.array(id) else {
+            return false;
+        };
+        let of = |k: &u32| places.contains(k);
+        let curves = a.made.curves.keys().filter(|(k, _)| of(k)).count();
+        let blocks = a.made.blocks.keys().filter(|(k, _)| of(k)).count();
+        if ed.selection.len() != curves
+            || ed.selected_instances.len() != blocks
+            || ed.picks_annotations()
+        {
+            return false;
+        }
+        let several = places.len() > 1;
+        // (Counted as the array's Count is: the source is 1.)
+        let name = match places.first() {
+            Some(k) if !several => format!("Copy {} of {}", k + 1, id),
+            _ => format!("{} copies of {id}", places.len()),
+        };
+        let detail = "Shift adds another · Esc: whole array";
+        app::panels::title(ui, Some(ToolKind::Array), &name, detail);
+        ui.add_space(8.0);
+        let ed = &mut self.drawing.editor;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Leave out")
+                .on_hover_text("Leave the place empty (Delete). Click its mark to put it back")
+                .clicked()
+                && let Err(e) = ed.leave_out(id, &places)
+            {
+                ed.out.notice = Some(e.to_string());
+            }
+            let (detach, tip) = if several {
+                (
+                    "Detach copies",
+                    "Plain geometry that no longer follows the source",
+                )
+            } else {
+                (
+                    "Detach copy",
+                    "Plain geometry, to edit by itself: it no longer follows the source",
+                )
+            };
+            if ui.button(detach).on_hover_text(tip).clicked() {
+                ed.detach_copies(id, &places);
+            }
+            if ui.button("Whole array").clicked() {
+                ed.close_open_array();
+            }
+        });
+        true
+    }
+
+    /// The places of array `id` left empty, and Put back.
+    fn empty_places_row(&mut self, ui: &mut egui::Ui, id: ArrayId) {
+        let ed = &mut self.drawing.editor;
+        let Some(a) = ed.doc.array(id) else {
+            return;
+        };
+        let empty: std::collections::BTreeSet<u32> =
+            ed.empty_places(a).into_iter().map(|(k, _)| k).collect();
+        if empty.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let n = empty.len();
+            ui.label(if n == 1 {
+                "1 copy left out".to_owned()
+            } else {
+                format!("{n} copies left out")
+            });
+            if ui
+                .button("Put back")
+                .on_hover_text("Every one. For one alone, click its mark on the canvas")
+                .clicked()
+                && let Err(e) = ed.put_copies_back(id, &empty)
+            {
+                ed.out.notice = Some(e.to_string());
+            }
+        });
     }
 
     /// An array's settings: its fields, each changing it as one undo step, and its buttons.
@@ -571,6 +666,7 @@ impl DriftApp {
             };
             self.arrays.editing.insert(id, typing);
         }
+        self.empty_places_row(ui, id);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -635,6 +731,7 @@ impl DriftApp {
         if self.tool.kind() != ToolKind::Select {
             return;
         }
+        self.paint_empty_places(painter, map, colors);
         let Some((_, handles)) = self.drawing.editor.array_handles() else {
             return;
         };
@@ -662,6 +759,35 @@ impl DriftApp {
                     painter.line_segment([c - y, c + y], stroke);
                 }
             }
+        }
+    }
+
+    /// A plus where each place left empty is: a click there puts the copy back.
+    fn paint_empty_places(
+        &self,
+        painter: &egui::Painter,
+        map: &crate::overlay::ScreenMap,
+        colors: &crate::overlay::OverlayColors,
+    ) {
+        let ed = &self.drawing.editor;
+        let Some((_, places)) = ed.marked_places() else {
+            return;
+        };
+        let lit = (self.drawing.view.pointer)
+            .and_then(|p| ed.marked_place_at(p.raw, p.tolerance))
+            .map(|(_, k)| k);
+        for (k, at) in places {
+            let c = map.to_screen(at);
+            let (r, width) = if lit == Some(k) {
+                (8.0, 2.0)
+            } else {
+                (6.5, 1.25)
+            };
+            let stroke = egui::Stroke::new(width, colors.window);
+            painter.circle_stroke(c, r, stroke);
+            let (x, y) = (egui::vec2(r * 0.5, 0.0), egui::vec2(0.0, r * 0.5));
+            painter.line_segment([c - x, c + x], stroke);
+            painter.line_segment([c - y, c + y], stroke);
         }
     }
 

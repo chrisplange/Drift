@@ -347,6 +347,9 @@ pub struct Editor {
     pub pick_cycle: crate::pick_cycle::PickCycle,
     /// The group being edited (its members pick one by one).
     pub open_group: Option<drift_core::GroupId>,
+    /// The array open for its copies to be picked one by one (see
+    /// [`open_array`](Self::open_array)).
+    pub(crate) open_array: Option<drift_core::ArrayId>,
     /// Picked and hovered copies of blocks.
     pub selected_instances: BTreeSet<drift_core::InstanceId>,
     /// The array being set out on the canvas, while the Array tool is in hand (#874).

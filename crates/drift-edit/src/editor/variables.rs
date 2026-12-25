@@ -196,6 +196,9 @@ impl Editor {
             let _ = self.apply_parameters();
             self.solve_commit();
         }
+        // (What follows moves with the slider, not when it is let go.)
+        self.follow_offsets();
+        self.follow_arrays();
         self.index.update(&self.doc);
         self.evaluation = params::evaluate(&self.doc);
         ok

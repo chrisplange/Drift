@@ -9,11 +9,11 @@ use crate::arrays::CanvasSet;
 use crate::editor::Editor;
 use crate::tools::{Input, Tool, ToolKey, ToolKind};
 
-fn v(x: f64, y: f64) -> DVec2 {
+pub(crate) fn v(x: f64, y: f64) -> DVec2 {
     DVec2::new(x, y)
 }
 
-fn square(ed: &mut Editor) -> Vec<EntityId> {
+pub(crate) fn square(ed: &mut Editor) -> Vec<EntityId> {
     ed.doc.begin();
     let ps = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)].map(|p| ed.doc.add_point(p));
     let ids = (0..4)
@@ -23,7 +23,7 @@ fn square(ed: &mut Editor) -> Vec<EntityId> {
     ids
 }
 
-fn row(count: f64, spacing: f64) -> ArrayLayout {
+pub(crate) fn row(count: f64, spacing: f64) -> ArrayLayout {
     ArrayLayout::Linear {
         direction: 0.0.into(),
         sizing: Sizing::Spacing {
@@ -38,7 +38,7 @@ fn row_of_one() -> ArrayLayout {
     row(1.0, 20.0)
 }
 
-fn ring(count: f64, x: f64, y: f64) -> ArrayLayout {
+pub(crate) fn ring(count: f64, x: f64, y: f64) -> ArrayLayout {
     ArrayLayout::Circular {
         center: [x.into(), y.into()],
         count: count.into(),
@@ -46,13 +46,13 @@ fn ring(count: f64, x: f64, y: f64) -> ArrayLayout {
     }
 }
 
-fn array(ed: &mut Editor, ids: &[EntityId], layout: ArrayLayout) -> ArrayId {
+pub(crate) fn array(ed: &mut Editor, ids: &[EntityId], layout: ArrayLayout) -> ArrayId {
     let draft = ed.array_draft(ids, &[], layout, ArrayBase::default());
     ed.make_array(draft).expect("an array")
 }
 
 /// Where the copies of the source's first curve start, in order.
-fn starts(ed: &Editor, id: ArrayId) -> Vec<DVec2> {
+pub(crate) fn starts(ed: &Editor, id: ArrayId) -> Vec<DVec2> {
     let a = ed.doc.array(id).expect("the array");
     a.made
         .curves
@@ -65,17 +65,17 @@ fn starts(ed: &Editor, id: ArrayId) -> Vec<DVec2> {
         .collect()
 }
 
-fn lines(ed: &Editor) -> usize {
+pub(crate) fn lines(ed: &Editor) -> usize {
     let line = |e: &drift_core::Entity| matches!(e.kind, EntityKind::Line { .. });
     ed.doc.iter().filter(|(_, e)| line(e)).count()
 }
 
-fn near(a: &[DVec2], b: &[DVec2]) -> bool {
+pub(crate) fn near(a: &[DVec2], b: &[DVec2]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.distance(*q) < 1e-6)
 }
 
 /// Undoing takes back exactly `edit`, and redoing gives it again.
-fn one_step(ed: &mut Editor, edit: impl FnOnce(&mut Editor)) {
+pub(crate) fn one_step(ed: &mut Editor, edit: impl FnOnce(&mut Editor)) {
     let (before, depth) = (ed.doc.clone(), ed.history.undo_depth());
     edit(ed);
     assert_eq!(ed.history.undo_depth(), depth + 1, "one undo step");
@@ -349,17 +349,22 @@ fn saved_and_opened_it_still_follows() {
 }
 
 /// A pointer at `at`, on no snap.
-fn pointer(at: DVec2) -> crate::editor::Pointer {
+pub(crate) fn pointer(at: DVec2) -> crate::editor::Pointer {
     crate::editor::Pointer::new(at, 0.5)
 }
 
 /// The Array tool on array `id`.
-fn on_canvas(ed: &mut Editor, id: ArrayId, set: CanvasSet, dragged: bool) -> Box<dyn Tool> {
+pub(crate) fn on_canvas(
+    ed: &mut Editor,
+    id: ArrayId,
+    set: CanvasSet,
+    dragged: bool,
+) -> Box<dyn Tool> {
     ed.array_to_canvas(id, set, dragged);
     ToolKind::Array.create()
 }
 
-fn spacing(ed: &Editor, id: ArrayId) -> f64 {
+pub(crate) fn spacing(ed: &Editor, id: ArrayId) -> f64 {
     match &ed.doc.array(id).unwrap().layout {
         ArrayLayout::Linear {
             sizing: Sizing::Spacing { spacing, .. },
@@ -498,7 +503,7 @@ fn turn_by(ed: &mut Editor, pivot: DVec2, degrees: f64) {
     tool.commit_typed(&at, ed);
 }
 
-fn hole(ed: &mut Editor, at: DVec2) -> (EntityId, EntityId) {
+pub(crate) fn hole(ed: &mut Editor, at: DVec2) -> (EntityId, EntityId) {
     ed.doc.begin();
     let c = ed.doc.add_point(at);
     let hole = ed.doc.add_circle(c, 2.0).unwrap();
@@ -506,7 +511,7 @@ fn hole(ed: &mut Editor, at: DVec2) -> (EntityId, EntityId) {
     (hole, c)
 }
 
-fn ring_center(ed: &Editor, id: ArrayId) -> DVec2 {
+pub(crate) fn ring_center(ed: &Editor, id: ArrayId) -> DVec2 {
     match &ed.doc.array(id).unwrap().layout {
         ArrayLayout::Circular { center, .. } => v(center[0].value, center[1].value),
         ArrayLayout::Linear { .. } => panic!("a row"),
@@ -514,7 +519,7 @@ fn ring_center(ed: &Editor, id: ArrayId) -> DVec2 {
 }
 
 /// Making the arrays again would change nothing.
-fn up_to_date(ed: &Editor) -> bool {
+pub(crate) fn up_to_date(ed: &Editor) -> bool {
     let mut doc = ed.doc.clone();
     drift_geom::arrays::regenerate(&mut doc) == Default::default() && doc == ed.doc
 }

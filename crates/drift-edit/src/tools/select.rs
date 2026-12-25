@@ -5,6 +5,7 @@ use super::picking::{
     Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, target_at,
 };
 use super::*;
+use crate::array_copies::CopyPart;
 use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
 use crate::picks::{BoxMode, toggle_each};
@@ -1390,7 +1391,8 @@ impl Tool for SelectTool {
                 true
             }
             Some(SelectDrag::Box { .. } | SelectDrag::Lasso { .. }) => true,
-            // Esc first leaves an open group.
+            // Esc first leaves an open array, then an open group.
+            None if ed.close_open_array() => true,
             None if ed.open_group.is_some() => {
                 ed.close_open_group();
                 ed.expand_groups();
@@ -2237,6 +2239,15 @@ fn pick_shape(ed: &mut Editor, fill: drift_core::FillId, outline: Vec<EntityId>)
 
 /// A click with no move under way.
 fn click(ed: &mut Editor, p: &Pointer, mods: Modifiers) {
+    // The mark of an array's empty place: its copy is put back.
+    if is_plain(mods)
+        && let Some((id, place)) = ed.marked_place_at(p.raw, p.tolerance)
+    {
+        if let Err(e) = ed.put_copies_back(id, &[place].into()) {
+            ed.out.notice = Some(e.to_string());
+        }
+        return;
+    }
     // A plain click picks afresh: the active element is the one it picks, if any.
     let plain = is_plain(mods);
     if plain {
@@ -2511,15 +2522,9 @@ fn area_pick(
         any |= !copies.is_empty();
         if toggle {
             // (An array goes whole: its curves, and its block copies.)
-            let arrays: BTreeSet<_> = (found.iter().filter_map(|c| ed.array_of(*c)))
-                .chain(copies.iter().filter_map(|i| ed.array_of_copy(*i)))
-                .collect();
-            for a in arrays.iter().filter_map(|id| ed.doc.array(*id)) {
-                copies.extend(a.made.blocks.values());
-                found.extend(a.made.curves.values());
-            }
-            found.sort_unstable();
-            found.dedup();
+            let mut curves = found.iter().copied().collect();
+            ed.widen_to_copies(&mut curves, &mut copies);
+            found = curves.into_iter().collect();
             toggle_each(&mut ed.selected_instances, copies);
         } else {
             ed.selected_instances.extend(copies);
@@ -2750,17 +2755,28 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
     if plain {
         ed.selected_texts.clear();
     }
+    // An array's copy, by a curve, its fill (but for Alt, below) or its block copy: the
+    // array, or in the open one the copy.
+    let part = match target {
+        Some(Pick::Geometry(Target::Entity(id))) => Some(CopyPart::Entity(id)),
+        Some(Pick::Copy(i)) => Some(CopyPart::Block(i)),
+        Some(Pick::Fill(f)) if !mods.alt => Some(CopyPart::Fill(f)),
+        _ => None,
+    };
+    if let Some(part) = part
+        && ed.click_copy(part, mods.shift, mods.command)
+    {
+        return;
+    }
+    if plain {
+        ed.open_array = None;
+    }
     // A copy of a block (on its curves, or inside it).
     // (Only outside a group or block open for editing: inside one, nothing
     // outside it is hit, and only Esc or Finish editing leaves it.)
     if let Some(c) = target.and_then(Pick::copy) {
         if click_one(&mut ed.selected_instances, c, mods) {
             clear_for_copy_click(ed);
-        }
-        // (An array's copy is picked, or let go, with the rest of them.)
-        match ed.array_of_copy(c) {
-            Some(a) if !ed.selected_instances.contains(&c) => ed.unpick_array(a),
-            _ => ed.expand_arrays(),
         }
         return;
     }
@@ -2962,14 +2978,31 @@ fn double_click_wall(ed: &mut Editor, hit: BuildHit) {
 
 /// A double-click: into a group or block, or typing into text.
 fn double_click(ed: &mut Editor, p: &Pointer) {
-    match target_at(ed, p, Purpose::DoubleClick) {
+    let target = target_at(ed, p, Purpose::DoubleClick);
+    // A copy of an array: into the array, with that copy picked. (Once in, as anything is.)
+    let part = match target {
+        Some(Pick::Geometry(Target::Entity(id))) => Some(CopyPart::Entity(id)),
+        Some(Pick::Copy(i)) => Some(CopyPart::Block(i)),
+        Some(Pick::Fill(f)) => Some(CopyPart::Fill(f)),
+        _ => None,
+    };
+    if let Some((id, place)) = part.and_then(|part| ed.array_place(part))
+        && ed.open_array() != Some(id)
+    {
+        ed.open_array_at(id, place);
+        return;
+    }
+    match target {
         // Sketch text: type into it where it stands.
         Some(Pick::Text(t)) => {
             ed.selected_texts = [t].into();
             ed.editing_text = Some(t);
             ed.text_caret_at = Some(p.raw);
         }
-        Some(Pick::Copy(c)) => ed.edit_block(c),
+        Some(Pick::Copy(c)) => {
+            ed.open_array = None;
+            ed.edit_block(c);
+        }
         // A wall, by any part but its centreline's points: all its segments.
         Some(Pick::Geometry(Target::Entity(id)))
             if let Some(hit @ BuildHit::Wall { .. }) = ed.build_at(id)

@@ -13,6 +13,7 @@ use drift_core::tolerance;
 use drift_core::{Bounds, Constraint, DVec2, EntityId, EntityKind};
 use drift_solver::Param;
 
+use crate::arrays::ArrayMotion;
 use crate::editor::Editor;
 
 /// The smallest a scale may shrink to along an axis (no flipping through zero).
@@ -319,6 +320,7 @@ impl Editor {
         dimensions: bool,
     ) -> bool {
         let to = |p: DVec2| anchor + (p - anchor) * scale;
+        let arrays = self.arrays_moving(ids, &[]);
         // The box of what scales: the curves, and standalone points scaled with them (not
         // a curve's own points, such as an arc's centre).
         let own = self.doc.defining_points(ids.iter().copied());
@@ -418,6 +420,16 @@ impl Editor {
         }
         let ok = !self.new_conflicts(&report);
         self.index.update_moved(&self.doc, scope.iter().copied());
+        if ok {
+            self.place_arrays(
+                &arrays,
+                ArrayMotion::Scale {
+                    anchor,
+                    scale,
+                    dimensions,
+                },
+            );
+        }
         self.follow_arrays_live();
         ok
     }

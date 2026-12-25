@@ -68,6 +68,23 @@ impl DriftApp {
         {
             Self::frame(painter, rect, accent, false, &tag);
         }
+        // (An array open for its copies to be picked one by one.)
+        if let Some(id) = ed.open_array()
+            && let Some(a) = ed.doc.array(id)
+        {
+            let boxes = (a.made.curves.values().filter_map(|c| ed.doc.shape(*c)))
+                .map(|s| s.bounds())
+                .chain((a.made.blocks.values()).map(|i| ed.instance_bounds(*i)));
+            let all = boxes.reduce(|a, b| drift_core::Bounds {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            });
+            if let Some(b) = all {
+                let rect = egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max));
+                let tag = format!("Array {id} · Esc to finish");
+                Self::frame(painter, rect.expand(8.0), accent, false, &tag);
+            }
+        }
         let mut shown = std::collections::BTreeSet::new();
         for id in &ed.selection {
             if let Some(g) = ed.doc.group_of(*id)

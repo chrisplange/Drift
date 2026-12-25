@@ -27,8 +27,9 @@ pub struct ArrayTool {
 
 impl ArrayTool {
     /// Where the pointer puts the base: a snap, or the pointer, stuck to an eighth of a turn
-    /// from the base when it is near one.
-    fn target(p: &Pointer, base: Option<DVec2>, center: bool) -> DVec2 {
+    /// from the base, or to the way the row goes already (`own`, in degrees), when it is near
+    /// one.
+    fn target(p: &Pointer, base: Option<DVec2>, own: Option<f64>, center: bool) -> DVec2 {
         if let Some(s) = p.exact_snap() {
             return s.at;
         }
@@ -38,10 +39,17 @@ impl ArrayTool {
         };
         let way = at - base;
         let degrees = way.to_angle().to_degrees();
-        let near = (degrees / 45.0).round() * 45.0;
-        if (degrees - near).abs() > STICK {
+        let off = |to: f64| {
+            let d = (degrees - to).rem_euclid(360.0);
+            d.min(360.0 - d)
+        };
+        let eighth = (degrees / 45.0).round() * 45.0;
+        let near = (own.into_iter().chain([eighth]))
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+            .filter(|to| off(*to) <= STICK);
+        let Some(near) = near else {
             return at;
-        }
+        };
         let along = drift_core::blocks::exact_rotor(near).normalize_or_zero();
         base + along * way.dot(along)
     }
@@ -60,7 +68,11 @@ impl ArrayTool {
         if self.picking_base {
             self.to = None;
         } else {
-            let to = Self::target(p, self.from, on.set == CanvasSet::Center);
+            let own = match &on.array.layout {
+                ArrayLayout::Linear { direction, .. } if on.id.is_some() => Some(direction.value),
+                _ => None,
+            };
+            let to = Self::target(p, self.from, own, on.set == CanvasSet::Center);
             on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
             self.to = Some(to);
             self.readout = readout(ed, &on, p);

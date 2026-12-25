@@ -608,3 +608,60 @@ fn smoke_apply_ends_setting_on_the_canvas() {
     assert_eq!(lines(&h), 12);
     assert_eq!(h.state().drawing.editor.doc.arrays().count(), 1);
 }
+
+/// #874: a double-click on a copy picks it by itself; the Inspector leaves it out, its mark
+/// puts it back, and Detach copy makes it plain, the others still following.
+#[test]
+fn smoke_one_copy_of_an_array_is_left_out_and_detached() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-20.0, -40.0), DVec2::new(160.0, 60.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let id = {
+        let ed = &mut h.state_mut().drawing.editor;
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: drift_core::Sizing::Spacing {
+                count: 5.0.into(),
+                spacing: 30.0.into(),
+            },
+            clear: false,
+        };
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        ed.make_array(draft).unwrap()
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let on_third = screen(&h, DVec2::new(62.0, 0.0));
+    double_click(&mut h, on_third);
+    h.run();
+    assert_eq!(h.state().drawing.editor.open_array(), Some(id));
+    assert!(h.query_by_label("Copy 3 of A1").is_some() || id.0 != 1);
+    save_png("drift_ui_array_copy.png", &mut h);
+    h.get_by_label("Leave out").click();
+    h.run();
+    h.run();
+    assert_eq!(lines(&h), 16, "{}", status(&h));
+    // Esc, then the array picked: its empty place is marked, and can be filled.
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert_eq!(h.state().drawing.editor.open_array(), None);
+    assert!(h.query_by_label("1 copy left out").is_some());
+    save_png("drift_ui_array_left_out.png", &mut h);
+    click_world(&mut h, DVec2::new(65.0, 5.0));
+    h.run();
+    assert_eq!(lines(&h), 20);
+    double_click(&mut h, on_third);
+    h.run();
+    h.get_by_label("Detach copy").click();
+    h.run();
+    h.run();
+    assert_eq!(lines(&h), 20);
+    let ed = &h.state().drawing.editor;
+    let made = &ed.doc.array(id).unwrap().made;
+    assert_eq!(made.curves.len(), 12);
+    assert_eq!(ed.selection.len(), 4);
+    assert!(ed.selection.iter().all(|c| ed.array_of(*c).is_none()));
+}

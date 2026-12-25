@@ -107,7 +107,8 @@ pub(crate) fn not_saved_non_finite(id: drift_core::EntityId) -> String {
     )
 }
 
-/// Files the system asked to open (macOS Finder), waiting for the next frame.
+/// Files the system asked to open (from Finder, or handed over by another Drift on Windows),
+/// waiting until one can be taken.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) static OPEN_QUEUE: std::sync::Mutex<Vec<FilePath>> = std::sync::Mutex::new(Vec::new());
 
@@ -643,8 +644,69 @@ impl DriftApp {
     /// Files the system asked Drift to open while it runs (see [`crate::queue_open`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_queued(&mut self) {
-        let queued = std::mem::take(&mut *OPEN_QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
-        self.open_requested(queued);
+        self.open_waiting(self.open_queue);
+        // (Nothing need draw a frame when what a file waits for ends: look again soon.)
+        if self.waiting_file.is_some()
+            && let Some(ctx) = WAKE.get()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Open the files in `queue`, one at a time, for as long as one can be taken: the rest
+    /// wait there, and the status line says so. (On Windows not for long: see [`crate::hand_off`].)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_waiting(&mut self, queue: &std::sync::Mutex<Vec<FilePath>>) {
+        let mut took = false;
+        loop {
+            let may = self.may_take_file();
+            // (What a picker just closed was answered comes first: it may raise a question.)
+            if may && !took && self.files.has_events() {
+                return;
+            }
+            let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(next) = waiting.first().cloned() else {
+                // (Windows: it waited too long, and the Drift started for it opens it.)
+                if let Some(gone) = self.waiting_file.take()
+                    && !took
+                {
+                    self.status_next = Some(format!(
+                        "{} opens in a window of its own",
+                        drift_platform::file_name(&gone)
+                    ));
+                }
+                return;
+            };
+            if !may {
+                drop(waiting);
+                if self.waiting_file.as_ref() != Some(&next) {
+                    self.status_next = Some(format!(
+                        "{} opens once this is done",
+                        drift_platform::file_name(&next)
+                    ));
+                    self.waiting_file = Some(next);
+                }
+                return;
+            }
+            waiting.remove(0);
+            took = true;
+            drop(waiting);
+            self.open_requested(vec![next]);
+        }
+    }
+
+    /// Whether a file the system asks for can be opened now. Not under a question, which is
+    /// about the drawing in front (another one coming to the front would be answered for it),
+    /// or a window that acts on that drawing, nor while a file is being picked or read for something, or saved before closing; and
+    /// not in a window that is closing, which would take it along.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn may_take_file(&self) -> bool {
+        !self.quit_confirmed
+            && !self.modal_open()
+            && !self.window_on_front_open()
+            && self.after_save.is_none()
+            && self.picking.is_none()
+            && self.import_as.is_none()
     }
 
     /// The drawing in front is a new one nothing has been done to yet: the next drawing
@@ -672,10 +734,14 @@ impl DriftApp {
     }
 
     /// Open files the system asked for, each in a tab of its own (one that is open already
-    /// comes to the front instead).
+    /// comes to the front instead). One left with unsaved changes by a window that has gone
+    /// opens with them, as it does in a window started for it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_requested(&mut self, paths: Vec<FilePath>) {
         for path in paths {
+            if self.tab_with_file(&path).is_none() && self.open_left_of(&path) {
+                continue;
+            }
             self.open_file(path);
         }
     }

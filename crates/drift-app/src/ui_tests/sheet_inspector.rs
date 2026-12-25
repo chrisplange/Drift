@@ -19,7 +19,8 @@ const V: fn(f64, f64) -> DVec2 = DVec2::new;
 fn picked_on_sheet(
     add: impl FnOnce(&mut Plan) -> Vec<SheetAnnotationId>,
 ) -> Option<(Harness<'static, DriftApp>, Plan, Vec<SheetAnnotationId>)> {
-    let mut h = harness()?;
+    // (Tall enough for the Inspector's last rows in any computer's font.)
+    let mut h = harness_sized(1280.0, crate::ui_tests::sheet_annotations::TALL)?;
     let mut p = plan();
     let ids = add(&mut p);
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());

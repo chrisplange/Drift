@@ -1,7 +1,8 @@
 //! Several drawings open at once, as tabs (#766). One is in front: `DriftApp::drawing`, which
 //! every tool, panel and command works on. The others wait in `DriftApp::parked`, whole (their
 //! undo history, picks, camera and caches), in the order of their tabs. Bringing one to the
-//! front swaps it with the one that was there.
+//! front swaps it with the one that was there. A big one left behind for a minute lets go of
+//! its big caches ([`Drawing::rest`]) and makes them again when it comes back.
 
 use crate::*;
 
@@ -15,12 +16,35 @@ const CLOSE: f32 = 18.0;
 /// The room the dot for unsaved changes takes before a tab's name.
 const DOT: f32 = 12.0;
 
+/// How long a drawing is behind before it lets go of its big caches, in seconds, and
+/// how many entities it takes for that to be worth it: about 1 kB each. (In tests a few do.)
+pub(crate) const REST_AFTER: f64 = 60.0;
+const RESTS_FROM: usize = if cfg!(test) { 4 } else { 10_000 };
+
 /// A tab as the strip draws it.
 struct Tab {
     id: u64,
     name: String,
     dirty: bool,
     path: Option<String>,
+}
+
+impl Drawing {
+    /// Let go of what is big and quickly made again, while it waits in a tab behind: on a
+    /// drawing of 70,000 curves, over half of what it holds. The drawing itself, its undo
+    /// history, picks and camera stay.
+    fn rest(&mut self) {
+        if !self.editor.rest() {
+            return;
+        }
+        self.rested = true;
+        self.sketch_items = Default::default();
+        self.fill_meshes = Default::default();
+        self.glyph_cache = Default::default();
+        self.preview_cache = None;
+        self.trace_cache = None;
+        self.finished_preview = None;
+    }
 }
 
 impl DriftApp {
@@ -96,6 +120,30 @@ impl DriftApp {
     pub(crate) fn enter_drawing(&mut self, was: &Drawing) {
         self.drawing.editor.prefs = was.editor.prefs.clone();
         self.drawing.view.canvas_rect = was.view.canvas_rect;
+        self.drawing.behind_since = None;
+        if std::mem::take(&mut self.drawing.rested) {
+            self.drawing.editor.wake();
+        }
+    }
+
+    /// Once a frame: big drawings that have been behind for [`REST_AFTER`] let go of their
+    /// big caches. Until then a switch back finds everything as it was, so going to
+    /// and fro between two drawings costs nothing. Returns how long until the next is due.
+    pub(crate) fn rest_drawings_behind(&mut self, now: f64) -> Option<f64> {
+        let mut next: Option<f64> = None;
+        for drawing in &mut self.parked {
+            let since = *drawing.behind_since.get_or_insert(now);
+            if drawing.rested || drawing.editor.doc.len() < RESTS_FROM {
+                continue;
+            }
+            let left = since + REST_AFTER - now;
+            if left <= 0.0 {
+                drawing.rest();
+            } else {
+                next = Some(next.map_or(left, |n| n.min(left)));
+            }
+        }
+        next
     }
 
     /// Bring the drawing at `index` among the tabs to the front.

@@ -123,7 +123,7 @@ impl ItemsCache {
         hidden.extend(ed.preview_hidden.iter().copied());
         #[cfg(debug_assertions)]
         assert_eq!(
-            &hidden,
+            hidden,
             ed.item_look(status_colors, dark, true).hidden(),
             "the lists' hidden set is the look's"
         );
@@ -396,9 +396,8 @@ impl ItemsCache {
             k.filter(|k| *k < groups).unwrap_or(top)
         };
         let mut layer_of = None;
-        let entities = ed.in_draw_order();
-        self.slots.reserve(entities.len());
-        for (order, (id, entity)) in entities.into_iter().enumerate() {
+        self.slots.reserve(ed.doc.len());
+        for (order, (id, entity)) in ed.in_draw_order().enumerate() {
             // A place for its item whether or not it shows at rest (an end point shows
             // when its curve is hovered), blank where it doesn't.
             let Some(t) = ed.entity_item_any_ends(rest, id, entity, &mut layer_of) else {

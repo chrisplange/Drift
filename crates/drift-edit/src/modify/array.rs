@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use drift_core::{Constraint, ConstraintId, DVec2, EntityId, EntityKind, Shape, tolerance};
+use drift_core::{
+    Constraint, ConstraintId, DVec2, EntityId, EntityKind, Shape, Step, Steps, tolerance,
+};
 
 use super::invalid;
 use crate::editor::{EditError, Editor};
@@ -259,20 +261,44 @@ impl Editor {
         )
     }
 
-    /// The copies [`Self::array_by`] would make, drawn as previews and changing nothing: the
+    /// Plain copies set out by `steps`, which follow nothing after, in one undo step.
+    pub fn array_plain(
+        &mut self,
+        ids: &[EntityId],
+        instances: &[drift_core::InstanceId],
+        riders: &crate::picks::Riders,
+        steps: &Steps,
+    ) -> Result<Arrayed, EditError> {
+        let s = *steps;
+        let linear = matches!(s.step, Step::Move(_));
+        self.array(
+            ids,
+            instances,
+            riders,
+            s.count.saturating_sub(1) as usize,
+            |k, p| s.point(k as u32, p),
+            |k| s.placement(k as u32).angle,
+            linear,
+            if linear {
+                "Linear array"
+            } else {
+                "Circular array"
+            },
+        )
+    }
+
+    /// The copies an array set out by `steps` would make, drawn as previews and changing nothing: the
     /// curves, the block copies' curves, the texts' outlines and a mark where each note's
-    /// label lands. Empty when the request can't be made. (Capped at
+    /// label lands, but for the places in `skip`. (Capped at
     /// [`ARRAY_PREVIEW_MAX`] items, so a huge array can't stall the canvas.)
     pub fn array_preview(
         &self,
         ids: &[EntityId],
         instances: &[drift_core::InstanceId],
         riders: &crate::picks::Riders,
-        request: &ArrayRequest,
+        steps: &Steps,
+        skip: &BTreeSet<u32>,
     ) -> Vec<drift_core::SketchItem> {
-        if request.check().is_err() {
-            return Vec::new();
-        }
         let mut shapes: Vec<Shape> = ids
             .iter()
             .filter(|id| self.doc.get(**id).is_some_and(|e| !e.kind.is_point()))
@@ -290,8 +316,8 @@ impl Editor {
         let preview =
             |s: Shape| drift_core::SketchItem::new(s).with_emphasis(drift_core::Emphasis::Preview);
         let mut out = Vec::new();
-        for k in 1..=request.copies() {
-            let place = request.placement(k);
+        for k in (1..steps.count).filter(|k| !skip.contains(k)) {
+            let place = steps.placement(k);
             out.extend(shapes.iter().map(|s| preview(place.shape(s))));
             out.extend(
                 labels
@@ -342,6 +368,22 @@ impl ArrayRequest {
         Ok(())
     }
 
+    /// The places and the step between them, if it can be made.
+    pub fn steps(&self) -> Option<Steps> {
+        self.check().ok()?;
+        let step = match *self {
+            ArrayRequest::Linear { step, .. } => Step::Move(step),
+            ArrayRequest::Circular { center, .. } => Step::Turn {
+                center,
+                degrees: self.step_degrees(),
+            },
+        };
+        Some(Steps {
+            count: u32::try_from(self.copies() + 1).ok()?,
+            step,
+        })
+    }
+
     /// The copies made, besides the original.
     pub fn copies(&self) -> usize {
         match *self {
@@ -389,13 +431,5 @@ impl ArrayRequest {
                 center + drift_core::blocks::exact_rotor(self.turn(k)).rotate(p - center)
             }
         }
-    }
-
-    /// [`Self::point`] as a placement, to move whole shapes for the preview.
-    pub fn placement(&self, k: usize) -> drift_core::blocks::Placement {
-        let mut place = drift_core::blocks::Placement::IDENTITY;
-        place.angle = self.turn(k);
-        place.at = self.point(k, DVec2::ZERO);
-        place
     }
 }

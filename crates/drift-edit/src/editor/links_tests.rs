@@ -1116,6 +1116,31 @@ fn a_locked_neighbour_on_a_guide_stops_nothing() {
     }
 }
 
+/// An array of what is drawn on guides follows it, though it moves after the arrays were made.
+#[test]
+fn an_array_of_a_target_follows_with_its_view() {
+    use drift_core::{ArrayBase, ArrayLayout, Sizing};
+    let mut s = span();
+    let layout = ArrayLayout::Linear {
+        direction: 90.0.into(),
+        sizing: Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: 100.0.into(),
+        },
+        clear: false,
+    };
+    let draft =
+        s.ed.array_draft(&s.sill[..1], &[], layout, ArrayBase::default());
+    let id = s.ed.make_array(draft).unwrap();
+    let end = s.ed.doc.array(id).unwrap().made.points[&(2, s.sill[2])];
+    let p = s.plan[2];
+    step(&mut s.ed, |ed| {
+        assert!(ed.move_point_to(p, v(1800.0, 300.0)));
+    });
+    assert!(near(x(&s.ed, s.sill[2]), 1800.0));
+    assert!(near(x(&s.ed, end), 1800.0));
+}
+
 /// A source joined to its own offset is no tie: no guide is in it.
 #[test]
 fn a_source_joined_to_its_own_offset_is_no_tie() {

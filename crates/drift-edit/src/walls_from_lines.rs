@@ -114,7 +114,13 @@ impl Editor {
         let locked = self.doc.locked_entities();
         let mut input = Vec::new();
         let mut lines = Vec::new();
+        let mut arrayed = None;
         for &id in picked {
+            // (What an array copies, or made, isn't used up.)
+            if let Some(why) = self.array_in_the_way([id]) {
+                arrayed = Some(why);
+                continue;
+            }
             if owners.as_ref().is_some_and(|o| o.get(id).is_some()) || locked.contains(&id) {
                 continue;
             }
@@ -145,7 +151,9 @@ impl Editor {
             });
         }
         if lines.iter().all(|l| l.guide) {
-            return Err("Pick the plan's wall lines first (drag a box round them)".into());
+            return Err(arrayed
+                .unwrap_or("Pick the plan's wall lines first (drag a box round them)")
+                .into());
         }
         let metric = self.doc.units().length.is_metric();
         // The drawing's presets (the Wall tool's list).
@@ -162,6 +170,7 @@ impl Editor {
         let found = find(&lines, &settings);
         if found.walls.is_empty() {
             return Err(match found.skipped.first() {
+                _ if arrayed.is_some() => arrayed.unwrap_or_default().into(),
                 Some(s) => format!("No walls found: {}", s.why.text()),
                 None => {
                     "No walls found: pick pairs of parallel lines a wall's thickness apart".into()

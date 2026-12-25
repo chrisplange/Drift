@@ -359,13 +359,15 @@ impl Editor {
                 }
                 // Numeric hits (ellipses, curves) are a little looser than exact ones.
                 let near = tol.max(AT_OWN_END * (1.0 + hit.at.length()));
-                let point = self.doc.get(other).and_then(|e| {
-                    e.kind
-                        .ends()
-                        .into_iter()
-                        .flatten()
-                        .find(|p| self.doc.point(*p).is_ok_and(|q| q.distance(hit.at) <= near))
-                });
+                let point =
+                    self.doc
+                        .get(other)
+                        .filter(|_| !self.only_follows(other))
+                        .and_then(|e| {
+                            e.kind.ends().into_iter().flatten().find(|p| {
+                                self.doc.point(*p).is_ok_and(|q| q.distance(hit.at) <= near)
+                            })
+                        });
                 if cuts.iter().any(|c| c.at.distance(hit.at) <= near) {
                     continue;
                 }
@@ -388,10 +390,12 @@ impl Editor {
             return p;
         }
         let p = self.doc.add_point(cut.at);
-        self.relate(Constraint::PointOnCurve {
-            point: p,
-            curve: cut.other,
-        });
+        if !self.only_follows(cut.other) {
+            self.relate(Constraint::PointOnCurve {
+                point: p,
+                curve: cut.other,
+            });
+        }
         p
     }
 
@@ -1154,15 +1158,19 @@ impl Editor {
             }
         }
         let (_, at, other) = best.ok_or_else(|| invalid("nothing to extend to"))?;
-        let existing = self.doc.get(other).and_then(|e| {
-            let ends: Vec<EntityId> = match e.kind {
-                EntityKind::Line { a, b } => vec![a, b],
-                EntityKind::Arc { start, end, .. } => vec![start, end],
-                _ => Vec::new(),
-            };
-            ends.into_iter()
-                .find(|p| self.doc.point(*p).is_ok_and(|q| q.distance(at) <= tol))
-        });
+        let existing = self
+            .doc
+            .get(other)
+            .filter(|_| !self.only_follows(other))
+            .and_then(|e| {
+                let ends: Vec<EntityId> = match e.kind {
+                    EntityKind::Line { a, b } => vec![a, b],
+                    EntityKind::Arc { start, end, .. } => vec![start, end],
+                    _ => Vec::new(),
+                };
+                ends.into_iter()
+                    .find(|p| self.doc.point(*p).is_ok_and(|q| q.distance(at) <= tol))
+            });
         Ok((end_point, at, other, existing))
     }
 
@@ -1193,7 +1201,7 @@ impl Editor {
             self.doc.set_point(end, at).map_err(doc_err)?;
             self.doc.normalize_arcs_using(&BTreeSet::from([end]));
             // (A wall reaching the sketch, or the sketch a wall, only stops there: #313.)
-            let apart = self.is_build(id) != self.is_build(other);
+            let apart = self.is_build(id) != self.is_build(other) || self.only_follows(other);
             match existing {
                 _ if apart => {}
                 Some(q) => self.doc.merge_points(end, q).map_err(doc_err)?,

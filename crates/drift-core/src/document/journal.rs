@@ -50,6 +50,7 @@ pub(super) enum Key {
     PropertyDim(PropertyDimId),
     Opening(OpeningId),
     Offset(OffsetId),
+    Array(ArrayId),
     LinkedView(LinkedViewId),
     Link(LinkId),
 }
@@ -97,6 +98,7 @@ pub(super) enum Record {
     PropertyDim(PropertyDim),
     Opening(Box<Opening>),
     Offset(Box<Offset>),
+    Array(Box<Array>),
     LinkedView(Box<LinkedView>),
     Link(Box<crate::Link>),
 }
@@ -134,6 +136,16 @@ impl Record {
             }
             Record::Text(t) => t.text.len(),
             Record::Offset(o) => std::mem::size_of_val(o.source.as_slice()),
+            Record::Array(a) => {
+                let pairs = a.made.curves.len()
+                    + a.made.points.len()
+                    + a.made.blocks.len()
+                    + a.made.fills.len()
+                    + a.made.paths.len();
+                std::mem::size_of_val(a.source.as_slice())
+                    + std::mem::size_of_val(a.blocks.as_slice())
+                    + pairs * size_of::<((u32, EntityId), EntityId)>()
+            }
             Record::OnlyIn(views) => set(views),
             Record::View(v) => {
                 let look = size_of::<(crate::LayerId, crate::LayerLook)>();
@@ -198,6 +210,7 @@ impl Record {
             Record::Wall(b) => size_of_val(&**b),
             Record::Opening(b) => size_of_val(&**b),
             Record::Offset(b) => size_of_val(&**b),
+            Record::Array(b) => size_of_val(&**b),
             Record::LinkedView(b) => size_of_val(&**b),
             Record::Link(b) => size_of_val(&**b),
             _ => 0,
@@ -974,6 +987,12 @@ impl Document {
                 .cloned()
                 .map(Box::new)
                 .map(Record::Offset),
+            Key::Array(id) => self
+                .arrays
+                .get(&id)
+                .cloned()
+                .map(Box::new)
+                .map(Record::Array),
             Key::LinkedView(id) => self
                 .linked_views
                 .get(&id)
@@ -1256,6 +1275,12 @@ impl Document {
             (Key::Offset(id), _) => {
                 self.offsets.remove(&id);
             }
+            (Key::Array(id), Some(Record::Array(a))) => {
+                self.arrays.insert(id, *a);
+            }
+            (Key::Array(id), _) => {
+                self.arrays.remove(&id);
+            }
             (Key::LinkedView(id), Some(Record::LinkedView(v))) => {
                 self.linked_views.insert(id, *v);
             }
@@ -1333,6 +1358,7 @@ impl Document {
         keys.extend(self.property_dims.keys().map(|id| Key::PropertyDim(*id)));
         keys.extend(self.openings.keys().map(|id| Key::Opening(*id)));
         keys.extend(self.offsets.keys().map(|id| Key::Offset(*id)));
+        keys.extend(self.arrays.keys().map(|id| Key::Array(*id)));
         keys.extend(self.linked_views.keys().map(|id| Key::LinkedView(*id)));
         keys.extend(self.links.ids().map(Key::Link));
         keys

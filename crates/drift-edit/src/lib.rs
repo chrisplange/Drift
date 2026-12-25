@@ -15,6 +15,9 @@
 pub mod align;
 #[cfg(test)]
 mod areas_props;
+pub mod arrays;
+#[cfg(test)]
+mod arrays_tests;
 mod block_dims;
 pub mod block_files;
 pub mod blocks;

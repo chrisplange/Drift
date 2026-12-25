@@ -99,7 +99,7 @@ and shows where the annotations appear. What you do then acts on all of it:
   still reads forwards, and a mirrored section mark looks the other way. A copied section or
   elevation mark is a new mark, not linked to the original's view.
 - **Array** copies texts and notes at every step with the geometry, moved or turned the
-  same way.
+  same way (as plain copies, which don't follow the originals).
 
 ### Chains with Tab
 
@@ -460,21 +460,54 @@ Pick geometry, then choose **Modify → Linear array…** or **Circular array…
 **Linear array** in the tool palette, or open **Array** in the **Inspector**). Pick
 **Linear** or **Circular** at the top of the section:
 
-- **Linear:** a **Count** and a spacing (**Spacing X**, **Y**).
-- **Circular:** a **Count**, an **Angle** and a centre (**Centre X**, **Y**). 360° spreads
-  the copies evenly round the circle.
+- **Linear:** a **Direction** (0° is to the right), and two of these:
+  - **Spacing:** a **Count**, and one **Every** so far.
+  - **Length:** a **Count**, spread evenly **Over** a length, from the first to the last.
+  - **Fill:** as many as it takes to fill the length evenly, **At most** so far apart (studs
+    at most 16″ apart, say).
 
-The copies show on the canvas as a preview, and follow every change to the fields as you
-type or drag. Nothing is added to the drawing until you click **Apply** (or press Enter),
-and then the whole array is one step to undo. **Cancel** or Esc leaves the drawing as it
-was.
+  Tick **Clear gap between copies** for a spacing that is the gap left between them, not the
+  distance from center to center.
+- **Circular:** a **Count**, an **Angle** and a center (**Center X**, **Center Y**). 360°
+  spreads the copies evenly round the circle.
 
-The fields take expressions and units (`W/3`, `3 m`, `45°`). A field that doesn't work out
-turns red (point at it to see why), and the preview stays as it last was.
+The count includes the original. The copies show on the canvas as a preview, and follow every
+change to the fields as you type. Nothing is added to the drawing until you click **Apply** (or
+press Enter), and then the whole array is one step to undo. **Cancel** or Esc leaves the drawing
+as it was.
 
-Copies keep the relations within the selection. Block copies, texts and notes picked with
-the geometry are copied at every step too. The copies aren't linked to the original: once
-applied, they're ordinary geometry.
+The fields take expressions and units (`W/3`, `3 m`, `45°`), the count too:
+`ceil(Width / (16in)) + 1`. (Put a length you divide by in brackets.) A field that doesn't work
+out turns red (point at it to see why), and the preview stays as it last was.
+
+### Set it on the canvas
+
+Click **Set on canvas**. The pointer carries the array's base point: from the base point to the
+pointer is the spacing, and the copies follow as you move. Click to set it.
+
+- Snaps work, so a copy can land exactly on something drawn. Near an eighth of a turn the row
+  sticks to it; hold Alt for any direction.
+- Type a value and press Enter for an exact spacing; the pointer gives the direction.
+- **Tab** switches to the whole length: the last copy lands on the pointer.
+- **B** picks another base point, such as a corner. The array keeps it.
+- For a circular array, click its center.
+
+### Change it afterwards
+
+The copies follow the original: edit it, round its corners, change its fill or its color, and
+every copy changes. Pick any copy to pick the array. The **Inspector** shows its settings, and
+each change is one step to undo. Picking the original shows them too.
+
+A picked array has handles: a ring at the first copy's base point (drag it for the spacing), a
+square at the last's (drag it for the length), or a cross at a circular array's center.
+
+To move the whole array, pick the original with the copies. Moving the original alone moves a
+row with it, but a circular array keeps its center. Copies can't be edited or related on their
+own: click **Detach** to make them ordinary geometry.
+
+Arrays of walls, and of anything with texts or notes picked with it, are plain copies that don't
+follow the original. So is an array of another array's copies. The status bar says so when you
+make one.
 
 ![A linear array previewed: the copies drawn as a preview, the Inspector's Array section with Apply and Cancel](../images/array-preview.png)
 

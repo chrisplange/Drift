@@ -385,13 +385,14 @@ impl Document {
         }
     }
 
-    /// The thing curve `e` is of, among `owners`: what made it, or itself.
+    /// The thing curve `e` is of, among `owners`: what made it, or itself. (An array's copy is
+    /// itself, as its block copies are: remaking the array keeps it.)
     pub fn thing_of(&self, owners: &Owners, e: EntityId) -> ViewThing {
         match owners.get(e) {
             Some(Owner::Wall(w) | Owner::Centre(w)) => ViewThing::Wall(w),
             Some(Owner::Opening(o, _)) => ViewThing::Opening(o),
             Some(Owner::Offset(x)) => ViewThing::Offset(x),
-            None => ViewThing::Curve(e),
+            Some(Owner::Array(_)) | None => ViewThing::Curve(e),
         }
     }
 

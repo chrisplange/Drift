@@ -1343,24 +1343,8 @@ impl DriftApp {
 
     /// "Add centre marks" for selected circles and arcs that don't have one yet.
     pub(crate) fn centre_mark_button(&mut self, ui: &mut egui::Ui) {
-        let doc = &self.drawing.editor.doc;
-        let unmarked: Vec<drift_core::EntityId> = self
-            .drawing
-            .editor
-            .selection
-            .iter()
-            .copied()
-            .filter(|id| {
-                matches!(
-                    doc.get(*id).map(|e| e.kind),
-                    Some(
-                        drift_core::EntityKind::Circle { .. } | drift_core::EntityKind::Arc { .. }
-                    )
-                ) && !doc
-                    .annotations()
-                    .any(|(_, a)| matches!(a, Annotation::CentreMark { curve } if curve == id))
-            })
-            .collect();
+        let d = &mut self.drawing;
+        let unmarked = d.pick_memo.unmarked(&d.editor);
         if unmarked.is_empty() {
             return;
         }
@@ -1376,7 +1360,7 @@ impl DriftApp {
             .clicked()
         {
             self.drawing.editor.doc.begin();
-            for curve in unmarked {
+            for &curve in unmarked.iter() {
                 let _ = self
                     .drawing
                     .editor

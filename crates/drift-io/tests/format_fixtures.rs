@@ -175,9 +175,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let collar = usize::from(version >= 46);
         // (From 54 a linked view: five guides and a line drawn on one, with their ends.)
         let linked = usize::from(version >= 54);
+        // (From 54.5 an array's source: a line, a circle and their three points.)
+        let has_arrays = (version, addition) >= (54, 5);
+        let array_sources = if has_arrays { 5 } else { 0 };
         assert_eq!(
             plain,
-            ENTITIES + kept_corner + offset_sources + collar + 18 * linked,
+            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources,
             "{}",
             at("entities")
         );
@@ -294,6 +297,49 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         let names = if left { "{number}_{rev}" } else { "" };
         assert_eq!(doc.project().file_names, names, "{}", at("files' names"));
+        // (54.6) What a view hides and has look its own way, thing by thing.
+        let things = doc
+            .views()
+            .next()
+            .map(|(_, v)| (&v.hidden_things, &v.thing_looks));
+        if (version, addition) >= (54, 6) {
+            let (hidden, looks) = fixture_things(&doc);
+            assert_eq!(things, Some((&hidden, &looks)), "{}", at("a view's things"));
+        } else {
+            assert!(things.is_none_or(|(h, l)| h.is_empty() && l.is_empty()));
+        }
+        // (54.8) How the drawing's dimensions are drawn, and text over one's line.
+        let style = doc.draft_style();
+        let graphics = drift_core::StyleOverride {
+            text_at: Some(style.text_at),
+            line_weight: Some(style.line_weight),
+            extensions: Some(style.extensions),
+            extension_length: Some(style.extension_length),
+            text_mask: Some(style.text_mask),
+            ..Default::default()
+        };
+        let over = |c: &drift_core::DimNote| c.above == "CLEAR OPENING";
+        let over = doc
+            .constraints()
+            .filter_map(|(id, _)| doc.dim_note(id))
+            .filter(|n| over(n))
+            .count();
+        if (version, addition) >= (54, 8) {
+            assert_eq!(graphics, fixture_drafting(), "{}", at("dimensions' lines"));
+            assert_eq!(over, 1, "{}", at("text over a dimension's line"));
+        } else if version >= 1 {
+            let plain = drift_core::DraftStyle::default();
+            assert_eq!(style.line_weight, plain.line_weight);
+            assert!(style.text_at != drift_core::DimTextAt::Below && over == 0);
+        }
+        // (54.7) Rooms.
+        let rooms: Vec<_> = doc.rooms().map(|(_, r)| r.clone()).collect();
+        let want = if (version, addition) >= (54, 7) {
+            fixture_rooms().to_vec()
+        } else {
+            vec![]
+        };
+        assert_eq!(rooms, want, "{}", at("rooms"));
         // (54.4) A note that reads a view, and a detail's callout that is a bubble.
         let noted = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
         let read: Vec<_> = noted().filter_map(view_read).collect();
@@ -363,7 +409,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .collect();
         if version >= 54 {
             let styles: Vec<_> = named.iter().map(|(_, s)| s.clone()).collect();
-            assert_eq!(styles, fixture_named_styles(), "{}", at("named styles"));
+            // (54.8: and one with all there is of a dimension's graphics.)
+            let mut want = fixture_named_styles().to_vec();
+            want.extend(((version, addition) >= (54, 8)).then(fixture_graphics));
+            assert_eq!(styles, want, "{}", at("named styles"));
             let look = first_sheet_dimension(&doc).1.look();
             assert_eq!(look.named, Some(named[0].0), "{}", at("a followed style"));
             assert_eq!(
@@ -410,9 +459,10 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("blocks")
         );
+        let array_copies = if has_arrays { 3 } else { 0 };
         assert_eq!(
             doc.instances().count(),
-            INSTANCES + parametric,
+            INSTANCES + array_copies + parametric,
             "{}",
             at("instances")
         );
@@ -679,6 +729,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 54.. => {
                     13 + usize::from((version, addition) >= (54, 1))
                         + usize::from((version, addition) >= (54, 4))
+                        + 2 * usize::from((version, addition) >= (54, 7))
                 }
                 53 => 12,
                 45.. => 2,
@@ -694,7 +745,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let tags: Vec<_> = own().filter(|a| a.hosts().next().is_some()).collect();
             if (version, addition) >= (54, 1) {
                 let port = doc.sheets().next().unwrap().1.viewports[0].id.unwrap();
-                assert_eq!(tags, [&fixture_tag(&doc, port)], "{}", at("the tag"));
+                // (54.7) And one on a room.
+                let room = (version, addition) >= (54, 7);
+                let want: Vec<_> = [fixture_tag(&doc, port)]
+                    .into_iter()
+                    .chain(room.then(|| fixture_room_tag(&doc, port)))
+                    .collect();
+                assert_eq!(tags, want.iter().collect::<Vec<_>>(), "{}", at("the tag"));
             } else {
                 assert!(tags.is_empty(), "{}", at("tags"));
             }
@@ -710,11 +767,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 _ => None,
             });
             let schedule: Vec<_> = schedule.skip(1).cloned().collect();
-            let want = if version >= 54 {
+            // (54.7: and one of the rooms' areas.)
+            let mut want = if version >= 54 {
                 vec![fixture_schedule()]
             } else {
                 vec![]
             };
+            want.extend(((version, addition) >= (54, 7)).then(fixture_areas));
             assert_eq!(schedule, want, "{}", at("the schedule"));
             let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
             assert!(!listed[0], "{}", at("listed"));
@@ -751,7 +810,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             // (All there was before the tag of 54.1 and the note of 54.4, which came after.)
             let order = sheet.drawing_order().into_iter().rev();
             let mut order = order.filter_map(|id| sheet.annotations.get(&id));
-            let top = order.find(|a| a.hosts().next().is_none() && view_read(a).is_none());
+            // (And before the areas of 54.7.)
+            let areas = |a: &drift_core::SheetAnnotation| match a {
+                drift_core::SheetAnnotation::Table(t) => t.source == drift_core::TableSource::Areas,
+                _ => false,
+            };
+            let later = |a: &drift_core::SheetAnnotation| {
+                a.hosts().next().is_some() || view_read(a).is_some() || areas(a)
+            };
+            let top = order.find(|a| !later(a));
             assert!(
                 matches!(
                     top,
@@ -1036,6 +1103,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at(&format!("offsets regenerate: {report:?}"))
             );
         }
+        // Arrays (54.5): a row of four places, one empty, and a ring of four; making them
+        // again changes nothing.
+        let made: Vec<usize> = doc
+            .arrays()
+            .map(|(_, a)| a.made.curves.len() + a.made.blocks.len())
+            .collect();
+        let want = if has_arrays { vec![4, 3] } else { vec![] };
+        assert_eq!(made, want, "{}", at("arrays"));
+        let again = drift_geom::arrays::regenerate(&mut doc.clone());
+        assert_eq!(again, Default::default(), "{}", at("arrays made again"));
         if version >= 39 {
             let mut rules = fixture_rules();
             if !has_openings {
@@ -2128,7 +2205,171 @@ fn fixture_drawing() -> Document {
         });
     }
     doc.add_sheet_annotation(id, note).unwrap();
+    // (54.5) And arrays.
+    add_arrays(&mut doc);
+    // (54.6) What the plan hides and has look its own way, thing by thing.
+    let mut view = doc.view(plan).unwrap().clone();
+    (view.hidden_things, view.thing_looks) = fixture_things(&doc);
+    doc.set_view(plan, view);
+    // (54.7) Rooms, with a tag on the first and a schedule of their areas.
+    for room in fixture_rooms() {
+        doc.add_room(room);
+    }
+    let tag = fixture_room_tag(&doc, port);
+    doc.add_sheet_annotation(id, tag).unwrap();
+    let areas = drift_core::SheetAnnotation::Table(fixture_areas());
+    doc.add_sheet_annotation(id, areas).unwrap();
+    // (54.8) How dimensions are drawn: the drawing's own, and a style's; and text over the
+    // line of the first.
+    let look = fixture_drafting();
+    let style = look.apply(&doc.draft_style());
+    doc.set_draft_style(style);
+    doc.add_named_style(fixture_graphics()).unwrap();
+    let is = |c: &drift_core::Constraint| c.is_dimension();
+    let first = doc.constraints().find(|(_, c)| is(c)).unwrap().0;
+    let mut note = doc.dim_note(first).cloned().unwrap_or_default();
+    note.above = "CLEAR OPENING".into();
+    doc.set_dim_note(first, Some(note));
     doc
+}
+
+/// How the drawing's dimensions are drawn (54.8).
+fn fixture_drafting() -> drift_core::StyleOverride {
+    drift_core::StyleOverride {
+        text_at: Some(drift_core::DimTextAt::Below),
+        line_weight: Some(LineWeight(25)),
+        extensions: Some(drift_core::ExtensionLines::End),
+        extension_length: Some(6.0),
+        text_mask: Some(false),
+        ..Default::default()
+    }
+}
+
+/// A named style with them all, set otherwise (54.8).
+fn fixture_graphics() -> drift_core::NamedStyle {
+    drift_core::NamedStyle {
+        name: "Site sizes".into(),
+        look: drift_core::StyleOverride {
+            text_at: Some(drift_core::DimTextAt::InLine),
+            line_weight: Some(LineWeight(35)),
+            extensions: Some(drift_core::ExtensionLines::Start),
+            extension_length: Some(0.0),
+            text_mask: Some(true),
+            ..Default::default()
+        },
+        note: None,
+    }
+}
+
+/// Two rooms (54.7): one by walls, and one with no number by drawn lines too.
+fn fixture_rooms() -> [drift_core::Room; 2] {
+    let room = |name: &str, number: &str, at, lines| drift_core::Room {
+        name: name.into(),
+        number: number.into(),
+        at,
+        lines,
+    };
+    [
+        room("Kitchen", "1.04", DVec2::new(1000.0, 1000.0), false),
+        room("Dining", "", DVec2::new(2500.0, 1000.0), true),
+    ]
+}
+
+/// A tag on the first room (54.7).
+fn fixture_room_tag(doc: &Document, port: drift_core::PortId) -> drift_core::SheetAnnotation {
+    let (id, room) = doc.rooms().next().unwrap();
+    let text = "{room_number} {room}\n{area}";
+    let mut a = drift_core::SheetAnnotation::note(text, DVec2::new(240.0, 240.0));
+    if let drift_core::SheetAnnotation::Note { leaders, .. } = &mut a {
+        leaders.push(drift_core::SheetLeader {
+            host: Some(drift_core::TagHost::Room(id)),
+            spot: Some(room.at),
+            ..drift_core::SheetLeader::through(port, drift_core::Anchor::Free(room.at))
+        });
+    }
+    a
+}
+
+/// A schedule of the rooms' areas (54.7).
+fn fixture_areas() -> drift_core::PaperTable {
+    let source = drift_core::TableSource::Areas;
+    drift_core::PaperTable::new(source, DVec2::new(300.0, 45.0))
+}
+
+/// What the plan hides, and has look its own way (54.6): a text and a mark, and a line.
+fn fixture_things(
+    doc: &Document,
+) -> (
+    std::collections::BTreeSet<drift_core::ViewThing>,
+    std::collections::BTreeMap<drift_core::ViewThing, drift_core::LayerLook>,
+) {
+    use drift_core::{AnnotationRef, ViewThing};
+    let text = doc.texts().next().unwrap().0;
+    let mark = doc.annotations().next().unwrap().0;
+    let is_line = |e: &drift_core::Entity| matches!(e.kind, drift_core::EntityKind::Line { .. });
+    let line = doc.iter().find(|(_, e)| is_line(e)).unwrap().0;
+    let look = drift_core::LayerLook {
+        color: Some(Rgb([0, 150, 0])),
+        weight: Some(LineWeight(70)),
+        line_type: Some(drift_core::LineType::Dashed),
+        halftone: true,
+    };
+    let mark = ViewThing::Mark(AnnotationRef::Annotation(mark));
+    (
+        [ViewThing::Text(text), mark].into(),
+        [(ViewThing::Curve(line), look)].into(),
+    )
+}
+
+/// Arrays (54.5): a line and a circle in a row that fills its length, a place left empty; and
+/// the first block copy round a center, its count from an expression. Their copies are made.
+fn add_arrays(doc: &mut Document) {
+    use drift_core::{Amount, Array, ArrayBase, ArrayLayout, ArrayMade, Sizing};
+    let a = doc.add_point(DVec2::new(20000.0, 0.0));
+    let b = doc.add_point(DVec2::new(20100.0, 0.0));
+    let center = doc.add_point(DVec2::new(20050.0, 80.0));
+    let curve = line(doc, a, b);
+    let circle = doc.add_circle(center, 20.0).unwrap();
+    let array = |source, blocks, layout, base| Array {
+        source,
+        blocks,
+        layout,
+        base,
+        skip: Default::default(),
+        made: ArrayMade::default(),
+    };
+    let mut row = array(
+        vec![curve, circle],
+        Vec::new(),
+        ArrayLayout::Linear {
+            direction: 90.0.into(),
+            sizing: Sizing::Fill {
+                most: 400.0.into(),
+                length: 1500.0.into(),
+            },
+            clear: true,
+        },
+        ArrayBase::Point(b),
+    );
+    row.skip.insert(2);
+    doc.add_array(row).unwrap();
+    let (chair, at) = doc.instances().next().map(|(id, i)| (id, *i)).unwrap();
+    let ring = ArrayLayout::Circular {
+        center: [(at.at.x + 20000.0).into(), at.at.y.into()],
+        count: Amount {
+            value: 4.0,
+            expr: Some("2 * 2".into()),
+        },
+        angle: 360.0.into(),
+    };
+    let ring = array(
+        Vec::new(),
+        vec![chair],
+        ring,
+        ArrayBase::Middle(DVec2::new(5.0, 0.0)),
+    );
+    doc.add_array(ring).unwrap();
+    drift_geom::arrays::regenerate(doc);
 }
 
 /// The first placement of `view`.

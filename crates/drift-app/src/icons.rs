@@ -282,6 +282,12 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.line((5.5, 7.0), (5.5, 16.0));
             p.arc(5.5, 7.0, 9.0, 0.0, PI / 2.0);
         }
+        ToolKind::Room => {
+            // A room with its name in it.
+            p.poly(&[(3.0, 4.0), (17.0, 4.0), (17.0, 16.0), (3.0, 16.0)], true);
+            p.line((6.5, 8.7), (13.5, 8.7));
+            p.line((8.0, 11.7), (12.0, 11.7));
+        }
         ToolKind::Slot => {
             p.line((6.5, 6.0), (13.5, 6.0));
             p.line((6.5, 14.0), (13.5, 14.0));
@@ -502,6 +508,15 @@ pub fn tool(painter: &egui::Painter, rect: Rect, kind: ToolKind, color: Color32)
             p.poly(&[(6.0, 6.0), (17.0, 6.0), (17.0, 15.0), (6.0, 15.0)], true);
             p.line((2.5, 15.0), (9.5, 15.0));
             p.line((6.0, 11.5), (6.0, 18.5));
+        }
+        ToolKind::Array => {
+            // Three boxes in a row.
+            for x in [2.5, 8.0, 13.5] {
+                p.poly(
+                    &[(x, 7.5), (x + 4.0, 7.5), (x + 4.0, 12.5), (x, 12.5)],
+                    true,
+                );
+            }
         }
     }
 }

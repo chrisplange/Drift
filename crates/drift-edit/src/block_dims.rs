@@ -87,14 +87,16 @@ impl Editor {
         let hidden = match self.on_sheet {
             None if self.edit_scope().is_some() => return None,
             None => None,
-            Some(on) => Some(&self.doc.view(on.viewport?.view)?.hidden_layers),
+            Some(_) => Some(self.left_out_on_sheet()?),
         };
         let editing = self.block_edit.map(|e| e.instance);
         let mut best: Option<CopyHit> = None;
         for (copy, i) in self.doc.instances() {
             if Some(copy) == editing
                 || !self.doc.layer(i.layer).is_none_or(|l| l.visible)
-                || hidden.is_some_and(|h| h.contains(&i.layer))
+                || hidden
+                    .as_ref()
+                    .is_some_and(|h| h.layer(i.layer) || h.copy(copy))
             {
                 continue;
             }
@@ -230,6 +232,7 @@ type OnCopy = (BlockRef, Option<Shape>, Option<DVec2>);
 
 /// A dimension on a block copy's geometry, taken to be put on a copy of what it is on.
 pub(crate) struct CopyDim {
+    id: drift_core::ConstraintId,
     c: Constraint,
     /// What it is on, and for a block copy's geometry what that is, and the curve as the
     /// block has it.
@@ -255,6 +258,7 @@ pub(crate) fn dimensions_on(doc: &Document, copies: &[InstanceId]) -> Vec<CopyDi
             })
         })
         .map(|(id, c)| CopyDim {
+            id,
             c: *c,
             ends: c
                 .entities()
@@ -316,7 +320,8 @@ pub(crate) fn add_dimensions(
     copy: &dyn Fn(InstanceId) -> Option<InstanceId>,
     change: &dyn Fn(Constraint) -> Option<Constraint>,
     labels: bool,
-) {
+) -> Vec<(drift_core::ConstraintId, drift_core::ConstraintId)> {
+    let mut made = Vec::new();
     'dims: for d in dims {
         let mut to: BTreeMap<EntityId, EntityId> = BTreeMap::new();
         for (e, of) in &d.ends {
@@ -360,7 +365,9 @@ pub(crate) fn add_dimensions(
         }
         doc.set_shown(AnnotationRef::Dimension(new), d.shown);
         doc.set_style_override(AnnotationRef::Dimension(new), d.style);
+        made.push((d.id, new));
     }
+    made
 }
 
 #[cfg(test)]

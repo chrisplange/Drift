@@ -210,6 +210,13 @@ impl Loop {
         c
     }
 
+    /// [`Self::signed_area`] measured from its own start: far from the origin the products of
+    /// whole coordinates lose what it covers.
+    fn area_near(&self) -> f64 {
+        let o = self.edges.first().map_or(DVec2::ZERO, Edge::start);
+        self.edges.iter().map(|e| e.moments(o).0).sum()
+    }
+
     /// Signed area: positive counter-clockwise.
     pub fn signed_area(&self) -> f64 {
         self.edges.iter().map(Edge::area2).sum::<f64>() / 2.0
@@ -370,6 +377,11 @@ impl Region {
         };
         r.centroid = centroid(&r);
         r
+    }
+
+    /// Its area as exactly as its coordinates give it, however far off they are.
+    pub fn exact_area(&self) -> f64 {
+        self.outer.area_near() + self.holes.iter().map(Loop::area_near).sum::<f64>()
     }
 
     pub fn contains(&self, p: DVec2) -> bool {

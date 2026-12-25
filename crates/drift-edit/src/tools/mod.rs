@@ -23,6 +23,7 @@ mod active_pick_tests;
 mod align;
 mod annotate;
 mod arc;
+mod array;
 mod base_point;
 mod circle;
 pub mod corners;
@@ -59,6 +60,7 @@ mod polygon;
 mod rectangle;
 #[cfg(test)]
 mod relation_motion_tests;
+mod room;
 mod rotate;
 mod scale;
 #[cfg(test)]
@@ -73,7 +75,7 @@ mod three_point_arc;
 mod underlay;
 pub mod view;
 
-pub(crate) use annotate::leader_target;
+pub(crate) use annotate::leader_target_seen;
 mod wall;
 #[cfg(test)]
 mod wall_snap_tests;
@@ -86,6 +88,7 @@ pub use self::{
         CalloutTool, CentreMarkTool, ElevationTool, GridTool, NoteTool, OrdinateTool, SectionTool,
         SpotTool,
     },
+    array::ArrayTool,
     base_point::BasePointTool,
     corners::{ChamferTool, FilletTool},
     curve_ops::{ExtendTool, SplitTool, TrimTool},
@@ -95,6 +98,7 @@ pub use self::{
     pen::PenTool,
     place_block::BlockTool,
     polygon::PolygonTool,
+    room::RoomTool,
     slot::{SlotMode, SlotTool},
     text::TextTool,
     underlay::{UnderlayMode, UnderlayTool},
@@ -178,6 +182,10 @@ pub enum Input {
 /// What the overlay should draw for the tool, beyond its preview geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Overlay {
+    /// The area a click with the Room tool would take.
+    Room {
+        at: DVec2,
+    },
     /// The edge the Align tool lines things up with: it stays.
     Stays {
         edge: [DVec2; 2],
@@ -336,10 +344,14 @@ pub enum ToolKind {
     MoveUnderlay,
     /// Pick a block's base point (Set base point, or Make block).
     BasePoint,
+    /// Name an area.
+    Room,
+    /// Set an array out on the canvas (from the Array section, or a drag of its handles).
+    Array,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 37] = [
+    pub const ALL: [ToolKind; 38] = [
         ToolKind::Select,
         ToolKind::Line,
         ToolKind::Pen,
@@ -357,6 +369,7 @@ impl ToolKind {
         ToolKind::Text,
         ToolKind::Block,
         ToolKind::Opening,
+        ToolKind::Room,
         ToolKind::Dimension,
         ToolKind::Ordinate,
         ToolKind::Spot,
@@ -422,6 +435,7 @@ impl ToolKind {
             ToolKind::Text => "Text",
             ToolKind::Block => "Place block",
             ToolKind::Opening => "Opening",
+            ToolKind::Room => "Room",
             ToolKind::Dimension => "Dimension",
             ToolKind::Fill => "Fill / hatch",
             ToolKind::Ordinate => "Ordinate",
@@ -445,6 +459,7 @@ impl ToolKind {
             ToolKind::Calibrate => "Calibrate underlay",
             ToolKind::MoveUnderlay => "Move underlay",
             ToolKind::BasePoint => "Base point",
+            ToolKind::Array => "Array",
         }
     }
 
@@ -480,6 +495,7 @@ impl ToolKind {
                 "Doors, windows and openings in walls: hover a wall, click to place. Space: the \
                  way it opens; type the offset, Tab: width"
             }
+            ToolKind::Room => "Name an area walls or lines enclose: click inside it",
             ToolKind::Dimension => "Click geometry, then place the label: the type follows",
             ToolKind::Fill => "Fill or hatch a closed area: click inside it",
             ToolKind::Ordinate => "X or Y distances from an origin point, in rows",
@@ -512,6 +528,7 @@ impl ToolKind {
             }
             ToolKind::MoveUnderlay => "A point on the underlay, then where it goes",
             ToolKind::BasePoint => "Click the block's base point; Enter keeps the centre",
+            ToolKind::Array => "Set an array's spacing, length or center on the canvas",
         }
     }
 
@@ -545,6 +562,7 @@ impl ToolKind {
             ToolKind::Text => Box::<TextTool>::default(),
             ToolKind::Block => Box::<BlockTool>::default(),
             ToolKind::Opening => Box::<OpeningTool>::default(),
+            ToolKind::Room => Box::<RoomTool>::default(),
             ToolKind::Dimension => Box::<DimensionTool>::default(),
             ToolKind::Fill => Box::<FillTool>::default(),
             ToolKind::Ordinate => Box::<OrdinateTool>::default(),
@@ -568,6 +586,7 @@ impl ToolKind {
             ToolKind::Calibrate => Box::new(UnderlayTool::new(UnderlayMode::Calibrate)),
             ToolKind::MoveUnderlay => Box::new(UnderlayTool::new(UnderlayMode::Move)),
             ToolKind::BasePoint => Box::<BasePointTool>::default(),
+            ToolKind::Array => Box::<ArrayTool>::default(),
         }
     }
 }

@@ -546,7 +546,7 @@ impl DriftApp {
                 "Table",
                 "",
                 "An index of the sheets, a list of their revisions or views, or a schedule of \
-                 openings or blocks, kept up to date; or a table you type",
+                 openings, blocks or areas, kept up to date; or a table you type",
             );
         });
         let mut pick = None;

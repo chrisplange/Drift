@@ -65,6 +65,7 @@ pub(crate) mod rail;
 pub(crate) mod recovery;
 pub(crate) mod rename_ui;
 pub(crate) mod revisions_ui;
+pub(crate) mod room_ui;
 pub(crate) mod scale_menu;
 pub(crate) mod select_pie;
 #[cfg(not(target_arch = "wasm32"))]
@@ -104,6 +105,7 @@ pub(crate) mod update_ui;
 pub(crate) mod view;
 pub(crate) mod view_align;
 pub(crate) mod view_templates_ui;
+pub(crate) mod view_things_ui;
 pub(crate) mod views_ui;
 pub(crate) mod visibility_ui;
 pub(crate) mod wall_lines_ui;

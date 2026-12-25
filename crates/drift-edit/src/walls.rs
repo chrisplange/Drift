@@ -158,7 +158,7 @@ impl Editor {
     /// Picking a wall's face, corner or poché picks the wall: its centreline curves. Points
     /// of its centreline stay points (they are its grips).
     pub(crate) fn walls_for_picks(&self, ids: impl IntoIterator<Item = EntityId>) -> Vec<EntityId> {
-        if !self.doc.has_walls() && !self.doc.has_offsets() {
+        if !self.doc.has_walls() && !self.doc.has_offsets() && !self.doc.has_arrays() {
             return ids.into_iter().collect();
         }
         let owners = self.wall_owners();
@@ -168,6 +168,7 @@ impl Editor {
                 Some(Owner::Wall(w)) => out.extend(self.wall_curves(w)),
                 Some(Owner::Opening(o, _)) => out.extend(self.opening_pick_set(o)),
                 Some(Owner::Offset(x)) => out.extend(self.offset_curves(x)),
+                Some(Owner::Array(a)) => out.extend(self.array_pick_set(a)),
                 _ => out.push(id),
             }
         }
@@ -248,7 +249,7 @@ impl Editor {
     /// faces are refused (its centreline is what to edit), as is making walls of a wall or
     /// making its parts construction. Returns false (with a notice) when refused.
     pub fn guard_owned(&mut self, ids: &[EntityId], op: Op) -> bool {
-        if !self.doc.has_walls() && !self.doc.has_offsets() {
+        if !self.doc.has_walls() && !self.doc.has_offsets() && !self.doc.has_arrays() {
             return true;
         }
         let owners = self.wall_owners();
@@ -258,7 +259,16 @@ impl Editor {
             .any(|id| matches!(owners.get(*id), Some(Owner::Centre(_))));
         let piece = ids.iter().any(|id| owners.offset(*id).is_some());
         let only_pieces = piece && ids.iter().all(|id| owners.offset(*id).is_some());
+        let copy = ids.iter().any(|id| owners.array(*id).is_some());
+        let only_copies = copy && ids.iter().all(|id| owners.array(*id).is_some());
         let refused = match op {
+            Op::Cut | Op::Round | Op::Construction if copy => {
+                Some(crate::arrays::FOLLOWS.to_owned())
+            }
+            Op::MakeWalls if self.array_in_the_way(ids.iter().copied()).is_some() => self
+                .array_in_the_way(ids.iter().copied())
+                .map(str::to_owned),
+            Op::Move if only_copies => Some(crate::arrays::FOLLOWS.to_owned()),
             Op::Cut if generated => {
                 Some("Wall faces follow the wall: trim its centreline, or Explode it".to_owned())
             }
@@ -926,6 +936,8 @@ impl Editor {
                     copy.made = Default::default();
                     copy.ends = ends;
                     if let Ok(w) = self.doc.add_wall(copy) {
+                        let of = drift_core::ViewThing::Wall;
+                        self.doc.carry_thing(of(id), &[of(w)]);
                         pieces_made.push(w);
                     }
                 }
@@ -1462,15 +1474,44 @@ impl Editor {
             return false;
         }
         self.doc.begin();
+        // Their fills, plain ones from now on, are in each view as they were drawn there: gone
+        // where all of their walls are hidden, and with the look those give them. (One led by a
+        // wall that stays is that wall's.)
+        let led = self.wall_owners();
+        let led = led.fills.iter().filter(|(_, lead)| walls.contains(lead));
+        let fills: Vec<_> = led.map(|(f, _)| *f).collect();
+        let views = self
+            .doc
+            .views()
+            .filter(|(_, v)| !v.hidden_things.is_empty() || !v.thing_looks.is_empty());
+        for id in views.map(|(id, _)| id).collect::<Vec<_>>() {
+            let Some(mut v) = self.doc.view(id).cloned() else {
+                continue;
+            };
+            let out = self.doc.left_out(&v);
+            let looks = self.doc.thing_looks_of(&v.thing_looks, &out).fills;
+            for f in &fills {
+                let thing = drift_core::ViewThing::Fill(*f);
+                if out.fill(*f) {
+                    v.hidden_things.insert(thing);
+                }
+                v.thing_looks.extend(looks.get(f).map(|l| (thing, *l)));
+            }
+            self.doc.set_view(id, v);
+        }
         // Their openings' symbols stay as plain lines and arcs too.
         self.explode_openings(walls);
         let mut centrelines = Vec::new();
         for w in walls {
             centrelines.extend(self.wall_curves(*w));
             if let Some(wall) = self.doc.wall(*w).cloned() {
-                self.doc.remove_wall(*w);
+                // (What a view hides of it, it hides of what is left.)
+                let curves = wall.made.curves.values();
+                let pieces: Vec<_> = curves.map(|e| drift_core::ViewThing::Curve(*e)).collect();
+                self.doc
+                    .carry_thing(drift_core::ViewThing::Wall(*w), &pieces);
                 // (Its centreline path goes with its curves; its outlines and fills stay.)
-                let _ = wall;
+                self.doc.remove_wall(*w);
             }
         }
         self.doc.delete(centrelines);
@@ -1570,7 +1611,10 @@ impl Editor {
             second.centre = p;
             second.made = Default::default();
             second.ends[0] = Default::default();
-            let _ = self.doc.add_wall(second);
+            if let Ok(new) = self.doc.add_wall(second) {
+                let of = drift_core::ViewThing::Wall;
+                self.doc.carry_thing(of(w), &[of(new)]);
+            }
         }
         self.commit("Split wall")
     }

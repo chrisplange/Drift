@@ -44,6 +44,8 @@ pub(super) struct Rule<'a> {
     centres: bool,
     /// What the pick filter keeps out.
     filter: Option<PickFilter>,
+    /// What the view picked through leaves out.
+    pub out: Option<&'a drift_core::LeftOut>,
 }
 
 impl Rule<'static> {
@@ -53,6 +55,7 @@ impl Rule<'static> {
         hidden: None,
         centres: false,
         filter: None,
+        out: None,
     };
     /// Anything not on a locked layer.
     pub(super) const UNLOCKED: Self = Rule {
@@ -70,6 +73,7 @@ impl<'a> Rule<'a> {
             hidden: Some(hidden),
             centres,
             filter: Some(filter),
+            out: None,
         }
     }
 
@@ -81,6 +85,7 @@ impl<'a> Rule<'a> {
             && !(self.centres && ed.centre_unseen(id))
             && self.filter.is_none_or(|f| f.allows(&ed.doc, id))
             && ed.in_pick_scope(id)
+            && !self.out.is_some_and(|out| out.entity(&ed.doc, id))
     }
 }
 
@@ -122,10 +127,21 @@ fn geometry_at(ed: &Editor, p: &Pointer, rule: Rule, midpoints: bool) -> Option<
 /// The geometry under the pointer, as `filter` lets pick (locked layers too): for the tools
 /// that measure or annotate what they're pointed at.
 pub(super) fn pick_target_with(ed: &Editor, p: &Pointer, filter: PickFilter) -> Option<Target> {
+    pick_target_seen(ed, p, filter, None)
+}
+
+/// [`pick_target_with`], of what a view that leaves out `out` shows.
+pub(super) fn pick_target_seen(
+    ed: &Editor,
+    p: &Pointer,
+    filter: PickFilter,
+    out: Option<&drift_core::LeftOut>,
+) -> Option<Target> {
     let hidden = ed.hidden_handles();
     // (The tools that measure or annotate still take a centre that isn't drawn.)
     let rule = Rule {
         locked: false,
+        out,
         ..Rule::select(filter, &hidden, false)
     };
     geometry_at(ed, p, rule, filter.midpoints())

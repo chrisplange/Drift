@@ -412,6 +412,8 @@ mod tests {
             construction: false,
             hidden_layers: Default::default(),
             layer_looks: Default::default(),
+            hidden_things: Default::default(),
+            thing_looks: Default::default(),
             fills: true,
             texts: true,
             opening_marks: false,

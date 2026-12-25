@@ -10,6 +10,7 @@
     clippy::unimplemented
 )]
 
+pub mod arrays;
 pub mod combine;
 mod index;
 pub mod intersect;
@@ -20,6 +21,7 @@ pub mod offsets;
 mod primitives;
 mod reference;
 pub mod regions;
+pub mod rooms;
 mod snap;
 pub mod walls;
 

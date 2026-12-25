@@ -41,6 +41,7 @@ impl BoxMode {
 enum BoxUnit {
     Build(BuildObject),
     Offset(OffsetId),
+    Array(drift_core::ArrayId),
     Group(GroupId),
     Alone(EntityId),
 }
@@ -239,6 +240,8 @@ impl Editor {
                 BoxUnit::Build(hit.object())
             } else if let Some(x) = self.offset_of(id) {
                 BoxUnit::Offset(x)
+            } else if let Some(a) = self.array_of(id) {
+                BoxUnit::Array(a)
             } else {
                 match groups.get(&id) {
                     Some(g) if self.open_group != Some(*g) => BoxUnit::Group(*g),
@@ -264,6 +267,7 @@ impl Editor {
             .map(|(unit, ids)| {
                 let set: BTreeSet<EntityId> = match unit {
                     BoxUnit::Alone(id) => [id].into(),
+                    BoxUnit::Array(a) => self.array_pick_set(a),
                     // (As a plain box widens them.)
                     BoxUnit::Build(BuildObject::Wall(w)) => self.pick_sets(self.wall_curves(w)),
                     BoxUnit::Build(_) | BoxUnit::Offset(_) => {

@@ -377,6 +377,9 @@ impl Editor {
                 "A wall can't be combined: its lines follow it. Explode it first",
             ));
         }
+        if let Some(why) = self.array_in_the_way(picked.iter().copied()) {
+            return Err(refused(why));
+        }
         if !offsets.is_empty() {
             return Err(refused(
                 "An offset can't be combined: its curves follow their source. Detach it first",
@@ -497,7 +500,7 @@ impl Editor {
     /// Whether a curve is a wall's (its centreline's too) or an offset's: never one a combine
     /// may keep, change or delete.
     fn follows_something(&self, id: EntityId) -> bool {
-        self.build_at(id).is_some() || self.offset_of(id).is_some()
+        self.build_at(id).is_some() || self.offset_of(id).is_some() || self.array_of(id).is_some()
     }
 
     /// The closed shapes the curves `picked` make, each all picked, and the curves left over.
@@ -1139,6 +1142,9 @@ impl Replacing {
         {
             return Err("An offset follows a picked shape: detach the offset first".into());
         }
+        if let Some(why) = ed.array_in_the_way(curves.iter().copied()) {
+            return Err(why.into());
+        }
         let found = ed.fill_shapes();
         let mut areas = Vec::new();
         for (id, f) in ed.doc.fills().filter(|(id, _)| fills.contains(id)) {
@@ -1401,6 +1407,8 @@ impl Editor {
                     // (One more like it, on its layer and in its place in the stack.)
                     let new = self.doc.add_fill(fill.clone());
                     self.doc.set_fill(new, fill);
+                    let of = drift_core::ViewThing::Fill;
+                    self.doc.carry_thing(of(id), &[of(new)]);
                     fills.push(new);
                 }
             }
@@ -1670,6 +1678,11 @@ impl Editor {
         to: EntityId,
     ) -> Result<(), drift_core::DocumentError> {
         self.doc.copy_look(from, to);
+        // (And each view has it as it has that: a curve kept from another shape too.)
+        if self.doc.contains(from) {
+            let of = self.doc.thing_of(&self.wall_owners(), from);
+            self.doc.match_thing(of, drift_core::ViewThing::Curve(to));
+        }
         if let Some(open) = edit.open_layer.filter(|_| self.is_locked(from)) {
             self.doc.set_entity_layer(to, open)?;
             self.doc.set_order(to, None)?;

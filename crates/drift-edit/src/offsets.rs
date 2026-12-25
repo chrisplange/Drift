@@ -72,14 +72,15 @@ impl Editor {
         self.hovered.and_then(|h| self.offset_of(h))
     }
 
-    /// Whether every one of `ids` is an offset's piece (and there is one): a move, turn or
+    /// Whether every one of `ids` is an offset's piece or an array's copy (and there is one): a move, turn or
     /// scale of them alone does nothing to the offset.
     pub(crate) fn only_offset_pieces(&self, ids: &[EntityId]) -> bool {
-        if ids.is_empty() || !self.doc.has_offsets() {
+        if ids.is_empty() || !(self.doc.has_offsets() || self.doc.has_arrays()) {
             return false;
         }
         let owners = self.wall_owners();
-        ids.iter().all(|id| owners.offset(*id).is_some())
+        ids.iter()
+            .all(|id| owners.offset(*id).is_some() || owners.array(*id).is_some())
     }
 
     /// `ids` without what is made from something else, which follows it and is never moved
@@ -87,7 +88,7 @@ impl Editor {
     /// and openings' symbols (their wall). Moved, a wall's jamb corners would drag its faces
     /// off it, which nothing then makes again.
     pub(crate) fn without_offset_pieces(&self, ids: &[EntityId]) -> Vec<EntityId> {
-        if !self.doc.has_offsets() && !self.doc.has_walls() {
+        if !self.doc.has_offsets() && !self.doc.has_walls() && !self.doc.has_arrays() {
             return ids.to_vec();
         }
         // (On the owners: drags ask this every frame.)
@@ -277,6 +278,7 @@ impl Editor {
             return false;
         }
         self.index.update(&self.doc);
+        self.follow_arrays_live();
         true
     }
 
@@ -302,7 +304,13 @@ impl Editor {
         self.doc.begin();
         let mut pieces: BTreeSet<EntityId> = BTreeSet::new();
         for x in offsets {
-            pieces.extend(self.offset_curves(*x));
+            let own = self.offset_curves(*x);
+            let of: Vec<_> = own
+                .iter()
+                .map(|e| drift_core::ViewThing::Curve(*e))
+                .collect();
+            self.doc.carry_thing(drift_core::ViewThing::Offset(*x), &of);
+            pieces.extend(own);
             self.doc.remove_offset(*x);
         }
         let ok = self.commit("Detach offset");
@@ -372,22 +380,15 @@ pub(crate) fn copied_as_records(
 }
 
 /// Copies of the `records` whose source curves `curves` maps, into `dst`, with nothing made
-/// yet (see [`Editor::copy_offsets_onto`]).
+/// yet (see [`Editor::copy_offsets_onto`]). Each one's copy, if it has one.
 pub(crate) fn copy_offsets(
     records: &[Offset],
     dst: &mut Document,
     curves: &dyn Fn(EntityId) -> Option<EntityId>,
     mirrored: bool,
-) {
-    for o in records {
-        let Some(source) = o
-            .source
-            .iter()
-            .map(|c| curves(*c))
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
+) -> Vec<Option<OffsetId>> {
+    let mut copy_of = |o: &Offset| {
+        let source: Vec<_> = o.source.iter().map(|c| curves(*c)).collect::<Option<_>>()?;
         let whole = o.source.len() == 1
             && matches!(
                 dst.get(source[0]).map(|e| e.kind),
@@ -398,8 +399,9 @@ pub(crate) fn copy_offsets(
         if mirrored && !whole {
             copy.side = o.side.flipped();
         }
-        let _ = dst.add_offset(copy);
-    }
+        dst.add_offset(copy).ok()
+    };
+    records.iter().map(&mut copy_of).collect()
 }
 
 /// An offset's distance dimension as drawn: from the source curve the dimension sits on

@@ -40,6 +40,7 @@ impl Editor {
         }
         self.apply_wall_thickness()?;
         self.apply_offset_distance()?;
+        self.apply_array_amounts()?;
         self.apply_opening_sizes()
     }
 
@@ -325,7 +326,10 @@ impl Editor {
             self.selected_midpoints.clear();
             self.selected_instances.clear();
             self.selected_fills.clear();
+            // (Its rooms are where it had them: they are followed from here on, however late.)
+            self.note_rooms();
             if !self.commit(&label) {
+                self.note_rooms();
                 return Err(EditError::Conflict);
             }
             return Ok(());

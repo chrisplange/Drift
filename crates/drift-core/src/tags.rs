@@ -1,12 +1,12 @@
 //! Tags: what a sheet note's leader points at (its *host*: an opening, a wall, a block's copy
-//! or a fill), and the `{fields}` of the note's text that read from it.
+//! a fill or a room), and the `{fields}` of the note's text that read from it.
 //!
 //! A tag is an ordinary sheet note. One that says nothing but its host's fields goes when its
 //! host does; any other keeps its words.
 
 use crate::title_template::{fill_tokens, tokens};
 use crate::walls::Owner;
-use crate::{Document, EntityId, FillId, InstanceId, OpeningId, Owners, WallId};
+use crate::{Document, EntityId, FillId, InstanceId, OpeningId, Owners, RoomId, WallId};
 
 /// What a sheet note's leader points at, as a thing rather than a spot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -15,6 +15,7 @@ pub enum TagHost {
     Wall(WallId),
     Copy(InstanceId),
     Fill(FillId),
+    Room(RoomId),
 }
 
 impl std::fmt::Display for TagHost {
@@ -24,6 +25,7 @@ impl std::fmt::Display for TagHost {
             TagHost::Wall(id) => id.fmt(f),
             TagHost::Copy(id) => id.fmt(f),
             TagHost::Fill(id) => id.fmt(f),
+            TagHost::Room(id) => id.fmt(f),
         }
     }
 }
@@ -39,13 +41,14 @@ impl TagHost {
             "w" => Some(TagHost::Wall(WallId(n))),
             "i" => Some(TagHost::Copy(InstanceId(n))),
             "f" => Some(TagHost::Fill(FillId(n))),
+            "h" => Some(TagHost::Room(RoomId(n))),
             _ => None,
         }
     }
 }
 
 /// The fields a note reads from what its leaders point at, with what each is.
-pub const TOKENS: [(&str, &str); 9] = [
+pub const TOKENS: [(&str, &str); 11] = [
     ("mark", "A door's or window's mark"),
     ("type", "Its type, or a block's"),
     ("kind", "Door, Window or Opening"),
@@ -54,7 +57,9 @@ pub const TOKENS: [(&str, &str); 9] = [
     ("height", "An opening's height"),
     ("block", "A block's name"),
     ("thickness", "A wall's thickness"),
-    ("area", "A fill's area"),
+    ("room", "A room's name"),
+    ("room_number", "A room's number"),
+    ("area", "A fill's or a room's area"),
 ];
 
 /// Whether `key` is one of [`TOKENS`].
@@ -81,7 +86,7 @@ pub fn host_in(owners: &Owners, e: EntityId) -> Option<TagHost> {
     match owners.get(e)? {
         Owner::Opening(o, _) => Some(TagHost::Opening(o)),
         Owner::Wall(w) | Owner::Centre(w) => Some(TagHost::Wall(w)),
-        Owner::Offset(_) => None,
+        Owner::Offset(_) | Owner::Array(_) => None,
     }
 }
 
@@ -97,16 +102,17 @@ impl Document {
             TagHost::Wall(w) => self.wall(w).is_some(),
             TagHost::Copy(i) => self.instance(i).is_some(),
             TagHost::Fill(f) => self.fill(f).is_some(),
+            TagHost::Room(r) => self.room(r).is_some(),
         }
     }
 
     /// What `host` has for field `key` ([`TOKENS`]), written as a schedule writes it: `None`
-    /// if things of its kind have no such field. `area` gives a fill's area (mm²).
+    /// if things of its kind have no such field. `area` gives a fill's or a room's area (mm²).
     pub fn host_text(
         &self,
         host: TagHost,
         key: &str,
-        area: &dyn Fn(FillId) -> Option<f64>,
+        area: &dyn Fn(TagHost) -> Option<f64>,
     ) -> Option<String> {
         match host {
             TagHost::Opening(o) => match key {
@@ -133,10 +139,28 @@ impl Document {
             }
             TagHost::Fill(f) => {
                 self.fill(f).filter(|_| key == "area")?;
-                let text = area(f).map(|a| self.units().format_tag_area(a));
+                let text = area(host).map(|a| self.units().format_tag_area(a));
                 Some(text.unwrap_or_default())
             }
+            TagHost::Room(id) => {
+                let r = self.room(id)?;
+                match key {
+                    "room" => Some(r.name.clone()),
+                    "room_number" => Some(r.number.clone()),
+                    // (A room with no closed area has a dash, as in the schedule.)
+                    "area" => Some(self.room_area_text(area(host))),
+                    _ => None,
+                }
+            }
         }
+    }
+
+    /// A room's area as a tag and a schedule write it: a dash where it has none.
+    pub fn room_area_text(&self, area: Option<f64>) -> String {
+        area.map_or_else(
+            || "\u{2013}".to_owned(),
+            |a| self.units().format_tag_area(a),
+        )
     }
 }
 
@@ -247,7 +271,7 @@ mod tests {
         );
         let plain = p.doc.add_line(a, b).unwrap();
         assert_eq!(p.doc.host_of(plain), None);
-        let none = |_| None;
+        let none = |_: TagHost| None;
         let text = |h, k| p.doc.host_text(h, k, &none);
         assert_eq!(
             text(TagHost::Opening(p.door), "mark").as_deref(),
@@ -540,5 +564,57 @@ mod tests {
             assert!(!only_tag(t), "{t}");
         }
         assert!(reads_host("Door {mark}") && !reads_host("{number}"));
+    }
+
+    #[test]
+    fn a_rooms_tag_reads_it_follows_its_point_and_goes_with_it() {
+        use crate::{Room, RoomId};
+        let mut p = plan();
+        let room = Room {
+            name: " Kitchen ".into(),
+            number: "1".into(),
+            at: V(500.0, 300.0),
+            lines: false,
+        };
+        let id = p.doc.add_room(room.clone());
+        let host = TagHost::Room(id);
+        assert_eq!(TagHost::parse(&id.to_string()), Some(host));
+        assert!(p.doc.holds_id(&id.to_string()) && !p.doc.holds_id("h999"));
+        let area = |h| (h == host).then_some(12_346_000.0);
+        let read = |doc: &Document, key| doc.host_text(host, key, &area);
+        assert_eq!(read(&p.doc, "room").as_deref(), Some("Kitchen"));
+        assert_eq!(read(&p.doc, "room_number").as_deref(), Some("1"));
+        assert_eq!(read(&p.doc, "area").as_deref(), Some("12.35 m²"));
+        assert_eq!(
+            p.doc.host_text(host, "area", &|_| None).as_deref(),
+            Some("–")
+        );
+        assert_eq!(read(&p.doc, "mark"), None);
+        let mut history = History::default();
+        let mut step = |p: &mut Plan, f: &mut dyn FnMut(&mut Plan)| {
+            p.doc.begin();
+            f(p);
+            history.push(p.doc.commit(""));
+        };
+        let (mut tag, mut worded) = (None, None);
+        step(&mut p, &mut |p| {
+            let at = Anchor::Free(room.at);
+            tag = Some(p.note("{room} {area}", at, Some(host)));
+            worded = Some(p.note("SEE {room}", at, Some(host)));
+        });
+        let (tag, worded) = (tag.unwrap(), worded.unwrap());
+        step(&mut p, &mut |p| {
+            let at = V(700.0, 300.0);
+            p.doc.set_room(id, Room { at, ..room.clone() });
+        });
+        let tip = p.leaders(tag).unwrap()[0].leader.to;
+        assert_eq!(tip, Anchor::Free(V(700.0, 300.0)));
+        step(&mut p, &mut |p| p.doc.remove_room(id));
+        assert_eq!(p.doc.room(RoomId(id.0)), None);
+        assert!(p.leaders(tag).is_none(), "it said nothing else");
+        assert_eq!(p.leaders(worded).unwrap()[0].host, None);
+        assert!(history.undo(&mut p.doc));
+        assert_eq!(p.doc.room(id).unwrap().name, "Kitchen");
+        assert_eq!(p.leaders(tag).unwrap()[0].host, Some(host));
     }
 }

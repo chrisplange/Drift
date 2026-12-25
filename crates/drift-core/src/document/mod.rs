@@ -10,6 +10,7 @@ use std::f64::consts::TAU;
 
 use glam::DVec2;
 
+use crate::arrays::{Array, ArrayId};
 use crate::blocks::{Block, BlockId, BlockItem, Instance, InstanceId};
 use crate::constraint::Slot;
 use crate::drafting::{
@@ -30,6 +31,7 @@ use crate::units::{Kind, Units};
 use crate::walls::{Owner, Owners, PropertyDim, PropertyDimId, Wall, WallId};
 use crate::{Constraint, ConstraintId, LineKind, Shape};
 
+mod arrays;
 mod block_refs;
 mod blocks;
 mod constraints;
@@ -46,6 +48,7 @@ mod links;
 mod links_tests;
 mod named_styles;
 mod offsets;
+mod rooms;
 mod settings;
 mod sheets;
 #[cfg(test)]
@@ -105,6 +108,7 @@ pub struct Document {
     /// The styles they can follow, by name.
     named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
     view_templates: Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>,
+    rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
     draft: DraftStyle,
     /// Hatch patterns imported from `.pat` files, as `.pat` text, so they travel with the file.
     patterns: Shared<String>,
@@ -138,6 +142,8 @@ pub struct Document {
     openings: Shared<BTreeMap<OpeningId, Opening>>,
     /// Offsets of chains of curves, and the pieces they made (#247).
     offsets: Shared<BTreeMap<OffsetId, Offset>>,
+    /// Arrays of curves and block copies, and the copies they made (#874).
+    arrays: Shared<BTreeMap<ArrayId, Array>>,
     linked_views: Shared<BTreeMap<LinkedViewId, LinkedView>>,
     /// Linked views' links, and the guides they made.
     links: Shared<links::Links>,
@@ -357,6 +363,7 @@ impl PartialEq for Document {
             && self.styles == other.styles
             && self.named_styles == other.named_styles
             && self.view_templates == other.view_templates
+            && self.rooms == other.rooms
             && self.draft == other.draft
             && self.patterns == other.patterns
             && self.logo == other.logo
@@ -374,6 +381,7 @@ impl PartialEq for Document {
             && self.property_dims == other.property_dims
             && self.openings == other.openings
             && self.offsets == other.offsets
+            && self.arrays == other.arrays
             && self.linked_views == other.linked_views
             && self.links == other.links
     }
@@ -404,6 +412,7 @@ impl Default for Document {
             styles: BTreeMap::new().into(),
             named_styles: Shared::default(),
             view_templates: Shared::default(),
+            rooms: Shared::default(),
             draft: DraftStyle::default(),
             patterns: String::new().into(),
             logo: String::new().into(),
@@ -424,6 +433,7 @@ impl Default for Document {
             property_dims: BTreeMap::new().into(),
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),
+            arrays: BTreeMap::new().into(),
             linked_views: BTreeMap::new().into(),
             links: Shared::default(),
             constants: BTreeSet::new().into(),
@@ -515,7 +525,7 @@ impl Document {
                 'v' | 'k' | 'm' | 'l' => self.next_param_id = self.next_param_id.max(next),
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
-                // revisions (`j`), named styles and view templates (`h`), and views (`w`, like walls).
+                // revisions (`j`), named styles, view templates and rooms (`h`), and views (`w`, like walls).
                 'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
@@ -523,8 +533,10 @@ impl Document {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                     self.next_wall_id = self.next_wall_id.max(next);
                 }
-                // Openings, property dimensions, offsets, links and linked views.
-                'o' | 'q' | 'x' | 'y' | 'z' => self.next_wall_id = self.next_wall_id.max(next),
+                // Openings, property dimensions, offsets, arrays, links and linked views.
+                'o' | 'q' | 'x' | 'A' | 'y' | 'z' => {
+                    self.next_wall_id = self.next_wall_id.max(next)
+                }
                 _ => {}
             }
         }
@@ -557,6 +569,7 @@ impl Document {
             'h' => {
                 self.named_style(crate::StyleId(n)).is_some()
                     || self.view_template(crate::ViewTemplateId(n)).is_some()
+                    || self.room(crate::RoomId(n)).is_some()
             }
             'j' => self.issue(crate::IssueId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),
@@ -565,6 +578,7 @@ impl Document {
             'o' => self.opening(OpeningId(n)).is_some(),
             'q' => self.property_dim(PropertyDimId(n)).is_some(),
             'x' => self.offset(OffsetId(n)).is_some(),
+            'A' => self.array(ArrayId(n)).is_some(),
             'y' => self.link(LinkId(n)).is_some(),
             'z' => self.linked_view(LinkedViewId(n)).is_some(),
             'a' => self
@@ -876,7 +890,9 @@ pub fn arc_shape(center: DVec2, start: DVec2, end: DVec2) -> Shape {
 /// any id a drawing makes are a stray string, not an id.)
 fn spelled_id(id: &str) -> Option<(char, u32)> {
     let mut chars = id.chars();
-    let kind = chars.next().filter(char::is_ascii_lowercase)?;
+    let kind = chars
+        .next()
+        .filter(|c| c.is_ascii_lowercase() || *c == 'A')?;
     let digits = chars.as_str();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

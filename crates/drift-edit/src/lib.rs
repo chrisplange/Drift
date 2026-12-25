@@ -15,6 +15,9 @@
 pub mod align;
 #[cfg(test)]
 mod areas_props;
+pub mod arrays;
+#[cfg(test)]
+mod arrays_tests;
 mod block_dims;
 pub mod block_files;
 pub mod blocks;
@@ -69,6 +72,7 @@ mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
 pub mod prefs;
+pub mod rooms;
 pub mod sandbox;
 pub mod sheet_annotations;
 pub mod sheet_copies;
@@ -87,6 +91,7 @@ mod tips;
 pub mod tools;
 pub mod transform;
 pub mod underlays;
+pub mod view_things;
 pub mod views;
 pub mod walls;
 pub mod walls_from_lines;

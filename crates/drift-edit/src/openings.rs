@@ -1384,6 +1384,14 @@ impl Editor {
             .map(|(id, _)| id)
             .collect();
         for o in list {
+            if let Some(op) = self.doc.opening(o) {
+                let curves = op.made.curves.values();
+                let pieces: Vec<_> = curves.map(|e| drift_core::ViewThing::Curve(*e)).collect();
+                let wall = drift_core::ViewThing::Wall(op.wall);
+                self.doc.carry_thing(wall, &pieces);
+                self.doc
+                    .carry_thing(drift_core::ViewThing::Opening(o), &pieces);
+            }
             self.doc.remove_opening(o);
         }
     }

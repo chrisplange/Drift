@@ -1,5 +1,6 @@
 use std::f64::consts::TAU;
 
+use drift_core::ViewThing;
 use drift_core::{
     Constraint, ConstraintId, DVec2, EntityId, EntityKind, Shape, arc_shape, tolerance,
 };
@@ -525,6 +526,8 @@ impl Editor {
         let a = self.doc.add_arc(pc, s, e).map_err(doc_err)?;
         // The round takes the corner's look (construction stays construction).
         self.doc.copy_look(l1, a);
+        self.doc
+            .carry_thing(ViewThing::Curve(l1), &[ViewThing::Curve(a)]);
         // and joins the two lines' shapes (#439).
         self.doc.join_figures(&[l1, l2, a]);
         let mut checked = Vec::new();
@@ -1258,6 +1261,7 @@ impl Editor {
             self.solve(&dragged);
         }
         self.index.update(&self.doc);
+        self.follow_arrays_live();
         ok
     }
 
@@ -1282,7 +1286,8 @@ impl Editor {
         };
         // (What walls and offsets make follows its source and holds nothing: an offset's
         // round about the same centre is made again from this one.)
-        let made = (self.doc.has_walls() || self.doc.has_offsets()).then(|| self.wall_owners());
+        let made = (self.doc.has_walls() || self.doc.has_offsets() || self.doc.has_arrays())
+            .then(|| self.wall_owners());
         let follows = |e: EntityId| made.as_ref().is_some_and(|m| m.generated(e));
         let centre_held = self.doc.constraints_on(f.center).next().is_some()
             || self.doc.users_of(f.center).any(|e| e != arc && !follows(e))
@@ -1406,6 +1411,8 @@ impl Editor {
             .map_err(|e| invalid(e.to_string()))?;
         // The cut takes the corner's look (construction stays construction).
         self.doc.copy_look(l1, cut);
+        self.doc
+            .carry_thing(ViewThing::Curve(l1), &[ViewThing::Curve(cut)]);
         self.doc.join_figures(&[l1, l2, cut]);
         Ok(cut)
     }

@@ -1,11 +1,18 @@
-//! Linear and circular arrays of the selection, in the properties panel. While the section is
-//! in use the copies show on the canvas as a preview, and nothing enters the drawing or its
-//! undo history until Apply (#455).
+//! Arrays in the Inspector (#874). With geometry picked, the Array section sets one out and
+//! shows the copies on the canvas as a preview: nothing enters the drawing or its undo
+//! history until Apply (#455). The array made follows its source; picked by its copies or its
+//! source, it shows the same fields, each changing it at once, and handles on the canvas.
+//!
+//! Either is set on the canvas too, by the Array tool ([`drift_edit::tools`]): the base point
+//! to the pointer is the spacing.
 
 use std::rc::Rc;
 
-use drift_core::{AnnotationId, EntityId, InstanceId, SketchItem, TextId};
-use drift_edit::modify::ArrayRequest;
+use drift_core::{
+    Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayLayout, EntityId, InstanceId, Sizing,
+    SketchItem, Steps, TextId,
+};
+use drift_edit::arrays::{CanvasSet, OnCanvas, RowBy};
 
 use crate::*;
 
@@ -17,28 +24,79 @@ pub(crate) enum ArrayMode {
     Circular,
 }
 
-/// Edit buffers for the array fields (text, so they take expressions and units), and the
-/// preview.
-pub(crate) struct ArrayUi {
+/// What a row is sized by; the third of count, spacing and length follows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SizeBy {
+    /// Count and spacing.
+    #[default]
+    Spacing,
+    /// Count and whole length.
+    Length,
+    /// The most the spacing may be and the whole length.
+    Fill,
+}
+
+/// The fields' text, so they take expressions and units.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ArrayFields {
     pub(crate) mode: ArrayMode,
-    pub(crate) linear_count: usize,
-    pub(crate) dx: String,
-    pub(crate) dy: String,
-    pub(crate) circular_count: usize,
+    pub(crate) size_by: SizeBy,
+    pub(crate) linear_count: String,
+    pub(crate) spacing: String,
+    pub(crate) length: String,
+    pub(crate) direction: String,
+    pub(crate) clear: bool,
+    pub(crate) circular_count: String,
     pub(crate) angle: String,
     pub(crate) cx: String,
     pub(crate) cy: String,
+}
+
+impl Default for ArrayFields {
+    fn default() -> Self {
+        Self {
+            mode: ArrayMode::Linear,
+            size_by: SizeBy::Spacing,
+            linear_count: "3".into(),
+            spacing: "20".into(),
+            length: "100".into(),
+            direction: "0".into(),
+            clear: false,
+            circular_count: "6".into(),
+            angle: "360".into(),
+            cx: "0".into(),
+            cy: "0".into(),
+        }
+    }
+}
+
+/// The Array section: its fields, and the preview.
+#[derive(Default)]
+pub(crate) struct ArrayUi {
+    pub(crate) fields: ArrayFields,
+    /// The base point chosen for the array being set out.
+    base: ArrayBase,
+    /// The arrays the Inspector shows, while one of their fields is being typed into.
+    editing: std::collections::BTreeMap<ArrayId, Editing>,
     /// Open the fold and bring it into view (Modify → Linear / Circular array).
     pub(crate) reveal: bool,
     /// The preview is on: from the Modify menu, the palette or the rail, or any change made
     /// in the section. Apply, Cancel and Esc end it.
     pub(crate) active: bool,
-    /// The last request whose fields all worked out, previewed while one is being fixed.
-    last_good: Option<ArrayRequest>,
+    /// The last layout whose fields all worked out, previewed while one is being fixed.
+    last_good: Option<(ArrayLayout, Steps)>,
     /// What the canvas draws, and the frame the section last drew it for.
     preview: Option<Preview>,
     /// The frame the section was last drawn in (with something picked).
     drawn: u64,
+}
+
+/// An array's fields being typed into: good only while that array is shown, frame after
+/// frame, as it was.
+struct Editing {
+    frame: u64,
+    was: ArrayFields,
+    fields: ArrayFields,
 }
 
 /// The preview's copies, and what they were worked out from.
@@ -48,35 +106,15 @@ struct Preview {
     items: Rc<Vec<SketchItem>>,
 }
 
-/// What a preview depends on: the request, the picks and the drawing's revision.
+/// What a preview depends on: the steps, the picks and the drawing's revision.
 #[derive(PartialEq)]
 struct PreviewKey {
-    request: ArrayRequest,
+    steps: Steps,
     ids: Rc<[EntityId]>,
     instances: Vec<InstanceId>,
     texts: Vec<TextId>,
     notes: Vec<AnnotationId>,
     revision: u64,
-}
-
-impl Default for ArrayUi {
-    fn default() -> Self {
-        Self {
-            mode: ArrayMode::Linear,
-            linear_count: 3,
-            dx: "20".into(),
-            dy: "0".into(),
-            circular_count: 6,
-            angle: "360".into(),
-            cx: "0".into(),
-            cy: "0".into(),
-            reveal: false,
-            active: false,
-            last_good: None,
-            preview: None,
-            drawn: 0,
-        }
-    }
 }
 
 impl ArrayUi {
@@ -88,10 +126,10 @@ impl ArrayUi {
         } else {
             ArrayMode::Linear
         };
-        if mode != self.mode {
+        if mode != self.fields.mode {
             self.last_good = None;
         }
-        self.mode = mode;
+        self.fields.mode = mode;
         self.reveal = true;
         self.active = true;
     }
@@ -100,6 +138,7 @@ impl ArrayUi {
     pub(crate) fn cancel(&mut self) -> bool {
         self.last_good = None;
         self.preview = None;
+        self.base = ArrayBase::default();
         std::mem::take(&mut self.active)
     }
 
@@ -124,6 +163,138 @@ impl ArrayUi {
 /// The picks an array copies: curves, block copies, and the texts and notes picked with them.
 type Picks = (Rc<[EntityId]>, Vec<InstanceId>, drift_edit::picks::Riders);
 
+/// The values an array's fields show, exactly (their text rounds): its own, and for what its
+/// layout doesn't say, what that comes to.
+#[derive(Clone, Default)]
+struct Exact {
+    linear_count: Amount,
+    spacing: Amount,
+    length: Amount,
+    direction: Amount,
+    circular_count: Amount,
+    angle: Amount,
+    cx: Amount,
+    cy: Amount,
+}
+
+/// What was done in an array's fields.
+#[derive(Default)]
+struct Touched {
+    /// Any of them changed, by typing too.
+    changed: bool,
+    /// A choice was made or a field left: an array already made takes them.
+    settled: bool,
+    enter: bool,
+    esc: bool,
+}
+
+/// How wide the fields' names are.
+const LABEL_WIDTH: f32 = 72.0;
+
+/// An array's fields. `bad` says why one doesn't work out: it is red then, with the reason on
+/// hover.
+fn array_fields(
+    ui: &mut egui::Ui,
+    f: &mut ArrayFields,
+    bad: &dyn Fn(&str, Kind) -> Option<String>,
+) -> Touched {
+    let mut t = Touched::default();
+    let modes = [
+        (ArrayMode::Linear, "Linear"),
+        (ArrayMode::Circular, "Circular"),
+    ];
+    if let Some(mode) = theme::segmented(ui, f.mode, &modes) {
+        f.mode = mode;
+        (t.changed, t.settled) = (true, true);
+    }
+    ui.add_space(6.0);
+    let mut field = |ui: &mut egui::Ui, label: &str, text: &mut String, kind: Kind, tip: &str| {
+        let error = bad(text, kind);
+        let red = ui.visuals().error_fg_color;
+        let response = ui
+            .horizontal(|ui| {
+                let size = egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y);
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                let label = ui.allocate_ui_with_layout(size, left, |ui| {
+                    ui.set_min_width(LABEL_WIDTH);
+                    ui.label(label)
+                });
+                theme::field(
+                    ui,
+                    egui::TextEdit::singleline(text)
+                        .desired_width(ui.available_width())
+                        .text_color_opt(error.is_some().then_some(red)),
+                )
+                .labelled_by(label.inner.id)
+            })
+            .inner;
+        let tip = error.as_deref().unwrap_or(tip);
+        let response = if tip.is_empty() {
+            response
+        } else {
+            response.on_hover_text(tip)
+        };
+        if response.lost_focus() {
+            t.enter |= ui.input(|i| i.key_pressed(Key::Enter));
+            t.esc |= ui.input(|i| i.key_pressed(Key::Escape));
+            t.settled = true;
+        }
+        t.changed |= response.changed();
+    };
+    let count = "How many, the original too; takes an expression, as in ceil(Width / (16in)) + 1";
+    match f.mode {
+        ArrayMode::Linear => {
+            let by = [
+                (SizeBy::Spacing, "Spacing"),
+                (SizeBy::Length, "Length"),
+                (SizeBy::Fill, "Fill"),
+            ];
+            let picked = theme::segmented(ui, f.size_by, &by);
+            ui.add_space(6.0);
+            {
+                let spacing = "From each copy to the next";
+                let length = "From the first to the last";
+                match f.size_by {
+                    SizeBy::Spacing => {
+                        field(ui, "Count", &mut f.linear_count, Kind::Number, count);
+                        field(ui, "Every", &mut f.spacing, Kind::Length, spacing);
+                    }
+                    SizeBy::Length => {
+                        field(ui, "Count", &mut f.linear_count, Kind::Number, count);
+                        field(ui, "Over", &mut f.length, Kind::Length, length);
+                    }
+                    SizeBy::Fill => {
+                        let most = "The most the spacing may be: as many as it takes, evenly";
+                        field(ui, "At most", &mut f.spacing, Kind::Length, most);
+                        field(ui, "Over", &mut f.length, Kind::Length, length);
+                    }
+                }
+                let turn = "0° is to the right, 90° up";
+                field(ui, "Direction", &mut f.direction, Kind::Angle, turn);
+            }
+            if let Some(by) = picked {
+                f.size_by = by;
+                (t.changed, t.settled) = (true, true);
+            }
+            if f.size_by != SizeBy::Length
+                && theme::checkbox(ui, &mut f.clear, "Clear gap between copies")
+                    .on_hover_text("The spacing is the gap left, not center to center")
+                    .changed()
+            {
+                (t.changed, t.settled) = (true, true);
+            }
+        }
+        ArrayMode::Circular => {
+            let round = "360° spreads the copies evenly round the full circle";
+            field(ui, "Count", &mut f.circular_count, Kind::Number, count);
+            field(ui, "Angle", &mut f.angle, Kind::Angle, round);
+            field(ui, "Center X", &mut f.cx, Kind::Length, "");
+            field(ui, "Center Y", &mut f.cy, Kind::Length, "");
+        }
+    }
+    t
+}
+
 impl DriftApp {
     fn array_picks(&mut self) -> Picks {
         let ids = self.drawing.pick_memo.curves(&self.drawing.editor);
@@ -137,26 +308,128 @@ impl DriftApp {
         (ids, instances, ed.riders())
     }
 
-    /// The fields worked out as a request, or what's wrong with the first that isn't.
-    fn array_request(&self) -> Result<ArrayRequest, String> {
+    /// The fields worked out as a layout, or what's wrong with the first that isn't. With what
+    /// they showed (`shown`), a field left as it was is its value exactly, not the rounded one
+    /// it reads.
+    fn array_layout(
+        &self,
+        f: &ArrayFields,
+        shown: Option<&(ArrayFields, Exact)>,
+    ) -> Result<ArrayLayout, String> {
         let ed = &self.drawing.editor;
-        let eval = |text: &str, kind| {
-            ed.evaluate_text(text, kind)
-                .map(|e| e.value)
-                .map_err(|e| format!("\"{text}\": {e}"))
+        let value = |text: fn(&ArrayFields) -> &String, exact: fn(&Exact) -> &Amount, kind| {
+            let text_now = text(f);
+            if let Some((was, values)) = shown
+                && text(was) == text_now
+            {
+                return Ok(exact(values).clone());
+            }
+            ed.array_amount(text_now, kind)
+                .map_err(|e| format!("\"{text_now}\": {e}"))
         };
-        let a = &self.arrays;
-        Ok(match a.mode {
-            ArrayMode::Linear => ArrayRequest::Linear {
-                count: a.linear_count,
-                step: DVec2::new(eval(&a.dx, Kind::Length)?, eval(&a.dy, Kind::Length)?),
+        let count = || value(|f| &f.linear_count, |x| &x.linear_count, Kind::Number);
+        let spacing = || value(|f| &f.spacing, |x| &x.spacing, Kind::Length);
+        let length = || value(|f| &f.length, |x| &x.length, Kind::Length);
+        Ok(match f.mode {
+            ArrayMode::Linear => ArrayLayout::Linear {
+                direction: value(|f| &f.direction, |x| &x.direction, Kind::Angle)?,
+                sizing: match f.size_by {
+                    SizeBy::Spacing => Sizing::Spacing {
+                        count: count()?,
+                        spacing: spacing()?,
+                    },
+                    SizeBy::Length => Sizing::Length {
+                        count: count()?,
+                        length: length()?,
+                    },
+                    SizeBy::Fill => Sizing::Fill {
+                        most: spacing()?,
+                        length: length()?,
+                    },
+                },
+                clear: f.clear && f.size_by != SizeBy::Length,
             },
-            ArrayMode::Circular => ArrayRequest::Circular {
-                count: a.circular_count,
-                center: DVec2::new(eval(&a.cx, Kind::Length)?, eval(&a.cy, Kind::Length)?),
-                degrees: eval(&a.angle, Kind::Angle)?,
+            ArrayMode::Circular => ArrayLayout::Circular {
+                center: [
+                    value(|f| &f.cx, |x| &x.cx, Kind::Length)?,
+                    value(|f| &f.cy, |x| &x.cy, Kind::Length)?,
+                ],
+                count: value(|f| &f.circular_count, |x| &x.circular_count, Kind::Number)?,
+                angle: value(|f| &f.angle, |x| &x.angle, Kind::Angle)?,
             },
         })
+    }
+
+    /// The fields that say array `a`'s layout, and the values they show. What the layout
+    /// doesn't say is where the other kind of array would start from: round the middle of the
+    /// row, or on from the source to the ring's first copy.
+    fn fields_of(&self, a: &Array) -> (ArrayFields, Exact) {
+        let ed = &self.drawing.editor;
+        let mut x = Exact {
+            angle: 360.0.into(),
+            ..Exact::default()
+        };
+        if let (Ok(s), Some(base)) = (ed.array_steps(a), ed.array_base(a)) {
+            let gaps = s.count.saturating_sub(1).max(1);
+            let way = s.point(1, base) - base;
+            let middle = (base + s.point(gaps, base)) * 0.5;
+            x.linear_count = f64::from(s.count).into();
+            x.circular_count = x.linear_count.clone();
+            x.spacing = way.length().into();
+            x.length = (way.length() * f64::from(gaps)).into();
+            x.direction = way.to_angle().to_degrees().into();
+            (x.cx, x.cy) = (middle.x.into(), middle.y.into());
+        }
+        let mut f = ArrayFields::default();
+        match &a.layout {
+            ArrayLayout::Linear {
+                direction,
+                sizing,
+                clear,
+            } => {
+                x.direction = direction.clone();
+                f.clear = *clear;
+                match sizing.clone() {
+                    Sizing::Spacing { count, spacing } => {
+                        f.size_by = SizeBy::Spacing;
+                        (x.linear_count, x.spacing) = (count, spacing);
+                    }
+                    Sizing::Length { count, length } => {
+                        f.size_by = SizeBy::Length;
+                        (x.linear_count, x.length) = (count, length);
+                    }
+                    Sizing::Fill { most, length } => {
+                        f.size_by = SizeBy::Fill;
+                        (x.spacing, x.length) = (most, length);
+                    }
+                }
+            }
+            ArrayLayout::Circular {
+                center: [cx, cy],
+                count,
+                angle,
+            } => {
+                f.mode = ArrayMode::Circular;
+                (x.cx, x.cy) = (cx.clone(), cy.clone());
+                (x.circular_count, x.angle) = (count.clone(), angle.clone());
+            }
+        }
+        let units = ed.doc.units();
+        let plain = |v: f64| {
+            let s = format!("{v:.6}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        };
+        let text = |a: &Amount, shown: &dyn Fn(f64) -> String| {
+            a.expr.clone().unwrap_or_else(|| shown(a.value))
+        };
+        let length = |a: &Amount| text(a, &|v| units.format_readout(v));
+        let angle = |a: &Amount| text(a, &|v| format!("{}°", plain(v)));
+        f.linear_count = text(&x.linear_count, &plain);
+        f.circular_count = text(&x.circular_count, &plain);
+        (f.spacing, f.length) = (length(&x.spacing), length(&x.length));
+        (f.direction, f.angle) = (angle(&x.direction), angle(&x.angle));
+        (f.cx, f.cy) = (length(&x.cx), length(&x.cy));
+        (f, x)
     }
 
     /// Whether the preview is on the canvas now, with its picks still picked (so Enter
@@ -171,38 +444,247 @@ impl DriftApp {
             }
     }
 
-    /// Make the array, as one undo step, and end the preview.
+    /// Make the array, as one undo step, and end the preview. What can't be an array that
+    /// follows its source (walls, texts) is copied, and says so.
     pub(crate) fn apply_array(&mut self, now: f64) {
+        // (Being set on the canvas: this is instead of the click there.)
+        if self.tool.kind() == ToolKind::Array {
+            self.set_tool(ToolKind::Select);
+        }
+        match self.array_layout(&self.arrays.fields, None) {
+            Ok(layout) => self.make_array(layout, now),
+            Err(e) => self.set_status(format!("Array: {e}"), true, now),
+        }
+    }
+
+    fn make_array(&mut self, layout: ArrayLayout, now: f64) {
         let (ids, instances, riders) = self.array_picks();
-        let outcome = self.array_request().and_then(|request| {
-            self.drawing
-                .editor
-                .array_by(&ids, &instances, &riders, &request)
+        let base = self.arrays.base;
+        let ed = &mut self.drawing.editor;
+        let draft = ed.array_draft(&ids, &instances, layout, base);
+        let plain = ed.no_live_array(&ids, &instances, &riders);
+        let made = ed.array_steps(&draft).and_then(|steps| {
+            if steps.count < 2 {
+                return Err("the count must be at least 2".to_owned());
+            }
+            let Some(why) = plain else {
+                return ed
+                    .make_array(draft)
+                    .map(|id| (steps.count, Ok(id)))
+                    .map_err(|e| e.to_string());
+            };
+            ed.array_plain(&ids, &instances, &riders, &steps)
+                .map(|_| (steps.count, Err(why)))
                 .map_err(|e| e.to_string())
         });
-        match outcome {
-            Ok((created, copies, (texts, notes))) => {
+        match made {
+            Ok((count, how)) => {
                 self.arrays.cancel();
-                let parts: Vec<String> = [
-                    (created.len(), "curve", "curves"),
-                    (copies.len(), "block copy", "block copies"),
-                    (texts.len(), "text", "texts"),
-                    (notes.len(), "note", "notes"),
-                ]
-                .into_iter()
-                .filter(|(n, _, _)| *n > 0)
-                .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
-                .collect();
-                let added = match parts.as_slice() {
-                    [] => "nothing".to_owned(),
-                    [one] => one.clone(),
-                    [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                let says = match how {
+                    Ok(_) => {
+                        format!("Array of {count}: it follows its source. Pick a copy to change it")
+                    }
+                    Err(why) => format!(
+                        "Array: added {} plain copies. An array {why} doesn't follow its source",
+                        count - 1
+                    ),
                 };
-                self.set_status(format!("Array: added {added}"), false, now);
+                self.set_status(says, false, now);
             }
             Err(e) => self.set_status(format!("Array: {e}"), true, now),
         }
     }
+
+    // ----- An array already made ----------------------------------------------------------
+
+    /// The Inspector for an array picked by its copies. False when none is, or other things
+    /// are picked with it.
+    pub(crate) fn array_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+        let ed = &self.drawing.editor;
+        let picked = ed.selected_arrays();
+        let (Some(&id), 1) = (picked.first(), picked.len()) else {
+            return false;
+        };
+        let Some(a) = ed.doc.array(id) else {
+            return false;
+        };
+        if ed.selection.len() != a.made.curves.len()
+            || ed.selected_instances.len() != a.made.blocks.len()
+            || ed.picks_annotations()
+        {
+            return false;
+        }
+        let count = ed.array_steps(a).map_or(0, |s| s.count);
+        let detail = format!("{count} places, the source's too");
+        app::panels::title(ui, Some(ToolKind::Array), &format!("Array {id}"), &detail);
+        theme::section(ui, "Array");
+        self.array_settings(ui, id);
+        true
+    }
+
+    /// An array's settings: its fields, each changing it as one undo step, and its buttons.
+    fn array_settings(&mut self, ui: &mut egui::Ui, id: ArrayId) {
+        let ed = &self.drawing.editor;
+        let Some(a) = ed.doc.array(id).cloned() else {
+            return;
+        };
+        let shown = self.fields_of(&a);
+        let as_is = shown.0.clone();
+        let frame = ui.ctx().cumulative_frame_nr();
+        // (Another drawing's array, or one not shown a moment ago, has its own.)
+        self.arrays.editing.retain(|_, e| e.frame + 1 >= frame);
+        let mut fields = match self.arrays.editing.get(&id) {
+            Some(e) if e.was == as_is => e.fields.clone(),
+            _ => as_is.clone(),
+        };
+        let ed = &self.drawing.editor;
+        let bad = |text: &str, kind| ed.array_amount(text, kind).err().map(|e| e.to_string());
+        let t = array_fields(ui, &mut fields, &bad);
+        self.arrays.editing.remove(&id);
+        if t.settled && !t.esc && as_is != fields {
+            // (Sized another way, the row stays the row it is.)
+            let resized = fields.mode == as_is.mode && fields.size_by != as_is.size_by;
+            let layout = if resized {
+                let by = match fields.size_by {
+                    SizeBy::Spacing => RowBy::Spacing,
+                    SizeBy::Length => RowBy::Length,
+                    SizeBy::Fill => RowBy::Fill,
+                };
+                self.drawing.editor.array_sized_by(&a, by)
+            } else {
+                self.array_layout(&fields, Some(&shown))
+            };
+            let set = layout.and_then(|layout| {
+                self.drawing
+                    .editor
+                    .edit_array(id, "Array", |a| a.layout = layout)
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(e) = set {
+                self.set_status(format!("Array: {e}"), true, ui.input(|i| i.time));
+            }
+        } else if !t.settled && !t.esc && fields != as_is {
+            let typing = Editing {
+                frame,
+                was: as_is,
+                fields,
+            };
+            self.arrays.editing.insert(id, typing);
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Set on canvas")
+                .on_hover_text("The pointer carries the base point. Or drag the array's handles")
+                .clicked()
+            {
+                let set = match a.layout {
+                    ArrayLayout::Linear { .. } => CanvasSet::Spacing,
+                    ArrayLayout::Circular { .. } => CanvasSet::Center,
+                };
+                self.array_on_canvas(id, set, false);
+            }
+            let ed = &mut self.drawing.editor;
+            if !ed.arrays_by_source().contains(&id)
+                && ui
+                    .button("Pick source")
+                    .on_hover_text("Pick what the array copies, to edit it")
+                    .clicked()
+            {
+                ed.selection = a.source.iter().copied().collect();
+                ed.selected_instances = a.blocks.iter().copied().collect();
+            }
+            if ui
+                .button("Detach")
+                .on_hover_text("Plain copies that no longer follow the source")
+                .clicked()
+            {
+                ed.detach_arrays(&[id]);
+            }
+        });
+    }
+
+    /// Set out on the canvas an array already made: from its settings, or a press on one of
+    /// its handles (`dragged`).
+    fn array_on_canvas(&mut self, id: ArrayId, set: CanvasSet, dragged: bool) {
+        self.set_tool(ToolKind::Array);
+        self.drawing.editor.array_to_canvas(id, set, dragged);
+    }
+
+    /// A press at `p` on a handle of the array picked: it is dragged. False when none is
+    /// there.
+    pub(crate) fn drag_array_handle(&mut self, p: &drift_edit::editor::Pointer) -> bool {
+        if self.tool.kind() != ToolKind::Select || self.tool.is_busy() {
+            return false;
+        }
+        let Some((id, set)) = self.drawing.editor.array_handle_at(p.raw, p.tolerance) else {
+            return false;
+        };
+        self.array_on_canvas(id, set, true);
+        true
+    }
+
+    /// The handles of the array picked: a ring at the first copy's base point, a square at
+    /// the last's, a cross at a center.
+    pub(crate) fn paint_array_handles(
+        &self,
+        painter: &egui::Painter,
+        map: &crate::overlay::ScreenMap,
+        colors: &crate::overlay::OverlayColors,
+    ) {
+        if self.tool.kind() != ToolKind::Select {
+            return;
+        }
+        let Some((_, handles)) = self.drawing.editor.array_handles() else {
+            return;
+        };
+        let lit = self
+            .drawing
+            .view
+            .pointer
+            .and_then(|p| self.drawing.editor.array_handle_at(p.raw, p.tolerance))
+            .map(|(_, set)| set);
+        for (at, set) in handles {
+            let c = map.to_screen(at);
+            let r = if lit == Some(set) { 6.0 } else { 4.5 };
+            let stroke = egui::Stroke::new(if lit == Some(set) { 2.0 } else { 1.5 }, colors.window);
+            match set {
+                CanvasSet::Spacing => {
+                    painter.circle_stroke(c, r, stroke);
+                }
+                CanvasSet::Length => {
+                    let square = egui::Rect::from_center_size(c, egui::Vec2::splat(r * 2.0));
+                    painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Middle);
+                }
+                CanvasSet::Center => {
+                    let (x, y) = (egui::vec2(r * 1.5, 0.0), egui::vec2(0.0, r * 1.5));
+                    painter.line_segment([c - x, c + x], stroke);
+                    painter.line_segment([c - y, c + y], stroke);
+                }
+            }
+        }
+    }
+
+    /// The array the tool has just set out, made (one already made was changed by the tool).
+    pub(crate) fn take_array_from_canvas(&mut self, now: f64) {
+        if !self
+            .drawing
+            .editor
+            .array_on_canvas
+            .as_ref()
+            .is_some_and(|on| on.done)
+        {
+            return;
+        }
+        let Some(on) = self.drawing.editor.array_on_canvas.take() else {
+            return;
+        };
+        self.arrays.fields = self.fields_of(&on.array).0;
+        self.arrays.base = on.array.base;
+        self.make_array(on.array.layout, now);
+    }
+
+    // ----- A new array --------------------------------------------------------------------
 
     /// The Array section, for the picked curves and block copies (#311), and the texts and
     /// notes picked with them (#327).
@@ -212,6 +694,11 @@ impl DriftApp {
             self.arrays.cancel();
             return;
         }
+        // The arrays these are the source of.
+        for id in self.drawing.editor.arrays_by_source() {
+            theme::section(ui, &format!("Array {id} of this"));
+            ui.push_id(id.0, |ui| self.array_settings(ui, id));
+        }
         self.arrays.drawn = ui.ctx().cumulative_frame_nr();
         let reveal = std::mem::take(&mut self.arrays.reveal);
         if reveal {
@@ -220,102 +707,43 @@ impl DriftApp {
             ui.data_mut(|d| d.insert_persisted(id, true));
         }
         let dark = ui.visuals().dark_mode;
-        // Which fields don't work out, for marking them.
         let ed = &self.drawing.editor;
-        let bad = |text: &str, kind| ed.evaluate_text(text, kind).err().map(|e| e.to_string());
+        let plain = ed.no_live_array(&ids, &instances, &riders);
+        let bad = |text: &str, kind| ed.array_amount(text, kind).err().map(|e| e.to_string());
         let mut apply = false;
         let mut cancel = false;
         let mut changed = false;
-        let shown = crate::theme::fold(ui, "array", "Array", false, |ui| {
+        let mut on_canvas = false;
+        let shown = theme::fold(ui, "array", "Array", false, |ui| {
             if reveal {
                 ui.scroll_to_cursor(Some(egui::Align::Min));
             }
             let a = &mut self.arrays;
-            let modes = [
-                (ArrayMode::Linear, "Linear"),
-                (ArrayMode::Circular, "Circular"),
-            ];
-            if let Some(mode) = crate::theme::segmented(ui, a.mode, &modes) {
-                if mode != a.mode {
-                    a.last_good = None;
-                }
-                a.mode = mode;
-                changed = true;
+            let mode = a.fields.mode;
+            let t = array_fields(ui, &mut a.fields, &bad);
+            if a.fields.mode != mode {
+                a.last_good = None;
             }
-            ui.add_space(6.0);
-            // A labelled text field that takes an expression: red, with the reason on hover,
-            // when it doesn't work out. Enter applies the array; Esc ends the preview. True
-            // if it changed.
-            let mut field = |ui: &mut egui::Ui, label: &str, text: &mut String, kind: Kind| {
-                let label = ui.label(label);
-                let error = bad(text, kind);
-                let red = ui.visuals().error_fg_color;
-                let response = crate::theme::field(
-                    ui,
-                    egui::TextEdit::singleline(text)
-                        .desired_width(70.0)
-                        .text_color_opt(error.is_some().then_some(red)),
-                )
-                .labelled_by(label.id);
-                let response = match &error {
-                    Some(e) => response.on_hover_text(e),
-                    None => response,
-                };
-                if response.lost_focus() {
-                    let (enter, esc) =
-                        ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-                    apply |= enter;
-                    cancel |= esc;
-                }
-                response.changed()
-            };
-            egui::Grid::new("array_fields")
-                .num_columns(4)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| match a.mode {
-                    ArrayMode::Linear => {
-                        let label = ui.label("Count");
-                        changed |= theme::drag_sized(
-                            ui,
-                            70.0,
-                            egui::DragValue::new(&mut a.linear_count).range(2..=500),
-                        )
-                        .labelled_by(label.id)
-                        .changed();
-                        ui.end_row();
-                        changed |= field(ui, "Spacing X", &mut a.dx, Kind::Length);
-                        changed |= field(ui, "Y", &mut a.dy, Kind::Length);
-                        ui.end_row();
-                    }
-                    ArrayMode::Circular => {
-                        let label = ui.label("Count");
-                        changed |= theme::drag_sized(
-                            ui,
-                            70.0,
-                            egui::DragValue::new(&mut a.circular_count).range(2..=500),
-                        )
-                        .labelled_by(label.id)
-                        .changed();
-                        changed |= field(ui, "Angle", &mut a.angle, Kind::Angle);
-                        ui.end_row();
-                        changed |= field(ui, "Center X", &mut a.cx, Kind::Length);
-                        changed |= field(ui, "Y", &mut a.cy, Kind::Length);
-                        ui.end_row();
-                    }
-                });
-            if a.mode == ArrayMode::Circular {
-                ui.label(
-                    egui::RichText::new("360° spreads the copies evenly round the full circle")
-                        .small()
-                        .weak(),
-                );
+            changed = t.changed;
+            apply = t.enter;
+            cancel = t.esc;
+            if let Some(why) = plain {
+                let says = format!("An array {why} is plain copies: they don't follow the source");
+                ui.label(egui::RichText::new(says).small().weak());
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                on_canvas = ui
+                    .button("Set on canvas")
+                    .on_hover_text(
+                        "From the base point to the pointer is the spacing: click to set it, or \
+                         type it. B picks another base point",
+                    )
+                    .clicked();
                 ui.spacing_mut().button_padding.x = 14.0;
                 apply |= ui
-                    .add(crate::theme::primary_button("Apply", dark))
-                    .on_hover_text("Make the copies, as one step to undo (Enter)")
+                    .add(theme::primary_button("Apply", dark))
+                    .on_hover_text("Make the array, as one step to undo (Enter)")
                     .clicked();
                 if a.active {
                     cancel |= ui
@@ -343,26 +771,32 @@ impl DriftApp {
             self.apply_array(now);
             return;
         }
-        if !self.arrays.active {
+        if on_canvas {
+            self.new_array_on_canvas((ids, instances, riders), now);
+            return;
+        }
+        if !self.arrays.active || self.tool.kind() == ToolKind::Array {
             self.arrays.preview = None;
             return;
         }
         // The preview: the fields as they are, or as they last worked out.
-        let request = match self.array_request() {
-            Ok(r) if r.check().is_ok() => {
-                self.arrays.last_good = Some(r);
-                r
-            }
-            _ => match self.arrays.last_good {
-                Some(r) => r,
-                None => {
-                    self.arrays.preview = None;
-                    return;
-                }
-            },
+        let ed = &self.drawing.editor;
+        let good = self
+            .array_layout(&self.arrays.fields, None)
+            .and_then(|layout| {
+                let draft = ed.array_draft(&ids, &instances, layout, ArrayBase::default());
+                let steps = ed.array_steps(&draft)?;
+                Ok((draft.layout, steps))
+            });
+        if let Ok(good) = good {
+            self.arrays.last_good = Some(good);
+        }
+        let Some((_, steps)) = self.arrays.last_good.clone() else {
+            self.arrays.preview = None;
+            return;
         };
         let key = PreviewKey {
-            request,
+            steps,
             ids,
             instances,
             texts: riders.texts.iter().map(|(id, _, _)| *id).collect(),
@@ -377,7 +811,8 @@ impl DriftApp {
                     &key.ids,
                     &key.instances,
                     &riders,
-                    &key.request,
+                    &key.steps,
+                    &Default::default(),
                 );
                 *slot = Some(Preview {
                     frame,
@@ -386,5 +821,37 @@ impl DriftApp {
                 });
             }
         }
+    }
+
+    /// Set out a new array of the picks on the canvas, from the fields as they are.
+    fn new_array_on_canvas(&mut self, (ids, instances, riders): Picks, now: f64) {
+        let layout = match self.array_layout(&self.arrays.fields, None) {
+            Ok(l) => l,
+            Err(e) => {
+                self.set_status(format!("Array: {e}"), true, now);
+                return;
+            }
+        };
+        let set = match &layout {
+            ArrayLayout::Circular { .. } => CanvasSet::Center,
+            ArrayLayout::Linear {
+                sizing: Sizing::Spacing { .. },
+                ..
+            } => CanvasSet::Spacing,
+            ArrayLayout::Linear { .. } => CanvasSet::Length,
+        };
+        let array: Array =
+            self.drawing
+                .editor
+                .array_draft(&ids, &instances, layout, self.arrays.base);
+        self.set_tool(ToolKind::Array);
+        self.drawing.editor.array_on_canvas = Some(OnCanvas {
+            array,
+            id: None,
+            riders,
+            set,
+            dragged: false,
+            done: false,
+        });
     }
 }

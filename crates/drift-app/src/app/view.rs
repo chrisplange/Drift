@@ -798,18 +798,18 @@ impl DriftApp {
                 .iter()
                 .find(|d| d.id == Some(id))
                 .and_then(|d| match &d.shape {
-                    annotations::DimShape::Linear { d: line, .. } => Some((*line, d.style.text)),
+                    annotations::DimShape::Linear { d: line, .. } => Some((*line, d.snap_band())),
                     _ => None,
                 })
                 .filter(|_| !on_line);
-            if let (Some((line, text)), Some(at)) = (line, at) {
+            if let (Some((line, band)), Some(at)) = (line, at) {
                 let space = self.anno_space(map);
                 let ok = self.guarded("while moving the dimension's label", |app| {
                     let label = map.to_screen(at - grab);
                     let u = (line[1] - line[0]).normalized();
                     let across = (label - line[0]).dot(u.rot90());
                     let doc = &mut app.drawing.editor.doc;
-                    if across.abs() <= annotations::label_snap_band(text) {
+                    if across.abs() <= band {
                         // On the line: slid along it, the line where it is.
                         let foot = line[0] + u * (label - line[0]).dot(u);
                         if let Some(c) = doc.constraint(id).copied()
@@ -1607,6 +1607,7 @@ impl DriftApp {
         let colors = OverlayColors::new(dark);
         self.paint_tool_overlay(&painter, &map, &colors);
         self.paint_fill_marks(&painter, &map, &colors, &fill_shapes, &fill_motions);
+        self.paint_rooms(&painter, &map, &colors);
         // Drawn where the handles are now (a drag this frame has moved them).
         if let Some(h) = self.hatch_handles(&map) {
             self.paint_hatch_handles(&painter, &map, &h, &colors);
@@ -1616,6 +1617,7 @@ impl DriftApp {
         let shown_box = if self.pie.is_none() {
             let frame = self.paint_transform_box(&painter, &map, &colors, dark);
             self.paint_opening_arrows(&painter, &map, &colors);
+            self.paint_array_handles(&painter, &map, &colors);
             frame
         } else {
             None
@@ -1867,6 +1869,7 @@ impl DriftApp {
             )
             || self.temp_dim_input(ui, response, map, &laid.temps, pos)
             || self.annotation_input(ui, response, map, &picks.dims, &picks.glyphs, pos)
+            || self.room_input(ui, response, map, pos)
             || self.view_crop_input(ui, response, map, pos, snap);
         // Away from the last click's spot, click again picks afresh.
         // (Not with the button down: a drag from the spot takes what it picked.)
@@ -1898,6 +1901,7 @@ impl DriftApp {
             if self.refuse_on_closed_layer() {
                 self.drawing.refused_drag = true;
             } else {
+                self.drag_array_handle(&p);
                 self.tool_input(Input::DragStart(p, mods));
             }
         }
@@ -2174,6 +2178,7 @@ impl DriftApp {
         // The tool is done (a base point picked, say): back to the select tool.
         if std::mem::take(&mut self.drawing.editor.out.tool_done) {
             self.set_tool(ToolKind::Select);
+            self.take_array_from_canvas(ui.input(|i| i.time));
         }
         // A view just drawn: picked, with the select tool, to name and reframe.
         // (Asked for from a sheet: it goes on that sheet.)
@@ -2382,6 +2387,12 @@ impl DriftApp {
             Some(Overlay::Stays { edge }) => {
                 let pointer = self.drawing.view.pointer.map(|p| p.raw);
                 overlay::stays(painter, map, edge, pointer, colors);
+            }
+            Some(Overlay::Room { at }) => {
+                if let Some(area) = self.drawing.editor.room_preview(at) {
+                    let lit = colors.snap.gamma_multiply(0.25);
+                    overlay::region_fill(painter, map, &area.region, lit);
+                }
             }
             Some(Overlay::Region { at }) => {
                 let regions = self.drawing.editor.regions();
@@ -2736,6 +2747,11 @@ impl DriftApp {
     ) {
         let colors = AnnotationColors::new(dark);
         let space = self.anno_space(map);
+        let thin = annotations::LinesPen {
+            inner: painter,
+            lines: annotations::Lines::Thin,
+        };
+        let pen: &dyn annotations::Pen = if self.thin_lines { &thin } else { painter };
         let dim_colors =
             AnnotationColors::drafting(dark, self.drawing.editor.doc.draft_style().color);
         // A dimension with a colour of its own is drawn in it.
@@ -2783,7 +2799,7 @@ impl DriftApp {
                 let own = colors_of(id);
                 let faded = own.faded();
                 let look = if shown.canvas { &own } else { &faded };
-                space.paint_dimension(painter, dim, state(id), look);
+                space.paint_dimension(pen, dim, state(id), look);
                 if self.drawing.selected_constraint == Some(id)
                     && self.tool.kind() == ToolKind::Select
                 {
@@ -2820,7 +2836,7 @@ impl DriftApp {
             if let Some(dim) =
                 space.layout_dimension(painter, &self.drawing.editor.doc, None, &c, Some(offset))
             {
-                space.paint_dimension(painter, &dim, AnnotationState::Preview, &colors);
+                space.paint_dimension(pen, &dim, AnnotationState::Preview, &colors);
             }
         }
         // Relation badges are quiet at rest, and at full strength on the picked geometry or

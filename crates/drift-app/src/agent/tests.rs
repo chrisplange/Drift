@@ -2514,7 +2514,9 @@ fn a_render_has_unplaced_labels_where_they_are() {
         json!({ "dimensions": [{ "type": "radius", "curve": circle, "driven": true }] }),
     );
     let painter = s.painter();
-    // How far from the centre the dimension's lines go, in the model.
+    // How far from the centre the label is, in the model: the middle of the paper behind it. (Not
+    // how far its leader goes: that stops at the text, and all of a short one can be under it, as
+    // on Windows, whose font has taller lines.)
     let mut reach = |picture: f64| {
         let d = crate::output::view_drawing(
             &mut s.editor,
@@ -2531,8 +2533,12 @@ fn a_render_has_unplaced_labels_where_they_are() {
             .iter()
             .filter(|i| i.layer == "ANNOTATIONS")
             .filter_map(|i| match &i.prim {
-                drift_draft::page::Prim::Line(p, q) => {
-                    Some((*p - middle).length().max((*q - middle).length()) * picture)
+                drift_draft::page::Prim::Fill {
+                    rings, mask: true, ..
+                } => {
+                    let ring = &rings[0];
+                    let at = ring.iter().copied().sum::<drift_core::DVec2>() / ring.len() as f64;
+                    Some((at - middle).length() * picture)
                 }
                 _ => None,
             })
@@ -2712,4 +2718,65 @@ fn a_reference_reads_what_it_measures() {
     let dimension = &v["constraints"][0];
     assert_eq!(dimension["driven"], true, "{v}");
     assert_eq!(dimension["value"].as_f64(), Some(0.0), "{v}");
+}
+
+/// #874: some of an array's copies aren't deleted or moved by themselves, and it is said;
+/// all of them are, and the array moves with its source.
+#[test]
+fn an_arrays_copies_are_not_changed_alone() {
+    let mut s = Session::default();
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(drift_core::DVec2::new(0.0, 0.0));
+    let b = ed.doc.add_point(drift_core::DVec2::new(10.0, 0.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    let layout = drift_core::ArrayLayout::Circular {
+        center: [50.0.into(), 0.0.into()],
+        count: 3.0.into(),
+        angle: 360.0.into(),
+    };
+    let draft = ed.array_draft(&[line], &[], layout, Default::default());
+    let id = ed.make_array(draft).unwrap();
+    let copies: Vec<String> = (ed.array_pick_set(id).iter())
+        .map(|c| c.to_string())
+        .collect();
+    let before = s.editor.doc.clone();
+    let one = json!({ "ids": [copies[0]] });
+    assert!(err(&mut s, "delete", one).contains("follow their source"));
+    let moved = json!({ "op": "move", "ids": copies, "by": [5, 0] });
+    assert!(err(&mut s, "transform", moved).contains("follow their source"));
+    assert!(s.editor.doc == before);
+    let mut all = copies.clone();
+    all.push(line.to_string());
+    ok(
+        &mut s,
+        "transform",
+        json!({ "op": "move", "ids": all, "by": [5, 0] }),
+    );
+    let center = match &s.editor.doc.array(id).unwrap().layout {
+        drift_core::ArrayLayout::Circular { center, .. } => center[0].value,
+        l => panic!("{l:?}"),
+    };
+    assert_eq!(center, 55.0);
+    // With something else, that goes, and the copies are said to stay.
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let c = ed.doc.add_point(drift_core::DVec2::new(0.0, 90.0));
+    let d = ed.doc.add_point(drift_core::DVec2::new(10.0, 90.0));
+    let other = ed.doc.add_line(c, d).unwrap().to_string();
+    ed.commit("Line");
+    let mixed = json!({ "op": "move", "ids": [other, copies[0]], "by": [0, 5] });
+    let out = ok(&mut s, "transform", mixed);
+    assert_eq!(
+        (&out["ids"], &out["left"]),
+        (&json!([other]), &json!([copies[0]]))
+    );
+    // A source goes with its copies, however many are named.
+    let ids = json!({ "ids": [line.to_string(), copies[0]] });
+    ok(&mut s, "delete", ids);
+    assert!(!s.editor.doc.has_arrays());
+    s.editor.undo();
+    ok(&mut s, "delete", json!({ "ids": copies }));
+    assert!(!s.editor.doc.has_arrays());
 }

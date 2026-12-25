@@ -542,6 +542,7 @@ impl Editor {
         };
         let v = self.doc.port_view(s, *port)?;
         let world = v.to_world(paper);
+        let out = self.left_out(&v.hidden_layers, &v.hidden_things);
         let mut p = crate::editor::Pointer::new(world, reach * v.scale);
         p.snap = self
             .sketch_snap(
@@ -551,10 +552,10 @@ impl Editor {
                     grid: None,
                     from: None,
                 },
-                |_| false,
+                |e| out.entity(&self.doc, e),
             )
             .filter(|s| s.kind.is_point() && s.kind != drift_geom::SnapKind::Grid);
-        let (to, ..) = self.leader_spot(&p, &v.hidden_layers)?;
+        let (to, ..) = self.leader_spot(&p, &out)?;
         let pick = match to {
             drift_core::Anchor::Point(p) => RowEnd::Point(p),
             drift_core::Anchor::Curve { curve, .. } => {

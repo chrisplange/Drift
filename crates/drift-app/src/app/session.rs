@@ -110,6 +110,38 @@ fn try_lock(file: &Path) -> Option<File> {
     Some(lock)
 }
 
+/// Whether a kept session is of the file at `path`, and what to open for it: not one the file
+/// has been saved after, whose changes are older than what is in the file.
+fn stands_for(kept: &Kept, path: &Path) -> bool {
+    let saved = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    kept.path.as_deref().is_some_and(|p| same_file(p, path)) && kept.at >= saved
+}
+
+/// The sessions in `dir` with unsaved changes to the file at `path` that no running window
+/// holds: the newest that stands for it, taken over, and the others, to be offered.
+fn left_of(dir: &Path, path: &Path) -> (Option<(Slot, Kept)>, Vec<Offered>) {
+    let mut left: Vec<(Slot, Kept)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|f| f.path())
+        .filter(|f| f.extension().is_some_and(|e| e == "session"))
+        .filter_map(|f| Slot::take_over(&f))
+        .filter(|(_, k)| k.dirty && k.path.as_deref().is_some_and(|p| same_file(p, path)))
+        .collect();
+    left.sort_by_key(|(_, kept)| std::cmp::Reverse(kept.at));
+    let newest = left
+        .first()
+        .is_some_and(|(_, kept)| stands_for(kept, path))
+        .then(|| left.remove(0));
+    let others = left.into_iter().map(|(s, k)| (s.file, k.name)).collect();
+    (newest, others)
+}
+
 /// Read a kept session, or the copy before it when it can't be read.
 pub(crate) fn read(session: &Path) -> Option<Kept> {
     let parse = |path: &Path| -> Option<Kept> {
@@ -306,8 +338,9 @@ impl Window {
         });
         // Which to take over, in tab order, and which of them was in front.
         let for_file = left.iter().position(|(_, _, kept)| {
-            let path = kept.as_ref().and_then(|k| k.path.as_deref());
-            opening.zip(path).is_some_and(|(a, b)| same_file(a, b))
+            opening
+                .zip(kept.as_ref())
+                .is_some_and(|(path, kept)| stands_for(kept, path))
         });
         // (One that can't be read isn't taken over: the next autosave would replace it.
         // It's offered, to be deleted.)
@@ -698,19 +731,18 @@ impl crate::DriftApp {
         let offered = std::mem::take(&mut self.session_files.left_behind);
         let mut opened = 0;
         for (file, _) in &offered {
-            let Some((slot, kept)) = Slot::take_over(file) else {
-                continue;
-            };
-            let path = kept.path.map(|p| p.to_string_lossy().into_owned());
-            let dir = drift_platform::crash::data_dir();
-            match self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir, true) {
-                Ok(()) => {
-                    self.session_files.attach(self.drawing.id, slot);
-                    opened += 1;
+            let left = Slot::take_over(file);
+            opened += usize::from(left.is_some_and(|(slot, mut kept)| {
+                // Of a file that is open here, or has been saved since: a drawing of its
+                // own, so that saving it asks where and doesn't put the older over the newer.
+                let newer = |p: &PathBuf| self.tab_with_file(p).is_some() || !stands_for(&kept, p);
+                if kept.path.as_ref().is_some_and(newer) {
+                    kept.path = None;
+                    let stem = kept.name.strip_suffix(".drift").unwrap_or(&kept.name);
+                    kept.name = format!("{stem} (recovered).drift");
                 }
-                Err(true) => self.session_files.hold(slot),
-                Err(false) => slot.close(),
-            }
+                self.open_left(slot, kept)
+            }));
         }
         if opened > 0 && self.unrestored.is_none() {
             self.status_next = Some(if opened == 1 {
@@ -719,6 +751,53 @@ impl crate::DriftApp {
                 format!("Opened {opened} drawings as they were left")
             });
         }
+    }
+
+    /// Open a session left behind, taken over, in a tab, and go on with it. Whether it opened.
+    fn open_left(&mut self, slot: Slot, kept: Kept) -> bool {
+        let path = kept.path.map(|p| p.to_string_lossy().into_owned());
+        let dir = drift_platform::crash::data_dir();
+        match self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir, true) {
+            Ok(()) => {
+                self.session_files.attach(self.drawing.id, slot);
+                return true;
+            }
+            Err(true) => self.session_files.hold(slot),
+            Err(false) => slot.close(),
+        }
+        false
+    }
+
+    /// Open the drawing of the file at `path` as a window that has gone left it, with its
+    /// unsaved changes. False if none was left so: the file is to be opened. (Changes left
+    /// before the file was last saved are offered beside it.)
+    pub(crate) fn open_left_of(&mut self, path: &Path) -> bool {
+        let Some(dir) = self.session_files.dir.as_deref() else {
+            return false;
+        };
+        let (newest, others) = left_of(dir, path);
+        for o in others {
+            if !self.session_files.left_behind.contains(&o) {
+                self.session_files.left_behind.push(o);
+                // ("Delete them" was clicked for those there were: this one hasn't been seen.)
+                self.session_files.confirm_delete = false;
+            }
+        }
+        let Some((slot, kept)) = newest else {
+            return false;
+        };
+        // (Opened or not, it is this window's now, and isn't offered.)
+        self.session_files
+            .left_behind
+            .retain(|(f, _)| *f != slot.file);
+        let opened = self.open_left(slot, kept);
+        if opened {
+            self.status_next = Some(format!(
+                "Opened {} with the unsaved changes it was left with",
+                self.drawing.file.name
+            ));
+        }
+        opened
     }
 
     /// The window offering the sessions left behind with unsaved changes: to open each in a

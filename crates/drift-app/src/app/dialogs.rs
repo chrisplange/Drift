@@ -39,7 +39,7 @@ pub(crate) fn bring_to_front(ctx: &egui::Context, id: &str) {
 
 impl DriftApp {
     /// A modal prompt is up (it takes the keyboard and closes itself on Esc).
-    fn modal_open(&self) -> bool {
+    pub(crate) fn modal_open(&self) -> bool {
         self.pending.is_some()
             || self.drawing.editor.out.pending_driven.is_some()
             || self.drawing.swap_prompt.is_some()
@@ -162,6 +162,21 @@ impl DriftApp {
     /// A dialog or window is open: the canvas's keys wait until it is closed.
     pub(crate) fn any_dialog_open(&self) -> bool {
         self.modal_open() || WINDOWS.iter().any(|id| self.window_open(id))
+    }
+
+    /// A window is open that isn't modal, and is kept by the app though it is about the drawing
+    /// in front: with another in front, it would export, or put a block in, that one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn window_on_front_open(&self) -> bool {
+        [
+            "cad_export",
+            "png_export",
+            "pdf_placement",
+            "save_block",
+            "insert_block",
+        ]
+        .iter()
+        .any(|id| self.window_open(id))
     }
 
     /// Sheet setup is the only window open. It is used beside the sheet, which shows each

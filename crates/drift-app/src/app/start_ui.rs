@@ -930,31 +930,21 @@ impl DriftApp {
         let prefs = &mut self.drawing.editor.prefs.temp_dims;
         ui.add_enabled_ui(self.show_temp_dims, |ui| {
             ui.label("Temporary dimensions measure walls from");
-            ui.horizontal(|ui| {
-                crate::theme::radio_value(ui, &mut prefs.walls, WallEnds::Faces, "Faces")
-                    .on_hover_text("The clear distance between walls, and lengths inside corners");
-                crate::theme::radio_value(
-                    ui,
-                    &mut prefs.walls,
-                    WallEnds::Centrelines,
-                    "Centerlines",
-                );
-            });
+            let walls = [
+                (WallEnds::Faces, "Faces"),
+                (WallEnds::Centrelines, "Centerlines"),
+            ];
+            if let Some(to) = theme::segmented(ui, prefs.walls, &walls) {
+                prefs.walls = to;
+            }
             ui.label("and openings from");
-            ui.horizontal(|ui| {
-                crate::theme::radio_value(
-                    ui,
-                    &mut prefs.openings,
-                    OpeningEnds::Middle,
-                    "Their middle",
-                );
-                crate::theme::radio_value(
-                    ui,
-                    &mut prefs.openings,
-                    OpeningEnds::Jambs,
-                    "Their jambs",
-                );
-            });
+            let openings = [
+                (OpeningEnds::Middle, "Their middle"),
+                (OpeningEnds::Jambs, "Their jambs"),
+            ];
+            if let Some(to) = theme::segmented(ui, prefs.openings, &openings) {
+                prefs.openings = to;
+            }
         });
     }
 

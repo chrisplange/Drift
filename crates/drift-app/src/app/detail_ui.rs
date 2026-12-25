@@ -626,10 +626,12 @@ impl DriftApp {
         let before = d.label.clone();
         let mut typed = false;
         theme::row(ui, "Letter", |ui| {
-            typed = ui
-                .add(egui::TextEdit::singleline(&mut d.label).desired_width(60.0))
-                .on_hover_text("The letter at its outline, and in its name")
-                .changed();
+            typed = crate::theme::row_field(
+                ui,
+                egui::TextEdit::singleline(&mut d.label).desired_width(60.0),
+            )
+            .on_hover_text("The letter at its outline, and in its name")
+            .changed();
         });
         // Its name follows, unless it was given another.
         if d.label != before && view.name == Detail::name(&before) {

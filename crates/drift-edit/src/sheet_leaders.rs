@@ -1,10 +1,8 @@
 //! Where a sheet note's leader points: finding what is at a spot of the paper, and adding,
 //! re-attaching and removing leaders.
 
-use std::collections::BTreeSet;
-
 use drift_core::{
-    Anchor, DVec2, Document, FillId, InstanceId, LayerId, PlacedView, PortId, Shape, Sheet,
+    Anchor, DVec2, Document, FillId, InstanceId, LeftOut, PlacedView, PortId, Shape, Sheet,
     SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost,
 };
 use drift_geom::{SnapKind, SnapOptions};
@@ -91,20 +89,31 @@ fn ends(shape: &Shape) -> Vec<DVec2> {
 
 impl Editor {
     /// The curve of a block's copy nearest `p` within `tol`, and the spot on it (its end, if
-    /// that is within `tol`): copies on layers a view leaves out (`hidden`) aside.
+    /// that is within `tol`): copies a view leaves out (`hidden`) aside.
     pub fn block_curve_at(
         &self,
         p: DVec2,
         tol: f64,
-        hidden: &BTreeSet<LayerId>,
+        hidden: &LeftOut,
+    ) -> Option<(InstanceId, Shape, DVec2)> {
+        self.block_curve_in(p, tol, &|id, i| {
+            !hidden.layer(i.layer)
+                && !hidden.copy(id)
+                && self.doc.layer(i.layer).is_none_or(|l| l.visible)
+        })
+    }
+
+    /// [`Self::block_curve_at`], among the copies `takes` says.
+    pub(crate) fn block_curve_in(
+        &self,
+        p: DVec2,
+        tol: f64,
+        takes: &dyn Fn(InstanceId, &drift_core::Instance) -> bool,
     ) -> Option<(InstanceId, Shape, DVec2)> {
         let editing = self.block_edit.map(|e| e.instance);
         let mut best: Option<(f64, InstanceId, Shape)> = None;
         for (id, i) in self.doc.instances() {
-            if Some(id) == editing
-                || hidden.contains(&i.layer)
-                || self.doc.layer(i.layer).is_some_and(|l| !l.visible)
-            {
+            if Some(id) == editing || !takes(id, i) {
                 continue;
             }
             let b = self.instance_bounds(id);
@@ -130,19 +139,19 @@ impl Editor {
         Some((copy, shape, at))
     }
 
-    /// What a leader clicked at `p` points at through a view leaving out `hidden` layers: a
+    /// What a leader clicked at `p` points at through a view leaving out `hidden`: a
     /// point or curve, or a spot on a block's copy; with its shape, and that copy.
     pub(crate) fn leader_spot(
         &self,
         p: &Pointer,
-        hidden: &BTreeSet<LayerId>,
+        hidden: &LeftOut,
     ) -> Option<(Anchor, Shape, Option<TagHost>)> {
         let drawn = |to: &Anchor| {
             let e = to.entity()?;
-            let shown = self.doc.get(e).is_some_and(|x| !hidden.contains(&x.layer));
+            let shown = !hidden.entity(&self.doc, e);
             shown.then(|| self.doc.shape(e))?
         };
-        if let Some(to) = crate::tools::leader_target(self, p)
+        if let Some(to) = crate::tools::leader_target_seen(self, p, Some(hidden))
             && let Some(shape) = drawn(&to)
         {
             return Some((to, shape, None));
@@ -151,9 +160,9 @@ impl Editor {
         Some((Anchor::Free(at), shape, Some(TagHost::Copy(copy))))
     }
 
-    /// The topmost fill a view leaving out `hidden` layers draws at `p`, as the fills were
+    /// The topmost fill a view leaving out `hidden` draws at `p`, as the fills were
     /// last found (a wall's poché is the wall's).
-    pub(crate) fn fill_seen_at(&self, p: DVec2, hidden: &BTreeSet<LayerId>) -> Option<FillId> {
+    pub(crate) fn fill_seen_at(&self, p: DVec2, hidden: &LeftOut) -> Option<FillId> {
         if self.block_edit.is_some() {
             return None;
         }
@@ -161,9 +170,10 @@ impl Editor {
         let owners = self.wall_owners();
         self.fills_in_order().into_iter().rev().find(|id| {
             let seen = |f: &drift_core::Fill| {
-                !hidden.contains(&f.layer) && self.doc.layer(f.layer).is_none_or(|l| l.visible)
+                !hidden.layer(f.layer) && self.doc.layer(f.layer).is_none_or(|l| l.visible)
             };
             !owners.fills.contains_key(id)
+                && !hidden.fill(*id)
                 && self.doc.fill(*id).is_some_and(seen)
                 && shapes
                     .get(id)
@@ -184,6 +194,7 @@ impl Editor {
             };
         };
         let world = v.to_world(paper);
+        let out = self.left_out(&v.hidden_layers, &v.hidden_things);
         let mut p = Pointer::new(world, reach * v.scale);
         p.snap = self.sketch_snap(
             world,
@@ -192,7 +203,7 @@ impl Editor {
                 grid: None,
                 from: None,
             },
-            |_| false,
+            |e| out.entity(&self.doc, e),
         );
         // (Only to say which point: the spot on a curve is the pointer's own.)
         if p.snap
@@ -200,14 +211,12 @@ impl Editor {
         {
             p.snap = None;
         }
-        let hit = attach
-            .then(|| self.leader_spot(&p, &v.hidden_layers))
-            .flatten();
+        let hit = attach.then(|| self.leader_spot(&p, &out)).flatten();
         let host = match hit {
             Some((_, _, host)) => host,
             None => v
                 .fills
-                .then(|| self.fill_seen_at(world, &v.hidden_layers))
+                .then(|| self.fill_seen_at(world, &out))
                 .flatten()
                 .map(TagHost::Fill),
         };

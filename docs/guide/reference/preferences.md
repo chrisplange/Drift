@@ -125,7 +125,7 @@ says in the status bar what it just did.
 | **Sketch status colors** (off: each curve's own or its layer's color) | Shift+C | Yes |
 | **Always show end points** (off: only on hovered or picked curves; an arc's or circle's centre shows only while it is hovered or picked, and while the pointer moves in from it to the centre) | Shift+Alt+V | Yes |
 | **Dimensions and notes** | Alt+D | No: shown again at each start |
-| **Hidden annotations (faded)** | Alt+H | Yes |
+| **Hidden things (faded)** | Alt+H | Yes |
 | **Relations** (**Off**, **Picked only**: the relations of what is picked, on everything each one holds, or **All**) | Alt+R steps through them | Yes |
 | **Curvature combs** (on picked Bézier curves, while 50 or fewer are picked) | | Yes |
 | **View crops** | Shift+Alt+B | Yes |

@@ -13,7 +13,7 @@ use drift_core::{
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
 use drift_core::{LayerId, LayerLook, NoteFrame, SheetItem, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
-use drift_core::{ViewTemplate, ViewTemplateId};
+use drift_core::{ViewTemplate, ViewTemplateId, ViewThing};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
@@ -292,6 +292,12 @@ pub(crate) struct ViewRecord {
     /// How some layers look in the view (an addition, #805).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     layer_looks: Vec<LayerLookRecord>,
+    /// Things of the model left out of the view, by their ids, and how single ones look in it
+    /// (54.6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden_things: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    thing_looks: Vec<ThingLookRecord>,
     /// Fills and hatches, and the model's text, in the view: written only when left out
     /// (additions, #805).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
@@ -389,12 +395,50 @@ fn look_records(looks: &std::collections::BTreeMap<LayerId, LayerLook>) -> Vec<L
     looks
         .map(|(id, l)| LayerLookRecord {
             layer: id.to_string(),
-            color: l.color.map(Rgb::hex),
-            weight: l.weight.map(LineWeight::mm),
-            linetype: l.line_type.map(|t| t.name().to_owned()),
-            halftone: l.halftone,
+            look: look_record(l),
         })
         .collect()
+}
+
+fn look_record(l: &LayerLook) -> LookRecord {
+    LookRecord {
+        color: l.color.map(Rgb::hex),
+        weight: l.weight.map(LineWeight::mm),
+        linetype: l.line_type.map(|t| t.name().to_owned()),
+        halftone: l.halftone,
+    }
+}
+
+/// A look of view or view template `id`.
+fn parse_look(id: &str, l: &LookRecord) -> Result<LayerLook, LoadError> {
+    let bad = |field| LoadError::MissingField {
+        id: id.to_owned(),
+        field,
+    };
+    Ok(LayerLook {
+        color: match &l.color {
+            Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
+            None => None,
+        },
+        weight: match l.weight {
+            Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
+            w => w.map(LineWeight::nearest_cad),
+        },
+        // (One this build doesn't know, or none at all, is the layer's.)
+        line_type: l
+            .linetype
+            .as_deref()
+            .and_then(LineType::from_name)
+            .filter(|t| t.is_stroked()),
+        halftone: l.halftone,
+    })
+}
+
+/// How many of the things `r` hides, or has look their own way, are of a kind this build lacks.
+pub(crate) fn unknown_things(r: &ViewRecord) -> usize {
+    let looks = r.thing_looks.iter().map(|l| &l.of);
+    let all: std::collections::BTreeSet<_> = r.hidden_things.iter().chain(looks).collect();
+    all.iter().filter(|t| ViewThing::parse(t).is_none()).count()
 }
 
 fn parse_layers(layers: &[String]) -> Result<std::collections::BTreeSet<LayerId>, LoadError> {
@@ -406,30 +450,10 @@ fn parse_looks(
     id: &str,
     records: &[LayerLookRecord],
 ) -> Result<std::collections::BTreeMap<LayerId, LayerLook>, LoadError> {
-    let bad = |field| LoadError::MissingField {
-        id: id.to_owned(),
-        field,
-    };
     let mut looks = std::collections::BTreeMap::new();
     for l in records {
         let layer = crate::parse_layer_id(&l.layer)?;
-        let look = LayerLook {
-            color: match &l.color {
-                Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
-                None => None,
-            },
-            weight: match l.weight {
-                Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
-                w => w.map(LineWeight::nearest_cad),
-            },
-            // (One this build doesn't know, or none at all, is the layer's.)
-            line_type: l
-                .linetype
-                .as_deref()
-                .and_then(LineType::from_name)
-                .filter(|t| t.is_stroked()),
-            halftone: l.halftone,
-        };
+        let look = parse_look(id, &l.look)?;
         if !look.is_empty() {
             looks.insert(layer, look);
         }
@@ -441,6 +465,20 @@ fn parse_looks(
 #[derive(Debug, Serialize, Deserialize)]
 struct LayerLookRecord {
     layer: String,
+    #[serde(flatten)]
+    look: LookRecord,
+}
+
+/// How a single thing looks in a view (54.6).
+#[derive(Debug, Serialize, Deserialize)]
+struct ThingLookRecord {
+    of: String,
+    #[serde(flatten)]
+    look: LookRecord,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct LookRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -483,6 +521,16 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
         crop: v.crop_visible,
         hidden_layers: v.hidden_layers.iter().map(LayerId::to_string).collect(),
         layer_looks: look_records(&v.layer_looks),
+        hidden_things: v.hidden_things.iter().map(ViewThing::to_string).collect(),
+        thing_looks: v
+            .thing_looks
+            .iter()
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(t, l)| ThingLookRecord {
+                of: t.to_string(),
+                look: look_record(l),
+            })
+            .collect(),
         fills: v.fills,
         texts: v.texts,
         opening_marks: v.opening_marks,
@@ -516,6 +564,15 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
     let id = ViewId(parse_prefixed(&r.id, 'w')?);
     let hidden_layers = parse_layers(&r.hidden_layers)?;
     let layer_looks = parse_looks(&r.id, &r.layer_looks)?;
+    // (A kind of thing this build lacks is passed over, and said: `unknown_things`.)
+    let hidden_things = r.hidden_things.iter();
+    let hidden_things = hidden_things.filter_map(|t| ViewThing::parse(t)).collect();
+    let mut thing_looks = std::collections::BTreeMap::new();
+    for l in &r.thing_looks {
+        let look = parse_look(&r.id, &l.look)?;
+        let of = ViewThing::parse(&l.of).filter(|t| t.takes_look() && !look.is_empty());
+        thing_looks.extend(of.map(|t| (t, look)));
+    }
     let template = r.template.as_deref().map(|t| parse_prefixed(t, 'h'));
     let template = template.transpose()?.map(ViewTemplateId);
     let detail = r
@@ -560,6 +617,8 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         crop_visible: r.crop,
         hidden_layers,
         layer_looks,
+        hidden_things,
+        thing_looks,
         fills: r.fills,
         texts: r.texts,
         opening_marks: r.opening_marks,

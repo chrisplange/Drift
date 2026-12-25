@@ -925,6 +925,8 @@ impl DriftApp {
         if port.is_some() && !alt && self.tool.wants_snap() {
             let ed = &self.drawing.editor;
             let tool = &self.tool;
+            let view = port.as_ref().map(|(_, v)| v);
+            let out = view.map(|v| ed.left_out(&v.hidden_layers, &v.hidden_things));
             pointer.snap = ed.sketch_snap(
                 world,
                 SnapOptions {
@@ -932,7 +934,10 @@ impl DriftApp {
                     grid: None,
                     from: None,
                 },
-                |e| tool.snap_excludes(ed, e),
+                |e| {
+                    let gone = out.as_ref().is_some_and(|o| o.entity(&ed.doc, e));
+                    gone || tool.snap_excludes(ed, e)
+                },
             );
         }
         // Set for the tool's own handling only, so nothing made in the model is ever
@@ -1288,7 +1293,7 @@ impl DriftApp {
 
     /// Write a changed annotation back: one undo step, or (typing) merged into the step the
     /// same annotation's typing began.
-    fn update_sheet_annotation(
+    pub(crate) fn update_sheet_annotation(
         &mut self,
         sheet: SheetId,
         id: SheetAnnotationId,
@@ -1326,6 +1331,8 @@ impl DriftApp {
             (SheetAnnotation::Table(_), _) => "Edit table",
             (SheetAnnotation::Cloud(_), _) => "Edit revision cloud",
         };
+        // (One that reads a room now is on the one it points into.)
+        let a = self.drawing.editor.seated_note(&a).unwrap_or(a);
         self.drawing.editor.doc.begin();
         if self
             .drawing

@@ -73,14 +73,23 @@ impl Editor {
 
     /// Every text under `p` (inside its bounds, with `tol` to spare), smallest first.
     pub fn texts_at(&self, p: DVec2, tol: f64) -> Vec<TextId> {
+        self.texts_under(p, tol, &|_, t| {
+            let layer = self.doc.layer(t.layer);
+            layer.is_some_and(|l| l.visible && !l.locked)
+        })
+    }
+
+    /// [`Self::texts_at`], among those `takes` says.
+    pub(crate) fn texts_under(
+        &self,
+        p: DVec2,
+        tol: f64,
+        takes: &dyn Fn(TextId, &drift_core::SketchText) -> bool,
+    ) -> Vec<TextId> {
         let mut found: Vec<(TextId, f64)> = self
             .doc
             .texts()
-            .filter(|(_, t)| {
-                self.doc
-                    .layer(t.layer)
-                    .is_some_and(|l| l.visible && !l.locked)
-            })
+            .filter(|(id, t)| takes(*id, t))
             .filter_map(|(id, _)| {
                 let b = self.text_outline(id)?.bounds;
                 let inside = p.x >= b.min.x - tol
@@ -297,6 +306,12 @@ impl Editor {
                 }
             }
         }
+        let pieces: Vec<_> = created
+            .iter()
+            .map(|e| drift_core::ViewThing::Curve(*e))
+            .collect();
+        self.doc
+            .carry_thing(drift_core::ViewThing::Text(id), &pieces);
         self.doc.remove_text(id);
         let _ = self.doc.add_group(drift_core::Group {
             name: format!("Text: {}", t.text),

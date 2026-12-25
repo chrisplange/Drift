@@ -8,8 +8,9 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use drift_core::{
-    AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, Owners, PlacedView, Sheet,
-    SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost, TitleFields, ViewRef,
+    AnnotationId, Constraint, DVec2, Document, DraftStyle, LeaderShape, LeftOut, Owners,
+    PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, TagHost,
+    TitleFields, ViewId, ViewRef,
 };
 use drift_draft::sheet::sheet_token;
 use drift_edit::tags::TagAreas;
@@ -132,7 +133,7 @@ pub fn model_annotation_at(
     p: Pos2,
 ) -> Option<drift_core::AnnotationRef> {
     use drift_core::AnnotationRef;
-    let space = port_space(paper, view);
+    let space = view_space(paper, view);
     let note = space
         .layout_annotations(painter, doc)
         .into_iter()
@@ -206,6 +207,18 @@ fn space_on(map: &ScreenMap, n: f64) -> AnnoSpace {
 /// the view's scale, on the paper map (whatever its zoom).
 pub fn port_space(paper: &ScreenMap, view: &PlacedView) -> AnnoSpace {
     space_on(&port_map(paper, view), positive(view.scale))
+}
+
+/// [`port_space`] as the page has it for the model's own annotations: a grid line's bubble
+/// comes in to the view's crop.
+pub fn view_space(paper: &ScreenMap, view: &PlacedView) -> AnnoSpace {
+    AnnoSpace {
+        window: Some(annotations::Window {
+            crop: view.crop(),
+            round: view.is_round(),
+        }),
+        ..port_space(paper, view)
+    }
 }
 
 /// The space notes are laid out in on `paper`: the paper at full size, on the map.
@@ -378,6 +391,8 @@ pub struct SheetFields<'a> {
     owners: OnceCell<Owners>,
     /// The areas of the fills its notes write one of.
     areas: Rc<TagAreas>,
+    /// What each view leaves out, for the first dimension through it that asks.
+    left_out: std::cell::RefCell<std::collections::BTreeMap<ViewId, Rc<LeftOut>>>,
 }
 
 impl<'a> SheetFields<'a> {
@@ -391,6 +406,7 @@ impl<'a> SheetFields<'a> {
             reads: OnceCell::new(),
             owners: OnceCell::new(),
             areas: Rc::default(),
+            left_out: Default::default(),
         }
     }
 
@@ -405,12 +421,36 @@ impl<'a> SheetFields<'a> {
             reads: OnceCell::new(),
             owners: OnceCell::new(),
             areas: Rc::default(),
+            left_out: Default::default(),
         }
     }
 
     /// With what `{area}` reads ([`drift_edit::editor::Editor::tag_areas`]).
     pub fn with_areas(self, areas: Rc<TagAreas>) -> Self {
         Self { areas, ..self }
+    }
+
+    /// With what its views leave out, as `ed` keeps it.
+    pub fn with_left_out(self, ed: &drift_edit::editor::Editor) -> Self {
+        let mut all = self.left_out.borrow_mut();
+        for p in &self.sheet.viewports {
+            if let Some(v) = ed.doc.view(p.view) {
+                all.insert(p.view, ed.left_out(&v.hidden_layers, &v.hidden_things));
+            }
+        }
+        drop(all);
+        self
+    }
+
+    /// What `view` leaves out.
+    fn left_out(&self, view: &PlacedView) -> Rc<LeftOut> {
+        let mut all = self.left_out.borrow_mut();
+        let of = || {
+            self.doc
+                .left_out_of(&view.hidden_layers, &view.hidden_things)
+        };
+        let out = all.entry(view.id).or_insert_with(|| Rc::new(of()));
+        out.clone()
     }
 
     pub fn doc(&self) -> &'a Document {
@@ -428,9 +468,14 @@ impl<'a> SheetFields<'a> {
         of.or(l.host)
     }
 
+    /// The area of a fill or a room (mm²), if it was looked for ([`Self::with_areas`]).
+    pub fn area(&self, of: TagHost) -> Option<f64> {
+        self.areas.get(&of).copied()
+    }
+
     /// What the first of `leaders` on something that has field `key` reads for it.
     pub fn host_reads(&self, key: &str, leaders: &[SheetLeader]) -> Option<String> {
-        let area = |f| self.areas.get(&f).copied();
+        let area = |h| self.area(h);
         let mut hosts = leaders.iter().filter_map(|l| self.host(l));
         hosts.find_map(|h| self.doc.host_text(h, key, &area))
     }
@@ -589,12 +634,9 @@ pub fn layout_sheet_annotation_as(
         } => {
             let view = doc.port_view(sheet, *port)?;
             // Left out with its geometry, as a model dimension is: when every curve it is on
-            // is on a layer its view hides (it comes back with the layer).
-            let hidden = !view.hidden_layers.is_empty()
-                && measure.entities().all(|e| {
-                    doc.get(e)
-                        .is_some_and(|x| view.hidden_layers.contains(&x.layer))
-                });
+            // is left out of its view (it comes back with them).
+            let of: Vec<_> = measure.entities().collect();
+            let hidden = on.left_out(&view).all(doc, &of);
             if hidden {
                 return None;
             }

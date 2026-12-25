@@ -1607,6 +1607,7 @@ impl DriftApp {
         let colors = OverlayColors::new(dark);
         self.paint_tool_overlay(&painter, &map, &colors);
         self.paint_fill_marks(&painter, &map, &colors, &fill_shapes, &fill_motions);
+        self.paint_rooms(&painter, &map, &colors);
         // Drawn where the handles are now (a drag this frame has moved them).
         if let Some(h) = self.hatch_handles(&map) {
             self.paint_hatch_handles(&painter, &map, &h, &colors);
@@ -1868,6 +1869,7 @@ impl DriftApp {
             )
             || self.temp_dim_input(ui, response, map, &laid.temps, pos)
             || self.annotation_input(ui, response, map, &picks.dims, &picks.glyphs, pos)
+            || self.room_input(ui, response, map, pos)
             || self.view_crop_input(ui, response, map, pos, snap);
         // Away from the last click's spot, click again picks afresh.
         // (Not with the button down: a drag from the spot takes what it picked.)
@@ -2385,6 +2387,12 @@ impl DriftApp {
             Some(Overlay::Stays { edge }) => {
                 let pointer = self.drawing.view.pointer.map(|p| p.raw);
                 overlay::stays(painter, map, edge, pointer, colors);
+            }
+            Some(Overlay::Room { at }) => {
+                if let Some(area) = self.drawing.editor.room_preview(at) {
+                    let lit = colors.snap.gamma_multiply(0.25);
+                    overlay::region_fill(painter, map, &area.region, lit);
+                }
             }
             Some(Overlay::Region { at }) => {
                 let regions = self.drawing.editor.regions();

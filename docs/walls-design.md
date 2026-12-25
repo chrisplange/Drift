@@ -21,6 +21,9 @@ replaces its model.
 > **cut, not deferred**: they are the path to BIM, which is a non-goal (PLAN.md §1). W3b, W3c
 > and W5a are not scheduled. The sections below that describe the cut batches (rooms in §7,
 > wall types in §5.3, W5b in §8) are kept as a record of the design, not as plans.
+> Rooms were built after all in #805 (W32), as named areas and no more. They differ from §7: a room
+> itself says whether drawn lines bound it, in place of the layer marks "Bounds rooms" and
+> "Doesn't bound rooms"; its record is `h` and a table `rooms` (fixture `v54.7`).
 >
 > **Changed 2026-12-21 (#314):** W5a and the openings half of W5b are built. The script's
 > `wall` and `room … walls` make walls, and `door`, `window` and `opening` make openings. The
@@ -85,7 +88,7 @@ An architect drawing a 2D plan should be able to:
   opening, as AutoCAD drawings have them). This is batch W1.5, right after v1.
 
 **Non-goals.** 3D, wall heights, BIM data (materials as data, fire ratings, schedules beyond a
-room list; since #805 a sheet can also have an opening and a block schedule) and IFC are out of scope. So are multi-layer compound walls (finish, insulation and
+room list; since #805 a sheet can also have an opening, a block and an area schedule) and IFC are out of scope. So are multi-layer compound walls (finish, insulation and
 structure as separate bands), stairs and columns as a type. **Curtain walls:** v1's answer is
 a thin wall (say 50 mm) with a hatch of a mullion pattern. **Columns:** draw them as shapes.
 Where a column sits in a wall, give its sides inside the wall Stroke: none by hand, or wall a

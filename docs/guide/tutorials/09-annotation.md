@@ -192,7 +192,7 @@ left off sheets rather than appearing everywhere.
 Shift+click picks several dimensions and notes to change at once. The right-click menu has
 **Hide on canvas** and **Leave off sheets** too.
 
-To bring hidden ones back, press Alt+H (or **View → Hidden annotations (faded)**, or click the
+To bring hidden ones back, press Alt+H (or **View → Hidden things (faded)**, or click the
 **3 hidden annotations** pill in the status bar). Hidden annotations then show faded, so you can pick
 them and switch them back on. Alt+H again hides them.
 

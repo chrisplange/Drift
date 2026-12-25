@@ -405,7 +405,7 @@ impl Generated {
     }
 
     /// A curve as a region edge, in its direction.
-    fn edge(&self, piece: &Piece) -> Option<Edge> {
+    pub(crate) fn edge(&self, piece: &Piece) -> Option<Edge> {
         let (a, b) = (self.point(piece.from)?, self.point(piece.to)?);
         Some(match piece.arc {
             None => Edge::Line { a, b },
@@ -1796,6 +1796,9 @@ impl Gen<'_> {
             });
         }
         let outers: Vec<usize> = (0..all.len()).filter(|&i| all[i].area > 0.0).collect();
+        let thin = self.walls.iter().filter(|w| w.cluster == cluster);
+        let thin = thin.map(|w| (w.offsets.0 - w.offsets.1).abs());
+        let thin = thin.fold(f64::INFINITY, f64::min);
         let mut holes_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for h in (0..all.len()).filter(|&i| all[i].area <= 0.0) {
             let hb = all[h].bounds;
@@ -1814,7 +1817,8 @@ impl Gen<'_> {
                 .max_by(|a, b| a.length().total_cmp(&b.length()))
                 .map(|e| {
                     let (at, along) = midpoint(e);
-                    at + along.perp() * pad * 10.0
+                    // (Far from the origin `pad` is more than a wall is thick.)
+                    at + along.perp() * (pad * 10.0).min(thin * 0.25)
                 })
                 .expect("a loop has edges");
             let host = outers

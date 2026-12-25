@@ -1,11 +1,11 @@
 //! Tag all: a tag ([`drift_core::tags`]) for each thing of a kind a placed view shows, clear
 //! of each other and of what is on the sheet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use drift_core::{
-    Anchor, Bounds, DVec2, Document, FillId, Leader, LeaderEnd, NoteFrame, NoteStyle, OpeningId,
+    Anchor, Bounds, DVec2, Document, Leader, LeaderEnd, NoteFrame, NoteStyle, OpeningId,
     PlacedView, Sheet, SheetAnnotation, SheetAnnotationId, SheetId, SheetLeader, StyleOverride,
     TagHost, TextAlign, openings::FamilyKind,
 };
@@ -13,8 +13,8 @@ use drift_core::{
 use crate::editor::{EditError, Editor};
 use crate::sheet_annotations::SheetPort;
 
-/// Fills' areas (mm²).
-pub type TagAreas = BTreeMap<FillId, f64>;
+/// Fills' and rooms' areas (mm²).
+pub type TagAreas = BTreeMap<TagHost, f64>;
 
 /// What Tag all tags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,16 +25,18 @@ pub enum TagKind {
     Blocks,
     Walls,
     Fills,
+    Rooms,
 }
 
 impl TagKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Doors,
         Self::Windows,
         Self::Openings,
         Self::Blocks,
         Self::Walls,
         Self::Fills,
+        Self::Rooms,
     ];
 
     pub fn label(self) -> &'static str {
@@ -45,6 +47,7 @@ impl TagKind {
             Self::Blocks => "Blocks",
             Self::Walls => "Walls",
             Self::Fills => "Fills",
+            Self::Rooms => "Rooms",
         }
     }
 
@@ -63,6 +66,7 @@ impl TagKind {
             Self::Blocks => ("{type}", NoteFrame::Slot),
             Self::Walls => ("{thickness}", NoteFrame::Box),
             Self::Fills => ("{area}", NoteFrame::None),
+            Self::Rooms => ("{room_number} {room}\n{area}", NoteFrame::None),
         }
     }
 
@@ -71,7 +75,7 @@ impl TagKind {
             Self::Doors => Some(FamilyKind::Door),
             Self::Windows => Some(FamilyKind::Window),
             Self::Openings => Some(FamilyKind::Opening),
-            Self::Blocks | Self::Walls | Self::Fills => None,
+            Self::Blocks | Self::Walls | Self::Fills | Self::Rooms => None,
         }
     }
 }
@@ -87,6 +91,32 @@ struct Side {
     edge: DVec2,
     out: DVec2,
     to: Anchor,
+}
+
+/// Where a tag of what covers `region` stands: its middle or `seed` if it shows, else the spot
+/// nearest the middle of what does show in `crop`.
+fn spot_in(
+    region: &drift_geom::regions::Region,
+    seed: Option<DVec2>,
+    crop: drift_core::Bounds,
+    seen: &dyn Fn(DVec2) -> bool,
+) -> Option<DVec2> {
+    let spots = [Some(region.centroid), seed];
+    let inside = |p: &DVec2| region.contains(*p) && seen(*p);
+    spots.into_iter().flatten().find(inside).or_else(|| {
+        let b = region.bounds;
+        let (min, max) = (b.min.max(crop.min), b.max.min(crop.max));
+        let n = 24;
+        let grid = (0..n * n).map(|k| {
+            let t = DVec2::new(f64::from(k % n) + 0.5, f64::from(k / n) + 0.5);
+            min + (max - min) * t / f64::from(n)
+        });
+        let middle = (min + max) * 0.5;
+        let far = |p: &DVec2| p.distance_squared(middle);
+        let shows = min.cmplt(max).all();
+        grid.filter(|p| shows && inside(p))
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+    })
 }
 
 impl Editor {
@@ -114,6 +144,10 @@ impl Editor {
     /// The sides a tag of `host` can stand on in `v`, the best first; none if the view
     /// doesn't show it.
     fn tag_sides(&mut self, v: &PlacedView, host: TagHost) -> Vec<Side> {
+        let out = self.left_out(&v.hidden_layers, &v.hidden_things);
+        if out.host(host) {
+            return Vec::new();
+        }
         let crop = v.crop();
         let seen = |p: DVec2| {
             let inside = p.cmpge(crop.min).all() && p.cmple(crop.max).all();
@@ -212,50 +246,81 @@ impl Editor {
                     return Vec::new();
                 };
                 let seed = self.doc.fill(f).map(|f| f.seed);
-                let spots = [Some(shape.region.centroid), seed];
-                let inside = |p: &DVec2| shape.region.contains(*p) && seen(*p);
-                let at = spots.into_iter().flatten().find(inside).or_else(|| {
-                    // (Neither shows: the spot nearest the middle of what does.)
-                    let b = shape.region.bounds;
-                    let (min, max) = (b.min.max(crop.min), b.max.min(crop.max));
-                    let n = 24;
-                    let grid = (0..n * n).map(|k| {
-                        let t = DVec2::new(f64::from(k % n) + 0.5, f64::from(k / n) + 0.5);
-                        min + (max - min) * t / f64::from(n)
-                    });
-                    let middle = (min + max) * 0.5;
-                    let far = |p: &DVec2| p.distance_squared(middle);
-                    let shows = min.cmplt(max).all();
-                    grid.filter(|p| shows && inside(p))
-                        .min_by(|a, b| far(a).total_cmp(&far(b)))
-                });
-                at.map(|p| side(p, DVec2::ZERO, Anchor::Free(p)))
+                spot_in(&shape.region, seed, crop, &seen)
+                    .map(|p| side(p, DVec2::ZERO, Anchor::Free(p)))
+                    .into_iter()
+                    .collect()
+            }
+            // (By its walls, or the lines round it: a room is on no layer.)
+            TagHost::Room(r) => {
+                let shapes = self.room_shapes();
+                let area = shapes.get(&r).filter(|s| s.shares.is_none());
+                let Some(area) = area.and_then(|s| s.area.as_ref()) else {
+                    return Vec::new();
+                };
+                let drawn = |e: &drift_geom::rooms::RoomEdge| {
+                    let on = match e {
+                        drift_geom::rooms::RoomEdge::Face(w, ..) => {
+                            let wall = self.doc.wall(*w).filter(|_| !out.host(TagHost::Wall(*w)));
+                            wall.map(|w| w.layer)
+                        }
+                        drift_geom::rooms::RoomEdge::Curve(e) => {
+                            self.doc.get(*e).filter(|_| !out.hides(*e)).map(|e| e.layer)
+                        }
+                    };
+                    on.is_some_and(|l| self.view_draws(v, l))
+                };
+                if !area.edges.iter().any(drawn) {
+                    return Vec::new();
+                }
+                let at = self.doc.room(r).map(|r| r.at);
+                spot_in(&area.region, at, crop, &seen)
+                    .map(|p| side(p, DVec2::ZERO, Anchor::Free(p)))
                     .into_iter()
                     .collect()
             }
         }
     }
 
-    /// The areas (mm²) of the fills `sheet`'s notes write one of, as the fills were last
-    /// found: nothing is looked for unless one does.
+    /// The areas (mm²) of the fills and rooms `sheet`'s notes write one of, and of every room
+    /// if it has a schedule of them, as they were last found: nothing is looked for unless
+    /// something on it does.
     pub fn tag_areas(&mut self, sheet: &Sheet) -> Rc<TagAreas> {
-        let mut fills = Vec::new();
+        let mut hosts = BTreeSet::new();
+        let mut schedule = false;
         for a in sheet.annotations.values() {
-            if let SheetAnnotation::Note { text, .. } = a
-                && drift_core::title_template::tokens(text).any(|t| t == "area")
-            {
-                fills.extend(a.hosts().filter_map(|h| match h {
-                    TagHost::Fill(f) => Some(f),
-                    _ => None,
-                }));
+            match a {
+                SheetAnnotation::Note { text, .. }
+                    if drift_core::title_template::tokens(text).any(|t| t == "area") =>
+                {
+                    hosts.extend(a.hosts());
+                }
+                SheetAnnotation::Table(t) => {
+                    schedule |= t.source == drift_core::TableSource::Areas;
+                }
+                _ => {}
             }
         }
-        if fills.is_empty() {
-            return Rc::default();
+        let mut out = TagAreas::new();
+        if hosts.iter().any(|h| matches!(h, TagHost::Fill(_))) {
+            let shapes = self.fill_shapes();
+            out.extend(hosts.iter().filter_map(|h| match h {
+                TagHost::Fill(f) => {
+                    let shape = shapes.get(f).filter(|s| !s.lost)?;
+                    Some((*h, shape.region.area))
+                }
+                _ => None,
+            }));
         }
-        let shapes = self.fill_shapes();
-        let area = |f: FillId| Some((f, shapes.get(&f).filter(|s| !s.lost)?.region.area));
-        Rc::new(fills.into_iter().filter_map(area).collect())
+        if schedule || hosts.iter().any(|h| matches!(h, TagHost::Room(_))) {
+            let shapes = self.room_shapes();
+            out.extend(shapes.iter().filter_map(|(id, s)| {
+                let host = TagHost::Room(*id);
+                let wanted = schedule || hosts.contains(&host);
+                Some((host, s.own().filter(|_| wanted)?))
+            }));
+        }
+        Rc::new(out)
     }
 
     /// The things of `kind` that `v` shows.
@@ -274,6 +339,7 @@ impl Editor {
                 copies.map(|(id, _)| TagHost::Copy(id)).collect()
             }
             (TagKind::Walls, _) => self.doc.walls().map(|(id, _)| TagHost::Wall(id)).collect(),
+            (TagKind::Rooms, _) => self.doc.rooms().map(|(id, _)| TagHost::Room(id)).collect(),
             // (A wall's poché is the wall's.)
             (_, None) => {
                 let owners = self.wall_owners();
@@ -613,27 +679,27 @@ mod tests {
         let s = ed.doc.sheet(sheet).unwrap().clone();
         let v = ed.doc.placed_views(&s).remove(0);
         let count = |ed: &mut Editor, v: &PlacedView| TagKind::ALL.map(|k| ed.hosts_in(v, k).len());
-        assert_eq!(count(&mut ed, &v), [2, 0, 0, 2, 1, 1]);
+        assert_eq!(count(&mut ed, &v), [2, 0, 0, 2, 1, 1, 0]);
         let mut near = v.clone();
         near.frame.size.x = 16.0;
         near.center = V(-150.0, 500.0);
         // (To x = 250: the first door and chair, and an end of the wall and of the fill.)
-        assert_eq!(count(&mut ed, &near), [1, 0, 0, 1, 1, 1]);
+        assert_eq!(count(&mut ed, &near), [1, 0, 0, 1, 1, 1, 0]);
         near.center = V(-50.0, 900.0);
         near.frame.size = V(4.0, 4.0);
         assert_eq!(
             count(&mut ed, &near),
-            [0, 0, 0, 0, 0, 1],
+            [0, 0, 0, 0, 0, 1, 0],
             "a corner of the fill"
         );
         let mut bare = v.clone();
         bare.fills = false;
         bare.hidden_layers.insert(LayerId::DEFAULT);
-        assert_eq!(count(&mut ed, &bare), [0; 6]);
+        assert_eq!(count(&mut ed, &bare), [0; 7]);
         // Nor anything while a block is edited: what is drawn of it is only there for that.
         let copy = ed.doc.instances().next().unwrap().0;
         ed.edit_block(copy);
-        assert_eq!(count(&mut ed, &v), [0; 6]);
+        assert_eq!(count(&mut ed, &v), [0; 7]);
     }
 
     /// The base point of a block moved: nothing on the drawing did, and no tag's tip.

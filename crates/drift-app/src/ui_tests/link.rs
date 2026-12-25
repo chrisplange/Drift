@@ -566,3 +566,61 @@ fn each_assistant_is_told_of_a_switch() {
     assert_ran(&call(&mut h, &mut c, "analyze", json!({})), "Two.drift");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The assistant's opens and saves and the user's are of one drawing: what something else has
+/// written to the file since is told by both, and what either wrote is asked about by neither.
+#[test]
+fn an_assistant_and_the_user_know_the_same_version_of_the_file() {
+    let Some((mut h, mut client, dir)) = linked("version") else {
+        return;
+    };
+    let file = dir.join("Plan.drift");
+    let path = file.to_string_lossy().into_owned();
+    let changed_elsewhere = || {
+        std::fs::write(
+            &file,
+            drift_io::save(&drift_core::Document::new(), &Default::default()),
+        )
+        .unwrap();
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+    };
+    let user_saves = |h: &mut Harness<'static, DriftApp>| {
+        h.state_mut().save();
+        h.run_steps(2);
+        let asked = h.state_mut().drawing.changed_save.take().is_some();
+        h.run_steps(1);
+        asked
+    };
+    // Saved by the assistant, then by the user.
+    let out = call(&mut h, &mut client, "add_geometry", circle());
+    assert!(!out.is_error, "{}", out.json);
+    let out = call(&mut h, &mut client, "save_drawing", json!({ "path": path }));
+    assert!(!out.is_error, "{}", out.json);
+    assert!(h.state().drawing.file.version.time.is_some());
+    assert!(!user_saves(&mut h));
+    // Changed elsewhere: the user is asked, and the assistant refused.
+    changed_elsewhere();
+    assert!(user_saves(&mut h));
+    let out = call(&mut h, &mut client, "save_drawing", json!({}));
+    assert!(out.is_error && out.json.to_string().contains("Something else has changed"));
+    let out = call(
+        &mut h,
+        &mut client,
+        "save_drawing",
+        json!({ "anyway": true }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    assert!(!user_saves(&mut h));
+    // Opened by the assistant, then changed elsewhere.
+    let id = h.state().drawing.id;
+    h.state_mut().close_drawing(id);
+    let mut client = connect(&mut h, &dir);
+    let out = call(&mut h, &mut client, "open_drawing", json!({ "path": path }));
+    assert!(!out.is_error, "{}", out.json);
+    assert!(!user_saves(&mut h));
+    changed_elsewhere();
+    assert!(user_saves(&mut h));
+    let _ = std::fs::remove_dir_all(&dir);
+}

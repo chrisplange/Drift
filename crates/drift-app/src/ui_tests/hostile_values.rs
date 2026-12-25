@@ -32,6 +32,7 @@ fn a_file_with_hostile_expressions_opens_with_errors_on_those_values() {
 
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "Hostile.drift".into(),
+        time: None,
         path: None,
         contents: text.into_bytes(),
     });

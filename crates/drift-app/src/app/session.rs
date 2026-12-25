@@ -32,6 +32,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use drift_platform::version::{file_time, same_time};
 use eframe::egui;
 use serde_json::{Value, json};
 
@@ -128,14 +129,6 @@ fn try_lock(file: &Path) -> Option<File> {
     Some(lock)
 }
 
-/// When the file at `path` was last changed, in milliseconds since 1970: which version of it
-/// there is. None if it isn't there, or can't be reached.
-pub(crate) fn file_time(path: &Path) -> Option<u64> {
-    let changed = std::fs::metadata(path).ok()?.modified().ok()?;
-    let since = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(since.as_millis() as u64)
-}
-
 /// [`file_time`], waiting no longer than what is left of `patience`. (A file that can't be
 /// reached in time counts as one that isn't there.)
 fn file_time_soon(path: &Path, patience: &mut Duration) -> Option<u64> {
@@ -155,11 +148,11 @@ fn file_time_soon(path: &Path, patience: &mut Duration) -> Option<u64> {
 }
 
 /// Whether the file, last changed at `now`, is still the version the kept drawing comes from.
-/// (To two seconds, which is as finely as some disks and sync programs keep the time. A session
-/// from a Drift that didn't keep the version is taken to come from a file no newer than it is.)
+/// (A session from a Drift that didn't keep the version is taken to come from a file no newer
+/// than it is.)
 fn same_version(kept: &Kept, now: u64) -> bool {
     match kept.file_time {
-        Some(was) => was.abs_diff(now) <= 2000,
+        Some(was) => same_time(was, now),
         None => kept.at >= now,
     }
 }
@@ -679,13 +672,6 @@ impl SessionFiles {
     }
 }
 
-impl crate::Drawing {
-    /// Its file has just been read or written: which version that is.
-    pub(crate) fn note_file_time(&mut self) {
-        self.file.file_time = self.file.path.as_deref().and_then(file_time);
-    }
-}
-
 impl crate::DriftApp {
     /// How many other Drift windows are running (0 without session files).
     pub(crate) fn other_windows(&self) -> usize {
@@ -768,7 +754,7 @@ impl crate::DriftApp {
                 name: drawing.file.name.clone(),
                 path: drawing.file.path.clone(),
                 dirty: drawing.is_dirty(),
-                file_time: drawing.file.file_time,
+                file_time: drawing.file.version.time,
             };
             let (editor, meta) = (&mut drawing.editor, &drawing.file.meta);
             if let Err(e) = slot.write(stamp, || crate::session_text(editor, meta)) {
@@ -880,7 +866,7 @@ impl crate::DriftApp {
         let dir = drift_platform::crash::data_dir();
         match self.restore_text(&kept.text, Some(kept.name), path, kept.dirty, dir, true) {
             Ok(()) => {
-                self.drawing.file.file_time = file_time;
+                self.drawing.file.version.time = file_time;
                 self.session_files.attach(self.drawing.id, slot);
                 return true;
             }

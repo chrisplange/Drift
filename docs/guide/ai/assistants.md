@@ -254,4 +254,5 @@ than giving coordinates. Ask it to render and analyse before it finishes.
   blocks).
 - A drawing from a newer Drift may hold things this version doesn't know. If saving would
   lose some of them, `save_drawing` saves nothing and says so; the assistant should ask you
-  before it saves again with `anyway`.
+  before it saves again with `anyway`. The same goes for a file that something else has
+  changed since it was opened or last saved.

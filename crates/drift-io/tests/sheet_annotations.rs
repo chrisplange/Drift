@@ -232,6 +232,7 @@ fn every_kind_of_sheet_annotation_round_trips() {
     paper.leader.shoulder_len = 5.0;
     d.add(SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "SEE DETAIL 3 \"A\"".into(),
         at: V(200.0, 250.0),
         leaders: vec![bent, curved, model_point, paper],
@@ -655,6 +656,114 @@ fn every_kind_of_table_round_trips() {
     assert_eq!(text.matches("\"header\"").count(), 1, "only when it is off");
 }
 
+fn keynote(key: &str, text: &str, group: &str) -> drift_core::Keynote {
+    drift_core::Keynote {
+        key: key.into(),
+        text: text.into(),
+        group: group.into(),
+    }
+}
+
+/// A drawing with two keynotes, a note that writes the first, and a list of all of them.
+fn keynoted() -> (Drawing, String) {
+    let mut d = drawing();
+    let id = d
+        .doc
+        .add_keynote(&keynote("A3", "5/8\" board", "Walls"))
+        .unwrap();
+    d.doc.add_keynote(&keynote("A4", "", "")).unwrap();
+    let mut note = SheetAnnotation::note("{keynote}", V(50.0, 50.0));
+    if let SheetAnnotation::Note { keynote, .. } = &mut note {
+        *keynote = Some(id);
+    }
+    d.add(note);
+    let mut list = PaperTable::new(TableSource::Keynotes, V(20.0, 280.0));
+    list.shows = drift_core::Shows::All;
+    d.add(SheetAnnotation::Table(list));
+    let text = save(&d.doc, &Metadata::default());
+    (d, text)
+}
+
+#[test]
+fn keynotes_round_trip() {
+    let (d, _) = keynoted();
+    let text = round_trip(&d.doc);
+    let id = d.doc.keynote_by_key("A3").unwrap();
+    for want in [
+        format!(r#"{{"id":"{id}","key":"A3","text":"5/8\" board","group":"Walls"}}"#),
+        format!(r#""keynote":"{id}""#),
+        r#""key":"A4"}"#.to_owned(),
+        r#""shows":"all""#.to_owned(),
+    ] {
+        assert!(text.contains(&want), "{want} in {text}");
+    }
+    // A drawing without any writes none of it.
+    let plain = save(&drawing().doc, &Metadata::default());
+    assert!(!plain.contains("keynote") && !plain.contains("\"shows\""));
+}
+
+#[test]
+fn a_note_whose_keynote_is_gone_reads_none() {
+    let (d, text) = keynoted();
+    let id = d.doc.keynote_by_key("A3").unwrap();
+    let lost = text.replace(&format!(r#""keynote":"{id}""#), r#""keynote":"h9999""#);
+    let (doc, meta, notes) = load_with_notes(&lost).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let sheet = doc.sheet(d.sheet).unwrap();
+    assert!(
+        sheet
+            .annotations
+            .values()
+            .all(|a| a.writes_keynote().is_none())
+    );
+    // It isn't a newer Drift's data, to be put back and let go of on every opening.
+    let again = save(&doc, &meta);
+    assert!(!again.contains("h9999"), "{again}");
+    // A list's choice left on another table is let go of too.
+    let other = text.replace(r#""source":"keynotes""#, r#""source":"sheets""#);
+    let (doc, meta, _) = load_with_notes(&other).unwrap();
+    assert!(!save(&doc, &meta).contains("\"shows\""));
+    // One this build doesn't know lists its own sheet's, and is kept.
+    let newer = text.replace(r#""shows":"all""#, r#""shows":"level""#);
+    let (doc, meta, notes) = load_with_notes(&newer).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(save(&doc, &meta), newer);
+}
+
+#[test]
+fn keynotes_that_cant_be_kept_as_they_are_dont_refuse_the_file() {
+    let (_, text) = keynoted();
+    let (doc, meta, notes) =
+        load_with_notes(&text.replace(r#""key":"A4""#, r#""key":"a3""#)).unwrap();
+    assert_eq!(notes, ["Two keynotes were called a3: one is a3 (2) now"]);
+    let again = save(&doc, &meta);
+    assert!(again.contains(r#""key":"a3 (2)""#), "{again}");
+    assert!(load_with_notes(&again).unwrap().2.is_empty());
+    let long = "K".repeat(60);
+    let cut = text.replace(r#""key":"A4""#, &format!(r#""key":"{long}""#));
+    let (doc, meta, _) = load_with_notes(&cut).unwrap();
+    assert!(doc.keynote_by_key(&"k".repeat(40)).is_some());
+    assert!(!save(&doc, &meta).contains(&long));
+    let none = text.replace(r#""key":"A4""#, r#""key":" ""#);
+    let (doc, meta, notes) = load_with_notes(&none).unwrap();
+    assert_eq!(notes, ["1 keynote without a key left out"]);
+    assert_eq!(doc.keynotes().len(), 1);
+    assert_eq!(save(&doc, &meta).matches(r#""key":" ""#).count(), 0);
+    // An id twice does.
+    let (a, b) = (doc.keynotes().next().unwrap().0, text.clone());
+    let ids: Vec<String> = keynoted()
+        .0
+        .doc
+        .keynotes()
+        .map(|(id, _)| id.to_string())
+        .collect();
+    let twice = b.replace(
+        &format!(r#""id":"{}","key""#, ids[1]),
+        &format!(r#""id":"{a}","key""#),
+    );
+    assert!(load_with_notes(&twice).is_err());
+}
+
 #[test]
 fn a_reserved_table_source_opens_and_saves_unchanged() {
     let (d, text) = tables();
@@ -681,7 +790,7 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 5);
+    assert_eq!(seen, 4);
 }
 
 #[test]
@@ -1219,6 +1328,7 @@ fn every_head_frame_and_attachment_round_trips() {
             .unwrap();
         d.add(SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "S".into(),
             at: V(50.0, 50.0),
             leaders: leaders
@@ -1286,6 +1396,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     let mut d = drawing();
     d.add(SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1318,6 +1429,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     // And one can't be put on a sheet.
     let bad = SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1365,6 +1477,7 @@ fn tied() -> (Drawing, String) {
     ));
     d.add(SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "WALL".into(),
         at: V(60.0, 260.0),
         leaders: vec![
@@ -1980,6 +2093,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             height,
         } => SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: text.clone(),
             at: *at,
             leaders: leaders
@@ -2129,6 +2243,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 .collect();
             let n = columns.len();
             SheetAnnotation::Table(PaperTable {
+                shows: drift_core::Shows::Sheet,
                 at: *at,
                 source,
                 rows: rows.iter().map(|t| vec![t.clone(); n]).collect(),
@@ -2480,6 +2595,7 @@ fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
     let on = doc.add_sheet_annotation(sheet, on).unwrap();
     let mut text = SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "Oak".into(),
         at: V(50.0, 50.0),
         leaders: Vec::new(),
@@ -3659,6 +3775,7 @@ fn noted(text: &str, style: &NoteStyle) -> (Document, drift_core::AnnotationId, 
     let sheet = doc.add_sheet(Sheet::new("A-101"));
     let note = SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: text.into(),
         at: V(50.0, 50.0),
         leaders: Vec::new(),

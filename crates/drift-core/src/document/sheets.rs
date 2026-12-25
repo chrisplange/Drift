@@ -121,11 +121,25 @@ impl Document {
         // (A note that reads a view that's gone reads its leader's again.)
         let mut read = false;
         for a in sheet.annotations.values_mut() {
+            if let SheetAnnotation::Table(t) = a {
+                // (Only a list of keynotes has a choice of sheets.)
+                let other = t.source != crate::TableSource::Keynotes;
+                if other && t.shows != crate::Shows::Sheet {
+                    (t.shows, read) = (crate::Shows::Sheet, true);
+                }
+            }
             if let SheetAnnotation::Note {
-                reads, style, text, ..
+                reads,
+                style,
+                text,
+                keynote,
+                ..
             } = a
             {
                 style.settle(text);
+                if keynote.is_some_and(|k| !self.keynotes.contains_key(&k)) {
+                    (*keynote, read) = (None, true);
+                }
                 if reads.is_some_and(|r| !self.views.contains_key(&r.view)) {
                     (*reads, read) = (None, true);
                 }

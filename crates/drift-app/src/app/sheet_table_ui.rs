@@ -2,7 +2,8 @@
 //! right-click menu's rows and columns, and the rail's Table button.
 
 use drift_core::{
-    DVec2, OpeningsShown, PaperTable, SheetAnnotation, SheetAnnotationId, SheetId, TableSource,
+    DVec2, OpeningsShown, PaperTable, SheetAnnotation, SheetAnnotationId, SheetId, Shows,
+    TableSource,
 };
 use drift_edit::find_text::TableText;
 use eframe::egui;
@@ -10,6 +11,7 @@ use eframe::egui;
 use crate::app::drafting_ui::differ;
 use crate::app::sheet_draw::PaperTool;
 use crate::icons::Glyph;
+use crate::sheet_notes::SheetFields;
 use crate::sheet_tables::{self, TablePart};
 use crate::*;
 
@@ -30,11 +32,12 @@ pub(crate) struct TableEdgeDrag {
 /// The Inspector's rows for one table. `area` is the sheet's drawing area.
 pub(crate) fn table_rows(
     ui: &mut egui::Ui,
-    doc: &drift_core::Document,
+    on: &SheetFields,
     t: &mut PaperTable,
     area: Option<drift_core::Bounds>,
     imperial: bool,
 ) {
+    let doc = on.doc();
     theme::row(ui, "Source", |ui| {
         egui::ComboBox::from_id_salt("table-source")
             .icon(crate::theme::combo_icon)
@@ -74,6 +77,32 @@ pub(crate) fn table_rows(
         theme::checkbox(ui, &mut t.each, "A row for each")
             .on_hover_text("One row for every opening, rather than one for all of a type and size");
     }
+    if t.source == TableSource::Keynotes {
+        theme::row(ui, "Shows", |ui| {
+            egui::ComboBox::from_id_salt("table-keynotes")
+                .icon(crate::theme::combo_icon)
+                .selected_text(t.shows.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for s in Shows::ALL {
+                        ui.selectable_value(&mut t.shows, s, s.label());
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "The keynotes this sheet's notes use, those of every sheet in the index, or \
+                     all there are",
+                );
+        });
+        if doc.row_count_on(t, &on.table_on(&|_| None)) == 0 {
+            let said = match t.shows {
+                Shows::Sheet => "Nothing to list: no keynote on this sheet",
+                Shows::Sheets => "Nothing to list: no keynote on any sheet",
+                Shows::All => "Nothing to list: the drawing has no keynotes",
+            };
+            ui.label(egui::RichText::new(said).small().weak());
+        }
+    }
     header_and_height(ui, doc, &mut [&mut *t]);
     if let Some(area) = area {
         let tip = "Its top left corner, from the lower left corner of the sheet's drawing area";
@@ -84,7 +113,7 @@ pub(crate) fn table_rows(
                 crate::app::sheets_ui::paper_place(ui, w, at, from, imperial, tip);
             });
         }
-        let b = sheet_tables::boxes(doc, t).outer;
+        let b = sheet_tables::boxes(on, t).outer;
         if b.min.cmplt(area.min - 1e-6).any() || b.max.cmpgt(area.max + 1e-6).any() {
             ui.label(
                 egui::RichText::new("Runs off the sheet")
@@ -347,7 +376,7 @@ impl DriftApp {
         let Some(SheetAnnotation::Table(t)) = s.annotations.get(&id) else {
             return;
         };
-        match sheet_tables::part_at(doc, t, at) {
+        match sheet_tables::part_at(&SheetFields::at(doc, &s, sheet), t, at) {
             Some(TablePart::Typed(part)) => {
                 let views = doc.placed_views(&s);
                 self.start_field(sheet, &s, &views, sheet_tables::field_of(id, part));
@@ -414,7 +443,11 @@ impl DriftApp {
         let Some((sheet, id, t)) = self.picked_table().filter(|(s, id, _)| !stays(*s, *id)) else {
             return false;
         };
-        let boxes = sheet_tables::boxes(&self.drawing.editor.doc, t);
+        let doc = &self.drawing.editor.doc;
+        let Some(s) = doc.sheet(sheet) else {
+            return false;
+        };
+        let boxes = sheet_tables::boxes(&SheetFields::at(doc, s, sheet), t);
         let ruled = egui::Rect::from_two_pos(
             map.to_screen(boxes.ruled.min),
             map.to_screen(boxes.ruled.max),
@@ -469,9 +502,12 @@ impl DriftApp {
     /// Remember what of the picked table is under `pos`, for the menu a right-click opens.
     pub(crate) fn note_table_part(&mut self, rect: egui::Rect, pos: egui::Pos2) {
         let at = self.paper_map(rect).to_world(pos);
-        self.drawing.view.table_part = self
-            .picked_table()
-            .and_then(|(_, _, t)| sheet_tables::part_at(&self.drawing.editor.doc, t, at));
+        let doc = &self.drawing.editor.doc;
+        let part = self.picked_table().and_then(|(sheet, _, t)| {
+            let on = SheetFields::at(doc, doc.sheet(sheet)?, sheet);
+            sheet_tables::part_at(&on, t, at)
+        });
+        self.drawing.view.table_part = part;
     }
 
     /// The right-click menu's rows and columns for the picked table.
@@ -546,7 +582,7 @@ impl DriftApp {
                 "Table",
                 "",
                 "An index of the sheets, a list of their revisions or views, or a schedule of \
-                 openings, blocks or areas, kept up to date; or a table you type",
+                 openings, blocks, areas or keynotes, kept up to date; or a table you type",
             );
         });
         let mut pick = None;

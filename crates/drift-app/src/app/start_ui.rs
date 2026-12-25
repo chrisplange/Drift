@@ -712,6 +712,7 @@ impl DriftApp {
                             ui.set_max_width(ui.available_width() - 10.0);
                             self.project_section(ui);
                             self.revisions_list(ui);
+                            self.keynotes_section(ui);
                             self.units_section(ui);
                             self.rules_section(ui);
                             self.drafting_section(ui);

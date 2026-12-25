@@ -141,7 +141,10 @@ impl DriftApp {
                         SheetAnnotation::Note { at, .. } => {
                             note_box(*at, layouts.iter().find(|l| l.id == a), &paper)
                         }
-                        SheetAnnotation::Table(t) => crate::sheet_tables::boxes(doc, t).outer,
+                        SheetAnnotation::Table(t) => {
+                            let on = crate::sheet_notes::SheetFields::at(doc, sheet, id);
+                            crate::sheet_tables::boxes(&on, t).outer
+                        }
                         SheetAnnotation::Dimension { .. }
                         | SheetAnnotation::Line { .. }
                         | SheetAnnotation::Region { .. }

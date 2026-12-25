@@ -193,6 +193,9 @@ pub(crate) enum Command {
     Shortcuts,
     Preferences,
     DrawingSettings,
+    /// The window with the drawing's keynotes, and the picker that puts one on a sheet.
+    Keynotes,
+    Keynote,
     /// Make the sheets' own revisions the drawing's.
     CollectRevisions,
     SheetSetup,
@@ -2440,6 +2443,34 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Sheet)
         .words("table room schedule floor area total"),
+        Spec::new(
+            "sheet.keynote",
+            C::Draw,
+            K::Keynote,
+            "Keynote",
+            "A numbered note from the drawing's list of keynotes: choose one, click what it is \
+             about, then where it goes",
+        )
+        .when(When::Sheet)
+        .words("note tag number legend specification"),
+        Spec::new(
+            "sheet.keynote_legend",
+            C::Draw,
+            K::SheetTable(TableSource::Keynotes),
+            "Keynote legend",
+            "The keys and texts of the keynotes on this sheet, on its paper, kept up to date",
+        )
+        .when(When::Sheet)
+        .words("table list notes key"),
+        Spec::new(
+            "file.keynotes",
+            C::File,
+            K::Keynotes,
+            "Keynotes\u{2026}",
+            "The drawing's list of keynotes: type them, paste rows from a spreadsheet, or import \
+             a file",
+        )
+        .words("import revit list notes specification"),
         Spec::new(
             "sheet.table",
             C::Draw,

@@ -1381,7 +1381,7 @@ fn sheet_annotations(
             Some(SheetAnnotation::Cloud(c)) => lines(crate::sheet_clouds::prims(doc, sheet, c), d),
             Some(SheetAnnotation::Table(t)) => {
                 use crate::sheet_tables as tables;
-                let (texts, boxes) = (tables::texts(&on, t), tables::boxes(doc, t));
+                let (texts, boxes) = (tables::texts(&on, t), tables::boxes(&on, t));
                 let height = tables::text_height(doc, t);
                 drift_draft::table::draw_table(&texts, &boxes, height, ANNOTATION_LAYER, d);
             }

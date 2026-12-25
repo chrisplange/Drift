@@ -392,7 +392,14 @@ impl TitleBlockTemplate {
 
 /// The names besides [`TOKENS`] and [`tags::TOKENS`](crate::tags::TOKENS) that a note reads
 /// otherwise.
-const RESERVED: [&str; 4] = ["view", "view_scale", "view_number", "view_sheet"];
+const RESERVED: [&str; 6] = [
+    "view",
+    "view_scale",
+    "view_number",
+    "view_sheet",
+    "keynote",
+    "keynote_text",
+];
 
 /// How long a custom field's name can be.
 pub const FIELD_NAME: usize = 40;

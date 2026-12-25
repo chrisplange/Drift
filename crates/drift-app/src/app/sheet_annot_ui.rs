@@ -838,6 +838,16 @@ impl DriftApp {
                     // On a table: the cell, heading or title there.
                     if self.double_clicked(response) {
                         match self.drawing.editor.doc.sheet_annotation(id, hit) {
+                            // (One that is only a keynote has no words of its own: another is
+                            // chosen.)
+                            Some(SheetAnnotation::Note {
+                                text,
+                                keynote: Some(_),
+                                ..
+                            }) if drift_core::keynotes::NoteShows::of(text).is_some() => {
+                                let what = crate::app::keynotes_ui::PickFor::Note(id, hit);
+                                self.open_keynote_picker(pos, what);
+                            }
                             Some(SheetAnnotation::Note { .. }) => {
                                 self.start_note_edit(NoteTarget::Sheet(id, hit), false, Some(pos));
                             }
@@ -971,6 +981,7 @@ impl DriftApp {
             sheet: id,
             viewport: port.as_ref().map(|(port, _)| *port),
             paper,
+            keynote: self.keynote_in_hand(),
         };
         let mods = Modifiers {
             shift,
@@ -1229,6 +1240,9 @@ impl DriftApp {
         if !self.sheet_tool() {
             return None;
         }
+        if let Some(keynote) = self.keynote_in_hand() {
+            return Some(self.keynote_hint(keynote));
+        }
         let busy = self.tool.is_busy();
         let text = match self.tool.kind() {
             ToolKind::Measure => format!("Measure · {} · Esc for Select", self.tool.hint()),
@@ -1353,7 +1367,15 @@ impl DriftApp {
             .sheet_annotation(sheet, id)
             .is_some_and(|was| sizes(was) != sizes(&a));
         let was = doc.sheet_annotation(sheet, id);
+        let shows = |a: &SheetAnnotation| match a {
+            SheetAnnotation::Note { text, keynote, .. } => {
+                keynote.and_then(|_| drift_core::keynotes::NoteShows::of(text))
+            }
+            _ => None,
+        };
+        let shown = was.and_then(shows);
         let label = match (&a, typing) {
+            (now, false) if shows(now).is_some_and(|s| shown != Some(s)) => "Change keynote",
             // (A field of its own, so not one step with the text's typing.)
             (SheetAnnotation::Note { .. }, true) if set(was, &a, |s| s.angle) => TYPED_ANGLE,
             (SheetAnnotation::Note { .. }, true) if set(was, &a, |s| s.spacing) => TYPED_SPACING,
@@ -1395,9 +1417,10 @@ impl DriftApp {
 
     /// Insert field, under a sheet note's text box: a menu of the fields a note can name.
     /// The one chosen, if one was.
-    /// `of` are those of what its leaders point at.
+    /// `of` are those of what its leaders point at; `keynote`: it names one.
     fn insert_field_menu(
         ui: &mut egui::Ui,
+        keynote: bool,
         of: &[(&'static str, &'static str)],
         custom: &[drift_core::CustomField],
     ) -> Option<String> {
@@ -1420,6 +1443,11 @@ impl DriftApp {
             ui.separator();
             for field in sheet_notes::VIEW_TOKENS {
                 row(ui, field);
+            }
+            if keynote {
+                for field in drift_core::keynotes::TOKENS {
+                    row(ui, field);
+                }
             }
             if !of.is_empty() {
                 ui.separator();
@@ -1568,6 +1596,7 @@ impl DriftApp {
                 style,
                 look,
                 reads,
+                keynote,
             } => {
                 // (The caret is each note's own, for Insert field.)
                 let field = crate::theme::field(
@@ -1591,7 +1620,9 @@ impl DriftApp {
                     let ends = (r.primary.index.0, r.secondary.index.0);
                     self.drawing.view.sheet_note_caret = Some((id, ends, String::new()));
                 }
-                if let Some(token) = Self::insert_field_menu(ui, &host_fields, &custom) {
+                if let Some(token) =
+                    Self::insert_field_menu(ui, keynote.is_some(), &host_fields, &custom)
+                {
                     // The note typed on the sheet (still, or until this menu was pressed):
                     // the field goes where its caret is seen there, and that typing is done.
                     let typed = match self.take_sheet_note_caret(sheet, id) {
@@ -1606,6 +1637,7 @@ impl DriftApp {
                     };
                     Self::insert_field(ui.ctx(), field.id, text, &token, typed);
                 }
+                self.note_keynote_rows(ui, (sheet, id), (text, style, *keynote));
                 if let Some(at) = note_view_rows(ui, &self.drawing.editor.doc, text, reads) {
                     self.drawing.view.placement_chosen = Some((NamesView::Note(sheet, id), at));
                 }
@@ -1860,7 +1892,10 @@ impl DriftApp {
             }
             SheetAnnotation::Table(t) => {
                 let doc = &self.drawing.editor.doc;
-                crate::app::sheet_table_ui::table_rows(ui, doc, t, area, imperial);
+                if let Some(s) = doc.sheet(sheet) {
+                    let on = sheet_notes::SheetFields::at(doc, s, sheet);
+                    crate::app::sheet_table_ui::table_rows(ui, &on, t, area, imperial);
+                }
                 style_change = crate::app::drafting_ui::StyleChange::NONE;
             }
             SheetAnnotation::Symbol { what, angle, .. } => {

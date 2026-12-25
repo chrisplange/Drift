@@ -74,6 +74,7 @@ pub mod dxf;
 mod dxf_import;
 mod fonts;
 mod icc;
+mod keynotes;
 mod openings;
 pub mod pdf;
 mod pdf_glyphs;
@@ -216,7 +217,9 @@ pub const EXTENSION: &str = "drift";
 /// 54.8 how dimensions are drawn (`text_at`,
 /// `line_weight`, `extensions`, `extension_length` and `text_mask` in a style and in `drafting`),
 /// and text over their line (`above`); 54.9 how a note's text is set (`font`, `underline`,
-/// `spacing`, `list`, `angle`, and `runs`, its parts set their own way).
+/// `spacing`, `list`, `angle`, and `runs`, its parts set their own way); 54.10 keynotes
+/// (`keynotes`), the one a sheet note writes (`keynote`) and which a list of them has (`shows` in
+/// a table).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1153,6 +1156,9 @@ struct FileRecord {
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
+    /// The drawing's keynotes (54.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keynotes: Vec<keynotes::KeynoteRecord>,
     /// Imported hatch patterns, as `.pat` text.
     #[serde(default)]
     patterns: Option<String>,
@@ -1572,6 +1578,9 @@ struct FileOut<'a> {
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
+    /// The drawing's keynotes (54.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keynotes: Vec<keynotes::KeynoteRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     styles: Vec<drafting::StyleRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1635,6 +1644,8 @@ struct AsRead {
     views: Vec<(drift_core::ViewId, drift_core::View)>,
     /// The marks that let go of a view, or of a placement of one, that isn't there.
     marks: Vec<(drift_core::AnnotationId, drift_core::Annotation)>,
+    /// The keynotes, if any was.
+    keynotes: Option<Vec<keynotes::KeynoteRecord>>,
 }
 
 /// [`file_out`], with what is in `as_read` written as it is there instead of as `doc` has it:
@@ -1805,6 +1816,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .map(sheets::view_template_record)
             .collect(),
         rooms: doc.rooms().map(rooms::room_record).collect(),
+        keynotes: match &as_read.keynotes {
+            Some(as_read) => as_read.clone(),
+            None => doc.keynotes().map(keynotes::keynote_record).collect(),
+        },
         styles: doc
             .style_overrides()
             .map(|(r, s)| drafting::override_record(r, &s))
@@ -2118,6 +2133,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.insert_room(id, room);
     }
+    let keynotes = keynotes::insert_all(&mut doc, file.keynotes, &mut said)?;
     let mut views = read_views(&mut doc, &mut said, file.views, only_in)?;
     // (Before the sheets, whose rows are checked against it.)
     for r in file.issues {
@@ -2193,6 +2209,7 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         layers,
         views,
         marks,
+        keynotes,
     };
     Ok((doc, file.meta, said, as_read))
 }

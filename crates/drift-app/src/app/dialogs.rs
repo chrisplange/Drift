@@ -288,6 +288,8 @@ impl DriftApp {
         self.renumber_dialog(ctx);
         self.type_picker(ctx);
         self.types_table_window(ctx);
+        self.keynotes_window(ctx);
+        self.keynote_picker(ctx);
         self.delete_confirm_dialog(ctx);
         self.import_report_window(ctx);
         self.output_window(ctx);

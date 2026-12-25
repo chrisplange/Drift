@@ -6,7 +6,9 @@ use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
     TitleBlock, TitleFields,
 };
-use drift_core::{CloudShow, OpeningsShown, PaperTable, RevisionCloud, TableColumn, TableSource};
+use drift_core::{
+    CloudShow, OpeningsShown, PaperTable, RevisionCloud, Shows, TableColumn, TableSource,
+};
 use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
@@ -824,6 +826,9 @@ enum SheetAnnotationRecord {
         /// The view its `{view}` fields read (54.4); absent is the one its leader points into.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reads: Option<ViewRefRecord>,
+        /// The drawing's keynote it writes (54.10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keynote: Option<String>,
     },
     Dimension {
         id: String,
@@ -950,6 +955,10 @@ enum SheetAnnotationRecord {
         only: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         each: bool,
+        /// Which keynotes a list of them has (54.10): those `sheets` use, or `all`; left out for
+        /// those its own sheet does, as is one this build doesn't know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shows: Option<String>,
     },
     /// A revision cloud (v53): its corners (model mm seen through viewport `port`, or paper mm
     /// without one), the drawing's revision it is for, the middle of its tag (paper mm from
@@ -1067,6 +1076,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             style,
             look: own,
             reads,
+            keynote,
         } => SheetAnnotationRecord::Note {
             id: id.to_string(),
             text: text.clone(),
@@ -1097,6 +1107,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 view: r.view.to_string(),
                 port: r.port.map(|p| p.to_string()),
             }),
+            keynote: keynote.map(|k| k.to_string()),
         },
         SheetAnnotation::Dimension {
             port,
@@ -1261,6 +1272,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             height: t.text_height,
             only: (t.openings != OpeningsShown::All).then(|| t.openings.key().into()),
             each: t.each,
+            shows: (t.shows != Shows::Sheet).then(|| t.shows.key().into()),
         },
         SheetAnnotation::Cloud(c) => SheetAnnotationRecord::Cloud {
             id: id.to_string(),
@@ -1307,6 +1319,7 @@ fn parse_sheet_annotation(
             more,
             style,
             reads,
+            keynote,
         } => {
             let reads = match reads {
                 Some(r) => Some(drift_core::ViewRef {
@@ -1347,6 +1360,9 @@ fn parse_sheet_annotation(
                 style: note_style,
                 look: look(&id, style)?,
                 reads,
+                keynote: keynote
+                    .map(|k| parse_prefixed(&k, 'h').map(drift_core::KeynoteId))
+                    .transpose()?,
             };
             (id, a)
         }
@@ -1582,6 +1598,7 @@ fn parse_sheet_annotation(
             height,
             only,
             each,
+            shows,
         } => {
             let bad = |field| LoadError::InvalidField {
                 id: id.clone(),
@@ -1607,6 +1624,7 @@ fn parse_sheet_annotation(
                     .and_then(OpeningsShown::parse)
                     .unwrap_or_default(),
                 each,
+                shows: shows.as_deref().and_then(Shows::parse).unwrap_or_default(),
             };
             if let Some(field) = t.fault() {
                 return Err(bad(field));

@@ -94,13 +94,18 @@ impl DriftApp {
             if let Some(name) = name_row(ui, ("style_name", id.0), "Style name", &was.name) {
                 (now.name, renamed) = (name, true);
             }
+            if let Some(note) = &mut now.note
+                && let Some(edit) = self.note_font_row(ui, &[note.clone()])
+            {
+                (edit.set)(note);
+            }
             let doc = &self.drawing.editor.doc;
             let (draft, unit) = (doc.draft_style(), doc.units().text_size_unit());
             if let Some(note) = &mut now.note
                 && let Some(edit) =
-                    crate::app::sheet_inspector::note_rows(ui, &[*note], &draft, unit, false)
+                    crate::app::sheet_inspector::note_rows(ui, &[note.clone()], &draft, unit, false)
             {
-                edit(note);
+                (edit.set)(note);
             }
             let notes = was.for_notes();
             let change = style_rows(

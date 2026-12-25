@@ -37,7 +37,7 @@ fn notes(h: &Harness<'_, DriftApp>) -> Vec<(AnnotationId, String, NoteStyle)> {
         .doc
         .annotations()
         .filter_map(|(id, a)| match a {
-            Annotation::Note { text, style, .. } => Some((id, text.clone(), *style)),
+            Annotation::Note { text, style, .. } => Some((id, text.clone(), style.clone())),
             _ => None,
         })
         .collect()
@@ -187,7 +187,7 @@ fn a_note_is_typed_straight_onto_the_canvas() {
     h.run();
     h.key_press_modifiers(EguiModifiers::COMMAND, Key::I);
     h.run();
-    let style = notes(&h)[0].2;
+    let style = notes(&h)[0].2.clone();
     assert!(style.bold && style.italic, "{style:?}");
     assert_eq!(depth(&h), before + 3);
     assert_eq!(words(&h, id), "SEE DETAIL\nA-101", "the keys typed nothing");
@@ -368,4 +368,104 @@ fn a_plain_text_is_made_bold_and_italic_while_typing_and_from_the_inspector() {
     h.state_mut().undo();
     h.run();
     assert!(!text(&h, id).italic && text(&h, id).bold, "a step each");
+}
+
+/// Ctrl+B with a word selected makes that word bold and leaves the rest: one undo step, and
+/// again takes it off. Typing at its end goes on bold.
+#[test]
+fn ctrl_b_on_a_selection_bolds_only_that_part() {
+    let Some(mut h) = harness() else { return };
+    let id = place_note(&mut h);
+    h.event(Event::Text("SEE DETAIL A".into()));
+    h.run();
+    let before = depth(&h);
+    let at = at_char(&h, id, 6);
+    clicks(&mut h, at, 2);
+    assert_eq!(cursor(&h), Some((10, 4)), "DETAIL");
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::B);
+    h.run();
+    let bold = |h: &Harness<'_, DriftApp>| {
+        let style = notes(h)[0].2.clone();
+        assert!(!style.bold, "the note itself isn't");
+        let parts: Vec<_> = style.runs.iter().map(|r| (r.at, r.len, r.bold)).collect();
+        parts
+    };
+    assert_eq!(bold(&h), [(4, 6, Some(true))]);
+    assert_eq!(depth(&h), before + 1, "a step of its own");
+    assert_eq!(cursor(&h), Some((10, 4)), "still selected");
+    h.run();
+    save_png("drift_ui_note_part_bold.png", &mut h);
+    // Again: not bold.
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::B);
+    h.run();
+    assert_eq!(bold(&h), []);
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::B);
+    h.run();
+    // Typing at the end of it goes on being bold, and what is typed before it moves it.
+    h.key_press(Key::ArrowRight);
+    h.run();
+    h.event(Event::Text("S".into()));
+    h.run();
+    assert_eq!(words(&h, id), "SEE DETAILS A");
+    assert_eq!(bold(&h), [(4, 7, Some(true))]);
+    h.key_press(Key::Home);
+    h.run();
+    h.event(Event::Text("X".into()));
+    h.run();
+    assert_eq!(bold(&h), [(5, 7, Some(true))]);
+    // The words typed over a bold one and taken back in the field are bold again.
+    let at = at_char(&h, id, 7);
+    clicks(&mut h, at, 2);
+    h.event(Event::Text("Q".into()));
+    h.run();
+    assert_eq!(words(&h, id), "XSEE Q A");
+    // Underlined with Ctrl+U, not deleted to the start of the line.
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    h.run();
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::U);
+    h.run();
+    assert_eq!(words(&h, id), "XSEE Q A");
+    assert!(notes(&h)[0].2.underline);
+}
+
+/// The caret goes where a turned, numbered note is clicked, and stands as the note does.
+#[test]
+fn the_caret_is_on_a_turned_numbered_note() {
+    let Some(mut h) = harness() else { return };
+    let id = place_note(&mut h);
+    h.event(Event::Text("ONE".into()));
+    h.key_press(Key::Enter);
+    h.run();
+    h.event(Event::Text("TWO".into()));
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    {
+        let doc = &mut h.state_mut().drawing.editor.doc;
+        let mut a = doc.annotation(id).unwrap().clone();
+        if let Annotation::Note { style, .. } = &mut a {
+            style.angle = 60.0;
+            style.list = drift_core::NoteList::Numbers;
+        }
+        doc.begin();
+        doc.set_annotation(id, a).unwrap();
+        h.state_mut().drawing.editor.commit("Turn");
+    }
+    h.run();
+    let at = at_char(&h, id, 5);
+    clicks(&mut h, at, 2);
+    h.run();
+    assert!(h.state().drawing.note_edit.is_some(), "typed into");
+    let at = at_char(&h, id, 5);
+    clicks(&mut h, at, 1);
+    assert_eq!(cursor(&h), Some((5, 5)), "in TWO");
+    let [foot, head] = note_text(&h, id).caret_map(&painter(&h)).caret(5);
+    let up = (head - foot).normalized();
+    let want = egui::Vec2::angled(-60f32.to_radians()).rot90() * -1.0;
+    assert!((up - want).length() < 0.01, "{up:?} {want:?}");
+    h.key_press(Key::End);
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    save_png("drift_ui_note_turned_list.png", &mut h);
 }

@@ -65,16 +65,27 @@ pub(crate) enum FontPick {
     AddFile,
 }
 
+/// What a font menu is for, and the font it has now.
+#[derive(Clone, Copy)]
+pub(crate) enum FontsFor<'a> {
+    /// The drawing's own font, or the standard look.
+    Drawing,
+    /// Texts, `None` where they differ.
+    Text(Option<&'a TextFont>),
+    /// Notes: a font of their own, or the drawing's (`Some(None)`); `None` where they differ.
+    Notes(Option<Option<&'a TextFont>>),
+}
+
 impl DriftApp {
     /// A font menu: the built-in fonts (or, for the drawing's font, the standard look), the
     /// families kept in this drawing, the computer's families with a field to find one, and
-    /// a way to add a font file. `current` marks what is chosen now.
+    /// a way to add a font file. `of` says what is chosen now.
     pub(crate) fn font_menu(
         &mut self,
         ui: &mut egui::Ui,
         id: impl std::hash::Hash + std::fmt::Debug,
         shown: &str,
-        current: Option<&TextFont>,
+        of: FontsFor<'_>,
     ) -> Option<FontPick> {
         let mut picked = None;
         let own: Vec<String> = self
@@ -88,12 +99,18 @@ impl DriftApp {
             .collect();
         let drawing = self.drawing.editor.doc.fonts().drawing.clone();
         // Sketch text chooses among the built-in fonts; the drawing's font, the standard look.
-        let for_text = current.is_some();
-        let is = |family: &str| match current {
-            Some(TextFont::System(f)) => f == family,
-            Some(_) => false,
-            None => drawing.as_deref() == Some(family),
+        let (standard, current) = match of {
+            FontsFor::Drawing => (
+                Some(("Standard (Liberation Sans)", drawing.is_none())),
+                drawing.clone().map(TextFont::System),
+            ),
+            FontsFor::Text(font) => (None, font.cloned()),
+            FontsFor::Notes(font) => (
+                Some(("Drawing font", font == Some(None))),
+                font.flatten().cloned(),
+            ),
         };
+        let is = |family: &str| matches!(&current, Some(TextFont::System(f)) if f == family);
         egui::ComboBox::from_id_salt(id)
             .icon(crate::theme::combo_icon)
             .selected_text(shown)
@@ -103,20 +120,20 @@ impl DriftApp {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 ui.set_min_width(220.0);
-                if for_text {
+                if let Some((label, on)) = standard
+                    && ui.selectable_label(on, label).clicked()
+                {
+                    picked = Some(FontPick::Standard);
+                }
+                if !matches!(of, FontsFor::Drawing) {
                     for f in TextFont::BUILT_IN {
                         if ui
-                            .selectable_label(current == Some(&f), f.label())
+                            .selectable_label(current.as_ref() == Some(&f), f.label())
                             .clicked()
                         {
                             picked = Some(FontPick::BuiltIn(f));
                         }
                     }
-                } else if ui
-                    .selectable_label(drawing.is_none(), "Standard (Liberation Sans)")
-                    .clicked()
-                {
-                    picked = Some(FontPick::Standard);
                 }
                 if !own.is_empty() {
                     ui.separator();
@@ -182,7 +199,7 @@ impl DriftApp {
             .unwrap_or_else(|| "Standard (Liberation Sans)".to_owned());
         let mut picked = None;
         theme::row(ui, "Font", |ui| {
-            picked = self.font_menu(ui, "drawing_font", &shown, None);
+            picked = self.font_menu(ui, "drawing_font", &shown, FontsFor::Drawing);
         });
         let now = ui.input(|i| i.time);
         match picked {
@@ -700,7 +717,12 @@ impl DriftApp {
         });
         let mut picked = None;
         theme::row(ui, "Font", |ui| {
-            picked = self.font_menu(ui, ("text_font", id.0), &t.font.label(), Some(&t.font));
+            picked = self.font_menu(
+                ui,
+                ("text_font", id.0),
+                &t.font.label(),
+                FontsFor::Text(Some(&t.font)),
+            );
         });
         theme::row(ui, "Type", |ui| {
             ui.toggle_value(&mut edited.bold, egui::RichText::new("B").strong())
@@ -860,7 +882,7 @@ impl DriftApp {
         let mut picked = None;
         theme::row(ui, "Font", |ui| {
             let shown = font.as_ref().map_or("Mixed".to_owned(), |f| f.label());
-            picked = self.font_menu(ui, "multi_text_font", &shown, font.as_ref());
+            picked = self.font_menu(ui, "multi_text_font", &shown, FontsFor::Text(font.as_ref()));
         });
         let bold = texts.iter().all(|t| t.bold);
         let italic = texts.iter().all(|t| t.italic);

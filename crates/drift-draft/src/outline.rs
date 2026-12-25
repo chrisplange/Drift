@@ -752,6 +752,32 @@ pub fn em_size(font: &TextFont, height: f64) -> f64 {
     height * em / cap
 }
 
+/// Capital height over the em of `font`.
+pub fn cap_ratio_of(font: &TextFont) -> f64 {
+    let em = em_size(font, 1.0);
+    if em > 0.0 { 1.0 / em } else { 0.7 }
+}
+
+/// The file `font` is set in, and the face's index in it; for `bold` its bold face, `None` where
+/// it has none that is known.
+pub fn face_of(font: &TextFont, bold: bool) -> Option<(Arc<Vec<u8>>, u32)> {
+    let face = setting(font, bold);
+    (!face.heavier).then_some((face.data, face.index))
+}
+
+/// `contours` of a line of text from `at`, turned by `angle` (radians), slanted as italics are.
+pub fn slanted(contours: Vec<Vec<Shape>>, at: DVec2, angle: f64) -> Vec<Vec<Shape>> {
+    let dir = DVec2::from_angle(angle);
+    let to = |p: DVec2| p + dir * ((p - at).dot(dir.perp()) * ITALIC_SLANT);
+    let piece = |s: Shape| match s {
+        Shape::Line { a, b } => Shape::Line { a: to(a), b: to(b) },
+        Shape::Bezier { p } => Shape::Bezier { p: p.map(to) },
+        other => other,
+    };
+    let ring = |c: Vec<Shape>| c.into_iter().map(piece).collect();
+    contours.into_iter().map(ring).collect()
+}
+
 /// Glyph contours as closed rings of points (curves flattened), for filling.
 pub fn contour_rings(contours: &[Vec<Shape>]) -> Vec<Vec<DVec2>> {
     contours

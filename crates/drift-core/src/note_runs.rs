@@ -29,6 +29,11 @@ impl NoteRun {
         (self.bold, self.italic, self.underline) == (o.bold, o.italic, o.underline)
     }
 
+    /// Whether it is `kind`, where it says.
+    pub fn is(&self, kind: RunKind) -> Option<bool> {
+        *self.clone().of(kind)
+    }
+
     fn of(&mut self, kind: RunKind) -> &mut Option<bool> {
         match kind {
             RunKind::Bold => &mut self.bold,

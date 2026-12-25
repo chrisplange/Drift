@@ -204,7 +204,8 @@ pub const EXTENSION: &str = "drift";
 /// and openings' marks (`mark`, `opening_marks` in `views`, `only` and `each` in a table);
 /// and how a placement prints (`colours`, `halftone` and `clear` in a sheet's `viewports`);
 /// and what is exported (`exported` on a sheet, `file_names` in `project`).
-/// 54.1 adds what a sheet note's leader points at (`host`, `host_at`, `host_spot`).
+/// 54.1 adds what a sheet note's leader points at (`host`, `host_at`, `host_spot`); 54.2 fields
+/// of the drawing's own (`sheet_fields`) and a sheet's values of them and its group (`set`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1144,6 +1145,9 @@ struct FileRecord {
     /// The project the sheets share.
     #[serde(default)]
     project: Option<sheets::ProjectRecord>,
+    /// The fields of the drawing's own that every sheet has (54.2).
+    #[serde(default)]
+    sheet_fields: Vec<sheets::CustomFieldRecord>,
     /// The drawing's revisions, first to last (v53).
     #[serde(default)]
     issues: Vec<sheets::IssueRecord>,
@@ -1511,6 +1515,8 @@ struct FileOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     project: Option<sheets::ProjectRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    sheet_fields: Vec<sheets::CustomFieldRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     issues: Vec<sheets::IssueRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fonts: Option<fonts::FontsRecord>,
@@ -1710,6 +1716,15 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
         logo: Some(doc.logo()).filter(|l| !l.is_empty()),
         rules: (rules != RulesRecord::default()).then_some(rules),
         project: sheets::project_record(doc.project()),
+        sheet_fields: doc
+            .project()
+            .custom
+            .iter()
+            .map(|f| sheets::CustomFieldRecord {
+                name: f.name.clone(),
+                value: f.value.clone(),
+            })
+            .collect(),
         issues: doc.issues().iter().map(sheets::issue_record).collect(),
         fonts: fonts::fonts_record(doc.fonts(), &doc.fonts_in_use()),
         drafting: drafting::draft_record(&doc.draft_style()),
@@ -2044,6 +2059,15 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     match file.project {
         Some(p) => doc.set_project(sheets::parse_project(p)?),
         None => lift_project(&mut doc),
+    }
+    if !file.sheet_fields.is_empty() {
+        let mut project = doc.project().clone();
+        let field = |f: sheets::CustomFieldRecord| drift_core::CustomField {
+            name: f.name,
+            value: f.value,
+        };
+        project.custom = file.sheet_fields.into_iter().map(field).collect();
+        doc.set_project(project);
     }
     if let Some(current) = &file.current_layer {
         doc.set_current_layer(parse_layer_id(current)?)
@@ -2689,7 +2713,8 @@ fn read_sheets(
     let mut old_views = Vec::new();
     let mut sheet_annotation_ids = std::collections::BTreeSet::new();
     let mut sheets_as_read = Vec::new();
-    for r in records {
+    let sets = sheets::sets_of(&records);
+    for (r, set) in records.into_iter().zip(sets) {
         let id_text = r.id.clone();
         let moved = sheets::moved_leaders(&r);
         let (id, sheet, old) = sheets::parse_sheet(r)?;
@@ -2706,6 +2731,8 @@ fn read_sheets(
         // refuse the file: a drawing that held one must still open.
         let mut sheet = sheet;
         let before = sheet.clone();
+        // (A reorder in a build that doesn't know them leaves these on other sheets.)
+        (sheet.set_group, sheet.custom) = set;
         // A row from the drawing's list whose text isn't its entry's was changed by a build
         // that doesn't know the list: it is the sheet's own now, as it reads.
         for r in &mut sheet.revisions {
@@ -2719,7 +2746,8 @@ fn read_sheets(
         let hosted = sheet.clone();
         let repaired = doc.settle_sheet(&mut sheet)
             || sheet.revisions != before.revisions
-            || hosted.annotations != before.annotations;
+            || hosted.annotations != before.annotations
+            || (&sheet.set_group, &sheet.custom) != (&before.set_group, &before.custom);
         if repaired {
             let changed = hosted
                 .annotations
@@ -4112,6 +4140,7 @@ mod tests {
             company: "Plange Studio".into(),
             fields: FieldSet::Architectural,
             file_names: "{number}".into(),
+            custom: Vec::new(),
         });
         let mut sheet = Sheet::new("Ground floor");
         sheet.fields.status = "For permit".into();

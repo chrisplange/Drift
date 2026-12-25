@@ -63,7 +63,13 @@ pub(crate) struct ProjectRecord {
 }
 
 pub(crate) fn project_record(p: &Project) -> Option<ProjectRecord> {
-    (*p != Project::default()).then(|| ProjectRecord {
+    // (Its own fields are a table of the file's: a build that doesn't know them could write
+    // a project of its own over them here.)
+    let shared = Project {
+        custom: Vec::new(),
+        ..p.clone()
+    };
+    (shared != Project::default()).then(|| ProjectRecord {
         name: p.name.clone(),
         number: p.number.clone(),
         client: p.client.clone(),
@@ -90,8 +96,101 @@ pub(crate) fn parse_project(r: ProjectRecord) -> Result<Project, LoadError> {
         company: r.company,
         fields,
         file_names: r.file_names,
+        custom: Vec::new(),
     })
 }
+
+/// A field of the drawing's own that every sheet has (54.2): its name, and what a sheet with
+/// no value of its own reads.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct CustomFieldRecord {
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) value: String,
+}
+
+/// A sheet's group, and its own values of the drawing's fields (54.2). `sheet` is the number
+/// and name the sheet had when this was written: a build that doesn't know this moves sheets
+/// between ids when they are reordered and leaves it behind, and by them it is found again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SetRecord {
+    sheet: [String; 2],
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    group: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    custom: std::collections::BTreeMap<String, String>,
+}
+
+/// Each sheet's group and own values, by its place among `records`: those written with it,
+/// unless a build that doesn't know them moved sheets between ids since. Then each goes to its
+/// sheet, found by its number and name, else by its name, else by its number; one whose sheet
+/// isn't there any more goes nowhere.
+pub(crate) fn sets_of(records: &[SheetRecord]) -> Vec<SheetSet> {
+    let own = |r: &SheetRecord| [r.fields.number.clone(), r.name.clone()];
+    let sheets: Vec<[String; 2]> = records.iter().map(own).collect();
+    let sets: Vec<Option<&SetRecord>> = records.iter().map(|r| r.set.as_ref()).collect();
+    let mut to: Vec<Option<usize>> = vec![None; records.len()];
+    let mut taken = vec![false; records.len()];
+    let mut left: Vec<(usize, &SetRecord)> = Vec::new();
+    for (k, set) in sets.iter().enumerate() {
+        match set {
+            Some(set) if set.sheet == sheets[k] => (to[k], taken[k]) = (Some(k), true),
+            Some(set) => left.push((k, *set)),
+            None => {}
+        }
+    }
+    // Whether the rest are the sheets they were, only elsewhere.
+    let only_moved = left.iter().all(|(_, set)| sheets.contains(&set.sheet));
+    // The one sheet like the set's by `part`s of its number and name, if no other set is.
+    let one = |set: &SetRecord, parts: &[usize], taken: &[bool]| {
+        let like = |s: &[String; 2]| parts.iter().all(|p| s[*p] == set.sheet[*p]);
+        if parts.iter().all(|p| set.sheet[*p].trim().is_empty()) {
+            return None;
+        }
+        let several = sets.iter().flatten().filter(|s| like(&s.sheet)).count() > 1;
+        let mut there = (0..sheets.len()).filter(|j| !taken[*j] && like(&sheets[*j]));
+        let found = there.next().filter(|_| !several)?;
+        there.next().is_none().then_some(found)
+    };
+    let shared = |name: &str| sheets.iter().filter(|s| s[1] == name).count() > 1;
+    // (Renumbered where it is, among sheets of one name: its old number may be another's now.)
+    left.retain(|(k, set)| {
+        let stays = !only_moved && sheets[*k][1] == set.sheet[1] && shared(&set.sheet[1]);
+        if stays {
+            (to[*k], taken[*k]) = (Some(*k), true);
+        }
+        !stays
+    });
+    for parts in [&[0, 1][..], &[1], &[0]] {
+        left.retain(|(k, set)| {
+            let found = one(set, parts, &taken);
+            if let Some(j) = found {
+                (to[*k], taken[j]) = (Some(j), true);
+            }
+            found.is_none()
+        });
+    }
+    // One given another number and another name stays where it is, if sheets weren't moved.
+    let moved = to
+        .iter()
+        .enumerate()
+        .any(|(k, j)| j.is_some_and(|j| j != k));
+    for (k, _) in left {
+        if !moved && !taken[k] {
+            to[k] = Some(k);
+        }
+    }
+    let mut out: Vec<SheetSet> = records.iter().map(|_| Default::default()).collect();
+    for (set, j) in sets.iter().zip(to) {
+        if let (Some(set), Some(j)) = (set, j) {
+            out[j] = (set.group.clone(), set.custom.clone());
+        }
+    }
+    out
+}
+
+/// A sheet's group, and its own values of the drawing's fields.
+pub(crate) type SheetSet = (String, std::collections::BTreeMap<String, String>);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RevisionRecord {
@@ -1423,6 +1522,9 @@ pub(crate) struct SheetRecord {
     locked: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     groups: Vec<Vec<String>>,
+    /// Its group among the sheets and its own values of the drawing's fields (54.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set: Option<SetRecord>,
 }
 
 fn item_key(item: &SheetItem) -> String {
@@ -1528,6 +1630,11 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             .iter()
             .map(|g| g.iter().map(item_key).collect())
             .collect(),
+        set: (!s.set_group.is_empty() || !s.custom.is_empty()).then(|| SetRecord {
+            sheet: [f.number.clone(), s.name.clone()],
+            group: s.set_group.clone(),
+            custom: s.custom.clone(),
+        }),
     }
 }
 
@@ -1764,6 +1871,8 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             .collect::<Result<_, LoadError>>()?,
         locked: parse_items(&r.locked),
         groups: r.groups.iter().map(|g| parse_items(g)).collect(),
+        set_group: r.set.as_ref().map(|s| s.group.clone()).unwrap_or_default(),
+        custom: r.set.map(|s| s.custom).unwrap_or_default(),
     };
     Ok((SheetId(parse_prefixed(&r.id, 's')?), sheet, old_views))
 }

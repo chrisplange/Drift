@@ -288,7 +288,7 @@ fn views_on(h: &Harness<'_, DriftApp>, sheet: drift_core::SheetId) -> usize {
 
 /// Where a sheet's row is in the Sheets list (the tab bar has one of the same name, further
 /// left).
-fn sheet_row_at(h: &Harness<'_, DriftApp>, sheet: drift_core::SheetId) -> Pos2 {
+pub(super) fn sheet_row_at(h: &Harness<'_, DriftApp>, sheet: drift_core::SheetId) -> Pos2 {
     let label =
         crate::app::sheet_editor::sheet_label(h.state().drawing.editor.doc.sheet(sheet).unwrap());
     h.get_all_by_label(&label)

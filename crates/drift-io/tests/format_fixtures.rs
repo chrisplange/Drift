@@ -294,6 +294,20 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         let names = if left { "{number}_{rev}" } else { "" };
         assert_eq!(doc.project().file_names, names, "{}", at("files' names"));
+        // (54.2) Fields of its own, and a sheet's group and value of one.
+        let own = (version, addition) >= (54, 2);
+        let fields = if own { fixture_fields() } else { vec![] };
+        assert_eq!(doc.project().custom, fields, "{}", at("its own fields"));
+        if let Some((_, first)) = doc.sheets().next() {
+            let phase = first.custom.get("Phase").map(String::as_str);
+            let group = first.set_group.as_str();
+            let want = if own {
+                ("Plans", Some("3"))
+            } else {
+                ("", None)
+            };
+            assert_eq!((group, phase), want, "{}", at("the sheet's group"));
+        }
         // (54) The plan's title, set up; before, every title is as it always was.
         let captions: Vec<_> = doc
             .sheets()
@@ -2022,7 +2036,24 @@ fn fixture_drawing() -> Document {
     let port = doc.sheet(id).unwrap().viewports[0].id.unwrap();
     doc.add_sheet_annotation(id, fixture_tag(&doc, port))
         .unwrap();
+    // (54.2) Fields of its own, and its first sheet's group and value of one.
+    let mut project = doc.project().clone();
+    project.custom = fixture_fields();
+    doc.set_project(project);
+    let mut sheet = doc.sheet(id).unwrap().clone();
+    sheet.set_group = "Plans".into();
+    sheet.custom.insert("Phase".into(), "3".into());
+    doc.set_sheet(id, sheet);
     doc
+}
+
+/// The drawing's own fields (54.2).
+fn fixture_fields() -> Vec<drift_core::CustomField> {
+    let field = |name: &str, value: &str| drift_core::CustomField {
+        name: name.into(),
+        value: value.into(),
+    };
+    vec![field("Phase", "2"), field("Consultant", "")]
 }
 
 /// The door's mark, in a ring with a line to the middle of the door (54.1).

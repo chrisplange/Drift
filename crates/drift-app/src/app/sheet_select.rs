@@ -34,7 +34,7 @@ pub(crate) const COPIED_VIEW: &str = "Drift sheet view";
 /// they were picked: once it is something else they no longer count.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AnnoSet {
-    sheet: SheetId,
+    pub(crate) sheet: SheetId,
     with: PickKey,
     ids: BTreeSet<SheetAnnotationId>,
     /// The note among them that was picked first (of several picked at once, the oldest):

@@ -788,19 +788,112 @@ impl Document {
     /// Move a sheet to position `to` among the sheets, the others closing up. Sheets are in
     /// the order of their ids, so the sheets move between ids rather than the ids moving:
     /// the result says where each sheet went (its old id → its new one).
+    ///
+    /// A group's sheets stay together: between two of a group it joins it, and at the edge
+    /// of groups that aren't its own it joins the one before.
     pub fn move_sheet(&mut self, id: SheetId, to: usize) -> BTreeMap<SheetId, SheetId> {
-        let ids: Vec<SheetId> = self.sheets.keys().copied().collect();
-        let Some(from) = ids.iter().position(|s| *s == id) else {
+        let Some(own) = self.sheets.get(&id).map(|s| s.set_group.clone()) else {
             return BTreeMap::new();
         };
-        let mut order = ids.clone();
+        let others: Vec<&Sheet> = self
+            .sheets
+            .iter()
+            .filter(|(s, _)| **s != id)
+            .map(|(_, s)| s)
+            .collect();
+        let to = to.min(others.len());
+        let group = |k: Option<usize>| k.and_then(|k| others.get(k)).map(|s| &s.set_group);
+        let (prev, next) = (group(to.checked_sub(1)), group(Some(to)));
+        let alone = !others.iter().any(|s| s.set_group == own);
+        let beside = prev == Some(&own) || next == Some(&own);
+        let joins = match (prev, next) {
+            (Some(a), Some(b)) if a == b => a.clone(),
+            _ if beside || alone => own,
+            (Some(a), _) => a.clone(),
+            (None, Some(b)) => b.clone(),
+            (None, None) => own,
+        };
+        self.place_sheet(id, to, &joins)
+    }
+
+    /// Put a sheet at position `to` among the sheets, in `group` (empty: none). Returns where
+    /// each sheet went, as [`Self::move_sheet`] does.
+    pub fn place_sheet(
+        &mut self,
+        id: SheetId,
+        to: usize,
+        group: &str,
+    ) -> BTreeMap<SheetId, SheetId> {
+        let mut order: Vec<SheetId> = self.sheets.keys().copied().collect();
+        let Some(from) = order.iter().position(|s| *s == id) else {
+            return BTreeMap::new();
+        };
         let moved = order.remove(from);
         order.insert(to.min(order.len()), moved);
+        self.arrange_sheets(&order, &[id], group)
+    }
+
+    /// Put sheets `ids` in `group` (empty: none), where that is among the sheets; after the
+    /// ones in it, if it is new here, where the first of them is. Returns where each sheet
+    /// went.
+    pub fn group_sheets(&mut self, ids: &[SheetId], group: &str) -> BTreeMap<SheetId, SheetId> {
+        let there: Vec<SheetId> = self.sheets.keys().copied().collect();
+        let theirs = |s: &SheetId| ids.contains(s) && self.sheets[s].set_group != group;
+        let last = there
+            .iter()
+            .rposition(|s| self.sheets[s].set_group == group);
+        let mut order: Vec<SheetId> = Vec::with_capacity(there.len());
+        for (k, s) in there.iter().enumerate() {
+            if last.is_none() || !theirs(s) {
+                order.push(*s);
+            }
+            if last == Some(k) {
+                order.extend(there.iter().filter(|s| theirs(s)));
+            }
+        }
+        self.arrange_sheets(&order, ids, group)
+    }
+
+    /// The groups sheets are in, in order, each once.
+    pub fn sheet_groups(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for s in self.sheets.values() {
+            if !s.set_group.is_empty() && !out.contains(&s.set_group) {
+                out.push(s.set_group.clone());
+            }
+        }
+        out
+    }
+
+    /// Put the sheets in `order` (each of them, once), `ids` of them in `group`, and each
+    /// group's together, where its first is.
+    fn arrange_sheets(
+        &mut self,
+        order: &[SheetId],
+        ids: &[SheetId],
+        group: &str,
+    ) -> BTreeMap<SheetId, SheetId> {
         let before = self.sheets.clone();
+        let of = |s: &SheetId| match ids.contains(s) {
+            true => group,
+            false => before[s].set_group.as_str(),
+        };
+        let mut groups: Vec<(&str, Vec<SheetId>)> = Vec::new();
+        for s in order {
+            match groups.iter_mut().find(|(g, _)| *g == of(s)) {
+                Some((_, sheets)) => sheets.push(*s),
+                None => groups.push((of(s), vec![*s])),
+            }
+        }
         let mut went = BTreeMap::new();
-        for (old, new) in order.into_iter().zip(ids) {
-            went.insert(old, new);
-            self.set_sheet(new, before[&old].clone());
+        let olds = groups.into_iter().flat_map(|(_, sheets)| sheets);
+        for (old, new) in olds.zip(before.keys()) {
+            went.insert(old, *new);
+            let mut sheet = before[&old].clone();
+            if ids.contains(&old) {
+                sheet.set_group = group.to_owned();
+            }
+            self.set_sheet(*new, sheet);
         }
         went
     }

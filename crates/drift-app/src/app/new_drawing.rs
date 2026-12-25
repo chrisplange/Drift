@@ -348,7 +348,7 @@ impl crate::DriftApp {
     /// default with it (see [`NewDrawing::logo_stepped`]).
     pub(crate) fn step_history(&mut self, undo: bool) {
         let before = self.drawing.editor.doc.logo().to_owned();
-        let sheets = self.sheets_followed();
+        let was = self.drawing.editor.doc.clone();
         let views = self.views_followed();
         let names = self.drawing.editor.doc.project().file_names.clone();
         if undo {
@@ -356,7 +356,7 @@ impl crate::DriftApp {
         } else {
             self.drawing.editor.redo();
         }
-        self.follow_stepped_sheets(sheets);
+        self.follow_stepped_sheets(&was);
         // (Its ticks are by the sheets' ids, which a step may have moved them between.)
         if self.drawing.output_dialog.is_some() {
             self.refill_output_dialog();

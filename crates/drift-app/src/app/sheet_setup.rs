@@ -56,7 +56,7 @@ pub(crate) fn sheet_summary(sheet: &Sheet) -> String {
 }
 
 /// A text field that fills its row. Returns whether it was typed in.
-fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> bool {
+pub(crate) fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> bool {
     let mut typed = false;
     theme::row(ui, label, |ui| {
         typed = theme::field(
@@ -96,6 +96,7 @@ impl DriftApp {
         let mut close = false;
         let mut typing = false;
         let mut typed = None;
+        let mut group = None;
         theme::dialog(ctx, "Sheet setup")
             .open(&mut open)
             .show(ctx, |ui| {
@@ -118,7 +119,8 @@ impl DriftApp {
                         // (By sheet, so a field's cursor and undo never carry to another.)
                         ui.push_id(("sheet_setup", id.0), |ui| {
                             ui.set_max_width(ui.available_width() - 10.0);
-                            typing |= sheet_section(ui, &mut sheet);
+                            let groups = self.drawing.editor.doc.sheet_groups();
+                            typing |= sheet_section(ui, &mut sheet, &groups, &mut group);
                             paper_section(ui, &mut sheet);
                             typing |= self.title_block_section(ui, &mut sheet);
                             let issues = self.drawing.editor.doc.issues();
@@ -133,6 +135,10 @@ impl DriftApp {
             self.type_issue(issue, to);
         }
         self.update_sheet(id, sheet, None, typing);
+        // (Last: it can move the sheet among the others.)
+        if let Some(choice) = group {
+            self.choose_group(vec![id], choice);
+        }
         self.show_sheet_setup = open && !close;
     }
 
@@ -168,6 +174,11 @@ impl DriftApp {
                 });
         });
         self.title_block_template_row(ui, sheet);
+        let custom = &self.drawing.editor.doc.project().custom;
+        let unknown = sheet.template().map(|t| t.unknown_tokens(custom));
+        if let Some(line) = crate::app::title_block_ui::unknown_line(&unknown.unwrap_or_default()) {
+            ui.colored_label(theme::warning_color(ui.visuals().dark_mode), line);
+        }
         // The project's title and company show as hints: typing one here is this sheet's own.
         let project = self.drawing.editor.doc.project().clone();
         let or = |own: &'static str, shared: &str| -> String {
@@ -202,6 +213,7 @@ impl DriftApp {
                 f.date = today();
             }
         });
+        typing |= crate::app::sheet_set_ui::custom_rows(ui, &project.custom, sheet);
         theme::row(ui, "Project", |ui| {
             if ui
                 .button("Project settings…")
@@ -219,7 +231,12 @@ impl DriftApp {
 }
 
 /// The sheet's number, name and status. Returns whether one was typed in.
-fn sheet_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
+fn sheet_section(
+    ui: &mut egui::Ui,
+    sheet: &mut Sheet,
+    groups: &[String],
+    group: &mut Option<crate::app::sheet_set_ui::GroupChoice>,
+) -> bool {
     theme::section(ui, "Sheet");
     let mut typing = text_row(ui, "Number", &mut sheet.fields.number, "A-101");
     typing |= text_row(ui, "Name", &mut sheet.name, "");
@@ -247,6 +264,26 @@ fn sheet_section(ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
             })
             .response
             .on_hover_text("Common statuses");
+    });
+    theme::row(ui, "Group", |ui| {
+        let shown = match sheet.set_group.as_str() {
+            "" => "None",
+            g => g,
+        };
+        egui::ComboBox::from_id_salt("sheet_group")
+            .icon(crate::theme::combo_icon)
+            .selected_text(shown)
+            .width(ui.available_width())
+            .truncate()
+            .show_ui(ui, |ui| {
+                if let Some(g) =
+                    crate::app::sheet_set_ui::group_rows(ui, groups, Some(&sheet.set_group))
+                {
+                    *group = Some(g);
+                }
+            })
+            .response
+            .on_hover_text("Sheets in a group are together, under its name in the Sheets panel");
     });
     theme::checkbox(ui, &mut sheet.listed, "In sheet index").on_hover_text(
         "Whether the drawing's sheet indexes, and its revision and view lists, take this sheet \

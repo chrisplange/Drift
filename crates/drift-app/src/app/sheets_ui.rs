@@ -856,6 +856,10 @@ impl ViewsList {
 struct SheetListActions {
     /// Each sheet row's top and bottom, for dropping a dragged row between them.
     spots: Vec<(SheetId, f32, f32)>,
+    /// Each group's heading: the group, and its top and bottom.
+    headings: Vec<(String, f32, f32)>,
+    /// A group's heading clicked: it folds or opens.
+    fold: Option<String>,
     /// The sheet whose row is being dragged, and the one let go of.
     dragging: Option<SheetId>,
     dropped: Option<SheetId>,
@@ -900,6 +904,9 @@ impl DriftApp {
             .last()
             .map(|(_, s)| s.fields.number.clone());
         sheet.fields.number = crate::app::sheet_editor::next_sheet_number(last.as_deref());
+        // (After the last sheet, and with it.)
+        let group = self.drawing.editor.doc.sheets().last();
+        sheet.set_group = group.map(|(_, s)| s.set_group.clone()).unwrap_or_default();
         // The title is the project's; with no project name yet, the file's.
         if self.drawing.editor.doc.project().name.trim().is_empty() {
             sheet.fields.title = self.file_stem();
@@ -1889,7 +1896,8 @@ impl DriftApp {
     fn file_names_row(&mut self, ui: &mut egui::Ui, kind: Output) {
         use crate::app::issue_set::file_names;
         let mut pattern = std::mem::take(&mut self.drawing.output_names);
-        crate::app::title_block_editor::tokens_row(ui, "File name", &mut pattern);
+        let custom = &self.drawing.editor.doc.project().custom;
+        crate::app::title_block_editor::tokens_row(ui, "File name", &mut pattern, custom);
         let ending = if kind == Output::Svg { "svg" } else { "pdf" };
         let names = file_names(&self.drawing.editor.doc, &pattern, &self.chosen_sheets());
         if let Some(first) = names.first() {
@@ -2174,7 +2182,29 @@ impl DriftApp {
         // Rows drag to reorder (a bar shows where one would go); right-click for more.
         use crate::app::sheet_editor::sheet_menu;
         let mut acts = SheetListActions::default();
+        let groups: Vec<String> = {
+            let sheets = self.drawing.editor.doc.sheets();
+            sheets.map(|(_, s)| s.set_group.clone()).collect()
+        };
+        let grouped = groups.iter().any(|g| !g.is_empty());
         for (k, (id, label, number, name)) in sheets.iter().enumerate() {
+            // (A heading over each group's first, once there are groups.)
+            if grouped {
+                let group = &groups[k];
+                let open = self.sheet_group_open(group);
+                if k == 0 || groups[k - 1] != *group {
+                    let count = groups[k..].iter().take_while(|g| *g == group).count();
+                    let row = crate::app::sheet_set_ui::group_heading(ui, open, group, count);
+                    acts.headings
+                        .push((group.clone(), row.rect.top(), row.rect.bottom()));
+                    if row.clicked() {
+                        acts.fold = Some(group.clone());
+                    }
+                }
+                if !open {
+                    continue;
+                }
+            }
             let shown = shown_tab == Some(*id);
             // The views on it, as they nest under its row (as in a project browser).
             let doc = &self.drawing.editor.doc;
@@ -2252,7 +2282,10 @@ impl DriftApp {
             }
             row.context_menu(|ui| {
                 let trace = self.trace_offer(*id);
-                if let Some(m) = sheet_menu(ui, k, sheets.len(), !placed.is_empty(), trace) {
+                let views = !placed.is_empty();
+                let all = self.drawing.editor.doc.sheet_groups();
+                let group = (&all[..], groups[k].as_str());
+                if let Some(m) = sheet_menu(ui, k, sheets.len(), views, trace, group) {
                     acts.chose = Some((*id, m));
                 }
             });
@@ -2319,9 +2352,11 @@ impl DriftApp {
     /// Do what the Sheets list's rows asked for, now they are drawn, and draw the bar where a
     /// dragged sheet row would go.
     fn apply_sheet_list(&mut self, ui: &egui::Ui, acts: SheetListActions) {
-        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at};
+        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at, place_in_group};
         let SheetListActions {
             spots,
+            headings,
+            fold,
             dragging,
             dropped,
             mut chose,
@@ -2330,6 +2365,9 @@ impl DriftApp {
             move_to,
             place_on,
         } = acts;
+        if let Some(group) = fold {
+            self.fold_sheet_group(&group);
+        }
         if let Some((sheet, index, view)) = pick_placed {
             self.pick_placed_view(sheet, index, view);
             self.show_panel(crate::dock::Panel::Inspector);
@@ -2354,8 +2392,18 @@ impl DriftApp {
         }
         if let (Some(id), Some(p)) = (dragging.or(dropped), ui.ctx().pointer_interact_pos()) {
             let to = drop_index(&spots, id, p.y);
+            // The group whose heading is the last one above the pointer.
+            let under = headings
+                .iter()
+                .rev()
+                .find(|(_, top, bottom)| (top + bottom) / 2.0 < p.y);
+            let group = under.or(headings.first()).map_or("", |(g, ..)| g.as_str());
             if dragging.is_some() {
-                let y = gap_at(&spots, id, to);
+                let mut y = gap_at(&spots, id, to);
+                // (Where a heading is in that gap, on the side of it the sheet goes to.)
+                if let Some((_, _, bottom)) = under.filter(|(_, top, _)| *top >= y - 2.0) {
+                    y = bottom + 1.0;
+                }
                 let r = ui.min_rect();
                 ui.painter().hline(
                     r.x_range(),
@@ -2364,12 +2412,21 @@ impl DriftApp {
                 );
             }
             if dropped.is_some() {
-                chose = Some((id, SheetMenu::Move(to)));
+                let doc = &self.drawing.editor.doc;
+                let from = doc.sheets().position(|(s, _)| s == id).unwrap_or(0);
+                let every = doc.sheets().filter(|(s, _)| *s != id);
+                let every: Vec<_> = every.map(|(s, x)| (s, x.set_group.clone())).collect();
+                let mut showing = spots.iter().map(|(s, ..)| *s).filter(|s| *s != id);
+                let before = to.checked_sub(1).and_then(|k| showing.nth(k));
+                let to = place_in_group(&every, before, group, from);
+                self.place_sheet(id, to, group);
+                chose = None;
             }
         }
         match chose {
             Some((id, SheetMenu::Duplicate(views))) => self.duplicate_sheet(id, views),
-            Some((id, SheetMenu::Move(to))) => self.move_sheet(id, to),
+            Some((id, SheetMenu::Move(to))) => self.step_sheet(id, to),
+            Some((id, SheetMenu::Group(choice))) => self.choose_group(vec![id], choice),
             Some((id, SheetMenu::Setup)) => self.open_sheet_setup(ui.ctx(), id),
             Some((id, SheetMenu::Delete)) => self.request_delete_sheet(id),
             Some((id, SheetMenu::Trace)) => self.trace_sheet(id),
@@ -3006,6 +3063,12 @@ impl DriftApp {
             .small()
             .weak(),
         );
+        typing |= self.custom_fields_rows(ui, &mut p.custom);
+        // (Adding and removing a field are steps of their own, done by now.)
+        let before = drift_core::Project {
+            custom: self.drawing.editor.doc.project().custom.clone(),
+            ..before
+        };
         if p != before {
             let label = if typing {
                 "Edit project text"

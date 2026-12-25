@@ -28,7 +28,7 @@ const WINDOWS: [char; 32] = [
 /// A text file's text: UTF-8, UTF-16 with its mark first, or else as Windows writes Western text.
 pub fn decode(bytes: &[u8]) -> String {
     let wide = |rest: &[u8], word: fn([u8; 2]) -> u16| {
-        let words: Vec<u16> = rest.chunks_exact(2).map(|b| word([b[0], b[1]])).collect();
+        let words: Vec<u16> = rest.as_chunks().0.iter().map(|b| word(*b)).collect();
         String::from_utf16_lossy(&words)
     };
     match bytes {

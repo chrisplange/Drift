@@ -67,6 +67,7 @@ fn importing_a_tab_separated_keynote_file_adds_its_rows() {
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "spec.txt".into(),
         path: None,
+        time: None,
         contents: b"09000\tFinishes\t\n09250.A1\t5/8\" board\t09000\nA1\tNew\t".to_vec(),
     });
     h.run();
@@ -89,6 +90,7 @@ fn importing_a_tab_separated_keynote_file_adds_its_rows() {
     h.state().files.deliver(drift_platform::FileEvent::Opened {
         name: "letter.txt".into(),
         path: None,
+        time: None,
         contents: b"Dear all".to_vec(),
     });
     h.run();

@@ -1,7 +1,7 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
 //! (format 45; linework on the paper from 52, filled areas from 53).
 
-use drift_core::{BlockId, FillKind, FillStyle, PaperSymbol};
+use drift_core::{Anchor, BlockId, FillKind, FillStyle, PaperSymbol};
 use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
     TitleBlock, TitleFields,
@@ -11,8 +11,9 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
-use drift_core::{LayerId, NoteFrame, SheetItem, TextAlign};
+use drift_core::{LayerId, LayerLook, NoteFrame, SheetItem, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
+use drift_core::{ViewTemplate, ViewTemplateId};
 use serde::{Deserialize, Serialize};
 
 use crate::drafting::{LeaderRecord, StyleRecord, ToleranceRecord};
@@ -63,7 +64,13 @@ pub(crate) struct ProjectRecord {
 }
 
 pub(crate) fn project_record(p: &Project) -> Option<ProjectRecord> {
-    (*p != Project::default()).then(|| ProjectRecord {
+    // (Its own fields are a table of the file's: a build that doesn't know them could write
+    // a project of its own over them here.)
+    let shared = Project {
+        custom: Vec::new(),
+        ..p.clone()
+    };
+    (shared != Project::default()).then(|| ProjectRecord {
         name: p.name.clone(),
         number: p.number.clone(),
         client: p.client.clone(),
@@ -90,8 +97,101 @@ pub(crate) fn parse_project(r: ProjectRecord) -> Result<Project, LoadError> {
         company: r.company,
         fields,
         file_names: r.file_names,
+        custom: Vec::new(),
     })
 }
+
+/// A field of the drawing's own that every sheet has (54.2): its name, and what a sheet with
+/// no value of its own reads.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct CustomFieldRecord {
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) value: String,
+}
+
+/// A sheet's group, and its own values of the drawing's fields (54.2). `sheet` is the number
+/// and name the sheet had when this was written: a build that doesn't know this moves sheets
+/// between ids when they are reordered and leaves it behind, and by them it is found again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SetRecord {
+    sheet: [String; 2],
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    group: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    custom: std::collections::BTreeMap<String, String>,
+}
+
+/// Each sheet's group and own values, by its place among `records`: those written with it,
+/// unless a build that doesn't know them moved sheets between ids since. Then each goes to its
+/// sheet, found by its number and name, else by its name, else by its number; one whose sheet
+/// isn't there any more goes nowhere.
+pub(crate) fn sets_of(records: &[SheetRecord]) -> Vec<SheetSet> {
+    let own = |r: &SheetRecord| [r.fields.number.clone(), r.name.clone()];
+    let sheets: Vec<[String; 2]> = records.iter().map(own).collect();
+    let sets: Vec<Option<&SetRecord>> = records.iter().map(|r| r.set.as_ref()).collect();
+    let mut to: Vec<Option<usize>> = vec![None; records.len()];
+    let mut taken = vec![false; records.len()];
+    let mut left: Vec<(usize, &SetRecord)> = Vec::new();
+    for (k, set) in sets.iter().enumerate() {
+        match set {
+            Some(set) if set.sheet == sheets[k] => (to[k], taken[k]) = (Some(k), true),
+            Some(set) => left.push((k, *set)),
+            None => {}
+        }
+    }
+    // Whether the rest are the sheets they were, only elsewhere.
+    let only_moved = left.iter().all(|(_, set)| sheets.contains(&set.sheet));
+    // The one sheet like the set's by `part`s of its number and name, if no other set is.
+    let one = |set: &SetRecord, parts: &[usize], taken: &[bool]| {
+        let like = |s: &[String; 2]| parts.iter().all(|p| s[*p] == set.sheet[*p]);
+        if parts.iter().all(|p| set.sheet[*p].trim().is_empty()) {
+            return None;
+        }
+        let several = sets.iter().flatten().filter(|s| like(&s.sheet)).count() > 1;
+        let mut there = (0..sheets.len()).filter(|j| !taken[*j] && like(&sheets[*j]));
+        let found = there.next().filter(|_| !several)?;
+        there.next().is_none().then_some(found)
+    };
+    let shared = |name: &str| sheets.iter().filter(|s| s[1] == name).count() > 1;
+    // (Renumbered where it is, among sheets of one name: its old number may be another's now.)
+    left.retain(|(k, set)| {
+        let stays = !only_moved && sheets[*k][1] == set.sheet[1] && shared(&set.sheet[1]);
+        if stays {
+            (to[*k], taken[*k]) = (Some(*k), true);
+        }
+        !stays
+    });
+    for parts in [&[0, 1][..], &[1], &[0]] {
+        left.retain(|(k, set)| {
+            let found = one(set, parts, &taken);
+            if let Some(j) = found {
+                (to[*k], taken[j]) = (Some(j), true);
+            }
+            found.is_none()
+        });
+    }
+    // One given another number and another name stays where it is, if sheets weren't moved.
+    let moved = to
+        .iter()
+        .enumerate()
+        .any(|(k, j)| j.is_some_and(|j| j != k));
+    for (k, _) in left {
+        if !moved && !taken[k] {
+            to[k] = Some(k);
+        }
+    }
+    let mut out: Vec<SheetSet> = records.iter().map(|_| Default::default()).collect();
+    for (set, j) in sets.iter().zip(to) {
+        if let (Some(set), Some(j)) = (set, j) {
+            out[j] = (set.group.clone(), set.custom.clone());
+        }
+    }
+    out
+}
+
+/// A sheet's group, and its own values of the drawing's fields.
+pub(crate) type SheetSet = (String, std::collections::BTreeMap<String, String>);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RevisionRecord {
@@ -205,6 +305,136 @@ pub(crate) struct ViewRecord {
     /// Set for a detail view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<DetailRecord>,
+    /// The view template it follows (54.3), whose settings it has written out too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<String>,
+}
+
+/// A view a sheet's note reads, and the viewport of it; without one, the first.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ViewRefRecord {
+    view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<String>,
+}
+
+/// Settings of views under a name (54.3). One left out is left to each view: a list that is
+/// there and empty is set.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ViewTemplateRecord {
+    pub(crate) id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dimensions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    construction: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fills: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    texts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opening_marks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hidden_layers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layer_looks: Option<Vec<LayerLookRecord>>,
+}
+
+pub(crate) fn view_template_record(
+    (id, t): (&ViewTemplateId, &ViewTemplate),
+) -> ViewTemplateRecord {
+    let layers =
+        |h: &std::collections::BTreeSet<LayerId>| h.iter().map(LayerId::to_string).collect();
+    ViewTemplateRecord {
+        id: id.to_string(),
+        name: t.name.clone(),
+        dimensions: t.dimensions,
+        notes: t.notes,
+        construction: t.construction,
+        fills: t.fills,
+        texts: t.texts,
+        opening_marks: t.opening_marks,
+        hidden_layers: t.hidden_layers.as_ref().map(layers),
+        layer_looks: t.layer_looks.as_ref().map(look_records),
+    }
+}
+
+pub(crate) fn parse_view_template(
+    r: ViewTemplateRecord,
+) -> Result<(ViewTemplateId, ViewTemplate), LoadError> {
+    let id = parse_prefixed(&r.id, 'h')?;
+    if id >= u32::MAX / 2 {
+        return Err(LoadError::BadId(r.id));
+    }
+    let hidden = r.hidden_layers.as_deref().map(parse_layers).transpose()?;
+    let looks = r.layer_looks.as_deref().map(|l| parse_looks(&r.id, l));
+    let template = ViewTemplate {
+        name: r.name,
+        dimensions: r.dimensions,
+        notes: r.notes,
+        construction: r.construction,
+        fills: r.fills,
+        opening_marks: r.opening_marks,
+        texts: r.texts,
+        hidden_layers: hidden,
+        layer_looks: looks.transpose()?,
+    };
+    Ok((ViewTemplateId(id), template))
+}
+
+fn look_records(looks: &std::collections::BTreeMap<LayerId, LayerLook>) -> Vec<LayerLookRecord> {
+    let looks = looks.iter().filter(|(_, l)| !l.is_empty());
+    looks
+        .map(|(id, l)| LayerLookRecord {
+            layer: id.to_string(),
+            color: l.color.map(Rgb::hex),
+            weight: l.weight.map(LineWeight::mm),
+            linetype: l.line_type.map(|t| t.name().to_owned()),
+            halftone: l.halftone,
+        })
+        .collect()
+}
+
+fn parse_layers(layers: &[String]) -> Result<std::collections::BTreeSet<LayerId>, LoadError> {
+    layers.iter().map(|l| crate::parse_layer_id(l)).collect()
+}
+
+/// The looks of layers of the view or the view template `id`.
+fn parse_looks(
+    id: &str,
+    records: &[LayerLookRecord],
+) -> Result<std::collections::BTreeMap<LayerId, LayerLook>, LoadError> {
+    let bad = |field| LoadError::MissingField {
+        id: id.to_owned(),
+        field,
+    };
+    let mut looks = std::collections::BTreeMap::new();
+    for l in records {
+        let layer = crate::parse_layer_id(&l.layer)?;
+        let look = LayerLook {
+            color: match &l.color {
+                Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
+                None => None,
+            },
+            weight: match l.weight {
+                Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
+                w => w.map(LineWeight::nearest_cad),
+            },
+            // (One this build doesn't know, or none at all, is the layer's.)
+            line_type: l
+                .linetype
+                .as_deref()
+                .and_then(LineType::from_name)
+                .filter(|t| t.is_stroked()),
+            halftone: l.halftone,
+        };
+        if !look.is_empty() {
+            looks.insert(layer, look);
+        }
+    }
+    Ok(looks)
 }
 
 /// How a layer looks in a view: what it sets, spelled as the layer's own is.
@@ -233,6 +463,11 @@ struct DetailRecord {
     shape: Option<String>,
     /// Where the letter sits round the outline (radians).
     angle: f64,
+    /// Set for a callout that is a bubble: how long its leader is (paper mm; 54.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bubble: Option<f64>,
+    #[serde(flatten)]
+    set: crate::drafting::MarkSetRecord,
 }
 
 pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
@@ -247,18 +482,7 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
         construction: v.construction,
         crop: v.crop_visible,
         hidden_layers: v.hidden_layers.iter().map(LayerId::to_string).collect(),
-        layer_looks: v
-            .layer_looks
-            .iter()
-            .filter(|(_, l)| !l.is_empty())
-            .map(|(id, l)| LayerLookRecord {
-                layer: id.to_string(),
-                color: l.color.map(Rgb::hex),
-                weight: l.weight.map(LineWeight::mm),
-                linetype: l.line_type.map(|t| t.name().to_owned()),
-                halftone: l.halftone,
-            })
-            .collect(),
+        layer_looks: look_records(&v.layer_looks),
         fills: v.fills,
         texts: v.texts,
         opening_marks: v.opening_marks,
@@ -267,7 +491,10 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
             label: d.label.clone(),
             shape: (d.shape != DetailShape::Circle).then(|| d.shape.key().into()),
             angle: d.angle,
+            bubble: d.bubble,
+            set: crate::drafting::mark_set_record(&d.set),
         }),
+        template: v.template.map(|t| t.to_string()),
     }
 }
 
@@ -287,35 +514,10 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         return Err(bad("size"));
     }
     let id = ViewId(parse_prefixed(&r.id, 'w')?);
-    let hidden_layers = r
-        .hidden_layers
-        .iter()
-        .map(|l| crate::parse_layer_id(l))
-        .collect::<Result<_, _>>()?;
-    let mut layer_looks = std::collections::BTreeMap::new();
-    for l in &r.layer_looks {
-        let layer = crate::parse_layer_id(&l.layer)?;
-        let look = drift_core::LayerLook {
-            color: match &l.color {
-                Some(c) => Some(Rgb::parse(c).ok_or_else(|| bad("color"))?),
-                None => None,
-            },
-            weight: match l.weight {
-                Some(w) if !(w.is_finite() && w >= 0.0) => return Err(bad("weight")),
-                w => w.map(LineWeight::nearest_cad),
-            },
-            // (One this build doesn't know, or none at all, is the layer's.)
-            line_type: l
-                .linetype
-                .as_deref()
-                .and_then(LineType::from_name)
-                .filter(|t| t.is_stroked()),
-            halftone: l.halftone,
-        };
-        if !look.is_empty() {
-            layer_looks.insert(layer, look);
-        }
-    }
+    let hidden_layers = parse_layers(&r.hidden_layers)?;
+    let layer_looks = parse_looks(&r.id, &r.layer_looks)?;
+    let template = r.template.as_deref().map(|t| parse_prefixed(t, 'h'));
+    let template = template.transpose()?.map(ViewTemplateId);
     let detail = r
         .detail
         .map(|d| {
@@ -330,11 +532,20 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
                 .parent
                 .map(|p| parse_prefixed(&p, 'w').map(ViewId))
                 .transpose()?;
+            let leader = 0.0..=drift_core::sheets::BUBBLE_LEADER_MAX;
+            if d.bubble.is_some_and(|b| !leader.contains(&b)) {
+                return Err(LoadError::InvalidField {
+                    id: r.id.clone(),
+                    field: "bubble",
+                });
+            }
             Ok(drift_core::Detail {
                 parent: parent.filter(|p| *p != id),
                 label: d.label,
                 shape,
                 angle: d.angle,
+                bubble: d.bubble,
+                set: crate::drafting::parse_mark_set(&r.id, d.set)?,
             })
         })
         .transpose()?;
@@ -353,6 +564,7 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
         texts: r.texts,
         opening_marks: r.opening_marks,
         detail,
+        template,
     };
     Ok((id, view))
 }
@@ -446,6 +658,46 @@ struct SheetLeaderRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<String>,
     leader: LeaderRecord,
+    /// What it points at, as a thing (54.1): an opening, a wall, a block's copy or a fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    /// Beside `host` when the leader points at a spot: that spot again. A build that doesn't
+    /// know `host` carries both along when it points the leader elsewhere, and then they
+    /// don't agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_at: Option<[f64; 2]>,
+    /// What that spot goes by: on a block's copy, the spot in the block's own coordinates;
+    /// on a fill, the fill's seed when the leader was last put right. Where the copy or the
+    /// fill has gone since, the leader follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_spot: Option<[f64; 2]>,
+}
+
+/// The leaders of a sheet's notes (by the note's id and their place) whose `host` isn't what
+/// they point at any more: a build that doesn't know it pointed them at another spot.
+pub(crate) fn moved_leaders(r: &SheetRecord) -> Vec<(SheetAnnotationId, usize)> {
+    let mut out = Vec::new();
+    for a in &r.annotations {
+        let SheetAnnotationRecord::Note { id, leaders, .. } = a else {
+            continue;
+        };
+        let Ok(note) = parse_prefixed(id, 'a').map(SheetAnnotationId) else {
+            continue;
+        };
+        for (k, l) in leaders.iter().enumerate().filter(|(_, l)| l.host.is_some()) {
+            let spot = match crate::drafting::parse_leader(id, &l.leader) {
+                Ok(leader) => match leader.to {
+                    Anchor::Free(p) => Some(p.to_array()),
+                    _ => continue,
+                },
+                Err(_) => None,
+            };
+            if l.port.is_none() || spot != l.host_at {
+                out.push((note, k));
+            }
+        }
+    }
+    out
 }
 
 /// What a sheet dimension measures (v45): a dimension's `type` and the entities it is on,
@@ -508,6 +760,9 @@ enum SheetAnnotationRecord {
         /// Its own settings over the drafting style.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<StyleRecord>,
+        /// The view its `{view}` fields read (54.4); absent is the one its leader points into.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reads: Option<ViewRefRecord>,
     },
     Dimension {
         id: String,
@@ -747,6 +1002,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             leaders,
             style,
             look: own,
+            reads,
         } => SheetAnnotationRecord::Note {
             id: id.to_string(),
             text: text.clone(),
@@ -756,6 +1012,12 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
                 .map(|l| SheetLeaderRecord {
                     port: l.port.map(|p| p.to_string()),
                     leader: crate::drafting::leader_record(&l.leader),
+                    host: l.host.map(|h| h.to_string()),
+                    host_at: match l.leader.to {
+                        Anchor::Free(p) if l.host.is_some() => Some(p.to_array()),
+                        _ => None,
+                    },
+                    host_spot: l.spot.filter(|_| l.host.is_some()).map(|p| p.to_array()),
                 })
                 .collect(),
             align: (style.align != TextAlign::Left).then(|| style.align.name().to_owned()),
@@ -766,6 +1028,10 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             italic: style.italic,
             height: style.height,
             style: look(own),
+            reads: reads.map(|r| ViewRefRecord {
+                view: r.view.to_string(),
+                port: r.port.map(|p| p.to_string()),
+            }),
         },
         SheetAnnotation::Dimension {
             port,
@@ -973,13 +1239,24 @@ fn parse_sheet_annotation(
             italic,
             height,
             style,
+            reads,
         } => {
+            let reads = match reads {
+                Some(r) => Some(drift_core::ViewRef {
+                    view: ViewId(parse_prefixed(&r.view, 'w')?),
+                    port: crate::drafting::parse_port(r.port.as_deref())?,
+                }),
+                None => None,
+            };
             let leaders = leaders
                 .iter()
                 .map(|l| {
                     Ok(SheetLeader {
                         leader: crate::drafting::parse_leader(&id, &l.leader)?,
                         port: l.port.as_deref().map(port).transpose()?,
+                        // (One of a kind this build lacks is kept in the file as it is.)
+                        host: l.host.as_deref().and_then(drift_core::TagHost::parse),
+                        spot: l.host_spot.map(|p| finite(&id, p)).transpose()?,
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
@@ -1001,6 +1278,7 @@ fn parse_sheet_annotation(
                 leaders,
                 style: note_style,
                 look: look(&id, style)?,
+                reads,
             };
             (id, a)
         }
@@ -1374,6 +1652,9 @@ pub(crate) struct SheetRecord {
     locked: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     groups: Vec<Vec<String>>,
+    /// Its group among the sheets and its own values of the drawing's fields (54.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set: Option<SetRecord>,
 }
 
 fn item_key(item: &SheetItem) -> String {
@@ -1479,6 +1760,11 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
             .iter()
             .map(|g| g.iter().map(item_key).collect())
             .collect(),
+        set: (!s.set_group.is_empty() || !s.custom.is_empty()).then(|| SetRecord {
+            sheet: [f.number.clone(), s.name.clone()],
+            group: s.set_group.clone(),
+            custom: s.custom.clone(),
+        }),
     }
 }
 
@@ -1715,6 +2001,8 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
             .collect::<Result<_, LoadError>>()?,
         locked: parse_items(&r.locked),
         groups: r.groups.iter().map(|g| parse_items(g)).collect(),
+        set_group: r.set.as_ref().map(|s| s.group.clone()).unwrap_or_default(),
+        custom: r.set.map(|s| s.custom).unwrap_or_default(),
     };
     Ok((SheetId(parse_prefixed(&r.id, 's')?), sheet, old_views))
 }

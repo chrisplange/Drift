@@ -1,6 +1,7 @@
 //! Sheets: the Sheets tab, the sheet preview on the canvas, PDF / SVG / DXF export, printing
 //! and DXF import.
 
+use crate::app::view_templates_ui::{LookOf, by_template, set_tick};
 use drift_core::sheets::scale_label;
 use drift_core::{PaperSize, PlacedView, Sheet, SheetId, ViewFrame, ViewId, Viewport};
 use drift_draft::page::Drawing;
@@ -321,9 +322,8 @@ fn sheet_row(
     shown: bool,
     selected: bool,
     open: Option<bool>,
-    label: &str,
-    number: &str,
-    name: &str,
+    (label, number, name): (&str, &str, &str),
+    clash: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), theme::LIST_ROW),
@@ -375,7 +375,11 @@ fn sheet_row(
             painter,
             number,
             egui::FontId::proportional(theme::size::LABEL),
-            n.tertiary,
+            if clash {
+                theme::warning_color(dark)
+            } else {
+                n.tertiary
+            },
             end - x,
         );
         elided |= g.elided;
@@ -399,10 +403,16 @@ fn sheet_row(
     } else {
         elided |= !name.is_empty();
     }
-    if elided {
-        response.on_hover_text(label)
-    } else {
-        response
+    let why = clash.then(|| crate::app::sheet_list_ui::number_clash(number));
+    if let Some(why) = &why {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |n| n.set_description(why.as_str()));
+    }
+    match (elided, why) {
+        (true, Some(why)) => response.on_hover_text(format!("{label}\n{why}")),
+        (false, Some(why)) => response.on_hover_text(why),
+        (true, None) => response.on_hover_text(label),
+        (false, None) => response,
     }
 }
 
@@ -631,6 +641,8 @@ pub(crate) enum ViewAction {
     Remove,
     /// Delete it from the model.
     Delete,
+    /// Follow this view template, or none.
+    Template(Option<drift_core::ViewTemplateId>),
 }
 
 /// Which of a view's actions a menu offers. Every menu of a view (its rows in the Sheets
@@ -662,6 +674,8 @@ pub(crate) struct ViewActions {
     pub(crate) delete: Option<bool>,
     /// Several views picked: Remove and Delete act on them all.
     pub(crate) several: bool,
+    /// The view templates there are to follow (`DriftApp::template_choices`).
+    pub(crate) templates: Vec<(Option<drift_core::ViewTemplateId>, String, bool)>,
 }
 
 /// A view's menu: the actions `a` offers, in the one order. Returns the one chosen.
@@ -775,13 +789,24 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
             }
         });
     }
+    if !a.templates.is_empty() {
+        ui.menu_button("View template", |ui| {
+            for (id, name, on) in &a.templates {
+                if theme::menu_check(ui, *on, name, "").clicked() {
+                    chose = Some(ViewAction::Template(*id));
+                    ui.close();
+                }
+            }
+        });
+    }
     let above = a.place.is_some()
         || a.each_sheet
         || a.detail
         || a.frame
         || a.zoom
         || a.duplicate
-        || !a.moves.is_empty();
+        || !a.moves.is_empty()
+        || !a.templates.is_empty();
     if above && (a.remove || a.delete.is_some()) {
         ui.separator();
     }
@@ -856,6 +881,13 @@ impl ViewsList {
 struct SheetListActions {
     /// Each sheet row's top and bottom, for dropping a dragged row between them.
     spots: Vec<(SheetId, f32, f32)>,
+    /// Each group's heading: the group, and its top and bottom.
+    headings: Vec<(String, f32, f32)>,
+    /// A group's heading clicked: it folds or opens.
+    fold: Option<String>,
+    /// What a heading's menu asked for, and the menu of several picked sheets.
+    group: Option<(String, crate::app::sheet_set_ui::HeadingChoice)>,
+    several: Option<crate::app::sheet_list_ui::SeveralChoice>,
     /// The sheet whose row is being dragged, and the one let go of.
     dragging: Option<SheetId>,
     dropped: Option<SheetId>,
@@ -899,7 +931,11 @@ impl DriftApp {
             .sheets()
             .last()
             .map(|(_, s)| s.fields.number.clone());
-        sheet.fields.number = crate::app::sheet_editor::next_sheet_number(last.as_deref());
+        let doc = &self.drawing.editor.doc;
+        sheet.fields.number = crate::app::sheet_editor::free_sheet_number(doc, last.as_deref());
+        // (After the last sheet, and with it.)
+        let group = self.drawing.editor.doc.sheets().last();
+        sheet.set_group = group.map(|(_, s)| s.set_group.clone()).unwrap_or_default();
         // The title is the project's; with no project name yet, the file's.
         if self.drawing.editor.doc.project().name.trim().is_empty() {
             sheet.fields.title = self.file_stem();
@@ -1020,7 +1056,19 @@ impl DriftApp {
         };
         let unmarked = self.drawing.editor.doc.unmarked_openings();
         // (The export dialog may be open beside its setup: ticked as it is set there.)
-        let exported = sheet.exported;
+        self.tick_as_exported(id, sheet.exported);
+        self.drawing.editor.doc.begin();
+        self.drawing.editor.doc.set_sheet(id, sheet);
+        if let Some((i, v)) = view {
+            self.drawing.editor.doc.set_placed_view(id, i, &v);
+        }
+        let key = format!("sheet {}", id.0);
+        self.commit_typing(label, typing.then_some(key.as_str()));
+        self.say_marked(unmarked);
+    }
+
+    /// The export dialog, if it is open, ticks sheet `id` as In exports is about to be.
+    pub(crate) fn tick_as_exported(&mut self, id: SheetId, exported: bool) {
         if self.drawing.output_dialog.is_some()
             && self.drawing.editor.doc.sheet(id).map(|s| s.exported) != Some(exported)
         {
@@ -1030,14 +1078,6 @@ impl DriftApp {
                 self.drawing.pdf_left_out.insert(id);
             }
         }
-        self.drawing.editor.doc.begin();
-        self.drawing.editor.doc.set_sheet(id, sheet);
-        if let Some((i, v)) = view {
-            self.drawing.editor.doc.set_placed_view(id, i, &v);
-        }
-        let key = format!("sheet {}", id.0);
-        self.commit_typing(label, typing.then_some(key.as_str()));
-        self.say_marked(unmarked);
     }
 
     /// Every sheet as a page (or, with no sheets, a fitted A3 sheet).
@@ -1889,7 +1929,8 @@ impl DriftApp {
     fn file_names_row(&mut self, ui: &mut egui::Ui, kind: Output) {
         use crate::app::issue_set::file_names;
         let mut pattern = std::mem::take(&mut self.drawing.output_names);
-        crate::app::title_block_editor::tokens_row(ui, "File name", &mut pattern);
+        let custom = &self.drawing.editor.doc.project().custom;
+        crate::app::title_block_editor::tokens_row(ui, "File name", &mut pattern, custom);
         let ending = if kind == Output::Svg { "svg" } else { "pdf" };
         let names = file_names(&self.drawing.editor.doc, &pattern, &self.chosen_sheets());
         if let Some(first) = names.first() {
@@ -2173,8 +2214,83 @@ impl DriftApp {
         let shown_tab = self.shown_tab();
         // Rows drag to reorder (a bar shows where one would go); right-click for more.
         use crate::app::sheet_editor::sheet_menu;
+        use crate::app::sheet_list_ui::several_menu;
         let mut acts = SheetListActions::default();
+        let groups: Vec<String> = {
+            let sheets = self.drawing.editor.doc.sheets();
+            sheets.map(|(_, s)| s.set_group.clone()).collect()
+        };
+        let grouped = groups.iter().any(|g| !g.is_empty());
+        // What the filter leaves (a row keeps its place among all of them).
+        let needle = self.drawing.sheets_list.filter.trim().to_lowercase();
+        let has = |t: &str| t.to_lowercase().contains(&needle);
+        let fits: Vec<bool> = sheets
+            .iter()
+            .zip(&groups)
+            .map(|((_, label, ..), group)| needle.is_empty() || has(label) || has(group))
+            .collect();
+        let matched = fits.iter().filter(|f| **f).count();
+        if sheets.len() > 1 || !needle.is_empty() {
+            theme::filter_field(
+                ui,
+                &mut self.drawing.sheets_list.filter,
+                "sheets_filter",
+                "Filter sheets",
+                (!needle.is_empty()).then_some((matched, sheets.len())),
+                "Sheets matching the filter",
+            );
+            if matched == 0 {
+                ui.label(egui::RichText::new("No sheets match the filter.").weak());
+            }
+        }
+        let rows_shown: Vec<SheetId> = sheets
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| {
+                // (Filtered, folded groups open.)
+                fits[*k] && (!needle.is_empty() || !grouped || self.sheet_group_open(&groups[*k]))
+            })
+            .map(|(_, (id, ..))| *id)
+            .collect();
+        self.settle_sheets_list(&rows_shown);
+        let several = self.several_sheets();
+        let alike = self.drawing.editor.doc.sheets_numbered_alike();
         for (k, (id, label, number, name)) in sheets.iter().enumerate() {
+            // (A heading over each group's first, once there are groups.)
+            if grouped {
+                let group = &groups[k];
+                let open = self.sheet_group_open(group) || !needle.is_empty();
+                let run = groups[k..].iter().take_while(|g| *g == group).count();
+                let some = fits[k..k + run].iter().any(|f| *f);
+                if (k == 0 || groups[k - 1] != *group) && some {
+                    let count = run;
+                    let row = crate::app::sheet_set_ui::group_heading(ui, open, group, count);
+                    acts.headings
+                        .push((group.clone(), row.rect.top(), row.rect.bottom()));
+                    if row.clicked() {
+                        acts.fold = Some(group.clone());
+                    }
+                    let last = k + run == sheets.len();
+                    row.context_menu(|ui| {
+                        use crate::app::sheet_set_ui::HeadingChoice;
+                        let mut item = |ui: &mut egui::Ui, on: bool, name: &str, c| {
+                            if ui.add_enabled(on, egui::Button::new(name)).clicked() {
+                                acts.group = Some((group.clone(), c));
+                                ui.close();
+                            }
+                        };
+                        item(ui, !group.is_empty(), "Rename…", HeadingChoice::Rename);
+                        item(ui, k > 0, "Move earlier", HeadingChoice::Move(false));
+                        item(ui, !last, "Move later", HeadingChoice::Move(true));
+                    });
+                }
+                if !open {
+                    continue;
+                }
+            }
+            if !fits[k] {
+                continue;
+            }
             let shown = shown_tab == Some(*id);
             // The views on it, as they nest under its row (as in a project browser).
             let doc = &self.drawing.editor.doc;
@@ -2200,11 +2316,13 @@ impl DriftApp {
             let row = sheet_row(
                 ui,
                 shown,
-                shown && !on_view,
+                match &several {
+                    Some(picked) => picked.contains(id),
+                    None => shown && !on_view,
+                },
                 (!placed.is_empty()).then_some(open),
-                label,
-                number,
-                name,
+                (label, number, name),
+                alike.contains(id),
             )
             .interact(egui::Sense::drag());
             // A view dragged onto the row: one from under another sheet moves here, one from
@@ -2247,12 +2365,32 @@ impl DriftApp {
             if row.clicked() && on_chevron {
                 ui.data_mut(|d| d.insert_temp(open_id, !open));
             } else if row.clicked() {
-                self.show_sheet(Some(*id));
-                self.show_panel(crate::dock::Panel::Inspector);
+                let modifiers = ui.input(|i| i.modifiers);
+                if modifiers.shift || modifiers.command {
+                    self.pick_in_sheets_list(*id, &rows_shown, modifiers);
+                } else {
+                    self.drawing.sheets_list.picked.clear();
+                    self.drawing.sheets_list.anchor = Some(*id);
+                    self.show_sheet(Some(*id));
+                    self.show_panel(crate::dock::Panel::Inspector);
+                }
             }
             row.context_menu(|ui| {
                 let trace = self.trace_offer(*id);
-                if let Some(m) = sheet_menu(ui, k, sheets.len(), !placed.is_empty(), trace) {
+                let views = !placed.is_empty();
+                let all = self.drawing.editor.doc.sheet_groups();
+                if let Some(picked) = several.as_ref().filter(|p| p.contains(id)) {
+                    let theirs = |s: &SheetId| {
+                        let s = self.drawing.editor.doc.sheet(*s);
+                        s.is_some_and(|s| s.set_group == groups[k])
+                    };
+                    let now = picked.iter().all(theirs).then_some(groups[k].as_str());
+                    let chose = several_menu(ui, picked.len(), &all, now);
+                    acts.several = chose.or(acts.several.take());
+                    return;
+                }
+                let group = (&all[..], groups[k].as_str());
+                if let Some(m) = sheet_menu(ui, k, sheets.len(), views, trace, group) {
                     acts.chose = Some((*id, m));
                 }
             });
@@ -2293,6 +2431,7 @@ impl DriftApp {
                 acts.pick_placed = Some((id, *index, *view));
             }
             let actions = ViewActions {
+                templates: self.template_choices(&[*view]),
                 place: self.place_target(*view),
                 frame: self
                     .drawing
@@ -2319,9 +2458,13 @@ impl DriftApp {
     /// Do what the Sheets list's rows asked for, now they are drawn, and draw the bar where a
     /// dragged sheet row would go.
     fn apply_sheet_list(&mut self, ui: &egui::Ui, acts: SheetListActions) {
-        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at};
+        use crate::app::sheet_editor::{SheetMenu, drop_index, gap_at, place_in_group};
         let SheetListActions {
             spots,
+            headings,
+            fold,
+            group,
+            several,
             dragging,
             dropped,
             mut chose,
@@ -2330,6 +2473,15 @@ impl DriftApp {
             move_to,
             place_on,
         } = acts;
+        if let Some(group) = fold {
+            self.fold_sheet_group(&group);
+        }
+        if let Some((group, choice)) = group {
+            self.change_group(&group, choice);
+        }
+        if let Some(choice) = several {
+            self.choose_for_several(ui.ctx(), choice);
+        }
         if let Some((sheet, index, view)) = pick_placed {
             self.pick_placed_view(sheet, index, view);
             self.show_panel(crate::dock::Panel::Inspector);
@@ -2354,8 +2506,18 @@ impl DriftApp {
         }
         if let (Some(id), Some(p)) = (dragging.or(dropped), ui.ctx().pointer_interact_pos()) {
             let to = drop_index(&spots, id, p.y);
+            // The group whose heading is the last one above the pointer.
+            let under = headings
+                .iter()
+                .rev()
+                .find(|(_, top, bottom)| (top + bottom) / 2.0 < p.y);
+            let group = under.or(headings.first()).map_or("", |(g, ..)| g.as_str());
             if dragging.is_some() {
-                let y = gap_at(&spots, id, to);
+                let mut y = gap_at(&spots, id, to);
+                // (Where a heading is in that gap, on the side of it the sheet goes to.)
+                if let Some((_, _, bottom)) = under.filter(|(_, top, _)| *top >= y - 2.0) {
+                    y = bottom + 1.0;
+                }
                 let r = ui.min_rect();
                 ui.painter().hline(
                     r.x_range(),
@@ -2364,12 +2526,31 @@ impl DriftApp {
                 );
             }
             if dropped.is_some() {
-                chose = Some((id, SheetMenu::Move(to)));
+                let doc = &self.drawing.editor.doc;
+                let from = doc.sheets().position(|(s, _)| s == id).unwrap_or(0);
+                let every = doc.sheets().filter(|(s, _)| *s != id);
+                let every: Vec<_> = every.map(|(s, x)| (s, x.set_group.clone())).collect();
+                let mut showing = spots.iter().map(|(s, ..)| *s).filter(|s| *s != id);
+                let before = to.checked_sub(1).and_then(|k| showing.nth(k));
+                // (Let go in its own gap among the rows, it stays: what the filter hides there
+                // is no reason to move.)
+                let own = spots.iter().position(|(s, ..)| *s == id);
+                let over = own
+                    .and_then(|k| k.checked_sub(1))
+                    .and_then(|k| spots.get(k));
+                let stays = over.map(|(s, ..)| *s) == before
+                    && doc.sheet(id).is_some_and(|s| s.set_group == group);
+                if !stays {
+                    let to = place_in_group(&every, before, group, from);
+                    self.place_sheet(id, to, group);
+                }
+                chose = None;
             }
         }
         match chose {
             Some((id, SheetMenu::Duplicate(views))) => self.duplicate_sheet(id, views),
-            Some((id, SheetMenu::Move(to))) => self.move_sheet(id, to),
+            Some((id, SheetMenu::Move(to))) => self.step_sheet(id, to),
+            Some((id, SheetMenu::Group(choice))) => self.choose_group(vec![id], choice),
             Some((id, SheetMenu::Setup)) => self.open_sheet_setup(ui.ctx(), id),
             Some((id, SheetMenu::Delete)) => self.request_delete_sheet(id),
             Some((id, SheetMenu::Trace)) => self.trace_sheet(id),
@@ -2426,6 +2607,17 @@ impl DriftApp {
                 if let Some(id) = on {
                     self.start_detail(id);
                 }
+            }
+            // (Where several are picked on the sheet, all of them.)
+            ViewAction::Template(to) => {
+                let sheet = on.and_then(|id| self.drawing.editor.doc.sheet(id));
+                let picked = sheet.map(|s| {
+                    let picked = self.picked_views(s);
+                    let of = |i: &usize| Some(s.viewports.get(*i)?.view);
+                    picked.iter().filter_map(of).collect::<Vec<_>>()
+                });
+                let views = picked.filter(|p| p.contains(&view)).unwrap_or(vec![view]);
+                self.follow_view_template(&views, to);
             }
             ViewAction::Zoom => self.zoom_to_view(view),
             ViewAction::Duplicate => self.duplicate_view(view, on),
@@ -3006,6 +3198,12 @@ impl DriftApp {
             .small()
             .weak(),
         );
+        typing |= self.custom_fields_rows(ui, &mut p.custom);
+        // (Adding and removing a field are steps of their own, done by now.)
+        let before = drift_core::Project {
+            custom: self.drawing.editor.doc.project().custom.clone(),
+            ..before
+        };
         if p != before {
             let label = if typing {
                 "Edit project text"
@@ -3061,7 +3259,8 @@ impl DriftApp {
         let laid_out_at = self.drawing.editor.doc.revision();
         let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
             &painter,
-            &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id),
+            &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id)
+                .with_areas(self.drawing.view.tag_areas.clone()),
             &paper,
             self.typed_sheet_note(id),
         );
@@ -3176,7 +3375,8 @@ impl DriftApp {
         } else if let Some(now) = self.drawing.editor.doc.sheet(id).cloned() {
             let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
                 &painter,
-                &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id),
+                &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id)
+                    .with_areas(self.drawing.view.tag_areas.clone()),
                 &paper,
                 self.typed_sheet_note(id),
             );
@@ -3207,16 +3407,20 @@ impl DriftApp {
         let revision = self.drawing.editor.doc.revision();
         // The note being typed in place is left off the page while its fields would read
         // filled there: it is drawn over the page as written (`paint_sheet_annotations`).
+        // (A fill's area may be found only after the edit that changed it.)
+        let areas = self.drawing.editor.tag_areas(sheet);
         let written = self.typed_sheet_note(id).filter(|n| {
             matches!(
                 sheet.annotations.get(n),
-                Some(drift_core::SheetAnnotation::Note { text, leaders, .. })
+                Some(drift_core::SheetAnnotation::Note { text, leaders, reads, .. })
                     if crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, sheet, id)
-                        .fill(text, leaders)
+                        .with_areas(areas.clone())
+                        .fill(text, leaders, *reads)
                         != text.as_str()
             )
         });
         let stale = self.drawing.view.sheet_note_written != written
+            || self.drawing.view.tag_areas != areas
             || !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
         let without;
         let sheet = match written {
@@ -3230,6 +3434,7 @@ impl DriftApp {
         };
         if stale {
             self.drawing.view.sheet_note_written = written;
+            self.drawing.view.tag_areas = areas;
             let d = self.sheet_page(painter, id, sheet);
             self.drawing.preview_cache = Some((revision, id, d));
         }
@@ -3336,11 +3541,15 @@ impl DriftApp {
             && let Some(picked) = views.get(self.current_view(sheet)).map(|v| v.id)
         {
             let several = self.picked_views(sheet).len() > 1;
+            let theirs = self.picked_views(sheet);
+            let theirs = theirs.iter().filter_map(|i| Some(views.get(*i)?.id));
+            let templates = self.template_choices(&theirs.collect::<Vec<_>>());
             let actions = if several {
                 ViewActions {
                     remove: true,
                     delete: Some(true),
                     several: true,
+                    templates,
                     ..Default::default()
                 }
             } else {
@@ -3350,6 +3559,7 @@ impl DriftApp {
                     zoom: true,
                     duplicate: true,
                     moves: self.other_sheets(id),
+                    templates,
                     remove: true,
                     delete: Some(true),
                     ..Default::default()
@@ -3359,6 +3569,7 @@ impl DriftApp {
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
                 self.bring_menu(ui);
+                self.tag_all_menu(ui);
                 ui.separator();
                 // Several things picked: line them up, or space them evenly.
                 if self.can_align_on_sheet().0 {
@@ -4801,6 +5012,10 @@ impl DriftApp {
                     place: self.place_target(*id),
                     count: picked.len(),
                     each_sheet: true,
+                    templates: {
+                        let picked: Vec<ViewId> = picked.iter().copied().collect();
+                        self.template_choices(&picked)
+                    },
                     delete: Some(picked.iter().any(|v| !doc.sheets_showing(*v).is_empty())),
                     several: true,
                     ..Default::default()
@@ -4808,6 +5023,7 @@ impl DriftApp {
             } else {
                 ViewActions {
                     place: self.place_target(*id),
+                    templates: self.template_choices(&[*id]),
                     zoom: true,
                     duplicate: true,
                     delete: Some(!self.drawing.editor.doc.sheets_showing(*id).is_empty()),
@@ -4836,6 +5052,7 @@ impl DriftApp {
                         self.drawing.view.sheet_preview = true;
                     }
                     ViewAction::SheetEach => self.sheet_for_each(&views),
+                    ViewAction::Template(to) => self.follow_view_template(&views, to),
                     ViewAction::Delete => self.request_delete_listed_views(),
                     _ => {}
                 }
@@ -4874,6 +5091,7 @@ impl DriftApp {
                 self.scale_menu(ui, "model_view_scale", &mut view.scale);
             });
             self.update_view(view_id, view, typing);
+            self.view_template_row(ui, &[view_id]);
         }
         self.referenced_by(ui, view_id);
         // (Placing, zooming to and deleting it are on its right-click menu.)
@@ -4918,6 +5136,13 @@ impl DriftApp {
             if !original.own {
                 typing |= self.view_crop_rows(ui, sheet, original, &mut view);
             }
+            self.view_template_row(ui, &[original.id]);
+            // (What its template sets is greyed.)
+            let set = self.drawing.editor.doc.template_of(original.id).cloned();
+            let set = set.unwrap_or_default();
+            let by = |set: bool, name: &'_ str| set.then(|| name.to_owned());
+            let by = |on: bool| by(on, &set.name);
+            let (dimensions, notes) = (by(set.dimensions.is_some()), by(set.notes.is_some()));
             // What the view draws, in two even columns.
             theme::row(ui, "Shows", |ui| {
                 egui::Grid::new("view_show")
@@ -4926,23 +5151,32 @@ impl DriftApp {
                     .show(ui, |ui| {
                         // (With a scale of its own, a placement has its own of these two.)
                         if !original.own {
-                            annotation_switches(ui, &mut view);
+                            let by = [dimensions.as_deref(), notes.as_deref()];
+                            annotation_switches(ui, &mut view, by);
                         }
-                        crate::theme::checkbox(ui, &mut view.construction, "Construction")
-                            .on_hover_text(CONSTRUCTION_TIP);
-                        crate::theme::checkbox(ui, &mut view.fills, "Fills")
-                            .on_hover_text("Fills and hatches, in this view");
+                        let by_name = by(set.construction.is_some());
+                        let on = &mut view.construction;
+                        set_tick(ui, on, "Construction", CONSTRUCTION_TIP, by_name.as_deref());
+                        let by_name = by(set.fills.is_some());
+                        let tip = "Fills and hatches, in this view";
+                        set_tick(ui, &mut view.fills, "Fills", tip, by_name.as_deref());
                         ui.end_row();
                         // (The longest first, where there is room for it.)
-                        crate::theme::checkbox(ui, &mut view.opening_marks, "Opening marks")
-                            .on_hover_text("Each door's, window's and opening's mark, beside it");
-                        crate::theme::checkbox(ui, &mut view.texts, "Text")
-                            .on_hover_text("The model's text (the Text tool's), in this view");
+                        let by_name = by(set.opening_marks.is_some());
+                        let tip = "Each door's, window's and opening's mark, beside it";
+                        let on = &mut view.opening_marks;
+                        set_tick(ui, on, "Opening marks", tip, by_name.as_deref());
+                        let by_name = by(set.texts.is_some());
+                        let tip = "The model's text (the Text tool's), in this view";
+                        set_tick(ui, &mut view.texts, "Text", tip, by_name.as_deref());
                         ui.end_row();
                     });
             });
-            self.view_layers_row(ui, &mut view);
-            self.layer_look_rows(ui, &mut view);
+            let by_name = by(set.hidden_layers.is_some());
+            self.view_layers_row(ui, &mut view.hidden_layers, by_name.as_deref());
+            let by_name = by(set.layer_looks.is_some());
+            let of = LookOf::View(original.id);
+            self.layer_look_rows(ui, of, &mut view.layer_looks, by_name.as_deref());
             theme::row(ui, "Model canvas", |ui| {
                 ui.add_enabled(
                     model_view.is_some(),
@@ -4971,7 +5205,7 @@ impl DriftApp {
                     egui::Grid::new("own_view_show")
                         .num_columns(2)
                         .spacing([16.0, 4.0])
-                        .show(ui, |ui| annotation_switches(ui, &mut view));
+                        .show(ui, |ui| annotation_switches(ui, &mut view, [None; 2]));
                 });
             }
             self.view_number_row(ui, sheet, picked, &mut view);
@@ -5258,10 +5492,16 @@ impl DriftApp {
         });
     }
 
-    /// The layers a view draws, as one row: a summary ("All layers", "3 of 12 layers") that
+    /// The layers a view draws (all but `hidden`), as one row: a summary ("All layers", "3 of 12 layers") that
     /// opens a checklist, with All and None and, past a handful, a search. A layer hidden or
     /// not printed in the model is off in every view, and can't be ticked here.
-    fn view_layers_row(&mut self, ui: &mut egui::Ui, view: &mut PlacedView) {
+    /// `by`: the view template that sets them, which greys the row.
+    pub(crate) fn view_layers_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        hidden: &mut std::collections::BTreeSet<drift_core::LayerId>,
+        by: Option<&str>,
+    ) {
         let layers: Vec<(drift_core::LayerId, String, bool)> = self
             .drawing
             .editor
@@ -5272,7 +5512,7 @@ impl DriftApp {
         let drawn = layers.iter().filter(|(_, _, d)| *d).count();
         let shown = layers
             .iter()
-            .filter(|(id, _, d)| *d && !view.hidden_layers.contains(id))
+            .filter(|(id, _, d)| *d && !hidden.contains(id))
             .count();
         // (A layer hidden or not printed in the Layers panel is off in every view: the
         // summary is what this view leaves out.)
@@ -5288,7 +5528,10 @@ impl DriftApp {
         theme::row(ui, "Layers", |ui| {
             let id = ui.id().with("view_layers");
             let search_id = id.with("search");
-            egui::ComboBox::from_id_salt(id)
+            if by.is_some() {
+                ui.disable();
+            }
+            let menu = egui::ComboBox::from_id_salt(id)
                 .icon(crate::theme::combo_icon)
                 .selected_text(summary)
                 .width(ui.available_width())
@@ -5299,10 +5542,10 @@ impl DriftApp {
                     ui.set_min_width(200.0);
                     ui.horizontal(|ui| {
                         if ui.button("All").clicked() {
-                            view.hidden_layers.clear();
+                            hidden.clear();
                         }
                         if ui.button("None").clicked() {
-                            view.hidden_layers = layers.iter().map(|(id, ..)| *id).collect();
+                            *hidden = layers.iter().map(|(id, ..)| *id).collect();
                         }
                     });
                     let mut search: String = ui
@@ -5322,13 +5565,13 @@ impl DriftApp {
                         if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
                             continue;
                         }
-                        let mut on = *drawn && !view.hidden_layers.contains(layer);
+                        let mut on = *drawn && !hidden.contains(layer);
                         let r = ui.add_enabled(
                             *drawn,
                             crate::theme::Checkbox::new(&mut on, name.as_str()),
                         );
                         let r = if *drawn {
-                            r.on_hover_text("Draw this layer in this view")
+                            r.on_hover_text("Draw this layer")
                         } else {
                             r.on_disabled_hover_text(
                                 "Hidden or not printed in the model (Layers panel)",
@@ -5336,14 +5579,17 @@ impl DriftApp {
                         };
                         if r.changed() {
                             if on {
-                                view.hidden_layers.remove(layer);
+                                hidden.remove(layer);
                             } else {
-                                view.hidden_layers.insert(*layer);
+                                hidden.insert(*layer);
                             }
                         }
                     }
                     ui.data_mut(|d| d.insert_temp(search_id, search));
                 });
+            if let Some(name) = by {
+                menu.response.on_disabled_hover_text(by_template(name));
+            }
         });
     }
 
@@ -5467,12 +5713,13 @@ impl crate::Drawing {
     }
 }
 
-/// The Dimensions and Notes switches of a placed view, a row of the grid they are in.
-fn annotation_switches(ui: &mut egui::Ui, view: &mut PlacedView) {
-    crate::theme::checkbox(ui, &mut view.dimensions, "Dimensions")
-        .on_hover_text("Dimensions and ordinates, in this view");
-    crate::theme::checkbox(ui, &mut view.notes, "Notes")
-        .on_hover_text("Notes and callouts, in this view");
+/// The Dimensions and Notes switches of a placed view, a row of the grid they are in. `by`: the
+/// template that sets each, which greys it.
+fn annotation_switches(ui: &mut egui::Ui, view: &mut PlacedView, by: [Option<&str>; 2]) {
+    let tip = "Dimensions and ordinates, in this view";
+    set_tick(ui, &mut view.dimensions, "Dimensions", tip, by[0]);
+    let tip = "Notes and callouts, in this view";
+    set_tick(ui, &mut view.notes, "Notes", tip, by[1]);
     ui.end_row();
 }
 

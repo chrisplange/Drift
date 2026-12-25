@@ -59,6 +59,8 @@ pub struct SheetTarget {
     /// The viewport it was picked through; `None`: a paper point.
     pub viewport: Option<SheetPort>,
     pub to: Anchor,
+    /// The block's copy or the fill it is on.
+    pub host: Option<drift_core::TagHost>,
 }
 
 /// Said when what a tool picked through is no longer what is on the sheet.
@@ -89,7 +91,7 @@ impl Editor {
     /// The id sheet annotations name `sheet`'s viewport `port` by (given now if it has
     /// none), inside the open step. Refused if the sheet's viewport there is no longer the
     /// one that was picked through.
-    fn tied(
+    pub(crate) fn tied(
         &mut self,
         sheet: SheetId,
         port: SheetPort,
@@ -176,11 +178,14 @@ impl Editor {
                 leaders.push(SheetLeader {
                     leader: Leader::to(t.to),
                     port,
+                    host: t.host,
+                    spot: None,
                 });
             }
             ed.doc.add_sheet_annotation(
                 sheet,
                 SheetAnnotation::Note {
+                    reads: None,
                     text: String::new(),
                     at,
                     leaders,
@@ -454,9 +459,12 @@ impl Editor {
                             ..*l
                         },
                         port: Some(port),
+                        host: None,
+                        spot: None,
                     })
                     .collect();
                 Some(SheetAnnotation::Note {
+                    reads: None,
                     text: words.clone(),
                     at,
                     leaders,
@@ -831,10 +839,13 @@ mod tests {
             if let SheetAnnotation::Dimension { port, .. } = a {
                 let port = *port;
                 *a = SheetAnnotation::Note {
+                    reads: None,
                     text: "Bar".into(),
                     at: V(10.0, 10.0),
                     leaders: vec![drift_core::SheetLeader {
                         port: Some(port),
+                        host: None,
+                        spot: None,
                         leader: drift_core::Leader {
                             to: drift_core::Anchor::Point(end),
                             end: drift_core::LeaderEnd::Arrow,

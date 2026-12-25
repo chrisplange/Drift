@@ -2802,3 +2802,59 @@ fn perf_guides_objects() {
     assert!(first < 60.0, "looking around {first:.1} ms");
     assert!(pan < 1.0, "panning {pan:.1} ms a frame");
 }
+
+/// Dragging 2,000 copies of a block, each with a tag on a sheet (#805).
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_drag_tagged_copies() {
+    use drift_core::{
+        Anchor, Block, Instance, Sheet, SheetAnnotation, SheetLeader, TagHost, View, Viewport,
+    };
+    println!();
+    let mut doc = Document::new();
+    let block = doc.add_block(Block {
+        name: "Chair".into(),
+        ..Block::default()
+    });
+    let crop = Bounds {
+        min: v(0.0, 0.0),
+        max: v(50_000.0, 40_000.0),
+    };
+    let view = doc.add_view(View::new("Plan", crop, 100.0));
+    let mut s = Sheet::new("A-101");
+    s.viewports.push(Viewport::new(view, v(200.0, 150.0)));
+    let sheet = doc.add_sheet(s);
+    let port = doc.tie_viewport(sheet, 0).unwrap();
+    let copies: Vec<_> = (0..2000)
+        .map(|k| {
+            let at = v(f64::from(k % 50) * 1000.0, f64::from(k / 50) * 1000.0);
+            let i = Instance::new(block, at);
+            (doc.add_instance(i).unwrap(), i)
+        })
+        .collect();
+    let mut s = doc.sheet(sheet).unwrap().clone();
+    for (k, (id, i)) in copies.iter().enumerate() {
+        let mut a = SheetAnnotation::note("{type}", v(200.0, 150.0));
+        if let SheetAnnotation::Note { leaders, .. } = &mut a {
+            leaders.push(SheetLeader {
+                host: Some(TagHost::Copy(*id)),
+                ..SheetLeader::through(port, Anchor::Free(i.at))
+            });
+        }
+        let id = drift_core::SheetAnnotationId(1_000_000 + k as u32);
+        s.annotations.insert(id, a);
+    }
+    doc.begin();
+    doc.set_sheet(sheet, s);
+    doc.commit("Tags");
+    let mut ed = Editor::new(doc);
+    ed.doc.begin();
+    let frame = time(20, |k| ed.move_instances(&copies, v(k as f64, 0.0)));
+    report("2,000 tagged copies: a frame of a drag", frame);
+    let t = Instant::now();
+    assert!(ed.commit("Move"));
+    println!(
+        "  and the end of it: {:.1} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+}

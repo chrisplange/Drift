@@ -132,11 +132,15 @@ mod sheet_inspector;
 mod sheet_lines;
 /// Filled areas of a sheet's paper, and Arrange among its things.
 mod sheet_regions;
+/// The drawing's own sheet fields, and groups of sheets (#805).
+mod sheet_set;
 /// Sheet setup: the dialog, and what opens it (#662).
 mod sheet_setup;
 /// Symbols on a sheet's paper: north arrow, scale bar, break line and blocks.
 mod sheet_symbols;
 mod sheet_tables;
+/// Tags on a sheet (#805).
+mod sheet_tags;
 mod sheets_panel;
 /// The frame: the top bar, the options bar and the status bar.
 mod shell;
@@ -158,6 +162,8 @@ mod types_table;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
 /// A placed view's title, dragged and set up (#805).
+/// View templates and layer combinations (#805).
+mod view_templates;
 mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
 mod walls;

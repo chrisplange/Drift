@@ -515,8 +515,7 @@ fn smoke_files_edits_during_save_as_stay_unsaved() {
     // Save As: the drawing as it is now goes to the picker (a stand-in here).
     let picker = h.state().files.picker();
     h.state_mut().save_as();
-    h.run();
-    assert!(h.query_by_label("Waiting for the file dialog").is_some());
+    h.step();
     // The canvas waits: a click on a side picks nothing.
     click_world(&mut h, DVec2::new(20.0, 0.0));
     assert!(
@@ -536,6 +535,29 @@ fn smoke_files_edits_during_save_as_stay_unsaved() {
     assert_eq!(app.drawing.file.path.as_deref(), Some(path.as_path()));
     assert!(app.is_dirty(), "the point added meanwhile isn't saved");
     assert!(h.query_by_label("Waiting for the file dialog").is_none());
+}
+
+/// The notice that the drawing waits for the file picker comes only when the picker has been
+/// open a while, so it doesn't flash up before each one, and goes when the picker closes.
+#[test]
+fn smoke_files_picker_notice_waits() {
+    const NOTICE: &str = "Waiting for the file dialog";
+    let Some(mut h) = harness() else { return };
+    h.run();
+    for _ in 0..2 {
+        let picker = h.state().files.picker();
+        h.step();
+        assert!(h.state().any_dialog_open(), "input stops at once");
+        assert!(h.query_by_label(NOTICE).is_none(), "no flash");
+        let opened = h.ctx.input(|i| i.time);
+        while h.ctx.input(|i| i.time) < opened + 2.5 {
+            h.step();
+        }
+        assert!(h.query_by_label(NOTICE).is_some());
+        drop(picker);
+        h.run_steps(2);
+        assert!(h.query_by_label(NOTICE).is_none());
+    }
 }
 
 /// Open: an edit made while the picker is open isn't dropped (#218). The file opens in a

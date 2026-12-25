@@ -8,6 +8,13 @@ use drift_core::{Sheet, TitleBlockTemplate};
 
 use crate::*;
 
+/// What a template says that Drift doesn't know, in words; `None` if it is all known.
+pub(crate) fn unknown_line(unknown: &[String]) -> Option<String> {
+    let list: Vec<String> = unknown.iter().map(|u| format!("{{{u}}}")).collect();
+    let line = format!("Not known, so shown as written: {}", list.join(", "));
+    (!list.is_empty()).then_some(line)
+}
+
 impl DriftApp {
     /// Save `t` as a `.drifttb` file, with the drawing's logo.
     pub(crate) fn save_title_block_file(&mut self, t: &TitleBlockTemplate) {
@@ -112,7 +119,7 @@ impl DriftApp {
             Some(svg) => Some(drift_draft::logo::parse(&svg).map(|_| svg)?),
             None => None,
         };
-        let unknown = t.unknown_tokens();
+        let unknown = t.unknown_tokens(&self.drawing.editor.doc.project().custom);
         let name = t.name.clone();
         let t = Arc::new(t);
         let id = match self.current_sheet() {

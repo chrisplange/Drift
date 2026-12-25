@@ -397,6 +397,8 @@ fn a_locked_views_crop_is_held_through_its_other_placement_too() {
     ed.doc.begin();
     let mut view = ed.doc.view(p.view).unwrap().clone();
     view.detail = Some(Detail {
+        bubble: None,
+        set: Default::default(),
         parent: None,
         label: "A".into(),
         shape: DetailShape::Rectangle,

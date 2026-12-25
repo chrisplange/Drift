@@ -5,6 +5,7 @@ use drift_core::{Annotation, Arm, DVec2, Document, MOST_CORNERS};
 use eframe::egui;
 
 use crate::app::note_ui::mark_fields;
+use crate::app::placement_ui::{Placement, mark_set_rows};
 use crate::theme;
 
 /// How far a new jog steps to the side (paper mm).
@@ -13,7 +14,13 @@ const JOG_MM: f64 = 10.0;
 /// The other ways an elevation can look, by quarter turns from its first.
 const WAYS: [&str; 3] = ["Left", "Behind", "Right"];
 
-pub(crate) fn section_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotation) {
+/// Its rows. Returns another placement of the view it points at, if one was chosen, and which
+/// of its ways that is for (a section has one).
+pub(crate) fn section_rows(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    a: &mut Annotation,
+) -> Option<(usize, Placement)> {
     let line = a.cutting_line();
     let Annotation::Section {
         a: from,
@@ -23,12 +30,15 @@ pub(crate) fn section_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotation
         sheet,
         flip,
         view,
+        set,
     } = a
     else {
-        return;
+        return None;
     };
     theme::section(ui, "Mark");
-    mark_fields(ui, doc, label, sheet, view, "A");
+    let chosen = mark_fields(ui, doc, label, sheet, view, set.port, "A").map(|at| (0, at));
+    let imperial = !doc.units().length.is_metric();
+    mark_set_rows(ui, set, doc.draft_style().scale, imperial);
     theme::row(ui, "Direction", |ui| {
         if ui
             .button("Flip")
@@ -77,6 +87,7 @@ pub(crate) fn section_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotation
             via.clear();
         }
     });
+    chosen
 }
 
 /// `line` with a step to the left in the middle of its longest stretch, no bigger than a
@@ -100,20 +111,28 @@ fn quarter(first: f64, angle: f64) -> usize {
     ((angle - first).rem_euclid(360.0) / 90.0).round() as usize % 4
 }
 
-pub(crate) fn elevation_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotation) {
+/// As [`section_rows`], for an elevation.
+pub(crate) fn elevation_rows(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    a: &mut Annotation,
+) -> Option<(usize, Placement)> {
     let Annotation::Elevation {
         angle,
         label,
         sheet,
         view,
         more,
+        set,
         ..
     } = a
     else {
-        return;
+        return None;
     };
     theme::section(ui, "Mark");
-    mark_fields(ui, doc, label, sheet, view, "1");
+    let mut chosen = mark_fields(ui, doc, label, sheet, view, set.port, "1").map(|at| (0, at));
+    let imperial = !doc.units().length.is_metric();
+    mark_set_rows(ui, set, doc.draft_style().scale, imperial);
     let was = *angle;
     theme::row(ui, "Facing", |ui| {
         theme::drag(
@@ -145,6 +164,7 @@ pub(crate) fn elevation_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotati
                         label: drift_edit::labels::next_mark_label(doc, false),
                         sheet: String::new(),
                         view: None,
+                        port: None,
                     });
                     more.sort_by_key(|arm| quarter(*angle, arm.angle));
                 }
@@ -158,7 +178,9 @@ pub(crate) fn elevation_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotati
         let way = turn.checked_sub(1).and_then(|w| WAYS.get(w));
         theme::section(ui, way.unwrap_or(&"Another way"));
         ui.push_id(("arm", k), |ui| {
-            mark_fields(ui, doc, &mut arm.label, &mut arm.sheet, &mut arm.view, "2");
+            let (label, sheet) = (&mut arm.label, &mut arm.sheet);
+            let at = mark_fields(ui, doc, label, sheet, &mut arm.view, arm.port, "2");
+            chosen = at.map(|at| (k + 1, at)).or(chosen);
             // (Another program's file can have one no tick stands for.)
             if way.is_none() && ui.button("Remove").clicked() {
                 gone = Some(k);
@@ -168,6 +190,7 @@ pub(crate) fn elevation_rows(ui: &mut egui::Ui, doc: &Document, a: &mut Annotati
     if let Some(k) = gone {
         more.remove(k);
     }
+    chosen
 }
 
 #[cfg(test)]

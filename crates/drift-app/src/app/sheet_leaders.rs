@@ -405,7 +405,8 @@ impl DriftApp {
             let view = PlacedView::new(p.view, view, p);
             self.paint_lit_shape(painter, &map, &view, shape, dark);
         }
-        let on = sheet_notes::SheetFields::at(doc, &r.sheet, sheet);
+        let on = sheet_notes::SheetFields::at(doc, &r.sheet, sheet)
+            .with_areas(self.drawing.view.tag_areas.clone());
         if let Some(l) = sheet_notes::layout_sheet_annotation(painter, &on, &map, id, &r.note) {
             l.paint(painter, AnnotationState::Preview, &colors);
         }

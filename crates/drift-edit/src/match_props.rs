@@ -483,6 +483,7 @@ mod tests {
         let height = doc.draft_style().text_height;
         let mut note = |text: &str, style: NoteStyle, look: StyleOverride| {
             let a = SheetAnnotation::Note {
+                reads: None,
                 text: text.into(),
                 at: V(50.0, 50.0),
                 leaders: Vec::new(),

@@ -472,6 +472,17 @@ impl Units {
         format!("{} {name}", trim(&format!("{:.*}", d, mm2 / per)))
     }
 
+    /// An area (given in mm²) as a tag on a plan says it: in a metric drawing, square metres
+    /// from a tenth of one up; else as [`Self::format_area`] does.
+    pub fn format_tag_area(&self, mm2: f64) -> String {
+        match self.length {
+            LengthFormat::Millimetre | LengthFormat::Centimetre if mm2 >= 1e5 => {
+                format!("{} m²", trim(&format!("{:.2}", mm2 / 1e6)))
+            }
+            _ => self.format_area(mm2),
+        }
+    }
+
     /// An angle in degrees, trailing zeros trimmed, with a degree sign.
     pub fn format_angle(&self, degrees: f64) -> String {
         format!(

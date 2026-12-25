@@ -333,27 +333,27 @@ impl Frame {
     pub fn push_fills(&mut self, meshes: &[FillMesh], camera: &Camera, viewport: Viewport) {
         let ppp = viewport.pixels_per_point;
         let half = viewport.size_px * 0.5 + DVec2::splat(CULL_MARGIN_PX);
+        // (One list for every mesh's corners, and none for a triangle all on the canvas: a big
+        // drawing has thousands of fills, drawn again every frame, #253.)
+        let mut px: Vec<DVec2> = Vec::new();
         for mesh in meshes {
-            let px: Vec<DVec2> = mesh
-                .vertices
-                .iter()
-                .map(|p| camera.world_to_view(*p) * ppp)
-                .collect();
-            for t in mesh.indices.as_chunks::<3>().0 {
-                let Some(tri) = t
-                    .iter()
-                    .map(|&i| px.get(i as usize).copied())
-                    .collect::<Option<Vec<DVec2>>>()
-                else {
+            px.clear();
+            px.extend(mesh.vertices.iter().map(|p| camera.world_to_view(*p) * ppp));
+            for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                let at = |i: u32| px.get(i as usize).copied();
+                let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) else {
                     continue;
                 };
+                let tri = [a, b, c];
                 let inside = tri
                     .iter()
                     .all(|p| p.x.abs() <= half.x && p.y.abs() <= half.y);
-                let poly = if inside {
-                    tri
+                let clipped;
+                let poly: &[DVec2] = if inside {
+                    &tri
                 } else {
-                    clip_polygon(&tri, half)
+                    clipped = clip_polygon(&tri, half);
+                    &clipped
                 };
                 // A fan over the (convex) clipped polygon.
                 for k in 1..poly.len().saturating_sub(1) {

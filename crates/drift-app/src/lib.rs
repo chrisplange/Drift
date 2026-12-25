@@ -339,6 +339,10 @@ struct Drawing {
     /// Closing Drift, "Don't save" was the answer for this drawing as it was at this
     /// document revision: it isn't asked about again while the others are.
     discard_at: Option<u64>,
+    /// Since when it has been in a tab behind (egui's time), and whether it has let go of
+    /// its big caches since (see [`Drawing::rest`]).
+    behind_since: Option<f64>,
+    rested: bool,
     /// While a Blender profile block is open for editing: the document revision last written
     /// to the profiles file beside the drawing, and when.
     live_profiles: Option<(u64, f64)>,
@@ -1593,6 +1597,9 @@ impl eframe::App for DriftApp {
             self.set_status(text, true, now);
         }
         self.check_memory(now);
+        if let Some(wait) = self.rest_drawings_behind(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = app::document::WAKE.set(ctx.clone());

@@ -308,6 +308,25 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             assert!(things.is_none_or(|(h, l)| h.is_empty() && l.is_empty()));
         }
+        // (54.9) A note set every way there is, in the model and on the sheet, and a style.
+        let model = doc.annotations().filter_map(|(_, a)| match a {
+            Annotation::Note { style, text, .. } if text == RICH => Some(style.clone()),
+            _ => None,
+        });
+        let on_sheet = doc.sheets().flat_map(|(_, s)| s.annotations.values());
+        let on_sheet = on_sheet.filter_map(|a| match a {
+            drift_core::SheetAnnotation::Note { style, text, .. } if text == RICH => {
+                Some(style.clone())
+            }
+            _ => None,
+        });
+        let rich: Vec<_> = model.chain(on_sheet).collect();
+        let want = if (version, addition) >= (54, 9) {
+            vec![fixture_rich(); 2]
+        } else {
+            vec![]
+        };
+        assert_eq!(rich, want, "{}", at("a note set every way"));
         // (54.8) How the drawing's dimensions are drawn, and text over one's line.
         let style = doc.draft_style();
         let graphics = drift_core::StyleOverride {
@@ -412,6 +431,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             // (54.8: and one with all there is of a dimension's graphics.)
             let mut want = fixture_named_styles().to_vec();
             want.extend(((version, addition) >= (54, 8)).then(fixture_graphics));
+            want.extend(((version, addition) >= (54, 9)).then(fixture_note_style));
             assert_eq!(styles, want, "{}", at("named styles"));
             let look = first_sheet_dimension(&doc).1.look();
             assert_eq!(look.named, Some(named[0].0), "{}", at("a followed style"));
@@ -427,10 +447,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             assert!(named.is_empty(), "{}", at("named styles"));
         }
         // (53) Marks in the model.
+        // (And the last of all from 54.9 a note.)
+        let after = linked + usize::from((version, addition) >= (54, 9));
         let marks: Vec<Annotation> = doc
             .annotations()
             // (The last from 54 is the linked view's mark.)
-            .take(doc.annotations().count() - linked)
+            .take(doc.annotations().count() - after)
             .skip(ANNOTATIONS)
             .map(|(_, a)| a.clone())
             .collect();
@@ -443,7 +465,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         }
         assert_eq!(
             doc.annotations().count() - marks.len(),
-            ANNOTATIONS + linked,
+            ANNOTATIONS + after,
             "{}",
             at("annotations")
         );
@@ -730,6 +752,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                     13 + usize::from((version, addition) >= (54, 1))
                         + usize::from((version, addition) >= (54, 4))
                         + 2 * usize::from((version, addition) >= (54, 7))
+                        + usize::from((version, addition) >= (54, 9))
                 }
                 53 => 12,
                 45.. => 2,
@@ -816,7 +839,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 _ => false,
             };
             let later = |a: &drift_core::SheetAnnotation| {
-                a.hosts().next().is_some() || view_read(a).is_some() || areas(a)
+                let rich = matches!(a, drift_core::SheetAnnotation::Note { text, .. }
+                    if text == RICH);
+                a.hosts().next().is_some() || view_read(a).is_some() || areas(a) || rich
             };
             let top = order.find(|a| !later(a));
             assert!(
@@ -2230,7 +2255,52 @@ fn fixture_drawing() -> Document {
     let mut note = doc.dim_note(first).cloned().unwrap_or_default();
     note.above = "CLEAR OPENING".into();
     doc.set_dim_note(first, Some(note));
+    // (54.9) Notes set every way there is, and a style for them.
+    doc.add_annotation(Annotation::Note {
+        text: RICH.into(),
+        at: DVec2::new(500.0, 500.0),
+        leaders: Vec::new(),
+        style: fixture_rich(),
+    })
+    .unwrap();
+    let mut rich = drift_core::SheetAnnotation::note(RICH, DVec2::new(80.0, 80.0));
+    if let drift_core::SheetAnnotation::Note { style, .. } = &mut rich {
+        *style = fixture_rich();
+    }
+    doc.add_sheet_annotation(id, rich).unwrap();
+    doc.add_named_style(fixture_note_style()).unwrap();
     doc
+}
+
+/// What the notes of 54.9 say.
+const RICH: &str = "Oak floor\nSee DETAIL 4";
+
+/// How they are set.
+fn fixture_rich() -> drift_core::NoteStyle {
+    drift_core::NoteStyle {
+        font: Some(drift_core::TextFont::Mono),
+        underline: true,
+        spacing: Some(1.25),
+        list: drift_core::NoteList::Numbers,
+        angle: 30.0,
+        runs: vec![drift_core::NoteRun {
+            at: 14,
+            len: 6,
+            bold: Some(true),
+            italic: Some(true),
+            underline: Some(false),
+        }],
+        ..Default::default()
+    }
+}
+
+/// A style for notes, with all of it that a style has (54.9).
+fn fixture_note_style() -> drift_core::NamedStyle {
+    drift_core::NamedStyle {
+        name: "Specifications".into(),
+        look: Default::default(),
+        note: Some(fixture_rich().shared()),
+    }
 }
 
 /// How the drawing's dimensions are drawn (54.8).

@@ -63,9 +63,12 @@ impl Editor {
             return Ok(());
         };
         for (of, look, note) in &run.followers {
-            let (mut look, mut note) = (*look, *note);
+            let (mut look, mut note) = (*look, note.clone());
             now.instead_of(&run.was, &mut look, note.as_mut());
-            if self.look_at(*of).is_some_and(|is| is != (look, note)) {
+            if self
+                .look_at(*of)
+                .is_some_and(|(l, n)| (l, &n) != (look, &note))
+            {
                 self.set_look_at(*of, look, note);
             }
         }
@@ -83,7 +86,7 @@ impl Editor {
                         None
                     }
                     AnnotationRef::Annotation(id) => match self.doc.annotation(id)? {
-                        Annotation::Note { style, .. } => Some(*style),
+                        Annotation::Note { style, .. } => Some(style.clone()),
                         _ => None,
                     },
                 };
@@ -91,7 +94,7 @@ impl Editor {
             }
             Annotated::Sheet(sheet, id) => match self.doc.sheet_annotation(sheet, id)? {
                 drift_core::SheetAnnotation::Note { look, style, .. } => {
-                    Some((*look, Some(*style)))
+                    Some((*look, Some(style.clone())))
                 }
                 drift_core::SheetAnnotation::Dimension { look, .. } => Some((*look, None)),
                 _ => None,
@@ -102,11 +105,11 @@ impl Editor {
     fn set_look_at(&mut self, of: Annotated, look: StyleOverride, note: Option<NoteStyle>) {
         match of {
             Annotated::Model(r) => {
-                if let (AnnotationRef::Annotation(id), Some(note)) = (r, note)
+                if let (AnnotationRef::Annotation(id), Some(note)) = (r, &note)
                     && let Some(mut a) = self.doc.annotation(id).cloned()
                 {
                     if let Annotation::Note { style, .. } = &mut a {
-                        *style = note;
+                        style.clone_from(note);
                     }
                     let _ = self.doc.set_annotation(id, a);
                 }
@@ -118,8 +121,8 @@ impl Editor {
                 };
                 a.restyle(&|l, n| {
                     *l = look;
-                    if let (Some(n), Some(note)) = (n, note) {
-                        *n = note;
+                    if let (Some(n), Some(note)) = (n, &note) {
+                        n.clone_from(note);
                     }
                 });
                 let _ = self.doc.set_sheet_annotation(sheet, id, a);

@@ -4519,6 +4519,17 @@ mod tests {
                 bold: true,
                 italic: true,
                 height: Some(3.5),
+                font: Some(drift_core::TextFont::System("Arial".into())),
+                underline: true,
+                spacing: Some(1.5),
+                list: drift_core::NoteList::Bullets,
+                angle: 30.0,
+                runs: vec![drift_core::NoteRun {
+                    at: 0,
+                    len: 1,
+                    bold: Some(false),
+                    ..Default::default()
+                }],
             },
         })
         .unwrap();

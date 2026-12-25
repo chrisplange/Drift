@@ -8,6 +8,7 @@ use drift_core::{
     MOST_DECIMALS, MarkStyle, NamedStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, Rgb,
     Shown, SlopeFormat, SpotKind, Standard, StyleId, StyleOverride, TextAlign, Tolerance,
 };
+use drift_core::{NoteList, NoteRun, TextFont};
 use serde::{Deserialize, Serialize};
 
 use crate::preds::{is_false, is_true, is_zero_i32, yes};
@@ -497,6 +498,8 @@ pub(crate) enum AnnotationRecord {
         /// Text height, paper mm.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f64>,
+        #[serde(flatten)]
+        more: NoteMore,
     },
     CentreMark {
         id: String,
@@ -682,6 +685,7 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
             bold: style.bold,
             italic: style.italic,
             height: style.height,
+            more: note_more(style, text),
         },
         Annotation::CentreMark { curve } => AnnotationRecord::CentreMark {
             id,
@@ -809,6 +813,110 @@ pub(crate) fn annotation_record(id: AnnotationId, a: &Annotation) -> AnnotationR
     }
 }
 
+/// What 54.9 added to how a note is set, alike in the model, on a sheet and in a named style (which
+/// has neither `angle` nor `runs`).
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct NoteMore {
+    /// A font of its own, spelled as a text's is; one this build can't read is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    underline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spacing: Option<f64>,
+    /// `numbers` or `bullets`; another word is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    list: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    angle: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    runs: Vec<RunRecord>,
+}
+
+/// A part of a note set its own way.
+#[derive(Debug, Serialize, Deserialize)]
+struct RunRecord {
+    /// The characters before it.
+    at: usize,
+    /// Its words, after an `=`: the text may have been changed by a build that doesn't know of it,
+    /// and it is of these words only. (With the `=` none is taken for the id of something.)
+    words: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    underline: Option<bool>,
+}
+
+pub(crate) fn note_more(style: &NoteStyle, text: &str) -> NoteMore {
+    NoteMore {
+        font: style.font.as_ref().map(TextFont::name),
+        underline: style.underline,
+        spacing: style.spacing,
+        list: (style.list != NoteList::None).then(|| style.list.key().to_owned()),
+        angle: (style.angle != 0.0).then_some(style.angle),
+        runs: style
+            .runs
+            .iter()
+            .map(|r| RunRecord {
+                at: r.at,
+                words: std::iter::once('=')
+                    .chain(text.chars().skip(r.at).take(r.len))
+                    .collect(),
+                bold: r.bold,
+                italic: r.italic,
+                underline: r.underline,
+            })
+            .collect(),
+    }
+}
+
+/// `style` with `more`, for a note that says `text`.
+pub(crate) fn with_more(
+    id: &str,
+    style: NoteStyle,
+    more: NoteMore,
+    text: &str,
+) -> Result<NoteStyle, LoadError> {
+    let missing = |field| LoadError::MissingField {
+        id: id.to_owned(),
+        field,
+    };
+    let runs = more.runs.iter().filter_map(|r| {
+        let words = r.words.strip_prefix('=')?;
+        let len = words.chars().count();
+        let there = text.chars().skip(r.at).take(len);
+        there.eq(words.chars()).then_some(NoteRun {
+            at: r.at,
+            len,
+            bold: r.bold,
+            italic: r.italic,
+            underline: r.underline,
+        })
+    });
+    let style = NoteStyle {
+        font: more.font.as_deref().and_then(TextFont::from_name),
+        underline: more.underline,
+        spacing: more.spacing,
+        list: more
+            .list
+            .as_deref()
+            .and_then(NoteList::parse)
+            .unwrap_or_default(),
+        angle: more.angle.unwrap_or(0.0),
+        runs: runs.collect(),
+        ..style
+    };
+    if style.spacing.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
+        return Err(missing("spacing"));
+    }
+    if !style.angle.is_finite() {
+        return Err(LoadError::NonFinite(id.to_owned()));
+    }
+    Ok(style)
+}
+
 /// The parts of a note's style a file can have wrong, for a drawing's notes and a sheet's
 /// alike. `mask`, `bold` and `italic` are plain flags: the caller sets them.
 pub(crate) fn parse_note_style(
@@ -844,6 +952,7 @@ pub(crate) fn parse_note_style(
         bold: false,
         italic: false,
         height: positive(height, "height")?,
+        ..NoteStyle::default()
     })
 }
 
@@ -876,6 +985,7 @@ pub(crate) fn parse_annotation(
             bold,
             italic,
             height,
+            more,
         } => {
             let leaders = leader
                 .as_deref()
@@ -889,6 +999,7 @@ pub(crate) fn parse_annotation(
                 italic,
                 ..parse_note_style(&id, align.as_deref(), wrap, frame.as_deref(), height)?
             };
+            let style = with_more(&id, style, more, &text)?;
             let at = finite(&id, at)?;
             (
                 id,
@@ -1465,6 +1576,8 @@ struct NoteLookRecord {
     italic: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     height: Option<f64>,
+    #[serde(flatten)]
+    more: NoteMore,
 }
 
 pub(crate) fn named_style_record((id, s): (&StyleId, &NamedStyle)) -> NamedStyleRecord {
@@ -1472,13 +1585,14 @@ pub(crate) fn named_style_record((id, s): (&StyleId, &NamedStyle)) -> NamedStyle
         id: id.to_string(),
         name: s.name.clone(),
         look: (!s.look.is_empty()).then(|| look_record(String::new(), &s.look)),
-        note: s.note.map(|n| NoteLookRecord {
+        note: s.note.as_ref().map(|n| NoteLookRecord {
             align: (n.align != TextAlign::Left).then(|| n.align.name().to_owned()),
             frame: (n.frame != NoteFrame::None).then(|| n.frame.key().to_owned()),
             mask: n.mask,
             bold: n.bold,
             italic: n.italic,
             height: n.height,
+            more: note_more(n, ""),
         }),
     }
 }
@@ -1494,18 +1608,21 @@ pub(crate) fn parse_named_style(r: NamedStyleRecord) -> Result<(StyleId, NamedSt
         None => StyleOverride::default(),
     };
     let note = match r.note {
-        Some(n) => Some(NoteStyle {
-            mask: n.mask,
-            bold: n.bold,
-            italic: n.italic,
-            ..parse_note_style(
-                &r.id,
-                n.align.as_deref(),
-                None,
-                n.frame.as_deref(),
-                n.height,
-            )?
-        }),
+        Some(n) => {
+            let style = NoteStyle {
+                mask: n.mask,
+                bold: n.bold,
+                italic: n.italic,
+                ..parse_note_style(
+                    &r.id,
+                    n.align.as_deref(),
+                    None,
+                    n.frame.as_deref(),
+                    n.height,
+                )?
+            };
+            Some(with_more(&r.id, style, n.more, "")?)
+        }
         None => None,
     };
     let name = r.name;

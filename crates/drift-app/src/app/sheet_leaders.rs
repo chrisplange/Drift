@@ -169,13 +169,11 @@ impl DriftApp {
                 && let SheetAnnotation::Note { text, leaders, .. } = was
             {
                 let on = k.and_then(|k| leaders.get(k)?.host);
-                let on = matches!(on, Some(TagHost::Room(_)));
-                let room = ed.room_for_leader(p, text, on).map(TagHost::Room);
-                // (A fill in a room that a note reads the name of doesn't have one.)
-                let named = |t: &str| t == "room" || t == "room_number";
-                if spot.host.is_none() || drift_core::title_template::tokens(text).any(named) {
-                    spot.host = room.or(spot.host);
-                }
+                let room = match on {
+                    Some(TagHost::Room(_)) if spot.host.is_none() => ed.room_round(p),
+                    _ => ed.room_for_leader(p, text, spot.host),
+                };
+                spot.host = room.map(TagHost::Room).or(spot.host);
             }
             Regripped {
                 note: with_leader(was, k, &spot, &s),

@@ -1439,6 +1439,7 @@ impl DriftApp {
         self.drawing.view.detail_draft = None;
         self.drawing.view.paper_draw = None;
         self.drawing.picking_from = None;
+        self.drawing.editor.repick_room = None;
         // On a sheet the Note, Dimension and Measure tools work on the paper (#432, #694).
         // A tool picked there by its key, the rail, a menu or the palette never gets here
         // unless it does (`tool_on_sheet`), nor does one a panel starts for the model

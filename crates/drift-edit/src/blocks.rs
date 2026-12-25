@@ -1161,7 +1161,10 @@ impl Editor {
         });
         // (Refused, with its notice, when the block's relations can't hold beside the
         // drawing's: nothing was put on the drawing, so there is nothing to edit.)
-        if !self.commit("Edit block") {
+        self.opening_block = true;
+        let opened = self.commit("Edit block");
+        self.opening_block = false;
+        if !opened {
             return;
         }
         match group {

@@ -953,6 +953,52 @@ fn perf_walls_with_rooms() {
     }
 }
 
+/// A plan of plain lines, 1,000 rooms of it named and 200 of those not closed: an edit
+/// somewhere else in it, and one of a room's own lines.
+#[test]
+#[ignore = "performance baseline: cargo test --release -- --ignored --nocapture"]
+fn perf_walls_and_rooms_of_lines() {
+    let mut doc = Document::new();
+    let mut sides = Vec::new();
+    for (i, j) in (0..100).flat_map(|i| (0..100).map(move |j| (i, j))) {
+        let at = v(f64::from(i) * 5000.0, f64::from(j) * 4000.0);
+        let p = [
+            v(0.0, 0.0),
+            v(4500.0, 0.0),
+            v(4500.0, 3500.0),
+            v(0.0, 3500.0),
+        ]
+        .map(|d| doc.add_point(at + d));
+        // (One in fifty has a side missing.)
+        let named = (i + j * 100) % 10 == 0;
+        let open = named && (i + j * 100) % 50 == 0;
+        for k in 0..if open { 3 } else { 4 } {
+            sides.push(doc.add_line(p[k], p[(k + 1) % 4]).unwrap());
+        }
+        if named {
+            doc.add_room(drift_core::Room {
+                at: at + v(2000.0, 2000.0),
+                lines: true,
+                ..Default::default()
+            });
+        }
+    }
+    let mut ed = Editor::new(doc);
+    for (what, line) in [("elsewhere", sides[100]), ("on a room", sides[0])] {
+        let point = ed.doc.get(line).unwrap().kind.points().next().unwrap();
+        let edit = time(8, |_| {
+            ed.doc.begin();
+            let at = ed.doc.point(point).unwrap();
+            ed.doc.set_point(point, at + v(1.0, 0.0)).unwrap();
+            ed.commit("Move");
+        });
+        report(
+            &format!("1,000 rooms among 40,000 lines, edit {what}"),
+            edit,
+        );
+    }
+}
+
 /// A floor of 40 × 25 rooms walled along a grid (about 2,000 wall segments in 67 runs, all
 /// one cluster: the worst case for re-chaining the outline), with 5,000 furniture lines
 /// inside, and the centreline points of the grid.

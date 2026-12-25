@@ -405,7 +405,7 @@ impl Generated {
     }
 
     /// A curve as a region edge, in its direction.
-    fn edge(&self, piece: &Piece) -> Option<Edge> {
+    pub(crate) fn edge(&self, piece: &Piece) -> Option<Edge> {
         let (a, b) = (self.point(piece.from)?, self.point(piece.to)?);
         Some(match piece.arc {
             None => Edge::Line { a, b },

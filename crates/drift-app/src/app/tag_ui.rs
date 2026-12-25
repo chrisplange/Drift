@@ -143,7 +143,21 @@ impl DriftApp {
             return Vec::new();
         };
         let on = SheetFields::at(doc, s, sheet);
-        let has = |(key, _): &(&str, &str)| on.host_reads(key, leaders).is_some();
+        // (A leader at a bare spot in a room is put on it once the note reads it.)
+        let spots = leaders
+            .iter()
+            .filter(|l| l.port.is_some() && l.host.is_none());
+        let in_room = spots
+            .filter_map(|l| match l.leader.to {
+                drift_core::Anchor::Free(p) => self.drawing.editor.room_round(p),
+                _ => None,
+            })
+            .next()
+            .is_some();
+        let has = |(key, _): &(&str, &str)| {
+            on.host_reads(key, leaders).is_some()
+                || in_room && matches!(*key, "room" | "room_number" | "area")
+        };
         drift_core::tags::TOKENS.into_iter().filter(has).collect()
     }
 

@@ -1,15 +1,12 @@
 //! Rooms on the canvas: their labels, picking one, and what the Inspector says of it.
 
-use drift_core::RoomId;
+use drift_core::{DVec2, RoomId};
 use drift_edit::tools::ToolKind;
 use eframe::egui;
 
 use crate::DriftApp;
 use crate::overlay::{self, OverlayColors, ScreenMap};
 use crate::theme;
-
-/// The smallest a room is on screen (points) for its label to be drawn.
-const LABEL_FROM: f64 = 36.0;
 
 /// A room's label on the canvas.
 pub(crate) struct RoomLabel {
@@ -43,12 +40,10 @@ impl DriftApp {
             let area = shape.and_then(|s| s.area.as_ref());
             let wide = area.map(|a| {
                 let b = a.region.bounds;
-                (b.max - b.min).min_element() * map.camera.scale
+                (b.max - b.min) * map.camera.scale
             });
             let at = map.to_screen(room.at);
-            if picked != Some(id) && wide.is_some_and(|w| w < LABEL_FROM)
-                || !map.rect.expand(200.0).contains(at)
-            {
+            if !map.rect.expand(200.0).contains(at) {
                 continue;
             }
             let said = match shape {
@@ -66,6 +61,11 @@ impl DriftApp {
                 lines[0].size().x.max(lines[1].size().x),
                 lines[0].size().y + lines[1].size().y,
             );
+            // (Only in a room it fits in: over the walls it would be in their way.)
+            let fits = |w: DVec2| w.x >= f64::from(size.x) && w.y >= f64::from(size.y);
+            if picked != Some(id) && !wide.is_none_or(fits) {
+                continue;
+            }
             let rect = egui::Rect::from_center_size(at, size);
             out.push(RoomLabel { id, lines, rect });
         }
@@ -129,7 +129,9 @@ impl DriftApp {
         d.editor.picked_room().filter(|_| !other)
     }
 
-    /// A click on a room's label picks the room; one elsewhere lets it go. True if it was used.
+    /// A click on a room's label picks the room, and one more on it goes past, to what is under
+    /// it; one elsewhere lets it go. What is lit under the pointer comes first. True if it was
+    /// used.
     pub(crate) fn room_input(
         &mut self,
         ui: &egui::Ui,
@@ -150,7 +152,14 @@ impl DriftApp {
         let plain = ui.input(|i| !i.modifiers.any());
         let clicked = response.clicked_by(egui::PointerButton::Primary);
         let twice = response.double_clicked_by(egui::PointerButton::Primary);
-        match on.map(|l| l.id).filter(|_| plain) {
+        let ed = &self.drawing.editor;
+        let lit = ed.hovered.is_some() || ed.hovered_text.is_some();
+        let picked = ed.selected_room;
+        let on = on.map(|l| l.id).filter(|id| {
+            let again = clicked && !twice && picked == Some(*id);
+            plain && !lit && !again
+        });
+        match on {
             Some(id) if clicked || twice => {
                 self.pick_room(id);
                 self.drawing.room_naming = twice;
@@ -205,7 +214,11 @@ impl DriftApp {
                 return;
             }
             self.drawing.room_text = Some((id, number, text.clone()));
-            let mut to = room;
+            // (A space at the end changes nothing yet.)
+            if text.trim() == now {
+                return;
+            }
+            let mut to = room.clone();
             let (field, label) = if number {
                 (&mut to.number, "Room number")
             } else {

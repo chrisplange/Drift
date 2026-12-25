@@ -4,10 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use drift_core::{DVec2, EntityId, LineKind, Room, RoomId, Shape};
-use drift_geom::rooms::{RoomArea, RoomEdge, RoomWalls};
+use drift_core::{
+    Anchor, Bounds, DVec2, EntityId, LineKind, Room, RoomId, Shape, SheetAnnotation, TagHost,
+};
+use drift_geom::rooms::{RoomArea, RoomEdge, RoomLines, RoomWalls, Search, point_inside};
 
-use crate::editor::{Editor, interior_point};
+use crate::editor::Editor;
 
 /// A room as it is in the drawing.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,6 +53,7 @@ pub(crate) struct RoomsWere {
 struct Was {
     edges: BTreeSet<RoomEdge>,
     centroid: DVec2,
+    bounds: Bounds,
     /// Where the drawn lines among them were.
     lines: Vec<(EntityId, DVec2)>,
 }
@@ -63,6 +66,19 @@ impl RoomsWere {
         }
     }
 }
+
+impl Was {
+    /// How much of what bounded it bounds an area with `edges`, if that is it still: with
+    /// nothing along it that was there and wasn't its own, and half of its own at least.
+    fn kept(&self, edges: &BTreeSet<RoomEdge>, were: &RoomsWere) -> Option<usize> {
+        let own = edges.intersection(&self.edges).count();
+        let known = |e: &RoomEdge| self.edges.contains(e) || !were.has(e);
+        (own > 0 && own * 2 >= self.edges.len() && edges.iter().all(known)).then_some(own)
+    }
+}
+
+/// Searches among lines, by the point they were for.
+pub(crate) type Searches = std::collections::HashMap<[u64; 2], Search>;
 
 fn middle(shape: &Shape) -> DVec2 {
     let b = shape.bounds();
@@ -83,44 +99,58 @@ impl Editor {
         walls
     }
 
-    /// The drawn lines a room can be bounded by: all but walls' own and construction.
-    fn room_lines_drawn(&mut self) -> Rc<Vec<(EntityId, Shape)>> {
+    /// The walls' faces and the drawn lines, to find areas among: all lines but walls' own and
+    /// construction.
+    fn room_lines_drawn(&mut self) -> Rc<RoomLines> {
         let geometry = self.doc.geometry();
         if let Some((g, lines)) = &self.room_curves
             && *g == geometry
         {
             return lines.clone();
         }
+        let walls = self.room_walls();
         let owners = self.doc.wall_owners();
         let drawn = self.doc.iter().filter(|(id, e)| {
             !e.kind.is_point() && e.style == LineKind::Solid && owners.wall(*id).is_none()
         });
         let lines = drawn.filter_map(|(id, _)| Some((id, self.doc.shape(id)?)));
-        let lines: Rc<Vec<_>> = Rc::new(lines.collect());
+        let lines = Rc::new(RoomLines::new(&walls, lines));
         self.room_curves = Some((geometry, lines.clone()));
         lines
     }
 
     /// The area round `p`: by the walls, or by drawn lines too.
     pub fn room_area_at(&mut self, p: DVec2, lines: bool) -> Option<RoomArea> {
-        self.room_area_among(p, lines, MOST_LINES)
-    }
-
-    fn room_area_among(&mut self, p: DVec2, lines: bool, most: usize) -> Option<RoomArea> {
         let walls = self.room_walls();
         if !lines {
             return walls.at(p);
         }
+        // (Found before, and nothing near it has changed since: a drawing can have many.)
         let drawn = self.room_lines_drawn();
-        walls.at_with_lines(p, &drawn, most)
+        let key = [p.x.to_bits(), p.y.to_bits()];
+        if let Some(s) = self.room_searches.get(&key)
+            && drawn.as_was(s)
+        {
+            return s.area.clone();
+        }
+        let search = drawn.at(&walls, p, MOST_LINES);
+        let area = search.area.clone();
+        self.room_searches.insert(key, search);
+        area
     }
 
     /// What a click at `p` with the Room tool would take, to show under the pointer.
     pub fn room_preview(&mut self, p: DVec2) -> Option<RoomArea> {
-        let walled = self
-            .room_area_among(p, false, 0)
-            .filter(|_| !self.room_lines);
-        walled.or_else(|| self.room_area_among(p, true, FEW_LINES))
+        if self.block_edit.is_some() {
+            return None;
+        }
+        let again = self.repick_room.and_then(|id| self.doc.room(id));
+        let lines = again.map_or(self.room_lines, |r| r.lines);
+        let walled = self.room_area_at(p, false).filter(|_| !lines);
+        walled.or_else(|| {
+            let (walls, drawn) = (self.room_walls(), self.room_lines_drawn());
+            drawn.at(&walls, p, FEW_LINES).area
+        })
     }
 
     /// Whether `p` is inside a wall, where there is no room.
@@ -132,11 +162,17 @@ impl Editor {
     /// are as they last were.
     pub fn room_shapes(&mut self) -> Rc<RoomShapes> {
         if let Some((_, shapes)) = &self.room_shapes
-            && (self.doc.in_transaction() || self.block_edit.is_some())
+            && (self.doc.in_transaction() || self.rooms_wait())
         {
             return shapes.clone();
         }
         self.rooms_now()
+    }
+
+    /// Whether a block is open for editing, or being opened: its curves are among the
+    /// drawing's, and rooms are as they were before.
+    fn rooms_wait(&self) -> bool {
+        self.block_edit.is_some() || self.opening_block
     }
 
     /// The rooms' areas as the drawing is now.
@@ -190,10 +226,13 @@ impl Editor {
             self.rooms_were = None;
             return;
         }
-        if self.block_edit.is_some() {
+        if self.rooms_wait() {
             return;
         }
         let shapes = self.rooms_now();
+        let points = self.doc.rooms().map(|(_, r)| r.at);
+        let points: HashSet<[u64; 2]> = points.map(|p| [p.x.to_bits(), p.y.to_bits()]).collect();
+        self.room_searches.retain(|k, _| points.contains(k));
         let mut rooms = BTreeMap::new();
         for (id, s) in shapes.iter() {
             let Some(area) = s.area.clone() else {
@@ -206,6 +245,7 @@ impl Editor {
             let was = Was {
                 lines: lines.collect(),
                 centroid: area.region.centroid,
+                bounds: area.region.bounds,
                 edges: area.edges,
             };
             rooms.insert(*id, was);
@@ -229,15 +269,23 @@ impl Editor {
     /// was divided stays on its point's side, and one with none left stays where it is.
     pub(crate) fn follow_rooms(&mut self) {
         // (A block's own curves are among the drawing's while it is open.)
-        if self.doc.rooms().len() == 0 || self.block_edit.is_some() {
+        if self.doc.rooms().len() == 0 || self.rooms_wait() {
             return;
         }
+        self.move_rooms();
+        self.note_rooms();
+        self.seat_room_notes();
+    }
+
+    fn move_rooms(&mut self) {
         let Some(were) = self.rooms_were.take() else {
-            self.note_rooms();
             return;
         };
         if were.geometry == self.doc.geometry() {
-            self.rooms_were = Some(were);
+            return;
+        }
+        // (A saved option was put back, its rooms where it had them.)
+        if self.doc.restored_in_transaction() {
             return;
         }
         let rooms: Vec<(RoomId, Room)> = self.doc.rooms().map(|(id, r)| (id, r.clone())).collect();
@@ -248,28 +296,28 @@ impl Editor {
             };
             let lines = room.lines || !was.lines.is_empty();
             let now = self.room_area_at(room.at, lines);
-            let kept = |a: &RoomArea| a.edges.intersection(&was.edges).count();
-            let still = |a: &RoomArea| {
-                let known = |e: &RoomEdge| was.edges.contains(e) || !were.has(e);
-                a.edges.iter().all(known) && kept(a) > 0
-            };
-            if now.as_ref().is_some_and(still) {
+            if now
+                .as_ref()
+                .is_some_and(|a| was.kept(&a.edges, &were).is_some())
+            {
                 continue;
             }
-            let best = self.room_from(&room, was, lines).filter(|a| kept(a) > 0);
-            let Some(best) = best else {
+            let Some((region, kept)) = self.room_from(was, &were, lines) else {
                 if now.is_none() {
                     lost.push(room.title());
                 }
                 continue;
             };
             // (As much of it where the point is: it stays.)
-            if now.as_ref().is_some_and(|n| kept(n) >= kept(&best)) {
+            let own = |a: &RoomArea| a.edges.intersection(&was.edges).count();
+            if now.as_ref().is_some_and(|n| own(n) >= kept) {
                 continue;
             }
-            let near = room.at + best.region.centroid - was.centroid;
-            let at = interior_point(&best.region, near);
-            self.doc.set_room(id, Room { at, ..room });
+            let near = room.at + region.centroid - was.centroid;
+            let at = point_inside(&region, near);
+            if region.contains(at) {
+                self.doc.set_room(id, Room { at, ..room });
+            }
         }
         if self.out.notice.is_none()
             && let Some(first) = lost.first()
@@ -281,32 +329,101 @@ impl Editor {
             self.out
                 .inform(format!("{first}{and} has no closed area now"));
         }
-        self.note_rooms();
     }
 
-    /// The area that has the most of what bounded `room`.
-    fn room_from(&mut self, room: &Room, was: &Was, lines: bool) -> Option<RoomArea> {
-        let kept = |a: &RoomArea| a.edges.intersection(&was.edges).count();
-        if lines {
-            // Where its lines went, it went.
-            let gone = was.lines.iter().filter_map(|(id, at)| {
-                let now = self.doc.shape(*id)?;
-                Some(middle(&now) - *at)
-            });
-            let mut gone: Vec<DVec2> = gone.collect();
-            gone.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
-            let by = gone.get(gone.len() / 2).copied()?;
-            let there = self.room_area_at(room.at + by, true);
-            return there.or_else(|| self.room_area_at(was.centroid + by, true));
-        }
+    /// The area that is still the one a room had, with how much of what bounded it does.
+    fn room_from(
+        &mut self,
+        was: &Was,
+        were: &RoomsWere,
+        lines: bool,
+    ) -> Option<(drift_geom::regions::Region, usize)> {
         let walls = self.room_walls();
-        let areas = walls.all().filter(|a| {
-            let inside = interior_point(&a.region, a.region.centroid);
-            kept(a) > 0 && !walls.in_wall(inside)
-        });
         // (Of as many, the nearest to where it was.)
-        let far = |a: &RoomArea| a.region.centroid.distance(was.centroid);
-        areas.max_by(|a, b| kept(a).cmp(&kept(b)).then(far(b).total_cmp(&far(a))))
+        let best = |all: Vec<(drift_geom::regions::Region, usize)>, by: DVec2| {
+            let far = |r: &drift_geom::regions::Region| r.centroid.distance(was.centroid + by);
+            all.into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then(far(&b.0).total_cmp(&far(&a.0))))
+        };
+        if !lines {
+            let all = walls.along(&was.edges);
+            let all = all.filter_map(|(r, e)| Some((r.clone(), was.kept(&e, were)?)));
+            return best(all.collect(), DVec2::ZERO);
+        }
+        // Among all there is where it was, where its lines went, and where its walls are.
+        let gone = was.lines.iter().filter_map(|(id, at)| {
+            let now = self.doc.shape(*id)?;
+            Some(middle(&now) - *at)
+        });
+        let mut gone: Vec<DVec2> = gone.collect();
+        gone.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+        let by = gone.get(gone.len() / 2).copied().unwrap_or_default();
+        let mut about = was.bounds;
+        let mut join = |b: Bounds| {
+            about.min = about.min.min(b.min);
+            about.max = about.max.max(b.max);
+        };
+        for by in &gone {
+            join(Bounds {
+                min: was.bounds.min + *by,
+                max: was.bounds.max + *by,
+            });
+        }
+        let mut walled: Vec<(usize, Bounds)> = walls
+            .along(&was.edges)
+            .map(|(r, e)| (e.intersection(&was.edges).count(), r.bounds))
+            .collect();
+        walled.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        walled.iter().take(4).for_each(|(_, b)| join(*b));
+        let pad = (about.max - about.min) * 0.05 + DVec2::ONE;
+        let about = Bounds {
+            min: about.min - pad,
+            max: about.max + pad,
+        };
+        let there = self.room_lines_drawn().areas_in(&walls, &about, MOST_LINES);
+        let there = there
+            .into_iter()
+            .filter_map(|a| Some((a.region, was.kept(&a.edges, were)?)));
+        best(there.collect(), by)
+    }
+
+    /// Give the leaders of sheet notes that read a room the one they are in, where nothing they
+    /// point at says it.
+    fn seat_room_notes(&mut self) {
+        let mut seated = Vec::new();
+        for (sheet, s) in self.doc.sheets() {
+            for (id, a) in &s.annotations {
+                let SheetAnnotation::Note { text, leaders, .. } = a else {
+                    continue;
+                };
+                if !drift_core::tags::reads_host(text) {
+                    continue;
+                }
+                let rooms: Vec<Option<RoomId>> = leaders
+                    .iter()
+                    .map(|l| match l.leader.to {
+                        Anchor::Free(p) if l.port.is_some() => {
+                            self.room_for_leader(p, text, l.host)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if rooms.iter().any(Option::is_some) {
+                    let mut a = a.clone();
+                    if let SheetAnnotation::Note { leaders, .. } = &mut a {
+                        for (l, room) in leaders.iter_mut().zip(rooms) {
+                            if let Some(room) = room {
+                                (l.host, l.spot) = (Some(TagHost::Room(room)), None);
+                            }
+                        }
+                    }
+                    seated.push((sheet, *id, a));
+                }
+            }
+        }
+        for (sheet, id, a) in seated {
+            let _ = self.doc.set_sheet_annotation(sheet, id, a);
+        }
     }
 
     /// The room whose area `p` is in.
@@ -319,12 +436,22 @@ impl Editor {
             .map(|(id, _)| *id)
     }
 
-    /// The room a sheet note's leader at the bare spot `p` is on: only for a note that reads a
-    /// room (`text`) or a leader that was on one, as rooms cover most of a plan and a leader on
-    /// one goes with it. As the rooms last were.
-    pub fn room_for_leader(&self, p: DVec2, text: &str, was: bool) -> Option<RoomId> {
-        let reads = was || drift_core::tags::reads_host(text);
-        let (_, shapes) = self.room_shapes.as_ref().filter(|_| reads)?;
+    /// The room a sheet note's leader at the bare spot `p`, on `host`, is to be on instead: only
+    /// for a note whose `text` reads what it points at, as rooms cover most of a plan and a
+    /// leader on one goes with it. A fill keeps it, unless the note reads a room's name.
+    pub fn room_for_leader(&self, p: DVec2, text: &str, host: Option<TagHost>) -> Option<RoomId> {
+        let named = |t: &str| t == "room" || t == "room_number";
+        let wants = match host {
+            None => drift_core::tags::reads_host(text),
+            Some(TagHost::Fill(_)) => drift_core::title_template::tokens(text).any(named),
+            Some(_) => false,
+        };
+        self.room_round(p).filter(|_| wants)
+    }
+
+    /// The room `p` is in, as the rooms last were.
+    pub fn room_round(&self, p: DVec2) -> Option<RoomId> {
+        let (_, shapes) = self.room_shapes.as_ref()?;
         let own = shapes.iter().filter(|(_, s)| s.shares.is_none());
         let mut has = own.filter(|(_, s)| {
             let area = s.area.as_ref();
@@ -677,5 +804,108 @@ mod tests {
         assert!(f.ed.doc.room(id).is_none());
         assert!(f.ed.undo());
         assert_eq!(area(&mut f.ed, id), Some(3800.0 * 2800.0));
+    }
+
+    /// Bays between one long wall along the bottom and one along the top, `lines` or not.
+    fn bays(lines: bool) -> (Editor, Vec<WallId>, Vec<[EntityId; 2]>, Vec<RoomId>) {
+        let mut doc = Document::new();
+        let long = [0.0, 3000.0].map(|y| [-500.0, 9500.0].map(|x| doc.add_point(V(x, y))));
+        for [a, b] in long {
+            wall(&mut doc, a, b);
+        }
+        let mut across = Vec::new();
+        let mut ends = Vec::new();
+        for x in [0.0, 3000.0, 6000.0, 9000.0] {
+            let p = [0.0, 3000.0].map(|y| doc.add_point(V(x, y)));
+            across.push(wall(&mut doc, p[0], p[1]));
+            ends.push(p);
+        }
+        drift_geom::walls::regenerate(&mut doc);
+        let mut ed = Editor::new(doc);
+        let at = [1500.0, 4500.0, 7500.0].map(|x| V(x, 1500.0));
+        let rooms = at.map(|p| ed.add_room_at(p, lines).unwrap());
+        (ed, across, ends, rooms.to_vec())
+    }
+
+    #[test]
+    fn a_room_that_opens_stays_out_of_the_next_along_the_same_walls() {
+        for lines in [false, true] {
+            let (mut ed, across, _, rooms) = bays(lines);
+            let was = ed.doc.room(rooms[2]).unwrap().at;
+            // (As the user deletes it: its faces go with it.)
+            let centre = ed.doc.path(ed.doc.wall(across[3]).unwrap().centre);
+            ed.selection = centre.unwrap().curves.iter().copied().collect();
+            ed.delete_selection();
+            assert!(ed.doc.wall(across[3]).is_none());
+            assert_eq!(ed.doc.room(rooms[2]).unwrap().at, was, "{lines}");
+            assert_eq!(area(&mut ed, rooms[2]), None);
+            assert_eq!(area(&mut ed, rooms[1]), Some(2800.0 * 2800.0));
+        }
+    }
+
+    #[test]
+    fn a_wall_moved_over_a_point_between_long_walls_keeps_every_room() {
+        for lines in [false, true] {
+            let (mut ed, _, ends, rooms) = bays(lines);
+            step(&mut ed, |doc| {
+                for p in ends[1] {
+                    let at = doc.point(p).unwrap();
+                    doc.set_point(p, at + V(-2000.0, 0.0)).unwrap();
+                }
+            });
+            let areas: Vec<_> = rooms.iter().map(|r| area(&mut ed, *r)).collect();
+            let want = [800.0, 4800.0, 2800.0].map(|w| Some(w * 2800.0));
+            assert_eq!(areas, want, "{lines}");
+        }
+    }
+
+    #[test]
+    fn a_saved_option_puts_its_rooms_back_where_it_had_them() {
+        let (mut ed, _, ends, rooms) = bays(false);
+        step(&mut ed, |doc| doc.remove_room(rooms[2]));
+        let was = ed.doc.room(rooms[0]).unwrap().at;
+        let saved = ed.doc.clone();
+        ed.repick_room_at(rooms[0], V(7500.0, 1500.0)).unwrap();
+        step(&mut ed, |doc| {
+            let at = doc.point(ends[3][0]).unwrap();
+            doc.set_point(ends[3][0], at + V(100.0, 0.0)).unwrap();
+        });
+        ed.doc.begin();
+        ed.doc.restore_sketch(&saved);
+        ed.commit("Option");
+        assert_eq!(ed.doc.room(rooms[0]).unwrap().at, was);
+        assert_eq!(area(&mut ed, rooms[0]), Some(2800.0 * 2800.0));
+    }
+
+    #[test]
+    fn a_note_that_reads_a_room_is_given_the_one_it_points_into() {
+        let mut f = flat();
+        let id = f.ed.add_room_at(V(1000.0, 1000.0), false).unwrap();
+        let crop = Bounds {
+            min: V(-500.0, -500.0),
+            max: V(6500.0, 3500.0),
+        };
+        let doc = &mut f.ed.doc;
+        let view = doc.add_view(drift_core::View::new("Plan", crop, 50.0));
+        let mut s = drift_core::Sheet::new("A-101");
+        s.viewports
+            .push(drift_core::Viewport::new(view, V(150.0, 150.0)));
+        let sheet = doc.add_sheet(s);
+        let port = doc.tie_viewport(sheet, 0).unwrap();
+        let note = |text: &str| {
+            let mut a = SheetAnnotation::note(text, V(20.0, 20.0));
+            if let SheetAnnotation::Note { leaders, .. } = &mut a {
+                let to = Anchor::Free(V(2000.0, 2000.0));
+                leaders.push(drift_core::SheetLeader::through(port, to));
+            }
+            a
+        };
+        for (text, host) in [("SEE {room}", Some(TagHost::Room(id))), ("PLASTER", None)] {
+            f.ed.doc.begin();
+            let of = f.ed.doc.add_sheet_annotation(sheet, note(text)).unwrap();
+            f.ed.commit("Note");
+            let a = f.ed.doc.sheet_annotation(sheet, of).unwrap();
+            assert_eq!(a.hosts().next(), host, "{text}");
+        }
     }
 }

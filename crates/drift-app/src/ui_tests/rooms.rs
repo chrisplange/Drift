@@ -166,3 +166,74 @@ fn a_rooms_label_picks_it_and_delete_takes_only_what_is_picked() {
     h.run();
     assert!(rooms(&h).is_empty());
 }
+
+#[test]
+fn a_repick_given_up_is_over_and_a_second_click_goes_past_a_label() {
+    let Some(mut h) = open() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let id = ed.add_room_at(V(1500.0, 1500.0), false).unwrap();
+    // A rug under the label, picked by a click inside it.
+    ed.doc.begin();
+    let p = [(500., 500.), (2500., 500.), (2500., 2500.), (500., 2500.)];
+    let p = p.map(|(x, y)| ed.doc.add_point(V(x, y)));
+    let rug: Vec<_> = (0..4)
+        .map(|k| ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+        .collect();
+    ed.commit("Rug");
+    ed.add_fill_at(V(700.0, 700.0)).unwrap();
+    ed.selected_fills.clear();
+    h.run();
+    let on = screen(&h, V(1500.0, 1500.0));
+    click(&mut h, on);
+    assert_eq!(h.state().picked_room(), Some(id));
+    let steps = 60;
+    for _ in 0..steps {
+        h.step();
+    }
+    click(&mut h, on);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.selected_room, None);
+    assert!(!ed.selected_fills.is_empty() || rug.iter().any(|l| ed.selection.contains(l)));
+    // Delete is offered for a room in the menus too.
+    h.state_mut().pick_room(id);
+    assert!(crate::commands::When::Deletable.holds(h.state_mut()));
+    // Re-pick, then another tool: the Room tool names a new area again.
+    let app = h.state_mut();
+    app.switch_tool(drift_edit::tools::ToolKind::Room);
+    app.drawing.editor.repick_room = Some(id);
+    app.switch_tool(drift_edit::tools::ToolKind::Line);
+    assert_eq!(app.drawing.editor.repick_room, None);
+}
+
+#[test]
+fn a_space_typed_in_one_rooms_name_leaves_anothers_step_alone() {
+    let Some(mut h) = open() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    let id = ed.add_room_at(V(1500.0, 1500.0), false).unwrap();
+    let other = ed.doc.add_room(Room {
+        name: "Store".into(),
+        at: V(9000.0, 9000.0),
+        ..Default::default()
+    });
+    let named = Room {
+        name: "Attic".into(),
+        ..ed.doc.room(other).unwrap().clone()
+    };
+    ed.change_room(other, named, "Room name");
+    let steps = depth(&h);
+    h.state_mut().pick_room(id);
+    h.state_mut().drawing.room_naming = true;
+    h.run();
+    h.run();
+    for c in [" ", "A"] {
+        h.event(egui::Event::Text(c.into()));
+        h.run();
+    }
+    assert_eq!(rooms(&h)[0].name, "A");
+    assert_eq!(depth(&h), steps + 1);
+    h.state_mut().undo();
+    h.run();
+    let names: Vec<_> = rooms(&h).into_iter().map(|r| r.name).collect();
+    assert_eq!(names, ["Room", "Attic"]);
+}

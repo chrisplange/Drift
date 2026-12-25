@@ -616,7 +616,7 @@ from **Insert field**, which lists what that thing has:
 | A fill or hatch | `{area}` |
 | A [room](15-openings.md#rooms) | `{room}`, `{room_number}`, `{area}` |
 
-To point a leader at a fill, **Alt**+click inside it with the Note tool, or drag a leader's end
+To point a leader at a fill or a room, **Alt**+click inside it with the Note tool, or drag a leader's end
 there.
 
 **Tag all** does it for a whole view. Right-click the view, then **Tag all**, and choose

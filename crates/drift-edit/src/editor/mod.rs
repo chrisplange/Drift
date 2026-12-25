@@ -478,10 +478,10 @@ pub struct Editor {
     /// What the walls enclose, by the drawing's geometry; the rooms' areas, by its revision;
     /// and the rooms as the next edit finds them.
     pub(crate) room_walls: Option<(u64, std::rc::Rc<drift_geom::rooms::RoomWalls>)>,
-    pub(crate) room_curves: Option<(
-        u64,
-        std::rc::Rc<Vec<(drift_core::EntityId, drift_core::Shape)>>,
-    )>,
+    pub(crate) room_curves: Option<(u64, std::rc::Rc<drift_geom::rooms::RoomLines>)>,
+    pub(crate) room_searches: crate::rooms::Searches,
+    /// A block's curves are being put on the drawing, for it to be edited.
+    pub(crate) opening_block: bool,
     pub(crate) room_shapes: Option<(
         crate::rooms::RoomsKey,
         std::rc::Rc<crate::rooms::RoomShapes>,

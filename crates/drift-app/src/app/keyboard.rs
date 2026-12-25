@@ -257,6 +257,7 @@ impl DriftApp {
                 || self.drawing.editor.selected_annotation.take().is_some()
                 || self.drawing.view.view_set.take().is_some()
                 || self.drawing.picked_view.take().is_some()
+                || self.drawing.editor.repick_room.take().is_some()
                 || self.drawing.editor.selected_room.take().is_some()
             {
                 // First Esc just clears a picked relation, dimension, annotation or view.

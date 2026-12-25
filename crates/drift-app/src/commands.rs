@@ -408,6 +408,8 @@ pub(crate) enum When {
     Curves,
     /// Something Duplicate copies: geometry, or on a sheet its views, notes and dimensions.
     Duplicable,
+    /// What Delete takes: what [`When::Picked`] is, or a room.
+    Deletable,
     /// Something Copy and Cut take: what [`When::Picked`] is, or on a sheet a view too.
     Copyable,
     /// Geometry picked, or a drawing tool in hand (it then draws construction geometry).
@@ -496,6 +498,7 @@ impl When {
             When::Picked if app.drawing.view.sheet_preview => {
                 !app.picked_sheet_annotations().is_empty()
             }
+            When::Deletable => When::Picked.holds(app) || app.picked_room().is_some(),
             When::Picked | When::Copyable => selection || ed.picks_annotations(),
             When::Selection => selection,
             When::Curves => curves,
@@ -571,9 +574,11 @@ impl When {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             When::Always | When::Debug | When::Desktop => "",
-            When::Picked | When::Duplicable | When::Copyable | When::Selection => {
-                "Pick something first"
-            }
+            When::Picked
+            | When::Deletable
+            | When::Duplicable
+            | When::Copyable
+            | When::Selection => "Pick something first",
             When::Curves => "Pick some curves first",
             When::ConstructionTarget => "Pick some curves, or take a drawing tool",
             When::TwoCurves => "Pick two or more things",
@@ -1403,7 +1408,7 @@ fn table() -> Vec<Spec> {
         .menu("Delete")
         .keys(const { &[plain(Key::Delete), plain(Key::Backspace)] })
         .guard(Guard::Idle)
-        .when(When::Picked)
+        .when(When::Deletable)
         .aliases(&["ERASE", "E"]),
         Spec::new(
             "edit.delete_view",

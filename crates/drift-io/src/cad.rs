@@ -120,8 +120,8 @@ pub struct CadWriter {
     layers: LayerTable<Look>,
     /// Drift names to the names written.
     block_names: BTreeMap<String, String>,
-    /// Text style by font (`None`: the drawing's font).
-    styles: Vec<(Option<TextFont>, String)>,
+    /// Text style by font (`None`: the drawing's font), and whether it is bold.
+    styles: Vec<((Option<TextFont>, bool), String)>,
     /// How many dimensions there are so far.
     dimensions: usize,
 }
@@ -260,8 +260,9 @@ impl CadWriter {
 
     /// A text style per font: Drift's own fonts as the nearest fonts every Windows and macOS
     /// computer has; a system font by its family name.
-    fn style(&mut self, font: Option<&TextFont>) -> String {
-        if let Some((_, s)) = self.styles.iter().find(|(f, _)| f.as_ref() == font) {
+    fn style(&mut self, font: Option<&TextFont>, bold: bool) -> String {
+        let key = (font.cloned(), bold);
+        if let Some((_, s)) = self.styles.iter().find(|(f, _)| *f == key) {
             return s.clone();
         }
         let (name, file, family) = match font {
@@ -274,14 +275,23 @@ impl CadWriter {
             ),
             Some(TextFont::System(family)) => (cad_name(family), "arial.ttf", family.clone()),
         };
+        let (name, file) = match (bold, file) {
+            (false, _) => (name, file),
+            (true, "cour.ttf") => (format!("{name} Bold"), "courbd.ttf"),
+            (true, _) => (format!("{name} Bold"), "arialbd.ttf"),
+        };
         let mut style = match self.doc.text_styles.get(&name) {
             Some(s) => s.clone(),
             None => TextStyle::new(name.clone()),
         };
         style.font_file = file.to_owned();
         style.true_type_font = family;
+        if bold {
+            // (The flag a bold TrueType face has.)
+            style.true_type_font_flags |= 0x0200_0000;
+        }
         self.doc.text_styles.add_or_replace(style);
-        self.styles.push((font.cloned(), name.clone()));
+        self.styles.push((key, name.clone()));
         name
     }
 
@@ -506,7 +516,7 @@ impl CadWriter {
                 }
                 let mut t = Text::with_value(value, v3(*at)).with_height(*height);
                 t.rotation = *angle;
-                t.style = self.style(font.as_ref());
+                t.style = self.style(font.as_ref(), style.bold);
                 if style.italic {
                     t.oblique_angle = drift_draft::page::ITALIC_SLANT.atan();
                 }

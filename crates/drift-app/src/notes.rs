@@ -2,10 +2,11 @@
 //! and chamfer callouts, and ordinate dimensions. Their text and leaders are laid out in screen
 //! space (like dimensions); centre marks and centre lines are world geometry drawn by the GPU.
 
+use drift_core::note_runs::Span;
 use drift_core::{
     Anchor, Annotation, AnnotationId, Attach, DVec2, Document, DraftStyle, Emphasis, EntityId,
-    EntityKind, Leader, LeaderEnd, LeaderShape, LineKind, NoteFrame, NoteStyle, OrdinateAxis,
-    Shape, SketchItem, SpotKind, SpotValue, TextAlign,
+    EntityKind, Leader, LeaderEnd, LeaderShape, LineKind, NoteFrame, NoteList, NoteStyle,
+    OrdinateAxis, Shape, SketchItem, SpotKind, SpotValue, TextAlign,
 };
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, vec2};
 
@@ -40,7 +41,153 @@ pub struct NoteText {
     pub first_line: f32,
     pub last_line: f32,
     pub first_width: f32,
+    /// Its font, if not the drawing's; its stretches, each set alike; how far its lines are
+    /// apart, in the font's own spacing; and what its paragraphs have before them.
+    pub font: Option<drift_core::TextFont>,
+    pub spans: Vec<Span>,
+    pub spacing: Option<f64>,
+    pub list: NoteList,
+    /// Half its box as it is before it is turned, with the room round it.
+    pub half: egui::Vec2,
 }
+
+/// A note's text as it is set: all of it in one galley, from which each part is drawn, the caret
+/// put and leaders landed.
+pub struct NoteSet {
+    pub galley: std::sync::Arc<egui::Galley>,
+    /// From the text's middle to the galley's top left corner, before it is turned.
+    pub origin: egui::Vec2,
+    /// The box of the text and of what is before its paragraphs.
+    pub size: egui::Vec2,
+    indent: f32,
+    /// What goes before each paragraph, by the row it is on, and how wide it is.
+    markers: Vec<(usize, String, f32)>,
+    /// From a row's top to its baseline.
+    ascent: f32,
+    /// The height of a line, as the font has it.
+    line: f32,
+}
+
+/// A piece of one line of a note, all of it set alike.
+#[derive(Clone, Debug)]
+pub struct NotePiece {
+    /// The start of its baseline, from the note's middle before it is turned.
+    pub at: egui::Vec2,
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// It goes on from the piece before it.
+    pub joined: bool,
+    /// It is the first of its line (what is before a paragraph is, of that).
+    pub starts: bool,
+    /// It is underlined; and whether the line goes on from the piece before it, and on into the
+    /// next (over the spaces between).
+    pub underline: Option<[bool; 2]>,
+}
+
+/// From where to where along `text`, `wide` as it is set, a line under it goes ([`NotePiece`]).
+pub fn underlined(text: &str, on: [bool; 2], wide: &dyn Fn(&str) -> f64) -> Option<[f64; 2]> {
+    let from = if on[0] {
+        0
+    } else {
+        text.len() - text.trim_start().len()
+    };
+    let to = if on[1] {
+        text.len()
+    } else {
+        text.trim_end().len()
+    };
+    (from < to).then(|| [wide(&text[..from]), wide(&text[..to])])
+}
+
+impl NotePieces {
+    /// Where each piece starts and its line under it, along its row from the note's middle: the
+    /// pieces of a line follow each other as wide as they are drawn. `drawn` gives a piece as it
+    /// is, and how much bigger it is to be. (The text is laid out small, its letters' places
+    /// rounded, and drawn at any size.)
+    pub fn placed(
+        &self,
+        drawn: &dyn Fn(&NotePiece) -> (std::sync::Arc<egui::Galley>, f32),
+    ) -> Vec<(f32, Option<[f32; 2]>)> {
+        let mut end = 0.0;
+        let place = |p: &NotePiece| {
+            let (galley, k) = drawn(p);
+            let glyphs = galley.rows.first().map_or(&[][..], |r| &r.row.glyphs);
+            let left = glyphs.first().map_or(0.0, |g| g.pos.x);
+            // As far as the end of `t`, the start of its text.
+            let wide = |t: &str| {
+                let last = t.chars().count().min(glyphs.len()).checked_sub(1);
+                let to = last.and_then(|k| glyphs.get(k));
+                f64::from(to.map_or(0.0, |g| (g.pos.x + g.advance_width - left) * k))
+            };
+            let start = if p.joined { end } else { p.at.x };
+            end = start + wide(&p.text) as f32;
+            let line = p.underline.and_then(|on| underlined(&p.text, on, &wide));
+            (start, line.map(|l| l.map(|x| start + x as f32)))
+        };
+        self.pieces.iter().map(place).collect()
+    }
+}
+
+/// How text of a note in `font` (`None`: the drawing's) is set on the page: a font of its own with
+/// no bold face is regular there, as it is on screen.
+pub fn page_style(
+    font: Option<&drift_core::TextFont>,
+    bold: bool,
+    italic: bool,
+) -> drift_draft::page::TextStyle {
+    drift_draft::page::TextStyle {
+        bold: bold && font.is_none_or(crate::fonts::has_bold),
+        italic,
+        tracking: 0.0,
+    }
+}
+
+/// Capital height over the size of `font` on the page.
+pub fn page_cap(font: Option<&drift_core::TextFont>) -> f64 {
+    font.map_or_else(
+        drift_draft::font::cap_ratio,
+        drift_draft::outline::cap_ratio_of,
+    )
+}
+
+/// A note's text to be drawn a piece at a time.
+pub struct NotePieces {
+    pub pieces: Vec<NotePiece>,
+    pub size: f32,
+    pub font: Option<drift_core::TextFont>,
+}
+
+impl NotePiece {
+    /// It set in `font` at `size`, and where its baseline starts in that.
+    pub fn galley(
+        &self,
+        painter: &egui::Painter,
+        of: &NotePieces,
+        color: Color32,
+    ) -> (std::sync::Arc<egui::Galley>, egui::Vec2) {
+        let format = egui::TextFormat {
+            font_id: crate::fonts::note_font(of.size, of.font.as_ref(), self.bold),
+            color,
+            italics: self.italic,
+            ..Default::default()
+        };
+        let job = egui::text::LayoutJob::single_section(self.text.clone(), format);
+        let galley = painter.layout_job(job);
+        let base = galley.rows.first().map_or(egui::Vec2::ZERO, |r| {
+            let first = r
+                .row
+                .glyphs
+                .first()
+                .map_or(egui::Vec2::ZERO, |g| g.pos.to_vec2());
+            r.pos.to_vec2() + first
+        });
+        (galley, base)
+    }
+}
+
+/// How far under its baseline a line under text is, over the text's size.
+pub const UNDERLINE: f32 = 0.12;
 
 /// Room round a text's own box in its bounds: beside it, and over and under it.
 const TEXT_ROOM: egui::Vec2 = vec2(3.0, 1.0);
@@ -48,25 +195,223 @@ const TEXT_ROOM: egui::Vec2 = vec2(3.0, 1.0);
 pub(crate) const FRAME_ROOM: f32 = 2.0;
 
 impl NoteText {
-    /// The text laid out in `color`.
-    pub fn galley(&self, painter: &egui::Painter, color: Color32) -> std::sync::Arc<egui::Galley> {
-        galley(
-            painter,
-            &self.text,
-            self.size,
-            self.bold,
-            self.italic,
-            self.wrap,
-            self.align,
-            color,
-        )
+    /// Whether all of it is set alike and there is nothing before its lines or under them: it is
+    /// drawn as the one text it is.
+    fn plain(&self) -> bool {
+        let alike = self.spans.len() < 2 && self.spans.iter().all(|s| !s.underline);
+        alike && self.font.is_none() && self.spacing.is_none() && self.list == NoteList::None
+    }
+
+    /// The text set as it is drawn, in `color`.
+    pub fn set(&self, painter: &egui::Painter, color: Color32) -> NoteSet {
+        let font = |bold| crate::fonts::note_font(self.size, self.font.as_ref(), bold);
+        let mut job = egui::text::LayoutJob::default();
+        let plain = self.plain();
+        // One letter as the font sets it: a line's height, and where its baseline is.
+        let (line, ascent) = if plain {
+            (0.0, 0.0)
+        } else {
+            let one = painter.layout_no_wrap("0".to_owned(), font(false), color);
+            let row = one.rows.first();
+            let glyph = row.and_then(|r| r.row.glyphs.first());
+            let height = row.map_or(self.size, |r| r.size.y);
+            (height, glyph.map_or(self.size, |g| g.pos.y))
+        };
+        let spacing = self.spacing.map_or(1.0, |s| s as f32);
+        for span in &self.spans {
+            let words = self.text.get(span.bytes.clone()).unwrap_or_default();
+            let format = egui::TextFormat {
+                font_id: font(span.bold),
+                color,
+                italics: span.italic,
+                // (The same for every part: a bold face may stand taller than the regular one.)
+                line_height: (!plain).then_some(line * spacing),
+                ..Default::default()
+            };
+            job.append(words, 0.0, format);
+        }
+        let mut texts = Vec::new();
+        let mut number = 0;
+        for paragraph in self.text.split('\n') {
+            let blank = paragraph.trim().is_empty();
+            number += usize::from(!blank);
+            texts.push(match self.list {
+                _ if blank => String::new(),
+                NoteList::None => String::new(),
+                NoteList::Numbers => format!("{number}."),
+                NoteList::Bullets => "\u{2022}".to_owned(),
+            });
+        }
+        let whole = self.spans.first().is_some_and(|s| s.bold) && self.bold;
+        let width = |t: &String| {
+            let set = |t: &String| {
+                painter
+                    .layout_no_wrap(t.clone(), font(whole), color)
+                    .size()
+                    .x
+            };
+            if t.is_empty() { 0.0 } else { set(t) }
+        };
+        let widths: Vec<f32> = texts.iter().map(width).collect();
+        let widest = widths.iter().copied().fold(0.0, f32::max);
+        let indent = if widest > 0.0 {
+            widest + 0.4 * self.size
+        } else {
+            0.0
+        };
+        job.wrap.max_width = if indent > 0.0 {
+            (self.wrap - indent).max(self.size * 2.0)
+        } else {
+            self.wrap
+        };
+        job.halign = self.align;
+        let galley = painter.layout_job(job);
+        let mut markers = Vec::new();
+        let mut all = texts.into_iter().zip(widths);
+        let mut starts = true;
+        for (k, row) in galley.rows.iter().enumerate() {
+            if starts
+                && let Some((text, wide)) = all.next()
+                && !text.is_empty()
+            {
+                markers.push((k, text, wide));
+            }
+            starts = row.ends_with_newline;
+        }
+        // (The room a wider spacing leaves under the last line is no part of the text.)
+        let extra = (spacing - 1.0) * line;
+        let size = if plain {
+            galley.size()
+        } else {
+            let r = galley.rect.size();
+            vec2(r.x + indent, (r.y - extra).max(1.0))
+        };
+        let origin = vec2(indent, extra) / 2.0 - galley.rect.center().to_vec2();
+        NoteSet {
+            galley,
+            origin,
+            size,
+            indent,
+            markers,
+            ascent,
+            line,
+        }
+    }
+
+    /// What the paragraph the caret `at` is on is to have before it once there is something in it
+    /// (`None`: there is, or it is no list).
+    pub fn next_marker(&self, at: usize) -> Option<String> {
+        let mut to = 0;
+        let mut number = 0;
+        for p in self.text.split('\n') {
+            let blank = p.trim().is_empty();
+            number += 1;
+            let end = to + p.chars().count();
+            if (to..=end).contains(&at) {
+                return match self.list {
+                    _ if !blank => None,
+                    NoteList::None => None,
+                    NoteList::Numbers => Some(format!("{number}.")),
+                    NoteList::Bullets => Some("\u{2022}".to_owned()),
+                };
+            }
+            number -= usize::from(blank);
+            to = end + 1;
+        }
+        None
+    }
+
+    /// The pieces it is drawn in, `None` for one drawn whole.
+    pub fn pieces(&self, set: &NoteSet) -> Option<NotePieces> {
+        if self.plain() {
+            return None;
+        }
+        let chars: Vec<(usize, char)> = self.text.char_indices().collect();
+        let mut pieces: Vec<NotePiece> = Vec::new();
+        let (mut at, mut span) = (0, 0);
+        for (k, row) in set.galley.rows.iter().enumerate() {
+            let corner = set.origin + row.pos.to_vec2();
+            let y = corner.y + set.ascent;
+            if let Some((_, text, wide)) = set.markers.iter().find(|m| m.0 == k) {
+                let first = row.row.glyphs.first().map_or(0.0, |g| g.pos.x);
+                pieces.push(NotePiece {
+                    at: vec2(corner.x + first - 0.4 * self.size - wide, y),
+                    text: text.clone(),
+                    bold: self.bold,
+                    italic: self.italic,
+                    joined: false,
+                    starts: true,
+                    underline: None,
+                });
+            }
+            let marked = set.markers.iter().any(|m| m.0 == k);
+            let mut last: Option<usize> = None;
+            for glyph in &row.row.glyphs {
+                let Some(&(byte, c)) = chars.get(at) else {
+                    break;
+                };
+                at += 1;
+                while self.spans.get(span).is_some_and(|s| byte >= s.bytes.end) {
+                    span += 1;
+                }
+                let Some(s) = self.spans.get(span) else {
+                    break;
+                };
+                let x = corner.x + glyph.pos.x;
+                if last != Some(span) {
+                    pieces.push(NotePiece {
+                        at: vec2(x, y),
+                        text: String::new(),
+                        bold: s.bold,
+                        italic: s.italic,
+                        joined: last.is_some(),
+                        starts: last.is_none() && !marked,
+                        underline: s.underline.then_some([false; 2]),
+                    });
+                    last = Some(span);
+                }
+                if let Some(p) = pieces.last_mut() {
+                    p.text.push(c);
+                }
+            }
+            at += usize::from(row.ends_with_newline);
+        }
+        for k in 1..pieces.len() {
+            let [a, b] = [k - 1, k].map(|k| pieces[k].underline);
+            if let (true, Some(a), Some(b)) = (pieces[k].joined, a, b) {
+                pieces[k - 1].underline = Some([a[0], true]);
+                pieces[k].underline = Some([true, b[1]]);
+            }
+        }
+        Some(NotePieces {
+            pieces,
+            size: self.size,
+            font: self.font.clone(),
+        })
+    }
+
+    /// Its corners, `out` further off than its bounds are, in order round it.
+    pub fn corners(&self, out: f32) -> [Pos2; 4] {
+        let h = self.half + egui::Vec2::splat(out);
+        let rot = egui::emath::Rot2::from_angle(self.angle);
+        [
+            vec2(-h.x, -h.y),
+            vec2(h.x, -h.y),
+            vec2(h.x, h.y),
+            vec2(-h.x, h.y),
+        ]
+        .map(|c| self.center + rot * c)
+    }
+
+    /// Whether `p` is on it, or within `out` of it.
+    pub fn contains(&self, p: Pos2, out: f32) -> bool {
+        let d = egui::emath::Rot2::from_angle(-self.angle) * (p - self.center);
+        d.x.abs() <= self.half.x + out && d.y.abs() <= self.half.y + out
     }
 
     /// The text as it is set on screen, for a caret: where each character is.
     pub fn caret_map(&self, painter: &egui::Painter) -> NoteCaret {
-        let galley = self.galley(painter, Color32::WHITE);
-        // Where `paint_annotation` puts it (a note's text is never turned).
-        let origin = self.center - galley.rect.center().to_vec2();
+        let set = self.set(painter, Color32::WHITE);
         // (An empty note is set as one space, to have a size.)
         let count = if self.text == " " {
             0
@@ -74,8 +419,10 @@ impl NoteText {
             self.text.chars().count()
         };
         NoteCaret {
-            galley,
-            origin,
+            galley: set.galley,
+            center: self.center,
+            rot: egui::emath::Rot2::from_angle(self.angle),
+            origin: set.origin,
             count,
         }
     }
@@ -86,7 +433,10 @@ impl NoteText {
 #[derive(Clone, Debug)]
 pub struct NoteCaret {
     galley: std::sync::Arc<egui::Galley>,
-    origin: Pos2,
+    /// The text's middle, how it is turned about it, and the galley's corner from it before that.
+    center: Pos2,
+    rot: egui::emath::Rot2,
+    origin: egui::Vec2,
     count: usize,
 }
 
@@ -99,22 +449,25 @@ impl NoteCaret {
         c.index.0.min(self.count)
     }
 
+    /// A point of the galley on screen.
+    fn shown(&self, p: Pos2) -> Pos2 {
+        self.center + self.rot * (self.origin + p.to_vec2())
+    }
+
     /// The character boundary nearest `p` (on screen).
     pub fn index_at(&self, p: Pos2) -> usize {
-        self.clamped(self.galley.cursor_from_pos(p - self.origin))
+        let p = self.rot.inverse() * (p - self.center) - self.origin;
+        self.clamped(self.galley.cursor_from_pos(p))
     }
 
     /// The caret before character `i`, from its foot to its head (on screen).
     pub fn caret(&self, i: usize) -> [Pos2; 2] {
-        let r = self
-            .galley
-            .pos_from_cursor(Self::cursor(i.min(self.count)))
-            .translate(self.origin.to_vec2());
-        [r.left_bottom(), r.left_top()]
+        let r = self.galley.pos_from_cursor(Self::cursor(i.min(self.count)));
+        [r.left_bottom(), r.left_top()].map(|p| self.shown(p))
     }
 
     /// The boxes a selection from `a` to `b` covers, a line at a time (on screen).
-    pub fn selection(&self, a: usize, b: usize) -> Vec<Rect> {
+    pub fn selection(&self, a: usize, b: usize) -> Vec<[Pos2; 4]> {
         let (a, b) = (a.min(b).min(self.count), a.max(b).min(self.count));
         if a == b {
             return Vec::new();
@@ -144,9 +497,15 @@ impl NoteCaret {
             } else {
                 line.right() + row.row.size.y * 0.25
             };
+            let r = Rect::from_x_y_ranges(left..=right, row.min_y()..=row.max_y());
             out.push(
-                Rect::from_x_y_ranges(left..=right, row.min_y()..=row.max_y())
-                    .translate(self.origin.to_vec2()),
+                [
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                ]
+                .map(|p| self.shown(p)),
             );
         }
         out
@@ -172,32 +531,6 @@ impl NoteCaret {
             self.clamped(self.galley.cursor_end_of_row(&c)),
         )
     }
-}
-
-/// Lay out text in the drafting font.
-#[allow(clippy::too_many_arguments)]
-fn galley(
-    painter: &egui::Painter,
-    text: &str,
-    size: f32,
-    bold: bool,
-    italic: bool,
-    wrap: f32,
-    align: egui::Align,
-    color: Color32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_owned(),
-        egui::TextFormat {
-            font_id: crate::fonts::drafting_font(size, bold),
-            color,
-            italics: italic,
-            ..Default::default()
-        },
-    );
-    job.wrap.max_width = wrap;
-    job.halign = align;
-    painter.layout_job(job)
 }
 
 /// A leader as drawn: from its tip (on the geometry) to the text.
@@ -292,20 +625,24 @@ impl NoteLayout {
     }
 
     fn bar_of(&self, t: &NoteText) -> [Pos2; 4] {
-        // (Its bounds are of the text as turned: upright, or on its side.)
-        let upright = t.angle.cos().abs() >= t.angle.sin().abs();
-        let size = t.rect.size();
-        let size = if upright { size } else { size.yx() };
+        let size = t.half * 2.0;
         crate::anno_crowding::bar(t.center, vec2(size.x, t.first_line.min(size.y)), t.angle)
+    }
+
+    /// Whether `p` is within `out` of its text, or of the bar that stands for it.
+    pub fn on_text(&self, p: Pos2, out: f32) -> bool {
+        self.text.as_ref().is_some_and(|t| {
+            if self.bar {
+                Rect::from_points(&self.bar_of(t)).expand(out).contains(p)
+            } else {
+                t.contains(p, out)
+            }
+        })
     }
 
     /// Whether `p` is within `text` of its text or `line` of its lines and leaders.
     fn hit_within(&self, p: Pos2, text: f32, line: f32) -> bool {
-        if self
-            .label_rect()
-            .is_some_and(|r| r.expand(text).contains(p))
-            || (!self.bar && in_polygon(&self.outline, p))
-        {
+        if self.on_text(p, text) || (!self.bar && in_polygon(&self.outline, p)) {
             return true;
         }
         let near = |a: Pos2, b: Pos2| {
@@ -745,61 +1082,71 @@ fn place_text(
     angle: f32,
     font: f32,
 ) -> NoteText {
-    let set = galley(
-        painter,
-        &text,
-        font,
-        false,
-        false,
-        f32::INFINITY,
-        egui::Align::Center,
-        Color32::WHITE,
-    );
-    let lines = Lines::of(&set, font);
-    let galley = set;
-    let rot = egui::emath::Rot2::from_angle(angle);
-    let h = galley.size() / 2.0;
-    let mut rect = Rect::NOTHING;
-    for c in [
-        vec2(-h.x, -h.y),
-        vec2(h.x, -h.y),
-        vec2(h.x, h.y),
-        vec2(-h.x, h.y),
-    ] {
-        rect.extend_with(center + rot * c);
+    let style = NoteStyle {
+        align: TextAlign::Center,
+        ..NoteStyle::default()
+    };
+    let mut t = set_text(painter, text, center, &style, font, f32::INFINITY);
+    t.turn(angle);
+    t
+}
+
+impl NoteText {
+    /// It turned by `angle` more about its middle.
+    fn turn(&mut self, angle: f32) {
+        self.angle += angle;
+        let mut rect = Rect::NOTHING;
+        for c in self.corners(0.0) {
+            rect.extend_with(c);
+        }
+        self.rect = rect;
     }
-    NoteText {
+}
+
+/// Text at `size`, in `style`, wrapped to `wrap` (points), centred at `center`.
+fn set_text(
+    painter: &egui::Painter,
+    text: String,
+    center: Pos2,
+    style: &NoteStyle,
+    size: f32,
+    wrap: f32,
+) -> NoteText {
+    let mut t = NoteText {
+        spans: style.spans(&text),
         text,
         center,
-        angle,
-        rect: rect.expand2(TEXT_ROOM),
-        size: font,
-        bold: false,
-        italic: false,
-        wrap: f32::INFINITY,
-        align: egui::Align::Center,
-        first_line: lines.first,
-        last_line: lines.last,
-        first_width: lines.first_width,
-    }
-}
-
-/// What leaders need to know of a text's lines as it is set.
-struct Lines {
-    first: f32,
-    last: f32,
-    first_width: f32,
-}
-
-impl Lines {
-    fn of(set: &egui::Galley, size: f32) -> Self {
-        let height = |r: Option<&egui::epaint::text::PlacedRow>| r.map_or(size, |r| r.size.y);
-        Self {
-            first: height(set.rows.first()),
-            last: height(set.rows.last()),
-            first_width: set.rows.first().map_or(0.0, |r| r.size.x),
-        }
-    }
+        angle: 0.0,
+        rect: Rect::NOTHING,
+        size,
+        bold: style.bold,
+        italic: style.italic,
+        wrap,
+        align: match style.align {
+            TextAlign::Left => egui::Align::Min,
+            TextAlign::Center => egui::Align::Center,
+            TextAlign::Right => egui::Align::Max,
+        },
+        first_line: size,
+        last_line: size,
+        first_width: 0.0,
+        font: style.font.clone(),
+        spacing: style.spacing,
+        list: style.list,
+        half: egui::Vec2::ZERO,
+    };
+    let set = t.set(painter, Color32::WHITE);
+    let rows = &set.galley.rows;
+    let height = |r: Option<&egui::epaint::text::PlacedRow>| match r {
+        Some(_) if set.line > 0.0 => set.line,
+        Some(r) => r.size.y,
+        None => size,
+    };
+    (t.first_line, t.last_line) = (height(rows.first()), height(rows.last()));
+    t.first_width = rows.first().map_or(0.0, |r| r.size.x) + set.indent;
+    t.half = set.size / 2.0 + TEXT_ROOM;
+    t.rect = Rect::from_center_size(center, set.size).expand2(TEXT_ROOM);
+    t
 }
 
 /// A note's text set in its style, centred at `center`.
@@ -816,40 +1163,15 @@ fn place_note_text(
         Sizing::Screen => (h as f32 * PT_PER_MM).clamp(4.0, 200.0),
         Sizing::Paper => crate::annotations::paper_font(h),
     });
+    // (Capitals as high in a font of its own as in the drawing's.)
+    let size = style.font.as_ref().map_or(size, |f| {
+        let own = drift_draft::outline::cap_ratio_of(f);
+        size * (drift_draft::font::cap_ratio() / own) as f32
+    });
     let wrap = style
         .wrap
         .map_or(f32::INFINITY, |w| (w as f32 * PT_PER_MM).max(size * 2.0));
-    let align = match style.align {
-        TextAlign::Left => egui::Align::Min,
-        TextAlign::Center => egui::Align::Center,
-        TextAlign::Right => egui::Align::Max,
-    };
-    let set = galley(
-        painter,
-        &text,
-        size,
-        style.bold,
-        style.italic,
-        wrap,
-        align,
-        Color32::WHITE,
-    );
-    let lines = Lines::of(&set, size);
-    let rect = Rect::from_center_size(center, set.size());
-    NoteText {
-        text,
-        center,
-        angle: 0.0,
-        rect: rect.expand2(TEXT_ROOM),
-        size,
-        bold: style.bold,
-        italic: style.italic,
-        wrap,
-        align,
-        first_line: lines.first,
-        last_line: lines.last,
-        first_width: lines.first_width,
-    }
+    set_text(painter, text, center, style, size, wrap)
 }
 
 /// Where a level line at `y` leaves the convex `outline`, on its left or its right side.
@@ -1014,12 +1336,30 @@ pub fn layout_note(
         NoteFrame::None | NoteFrame::Box | NoteFrame::Rounded => Vec::new(),
         frame => frame_outline(t.rect.expand(FRAME_ROOM), frame),
     };
-    NoteLayout {
+    // A turned note is laid out level, with what its leaders point at turned back round its
+    // middle, and all of it turned at the end. (Screen angles run the other way.)
+    let turned = -(style.angle.to_radians() as f32);
+    let level = |p: Pos2| {
+        if turned == 0.0 {
+            p
+        } else {
+            pos + egui::emath::Rot2::from_angle(-turned) * (p - pos)
+        }
+    };
+    let leader = |(l, tip, bend): &(Leader, Pos2, Option<Pos2>)| {
+        note_leader(
+            level(*tip),
+            bend.map(level),
+            l,
+            &t,
+            style.frame,
+            &outline,
+            sizing,
+        )
+    };
+    let mut layout = NoteLayout {
         id,
-        leaders: leaders
-            .iter()
-            .map(|(l, tip, bend)| note_leader(*tip, *bend, l, &t, style.frame, &outline, sizing))
-            .collect(),
+        leaders: leaders.iter().map(leader).collect(),
         frame: style.frame,
         mask: style.mask,
         outline,
@@ -1027,6 +1367,32 @@ pub fn layout_note(
         bar: false,
         segments: Vec::new(),
         marks: Vec::new(),
+    };
+    if turned != 0.0 {
+        layout.turn(pos, turned);
+    }
+    layout
+}
+
+impl NoteLayout {
+    /// A note turned by `angle` about `middle`, its leaders with it.
+    fn turn(&mut self, middle: Pos2, angle: f32) {
+        let rot = egui::emath::Rot2::from_angle(angle);
+        let to = |p: &mut Pos2| *p = middle + rot * (*p - middle);
+        if let Some(t) = &mut self.text {
+            t.turn(angle);
+        }
+        self.outline.iter_mut().for_each(to);
+        for l in &mut self.leaders {
+            l.points.iter_mut().for_each(to);
+            l.bend.iter_mut().for_each(to);
+            l.shoulder.iter_mut().for_each(to);
+            to(&mut l.landing);
+            if let Some((mid, ends)) = &mut l.curve {
+                to(mid);
+                ends.iter_mut().for_each(to);
+            }
+        }
     }
 }
 
@@ -1266,7 +1632,7 @@ pub fn layout_annotations(
                 // The label sits just past the leader's end, reading along it.
                 let probe = place_text(painter, text.clone(), se, angle, font);
                 let half = match axis {
-                    OrdinateAxis::X => probe.rect.height() / 2.0,
+                    OrdinateAxis::X => probe.half.x - TEXT_ROOM.x + TEXT_ROOM.y,
                     OrdinateAxis::Y => probe.rect.width() / 2.0,
                 };
                 let t = place_text(painter, text, se + away * (half + 2.0), angle, font);
@@ -1316,16 +1682,10 @@ pub fn paint_annotation(
         && !layout.bar
         && let Some(t) = &layout.text
     {
-        let r = t.rect.expand(FRAME_ROOM);
         let behind = match layout.outline.split_last() {
             // (It ends where it starts.)
             Some((_, ring)) => ring.to_vec(),
-            None => vec![
-                r.left_top(),
-                r.right_top(),
-                r.right_bottom(),
-                r.left_bottom(),
-            ],
+            None => t.corners(FRAME_ROOM).to_vec(),
         };
         pen.mask(behind, colors.text_background);
     }
@@ -1341,17 +1701,33 @@ pub fn paint_annotation(
         if !layout.outline.is_empty() {
             pen.line(&layout.outline, stroke);
         } else if layout.frame != NoteFrame::None {
-            let r = t.rect.expand(FRAME_ROOM);
-            pen.line(&frame_outline(r, layout.frame), stroke);
+            let r = Rect::from_center_size(t.center, t.half * 2.0).expand(FRAME_ROOM);
+            let rot = egui::emath::Rot2::from_angle(t.angle);
+            let mut ring = frame_outline(r, layout.frame);
+            if t.angle != 0.0 {
+                for p in &mut ring {
+                    *p = t.center + rot * (*p - t.center);
+                }
+            }
+            pen.line(&ring, stroke);
         }
-        let galley = t.galley(pen.painter(), color);
-        let rot = egui::emath::Rot2::from_angle(t.angle);
-        // Centred on what the text covers: aligned (centre or right) lines start left of
-        // the galley's origin, so its size alone would shift them sideways.
-        let pos = t.center + rot * (-galley.rect.center().to_vec2());
-        pen.text(pos, galley, t.angle, color);
+        let set = t.set(pen.painter(), color);
+        match t.pieces(&set) {
+            Some(pieces) => pen.note_pieces(t.center, t.angle, &pieces, color),
+            None => {
+                let rot = egui::emath::Rot2::from_angle(t.angle);
+                // Centred on what the text covers: aligned (centre or right) lines start left of
+                // the galley's origin, so its size alone would shift them sideways.
+                pen.text(t.center + rot * set.origin, set.galley, t.angle, color);
+            }
+        }
         if state != AnnotationState::Normal {
-            pen.highlight(t.rect, color);
+            if t.angle == 0.0 {
+                pen.highlight(t.rect, color);
+            } else {
+                let c = t.corners(0.0);
+                pen.line(&[c[0], c[1], c[2], c[3], c[0]], stroke);
+            }
         }
     }
     if state != AnnotationState::Normal && layout.text.is_none() && layout.marks.is_empty() {
@@ -1508,15 +1884,25 @@ fn frame_outline(r: Rect, frame: NoteFrame) -> Vec<Pos2> {
 impl NoteText {
     /// Taken through `z`.
     pub fn mapped(self, z: &Zoom) -> Self {
+        // (Named one by one, so one more length has to be given a thought here.)
         Self {
+            text: self.text,
             center: z.p(self.center),
+            angle: self.angle,
             rect: z.rect(self.rect),
             size: z.len(self.size),
+            bold: self.bold,
+            italic: self.italic,
             wrap: z.len(self.wrap),
+            align: self.align,
             first_line: z.len(self.first_line),
             last_line: z.len(self.last_line),
             first_width: z.len(self.first_width),
-            ..self
+            font: self.font,
+            spans: self.spans,
+            spacing: self.spacing,
+            list: self.list,
+            half: z.v(self.half),
         }
     }
 }
@@ -1998,7 +2384,7 @@ mod tests {
                     });
                     let l = note(text, style, &leaders);
                     let t = l.text.as_ref().unwrap();
-                    let galley = t.galley(&painter(), Color32::WHITE);
+                    let galley = t.set(&painter(), Color32::WHITE).galley;
                     // The text as painted: its rows on screen.
                     let origin = t.center - galley.rect.center().to_vec2();
                     let row = |i: usize| galley.rows[i].rect().translate(origin.to_vec2());
@@ -2134,5 +2520,204 @@ mod tests {
             k: 2.0,
         };
         assert_eq!(n.mapped(&z).leaders[0].size, Some(len * 2.0));
+    }
+
+    /// A note in `style` on a sheet's paper, laid out and recorded.
+    fn recorded(text: &str, style: &NoteStyle) -> (NoteLayout, Vec<crate::annotations::Recorded>) {
+        let painter = painter();
+        let at = Pos2::new(200.0, 150.0);
+        let tips = [(attached(Attach::Middle), Pos2::new(20.0, 300.0), None)];
+        let id = AnnotationId(1);
+        let layout = layout_note(&painter, id, text, at, &tips, style, 12.0, Sizing::Paper);
+        let recorder = crate::annotations::Recorder::new(&painter);
+        let colors = AnnotationColors::new(false);
+        let draft = DimStyle::default();
+        paint_annotation(&recorder, &layout, AnnotationState::Normal, &colors, &draft);
+        (layout, recorder.take())
+    }
+
+    /// The texts recorded: where each starts, what it says and whether it is bold.
+    fn texts(all: &[crate::annotations::Recorded]) -> Vec<(Pos2, f32, String, bool)> {
+        let text = |r: &crate::annotations::Recorded| match r {
+            crate::annotations::Recorded::Text {
+                baseline,
+                angle,
+                text,
+                bold,
+                ..
+            } => Some((*baseline, *angle, text.trim_end().to_owned(), *bold)),
+            _ => None,
+        };
+        all.iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn a_numbered_note_numbers_each_paragraph() {
+        let style = NoteStyle {
+            list: NoteList::Numbers,
+            wrap: Some(40.0),
+            ..NoteStyle::default()
+        };
+        let words = "Fix\nPaint every face of the frame twice before it goes up\n\nClean";
+        let (layout, all) = recorded(words, &style);
+        let texts = texts(&all);
+        let number = |t: &str| t.ends_with('.') && t.len() == 2;
+        let (numbers, lines): (Vec<_>, Vec<_>) = texts.iter().partition(|t| number(&t.2));
+        let said: Vec<&str> = numbers.iter().map(|t| t.2.as_str()).collect();
+        assert_eq!(
+            said,
+            ["1.", "2.", "3."],
+            "none on a wrapped line or an empty one"
+        );
+        assert!(lines.len() > 3, "the second wraps: {lines:?}");
+        // The words share one left edge, the numbers clear of it; each number is on the line
+        // its paragraph starts on.
+        let left = lines[0].0.x;
+        assert!(
+            lines.iter().all(|t| (t.0.x - left).abs() < 0.6),
+            "{lines:?}"
+        );
+        assert!(numbers.iter().all(|t| t.0.x < left - 5.0));
+        for (number, first) in numbers.iter().zip(["Fix", "Paint", "Clean"]) {
+            let line = lines.iter().find(|t| t.2.starts_with(first)).unwrap();
+            assert!((line.0.y - number.0.y).abs() < 0.1, "{first}");
+        }
+        // All of it is in the note's box.
+        let rect = layout.text.unwrap().rect;
+        assert!(
+            texts.iter().all(|t| rect.contains(t.0)),
+            "{rect:?} {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_turned_note_draws_its_lines_at_its_angle() {
+        let style = NoteStyle {
+            angle: 30.0,
+            frame: NoteFrame::Box,
+            mask: true,
+            ..NoteStyle::default()
+        };
+        let (layout, all) = recorded("Upper\nLower", &style);
+        let turned = -30f32.to_radians();
+        let texts = texts(&all);
+        assert!(!texts.is_empty());
+        assert!(
+            texts.iter().all(|t| (t.1 - turned).abs() < 1e-4),
+            "{texts:?}"
+        );
+        // One line under the other, square to the way they read.
+        let along = egui::Vec2::angled(turned);
+        let step = texts[1].0 - texts[0].0;
+        assert!(
+            step.dot(along).abs() < 1.0 && step.dot(along.rot90()) < -5.0,
+            "{step:?}"
+        );
+        let t = layout.text.as_ref().unwrap();
+        assert!((t.center - Pos2::new(200.0, 150.0)).length() < 1e-3);
+        // The paper behind it, and its frame, turn with it; its leader ends on the frame.
+        let corners = t.corners(FRAME_ROOM);
+        let mask = all.iter().find_map(|r| match r {
+            crate::annotations::Recorded::Mask(p) => Some(p.clone()),
+            _ => None,
+        });
+        assert_eq!(mask, Some(corners.to_vec()));
+        let land = layout.leaders[0].landing;
+        let corners = t.corners(0.0);
+        let on = |a: Pos2, b: Pos2| {
+            let (d, v) = ((b - a).normalized(), land - a);
+            (v - d * v.dot(d)).length() < 0.6
+        };
+        let sides = corners.iter().zip(corners.iter().cycle().skip(1));
+        assert!(
+            sides.into_iter().any(|(a, b)| on(*a, *b)),
+            "{land:?} {corners:?}"
+        );
+        // It is picked where it is, not at the corners of the box round it.
+        assert!(layout.hit(t.center + along * (t.half.x - 1.0)));
+        assert!(!t.contains(t.rect.left_top() + vec2(1.0, 1.0), 0.0));
+    }
+
+    #[test]
+    fn bold_on_part_of_a_note_draws_two_sections() {
+        let mut style = NoteStyle::default();
+        style.set_part(drift_core::note_runs::RunKind::Bold, 4..10, true);
+        let (_, all) = recorded("SEE DETAIL", &style);
+        let texts = texts(&all);
+        let said: Vec<_> = texts.iter().map(|t| (t.2.as_str(), t.3)).collect();
+        assert_eq!(said, [("SEE", false), ("DETAIL", true)]);
+        assert!((texts[0].0.y - texts[1].0.y).abs() < 0.01);
+        assert!(texts[1].0.x > texts[0].0.x + 15.0, "{texts:?}");
+    }
+
+    /// A note with nothing new set is one text a line, as it always was; twice the spacing puts
+    /// its lines twice as far apart, the first where the note's top is.
+    #[test]
+    fn spacing_steps_the_lines_of_a_note() {
+        let (_, plain) = recorded("One\nTwo\nThree", &NoteStyle::default());
+        let wide = NoteStyle {
+            spacing: Some(2.0),
+            ..NoteStyle::default()
+        };
+        let (layout, wide) = recorded("One\nTwo\nThree", &wide);
+        let step = |all: &[crate::annotations::Recorded]| {
+            let t = texts(all);
+            assert_eq!(t.len(), 3);
+            (t[1].0.y - t[0].0.y, t[2].0.y - t[1].0.y, t[0].0.y)
+        };
+        let (a, b, _) = step(&plain);
+        let (c, d, first) = step(&wide);
+        assert!(
+            (c / a - 2.0).abs() < 0.1 && (d / b - 2.0).abs() < 0.1,
+            "{a} {b} {c} {d}"
+        );
+        let top = layout.text.unwrap().rect.top();
+        assert!(
+            (first - top) < 1.3 * a,
+            "no room over the first line: {first} {top}"
+        );
+    }
+
+    /// An underline is drawn under the words it is for, and no further.
+    #[test]
+    fn an_underlined_part_has_a_line_under_it() {
+        let mut style = NoteStyle::default();
+        style.set_part(drift_core::note_runs::RunKind::Underline, 4..10, true);
+        let (_, all) = recorded("SEE DETAIL A", &style);
+        let under = all.iter().find_map(|r| match r {
+            crate::annotations::Recorded::Text {
+                piece: Some(p),
+                text,
+                ..
+            } if p.underline.is_some() => Some(text.trim().to_owned()),
+            _ => None,
+        });
+        assert_eq!(under.as_deref(), Some("DETAIL"));
+        // Under all of a note, it runs on through a bold word and the spaces round it.
+        let mut style = NoteStyle {
+            underline: true,
+            ..NoteStyle::default()
+        };
+        style.set_part(drift_core::note_runs::RunKind::Bold, 4..10, true);
+        let painter = painter();
+        let t = set_text(
+            &painter,
+            "SEE DETAIL A".into(),
+            Pos2::ZERO,
+            &style,
+            12.0,
+            1e4,
+        );
+        let pieces = t.pieces(&t.set(&painter, Color32::WHITE)).unwrap();
+        let lines: Vec<_> = pieces
+            .placed(&|p| (p.galley(&painter, &pieces, Color32::WHITE).0, 1.0))
+            .into_iter()
+            .filter_map(|p| p.1)
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert!(
+            lines.windows(2).all(|w| (w[0][1] - w[1][0]).abs() < 0.01),
+            "{lines:?}"
+        );
     }
 }

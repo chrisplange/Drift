@@ -816,6 +816,8 @@ enum SheetAnnotationRecord {
         italic: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f64>,
+        #[serde(flatten)]
+        more: crate::drafting::NoteMore,
         /// Its own settings over the drafting style.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<StyleRecord>,
@@ -1089,6 +1091,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             bold: style.bold,
             italic: style.italic,
             height: style.height,
+            more: crate::drafting::note_more(style, text),
             style: look(own),
             reads: reads.map(|r| ViewRefRecord {
                 view: r.view.to_string(),
@@ -1301,6 +1304,7 @@ fn parse_sheet_annotation(
             bold,
             italic,
             height,
+            more,
             style,
             reads,
         } => {
@@ -1335,6 +1339,7 @@ fn parse_sheet_annotation(
                     height,
                 )?
             };
+            let note_style = crate::drafting::with_more(&id, note_style, more, &text)?;
             let a = SheetAnnotation::Note {
                 text,
                 at: finite(&id, at)?,

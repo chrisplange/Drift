@@ -481,8 +481,9 @@ level with it, and a dashed guide shows which (hold Ctrl to place it freely). Sh
 dimensions, then right-click for **Align dimensions** (on the first one's line) or **Space
 dimensions evenly** (three or more, between the outermost two); they line up on the paper,
 from one view or several. The Inspector has a note's text,
-height, alignment, **Wrap** (tick it and type the width its lines break at), frame, bold
-and italic and mask, and a dimension's prefix, suffix, the line below, text in place of the
+**Font**, height, bold, italic and underline, alignment, **Spacing**, **List** (numbers or
+bullets), **Wrap** (tick it and type the width its lines break at), **Angle**, frame and
+background (see [Notes](09-annotation.md)), and a dimension's prefix, suffix, the line below, text in place of the
 value and **Tolerance** (None, or a kind and its sizes). Under **Leaders** each of a note's
 leaders has its own end (an arrow, a tick, a dot, a box and more) beside it, and **All
 leaders** sets them together; **End size** and **Attach** under them are for the leader you

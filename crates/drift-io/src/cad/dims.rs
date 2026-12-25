@@ -225,7 +225,7 @@ impl CadWriter {
     /// `look` as a dimension style, with the blocks of its heads.
     fn dim_style_of(&mut self, name: &str, look: &Look) -> DimStyle {
         let mut style = look.dim_style(name);
-        style.dimtxsty = self.style(None);
+        style.dimtxsty = self.style(None, false);
         style.dimtxsty_handle = self
             .doc
             .text_styles

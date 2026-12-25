@@ -59,11 +59,23 @@ there is nothing to underline, so it isn't offered there.
 
 ### The text
 
-The **Inspector**'s **Style** section sets the note's text: a **Size** of its own (or the
-drafting style's), **B**old and *I*talic, **Align** (left, centre or right), **Wrap** to a
-width, a **Frame** (a box, a rounded box, a circle, a hexagon, a slot or a triangle, sized to
+The **Inspector**'s **Style** section sets the note's text: a **Font** (the drawing's, or one
+of its own, kept in the drawing where its licence allows), a **Size** of its own (or the
+drafting style's), **B**old, *I*talic and **U**nderline, **Align** (left, centre or right),
+**Spacing** from one line to the next (× 1 is the font's own), **Wrap** to a width, a
+**Frame** (a box, a rounded box, a circle, a hexagon, a slot or a triangle, sized to
 the text) and **Fill background**, which makes it opaque: paper
 behind the text so it reads over hatches and lines. Double-click a note to edit its text.
+
+- **Part of a note:** while typing, select some words and press Ctrl+B, Ctrl+I or Ctrl+U to make
+  them bold, italic or underlined; again takes it off. With nothing selected, the keys set the
+  whole note. The words stay bold as you type round them.
+- **List: Numbers** or **Bullets** puts a number or a bullet before each line you start with
+  Return; a line that wraps goes on under its text. An empty line has none, and the count goes on.
+  The numbers aren't part of the text, so they are always in order.
+- **Angle** turns the note about its middle, counterclockwise, with its frame and its leaders'
+  shoulders. Rotate and Mirror leave a note as it is.
+- In a font with no bold of its own, the monospaced one say, bold words are set as the others are.
 
 ## 2. A centre mark
 

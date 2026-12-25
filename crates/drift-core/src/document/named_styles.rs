@@ -90,7 +90,7 @@ impl Document {
             return Ok(());
         };
         let mut style = self.checked_style(Some(id), style)?;
-        style.note = was.note.map(|n| style.note.unwrap_or(n));
+        style.note = was.note.clone().map(|n| style.note.take().unwrap_or(n));
         if style == was {
             return Ok(());
         }

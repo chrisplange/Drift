@@ -295,15 +295,16 @@ impl Canvas {
         halo: f32,
     ) {
         let style = drift_draft::page::TextStyle::REGULAR;
+        let font = Setting::Font(font);
         self.styled_text(text, font, style, at, height, angle, align, c, halo);
     }
 
     /// [`text`](Self::text) in bold, italic or both.
     #[allow(clippy::too_many_arguments)]
-    pub fn styled_text(
+    fn styled_text(
         &mut self,
         text: &str,
-        font: &TextFont,
+        font: Setting<'_>,
         style: drift_draft::page::TextStyle,
         at: DVec2,
         height: f64,
@@ -326,7 +327,7 @@ impl Canvas {
     fn clear_text(
         &mut self,
         text: &str,
-        font: &TextFont,
+        font: Setting<'_>,
         style: drift_draft::page::TextStyle,
         at: DVec2,
         height: f64,
@@ -373,31 +374,58 @@ pub(super) fn back_to(tones: &Pixmap) -> Paint<'_> {
     }
 }
 
+/// What a line of type is set in: a font by name, or a face of the page's.
+#[derive(Clone, Copy)]
+pub(super) enum Setting<'a> {
+    Font(&'a TextFont),
+    Face(&'a drift_draft::font::Face),
+}
+
+impl Setting<'_> {
+    fn width(self, text: &str, style: drift_draft::page::TextStyle, height: f64) -> f64 {
+        match self {
+            Self::Font(font) => {
+                drift_draft::outline::styled_line_width(text, font, style.bold, height)
+            }
+            Self::Face(face) => face.width(text, height, style.tracking),
+        }
+    }
+}
+
 /// The outlines of a line of type, in page mm.
 fn text_rings(
     text: &str,
-    font: &TextFont,
+    font: Setting<'_>,
     style: drift_draft::page::TextStyle,
     at: DVec2,
     height: f64,
     angle: f64,
     align: Align,
 ) -> Vec<Vec<DVec2>> {
-    let width = drift_draft::outline::styled_line_width(text, font, style.bold, height);
+    let width = font.width(text, style, height);
     let shift = match align {
         Align::Left => 0.0,
         Align::Center => width / 2.0,
         Align::Right => width,
     };
     let start = at - DVec2::from_angle(angle) * shift;
-    let contours = drift_draft::outline::styled_text_contours(
-        text,
-        font,
-        style,
-        height,
-        start,
-        angle.to_degrees(),
-    );
+    let turned = angle.to_degrees();
+    let contours = match font {
+        Setting::Font(font) => {
+            drift_draft::outline::styled_text_contours(text, font, style, height, start, turned)
+        }
+        Setting::Face(f) => {
+            let tracking = style.tracking;
+            let of = drift_draft::outline::contours_in(
+                &f.data, f.index, text, height, start, turned, tracking,
+            );
+            if style.italic {
+                drift_draft::outline::slanted(of, start, angle)
+            } else {
+                of
+            }
+        }
+    };
     drift_draft::outline::contour_rings(&contours)
 }
 
@@ -630,7 +658,7 @@ fn draw(
             Prim::Fill { mask: true, .. } if patches.iter().any(|p| p.index == k) => {
                 let texts = (patches.iter().filter(|p| p.index == k)).flat_map(|p| &p.texts);
                 for text in texts {
-                    draw_text(canvas, hand.as_mut(), &d.items[*text], tones.as_ref());
+                    draw_text(canvas, hand.as_mut(), &d, &d.items[*text], tones.as_ref());
                 }
             }
             Prim::Fill {
@@ -654,7 +682,7 @@ fn draw(
                 };
                 canvas.area(rings, c);
             }
-            Prim::Text { .. } => draw_text(canvas, hand.as_mut(), it, None),
+            Prim::Text { .. } => draw_text(canvas, hand.as_mut(), &d, it, None),
             Prim::Insert { .. } => {}
             prim => {
                 let Some((pts, closed)) = prim_polyline(prim) else {
@@ -711,6 +739,7 @@ fn draw(
 fn draw_text(
     canvas: &mut Canvas,
     mut hand: Option<&mut Hand>,
+    d: &Drawing,
     it: &drift_draft::page::Item,
     tones: Option<&Pixmap>,
 ) {
@@ -726,7 +755,20 @@ fn draw_text(
     else {
         return;
     };
-    let font = font.clone().unwrap_or(TextFont::Sans);
+    // (Text that names no font is in the page's.)
+    let page = match font {
+        Some(_) => None,
+        None => Some(
+            d.font
+                .clone()
+                .unwrap_or_else(drift_draft::font::standard_font),
+        ),
+    };
+    let face = match (font, &page) {
+        (Some(font), _) => Setting::Font(font),
+        (None, Some(page)) => Setting::Face(page.face(style.bold)),
+        (None, None) => Setting::Font(&TextFont::Sans),
+    };
     let halo = HALO * height;
     for (i, line) in text.lines().enumerate() {
         let down = DVec2::from_angle(*angle - std::f64::consts::FRAC_PI_2)
@@ -736,7 +778,7 @@ fn draw_text(
                 text: line,
                 at: *at + down,
                 height: *height,
-                width: drift_draft::outline::styled_line_width(line, &font, style.bold, *height),
+                width: face.width(line, *style, *height),
                 angle: *angle,
                 align: *align,
                 look: *style,
@@ -750,7 +792,7 @@ fn draw_text(
             let px = (halo * canvas.k) as f32;
             canvas.clear_text(
                 line,
-                &font,
+                face,
                 *style,
                 *at + down,
                 *height,
@@ -763,7 +805,7 @@ fn draw_text(
             let c = it.pen.color;
             canvas.styled_text(
                 line,
-                &font,
+                face,
                 *style,
                 *at + down,
                 *height,

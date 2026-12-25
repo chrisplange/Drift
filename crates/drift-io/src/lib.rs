@@ -215,7 +215,8 @@ pub const EXTENSION: &str = "drift";
 /// `host` can be;
 /// 54.8 how dimensions are drawn (`text_at`,
 /// `line_weight`, `extensions`, `extension_length` and `text_mask` in a style and in `drafting`),
-/// and text over their line (`above`).
+/// and text over their line (`above`); 54.9 how a note's text is set (`font`, `underline`,
+/// `spacing`, `list`, `angle`, and `runs`, its parts set their own way).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -4519,6 +4520,17 @@ mod tests {
                 bold: true,
                 italic: true,
                 height: Some(3.5),
+                font: Some(drift_core::TextFont::System("Arial".into())),
+                underline: true,
+                spacing: Some(1.5),
+                list: drift_core::NoteList::Bullets,
+                angle: 30.0,
+                runs: vec![drift_core::NoteRun {
+                    at: 0,
+                    len: 1,
+                    bold: Some(false),
+                    ..Default::default()
+                }],
             },
         })
         .unwrap();

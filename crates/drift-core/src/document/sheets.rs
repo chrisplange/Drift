@@ -121,10 +121,14 @@ impl Document {
         // (A note that reads a view that's gone reads its leader's again.)
         let mut read = false;
         for a in sheet.annotations.values_mut() {
-            if let SheetAnnotation::Note { reads, .. } = a
-                && reads.is_some_and(|r| !self.views.contains_key(&r.view))
+            if let SheetAnnotation::Note {
+                reads, style, text, ..
+            } = a
             {
-                (*reads, read) = (None, true);
+                style.settle(text);
+                if reads.is_some_and(|r| !self.views.contains_key(&r.view)) {
+                    (*reads, read) = (None, true);
+                }
             }
         }
         sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions || hosts || read
@@ -581,6 +585,7 @@ impl Document {
                     h.model = false;
                 }
             }
+            SheetAnnotation::Note { style, text, .. } => style.settle(text),
             _ => {}
         }
         a

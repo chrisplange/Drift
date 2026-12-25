@@ -243,6 +243,17 @@ fn every_kind_of_sheet_annotation_round_trips() {
             bold: true,
             italic: true,
             height: Some(5.0),
+            font: Some(drift_core::TextFont::System("Arial".into())),
+            underline: true,
+            spacing: Some(1.5),
+            list: drift_core::NoteList::Bullets,
+            angle: 30.0,
+            runs: vec![drift_core::NoteRun {
+                at: 0,
+                len: 1,
+                bold: Some(false),
+                ..Default::default()
+            }],
         },
         look: StyleOverride {
             arrow_size: Some(3.0),
@@ -1203,7 +1214,7 @@ fn every_head_frame_and_attachment_round_trips() {
                 text: "N".into(),
                 at: V(5.0, 5.0),
                 leaders: leaders.clone(),
-                style,
+                style: style.clone(),
             })
             .unwrap();
         d.add(SheetAnnotation::Note {
@@ -2472,7 +2483,7 @@ fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
         text: "Oak".into(),
         at: V(50.0, 50.0),
         leaders: Vec::new(),
-        style: doc.named_style(notes).unwrap().note.unwrap(),
+        style: doc.named_style(notes).unwrap().note.clone().unwrap(),
         look: StyleOverride::default(),
     };
     // (With no other setting over the drafting style: the name alone is kept.)
@@ -3632,4 +3643,146 @@ fn no_word_left_over_moves_a_drawings_values() {
             }
         }
     }
+}
+
+/// `text` as a note of the model's and as one of a sheet's, set in `style`.
+fn noted(text: &str, style: &NoteStyle) -> (Document, drift_core::AnnotationId, SheetId) {
+    let mut doc = Document::new();
+    let id = doc
+        .add_annotation(drift_core::Annotation::Note {
+            text: text.into(),
+            at: V(5.0, 5.0),
+            leaders: Vec::new(),
+            style: style.clone(),
+        })
+        .unwrap();
+    let sheet = doc.add_sheet(Sheet::new("A-101"));
+    let note = SheetAnnotation::Note {
+        reads: None,
+        text: text.into(),
+        at: V(50.0, 50.0),
+        leaders: Vec::new(),
+        style: style.clone(),
+        look: StyleOverride::default(),
+    };
+    doc.add_sheet_annotation(sheet, note).unwrap();
+    (doc, id, sheet)
+}
+
+/// How the notes of [`noted`] are set.
+fn styles_of(doc: &Document) -> Vec<NoteStyle> {
+    let model = doc.annotations().filter_map(|(_, a)| match a {
+        drift_core::Annotation::Note { style, .. } => Some(style.clone()),
+        _ => None,
+    });
+    let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
+    let on_sheets = on_sheets.filter_map(|a| match a {
+        SheetAnnotation::Note { style, .. } => Some(style.clone()),
+        _ => None,
+    });
+    model.chain(on_sheets).collect()
+}
+
+fn run(at: usize, len: usize, bold: Option<bool>) -> drift_core::NoteRun {
+    drift_core::NoteRun {
+        at,
+        len,
+        bold,
+        ..Default::default()
+    }
+}
+
+/// How a note is set beyond the whole of it (54.9): its parts, whatever letters are before them,
+/// and its font, line spacing, list and angle; and a style's, which has no parts or angle.
+#[test]
+fn runs_round_trip() {
+    use drift_core::{NamedStyle, NoteList, NoteRun, TextFont};
+    let style = NoteStyle {
+        bold: true,
+        font: Some(TextFont::System("Arial".into())),
+        underline: true,
+        spacing: Some(1.5),
+        list: NoteList::Numbers,
+        angle: 90.0,
+        runs: vec![
+            run(0, 2, Some(false)),
+            NoteRun {
+                italic: Some(true),
+                underline: Some(false),
+                ..run(8, 6, None)
+            },
+        ],
+        ..Default::default()
+    };
+    let (mut doc, _, _) = noted("É\u{1F6AA} \nVOIR DÉTAIL e12", &style);
+    let shared = NamedStyle {
+        name: "Notes".into(),
+        look: StyleOverride::default(),
+        note: Some(style.clone()),
+    };
+    let id = doc.add_named_style(shared).unwrap();
+    let kept = doc.named_style(id).unwrap().note.clone().unwrap();
+    assert_eq!(kept, style.shared(), "a style has none of a note's own");
+    let text = round_trip(&doc);
+    assert_eq!(text.matches(r#""words":"="#).count(), 4, "{text}");
+    assert_eq!(styles_of(&load(&text).unwrap().0), vec![style; 2]);
+    // As they come, notes have none of it.
+    let (plain, _, _) = noted("PLAIN", &NoteStyle::default());
+    let text = round_trip(&plain);
+    for field in [
+        "runs",
+        "spacing",
+        "underline",
+        "angle",
+        "\"list",
+        "\"font\"",
+    ] {
+        assert!(!text.contains(field), "{field}");
+    }
+    // What can't be read is refused, or passed over and kept.
+    let (doc, _, _) = noted(
+        "ONE",
+        &NoteStyle {
+            spacing: Some(2.0),
+            ..Default::default()
+        },
+    );
+    let text = round_trip(&doc);
+    assert!(load(&text.replace(r#""spacing":2.0"#, r#""spacing":-2.0"#)).is_err());
+    let odd = text.replace(r#""spacing":2.0"#, r#""list":"letters","font":"what""#);
+    let (read, meta) = load(&odd).unwrap();
+    assert_eq!(styles_of(&read), vec![NoteStyle::default(); 2]);
+    assert_eq!(save(&read, &meta), odd);
+}
+
+/// Parts are of the words they were given to: where a build that doesn't know of them has changed
+/// the text, those whose words aren't there any more go, and the others stay.
+#[test]
+fn runs_that_no_longer_fit_the_text_are_dropped() {
+    let style = NoteStyle {
+        runs: vec![run(0, 3, Some(true)), run(4, 6, Some(true))],
+        ..Default::default()
+    };
+    let (doc, _, _) = noted("SEE DETAIL e12", &style);
+    let text = save(&doc, &Metadata::default());
+    let parts = |now: &str| {
+        let changed = text.replace("SEE DETAIL e12", now);
+        let (read, meta) = load(&changed).unwrap();
+        // (And what is saved after that opens the same.)
+        let (again, _) = load(&save(&read, &meta)).unwrap();
+        assert_eq!(styles_of(&again), styles_of(&read), "{now}");
+        let all = styles_of(&read);
+        assert_eq!(all[0], all[1]);
+        all[0]
+            .runs
+            .iter()
+            .map(|r| (r.at, r.len))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parts("SEE DETAIL e12"), [(0, 3), (4, 6)]);
+    assert_eq!(parts("SEE PLAN 12"), [(0, 3)]);
+    assert_eq!(parts("THE DETAIL"), [(4, 6)]);
+    assert_eq!(parts("PLEASE SEE DETAIL"), []);
+    assert_eq!(parts("SE"), []);
+    assert_eq!(parts(""), []);
 }

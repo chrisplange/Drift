@@ -143,6 +143,22 @@ impl Document {
         out
     }
 
+    /// The middle of an opening's cut, as its wall last made it.
+    pub fn opening_middle(&self, id: OpeningId) -> Option<DVec2> {
+        let made = &self.walls.get(&self.openings.get(&id)?.wall)?.made;
+        let jamb = |n: u8| {
+            let key = |k: &crate::FaceKey| {
+                k.part == crate::Part::Jamb && k.from == crate::Station::Jamb(id, n)
+            };
+            let (_, e) = made.curves.iter().find(|(k, _)| key(k))?;
+            match self.shape(*e)? {
+                Shape::Line { a, b } => Some((a + b) / 2.0),
+                _ => None,
+            }
+        };
+        Some((jamb(0)? + jamb(1)?) / 2.0)
+    }
+
     /// The entities walls (and the openings in them) and offsets generated: never solver
     /// unknowns.
     pub fn generated_entities(&self) -> std::collections::HashSet<EntityId> {

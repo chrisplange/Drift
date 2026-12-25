@@ -365,7 +365,9 @@ struct Drawing {
     /// The named style open there.
     open_style: Option<drift_core::StyleId>,
     /// The layer whose look in a view is open in that view's Inspector.
-    open_look: Option<(drift_core::ViewId, drift_core::LayerId)>,
+    open_look: Option<(app::view_templates_ui::LookOf, drift_core::LayerId)>,
+    /// The view template open in Drawing settings.
+    open_template: Option<drift_core::ViewTemplateId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
@@ -496,6 +498,9 @@ struct Drawing {
     picked_view: Option<drift_core::ViewId>,
     /// The Sheets panel's Views list: its filter, and the views picked in it.
     views_list: app::sheets_ui::ViewsList,
+    sheets_list: app::sheet_list_ui::SheetsList,
+    /// The Renumber dialog, while open.
+    renumber: Option<app::sheet_list_ui::Renumber>,
     /// A view placed on sheets that Delete was pressed for, waiting for a yes.
     confirm_delete_view: Option<drift_core::ViewId>,
     /// A sheet with views on it that Delete sheet was chosen for, waiting for a yes.
@@ -504,6 +509,12 @@ struct Drawing {
     confirm_delete_block: Option<drift_core::BlockId>,
     /// The Rename dialog (F2), while open.
     renaming: Option<app::rename_ui::Renaming>,
+    /// The New group dialog of the Sheets list, while open.
+    naming_group: Option<app::sheet_set_ui::NamingGroup>,
+    /// The groups folded in the Sheets list.
+    folded_groups: std::collections::BTreeSet<String>,
+    /// The name being typed for a new field of the drawing's own.
+    new_field: String,
     /// The type picker of the picked copies' block, while open.
     type_picker: Option<app::type_picker::TypePicker>,
     /// The types table of a parametric block, while its window is open.
@@ -631,6 +642,9 @@ struct CanvasView {
     /// The shape the next detail is drawn as.
     detail_shape: drift_core::DetailShape,
     callout_drag: Option<app::detail_ui::CalloutDrag>,
+    /// The placement just chosen for something that names a view to read, till its other
+    /// changes are written.
+    placement_chosen: Option<app::placement_ui::Chosen>,
     /// Linework being drawn on the sheet's paper, and a picked line's grip being dragged.
     paper_draw: Option<app::sheet_draw::PaperDraw>,
     paper_grip: Option<app::sheet_draw::PaperGripDrag>,
@@ -657,6 +671,8 @@ struct CanvasView {
     /// written instead: the one being typed in place, while its `{fields}` would read
     /// otherwise filled.
     sheet_note_written: Option<drift_core::SheetAnnotationId>,
+    /// The areas the notes of the sheet shown write, as its page was last drawn.
+    tag_areas: std::rc::Rc<drift_edit::tags::TagAreas>,
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
@@ -764,6 +780,7 @@ impl Default for CanvasView {
             detail_draft: None,
             detail_shape: Default::default(),
             callout_drag: None,
+            placement_chosen: None,
             paper_draw: None,
             paper_grip: None,
             table_edge: None,
@@ -774,6 +791,7 @@ impl Default for CanvasView {
             sheet_note_typing: None,
             sheet_note_caret: None,
             sheet_note_written: None,
+            tag_areas: Default::default(),
             sheet_note_placed: None,
             last_click: None,
             paired_double: false,
@@ -807,6 +825,8 @@ pub struct DriftApp {
     snaps_before: Option<drift_geom::SnapKinds>,
     smart_guides: app::smart_guides::SmartGuides,
     files: Files,
+    /// When the system's file picker opened (egui time), while one is open.
+    picker_since: Option<f64>,
     pending: Option<Pending>,
     status: Option<Status>,
     show_shortcuts: bool,
@@ -1093,6 +1113,8 @@ impl DriftApp {
 
         let ctx = cc.egui_ctx.clone();
         let files = Files::new(move || ctx.request_repaint());
+        #[cfg(not(target_arch = "wasm32"))]
+        let files = files.owned_by(cc);
 
         let mut app = Self {
             parked: Vec::new(),
@@ -1128,6 +1150,7 @@ impl DriftApp {
             snaps_before: None,
             smart_guides: Default::default(),
             files,
+            picker_since: None,
             pending: None,
             status: None,
             show_shortcuts: false,

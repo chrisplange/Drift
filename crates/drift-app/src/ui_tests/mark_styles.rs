@@ -22,6 +22,7 @@ fn room_with_marks(h: &mut Harness<'_, DriftApp>, style: MarkStyle) {
     }
     ed.doc
         .add_annotation(Annotation::Section {
+            set: Default::default(),
             via: Vec::new(),
             a: DVec2::new(-600.0, 1500.0),
             b: DVec2::new(4800.0, 1500.0),
@@ -33,6 +34,7 @@ fn room_with_marks(h: &mut Harness<'_, DriftApp>, style: MarkStyle) {
         .unwrap();
     ed.doc
         .add_annotation(Annotation::Elevation {
+            set: Default::default(),
             more: Vec::new(),
             at: DVec2::new(2100.0, 600.0),
             angle: 90.0,
@@ -43,6 +45,7 @@ fn room_with_marks(h: &mut Harness<'_, DriftApp>, style: MarkStyle) {
         .unwrap();
     ed.doc
         .add_annotation(Annotation::Elevation {
+            set: Default::default(),
             more: Vec::new(),
             at: DVec2::new(3400.0, 2300.0),
             angle: 20.0,

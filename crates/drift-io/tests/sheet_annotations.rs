@@ -3,6 +3,7 @@
 //! older files open as they were, a file an older build edited is repaired on reading
 //! (`docs/file-format.md` rule 3), and a bad record is refused rather than half-read.
 
+use drift_core::TagHost;
 use drift_core::{
     Anchor, ArrowStyle, Bounds, Constraint, DVec2, DimNote, Document, EntityId, Leader, LeaderEnd,
     LeaderShape, NoteFrame, NoteStyle, PortId, Sheet, SheetAnnotation, SheetAnnotationId, SheetId,
@@ -224,6 +225,7 @@ fn every_kind_of_sheet_annotation_round_trips() {
     paper.leader.end = LeaderEnd::None;
     paper.leader.shoulder_len = 5.0;
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "SEE DETAIL 3 \"A\"".into(),
         at: V(200.0, 250.0),
         leaders: vec![bent, curved, model_point, paper],
@@ -1199,11 +1201,17 @@ fn every_head_frame_and_attachment_round_trips() {
             })
             .unwrap();
         d.add(SheetAnnotation::Note {
+            reads: None,
             text: "S".into(),
             at: V(50.0, 50.0),
             leaders: leaders
                 .into_iter()
-                .map(|leader| SheetLeader { leader, port: None })
+                .map(|leader| SheetLeader {
+                    leader,
+                    port: None,
+                    host: None,
+                    spot: None,
+                })
                 .collect(),
             style,
             look: StyleOverride::default(),
@@ -1260,9 +1268,15 @@ fn a_bad_leader_size_or_attach_is_refused() {
     let model = save(&d.doc, &Metadata::default());
     let mut d = drawing();
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "S".into(),
         at: V(50.0, 50.0),
-        leaders: vec![SheetLeader { leader, port: None }],
+        leaders: vec![SheetLeader {
+            leader,
+            port: None,
+            host: None,
+            spot: None,
+        }],
         style: NoteStyle::default(),
         look,
     });
@@ -1286,6 +1300,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     }
     // And one can't be put on a sheet.
     let bad = SheetAnnotation::Note {
+        reads: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1294,6 +1309,8 @@ fn a_bad_leader_size_or_attach_is_refused() {
                 ..leader
             },
             port: None,
+            host: None,
+            spot: None,
         }],
         style: NoteStyle::default(),
         look: StyleOverride::default(),
@@ -1330,6 +1347,7 @@ fn tied() -> (Drawing, String) {
         Some(V(0.0, -8.0)),
     ));
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "WALL".into(),
         at: V(60.0, 260.0),
         leaders: vec![
@@ -1944,6 +1962,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             frame,
             height,
         } => SheetAnnotation::Note {
+            reads: None,
             text: text.clone(),
             at: *at,
             leaders: leaders
@@ -1973,6 +1992,8 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                                 attach: drift_core::Attach::ALL[*attach],
                             },
                             port: port.map(|i| d.ports[i]),
+                            host: None,
+                            spot: None,
                         }
                     },
                 )
@@ -2441,6 +2462,7 @@ fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
     on.set_look(followed);
     let on = doc.add_sheet_annotation(sheet, on).unwrap();
     let mut text = SheetAnnotation::Note {
+        reads: None,
         text: "Oak".into(),
         at: V(50.0, 50.0),
         leaders: Vec::new(),
@@ -2854,4 +2876,523 @@ fn a_sheet_left_out_of_export_round_trips() {
     let out: Vec<bool> = back.sheets().map(|(_, s)| s.exported).collect();
     assert_eq!(out, [true, false]);
     assert_eq!(save(&back, &Metadata::default()), saved);
+}
+
+/// [`drawing`] with a wall that has a door in it, a copy of a block and a fill, and what
+/// there is to point at of each: the host, and where the leader goes.
+fn hosted() -> (Drawing, Vec<(TagHost, Anchor)>) {
+    let mut d = drawing();
+    let doc = &mut d.doc;
+    let ends = [V(0.0, -300.0), V(4000.0, -300.0)].map(|p| doc.add_point(p));
+    let line = doc.add_line(ends[0], ends[1]).unwrap();
+    let path = drift_core::Path {
+        curves: vec![line],
+        closed: false,
+    };
+    let path = doc.add_path(path).unwrap();
+    let layer = drift_core::LayerId::DEFAULT;
+    let wall = doc.add_wall(drift_core::Wall::new(path, 100.0, layer));
+    let wall = wall.unwrap();
+    let door = drift_core::Opening::new(wall, 0, 900.0);
+    let door = doc.add_opening(door).unwrap();
+    drift_geom::walls::regenerate(doc);
+    let block = doc.add_block(Block {
+        name: "Chair".into(),
+        ..Block::default()
+    });
+    let copy = drift_core::Instance::new(block, V(3000.0, 2000.0));
+    let copy = doc.add_instance(copy).unwrap();
+    let fill = drift_core::Fill::new(d.lines.clone(), V(3000.0, 200.0), FillKind::Solid);
+    let fill = doc.add_fill(fill);
+    let on = vec![
+        (TagHost::Opening(door), Anchor::Free(V(2000.0, -300.0))),
+        (
+            TagHost::Wall(wall),
+            Anchor::Curve {
+                curve: line,
+                t: 0.25,
+            },
+        ),
+        (TagHost::Copy(copy), Anchor::Free(V(3010.0, 2000.0))),
+        (TagHost::Fill(fill), Anchor::Free(V(3000.0, 200.0))),
+    ];
+    (d, on)
+}
+
+fn tag(d: &Drawing, text: &str, on: &[(TagHost, Anchor)]) -> SheetAnnotation {
+    let mut a = SheetAnnotation::note(text, V(50.0, 50.0));
+    if let SheetAnnotation::Note { leaders, .. } = &mut a {
+        leaders.extend(on.iter().map(|(host, to)| SheetLeader {
+            host: Some(*host),
+            ..SheetLeader::through(d.ports[0], *to)
+        }));
+    }
+    a
+}
+
+fn leaders_of(doc: &Document, sheet: SheetId, id: SheetAnnotationId) -> Option<Vec<SheetLeader>> {
+    match doc.sheet_annotation(sheet, id)? {
+        SheetAnnotation::Note { leaders, .. } => Some(leaders.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_leaders_host_round_trips() {
+    let (mut d, on) = hosted();
+    let plain = save(&d.doc, &Metadata::default());
+    assert!(!plain.contains("\"host"));
+    let a = tag(&d, "{mark} {thickness} {type} {area}", &on);
+    d.doc.begin();
+    let id = d.add(a);
+    d.doc.commit("Note");
+    let saved = save(&d.doc, &Metadata::default());
+    let named = |h: TagHost| saved.matches(&format!("\"host\":\"{h}\"")).count();
+    assert!(on.iter().all(|(h, _)| named(*h) == 1), "{saved}");
+    // (The spot again, beside those on one.)
+    assert_eq!(saved.matches("\"host_at\"").count(), 3);
+    let (back, _, notes) = load_with_notes(&saved).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(back, d.doc);
+    let read = leaders_of(&back, d.sheet, id).unwrap();
+    let hosts: Vec<_> = read.iter().filter_map(|l| l.host).collect();
+    assert_eq!(saved.matches("\"host_spot\"").count(), 2);
+    assert_eq!(hosts, on.iter().map(|(h, _)| *h).collect::<Vec<_>>());
+    assert_eq!(save(&back, &Metadata::default()), saved);
+}
+
+/// A build that doesn't know hosts carries both fields along: when it points the leader at
+/// another spot or thing, or takes away what it was on, what they say no longer holds.
+#[test]
+fn a_leader_an_older_build_re_attached_lets_go_of_its_host() {
+    let (mut d, on) = hosted();
+    let a = tag(&d, "Oak {mark}", &on[..1]);
+    d.doc.begin();
+    let id = d.add(a);
+    let lone = d.add(tag(&d, "{type}", &on[2..3]));
+    d.doc.commit("Notes");
+    let saved = save(&d.doc, &Metadata::default());
+    let host = |text: &str, id| {
+        let (doc, _) = load(text).unwrap();
+        leaders_of(&doc, d.sheet, id).map(|l| l[0].host)
+    };
+    assert_eq!(host(&saved, id), Some(Some(on[0].0)));
+    let spot = r#""to":{"at":[2000.0,-300.0]}"#;
+    assert_eq!(saved.matches(spot).count(), 1, "{saved}");
+    let moved = saved.replace(spot, r#""to":{"at":[900.0,900.0]}"#);
+    assert_eq!(host(&moved, id), Some(None));
+    // From geometry to a spot: there was no second field.
+    let one = r#","host_at":[2000.0,-300.0]"#;
+    assert_eq!(host(&saved.replace(one, ""), id), Some(None));
+    // Onto other geometry: what that belongs to.
+    let line = format!(r#""to":{{"curve":"{}","t":0.5}}"#, d.lines[0]);
+    assert_eq!(host(&saved.replace(spot, &line), id), Some(None));
+    let TagHost::Wall(wall) = on[1].0 else {
+        panic!("the wall");
+    };
+    let centre = d.doc.path(d.doc.wall(wall).unwrap().centre).unwrap().curves[0];
+    let line = format!(r#""to":{{"curve":"{centre}","t":0.5}}"#);
+    assert_eq!(host(&saved.replace(spot, &line), id), Some(Some(on[1].0)));
+    // The chair moved there: its tag follows it here, and nothing need be said.
+    let was = r#""at":[3000.0,2000.0]"#;
+    assert_eq!(saved.matches(was).count(), 1, "{saved}");
+    let (doc, _, notes) = load_with_notes(&saved.replace(was, r#""at":[1000.0,2000.0]"#)).unwrap();
+    let l = leaders_of(&doc, d.sheet, lone).unwrap()[0];
+    assert_eq!(l.leader.to, Anchor::Free(V(1010.0, 2000.0)));
+    assert_eq!(notes, Vec::<String>::new());
+    // The door deleted there: a note with words of its own stays, and that is said too.
+    let (doc, _, notes) =
+        load_with_notes(&saved.replace(r#""host":"o"#, r#""host":"o99"#)).unwrap();
+    assert_eq!(leaders_of(&doc, d.sheet, id), Some(vec![]));
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    // The chair deleted there: its tag goes, and that is said.
+    let TagHost::Copy(copy) = on[2].0 else {
+        panic!("the copy");
+    };
+    let gone = saved.replace(&format!(r#""host":"{copy}""#), r#""host":"i999""#);
+    let (doc, _, notes) = load_with_notes(&gone).unwrap();
+    assert!(leaders_of(&doc, d.sheet, lone).is_none());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+}
+
+#[test]
+fn a_host_of_a_newer_kind_is_kept() {
+    let (mut d, on) = hosted();
+    let a = tag(&d, "Oak {mark}", &on[2..3]);
+    let id = d.add(a);
+    let saved = save(&d.doc, &Metadata::default());
+    let newer = saved.replace(&format!("\"host\":\"{}\"", on[2].0), "\"host\":\"m3\"");
+    assert_ne!(newer, saved);
+    let (doc, meta) = load(&newer).unwrap();
+    assert_eq!(leaders_of(&doc, d.sheet, id).unwrap()[0].host, None);
+    assert!(save(&doc, &meta).contains("\"host\":\"m3\""));
+}
+
+fn custom(name: &str, value: &str) -> drift_core::CustomField {
+    drift_core::CustomField {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
+/// Sheets A-1 to A-3 in groups with values of their own, and the drawing's fields.
+fn sheet_set() -> Document {
+    let mut doc = Document::new();
+    let mut project = doc.project().clone();
+    project.custom = vec![custom("Phase", "2"), custom("Fire rating", "")];
+    doc.set_project(project);
+    for (number, name, group, phase) in [
+        ("A-1", "Ground floor", "Plans", "3"),
+        ("A-2", "First floor", "Plans", ""),
+        ("A-3", "Stair", "Details", "4"),
+        ("A-4", "Notes", "", ""),
+    ] {
+        let mut s = Sheet::new(name);
+        s.fields.number = number.into();
+        s.set_group = group.into();
+        if !phase.is_empty() {
+            s.custom.insert("Phase".into(), phase.into());
+        }
+        doc.add_sheet(s);
+    }
+    doc
+}
+
+/// Each sheet's number, group and phase.
+fn sets(doc: &Document) -> Vec<(String, String, Option<String>)> {
+    let of = |s: &Sheet| {
+        let phase = s.custom.get("Phase").cloned();
+        (s.fields.number.clone(), s.set_group.clone(), phase)
+    };
+    doc.sheets().map(|(_, s)| of(s)).collect()
+}
+
+#[test]
+fn custom_fields_and_groups_round_trip() {
+    let (_, plain) = tied();
+    assert!(!plain.contains("\"sheet_fields\"") && !plain.contains("\"set\""));
+    let doc = sheet_set();
+    let saved = save(&doc, &Metadata::default());
+    // (Its fields are no part of the project: there is none here.)
+    assert!(!saved.contains("\"project\""), "{saved}");
+    let set = r#""set":{"sheet":["A-1","Ground floor"],"group":"Plans","custom":{"Phase":"3"}}"#;
+    assert_eq!(saved.matches(set).count(), 1, "{saved}");
+    let (back, _, notes) = load_with_notes(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(back.project(), doc.project());
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    // A build that doesn't know them gave the drawing a project: they are there still.
+    let project = r#""project":{"name":"House"},"sheet_fields""#;
+    let named = saved.replacen("\"sheet_fields\"", project, 1);
+    let (back, _) = load(&named).unwrap();
+    assert_eq!(back.project().name, "House");
+    assert_eq!(back.project().custom, doc.project().custom);
+}
+
+/// 2.0.7 moves what sheets hold between their ids and leaves what it doesn't know with the id:
+/// each group and value goes back to its sheet, and the next save is right.
+#[test]
+fn a_reorder_by_an_older_build_keeps_each_sheets_group_and_values() {
+    let doc = sheet_set();
+    let want = sets(&doc);
+    let saved = save(&doc, &Metadata::default());
+    // The third moved to the front there: 1 2 3 4 are 3 1 2 4.
+    let head = |number: &str, name: &str| {
+        let f = format!(r#""fields":{{"number":"{number}"}}"#);
+        (format!(r#""name":"{name}","paper""#), f)
+    };
+    let was = [
+        head("A-1", "Ground floor"),
+        head("A-2", "First floor"),
+        head("A-3", "Stair"),
+    ];
+    let mut text = saved.clone();
+    for (k, (name, number)) in was.iter().enumerate() {
+        assert_eq!(
+            (text.matches(name).count(), text.matches(number).count()),
+            (1, 1),
+            "{text}"
+        );
+        text = text
+            .replace(name, &format!("<name{k}>"))
+            .replace(number, &format!("<number{k}>"));
+    }
+    for (k, from) in [2, 0, 1].into_iter().enumerate() {
+        let (name, number) = &was[from];
+        text = text
+            .replace(&format!("<name{k}>"), name)
+            .replace(&format!("<number{k}>"), number);
+    }
+    let (back, meta, notes) = load_with_notes(&text).unwrap();
+    let at = [2, 0, 1, 3].map(|k: usize| want[k].clone());
+    assert_eq!(sets(&back), at);
+    assert_eq!(notes, Vec::<String>::new());
+    assert!(!meta.carried.any(), "nothing of a newer Drift's");
+    let again = save(&back, &meta);
+    let (back, meta) = load(&again).unwrap();
+    assert_eq!(sets(&back), at);
+    assert_eq!(save(&back, &meta), again);
+}
+
+#[test]
+fn a_sheet_renamed_by_an_older_build_keeps_its_group_and_values() {
+    let doc = sheet_set();
+    let saved = save(&doc, &Metadata::default());
+    let name = r#""name":"Ground floor","paper""#;
+    let text = saved.replace(name, r#""name":"Level 0","paper""#);
+    assert_ne!(text, saved);
+    let (back, _) = load(&text).unwrap();
+    assert_eq!(sets(&back), sets(&doc));
+    // (And one given the name another had, where that one is still.)
+    let text = saved.replace(name, r#""name":"First floor","paper""#);
+    assert_eq!(sets(&load(&text).unwrap().0), sets(&doc));
+}
+
+/// What a 2.0.7 build leaves: sheets of these numbers and names, in the places of
+/// [`sheet_set`]'s, each place with the `set` it had. Read here as (number, group, phase).
+fn read_after(sheets: &[(&str, &str, usize)], from: &Document) -> Vec<(String, String, String)> {
+    let saved = save(from, &Metadata::default());
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let was = file["sheets"].as_array().unwrap().clone();
+    let now = sheets.iter().map(|(number, name, place)| {
+        let mut s = was[*place].clone();
+        s["name"] = (*name).into();
+        s["fields"]["number"] = (*number).into();
+        s
+    });
+    file["sheets"] = now.collect();
+    let (doc, _) = load(&file.to_string()).unwrap();
+    sets(&doc)
+        .into_iter()
+        .map(|(n, g, p)| (n, g, p.unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn sheets_moved_and_changed_by_an_older_build_find_their_groups_again() {
+    let doc = sheet_set();
+    let check = |doc: &Document, now: &[(&str, &str, usize)], want: &[(&str, &str, &str)]| {
+        let want: Vec<_> = want
+            .iter()
+            .map(|(n, g, p)| ((*n).to_owned(), (*g).to_owned(), (*p).to_owned()))
+            .collect();
+        assert_eq!(read_after(now, doc), want, "{now:?}");
+    };
+    // The third moved to the front, and all renumbered to match.
+    check(
+        &doc,
+        &[
+            ("A-1", "Stair", 0),
+            ("A-2", "Ground floor", 1),
+            ("A-3", "First floor", 2),
+            ("A-4", "Notes", 3),
+        ],
+        &[
+            ("A-1", "Details", "4"),
+            ("A-2", "Plans", "3"),
+            ("A-3", "Plans", ""),
+            ("A-4", "", ""),
+        ],
+    );
+    // Moved to the front and then deleted (with what that place had, the ground floor\'s); and
+    // moved there and given another name.
+    check(
+        &doc,
+        &[
+            ("A-1", "Ground floor", 1),
+            ("A-2", "First floor", 2),
+            ("A-4", "Notes", 3),
+        ],
+        &[("A-1", "", ""), ("A-2", "Plans", ""), ("A-4", "", "")],
+    );
+    check(
+        &doc,
+        &[
+            ("A-3", "Stairs", 0),
+            ("A-1", "Ground floor", 1),
+            ("A-2", "First floor", 2),
+        ],
+        &[
+            ("A-3", "Details", "4"),
+            ("A-1", "Plans", "3"),
+            ("A-2", "Plans", ""),
+        ],
+    );
+    // Given another number and another name where it is.
+    check(
+        &doc,
+        &[("B-1", "Level 0", 0), ("A-2", "First floor", 1)],
+        &[("B-1", "Plans", "3"), ("A-2", "Plans", "")],
+    );
+    // Of one name: renumbered where they are to make room, and moved.
+    let mut alike = Document::new();
+    let mut project = alike.project().clone();
+    project.custom = vec![custom("Phase", "")];
+    alike.set_project(project);
+    for number in ["1", "2", "3"] {
+        let mut s = Sheet::new("Details");
+        s.fields.number = number.into();
+        s.custom.insert("Phase".into(), number.into());
+        alike.add_sheet(s);
+    }
+    check(
+        &alike,
+        &[
+            ("1", "Details", 0),
+            ("3", "Details", 1),
+            ("4", "Details", 2),
+        ],
+        &[("1", "", "1"), ("3", "", "2"), ("4", "", "3")],
+    );
+    check(
+        &alike,
+        &[
+            ("3", "Details", 0),
+            ("1", "Details", 1),
+            ("2", "Details", 2),
+        ],
+        &[("3", "", "3"), ("1", "", "1"), ("2", "", "2")],
+    );
+}
+
+/// Two views following one template that leaves out layer `Walls` and the fills, and has layer
+/// `Notes` in halftone; a second one that sets that all layers show.
+fn templated() -> (Document, [drift_core::ViewId; 2], [drift_core::LayerId; 2]) {
+    use drift_core::{Layer, LayerLook, ViewTemplate};
+    let mut doc = Document::new();
+    let layers = ["Walls", "Notes"].map(|n| doc.add_layer(Layer::new(n)));
+    let crop = Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 500.0),
+    };
+    let look = LayerLook {
+        halftone: true,
+        ..Default::default()
+    };
+    let id = doc.add_view_template(ViewTemplate {
+        name: "Bare".into(),
+        fills: Some(false),
+        texts: Some(true),
+        hidden_layers: Some([layers[0]].into()),
+        layer_looks: Some([(layers[1], look)].into()),
+        ..Default::default()
+    });
+    let all = ViewTemplate {
+        name: "All layers".into(),
+        hidden_layers: Some(Default::default()),
+        ..Default::default()
+    };
+    doc.add_view_template(all).unwrap();
+    let views = ["Plan", "Section"].map(|n| {
+        let mut v = View::new(n, crop, 10.0);
+        v.template = id.ok();
+        doc.add_view(v)
+    });
+    (doc, views, layers)
+}
+
+#[test]
+fn a_view_template_round_trips_and_a_dangling_one_is_dropped() {
+    let (_, plain) = tied();
+    assert!(!plain.contains("\"view_templates\"") && !plain.contains("\"template\""));
+    let (doc, [plan, _], _) = templated();
+    let saved = save(&doc, &Metadata::default());
+    assert_eq!(
+        saved
+            .matches(r#""name":"All layers","hidden_layers":[]"#)
+            .count(),
+        1,
+        "{saved}"
+    );
+    let (back, _, notes) = load_with_notes(&saved).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(save(&back, &Metadata::default()), saved);
+    // The list gone, the views look as they did and follow nothing, for good.
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    file.as_object_mut().unwrap().remove("view_templates");
+    let (back, meta, notes) = load_with_notes(&file.to_string()).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    let (now, was) = (back.view(plan).unwrap(), doc.view(plan).unwrap());
+    assert_eq!(now.template, None);
+    assert_eq!((&now.hidden_layers, now.fills), (&was.hidden_layers, false));
+    assert!(!save(&back, &meta).contains("\"template\""));
+    // Ids of the wrong form, and two of one id, are refused.
+    let id = was.template.unwrap().to_string();
+    let one = format!("\"template\":\"{id}\"");
+    assert_eq!(saved.matches(&one).count(), 2);
+    assert!(load(&saved.replace(&one, "\"template\":\"x\"")).is_err());
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let list = file["view_templates"].as_array_mut().unwrap();
+    let again = list[0].clone();
+    list.push(again);
+    assert!(load(&file.to_string()).is_err());
+}
+
+/// A style and a template can have one number between them: 2.0.7 can put back a style with an
+/// option that this build has given to a template since.
+#[test]
+fn a_view_template_and_a_named_style_can_share_a_number() {
+    let (doc, [plan, _], _) = templated();
+    let id = doc.view(plan).unwrap().template.unwrap();
+    let mut file: serde_json::Value =
+        serde_json::from_str(&save(&doc, &Metadata::default())).unwrap();
+    file["named_styles"] = serde_json::json!([{"id": id.to_string(), "name": "Sizes"}]);
+    let (back, meta) = load(&file.to_string()).unwrap();
+    let both = |doc: &Document| (doc.named_styles().len(), doc.view_templates().len());
+    assert_eq!(both(&back), (1, 2));
+    let (back, _) = load(&save(&back, &meta)).unwrap();
+    assert_eq!(both(&back), (1, 2));
+    assert_eq!(back.view(plan).unwrap().template, Some(id));
+}
+
+#[test]
+fn a_view_an_older_build_changed_lets_go_of_its_template() {
+    let (doc, [plan, section], [walls, _]) = templated();
+    let saved = save(&doc, &Metadata::default());
+    let id = doc.view(plan).unwrap().template;
+    let changed = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        change(&mut file);
+        load_with_notes(&file.to_string()).unwrap()
+    };
+    // The fills shown there again: as it was left, its own.
+    let (back, meta, notes) = changed(&|f| {
+        f["views"][0].as_object_mut().unwrap().remove("fills");
+    });
+    let now = back.view(plan).unwrap();
+    assert!(now.fills && now.template.is_none());
+    assert_eq!(back.view(section).unwrap().template, id);
+    assert_eq!(
+        notes,
+        ["View Plan: its settings no longer matched view template Bare and are its own now"]
+    );
+    assert!(!meta.carried.any(), "nothing of a newer Drift's");
+    let again = save(&back, &meta);
+    let (back, _, notes) = load_with_notes(&again).unwrap();
+    assert_eq!(back.view(plan).unwrap().template, None);
+    assert_eq!(notes, Vec::<String>::new());
+    // Something the template doesn't set: it follows it still.
+    let (back, _, notes) = changed(&|f| f["views"][0]["construction"] = true.into());
+    let now = back.view(plan).unwrap();
+    assert!(now.construction && now.template == id && notes.is_empty());
+    // A layer deleted there went from the views, and is in the template yet.
+    let (back, _, notes) = changed(&|f| {
+        let gone = walls.to_string();
+        f["layers"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|l| l["id"] != gone.as_str());
+        for k in 0..2 {
+            f["views"][k]
+                .as_object_mut()
+                .unwrap()
+                .remove("hidden_layers");
+        }
+    });
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(back.view(plan).unwrap().template, id);
+    let t = back.view_template(id.unwrap()).unwrap();
+    assert_eq!(t.hidden_layers, Some(Default::default()));
 }

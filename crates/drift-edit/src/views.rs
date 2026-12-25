@@ -9,7 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use drift_core::{Anchor, Bounds, DVec2, EntityId, SheetAnnotation, SheetId, ViewId, Viewport};
+use drift_core::{
+    Anchor, Bounds, DVec2, EntityId, PortId, SheetAnnotation, SheetId, TagHost, ViewId, Viewport,
+};
 
 use crate::clipboard::{Copied, Picked};
 use crate::editor::Editor;
@@ -119,7 +121,15 @@ impl Editor {
             .and_then(|(sheet, index, _)| self.doc.sheet(sheet)?.viewports.get(index))
             .filter(|p| p.view == id);
         match port {
-            Some(p) => Some(self.doc.framed(p)?.into_owned()),
+            Some(p) => {
+                let mut view = self.doc.framed(p)?.into_owned();
+                // (With switches of the placement's own, it can't follow a template that sets
+                // them otherwise and look as this does.)
+                if self.doc.template_of(id).is_some_and(|t| !t.fits(&view)) {
+                    view.template = None;
+                }
+                Some(view)
+            }
             None => self.doc.view(id).cloned(),
         }
     }
@@ -295,7 +305,8 @@ impl Editor {
             let now = crate::sheet_annotations::Now::default();
             let mut a = crate::sheet_copies::moved_whole(&a, at - from.at, now);
             self.renew_cloud(&mut a);
-            let a = crate::sheet_copies::with_ports(a, &|p| if p == old { port } else { p });
+            let mut a = crate::sheet_copies::with_ports(a, &|p| if p == old { port } else { p });
+            read_copy(&mut a, from.view, new, port);
             let _ = self.doc.add_sheet_annotation(sheet, a);
         }
         Some(placed)
@@ -337,9 +348,12 @@ impl Editor {
         let paper = at - from.at;
         let map = |e: EntityId| copied.entities.get(&e).copied();
         for mut a in tied {
+            read_copy(&mut a, from.view, new, port);
+            let mut tagged = false;
             let kept = match &mut a {
                 SheetAnnotation::Note { at, leaders, .. } => {
                     *at += paper;
+                    let had = leaders.iter().any(|l| l.host.is_some());
                     leaders.retain_mut(|l| {
                         if l.port.is_none() {
                             // A leader to the paper moves with the note.
@@ -349,6 +363,30 @@ impl Editor {
                             return true;
                         }
                         l.port = Some(port);
+                        // (What geometry belongs to is found again when this is committed.)
+                        if let (Some(h), Anchor::Free(at)) = (l.host, l.leader.to) {
+                            let now = match h {
+                                TagHost::Copy(i) => {
+                                    copied.copies.get(&i).map(|i| TagHost::Copy(*i))
+                                }
+                                TagHost::Fill(f) => {
+                                    // (Its spot is by the copy's seed.)
+                                    l.spot = l.spot.map(|p| p + offset);
+                                    copied.fills_of.get(&f).map(|f| TagHost::Fill(*f))
+                                }
+                                TagHost::Opening(_) => {
+                                    self.opening_at(at + offset).map(TagHost::Opening)
+                                }
+                                TagHost::Wall(_) => None,
+                            };
+                            // (Nothing to read there: it goes, and a tag with it.)
+                            let Some(now) = now else {
+                                return false;
+                            };
+                            l.host = Some(now);
+                        } else {
+                            (l.host, l.spot) = (None, None);
+                        }
                         match &mut l.leader.to {
                             Anchor::Free(p) => {
                                 *p += offset;
@@ -363,6 +401,7 @@ impl Editor {
                             },
                         }
                     });
+                    tagged = had && leaders.iter().all(|l| l.port.is_none());
                     true
                 }
                 SheetAnnotation::Dimension {
@@ -413,7 +452,7 @@ impl Editor {
                 | SheetAnnotation::Symbol { .. }
                 | SheetAnnotation::Table(_) => false,
             };
-            if kept {
+            if kept && !(tagged && a.is_spent_tag()) {
                 self.renew_cloud(&mut a);
                 let _ = self.doc.add_sheet_annotation(sheet, a);
             }
@@ -438,6 +477,19 @@ fn viewport_like(
     (port.colours, port.halftone, port.clear) = (from.colours, from.halftone, from.clear);
     s.viewports.push(port);
     Some((from, s.viewports.len() - 1))
+}
+
+/// Note `a`, copied with view `old`, reads the copy `new` placed at `port` where it named the
+/// view.
+fn read_copy(a: &mut SheetAnnotation, old: ViewId, new: ViewId, port: PortId) {
+    if let SheetAnnotation::Note { reads, .. } = a
+        && reads.is_some_and(|r| r.view == old)
+    {
+        *reads = Some(drift_core::ViewRef {
+            view: new,
+            port: Some(port),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -512,6 +564,7 @@ mod tests {
         doc.add_sheet_annotation(
             sheet,
             SheetAnnotation::Note {
+                reads: None,
                 text: "Wall".into(),
                 at: V(150.0, 220.0),
                 leaders: vec![SheetLeader {
@@ -520,6 +573,8 @@ mod tests {
                         t: 0.5,
                     }),
                     port: Some(port),
+                    host: None,
+                    spot: None,
                 }],
                 style: Default::default(),
                 look: Default::default(),
@@ -748,5 +803,32 @@ mod tests {
         assert_eq!(ed.doc.iter().count(), before.iter().count());
         assert_eq!(ed.doc.constraints().count(), before.constraints().count());
         assert_eq!(ed.doc.sheet(sheet), before.sheet(sheet));
+    }
+
+    /// A placement with a crop and switches of its own, copied: the copy looks as it does, and
+    /// follows the view's template only if it has all that sets.
+    #[test]
+    fn a_copy_of_a_placement_with_its_own_switches_keeps_them() {
+        let mut p = plan();
+        let template = drift_core::ViewTemplate {
+            name: "Quiet".into(),
+            notes: Some(false),
+            ..Default::default()
+        };
+        let id = p.ed.doc.add_view_template(template).unwrap();
+        let mut v = p.ed.doc.view(p.view).unwrap().clone();
+        v.template = Some(id);
+        p.ed.doc.set_view(p.view, v);
+        for notes in [false, true] {
+            let sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+            let mut placed = p.ed.doc.placed_views(&sheet).remove(0);
+            (placed.own, placed.notes) = (true, notes);
+            p.ed.doc.set_placed_view(p.sheet, 0, &placed);
+            let on = Some((p.sheet, 0, V(320.0, 150.0)));
+            let copy = p.ed.copy_view(p.view, false, on).unwrap().view;
+            let copy = p.ed.doc.view(copy).unwrap();
+            assert_eq!(copy.notes, notes);
+            assert_eq!(copy.template, (!notes).then_some(id));
+        }
     }
 }

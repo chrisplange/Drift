@@ -131,6 +131,38 @@ Left empty, the field shows the project's in grey ("· from project").
 A drawing from an earlier version of Drift, with the same title (or company) on every
 sheet, opens with it as the project's.
 
+### Fields of your own
+
+Under **Your own fields** in the same place, type a name such as `Phase` and choose **Add**. What
+you type beside it is on every sheet; a sheet that needs another value has its own in **Sheet
+setup**, under the title block. Write `{Phase}` where you want it: in a title block template, a
+sheet note, a table's cell or the names of exported files. **Insert field** lists it with the
+others, and a sheet index can have a column of it. The **×** beside a field takes it off the
+drawing, with every sheet's value.
+
+### Several sheets at once
+
+In the **Sheets** panel, **Shift**-click or **Ctrl**-click to pick several sheets; the one on the
+canvas stays. The filter above the list narrows it by number, name or group. Then right-click one
+of them:
+
+- **Set up 3 sheets…** opens **Sheet setup** for all of them. **Mixed** means they differ; what you
+  change goes to every one, in one undo step. Number, name, title and revisions stay each sheet's
+  own.
+- **Renumber…** counts on from the number you type under **Start at**: `A-101` gives A-101, A-102,
+  A-103. You see the old and new numbers first.
+- **Group** puts them in a group.
+
+A number that two sheets have is shown in the warning color. Drift says so but doesn't stop you.
+
+### Groups of sheets
+
+Put sheets that belong together in a group: right-click one in the Sheets panel or on its tab,
+then **Group**, or choose its **Group** in Sheet setup. The panel shows each group under its name;
+click the name to fold it. A group's sheets are always next to each other, in the tabs and in
+print too. Drag a sheet under another name to move it to that group. Right-click a name to rename
+the group or move it.
+
 ## 3. Draw a view on the canvas
 
 1. Click the **Model** tab (or **Back to model** on the rail) to go back to the model.
@@ -283,6 +315,8 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **Width** and **Height:** the size of its crop in the model, in the drawing's units. Type
   one and the frame grows or shrinks about its middle, as far as the edge of the drawing
   area (a round detail has a **Diameter**).
+- **Template** gives the view settings it shares with others: see
+  [View templates](#view-templates).
 - **Shows:** **Dimensions**, **Notes**, **Construction**, **Fills** (with hatches), **Text** and **Opening marks** (each door's, window's and opening's mark in a ring beside it; off to start with). **Construction** puts the view's construction geometry on the sheet as thin, light grey
   dashed lines (off to start with). It prints and exports to PDF and SVG as the preview
   shows it, in the sheet's **Colours**. Points and an import's fill edges stay out.
@@ -486,9 +520,13 @@ over after the field). You can also type one yourself, in the Inspector or on th
   `{project_number}`, `{client}`, `{address}`, `{rev}`, `{rev_date}`, `{rev_description}`, `{scale}`, `{sheet}` (this sheet's
   place, as `2 / 5`), `{sheet_no}`, `{sheets}`, `{size}` and `{paper}`.
   `{client|TBC}` reads `TBC` while the client is empty.
-- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`
-  and `{view_number}`, from the view its first such leader points into. In a note with
-  no leader into a view they stay as written, or read their stand-in (`{view|-}`).
+- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`,
+  `{view_number}` and `{view_sheet}` (the number of the sheet it is on), from the view its
+  first such leader points into. In a note with no leader into a view they stay as written,
+  or read their stand-in (`{view|-}`).
+- To refer to a view anywhere in the set, choose it under **View** in the note's Inspector:
+  `SEE {view_number}/{view_sheet}` then reads `SEE 3/A-501`, and follows the view when it is
+  moved or renumbered. If the view is placed more than once, choose which under **Reads**.
 - The note keeps the field as you wrote it. While you type in a note on the sheet it shows
   what you wrote, braces and all, and what the fields read when you finish.
 - A note whose fields all read empty (`{client}` alone, before there is a client) is
@@ -519,6 +557,57 @@ When what one is tied to goes, it goes the way the model's own do, in the same u
 Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
+
+### Detail callouts
+
+Pick a detail view to change its callout, the outline on the view it is of:
+
+- **Bubble** shows the detail's number over its sheet in a ring, instead of its letter. Drag the
+  ring where you want it, or type how long its **Leader** is. A new detail follows the last one
+  you drew: a bubble if that has one, a letter if not.
+- **Beside it** is a short label, such as `SIM`.
+- **Hide → Below a scale** leaves the callout off views at a smaller scale.
+- **Reads** chooses which placement it refers to, when the detail is placed more than once.
+
+### View templates
+
+When several views should show the same things, set them up once. Pick a view that looks right,
+open **Template** in the Inspector, type a name under **New from this** and choose **Add
+template**. Then give it to the other views: pick one, or several, and choose it under
+**Template**, or right-click them for **View template**.
+
+What the template sets is greyed on those views. To change it, open **File → Drawing settings →
+View templates**: every view that follows it changes. Each setting can also be left **By view**.
+A **layer combination** is a template that sets only which layers show; **New layer combination**
+makes one.
+
+Choose **None** to take a view off its template. It keeps the look it has. Scale and crop are
+always each view's own.
+
+### Tags
+
+A note can read what its leader points at. Point one at a door and write `{mark}`, or choose it
+from **Insert field**, which lists what that thing has:
+
+| Points at | Fields |
+|---|---|
+| A door, window or opening | `{mark}`, `{type}`, `{kind}`, `{width}`, `{leaf}`, `{height}` |
+| A block | `{type}`, `{block}` |
+| A wall | `{thickness}` |
+| A fill or hatch | `{area}` |
+
+To point a leader at a fill, **Alt**+click inside it with the Note tool, or drag a leader's end
+there.
+
+**Tag all** does it for a whole view. Right-click the view, then **Tag all**, and choose
+**Doors**, **Windows**, **Openings**, **Blocks**, **Walls** or **Fills**; beside each is how many
+have no tag yet. Doors get their mark in a circle, windows in a hexagon, blocks their type, walls
+their thickness and fills their area. Run it again after adding doors and only the new ones are
+tagged.
+
+A tag is a note: drag it, type in it, or change its frame and size in the Inspector. It follows
+the drawing, so a door given another mark, or a block that is moved, is right on every sheet. If
+the thing is deleted its tag goes too, unless you wrote words of your own in it.
 
 #### Lines on the paper
 

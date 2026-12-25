@@ -7,6 +7,7 @@ use glam::DVec2;
 use crate::document::EntityId;
 use crate::layers::{LayerId, LineWeight, Rgb};
 use crate::paths::PathId;
+use crate::sheet_annotations::PortId;
 use crate::sheets::ViewId;
 use crate::units::{LengthFormat, Units};
 
@@ -636,6 +637,7 @@ pub enum Annotation {
         sheet: String,
         flip: bool,
         view: Option<ViewId>,
+        set: MarkSet,
     },
     /// An elevation mark at `at`: a flag pointing the way the elevation looks (`angle`,
     /// degrees counter-clockwise from +x), with its number and, if given, its sheet. Linked
@@ -648,6 +650,8 @@ pub enum Annotation {
         sheet: String,
         view: Option<ViewId>,
         more: Vec<Arm>,
+        /// (Its placement is its first way's.)
+        set: MarkSet,
     },
     /// What makes a line a grid line: its name, in a bubble past each end that has a head
     /// (the line's own first end, then its second). `shift` sets a bubble to one side, on an
@@ -671,6 +675,33 @@ pub enum Annotation {
     },
 }
 
+/// What a mark that points at a view (a section, an elevation, a detail's callout) says
+/// beside that view's number and sheet, and where it is drawn.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkSet {
+    /// The placement of its view it reads (see
+    /// [`Document::placement_read`](crate::Document::placement_read)). `None`: the first.
+    pub port: Option<PortId>,
+    /// The coarsest scale (1 : n) of the views it is drawn in, on sheets. `None`: any.
+    pub coarsest: Option<f64>,
+    /// Written beside it (`SIM`).
+    pub note: String,
+}
+
+impl MarkSet {
+    /// Whether it is drawn in a view at 1 : `scale`: one no coarser than its limit.
+    pub fn drawn_at(&self, scale: f64) -> bool {
+        let fits = |n: f64| scale <= n || crate::sheets::same_scale(scale, n);
+        self.coarsest.is_none_or(fits)
+    }
+
+    /// Whether a drawing can keep it.
+    pub fn holds(&self) -> bool {
+        self.coarsest
+            .is_none_or(|n| crate::sheets::SCALE_RANGE.contains(&n))
+    }
+}
+
 /// One of the ways an elevation mark looks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arm {
@@ -679,6 +710,8 @@ pub struct Arm {
     pub label: String,
     pub sheet: String,
     pub view: Option<ViewId>,
+    /// The placement of the view it reads. `None`: the first.
+    pub port: Option<PortId>,
 }
 
 /// The most ways an elevation mark looks besides its first.
@@ -737,14 +770,54 @@ impl Annotation {
             .chain(more.iter().filter_map(|arm| arm.view))
     }
 
+    /// What a section or elevation mark says beside its view's number, and where it is drawn.
+    pub fn set(&self) -> Option<&MarkSet> {
+        match self {
+            Annotation::Section { set, .. } | Annotation::Elevation { set, .. } => Some(set),
+            _ => None,
+        }
+    }
+
+    /// [`Self::set`], to change.
+    pub fn set_mut(&mut self) -> Option<&mut MarkSet> {
+        match self {
+            Annotation::Section { set, .. } | Annotation::Elevation { set, .. } => Some(set),
+            _ => None,
+        }
+    }
+
+    /// The view and the placement of it each way of a section or elevation mark points at, its
+    /// first way first.
+    pub fn links_mut(&mut self) -> Vec<(&mut Option<ViewId>, &mut Option<PortId>)> {
+        match self {
+            Annotation::Section { view, set, .. } => vec![(view, &mut set.port)],
+            Annotation::Elevation {
+                view, set, more, ..
+            } => std::iter::once((view, &mut set.port))
+                .chain(more.iter_mut().map(|a| (&mut a.view, &mut a.port)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The view and the placement of it each way points at (see [`Self::links_mut`]).
+    pub fn links(&self) -> Vec<(Option<ViewId>, Option<PortId>)> {
+        match self {
+            Annotation::Section { view, set, .. } => vec![(*view, set.port)],
+            Annotation::Elevation {
+                view, set, more, ..
+            } => std::iter::once((*view, set.port))
+                .chain(more.iter().map(|a| (a.view, a.port)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Let go of the links to the views `gone` says.
     pub fn unlink(&mut self, gone: &dyn Fn(ViewId) -> bool) {
-        if let Annotation::Section { view, .. } | Annotation::Elevation { view, .. } = self {
-            *view = view.filter(|v| !gone(*v));
-        }
-        if let Annotation::Elevation { more, .. } = self {
-            for arm in more {
-                arm.view = arm.view.filter(|v| !gone(*v));
+        for (view, port) in self.links_mut() {
+            if view.is_some_and(gone) {
+                (*view, *port) = (None, None);
             }
         }
     }
@@ -772,6 +845,7 @@ impl Annotation {
             sheet,
             view,
             more,
+            set,
             ..
         } = self
         else {
@@ -782,6 +856,7 @@ impl Annotation {
             label: label.clone(),
             sheet: sheet.clone(),
             view: *view,
+            port: set.port,
         };
         std::iter::once(first).chain(more.iter().cloned()).collect()
     }
@@ -1712,6 +1787,7 @@ mod tests {
         assert!((at - v(0.0, 5.0)).length() < 1e-12, "{at}");
         // A section mark mirrored looks the other way; an elevation turns with the map.
         let section = Annotation::Section {
+            set: Default::default(),
             a: v(1.0, 0.0),
             b: v(1.0, 5.0),
             via: vec![v(1.0, 2.0), v(3.0, 2.0)],
@@ -1729,12 +1805,14 @@ mod tests {
         };
         assert_eq!((a, b, flip), (v(-1.0, 0.0), v(-1.0, 5.0), true));
         let elevation = Annotation::Elevation {
+            set: Default::default(),
             at: v(2.0, 0.0),
             angle: 0.0,
             label: "1".into(),
             sheet: String::new(),
             view: None,
             more: vec![Arm {
+                port: None,
                 angle: 270.0,
                 label: "2".into(),
                 sheet: String::new(),
@@ -1980,6 +2058,7 @@ mod tests {
         let [north, west, east] =
             ["North", "West", "East"].map(|n| doc.add_view(crate::View::new(n, crop, 10.0)));
         let arm = |angle, label: &str, view| Arm {
+            port: None,
             angle,
             label: label.into(),
             sheet: String::new(),
@@ -1987,6 +2066,7 @@ mod tests {
         };
         let id = doc
             .add_annotation(Annotation::Elevation {
+                set: Default::default(),
                 at: DVec2::ZERO,
                 angle: 90.0,
                 label: "1".into(),

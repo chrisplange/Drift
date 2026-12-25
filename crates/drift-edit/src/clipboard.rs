@@ -38,6 +38,8 @@ pub struct Copied {
     pub texts: Vec<TextId>,
     /// Copies of the fills named in [`Picked::fills`].
     pub fills: BTreeSet<FillId>,
+    /// Source fill → its copy, for every one copied.
+    pub fills_of: BTreeMap<FillId, FillId>,
     pub annotations: Vec<AnnotationId>,
 }
 
@@ -305,6 +307,7 @@ pub fn copy_into(
         // On the original's layer and in its place in the draw order.
         let copy = dst.add_fill(fill.clone());
         dst.set_fill(copy, fill);
+        out.fills_of.insert(id, copy);
         if picked.fills.contains(&id) {
             out.fills.insert(copy);
         }
@@ -373,6 +376,7 @@ pub fn copy_into(
             placed.push(f);
         }
         for (from, copy) in crate::walls::add_face_fills(dst, placed) {
+            out.fills_of.insert(from, copy);
             if picked.fills.contains(&from) {
                 out.fills.insert(copy);
             }

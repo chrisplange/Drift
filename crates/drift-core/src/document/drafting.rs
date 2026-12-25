@@ -141,6 +141,9 @@ impl Document {
         }
         // (What a file can hold: see `drift-io`.)
         match a {
+            a if a.set().is_some_and(|s| !s.holds()) => {
+                return Err(DocumentError::InvalidValue);
+            }
             Annotation::Section { via, .. } if via.len() > crate::MOST_CORNERS => {
                 return Err(DocumentError::InvalidValue);
             }

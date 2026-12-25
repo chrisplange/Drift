@@ -1,5 +1,5 @@
 //! Arrays in `.drift` files (#874): the `arrays` table (an addition at format 54, fixture
-//! `v54.1`). Older 54 builds pass over it and keep it when they save; the copies an array made
+//! `v54.5`). Older 54 builds pass over it and keep it when they save; the copies an array made
 //! are ordinary entities, fills, paths and block copies, so a file opens without making
 //! anything, and what such a build edited in them is put back on opening.
 //!

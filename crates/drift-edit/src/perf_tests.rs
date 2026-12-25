@@ -1899,7 +1899,7 @@ fn perf_items_and_copy_hover() {
 #[test]
 #[ignore = "torture test: run with --release --ignored --nocapture"]
 fn perf_arrays() {
-    use drift_core::{ArrayBase, ArrayLayout, Sizing};
+    use drift_core::{ArrayBase, ArrayLayout, Kind, Sizing};
     let mut ed = Editor::default();
     ed.doc.begin();
     let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)]
@@ -1946,6 +1946,24 @@ fn perf_arrays() {
     time("commit the drag", &mut || {
         ed.commit("Drag");
     });
+    // (Each step starts afresh from where the slider's drag began.)
+    let n = ed.add_variable("N", "400", Kind::Number).unwrap();
+    let mut by_variable = row(400.0, 16.0);
+    if let ArrayLayout::Linear {
+        sizing: Sizing::Spacing { count, .. },
+        ..
+    } = &mut by_variable
+    {
+        *count = ed.array_amount("N", Kind::Number).unwrap();
+    }
+    ed.edit_array(id, "Array", |a| a.layout = by_variable.clone())
+        .unwrap();
+    time("20 steps of a slider for its count", &mut || {
+        for k in 0..20 {
+            assert!(ed.scrub_variable(n, 400.0 - 10.0 * f64::from(k)));
+        }
+    });
+    time("let the slider go", &mut || ed.end_scrub());
 }
 
 /// A hundred rectangle offsets (#247): made again from nothing changed, one source corner

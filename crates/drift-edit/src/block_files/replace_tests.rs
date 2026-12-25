@@ -566,14 +566,6 @@ fn a_new_version_goes_where_it_is_put() {
         ed.undo();
         assert_eq!(written(&ed), text);
     }
-    // Without copies there is nothing to put anywhere.
-    ed.selection.clear();
-    ed.selected_instances = copies.into_iter().collect();
-    ed.delete_selection();
-    let plan = ed
-        .plan_block_replacement(block, &file.blocks[0], None)
-        .unwrap();
-    assert!(plan.choice.is_none());
 }
 
 /// A block's own file, taken back, loses nothing, though its sets have other ids there: a
@@ -984,4 +976,57 @@ fn a_dimension_does_not_go_to_a_circle_about_the_same_centre() {
         .plan_block_replacement(block, &file.blocks[0], None)
         .unwrap();
     assert_eq!(plan.lost, ["1 dimension on curves it doesn't have"]);
+}
+
+/// What is offered first is the likelier: by the file's base point where nothing lies on the
+/// old shape either way, or the corner it is drawn from is the same.
+#[test]
+fn the_likelier_place_is_offered_first() {
+    let first = |old: &BlockFile, new: &BlockFile| {
+        let (ed, block, _) = with_copy(old);
+        let plan = ed
+            .plan_block_replacement(block, &new.blocks[0], None)
+            .unwrap();
+        let c = plan.choice.unwrap();
+        (c.placing, c.by_base_point, c.by_shape)
+    };
+    // A sink about its tap, its rim and its tap bigger.
+    let old = plate([-200.0, -250.0, 400.0, 300.0], &[[0.0, 0.0, 15.0]]);
+    let new = plate([-250.0, -290.0, 500.0, 350.0], &[[0.0, 0.0, 18.0]]);
+    assert_eq!(first(&old, &new), (Placing::ByBasePoint, 0, 0));
+    // A plate with a wider margin, from its corner.
+    let old = plate([0.0, 0.0, 600.0, 400.0], &holes(v(50.0, 50.0), 8, 5, 60.0));
+    let new = plate([0.0, 0.0, 620.0, 420.0], &holes(v(60.0, 60.0), 8, 5, 60.0));
+    assert_eq!(first(&old, &new), (Placing::ByBasePoint, 0, 40));
+}
+
+/// A block that is only a symbol on a sheet is asked about as a copy is; one nothing shows
+/// comes as the file has it, its base point with it.
+#[test]
+fn symbols_are_asked_about_and_unused_blocks_are_not() {
+    let old = plate([0.0, 0.0, 600.0, 400.0], &[[50.0, 50.0, 4.0]]);
+    let new = plate([-300.0, -300.0, 600.0, 450.0], &[[-250.0, -250.0, 4.0]]);
+    let mut ed = editor(true);
+    let (block, _) = ed.insert_file_block(&old.blocks[0]).unwrap();
+    let plan = |ed: &Editor| {
+        ed.plan_block_replacement(block, &new.blocks[0], None)
+            .unwrap()
+    };
+    let unused = plan(&ed);
+    assert!(unused.choice.is_none());
+    ed.replace_block_from_file(&unused).unwrap();
+    assert_eq!(ed.doc.block(block).unwrap().bounds().min, v(-300.0, -300.0));
+    ed.undo();
+    ed.doc.begin();
+    let sheet = ed.doc.add_sheet(drift_core::Sheet::new("A-101"));
+    let symbol = SheetAnnotation::Symbol {
+        what: drift_core::PaperSymbol::Block { block, scale: 0.1 },
+        at: v(50.0, 50.0),
+        angle: 0.0,
+    };
+    ed.doc.add_sheet_annotation(sheet, symbol).unwrap();
+    ed.commit("Symbol");
+    let shown = plan(&ed);
+    assert_eq!((shown.copies, shown.symbols), (0, 1));
+    assert!(shown.choice.is_some());
 }

@@ -918,7 +918,8 @@ DWG and DXF for AutoCAD 2018 keep the drawing as a drawing:
 - Dimensions are dimensions, on a layer called **ANNOTATIONS**: they look as they do in Drift,
   and measure again as soon as they are edited. Prefix, suffix, text over and under
   the line, replaced text and tolerances go with them, and so do where the text sits, which
-  extension lines are drawn and how long, and the weight of the lines. The drawing's style goes out as a dimension style called **Drift**,
+  extension lines are drawn and how long, and the weight of the lines. The background hidden
+  behind the text doesn't. The drawing's style goes out as a dimension style called **Drift**,
   and each named style that is used as one of its own name. What one dimension has otherwise is
   a setting of its own over its style.
 - A dimension CAD can't hold, such as an angle between parallel lines, goes out as the lines

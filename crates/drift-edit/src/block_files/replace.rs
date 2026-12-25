@@ -47,6 +47,8 @@ pub struct BlockReplacement {
     /// The drawing it was worked out on, as it then was.
     revision: u64,
     pub copies: usize,
+    /// How many symbols on sheets are it.
+    pub symbols: usize,
     /// Nothing says for sure how the two versions lie on each other, as when the base point
     /// was moved and the shape changed: it is for the user to say.
     pub choice: Option<PlacingChoice>,
@@ -346,7 +348,8 @@ fn placed(old: &Block, new: &Block, placing: Option<Placing>) -> (DVec2, Option<
     if here > there || corner && (here == there || same_extents(old, new)) {
         return (DVec2::ZERO, None);
     }
-    let placing = placing.unwrap_or(if corner {
+    // (Nor is a place no more curves speak for than for this one the likelier.)
+    let placing = placing.unwrap_or(if corner || there <= here {
         Placing::ByBasePoint
     } else {
         Placing::ByShape
@@ -516,7 +519,19 @@ impl Editor {
         let patterns = self.bring_patterns(&mut block, &file.patterns);
         block.name.clone_from(&old.name);
         block.profile = old.profile;
-        let (by, choice) = placed(old, &block, placing);
+        let copies: Vec<(InstanceId, u32)> = self
+            .doc
+            .instances()
+            .filter(|(_, i)| i.block == id)
+            .map(|(c, i)| (c, i.set))
+            .collect();
+        let symbols = self.doc.block_symbols(id);
+        // (Where nothing shows it there is nothing to keep in place.)
+        let (by, choice) = if copies.is_empty() && symbols == 0 {
+            (DVec2::ZERO, None)
+        } else {
+            placed(old, &block, placing)
+        };
         // (By shape, curves are looked for where they were: by a base point that may be
         // another, only the same one in the same place is it.)
         let sure = choice.is_none_or(|c| c.placing == Placing::ByShape);
@@ -531,13 +546,6 @@ impl Editor {
         } else {
             AS_DRAWN
         };
-        let copies: Vec<(InstanceId, u32)> = self
-            .doc
-            .instances()
-            .filter(|(_, i)| i.block == id)
-            .map(|(c, i)| (c, i.set))
-            .collect();
-
         let mut lost = Vec::new();
         let sets = self.carry_sets(old, &mut block, &copies, shown, &mut lost);
 
@@ -549,7 +557,8 @@ impl Editor {
             sets,
             revision: self.doc.revision(),
             copies: copies.len(),
-            choice: choice.filter(|_| !copies.is_empty()),
+            symbols,
+            choice,
             lost: Vec::new(),
         };
         if !self.doc.block_refs_in_use().is_empty() {

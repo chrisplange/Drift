@@ -127,21 +127,36 @@ fn drift_text(doc: &Document) -> String {
     drift_io::save(doc, &meta)
 }
 
-/// "3 copies stay where they are".
-fn in_place(copies: usize) -> String {
-    match copies {
-        0 => "It has no copies in the model".into(),
-        1 => "Its copy stays where it is".into(),
-        n => format!("Its {n} copies stay where they are"),
+/// A block's copies and symbols on sheets, in words: "3 copies and 1 symbol on sheets".
+fn shown_as(plan: &BlockReplacement) -> String {
+    let count = |n: usize, one: &str, more: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {more}")),
+    };
+    let copies = count(plan.copies, "copy", "copies");
+    let symbols = count(plan.symbols, "symbol on a sheet", "symbols on sheets");
+    let all: Vec<String> = copies.into_iter().chain(symbols).collect();
+    all.join(" and ")
+}
+
+/// "Its 3 copies stay where they are".
+fn in_place(plan: &BlockReplacement) -> String {
+    match plan.copies + plan.symbols {
+        0 => "It has no copies".into(),
+        1 => format!("Its {} stays where it is", shown_as(plan)),
+        _ => format!("Its {} stay where they are", shown_as(plan)),
     }
 }
 
 /// What to say of the copies of a block whose new version may be drawn somewhere else.
-fn placed_as_is(copies: usize) -> String {
-    match copies {
-        1 => "its copy follows".into(),
-        n => format!("its {n} copies follow"),
-    }
+fn placed_as_is(plan: &BlockReplacement) -> String {
+    let follow = if plan.copies + plan.symbols == 1 {
+        "follows"
+    } else {
+        "follow"
+    };
+    format!("its {} {follow}", shown_as(plan))
 }
 
 /// Ask where a block's new version goes, with how much of it lies on the old one either way.
@@ -281,9 +296,9 @@ impl DriftApp {
             format!(
                 "\u{201c}{name}\u{201d} is now as in {file}: {}",
                 if plan.choice.is_some() {
-                    placed_as_is(plan.copies)
+                    placed_as_is(plan)
                 } else {
-                    in_place(plan.copies)
+                    in_place(plan)
                 }
             )
         } else {
@@ -348,7 +363,7 @@ impl DriftApp {
                         if let Some(choice) = plan.choice {
                             placing_choice(ui, choice, &mut placing);
                         } else {
-                            ui.label(format!("{}.", in_place(plan.copies)));
+                            ui.label(format!("{}.", in_place(plan)));
                         }
                         if plan.lost.is_empty() {
                             ui.label("Nothing is lost.");

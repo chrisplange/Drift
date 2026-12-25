@@ -32,6 +32,9 @@ pub const STYLE: &str = "Drift";
 /// The most places a tolerance is written to.
 const MOST_PLACES: i16 = 8;
 
+/// The line weight of what is as its block is.
+const BY_BLOCK: i16 = -2;
+
 /// What a hairline prints at (mm).
 const HAIRLINE: f64 = 0.13;
 
@@ -630,8 +633,12 @@ fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
         d.dimpost.clear();
     }
     if matches!(dim.what, Measures::Ordinate { .. }) {
-        // (Drift writes none on these.)
+        // Drift draws these one way, whatever the style: the value alone, at the leader's end
+        // and along it, the leader whole and as heavy as any note's.
         d.dimalt = false;
+        (d.dimtad, d.dimtih, d.dimtoh) = (0, false, false);
+        (d.dimse1, d.dimse2, d.dimfxlon) = (false, false, false);
+        (d.dimlwd, d.dimlwe) = (BY_BLOCK, BY_BLOCK);
     }
     let shown = if angle {
         1.0

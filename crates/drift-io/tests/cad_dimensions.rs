@@ -609,7 +609,9 @@ fn an_ordinate_has_no_alternate_units() {
     for doc in both(&d, DxfUnits::MM) {
         let back = dimensions(&doc);
         assert!(own(&back[0]).is_empty());
-        assert_eq!(own(&back[1]), [(170, XDataValue::Integer16(0))]);
+        let int = XDataValue::Integer16;
+        // (DIMTAD: the text is at the leader's end, not over it.)
+        assert_eq!(own(&back[1]), [(77, int(0)), (170, int(0))]);
     }
 }
 
@@ -698,5 +700,59 @@ fn lines_are_as_the_style_has_them() {
             ]
         );
         assert_eq!(own(&back[2]), [(371, int(13)), (372, int(13))]);
+    }
+}
+
+/// An ordinate is drawn one way, whatever the drawing's dimensions are like.
+#[test]
+fn an_ordinate_has_no_lines_of_the_styles() {
+    let style = DraftStyle {
+        extensions: ExtensionLines::None,
+        extension_length: 8.0,
+        line_weight: drift_core::LineWeight(50),
+        text_at: DimTextAt::Horizontal,
+        ..DraftStyle::default()
+    };
+    let dims = vec![Dimension {
+        style,
+        ..dimension(kinds()[6].0)
+    }];
+    for doc in both(&drawing(style, Units::default(), dims), DxfUnits::MM) {
+        let int = XDataValue::Integer16;
+        let own = own(&dimensions(&doc)[0]);
+        let want = [
+            (73, 0),
+            (74, 0),
+            (75, 0),
+            (76, 0),
+            (290, 0),
+            (371, -2),
+            (372, -2),
+        ];
+        assert_eq!(own, want.map(|(code, v)| (code, int(v))));
+    }
+}
+
+/// Fixed extension lines are in the file's units, and the drawing's own variables agree with
+/// the style.
+#[test]
+fn a_file_in_inches_has_its_lines_in_inches() {
+    let units = Units::architectural();
+    let style = DraftStyle {
+        extension_length: 25.4,
+        line_weight: drift_core::LineWeight(50),
+        text_at: DimTextAt::Below,
+        ..DraftStyle::default()
+    };
+    let dims = vec![Dimension {
+        style,
+        ..dimension(kinds()[0].0)
+    }];
+    for doc in both(&drawing(style, units, dims), DxfUnits::of(&units)) {
+        let (s, h) = (doc.dim_styles.get("Drift").unwrap(), &doc.header);
+        assert!(s.dimfxlon && near(s.dimfxl, 1.0), "{}", s.dimfxl);
+        assert!(near(h.dim_fixed_ext_line_length, 1.0));
+        assert_eq!((s.dimtad, h.dim_text_above), (4, 4));
+        assert_eq!((h.dim_line_weight, h.dim_ext_line_weight), (50, 50));
     }
 }

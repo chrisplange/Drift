@@ -237,7 +237,7 @@ follows: each stays where it is, at its angle, scale and layer.
   own.
 - **Dimensions on copies** stay on the curves the new version still has.
 - **The base point** can have been moved since, in the drawing or in the file. If that is all
-  that changed, the copies stay where they are. If the shape changed too and Drift can't tell
+  that changed, the copies, and the block's symbols on sheets, stay where they are. If the shape changed too and Drift can't tell
   for sure where the old version lies in the new one, it asks you to put it **At the file's
   base point** or **On the old shape**, and says how many curves lie on the old ones either
   way.

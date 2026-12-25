@@ -572,6 +572,10 @@ fn an_issued_revision_cant_be_typed_in() {
     let id = give_issue(&mut h, &[a]);
     h.state_mut().drawing.open_issue = Some(id);
     drawing_settings(&mut h);
+    // (It may be below what shows of the settings.)
+    h.get_by_label("Issued").scroll_to_me();
+    h.run();
+    h.run();
     h.get_by_label("Issued").click();
     h.run();
     h.run();
@@ -645,6 +649,10 @@ fn an_issued_revision_cant_be_typed_in() {
     assert_eq!(depth(&h), before);
     // Unticked, it can be typed again.
     drawing_settings(&mut h);
+    // (It may be below what shows of the settings.)
+    h.get_by_label("Issued").scroll_to_me();
+    h.run();
+    h.run();
     h.get_by_label("Issued").click();
     h.run();
     h.run();

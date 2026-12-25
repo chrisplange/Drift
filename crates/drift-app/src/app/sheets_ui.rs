@@ -513,13 +513,13 @@ fn view_row(
 fn view_name_row(ui: &mut egui::Ui, name: &mut String) -> bool {
     let mut typing = false;
     theme::row(ui, "Name", |ui| {
-        typing |= ui
-            .add(
-                egui::TextEdit::singleline(name)
-                    .hint_text("Plan, Detail A…")
-                    .desired_width(ui.available_width()),
-            )
-            .changed();
+        typing |= crate::theme::row_field(
+            ui,
+            egui::TextEdit::singleline(name)
+                .hint_text("Plan, Detail A…")
+                .desired_width(ui.available_width()),
+        )
+        .changed();
     });
     typing
 }
@@ -1424,26 +1424,6 @@ impl DriftApp {
 
     /// Export PNG's look: clean, or by hand and how.
     fn png_style_rows(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if theme::radio(ui, !self.png_by_hand, "Clean").clicked() {
-                self.png_by_hand = false;
-            }
-            for (name, hint, preset) in SketchStyle::PRESETS {
-                let on = self.png_by_hand && self.png_sketch_style.looks_like(&preset);
-                if theme::radio(ui, on, name).on_hover_text(hint).clicked() {
-                    self.png_by_hand = true;
-                    self.png_sketch_style = SketchStyle {
-                        seed: self.png_sketch_style.seed,
-                        ..preset
-                    };
-                }
-            }
-        });
-        if !self.png_by_hand {
-            return;
-        }
-        ui.add_space(6.0);
-        let style = &mut self.png_sketch_style;
         // A row's name, the names all as wide.
         let named = |ui: &mut egui::Ui, name: &str| {
             let left = egui::Layout::left_to_right(egui::Align::Center);
@@ -1453,20 +1433,69 @@ impl DriftApp {
             })
             .inner
         };
+        let preset = SketchStyle::PRESETS
+            .iter()
+            .find(|(_, _, p)| self.png_sketch_style.looks_like(p));
+        let look = match preset {
+            _ if !self.png_by_hand => "Clean",
+            Some((name, ..)) => name,
+            None => "Custom",
+        };
+        ui.horizontal(|ui| {
+            named(ui, "Style");
+            egui::ComboBox::from_id_salt("png_look")
+                .icon(theme::combo_icon)
+                .selected_text(look)
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(!self.png_by_hand, "Clean").clicked() {
+                        self.png_by_hand = false;
+                    }
+                    for (name, hint, preset) in SketchStyle::PRESETS {
+                        let on = look == name;
+                        if ui.selectable_label(on, name).on_hover_text(hint).clicked() {
+                            self.png_by_hand = true;
+                            self.png_sketch_style = SketchStyle {
+                                seed: self.png_sketch_style.seed,
+                                ..preset
+                            };
+                        }
+                    }
+                });
+        });
+        if !self.png_by_hand {
+            return;
+        }
+        ui.add_space(6.0);
+        let style = &mut self.png_sketch_style;
         ui.horizontal(|ui| {
             named(ui, "Lines");
-            theme::radio_value(ui, &mut style.medium, Medium::Felt, "Felt pen");
-            theme::radio_value(ui, &mut style.medium, Medium::Pencil, "Pencil");
+            ui.allocate_ui(egui::vec2(160.0, 24.0), |ui| {
+                ui.set_width(160.0);
+                let media = [(Medium::Felt, "Felt pen"), (Medium::Pencil, "Pencil")];
+                if let Some(to) = theme::segmented(ui, style.medium, &media) {
+                    style.medium = to;
+                }
+            });
         });
         ui.horizontal(|ui| {
             named(ui, "Tone").on_hover_text("How filled areas are shaded");
-            theme::radio_value(ui, &mut style.tone, Tone::Wash, "Colored pencil");
-            theme::radio_value(ui, &mut style.tone, Tone::Marker, "Marker");
-        });
-        ui.horizontal(|ui| {
-            named(ui, "");
-            theme::radio_value(ui, &mut style.tone, Tone::Lines, "Fine lines");
-            theme::radio_value(ui, &mut style.tone, Tone::Water, "Watercolor");
+            let tones = [
+                (Tone::Wash, "Colored pencil"),
+                (Tone::Marker, "Marker"),
+                (Tone::Lines, "Fine lines"),
+                (Tone::Water, "Watercolor"),
+            ];
+            let shown = tones.iter().find(|(t, _)| *t == style.tone);
+            egui::ComboBox::from_id_salt("png_tone")
+                .icon(theme::combo_icon)
+                .selected_text(shown.map_or("", |(_, name)| name))
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for (tone, name) in tones {
+                        ui.selectable_value(&mut style.tone, tone, name);
+                    }
+                });
         });
         let mut loose = style.looseness * 100.0;
         let row =
@@ -5123,7 +5152,7 @@ impl DriftApp {
     /// A scale menu: the one scale list, the drawing's units' scales first, and a typed
     /// custom scale.
     pub(crate) fn scale_menu(&self, ui: &mut egui::Ui, id: &str, scale: &mut f64) {
-        crate::app::scale_menu::scale_menu(ui, id, scale, self.imperial(), 110.0);
+        crate::app::scale_menu::scale_menu(ui, id, scale, self.imperial(), ui.available_width());
     }
 
     /// The picked view's settings in the Inspector, on a sheet: the view's own (shared by every
@@ -5411,7 +5440,7 @@ impl DriftApp {
             let field = egui::TextEdit::singleline(&mut text)
                 .char_limit(drift_core::sheets::VIEW_NUMBER_LENGTH)
                 .desired_width(60.0);
-            response = Some(ui.add(field).on_hover_text(
+            response = Some(theme::row_field(ui, field).on_hover_text(
                 "Its number on this sheet: in its title, and in the section and elevation \
                  marks that point at it. It stays when views are added, removed or put in \
                  another order",

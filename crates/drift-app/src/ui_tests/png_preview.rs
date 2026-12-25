@@ -166,6 +166,8 @@ fn the_png_preview_zooms_to_the_pictures_own_pixels_and_moves() {
     assert_eq!(looked_at(&h), None, "all of it, to start with");
 
     // 100%: drawn as fine as the exported picture, a pixel to a pixel.
+    h.get_by_value("Clean").click();
+    h.run();
     h.get_by_label("Prairie").click();
     h.run();
     h.get_by_label("100%").click();
@@ -191,9 +193,9 @@ fn the_png_preview_zooms_to_the_pictures_own_pixels_and_moves() {
     assert!(by.distance(DVec2::new(60.0, -30.0)) < 0.5, "{by}");
 
     // Other choices keep the place, and the part follows them.
-    // (The look, not the tone of the same name under it.)
-    let look = h.get_all_by_label("Watercolor").next().expect("the look");
-    look.click();
+    h.get_by_value("Prairie").click();
+    h.run();
+    h.get_by_label("Watercolor").click();
     settle(&mut h);
     assert_eq!(looked_at(&h), Some((now, scale, Some(own))));
     save_png("drift_ui_export_png_zoomed_water.png", &mut h);

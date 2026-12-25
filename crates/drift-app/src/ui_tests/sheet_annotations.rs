@@ -269,7 +269,7 @@ fn the_note_tool_works_on_a_sheet_and_its_text_is_typed_and_restyled() {
     assert!(!h.state().typing_sheet_note());
     assert_eq!(text_now(&h), "SEE DETAIL 3");
     // The Inspector's Bold does the same as Ctrl+B.
-    h.get_by_label("Bold").click();
+    h.get_by_label("B").click();
     h.run();
     assert_eq!(style_now(&h), (false, true));
     assert_eq!(depth(&h), before + 3);

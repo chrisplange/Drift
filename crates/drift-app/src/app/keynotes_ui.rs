@@ -108,6 +108,8 @@ pub(crate) struct KeynotesWindow {
     focused: bool,
     /// The field being typed in was there to be typed in this frame.
     seen: bool,
+    /// What was typed was refused this frame.
+    refused: bool,
     /// The row to bring into sight: its key was changed, which put it elsewhere.
     show: Option<KeynoteId>,
 }
@@ -306,6 +308,7 @@ impl DriftApp {
         w.listed.refresh(&self.drawing.editor.doc);
         w.focused = false;
         w.seen = false;
+        w.refused = false;
         let (mut open, mut close) = (true, false);
         let popup_open = egui::Popup::is_any_open(ctx);
         theme::dialog(ctx, "Keynotes")
@@ -364,7 +367,16 @@ impl DriftApp {
             && let Some(mut now) = self.drawing.editor.doc.keynote(id).cloned()
         {
             *field.of(&mut now) = typed;
-            self.apply_keynote(&mut w, id, &now);
+            self.apply_keynote(&mut w, id, &now, false);
+        }
+        // (The window that would say why it was refused is gone.)
+        if (close || !open) && w.refused {
+            let said = w.said.take().map(|(said, _)| said).unwrap_or_default();
+            self.set_status(
+                format!("Keynote not changed: {said}"),
+                true,
+                ctx.input(|i| i.time),
+            );
         }
         // (Esc in a field only leaves it.)
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -481,7 +493,10 @@ impl DriftApp {
             }
         });
         if let Some((id, now)) = change {
-            self.apply_keynote(w, id, &now);
+            // (Clicked away from, the list stays as it is under the pointer.)
+            let keys = [egui::Key::Enter, egui::Key::Tab];
+            let follow = ui.input(|i| keys.iter().any(|k| i.key_pressed(*k)));
+            self.apply_keynote(w, id, &now, follow);
         }
         if let Some((id, n)) = delete {
             let key = self.drawing.editor.doc.keynote(id).map(|k| k.key.clone());
@@ -496,14 +511,22 @@ impl DriftApp {
         }
     }
 
-    /// Change keynote `id` as typed in the window, or say why not.
-    fn apply_keynote(&mut self, w: &mut KeynotesWindow, id: KeynoteId, now: &Keynote) {
+    /// Change keynote `id` as typed in the window, or say why not. `follow`: bring its row into
+    /// sight if that is elsewhere now.
+    fn apply_keynote(
+        &mut self,
+        w: &mut KeynotesWindow,
+        id: KeynoteId,
+        now: &Keynote,
+        follow: bool,
+    ) {
         let was = self.drawing.editor.doc.keynote(id).map(|k| k.key.clone());
         let done = self.drawing.editor.change_keynote(id, now);
         // (With another key it may be elsewhere in the list.)
-        if done.is_ok() && was.as_deref() != Some(now.key.trim()) {
+        if follow && done.is_ok() && was.as_deref() != Some(now.key.trim()) {
             w.show = Some(id);
         }
+        w.refused = done.is_err();
         w.said = done.err().map(|e| (e.to_string(), true));
     }
 

@@ -387,6 +387,49 @@ fn what_is_typed_in_the_window_is_kept_or_given_up() {
     assert_eq!(list(&h).len(), count + 2);
 }
 
+/// A key changed by clicking in another row: that row stays under the pointer, and is typed in. One
+/// that is refused as the window closes says so.
+#[test]
+fn a_changed_key_leaves_the_field_clicked_next_alone() {
+    let Some((mut h, _)) = on_sheet(|p| {
+        for n in 1..=60 {
+            add(p, &format!("A{n}"), "Text", "");
+        }
+    }) else {
+        return;
+    };
+    h.state_mut().open_keynotes();
+    h.run();
+    h.run();
+    let type_over = |h: &mut Harness<'_, DriftApp>, field: &str, text: &str| {
+        let at = h.get_by_label(field).rect().center();
+        click(h, at);
+        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+        h.run();
+        h.event(Event::Text(text.into()));
+        h.run();
+    };
+    type_over(&mut h, "Key of A2", "Z9");
+    type_over(&mut h, "Text of A4", "Typed");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    let all = list(&h);
+    assert_eq!(all.last().unwrap(), "Z9|Text|");
+    assert!(all.contains(&"A4|Typed|".to_owned()), "{all:?}");
+    type_over(&mut h, "Key of A1", "A3");
+    let x = h
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Close window")
+        .rect()
+        .center();
+    click(&mut h, x);
+    h.run();
+    assert!(!h.state().keynotes_open());
+    assert!(list(&h).contains(&"A1|Text|".to_owned()));
+    let said = h.state().status.as_ref().expect("it is said");
+    assert_eq!(said.text, "Keynote not changed: A3 is in the list already");
+}
+
 /// The one in hand undone: the next click doesn't make an ordinary note.
 #[test]
 fn a_keynote_in_hand_that_goes_is_put_down() {

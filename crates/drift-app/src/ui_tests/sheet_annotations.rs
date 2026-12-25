@@ -2064,7 +2064,7 @@ fn sheet_dim_layout(
         &map,
     );
     match &layouts.iter().find(|l| l.id == id).expect("laid out").shape {
-        crate::sheet_notes::SheetShape::Dimension(d) => d.clone(),
+        crate::sheet_notes::SheetShape::Dimension(d) => (**d).clone(),
         _ => panic!("a dimension"),
     }
 }

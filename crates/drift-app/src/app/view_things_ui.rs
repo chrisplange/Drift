@@ -338,7 +338,7 @@ impl DriftApp {
                 !(fills || o.clear && !o.is_round())
             });
             let seen = Seen {
-                round: v.is_round().then(|| (v.frame.at, v.frame.size.x * 0.5)),
+                round: v.is_round().then_some((v.frame.at, v.frame.size.x * 0.5)),
                 under: over.map(|o| o.frame.bounds()).collect(),
             };
             let painter = painter.with_clip_rect(view_clip(painter, &paper, v));

@@ -807,6 +807,7 @@ impl Document {
         if self.journal.is_some() && !std::mem::take(&mut self.restored) {
             self.figure_new_curves();
             self.settle_tags();
+            self.settle_ports();
         }
         self.restored = false;
         self.unfigured_pieces.clear();

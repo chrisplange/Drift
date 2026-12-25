@@ -225,6 +225,7 @@ fn every_kind_of_sheet_annotation_round_trips() {
     paper.leader.end = LeaderEnd::None;
     paper.leader.shoulder_len = 5.0;
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "SEE DETAIL 3 \"A\"".into(),
         at: V(200.0, 250.0),
         leaders: vec![bent, curved, model_point, paper],
@@ -1200,6 +1201,7 @@ fn every_head_frame_and_attachment_round_trips() {
             })
             .unwrap();
         d.add(SheetAnnotation::Note {
+            reads: None,
             text: "S".into(),
             at: V(50.0, 50.0),
             leaders: leaders
@@ -1266,6 +1268,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     let model = save(&d.doc, &Metadata::default());
     let mut d = drawing();
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1297,6 +1300,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     }
     // And one can't be put on a sheet.
     let bad = SheetAnnotation::Note {
+        reads: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1343,6 +1347,7 @@ fn tied() -> (Drawing, String) {
         Some(V(0.0, -8.0)),
     ));
     d.add(SheetAnnotation::Note {
+        reads: None,
         text: "WALL".into(),
         at: V(60.0, 260.0),
         leaders: vec![
@@ -1957,6 +1962,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             frame,
             height,
         } => SheetAnnotation::Note {
+            reads: None,
             text: text.clone(),
             at: *at,
             leaders: leaders
@@ -2456,6 +2462,7 @@ fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
     on.set_look(followed);
     let on = doc.add_sheet_annotation(sheet, on).unwrap();
     let mut text = SheetAnnotation::Note {
+        reads: None,
         text: "Oak".into(),
         at: V(50.0, 50.0),
         leaders: Vec::new(),

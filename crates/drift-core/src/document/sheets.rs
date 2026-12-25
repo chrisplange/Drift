@@ -33,9 +33,15 @@ impl Document {
         let mut renamed = BTreeMap::new();
         for (was, mut a) in annotations {
             match &mut a {
-                SheetAnnotation::Note { leaders, .. } => {
+                SheetAnnotation::Note { leaders, reads, .. } => {
                     for l in leaders {
                         l.port = l.port.map(|p| ports[&p]);
+                    }
+                    // (A placement on another sheet is the same one.)
+                    if let Some(port) = reads.as_mut().and_then(|r| r.port.as_mut())
+                        && let Some(new) = ports.get(port)
+                    {
+                        *port = *new;
                     }
                 }
                 SheetAnnotation::Dimension { port, .. }
@@ -112,7 +118,16 @@ impl Document {
             p.framing = p.framing.filter(crate::Framing::holds);
         }
         let hosts = self.keep_on_hosts(sheet);
-        sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions || hosts
+        // (A note that reads a view that's gone reads its leader's again.)
+        let mut read = false;
+        for a in sheet.annotations.values_mut() {
+            if let SheetAnnotation::Note { reads, .. } = a
+                && reads.is_some_and(|r| !self.views.contains_key(&r.view))
+            {
+                (*reads, read) = (None, true);
+            }
+        }
+        sheet.settle_annotations(&|tie| self.tie_holds(tie)) || revisions || hosts || read
     }
 
     /// The leaders of `sheet` whose geometry is gone while the opening or wall it was part of
@@ -927,9 +942,14 @@ impl Document {
             went.insert(old, *new);
             let mut sheet = before[&old].clone();
             if ids.contains(&old) {
-                sheet.set_group = group.to_owned();
+                sheet.set_group = group.trim().to_owned();
             }
-            self.set_sheet(*new, sheet);
+            // (Written as it is, not as a change of the sheet that was here: a viewport of an
+            // older Drift, with no id, would be taken for that one's and given its id.)
+            if self.sheets.get(new) != Some(&sheet) {
+                self.touch_key(Key::Sheet(*new));
+                self.sheets.insert(*new, sheet);
+            }
         }
         went
     }
@@ -1000,6 +1020,16 @@ impl Document {
             sheet.viewports.retain(|p| p.view != id);
             self.set_sheet(s, sheet);
         }
+        let reading: Vec<SheetId> = self
+            .sheets
+            .iter()
+            .filter(|(_, s)| notes_read(s).any(|r| r.view == id))
+            .map(|(s, _)| *s)
+            .collect();
+        for s in reading {
+            // (Settled, its notes let go of it.)
+            self.set_sheet(s, self.sheets[&s].clone());
+        }
         // Its details stay, without their callouts.
         let details: Vec<ViewId> = self.details_of(id).map(|(d, _)| d).collect();
         for d in details {
@@ -1045,25 +1075,53 @@ impl Document {
     }
 
     /// The outlines drawn on `placed`, a view on `sheet`: those of its details that are on a
-    /// sheet, and whose outline meets its crop there.
+    /// sheet, whose outline meets its crop there, and that are drawn at its scale.
     pub fn detail_callouts(&self, sheet: &Sheet, placed: &PlacedView) -> Vec<crate::DetailCallout> {
         let crop = placed.crop();
         self.details_of(placed.id)
             .filter_map(|(view, v)| {
                 let d = v.detail.as_ref()?;
-                let showing = self.sheets_showing(view);
-                let first = self.sheet(*showing.first()?)?;
-                if !outline_meets(v, d.shape, crop) {
+                let first = self.placement_read(view, None)?;
+                if !d.set.drawn_at(placed.scale) || !outline_meets(v, d.shape, crop) {
                     return None;
                 }
                 let half = v.size * 0.5;
-                let here = sheet.viewports.iter().any(|p| p.view == view);
-                let number = first.fields.number.trim();
-                let text = match (here, number) {
-                    (true, _) => d.label.clone(),
-                    (false, "") => format!("{} ({})", d.label, first.name.trim()),
-                    (false, n) => format!("{} (SHEET {n})", d.label),
+                // The placement it reads: the one it names, else this sheet's, else the first.
+                // (`sheet` is as it is drawn, which can be ahead of the drawing's.)
+                let on_this = |port: Option<PortId>| {
+                    let is =
+                        |p: &crate::Viewport| p.view == view && (port.is_none() || p.id == port);
+                    sheet.viewports.iter().position(is)
                 };
+                let there = d.set.port.and_then(|p| self.port_place(view, p));
+                let named = d
+                    .set
+                    .port
+                    .filter(|p| there.is_some() || on_this(Some(*p)).is_some());
+                let here = on_this(named);
+                let (on, index) = match here {
+                    Some(k) => (sheet, k),
+                    None => {
+                        let (s, k) = there.unwrap_or(first);
+                        (self.sheet(s)?, k)
+                    }
+                };
+                let number = on.fields.number.trim();
+                let mut text = match (here, number) {
+                    (Some(_), _) => d.label.clone(),
+                    (None, "") => format!("{} ({})", d.label, on.name.trim()),
+                    (None, n) => format!("{} (SHEET {n})", d.label),
+                };
+                let note = d.set.note.trim();
+                if !note.is_empty() {
+                    text = format!("{text} {note}");
+                }
+                let bubble = d.bubble.map(|leader| crate::CalloutBubble {
+                    leader,
+                    number: on.view_number(index).unwrap_or_default(),
+                    sheet: number_or_dash(on),
+                    note: note.to_owned(),
+                });
                 Some(crate::DetailCallout {
                     view,
                     center: v.center,
@@ -1071,6 +1129,7 @@ impl Document {
                     shape: d.shape,
                     angle: d.angle,
                     text,
+                    bubble,
                 })
             })
             .collect()
@@ -1106,13 +1165,127 @@ impl Document {
     /// showing it (see [`Sheet::view_numbers`]) and that sheet's number. `None` while
     /// the view is on no sheet.
     pub fn view_reference(&self, id: ViewId) -> Option<(String, String)> {
-        let sheet = &self.sheets[self.sheets_showing(id).first()?];
-        let n = sheet.view_number(sheet.viewports.iter().position(|p| p.view == id)?)?;
-        let number = match sheet.fields.number.trim() {
-            "" => "–".to_owned(),
-            s => s.to_owned(),
+        self.view_reference_at(id, None)
+    }
+
+    /// [`Self::view_reference`], for a mark that names placement `port` of the view.
+    pub fn view_reference_at(&self, id: ViewId, port: Option<PortId>) -> Option<(String, String)> {
+        let (sheet, index) = self.placement_read(id, port)?;
+        let sheet = &self.sheets[&sheet];
+        Some((sheet.view_number(index)?, number_or_dash(sheet)))
+    }
+
+    /// Every placement of view `id` (a sheet, and the index of its viewport), in order.
+    pub fn placements(&self, id: ViewId) -> impl Iterator<Item = (SheetId, usize)> + '_ {
+        self.sheets.iter().flat_map(move |(sheet, s)| {
+            let ports = s.viewports.iter().enumerate();
+            ports
+                .filter(move |(_, p)| p.view == id)
+                .map(|(k, _)| (*sheet, k))
+        })
+    }
+
+    /// The placement of view `id` that something naming `port` reads: that one, while it is
+    /// there and shows the view, or else the first.
+    pub fn placement_read(&self, id: ViewId, port: Option<PortId>) -> Option<(SheetId, usize)> {
+        port.and_then(|p| self.port_place(id, p))
+            .or_else(|| self.placements(id).next())
+    }
+
+    /// Where viewport `port` is, while it shows view `id`.
+    fn port_place(&self, id: ViewId, port: PortId) -> Option<(SheetId, usize)> {
+        let mut all = self.placements(id);
+        all.find(|(s, k)| self.sheets[s].viewports[*k].id == Some(port))
+    }
+
+    /// Whether dimension or annotation `r` is one for `view`, seen at 1 : `scale`: not drawn
+    /// in other views only, and no mark that is left out at that scale.
+    pub fn mark_in_view(&self, r: crate::AnnotationRef, view: ViewId, scale: f64) -> bool {
+        let set = match r {
+            crate::AnnotationRef::Annotation(id) => self.annotations.get(&id).and_then(|a| a.set()),
+            crate::AnnotationRef::Dimension(_) => None,
         };
-        Some((n, number))
+        set.is_none_or(|s| s.drawn_at(scale)) && self.in_view(r, view)
+    }
+
+    /// What names placement `from` of a view names `to`, the same view's, instead (it moved
+    /// to another sheet).
+    pub fn repoint(&mut self, from: PortId, to: PortId) {
+        let changed = self.with_ports_as(&|_, port| Some(if port == from { to } else { port }));
+        self.set_ports(changed);
+    }
+
+    /// What names a placement that isn't there, or that shows another view, names none.
+    pub fn settle_ports(&mut self) {
+        self.set_ports(self.loose_ports());
+    }
+
+    /// What names a placement that isn't there, or that shows another view, without it.
+    pub fn loose_ports(&self) -> PortNamers {
+        self.with_ports_as(&|view, port| self.port_place(view?, port).map(|_| port))
+    }
+
+    /// All that names a placement of a view, naming what `now` says of the view and it
+    /// instead: what that changes.
+    fn with_ports_as(&self, now: &dyn Fn(Option<ViewId>, PortId) -> Option<PortId>) -> PortNamers {
+        let change = |view: Option<ViewId>, port: &mut Option<PortId>| {
+            let was = *port;
+            *port = was.and_then(|p| now(view, p));
+            *port != was
+        };
+        let mut out = PortNamers::default();
+        for (id, a) in &self.annotations {
+            // (Looked at before it is copied: this runs at every step.)
+            if a.set().is_some() && a.links().iter().any(|(_, port)| port.is_some()) {
+                let mut a = a.clone();
+                let mut changed = false;
+                for (view, port) in a.links_mut() {
+                    changed |= change(*view, port);
+                }
+                if changed {
+                    out.marks.push((*id, a));
+                }
+            }
+        }
+        for (id, v) in &self.views {
+            if v.detail.as_ref().is_some_and(|d| d.set.port.is_some()) {
+                let mut v = v.clone();
+                if let Some(d) = &mut v.detail
+                    && change(Some(*id), &mut d.set.port)
+                {
+                    out.views.push((*id, v));
+                }
+            }
+        }
+        for (id, s) in &self.sheets {
+            if notes_read(s).any(|r| r.port.is_some()) {
+                let mut s = s.clone();
+                let mut changed = false;
+                for a in s.annotations.values_mut() {
+                    if let SheetAnnotation::Note { reads: Some(r), .. } = a {
+                        changed |= change(Some(r.view), &mut r.port);
+                    }
+                }
+                if changed {
+                    out.sheets.push((*id, s));
+                }
+            }
+        }
+        out
+    }
+
+    fn set_ports(&mut self, now: PortNamers) {
+        for (id, a) in now.marks {
+            self.touch_key(Key::Annotation(id));
+            self.annotations.insert(id, a);
+        }
+        for (id, v) in now.views {
+            self.touch_key(Key::View(id));
+            self.views.insert(id, v);
+        }
+        for (id, s) in now.sheets {
+            self.set_sheet(id, s);
+        }
     }
 
     /// The view `port` shows, as it shows it: in its own crop and scale if it has them.
@@ -1139,7 +1312,7 @@ impl Document {
             .filter_map(|(p, number)| {
                 let placed = PlacedView::new(p.view, self.views.get(&p.view)?, p);
                 let referenced_on = if p.title && p.caption.references {
-                    self.view_referenced_on(p.view)
+                    self.referenced_on(p.view, Some(p))
                 } else {
                     Vec::new()
                 };
@@ -1155,7 +1328,22 @@ impl Document {
     /// The sheets, by their numbers (or names, without one), that show something referring to
     /// view `id`: a section or elevation mark that points at it, or the view it is a detail of.
     pub fn view_referenced_on(&self, id: ViewId) -> Vec<String> {
-        let marks = self.marks_of_view(id);
+        self.referenced_on(id, None)
+    }
+
+    /// [`Self::view_referenced_on`], for the view as it is placed at `at`: not by what names
+    /// another placement of it.
+    fn referenced_on(&self, id: ViewId, at: Option<&crate::Viewport>) -> Vec<String> {
+        let reads = |port: Option<PortId>| match (at, port) {
+            (Some(at), Some(port)) => at.id == Some(port) || self.port_place(id, port).is_none(),
+            _ => true,
+        };
+        let mut marks = self.marks_of_view(id);
+        marks.retain(|m| {
+            let links = self.annotations.get(m).map(|a| a.links());
+            let mut links = links.unwrap_or_default().into_iter();
+            links.any(|(view, port)| view == Some(id) && reads(port))
+        });
         let detail = self
             .views
             .get(&id)
@@ -1185,14 +1373,18 @@ impl Document {
                 let r = crate::AnnotationRef::Annotation(*mark);
                 view.notes
                     && self.shown(r).sheets
-                    && self.in_view(r, p.view)
+                    && self.mark_in_view(r, p.view, view.scale)
                     && self.annotations.get(mark).is_some_and(|a| match a {
                         crate::Annotation::Elevation { at, .. } => shown_at(*at, *at),
                         a => a.cutting_line().windows(2).any(|w| shown_at(w[0], w[1])),
                     })
             };
-            let called_out = detail
-                .is_some_and(|(v, d)| d.parent == Some(p.view) && outline_meets(v, d.shape, crop));
+            let called_out = detail.is_some_and(|(v, d)| {
+                d.parent == Some(p.view)
+                    && reads(d.set.port)
+                    && d.set.drawn_at(view.scale)
+                    && outline_meets(v, d.shape, crop)
+            });
             called_out || marks.iter().any(seen)
         };
         let mut on: Vec<String> = Vec::new();
@@ -1374,6 +1566,31 @@ impl Document {
         }
         self.set_view(view_id, view);
         self.set_sheet(id, sheet);
+    }
+}
+
+/// What names a placement of a view: marks, details by their callouts, and sheets by their
+/// notes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PortNamers {
+    pub marks: Vec<(AnnotationId, crate::Annotation)>,
+    pub views: Vec<(ViewId, View)>,
+    pub sheets: Vec<(SheetId, Sheet)>,
+}
+
+/// The views `sheet`'s notes read.
+fn notes_read(sheet: &Sheet) -> impl Iterator<Item = crate::ViewRef> + '_ {
+    sheet.annotations.values().filter_map(|a| match a {
+        SheetAnnotation::Note { reads, .. } => *reads,
+        _ => None,
+    })
+}
+
+/// A sheet's number as a mark reads it: a dash for one without.
+fn number_or_dash(sheet: &Sheet) -> String {
+    match sheet.fields.number.trim() {
+        "" => "–".to_owned(),
+        s => s.to_owned(),
     }
 }
 

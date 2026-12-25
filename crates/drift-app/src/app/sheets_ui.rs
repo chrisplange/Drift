@@ -3412,10 +3412,10 @@ impl DriftApp {
         let written = self.typed_sheet_note(id).filter(|n| {
             matches!(
                 sheet.annotations.get(n),
-                Some(drift_core::SheetAnnotation::Note { text, leaders, .. })
+                Some(drift_core::SheetAnnotation::Note { text, leaders, reads, .. })
                     if crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, sheet, id)
                         .with_areas(areas.clone())
-                        .fill(text, leaders)
+                        .fill(text, leaders, *reads)
                         != text.as_str()
             )
         });

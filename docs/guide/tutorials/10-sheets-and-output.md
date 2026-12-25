@@ -520,9 +520,13 @@ over after the field). You can also type one yourself, in the Inspector or on th
   `{project_number}`, `{client}`, `{address}`, `{rev}`, `{rev_date}`, `{rev_description}`, `{scale}`, `{sheet}` (this sheet's
   place, as `2 / 5`), `{sheet_no}`, `{sheets}`, `{size}` and `{paper}`.
   `{client|TBC}` reads `TBC` while the client is empty.
-- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`
-  and `{view_number}`, from the view its first such leader points into. In a note with
-  no leader into a view they stay as written, or read their stand-in (`{view|-}`).
+- A note with a leader into a view also has `{view}` (the view's name), `{view_scale}`,
+  `{view_number}` and `{view_sheet}` (the number of the sheet it is on), from the view its
+  first such leader points into. In a note with no leader into a view they stay as written,
+  or read their stand-in (`{view|-}`).
+- To refer to a view anywhere in the set, choose it under **View** in the note's Inspector:
+  `SEE {view_number}/{view_sheet}` then reads `SEE 3/A-501`, and follows the view when it is
+  moved or renumbered. If the view is placed more than once, choose which under **Reads**.
 - The note keeps the field as you wrote it. While you type in a note on the sheet it shows
   what you wrote, braces and all, and what the fields read when you finish.
 - A note whose fields all read empty (`{client}` alone, before there is a client) is
@@ -553,6 +557,17 @@ When what one is tied to goes, it goes the way the model's own do, in the same u
 Undo brings the geometry or view back with everything that was tied to it.
 
 Center marks, callouts, ordinates and section and elevation marks are drawn in the model.
+
+### Detail callouts
+
+Pick a detail view to change its callout, the outline on the view it is of:
+
+- **Bubble** shows the detail's number over its sheet in a ring, instead of its letter. Drag the
+  ring where you want it, or type how long its **Leader** is. A new detail follows the last one
+  you drew: a bubble if that has one, a letter if not.
+- **Beside it** is a short label, such as `SIM`.
+- **Hide → Below a scale** leaves the callout off views at a smaller scale.
+- **Reads** chooses which placement it refers to, when the detail is placed more than once.
 
 ### View templates
 

@@ -217,6 +217,7 @@ fn jogged_and_many_ways() -> Document {
     };
     let views = ["North", "East"].map(|n| doc.add_view(View::new(n, crop, 10.0)));
     doc.add_annotation(Annotation::Section {
+        set: Default::default(),
         a: V(0.0, 0.0),
         b: V(100.0, 25.5),
         via: vec![V(50.0, 0.0), V(50.0, 25.5)],
@@ -227,12 +228,14 @@ fn jogged_and_many_ways() -> Document {
     })
     .unwrap();
     let arm = |angle, label: &str, sheet: &str, view| Arm {
+        port: None,
         angle,
         label: label.into(),
         sheet: sheet.into(),
         view,
     };
     doc.add_annotation(Annotation::Elevation {
+        set: Default::default(),
         at: V(10.0, 10.0),
         angle: 90.0,
         label: "1".into(),
@@ -290,6 +293,7 @@ fn a_link_to_no_view_is_let_go_and_too_many_ways_are_refused() {
 fn an_older_mark_is_straight_and_looks_one_way() {
     let mut doc = Document::new();
     doc.add_annotation(Annotation::Section {
+        set: Default::default(),
         a: V(0.0, 0.0),
         b: V(100.0, 0.0),
         via: Vec::new(),
@@ -300,6 +304,7 @@ fn an_older_mark_is_straight_and_looks_one_way() {
     })
     .unwrap();
     doc.add_annotation(Annotation::Elevation {
+        set: Default::default(),
         at: V(10.0, 10.0),
         angle: 90.0,
         label: "1".into(),
@@ -321,4 +326,135 @@ fn an_older_mark_is_straight_and_looks_one_way() {
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(back, doc);
     assert_eq!(save(&back, &Metadata::default()), text);
+}
+
+/// A plan and its detail on one sheet, the detail twice; a section, a way of an elevation, the
+/// callout and a note that all name the second.
+fn naming() -> (Document, drift_core::PortId) {
+    use drift_core::{Detail, MarkSet, Sheet, SheetAnnotation, ViewRef, Viewport};
+    let mut doc = Document::new();
+    let crop = Bounds {
+        min: V(0.0, 0.0),
+        max: V(1000.0, 1000.0),
+    };
+    let plan = doc.add_view(View::new("Plan", crop, 10.0));
+    let mut view = View::new("Detail A", crop, 5.0);
+    view.detail = Some(Detail::new(plan, "A"));
+    let detail = doc.add_view(view);
+    let mut sheet = Sheet::new("A-101");
+    for (v, x) in [(plan, 60.0), (detail, 160.0), (detail, 260.0)] {
+        sheet.viewports.push(Viewport::new(v, V(x, 100.0)));
+    }
+    let sheet = doc.add_sheet(sheet);
+    let port = doc.tie_viewport(sheet, 2).unwrap();
+    let set = MarkSet {
+        port: Some(port),
+        coarsest: Some(50.0),
+        note: "SIM".into(),
+    };
+    let mut view = doc.view(detail).unwrap().clone();
+    let d = view.detail.as_mut().unwrap();
+    (d.bubble, d.set) = (Some(12.5), set.clone());
+    doc.set_view(detail, view);
+    doc.add_annotation(Annotation::Section {
+        a: V(0.0, 0.0),
+        b: V(100.0, 0.0),
+        via: Vec::new(),
+        label: "A".into(),
+        sheet: String::new(),
+        flip: false,
+        view: Some(detail),
+        set,
+    })
+    .unwrap();
+    doc.add_annotation(Annotation::Elevation {
+        at: V(10.0, 10.0),
+        angle: 90.0,
+        label: "1".into(),
+        sheet: String::new(),
+        view: None,
+        more: vec![Arm {
+            angle: 0.0,
+            label: "2".into(),
+            sheet: String::new(),
+            view: Some(detail),
+            port: Some(port),
+        }],
+        set: MarkSet {
+            note: "TYP".into(),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let mut note = SheetAnnotation::note("{view_sheet}", V(30.0, 30.0));
+    if let SheetAnnotation::Note { reads, .. } = &mut note {
+        *reads = Some(ViewRef {
+            view: detail,
+            port: Some(port),
+        });
+    }
+    doc.add_sheet_annotation(sheet, note).unwrap();
+    (doc, port)
+}
+
+#[test]
+fn marks_that_say_more_round_trip() {
+    let (doc, port) = naming();
+    let text = save(&doc, &Metadata::default());
+    let all = format!(r#""port":"{port}","coarsest":50.0,"note":"SIM""#);
+    assert_eq!(text.matches(&all).count(), 2, "{text}");
+    assert!(text.contains(r#""bubble":12.5"#) && text.contains(r#""note":"TYP""#));
+    let (back, meta, notes) = load_with_notes(&text).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    assert_eq!(back, doc);
+    assert_eq!(save(&back, &meta), text);
+    // What can't be isn't read.
+    for (from, to) in [
+        (r#""bubble":12.5"#, r#""bubble":-1.0"#),
+        (r#""bubble":12.5"#, r#""bubble":501.0"#),
+    ] {
+        assert!(load(&changed(&text, from, to)).is_err(), "{to}");
+    }
+    for to in ["0.0", "-5.0", "1e99"] {
+        let bad = text.replace(r#""coarsest":50.0"#, &format!(r#""coarsest":{to}"#));
+        assert!(load(&bad).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn a_mark_naming_a_placement_that_is_gone_reads_the_first() {
+    let (doc, port) = naming();
+    let text = save(&doc, &Metadata::default());
+    let named = format!(r#""port":"{port}""#);
+    assert_eq!(text.matches(&named).count(), 4);
+    let mut other = doc.clone();
+    let on = other.sheets().next().unwrap().0;
+    let shown = other.tie_viewport(on, 0).unwrap();
+    let other = save(&other, &Metadata::default());
+    for text in [
+        // One that isn't there, and one that shows the plan.
+        text.replace(&named, r#""port":"r999""#),
+        other.replace(&named, &format!(r#""port":"{shown}""#)),
+    ] {
+        let (back, meta, notes) = load_with_notes(&text).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!meta.carried.any(), "nothing of a newer Drift's");
+        assert_eq!(back.loose_ports(), Default::default());
+        let again = save(&back, &meta);
+        assert!(!again.contains("\"port\""), "{again}");
+        // The rest is kept, and it reads the first.
+        assert_eq!(again.matches(r#""note":"SIM""#).count(), 2);
+        let mark = back.annotations().next().unwrap().1;
+        let (view, port) = mark.links()[0];
+        let read = back.view_reference_at(view.unwrap(), port).unwrap();
+        assert_eq!(read.0, "2");
+    }
+    // The view gone, a mark points at nothing and a note reads its leader's.
+    let detail = doc.views().last().unwrap().0;
+    let link = format!(r#""view":"{detail}","port""#);
+    let gone = text.replace(&link, r#""view":"w99","port""#);
+    assert_ne!(gone, text);
+    let (back, meta, _) = load_with_notes(&gone).unwrap();
+    assert!(!meta.carried.any());
+    assert!(!save(&back, &meta).contains("w99"));
 }

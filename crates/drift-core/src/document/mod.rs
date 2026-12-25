@@ -60,6 +60,7 @@ pub use block_refs::{BlockRef, BlockSpot};
 pub use entity::{DocumentError, Entity, EntityId, EntityKind, FigureId};
 pub use journal::{Dropped, History, Transaction};
 use journal::{Key, Record};
+pub use sheets::PortNamers;
 pub use transplant::Transplanted;
 pub use variables::{MeasurementId, Variable, VariableId, Variant, VariantId};
 

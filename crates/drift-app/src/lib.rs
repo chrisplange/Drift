@@ -642,6 +642,9 @@ struct CanvasView {
     /// The shape the next detail is drawn as.
     detail_shape: drift_core::DetailShape,
     callout_drag: Option<app::detail_ui::CalloutDrag>,
+    /// The placement just chosen for something that names a view to read, till its other
+    /// changes are written.
+    placement_chosen: Option<app::placement_ui::Chosen>,
     /// Linework being drawn on the sheet's paper, and a picked line's grip being dragged.
     paper_draw: Option<app::sheet_draw::PaperDraw>,
     paper_grip: Option<app::sheet_draw::PaperGripDrag>,
@@ -777,6 +780,7 @@ impl Default for CanvasView {
             detail_draft: None,
             detail_shape: Default::default(),
             callout_drag: None,
+            placement_chosen: None,
             paper_draw: None,
             paper_grip: None,
             table_edge: None,

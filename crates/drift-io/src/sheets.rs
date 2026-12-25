@@ -310,6 +310,14 @@ pub(crate) struct ViewRecord {
     template: Option<String>,
 }
 
+/// A view a sheet's note reads, and the viewport of it; without one, the first.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ViewRefRecord {
+    view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<String>,
+}
+
 /// Settings of views under a name (54.3). One left out is left to each view: a list that is
 /// there and empty is set.
 #[derive(Debug, Serialize, Deserialize)]
@@ -455,6 +463,11 @@ struct DetailRecord {
     shape: Option<String>,
     /// Where the letter sits round the outline (radians).
     angle: f64,
+    /// Set for a callout that is a bubble: how long its leader is (paper mm; 54.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bubble: Option<f64>,
+    #[serde(flatten)]
+    set: crate::drafting::MarkSetRecord,
 }
 
 pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
@@ -478,6 +491,8 @@ pub(crate) fn view_record(id: ViewId, v: &View) -> ViewRecord {
             label: d.label.clone(),
             shape: (d.shape != DetailShape::Circle).then(|| d.shape.key().into()),
             angle: d.angle,
+            bubble: d.bubble,
+            set: crate::drafting::mark_set_record(&d.set),
         }),
         template: v.template.map(|t| t.to_string()),
     }
@@ -517,11 +532,20 @@ pub(crate) fn parse_view(r: ViewRecord) -> Result<(ViewId, View), LoadError> {
                 .parent
                 .map(|p| parse_prefixed(&p, 'w').map(ViewId))
                 .transpose()?;
+            let leader = 0.0..=drift_core::sheets::BUBBLE_LEADER_MAX;
+            if d.bubble.is_some_and(|b| !leader.contains(&b)) {
+                return Err(LoadError::InvalidField {
+                    id: r.id.clone(),
+                    field: "bubble",
+                });
+            }
             Ok(drift_core::Detail {
                 parent: parent.filter(|p| *p != id),
                 label: d.label,
                 shape,
                 angle: d.angle,
+                bubble: d.bubble,
+                set: crate::drafting::parse_mark_set(&r.id, d.set)?,
             })
         })
         .transpose()?;
@@ -736,6 +760,9 @@ enum SheetAnnotationRecord {
         /// Its own settings over the drafting style.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<StyleRecord>,
+        /// The view its `{view}` fields read (54.4); absent is the one its leader points into.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reads: Option<ViewRefRecord>,
     },
     Dimension {
         id: String,
@@ -975,6 +1002,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             leaders,
             style,
             look: own,
+            reads,
         } => SheetAnnotationRecord::Note {
             id: id.to_string(),
             text: text.clone(),
@@ -1000,6 +1028,10 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             italic: style.italic,
             height: style.height,
             style: look(own),
+            reads: reads.map(|r| ViewRefRecord {
+                view: r.view.to_string(),
+                port: r.port.map(|p| p.to_string()),
+            }),
         },
         SheetAnnotation::Dimension {
             port,
@@ -1207,7 +1239,15 @@ fn parse_sheet_annotation(
             italic,
             height,
             style,
+            reads,
         } => {
+            let reads = match reads {
+                Some(r) => Some(drift_core::ViewRef {
+                    view: ViewId(parse_prefixed(&r.view, 'w')?),
+                    port: crate::drafting::parse_port(r.port.as_deref())?,
+                }),
+                None => None,
+            };
             let leaders = leaders
                 .iter()
                 .map(|l| {
@@ -1238,6 +1278,7 @@ fn parse_sheet_annotation(
                 leaders,
                 style: note_style,
                 look: look(&id, style)?,
+                reads,
             };
             (id, a)
         }

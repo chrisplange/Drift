@@ -42,6 +42,8 @@ apps/mcp/**
 crates/drift-app/src/agent/**
 # The UI control channel (`--control PORT`): also serves a local connection.
 crates/drift-app/src/control/**
+# Files handed from one Drift to another: serves a local connection too.
+crates/drift-app/src/hand_off.rs
 crates/drift-app/src/update/**
 # Dependencies, versions and releases.
 Cargo.toml

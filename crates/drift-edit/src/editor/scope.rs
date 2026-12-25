@@ -61,6 +61,13 @@ impl Editor {
                     .filter(|(_, o)| o.source.iter().all(|c| scope.contains(c)))
                     .flat_map(|(_, o)| o.made.entities()),
             )
+            .chain(
+                self.doc
+                    .arrays()
+                    .filter(|(_, a)| a.blocks.is_empty())
+                    .filter(|(_, a)| a.source.iter().all(|c| scope.contains(c)))
+                    .flat_map(|(_, a)| a.made.entities()),
+            )
             .collect();
         scope.extend(self.doc.defining_points(made.iter().copied()));
         scope.extend(made);

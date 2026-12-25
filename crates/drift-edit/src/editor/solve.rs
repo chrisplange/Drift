@@ -707,7 +707,12 @@ impl Editor {
         if self.follow_offsets() {
             self.refresh_driven();
         }
+        // (After the offsets: an array's source may hold one.)
+        if self.follow_arrays() {
+            self.refresh_driven();
+        }
         self.follow_paths();
+        self.settle_array_paths();
         // Whatever the edit, it doesn't change what is on a locked layer: a fillet resized, a
         // corner rounded or points welded take a locked line's end with them, which the solve
         // above has no way to know (it pins locked geometry where it finds it), and so does a
@@ -730,6 +735,7 @@ impl Editor {
         let followed = self.follow_links();
         if followed.changed {
             self.follow_paths();
+            self.settle_array_paths();
         }
         let took_locked =
             followed.changed && !self.importing && self.doc.locked_moved_in_transaction().is_some();
@@ -758,6 +764,7 @@ impl Editor {
             return true;
         }
         self.follow_fills();
+        self.settle_array_fills();
         self.carry_hatches();
         let tx = self.doc.commit(label);
         debug_assert!(
@@ -897,6 +904,7 @@ impl Editor {
             self.solve(&dragged);
         }
         self.index.update(&self.doc);
+        self.follow_arrays_live();
         ok
     }
 
@@ -1180,6 +1188,7 @@ impl Editor {
             let label = tx.label.clone();
             self.doc.reopen(tx);
             self.follow_fills();
+            self.settle_array_fills();
             self.carry_hatches();
             let tx = self.doc.commit(label);
             self.history.put_back(tx);
@@ -1332,6 +1341,7 @@ impl Editor {
         {
             return Some(false);
         }
+        let arrays = self.arrays_moving(&ids, &instances);
         self.doc.begin();
         self.move_instances(&instances, delta);
         if !ids.is_empty() {
@@ -1354,6 +1364,7 @@ impl Editor {
             self.sync();
             return Some(false);
         }
+        self.place_arrays(&arrays, crate::arrays::ArrayMotion::Move(delta));
         self.place_riders(&riders, &|p| p + delta);
         if let Some(seed) = &mut self.selected_region {
             *seed += delta;

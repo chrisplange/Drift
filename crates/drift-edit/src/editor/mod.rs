@@ -349,6 +349,10 @@ pub struct Editor {
     pub open_group: Option<drift_core::GroupId>,
     /// Picked and hovered copies of blocks.
     pub selected_instances: BTreeSet<drift_core::InstanceId>,
+    /// The array being set out on the canvas, while the Array tool is in hand (#874).
+    pub array_on_canvas: Option<crate::arrays::OnCanvas>,
+    /// The arrays the drag frame going on leaves to be placed after it.
+    pub(crate) arrays_going: BTreeSet<drift_core::ArrayId>,
     pub hovered_instance: Option<drift_core::InstanceId>,
     /// A block being edited in place.
     pub block_edit: Option<crate::blocks::BlockEdit>,
@@ -517,6 +521,7 @@ impl Editor {
         }
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
+        let arrays_repaired = editor.repair_arrays();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
@@ -531,6 +536,12 @@ impl Editor {
         if repaired > 0 {
             notices.push(format!(
                 "Walls were brought up to date: {repaired} faces or corners rebuilt"
+            ));
+        }
+        if arrays_repaired > 0 {
+            notices.push(format!(
+                "Arrays were repaired: {arrays_repaired} copies edited outside the array were \
+                 rebuilt"
             ));
         }
         if offsets_repaired > 0 {

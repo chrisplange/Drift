@@ -158,7 +158,7 @@ impl Editor {
     /// Picking a wall's face, corner or poché picks the wall: its centreline curves. Points
     /// of its centreline stay points (they are its grips).
     pub(crate) fn walls_for_picks(&self, ids: impl IntoIterator<Item = EntityId>) -> Vec<EntityId> {
-        if !self.doc.has_walls() && !self.doc.has_offsets() {
+        if !self.doc.has_walls() && !self.doc.has_offsets() && !self.doc.has_arrays() {
             return ids.into_iter().collect();
         }
         let owners = self.wall_owners();
@@ -168,6 +168,7 @@ impl Editor {
                 Some(Owner::Wall(w)) => out.extend(self.wall_curves(w)),
                 Some(Owner::Opening(o, _)) => out.extend(self.opening_pick_set(o)),
                 Some(Owner::Offset(x)) => out.extend(self.offset_curves(x)),
+                Some(Owner::Array(a)) => out.extend(self.array_pick_set(a)),
                 _ => out.push(id),
             }
         }
@@ -248,7 +249,7 @@ impl Editor {
     /// faces are refused (its centreline is what to edit), as is making walls of a wall or
     /// making its parts construction. Returns false (with a notice) when refused.
     pub fn guard_owned(&mut self, ids: &[EntityId], op: Op) -> bool {
-        if !self.doc.has_walls() && !self.doc.has_offsets() {
+        if !self.doc.has_walls() && !self.doc.has_offsets() && !self.doc.has_arrays() {
             return true;
         }
         let owners = self.wall_owners();
@@ -258,7 +259,16 @@ impl Editor {
             .any(|id| matches!(owners.get(*id), Some(Owner::Centre(_))));
         let piece = ids.iter().any(|id| owners.offset(*id).is_some());
         let only_pieces = piece && ids.iter().all(|id| owners.offset(*id).is_some());
+        let copy = ids.iter().any(|id| owners.array(*id).is_some());
+        let only_copies = copy && ids.iter().all(|id| owners.array(*id).is_some());
         let refused = match op {
+            Op::Cut | Op::Round | Op::Construction if copy => {
+                Some(crate::arrays::FOLLOWS.to_owned())
+            }
+            Op::MakeWalls if self.array_in_the_way(ids.iter().copied()).is_some() => self
+                .array_in_the_way(ids.iter().copied())
+                .map(str::to_owned),
+            Op::Move if only_copies => Some(crate::arrays::FOLLOWS.to_owned()),
             Op::Cut if generated => {
                 Some("Wall faces follow the wall: trim its centreline, or Explode it".to_owned())
             }

@@ -760,6 +760,7 @@ impl Editor {
                     }
                 }
                 self.follow_offsets();
+                self.follow_arrays();
             }
             level += 1;
         }

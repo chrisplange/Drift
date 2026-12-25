@@ -63,6 +63,17 @@ fn main() -> eframe::Result {
     } else {
         "Drift"
     };
+    // Windows starts a Drift for each file double-clicked: with one running, the file goes
+    // there, as a tab, and this one ends.
+    let shares = cfg!(windows) && app_id == "Drift";
+    let mut turn = None;
+    if shares {
+        let opening = file.as_deref().filter(|p| p.is_file());
+        turn = drift_app::hand_off::take_turn(opening.is_some());
+        if opening.is_some_and(drift_app::hand_off::send) {
+            return Ok(());
+        }
+    }
     // Finder hands files over as an event, not on the command line.
     #[cfg(target_os = "macos")]
     macos::listen_for_opened_files();
@@ -89,6 +100,10 @@ fn main() -> eframe::Result {
             {
                 app.open_file(path);
             }
+            if shares {
+                drift_app::hand_off::listen();
+            }
+            drop(turn);
             Ok(Box::new(app))
         }),
     );

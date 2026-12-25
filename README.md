@@ -41,7 +41,8 @@ list of what Drift does is [FEATURES.md](FEATURES.md).
 ### Modify
 - Move, rotate, scale, copy and mirror, with axis locks, typed offsets and base points.
 - Trim, extend and split; fillet and chamfer that stay editable by dragging.
-- Linear and circular arrays, previewed before they apply.
+- Linear and circular arrays that follow their source: change the count, spacing or length at
+  any time, by value, by variable or on the canvas.
 - Live offsets that follow their source curve.
 - Sketch checks for gaps, short ends and overlapping curves.
 - Undo and redo for every edit.

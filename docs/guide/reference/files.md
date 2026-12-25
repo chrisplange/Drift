@@ -59,10 +59,12 @@ its own, in the `sessions` folder of Drift's data folder. A new window takes ove
 recent session that a closed window left, and the status line says **Restored … from your
 last session**. A window opened for a file (double-clicked) takes over only that file's
 session, if one was left with unsaved changes, so you get those changes rather than the file
-as last saved. If other windows left drawings with unsaved changes (after a crash, say), or
-sessions that can't be read, a **Drawings left open** window offers **Open them** (each in a
-window of its own), **Later** (asks again next time) or **Delete them** (asks once to be
-sure). In a browser, saving downloads the file, and the drawing is kept in the browser between visits.
+as last saved; so does one opened from the file manager while Drift runs. If the file has been
+saved since, the file opens, and what was left is offered beside it. If other windows left
+drawings with unsaved changes (after a crash, say), or sessions that can't be read, a
+**Drawings left open** window offers **Open them** (each in a tab of its own), **Later** (asks
+again next time) or **Delete them** (asks once to be sure). One whose file is open, or has been
+saved since, opens as a drawing of its own, marked **(recovered)**: saving it asks where. In a browser, saving downloads the file, and the drawing is kept in the browser between visits.
 
 To install an update, close your other Drift windows first: the installer can't close them,
 so with another window open Drift says so instead of starting it.
@@ -101,9 +103,11 @@ session, so the next start is fresh.
   now as it is.
   See [Dropping a file on the window](../tutorials/11-underlays-and-dxf.md#dropping-a-file-on-the-window).
 - On Windows, the installer can make `.drift` files open in Drift. On macOS, Drift opens
-  `.drift` files from Finder (double-click, **Open With**, or a drop on its Dock icon): into
-  the open window if it holds a new drawing nothing has been done to, else in a window of
-  its own.
+  `.drift` files from Finder (double-click, **Open With**, or a drop on its Dock icon). With
+  Drift running, the file opens there, in the window used last: in a tab of its own, or in
+  place of a new drawing nothing has been done to. While Drift is asking something (whether
+  to save, say), or a window to export or to save or insert a block is open, the file waits
+  for that to end; on Windows it opens in a new window if that takes more than ten seconds.
 - Opening a drawing (or starting a new one) forgets what was picked in the last one, and
   shows the model.
 

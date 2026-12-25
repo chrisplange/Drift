@@ -73,6 +73,13 @@ impl Editor {
         {
             return Err(crate::sandbox::SANDBOX.into());
         }
+        // (An array's copy, or an offset, is where its source puts it: nothing is part of it.)
+        if points.iter().any(|p| self.only_follows(*p)) {
+            return Err(
+                "A picked point is an offset's or an array's: it follows its source. Detach it to weld"
+                    .into(),
+            );
+        }
         // A pin would pull the weld to where it holds, not where it was asked to go.
         let moved = |p: &EntityId| *p != keep || at == WeldAt::Centre;
         if points.iter().filter(|p| moved(p)).any(|p| self.pinned(*p)) {

@@ -1366,6 +1366,86 @@ impl DriftApp {
         );
     }
 
+    /// Simplify (#918) the picked curves, or everything if no curve is picked, and say what
+    /// was done. What changed is shown as it was, over the drawing, until the next change.
+    pub(crate) fn simplify(&mut self, now: f64) {
+        use drift_edit::simplify::summary;
+        self.abort_operation();
+        let ed = &mut self.drawing.editor;
+        let picked: std::collections::BTreeSet<_> = ed
+            .selection
+            .iter()
+            .copied()
+            .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
+            .collect();
+        let only = (!picked.is_empty()).then_some(&picked);
+        let (curves, _) = ed.simplify_curves(only);
+        let options = drift_geom::simplify::Options::new(
+            drift_edit::editor::Editor::simplify_tolerance(&curves),
+        );
+        match ed.simplify(only, &options) {
+            Ok(done) if done.plan.is_empty() => {
+                let what = if only.is_some() {
+                    "Nothing to simplify in what is picked"
+                } else {
+                    "Nothing to simplify"
+                };
+                self.set_status(what.into(), false, now);
+            }
+            Ok(done) => {
+                let units = self.drawing.editor.doc.units();
+                // With its unit; a move too small for the drawing's decimals in millimetres,
+                // to its first figure ("0.0003 mm"), not as nothing.
+                let length = |mm: f64| {
+                    if mm > 0.0 && units.format_length(mm) == units.format_length(0.0) {
+                        let places = (-mm.log10().floor()).clamp(0.0, 12.0) as usize;
+                        format!("{mm:.places$} mm")
+                    } else {
+                        units.format_readout(mm)
+                    }
+                };
+                let text = summary(&done.plan, length);
+                self.drawing.simplified_from = Some(crate::SimplifiedFrom {
+                    depth: self.drawing.editor.history.undo_depth(),
+                    before: done.before,
+                    hidden: false,
+                });
+                self.set_status(
+                    format!("{text} The original shows dashed until the next change."),
+                    false,
+                    now,
+                );
+            }
+            Err(why) => self.set_status(why, true, now),
+        }
+    }
+
+    /// What the last Simplify changed, as it was, if the drawing is still as Simplify left
+    /// it.
+    pub(crate) fn simplified_from(&self) -> Option<&crate::SimplifiedFrom> {
+        let history = &self.drawing.editor.history;
+        let from = self.drawing.simplified_from.as_ref();
+        from.filter(|s| s.depth == history.undo_depth() && history.undo_label() == Some("Simplify"))
+    }
+
+    /// Show or hide the original geometry of the last Simplify.
+    pub(crate) fn toggle_simplify_original(&mut self, now: f64) {
+        if self.simplified_from().is_none() {
+            let why = "Nothing to show: the drawing has changed since it was simplified";
+            self.set_status(why.into(), false, now);
+            return;
+        }
+        if let Some(s) = self.drawing.simplified_from.as_mut() {
+            s.hidden = !s.hidden;
+            let text = if s.hidden {
+                "Original geometry hidden"
+            } else {
+                "Original geometry shown, dashed"
+            };
+            self.set_status(text.into(), false, now);
+        }
+    }
+
     /// Pick the relations that conflict (#305): their geometry is selected and their rows in
     /// the Relations list show picked, so the one to delete or change is in front of you.
     pub(crate) fn select_conflicts(&mut self, now: f64) {

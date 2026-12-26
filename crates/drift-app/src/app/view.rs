@@ -2924,6 +2924,35 @@ impl DriftApp {
         if let Some(at) = ed.hovered_midpoint.and_then(midpoint_at) {
             annotations::paint_midpoint_marker(painter, at, colors.hovered, false);
         }
+        // What the last Simplify changed, as it was: dashed, with a dot at each end, so a
+        // curve that moved shows beside itself and pieces that became one show their joints.
+        if let Some(from) = self.simplified_from().filter(|s| !s.hidden) {
+            let color = crate::theme::amber(painter.ctx().global_style().visuals.dark_mode);
+            let stroke = egui::Stroke::new(1.0, color);
+            let tol = drift_core::tolerance::FLATTEN_PX / map.camera.scale;
+            let (a, b) = (map.to_world(map.rect.min), map.to_world(map.rect.max));
+            let seen = drift_core::Bounds {
+                min: a.min(b),
+                max: a.max(b),
+            };
+            let mut path = Vec::new();
+            let mut flat = Vec::new();
+            for shape in from.before.iter().filter(|s| s.bounds().intersects(&seen)) {
+                flat.clear();
+                match *shape {
+                    drift_core::Shape::Line { a, b } => flat.extend([a, b]),
+                    _ => shape.flatten_into(tol, &mut flat),
+                }
+                path.clear();
+                path.extend(flat.iter().map(|p| map.to_screen(*p)));
+                overlay::dashed(painter, &path, stroke, 5.0, 4.0);
+                if !matches!(shape, drift_core::Shape::Circle { .. }) {
+                    for end in path.first().into_iter().chain(path.last()) {
+                        painter.circle_filled(*end, 1.8, color);
+                    }
+                }
+            }
+        }
         // Preferences → Editing → Show where a move, rotate or scale began.
         if self.show_began {
             let faint = egui::Stroke::new(1.2, colors.selected.gamma_multiply(0.45));

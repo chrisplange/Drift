@@ -83,6 +83,8 @@ pub(crate) enum Command {
     Redo,
     SelectAll,
     SelectOverlapping,
+    Simplify,
+    SimplifyOriginal,
     /// Pick everything that looks like the one note, dimension or text picked.
     SelectSimilar,
     /// The window that finds words in texts, notes and dimensions, and replaces them.
@@ -1814,7 +1816,8 @@ fn table() -> Vec<Spec> {
             C::File,
             K::InsertBlock,
             "Insert block from file…",
-            "Place a Drift, DWG or DXF drawing as a block, or a block it holds",
+            "Place a Drift, DWG or DXF drawing as a block, or a block it holds; a 3D model (OBJ, \
+             STL, or faces in a DWG or DXF) as its plan, front or side",
         )
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),
@@ -1858,6 +1861,26 @@ fn table() -> Vec<Spec> {
             "Pick the curves that lie on top of others; Delete removes them",
         )
         .aliases(&["OVERKILL"]),
+        Spec::new(
+            "edit.simplify",
+            C::Edit,
+            K::Simplify,
+            "Simplify",
+            "Clean up the picked curves, or the whole drawing if nothing is picked: curves \
+             drawn twice or with no length go, lines and arcs in pieces become one, segments \
+             round a circle become an arc, ends that miss by a hair meet. One undo step",
+        )
+        .aliases(&["CLEANUP"])
+        .words("clean tidy heal repair fix import overlapping duplicate segments arcs join merge"),
+        Spec::new(
+            "edit.simplify_original",
+            C::Edit,
+            K::SimplifyOriginal,
+            "Show original geometry",
+            "After Simplify: show or hide what it changed as it was, dashed over the drawing, \
+             so every difference can be seen. It shows until the drawing changes again",
+        )
+        .words("simplify before compare difference overlay ghost changed"),
         Spec::new(
             "edit.select_similar",
             C::Edit,

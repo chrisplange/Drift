@@ -5,6 +5,7 @@
 //! curves, on layers of their own, with a view of each to put on a sheet.
 
 mod arcs;
+pub mod cad;
 mod edges;
 mod faces;
 mod lines;

@@ -22,6 +22,7 @@ mod primitives;
 mod reference;
 pub mod regions;
 pub mod rooms;
+pub mod simplify;
 mod snap;
 pub mod walls;
 

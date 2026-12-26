@@ -327,6 +327,8 @@ impl DriftApp {
                 self.drawing.editor.select_all();
             }
             Command::SelectOverlapping => self.select_overlapping(now),
+            Command::Simplify => self.simplify(now),
+            Command::SimplifyOriginal => self.toggle_simplify_original(now),
             Command::SelectSimilar => self.select_similar(now),
             Command::FindReplace => self.open_find_replace(ctx),
             Command::MatchProperties => self.start_match_properties(now),

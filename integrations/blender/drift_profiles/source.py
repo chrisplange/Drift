@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Which of Drift's files an object came from: where it is, and whether it has changed."""
+
+import hashlib
+import json
+import os
+import time
+
+import bpy
+from bpy.app.handlers import persistent
+
+# Custom properties on each object that follows a file.
+SOURCE = "drift_source"
+# The same file as seen from the .blend's folder, so the two can be moved together.
+RELATIVE = "drift_source_relative"
+# The file's modification time (ns, as text) when the object was last loaded from it.
+MTIME = "drift_mtime"
+# Set while what the object shows is no longer in the file (deleted or unmarked in Drift).
+MISSING = "drift_missing"
+# What the object was last made from, to leave it alone when only others have changed.
+SHAPE = "drift_shape"
+
+GONE = "gone"
+
+#: How long a file that couldn't be opened is left alone (seconds): another program may have
+#: it for a moment.
+RETRY = 1.0
+_retry_at = {}
+
+
+def unit_scale(scene):
+    return scene.unit_settings.scale_length or 1.0
+
+
+def mtime(path):
+    """The file's modification time as text, or ``GONE``."""
+    try:
+        return str(os.stat(path).st_mtime_ns)
+    except OSError:
+        return GONE
+
+
+def path_of(obj):
+    return os.path.normpath(bpy.path.abspath(obj[SOURCE]))
+
+
+def set_path(obj, path):
+    obj[SOURCE] = os.path.abspath(path)
+    remember_relative(obj, bpy.data.filepath)
+
+
+def digest(*what):
+    """A short text that is the same only for the same things."""
+    return hashlib.md5(json.dumps(what, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def edited(obj):
+    """Whether the object's shape is open for editing: Blender would put its own back over
+    anything loaded meanwhile."""
+    return obj.mode != "OBJECT" or getattr(obj.data, "is_editmode", False)
+
+
+def changed(objects):
+    """Those of ``objects`` whose file has changed since they were loaded. Each file is
+    looked at once, however many objects follow it."""
+    stamps = {}
+    now = time.monotonic()
+    out = []
+    for obj in objects:
+        path = path_of(obj)
+        if path not in stamps:
+            stamps[path] = None if _retry_at.get(path, 0.0) > now else mtime(path)
+        if stamps[path] is not None and stamps[path] != obj.get(MTIME):
+            out.append(obj)
+    return out
+
+
+def failed(path, objects, stamp, error):
+    """The file couldn't be read. One that isn't Drift's won't be until it changes; one that
+    couldn't be opened may be in a moment."""
+    if isinstance(error, OSError):
+        _retry_at[path] = time.monotonic() + RETRY
+    else:
+        for obj in objects:
+            obj[MTIME] = stamp
+
+
+def remember_relative(obj, blend):
+    """Note where the object's file is from the folder of the .blend at ``blend``."""
+    relative = ""
+    if blend:
+        try:
+            relative = os.path.relpath(obj[SOURCE], os.path.dirname(blend))
+        except ValueError:  # On another drive.
+            pass
+    obj[RELATIVE] = relative
+
+
+@persistent
+def on_save(filepath, *_):
+    """Before the .blend is saved at ``filepath``: note where each file is from there."""
+    blend = filepath if isinstance(filepath, str) and filepath else bpy.data.filepath
+    for obj in bpy.data.objects:
+        if SOURCE in obj:
+            remember_relative(obj, blend)
+
+
+@persistent
+def on_load(*_):
+    """After a .blend is opened: a file that is where it was from the .blend is the one, even
+    if both have been moved or copied somewhere else."""
+    if not bpy.data.filepath:
+        return
+    folder = os.path.dirname(bpy.data.filepath)
+    for obj in bpy.data.objects:
+        relative = obj.get(RELATIVE)
+        if SOURCE not in obj or not relative:
+            continue
+        # (Written on Windows, read elsewhere.)
+        path = os.path.normpath(os.path.join(folder, relative.replace("\\", os.sep)))
+        if path != obj[SOURCE] and os.path.isfile(path):
+            obj[SOURCE] = path
+
+
+def register():
+    bpy.app.handlers.save_pre.append(on_save)
+    bpy.app.handlers.load_post.append(on_load)
+
+
+def unregister():
+    bpy.app.handlers.save_pre.remove(on_save)
+    bpy.app.handlers.load_post.remove(on_load)

@@ -251,7 +251,7 @@ than giving coordinates. Ask it to render and analyse before it finishes.
 - The server only edits the drawing it has open, and every change can be undone. Nothing is
   written to disk until the assistant saves or exports, and it only writes the files it is
   asked to (and, on saving, the drawing's Blender profiles file when it has profile
-  blocks).
+  blocks, and its Blender link file when it is linked).
 - A drawing from a newer Drift may hold things this version doesn't know. If saving would
   lose some of them, `save_drawing` saves nothing and says so; the assistant should ask you
   before it saves again with `anyway`. The same goes for a file that something else has

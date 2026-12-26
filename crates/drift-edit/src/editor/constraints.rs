@@ -2653,29 +2653,41 @@ impl Editor {
     pub fn resize_once(&mut self, wanted: Constraint, text: &str) -> Result<(), EditError> {
         let evaluated = self.evaluate_text(text, dimension_kind(&wanted))?;
         let c = wanted.with_value(evaluated.value);
-        let keep = self.typed_kept_entity(&c);
+        let keep = self.typed_keep(&c);
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
-        let before = self.points_and_circles();
         self.doc.begin();
-        let id = match self.doc.add_constraint(c) {
-            Ok(id) => id,
-            Err(e) => {
-                self.doc.rollback();
-                self.sync();
-                return Err(EditError::Invalid(e.to_string()));
-            }
-        };
-        self.settle_fillet(&c);
-        let named: HashSet<EntityId> = c.entities().collect();
-        let error = self.solve_typed_size_checked(id, &named, keep, &degenerate_before, &before);
-        if let Some(error) = error {
+        if let Err(error) = self.resize_in_transaction(c, keep, &degenerate_before) {
             self.doc.rollback();
             self.sync();
             return Err(error);
         }
+        self.commit("Resize");
+        Ok(())
+    }
+
+    /// Give the geometry the size `c` says in the open transaction, leaving no dimension.
+    /// `keep`: what of it stays put if it can. On an error the caller rolls back.
+    pub(crate) fn resize_in_transaction(
+        &mut self,
+        c: Constraint,
+        keep: Option<EntityId>,
+        degenerate_before: &[EntityId],
+    ) -> Result<(), EditError> {
+        let named: HashSet<EntityId> = c.entities().collect();
+        let keep = self.kept_entity(keep, &named, self.analysis());
+        let before = self.points_and_circles();
+        let id = self
+            .doc
+            .add_constraint(c)
+            .map_err(|e| EditError::Invalid(e.to_string()))?;
+        self.settle_fillet(&c);
+        if let Some(error) =
+            self.solve_typed_size_checked(id, &named, keep, degenerate_before, &before)
+        {
+            return Err(error);
+        }
         // The geometry is where the size put it; the size itself isn't kept.
         self.doc.remove_constraint(id);
-        self.commit("Resize");
         Ok(())
     }
 }

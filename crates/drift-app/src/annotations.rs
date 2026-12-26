@@ -2778,12 +2778,19 @@ pub fn layout_sweep(
         };
         Some([center + out * start, center + out * (radius + past)])
     };
+    // (More than once round is drawn as once and what is over, to end where it does.)
+    let over = sweep.sweep.abs() - 360.0;
+    let turned = if over > 0.0 {
+        sweep.sweep.signum() * (360.0 + over % 360.0)
+    } else {
+        sweep.sweep
+    };
     let shape = DimShape::Angular {
         extensions: [reach(0), reach(1)],
         center,
         radius,
         start: from.y.atan2(from.x),
-        sweep: -(sweep.sweep.clamp(-360.0, 360.0).to_radians() as f32),
+        sweep: -(turned.to_radians() as f32),
     };
     Some(finish_layout(
         painter,

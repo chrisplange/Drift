@@ -1352,13 +1352,13 @@ fn scale_row(
 ) {
     let along = drift_core::blocks::exact_rotor(direction.value) * scale;
     let factor = along.length();
+    // (A length is from first to last, whatever a file says of gaps.)
+    let gap = gap.filter(|_| !matches!(sizing, Sizing::Length { .. }));
     let lengths = match sizing {
         Sizing::Spacing { spacing, .. } => [Some(spacing), None],
         Sizing::Length { length, .. } => [Some(length), None],
         Sizing::Fill { most, length } => [Some(most), Some(length)],
     };
-    // (Scaled alike both ways, the gap is as the rest.)
-    let gap = gap.filter(|_| scale.x.abs() != scale.y.abs());
     for (k, v) in lengths.into_iter().flatten().enumerate() {
         if dimensions || v.expr.is_none() {
             *v = match (gap, along.try_normalize()) {

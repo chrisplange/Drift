@@ -1226,4 +1226,34 @@ fn smoke_a_rings_angle_is_a_dimension() {
     );
     retype(&mut h, "60");
     assert_eq!(steps(&h), (6, 60.0), "{}", status(&h));
+    // Entered as it opened, 51.43° for a ring of 7, it changes nothing.
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.set_array_row(id, false, "360/7").unwrap();
+    }
+    h.run();
+    h.run();
+    let depth = h.state().drawing.editor.history.undo_depth();
+    let ed = &h.state().drawing.editor;
+    let d = ed.doc.property_dim(ed.array_dimension(id, false).unwrap());
+    let at = drift_edit::array_dims::label_at(&ed.doc, d.unwrap()).unwrap();
+    let at = screen(&h, at);
+    double_click(&mut h, at);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(steps(&h).0, 7);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth);
+    assert!(!status(&h).contains("Can't"), "{}", status(&h));
+    // More than once round.
+    let ed = &mut h.state_mut().drawing.editor;
+    let over = drift_core::ArrayLayout::Circular {
+        center: [0.0.into(), 0.0.into()],
+        count: 4.0.into(),
+        angle: 450.0.into(),
+    };
+    ed.edit_array(id, "Array", |a| a.layout = over).unwrap();
+    h.run();
+    h.run();
+    save_png("drift_ui_ring_over.png", &mut h);
 }

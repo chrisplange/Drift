@@ -3171,7 +3171,7 @@ mod tests {
     /// A ring's angle is an angle to CAD, or lines when it is half a turn or more.
     #[test]
     fn a_rings_angle_is_printed_and_exported() {
-        for (degrees, count) in [(90.0, 1), (-60.0, 1), (270.0, 0)] {
+        for (degrees, count) in [(90.0, 1), (-60.0, 1), (270.0, 0), (450.0, 0)] {
             let mut ed = Editor::default();
             ed.doc.begin();
             let a = ed.doc.add_point(DVec2::new(20.0, 0.0));

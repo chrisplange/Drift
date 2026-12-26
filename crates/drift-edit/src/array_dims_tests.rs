@@ -292,7 +292,7 @@ fn a_rings_dimension_is_moved_and_kept() {
     for (degrees, out, start) in [
         (30.0, 50.0, Some(30.0)),
         (100.0, 26.0, None),
-        (60.0, 10.0, Some(25.0)),
+        (60.0, 10.0, Some(20.0)),
     ] {
         let to = c + drift_core::DVec2::from_angle(f64::to_radians(degrees)) * out;
         one_step(&mut ed, |ed| {
@@ -323,4 +323,36 @@ fn a_rings_dimension_is_moved_and_kept() {
     ed.undo();
     set_layout(&mut ed, id, around(1.0, 120.0));
     assert!(!ed.array_has_dimension(id, false));
+}
+
+/// A full ring takes the angle it shows, whatever its count, and does nothing; so with a count
+/// that comes to a hair under a whole number.
+#[test]
+fn a_full_ring_takes_the_angle_it_shows() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, around(6.0, 360.0));
+    ed.show_array_dimension(id, false, true);
+    for n in 2..=60 {
+        set_layout(&mut ed, id, around(f64::from(n), 360.0));
+        let before = ed.doc.clone();
+        let shown = ed.array_row_amount(id, false).unwrap().value;
+        let text = ed.doc.units().format_angle(shown);
+        ed.set_array_row(id, false, &text)
+            .unwrap_or_else(|e| panic!("{n}: {text}: {e}"));
+        assert!(ed.doc == before, "{n}: {text}");
+    }
+    ed.add_variable("W", "0.7", Kind::Number).unwrap();
+    ed.add_variable("P", "0.1", Kind::Number).unwrap();
+    let mut layout = around(6.0, 360.0);
+    if let ArrayLayout::Circular { count, .. } = &mut layout {
+        *count = ed.array_amount("W / P", Kind::Number).unwrap();
+        assert!(count.value < 7.0);
+    }
+    set_layout(&mut ed, id, layout);
+    let before = ed.doc.clone();
+    ed.set_array_row(id, false, "360/7").unwrap();
+    assert!(ed.doc == before, "the count keeps its expression");
+    ed.set_array_row(id, false, "60").unwrap();
+    assert_eq!(turn(&ed, id).0, 6.0);
 }

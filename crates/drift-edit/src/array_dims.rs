@@ -99,7 +99,7 @@ pub struct Sweep {
 
 /// A ring as its dimension measures it.
 struct Ring<'a> {
-    count: &'a Amount,
+    count: u32,
     angle: &'a Amount,
     /// Round the full circle: what is measured is from each copy to the next.
     full: bool,
@@ -112,7 +112,7 @@ struct Ring<'a> {
 
 fn ring<'a>(doc: &Document, a: &'a Array) -> Option<Ring<'a>> {
     let steps = drift_geom::arrays::steps(doc, a).ok()?;
-    let ArrayLayout::Circular { count, angle, .. } = &a.layout else {
+    let ArrayLayout::Circular { angle, .. } = &a.layout else {
         return None;
     };
     let Step::Turn { center, degrees } = steps.step else {
@@ -121,18 +121,20 @@ fn ring<'a>(doc: &Document, a: &'a Array) -> Option<Ring<'a>> {
     if steps.count < 2 {
         return None;
     }
-    let out = drift_geom::arrays::base_point(doc, a)? - center;
+    let base = drift_geom::arrays::base_point(doc, a)?;
+    let out = base - center;
     let full = a.layout.is_full_circle();
     let way = out.try_normalize().unwrap_or(DVec2::X);
-    let (back, on) = reach(doc, a, center, way);
+    let far = reach(doc, a, center, way).1;
+    let near = (out.length() - reach(doc, a, base, way).0).max(0.0);
     Some(Ring {
-        count,
+        count: steps.count,
         angle,
         full,
         center,
         from: way.to_angle().to_degrees(),
         sweep: if full { degrees } else { angle.value },
-        reach: [if back > 0.0 { 0.0 } else { out.length() }, on],
+        reach: [near, far],
     })
 }
 
@@ -381,12 +383,15 @@ impl Editor {
             return Ok(());
         };
         if r.full {
-            let n = 360.0 / to.value.abs();
-            let count = n.round();
-            if !n.is_finite() || count < 2.0 || (n - count).abs() > 1e-6 * n {
+            // (As it is written is near enough: 51.43° is a seventh of the circle.)
+            let count = (360.0 / to.value.abs()).round();
+            let units = self.doc.units();
+            let written = units.format_angle(to.value.abs());
+            let comes_round = (2.0..=f64::from(drift_core::MOST_PLACES)).contains(&count)
+                && units.format_angle(360.0 / count) == written;
+            if !comes_round {
                 return Err(EditError::Invalid(format!(
-                    "copies {} apart don't come round evenly",
-                    self.doc.units().format_angle(to.value.abs())
+                    "copies {written} apart don't come round evenly"
                 )));
             }
             if to.expr.is_some() {
@@ -395,7 +400,7 @@ impl Editor {
                 ));
             }
             // (As many as there are: a count from an expression stays one.)
-            if count == r.count.value.floor() {
+            if count == f64::from(r.count) {
                 return Ok(());
             }
             return self

@@ -1144,9 +1144,10 @@ impl Editor {
     }
 }
 
-/// Set an angle to `degrees`, unless it is that already: the same way said otherwise (270° for
+/// Set an angle to `degrees`, as one from -180° to 180°, unless it is that already: the same way said otherwise (270° for
 /// -90°), or by an expression, stays.
 fn turn_to(angle: &mut drift_core::Amount, degrees: f64) {
+    let degrees = 180.0 - (180.0 - degrees).rem_euclid(360.0);
     let degrees = (degrees * 1e9).round() / 1e9;
     let off = (degrees - angle.value).rem_euclid(360.0);
     if off.min(360.0 - off) > 1e-8 {

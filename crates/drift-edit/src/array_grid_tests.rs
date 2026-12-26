@@ -374,3 +374,33 @@ fn cells_come_and_go_among_other_edits() {
         }
     }
 }
+
+/// Dragged by its handle, the second direction's angle reads as one would say it, whatever
+/// the row's own direction.
+#[test]
+fn a_dragged_angle_is_said_plainly() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let c = v(5.0, 5.0);
+    for (direction, to) in [
+        (170.0, 100.0),
+        (-170.0, -100.0),
+        (200.0, 60.0),
+        (0.0, 180.0 - 35.0),
+    ] {
+        let mut layout = grid(3.0, 3.0);
+        if let ArrayLayout::Linear { direction: d, .. } = &mut layout {
+            *d = direction.into();
+        }
+        let id = array(&mut ed, &ids, layout);
+        let way = DVec2::from_angle(f64::to_radians(direction + to));
+        let mut tool = on_canvas(&mut ed, id, CanvasSet::AcrossSpacing, true);
+        let p = pointer(c + way * 40.0);
+        tool.handle(Input::Drag(p), &mut ed);
+        tool.handle(Input::DragEnd(p, Modifiers::default()), &mut ed);
+        let angle = rows(&ed, id).angle.value;
+        assert!((angle - to).abs() < 1e-6, "{direction} {to}: {angle}");
+        ed.undo();
+        ed.undo();
+    }
+}

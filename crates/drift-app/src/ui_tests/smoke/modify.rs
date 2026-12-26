@@ -734,3 +734,125 @@ fn smoke_a_row_is_made_a_grid() {
     h.run();
     assert_eq!(lines(&h), 16, "one row again");
 }
+
+/// #874: a count typed and then a click on another way of sizing, the row's own or the second
+/// direction's, does both.
+#[test]
+fn smoke_a_typed_count_is_kept_by_the_next_choice() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-20.0, -20.0), DVec2::new(160.0, 110.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let by = |count: f64, spacing: f64| drift_core::Sizing::Spacing {
+        count: count.into(),
+        spacing: spacing.into(),
+    };
+    let id = {
+        let ed = &mut h.state_mut().drawing.editor;
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: by(4.0, 30.0),
+            clear: false,
+            across: Some(drift_core::Across {
+                angle: 90.0.into(),
+                sizing: by(3.0, 25.0),
+                clear: false,
+            }),
+        };
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        ed.make_array(draft).unwrap()
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let steps = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        let s = ed.array_steps(ed.doc.array(id).unwrap()).unwrap();
+        (s.count, s.rows, s.step, s.across)
+    };
+    let type_in = |h: &mut Harness<'_, DriftApp>, field: &str, text: &str| {
+        h.get_by_label(field).click();
+        h.run();
+        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+        type_text(h, text);
+    };
+    // (Press and release apart, as a mouse's are.)
+    let choose = |h: &mut Harness<'_, DriftApp>, second: usize| {
+        let at = h
+            .get_all_by_label("Length")
+            .nth(second)
+            .unwrap()
+            .rect()
+            .center();
+        h.hover_at(at);
+        h.run();
+        button(h, at, true);
+        h.run();
+        button(h, at, false);
+        h.run();
+        h.run();
+    };
+    let step = drift_core::Step::Move(DVec2::new(30.0, 0.0));
+    let depth = h.state().drawing.editor.history.undo_depth();
+    type_in(&mut h, "Count", "6");
+    choose(&mut h, 1);
+    assert_eq!(
+        steps(&h),
+        (6, 3, step, DVec2::new(0.0, 25.0)),
+        "{}",
+        status(&h)
+    );
+    type_in(&mut h, "Rows", "2");
+    choose(&mut h, 0);
+    // (Its rows are over a length now: two of them have all of it between.)
+    assert_eq!(
+        steps(&h),
+        (6, 2, step, DVec2::new(0.0, 50.0)),
+        "{}",
+        status(&h)
+    );
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 2);
+}
+
+/// #874: a new array's second direction starts as far apart as its copies; one of an array
+/// already long starts with as many rows as there may be.
+#[test]
+fn smoke_a_second_direction_starts_as_the_row_is() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-20.0, -20.0), DVec2::new(160.0, 110.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    h.state_mut().drawing.editor.selection = [sides[0]].into();
+    h.state_mut().show_panel(Panel::Inspector);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::Array(false));
+    h.run();
+    h.run();
+    h.state_mut().arrays.fields.spacing = "35".into();
+    h.state_mut().arrays.fields.linear_count = "700".into();
+    h.run();
+    h.get_by_label("Second direction").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().arrays.fields.across.spacing, "35");
+    h.get_by_label("Second direction").click();
+    h.run();
+    h.run();
+    h.get_by_label("Apply").click();
+    h.run();
+    h.run();
+    let steps = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        ed.array_steps(ed.doc.arrays().next().expect("an array").1)
+            .unwrap()
+    };
+    assert_eq!((steps(&h).count, steps(&h).rows), (700, 1));
+    h.get_by_label("Second direction").click();
+    h.run();
+    h.run();
+    assert_eq!(
+        (steps(&h).count, steps(&h).rows),
+        (700, 2),
+        "{}",
+        status(&h)
+    );
+}

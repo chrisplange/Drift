@@ -284,9 +284,17 @@ fn array_fields(
             };
             chosen |= row_fields(ui, own, &mut field);
             ui.add_space(4.0);
-            chosen |= theme::checkbox(ui, &mut f.grid, "Second direction")
+            if theme::checkbox(ui, &mut f.grid, "Second direction")
                 .on_hover_text("Rows of the row, for a grid")
-                .changed();
+                .changed()
+            {
+                chosen = true;
+                // (Not set yet, the rows are as far apart as the copies.)
+                let unset = f.across == ArrayFields::default().across;
+                if f.grid && unset && f.size_by != SizeBy::Length {
+                    f.across.spacing = f.spacing.clone();
+                }
+            }
             if f.grid {
                 let x = &mut f.across;
                 let rows = "How many rows, the first too";
@@ -494,6 +502,38 @@ impl DriftApp {
         })
     }
 
+    /// The layout array `a` takes from its fields, which showed `shown`. A row sized another way
+    /// stays the row it is, with what was typed just before (a click on Length ends the
+    /// typing of a count, and is the choice).
+    fn settled_layout(
+        &self,
+        a: &Array,
+        fields: &ArrayFields,
+        shown: &(ArrayFields, Exact),
+    ) -> Result<ArrayLayout, String> {
+        let was = &shown.0;
+        let first = fields.size_by != was.size_by;
+        let second = fields.grid && was.grid && fields.across.size_by != was.across.size_by;
+        if fields.mode != was.mode || !(first || second) {
+            return self.array_layout(fields, Some(shown));
+        }
+        let mut typed = fields.clone();
+        typed.size_by = was.size_by;
+        typed.across.size_by = was.across.size_by;
+        let mut a = a.clone();
+        if typed != *was {
+            a.layout = self.array_layout(&typed, Some(shown))?;
+        }
+        let ed = &self.drawing.editor;
+        if first {
+            a.layout = ed.array_sized_by(&a, false, row_by(fields.size_by))?;
+        }
+        if second {
+            a.layout = ed.array_sized_by(&a, true, row_by(fields.across.size_by))?;
+        }
+        Ok(a.layout)
+    }
+
     /// The fields that say array `a`'s layout, and the values they show. What the layout
     /// doesn't say is where the other kind of array would start from: round the middle of the
     /// row, or on from the source to the ring's first copy.
@@ -513,7 +553,8 @@ impl DriftApp {
             x.length = (way.length() * f64::from(gaps)).into();
             x.direction = way.to_angle().to_degrees().into();
             (x.cx, x.cy) = (middle.x.into(), middle.y.into());
-            // (A second direction not there yet: three rows as far apart as the copies are.)
+            // (A second direction not there yet: three rows, or as many as there may be, as far
+            // apart as the copies are.)
             let grid = s.rows > 1;
             let next = if grid {
                 s.across.length()
@@ -522,7 +563,8 @@ impl DriftApp {
             };
             // (Measured between places, so off by a rounding.)
             let next = (next * 1e9).round() / 1e9;
-            let rows = if grid { s.rows } else { 3 };
+            let fit = drift_core::arrays::MOST_PLACES / s.count.max(1);
+            let rows = if grid { s.rows } else { fit.clamp(1, 3) };
             x.rows = f64::from(rows).into();
             x.row_spacing = next.into();
             x.row_length = (next * f64::from(rows - 1)).into();
@@ -797,20 +839,7 @@ impl DriftApp {
         let t = array_fields(ui, &mut fields, &bad);
         self.arrays.editing.remove(&id);
         if t.settled && !t.esc && as_is != fields {
-            // (Sized another way, the row stays the row it is.)
-            let same = fields.mode == as_is.mode;
-            let layout = if same && fields.size_by != as_is.size_by {
-                let by = row_by(fields.size_by);
-                self.drawing.editor.array_sized_by(&a, false, by)
-            } else if same
-                && (fields.grid && as_is.grid)
-                && fields.across.size_by != as_is.across.size_by
-            {
-                let by = row_by(fields.across.size_by);
-                self.drawing.editor.array_sized_by(&a, true, by)
-            } else {
-                self.array_layout(&fields, Some(&shown))
-            };
+            let layout = self.settled_layout(&a, &fields, &shown);
             let set = layout.and_then(|layout| {
                 self.drawing
                     .editor

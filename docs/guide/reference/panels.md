@@ -1,8 +1,14 @@
 # Panels
 
-Drift has five panels. They start docked as tabs on the right of the window.
+Drift has five panels. They start docked on the right of the window: the **Inspector**
+on top, and the other four as tabs under it, so a list and what is picked in it are both
+in sight. A window too short for both shows the Inspector as a tab like the rest.
 
 - Click a tab's icon to bring that panel to the front.
+- Drag the line between the Inspector and the tabs to share the height differently;
+  double-click it to reset.
+- **Keep above the tabs**, in a docked panel's **⋯** menu, keeps that panel over its dock's
+  tabs in place of the one kept there; untick it and the dock is tabs only.
 - Drag a tab along its tab bar to reorder the tabs: the tab follows the pointer and the
   others make room.
 - Drag a tab out of its bar and it follows the pointer:

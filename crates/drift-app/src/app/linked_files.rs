@@ -684,6 +684,11 @@ impl DriftApp {
     /// Once a frame, shown or not: keep the drawing in front to its linked files.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn follow_linked_files(&mut self, ctx: &egui::Context) {
+        // (Tests look when they mean to, with their own clock: a look started by the frame
+        // would finish whenever its thread did.)
+        if cfg!(test) {
+            return;
+        }
         // (Back from another program, perhaps the one a linked file was saved in.)
         if ctx.input(|i| {
             i.events

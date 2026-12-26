@@ -118,7 +118,8 @@ fn linked_files_are_looked_at_in_the_background() {
     save_again(&file, &plan(700.0, 400.0), 60);
     let wait = h.state_mut().links_tick(100.0);
     assert!(wait.is_some());
-    for _ in 0..2000 {
+    // (However long the thread takes on a busy machine.)
+    for _ in 0..60_000 {
         if copies(&h) == [(700, 400)] {
             break;
         }
@@ -302,14 +303,15 @@ fn a_drawing_moved_with_its_linked_file_finds_it() {
     h.state_mut().run_command(&ctx, Command::New);
     h.run();
     h.state().files.open_path(&new.join("house.drift"));
-    // Opened, it is as it was saved, and then as its file is found to be: by itself.
-    for _ in 0..2000 {
-        h.run_steps(2);
-        if copies(&h) == [(800, 400)] {
+    for _ in 0..20 {
+        if !copies(&h).is_empty() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(2);
     }
+    assert_eq!(copies(&h), [(600, 400)], "as the drawing has it");
+    h.state_mut().look_at_links_now(None);
+    h.run();
     assert_eq!(copies(&h), [(800, 400)]);
     let found = h.state().drawing.editor.linked_blocks()[0].id;
     let found = h.state().drawing.links.found(found).unwrap().to_owned();

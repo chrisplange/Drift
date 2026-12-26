@@ -808,12 +808,16 @@ fn alt_click_does_the_other_one_both_ways() {
 /// Two shapes of a line and an arc, at these places across, picked as in a box, neither's edge
 /// clicked: more can be made once than the bar has room for, and none of it kept.
 fn line_and_arc_shapes(h: &mut Harness<'_, DriftApp>, across: [f64; 2]) {
+    line_and_arc_shapes_from(h, across, [0.0, 10.0]);
+}
+
+/// The same, from one of these heights to the other.
+fn line_and_arc_shapes_from(h: &mut Harness<'_, DriftApp>, across: [f64; 2], [lo, hi]: [f64; 2]) {
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
     let mut picks = std::collections::BTreeSet::new();
     for x in across {
-        let at = [(0.0, 0.0), (0.0, 10.0), (0.0, 5.0)]
-            .map(|(dx, y)| ed.doc.add_point(DVec2::new(x + dx, y)));
+        let at = [lo, hi, (lo + hi) / 2.0].map(|y| ed.doc.add_point(DVec2::new(x, y)));
         picks.insert(ed.doc.add_line(at[1], at[0]).unwrap());
         picks.insert(ed.doc.add_arc(at[2], at[0], at[1]).unwrap());
     }
@@ -859,6 +863,87 @@ fn the_switch_stays_under_the_pointer_when_it_is_clicked() {
             assert!((bar(&h).unwrap().center().x - middle).abs() <= 1.0);
         }
     }
+}
+
+/// Also where the picks fill the canvas, so that the bar lies on one wherever it is.
+#[test]
+fn the_switch_stays_under_the_pointer_over_picks_that_fill_the_canvas() {
+    for (across, heights) in [
+        ([-900.0, 900.0], [-2000.0, 2000.0]),
+        ([-20.0, 30.0], [-900.0, 900.0]),
+    ] {
+        let Some(mut h) = harness() else { return };
+        line_and_arc_shapes_from(&mut h, across, heights);
+        let narrow = bar(&h).expect("the bar");
+        let canvas = h.state().drawing.view.canvas_rect;
+        let all = picks(&h);
+        assert!(all.top() < canvas.top() && all.bottom() > canvas.bottom());
+        assert!(all.intersects(narrow), "{all:?}, {narrow:?}");
+        let was = h.state().drawing.editor.doc.clone();
+        for (name, once) in [("Relations: Once", true), ("Relations: Keep", false)] {
+            let at = h.get_by_label(name).rect().center();
+            for _ in 0..3 {
+                super::sheets_panel::click_with(&mut h, at, EguiModifiers::NONE);
+                assert_eq!(h.state().relate_once, once);
+                let half = h.get_by_label(name).rect();
+                assert!(half.contains(at), "{across:?}, {name}: {half:?}, {at:?}");
+            }
+            assert_eq!(h.state().drawing.editor.doc, was);
+            assert_eq!(status(&h), "");
+        }
+        assert_eq!(bar(&h), Some(narrow));
+    }
+}
+
+/// But not where it would come over a pick it wasn't on: then it goes where it would have been
+/// placed at first, with as much on it as there is room for there.
+#[test]
+fn the_bar_leaves_the_pointer_rather_than_come_over_a_pick() {
+    let Some(mut h) = harness_sized(850.0, 800.0) else {
+        return;
+    };
+    // A narrow bar at the foot, between two tall shapes: a line, and a small arc on its end.
+    let tall = |h: &mut Harness<'_, DriftApp>, across: [f32; 2]| {
+        let map = screen_map(h);
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let mut picks = std::collections::BTreeSet::new();
+        for x in across.map(|x| map.to_world(egui::pos2(x, 0.0)).x) {
+            let at = [-900.0, 900.0, 902.0, 901.0].map(|y| ed.doc.add_point(DVec2::new(x, y)));
+            picks.insert(ed.doc.add_line(at[0], at[1]).unwrap());
+            picks.insert(ed.doc.add_arc(at[3], at[1], at[2]).unwrap());
+        }
+        ed.commit("Two shapes");
+        ed.selection = picks;
+        h.run();
+        h.run();
+    };
+    let middle = h.state().drawing.view.canvas_rect.center().x;
+    tall(&mut h, [middle - 130.0, middle + 100.0]);
+    let narrow = bar(&h).expect("the bar");
+    assert!(narrow.right() < middle + 90.0, "{narrow:?}");
+    let shown = |h: &Harness<'_, DriftApp>| h.query_all_by_label_contains("Constrain: ").count();
+    h.get_by_label("Relations: Once").click();
+    h.run();
+    h.run();
+    let (now, count) = (bar(&h).expect("the bar"), shown(&h));
+    assert!(
+        now.right() > middle + 100.0 && now.min != narrow.min,
+        "{now:?}"
+    );
+    // As it is with the switch on Once from the start.
+    h.state_mut().drawing.editor.selection.clear();
+    h.run();
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.selection = ed
+        .doc
+        .iter()
+        .filter(|(_, e)| !e.kind.is_point())
+        .map(|(id, _)| id)
+        .collect();
+    h.run();
+    h.run();
+    assert_eq!((bar(&h), shown(&h)), (Some(now), count));
 }
 
 /// On a canvas too narrow for all that is offered, the rest goes under More: the bar keeps its

@@ -448,6 +448,32 @@ fn choosing_another_edge_does_not_bend_the_shape_that_stays() {
             }
         }
     }
+    // Nor where one of its sides was picked by a click of its own, before a box took the rest,
+    // or let go and picked again after it.
+    for before in [true, false] {
+        let (mut ed, mut sel) = editor(false);
+        let a = rect(&mut ed, v(0.0, 0.0), 12.0);
+        let b = rect(&mut ed, v(100.0, 0.0), 31.0);
+        let (corner, far) = (v(-20.0, -20.0), v(200.0, 90.0));
+        let side = on(&ed, b[1]);
+        if before {
+            click(&mut ed, &mut sel, side, PLAIN);
+            boxed(&mut ed, &mut sel, corner, far, SHIFT);
+        } else {
+            boxed(&mut ed, &mut sel, corner, far, PLAIN);
+            click(&mut ed, &mut sel, side, CTRL);
+            assert_eq!(ed.selection.len(), 7);
+            click(&mut ed, &mut sel, side, SHIFT);
+        }
+        assert_eq!(ed.selection.len(), 8);
+        let edge = on(&ed, b[0]);
+        click(&mut ed, &mut sel, edge, SHIFT);
+        let was = b.iter().map(|s| ends(&ed, *s)).collect::<Vec<_>>();
+        assert_eq!(ed.relate_once("Parallel"), Ok(Aligned::Moved));
+        let now = b.iter().map(|s| ends(&ed, *s)).collect::<Vec<_>>();
+        assert_eq!(now, was, "clicked before the box: {before}");
+        assert!(square(&ed, a[0], a[1]) && parallel(&ed, a[0], a[2]));
+    }
     // Lines of an L clicked one by one are each picked by that, and each goes to the last, also
     // once an earlier one is clicked again to be the last.
     for again in [false, true] {

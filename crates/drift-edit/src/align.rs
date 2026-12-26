@@ -630,17 +630,32 @@ impl Editor {
             self.follow_arrays_live();
             return true;
         }
-        let mut dims = self.level_dimensions(&plan.ids, &plan.points);
+        let dims = self.level_dimensions(&plan.ids, &plan.points);
         let last = self.doc.constraints().map(|(id, _)| id).max();
         let (ok, removed) = self.rotate_geometry(&plan.ids, &plan.points, plan.to, plan.degrees);
         self.place_arrays(&arrays, ArrayMotion::Turn { pivot, degrees });
-        if ok && is_quarter_turn(plan.degrees) {
-            self.restore_after_rotation(&removed, plan.degrees);
-            self.say_again(&mut dims, last, plan.degrees);
-        } else if ok {
-            self.stay_square(&removed, dims, plan.degrees);
+        if ok {
+            self.put_back_turned(&removed, dims, last, plan.degrees);
         }
         ok
+    }
+
+    /// Something turned by `degrees` had the relations `removed` taken off, `last` being the
+    /// last relation before that, and `dims` said what its level and plumb dimensions did:
+    /// put them back, or what holds it square instead.
+    fn put_back_turned(
+        &mut self,
+        removed: &[Constraint],
+        mut dims: LevelDims,
+        last: Option<ConstraintId>,
+        degrees: f64,
+    ) {
+        if is_quarter_turn(degrees) {
+            self.restore_after_rotation(removed, degrees);
+            self.say_again(&mut dims, last, degrees);
+        } else {
+            self.stay_square(removed, dims, degrees);
+        }
     }
 
     /// Something turned by `degrees`, no quarter turn, had the relations `removed` taken off,

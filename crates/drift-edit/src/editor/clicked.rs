@@ -353,17 +353,14 @@ impl Editor {
         if stays.loose
             && let GoBy::Entity(by) = stays.go_by
         {
-            let mut mates: Vec<EntityId> =
-                stays.set.iter().copied().filter(|id| *id != by).collect();
-            // With something else picked too, only those a click picked: the rest came along
-            // with it (by a box, say), and a click on one since only chose the edge.
-            if !things.is_empty() {
-                mates.retain(|id| clicked(*id).is_some_and(|k| clicks[k].picked));
-            }
-            if !mates.is_empty() {
+            // With something else picked too, only where a click picked each of them: else some
+            // came along with it (by a box, say), and a click on one since only chose the edge.
+            let picked = |id: &EntityId| clicked(*id).is_some_and(|k| clicks[k].picked);
+            if things.is_empty() || stays.set.iter().all(picked) {
+                let mates = stays.set.iter().copied().filter(|id| *id != by);
+                let mates = mates.take(MOST + 1);
                 let mut others: Vec<(Option<usize>, OncePick)> =
                     things.into_iter().map(|t| (t.click, t.pick())).collect();
-                let mates = mates.into_iter().take(MOST + 1);
                 others.extend(mates.map(|id| (clicked(id), alone(id))));
                 others.sort_by_key(|(click, _)| *click);
                 return Once {

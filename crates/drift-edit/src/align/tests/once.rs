@@ -398,6 +398,236 @@ fn joined_lines_are_all_made_level() {
     }
 }
 
+/// A run of lines through `at`, `back` telling which are drawn backwards, and joined by
+/// shared points or (`related`) by Coincident ones. The lines, and the ends of each in order.
+fn run_of(
+    ed: &mut Editor,
+    at: &[DVec2],
+    back: usize,
+    related: bool,
+) -> (Vec<EntityId>, Vec<[EntityId; 2]>) {
+    ed.doc.begin();
+    let mut ends: Vec<[EntityId; 2]> = Vec::new();
+    for p in at.windows(2) {
+        let start = match ends.last() {
+            Some([_, b]) if !related => *b,
+            _ => ed.doc.add_point(p[0]),
+        };
+        if let (true, Some([_, a])) = (related, ends.last().copied()) {
+            let c = Constraint::Coincident { a, b: start };
+            ed.doc.add_constraint(c).unwrap();
+        }
+        ends.push([start, ed.doc.add_point(p[1])]);
+    }
+    let line = |(k, [a, b]): (usize, &[EntityId; 2])| {
+        let (a, b) = if back >> k & 1 == 1 { (b, a) } else { (a, b) };
+        ed.doc.add_line(*a, *b).unwrap()
+    };
+    let lines = ends.iter().enumerate().map(line).collect();
+    ed.commit("Run");
+    ed.sync();
+    (lines, ends)
+}
+
+/// `label` made of a run of joined lines: each is as long as it was and points along the axis,
+/// they are joined still, and one undo puts it back. Which way each goes along the axis.
+fn straightened(
+    ed: &mut Editor,
+    label: &str,
+    lines: &[EntityId],
+    ends: &[[EntityId; 2]],
+) -> Vec<f64> {
+    let lengths = |ed: &Editor| -> Vec<f64> {
+        let ends = lines.iter().map(|id| line_of(ed, *id));
+        ends.map(|(a, b)| a.distance(b)).collect()
+    };
+    let (before, was) = (ed.doc.clone(), lengths(ed));
+    let picks: Vec<OncePick> = lines.iter().map(|id| alone(*id)).collect();
+    let done = ed.relate_once_with(label, None, &picks);
+    assert_eq!(done, Ok(Aligned::Moved), "{label}");
+    let bar = bar(ed, lines);
+    for ((id, was), now) in lines.iter().zip(&was).zip(lengths(ed)) {
+        assert!(off_by(ed, label, None, *id, None) <= 1.0, "{label}");
+        assert!((now - was).abs() <= bar, "{label}: {now} long, was {was}");
+    }
+    for pair in ends.windows(2) {
+        assert!(at(ed, pair[0][1]).distance(at(ed, pair[1][0])) <= bar);
+    }
+    let along = usize::from(label == "Vertical");
+    let ways = ends.iter().map(|[a, b]| {
+        let by = at(ed, *b) - at(ed, *a);
+        by.to_array()[along].signum()
+    });
+    let ways = ways.collect();
+    let again = ed.relate_once_with(label, None, &picks);
+    assert_eq!(again, Ok(Aligned::Already), "{label}");
+    assert!(ed.undo());
+    assert_eq!(ed.doc, before, "{label}");
+    ways
+}
+
+/// A run that carries on does so once it is level or upright, each line as long as it was:
+/// also one square to the way it is to go, where either way round is as near.
+#[test]
+fn a_run_carries_on_and_keeps_its_lengths() {
+    let level = [v(0.0, 0.0), v(40.0, 0.0), v(80.0, 0.0), v(120.0, 0.0)];
+    let bent = [v(0.0, 0.0), v(40.0, 3.0), v(80.0, -3.0)];
+    // (A staircase, a U on its side, one that goes round, and one that leans back a little.)
+    let stairs = [v(0.0, 0.0), v(30.0, 0.0), v(30.0, 10.0), v(60.0, 10.0)];
+    let side = [v(0.0, 0.0), v(30.0, 0.0), v(30.0, 20.0), v(0.0, 20.0)];
+    let round =
+        [0.0, 40.0, 80.0, 120.0, 160.0].map(|a: f64| DVec2::from_angle(a.to_radians()) * 50.0);
+    let back = [v(0.0, 0.0), v(30.0, 0.0), v(26.0, 25.0)];
+    for (run, what) in [
+        (&level[..], "level"),
+        (&level[..3], "two level"),
+        (&bent, "bent"),
+        (&stairs, "stairs"),
+        (&side, "a U"),
+        (&round, "round"),
+        (&back, "back"),
+    ] {
+        for backwards in 0..1 << (run.len() - 1) {
+            for (o, related) in [(DVec2::ZERO, false), (FAR, false), (FAR, true)] {
+                let mut ed = Editor::default();
+                let run: Vec<DVec2> = run.iter().map(|p| o + *p).collect();
+                let (lines, ends) = run_of(&mut ed, &run, backwards, related);
+                for label in ["Horizontal", "Vertical"] {
+                    if what.ends_with("level") && label == "Horizontal" {
+                        continue;
+                    }
+                    let ways = straightened(&mut ed, label, &lines, &ends);
+                    let one_way = ways.iter().all(|w| *w == ways[0]);
+                    assert!(one_way, "{what}, {backwards:b}, {label}: {ways:?}");
+                }
+            }
+        }
+    }
+    // Turned half way round, a line held level is level still, and is held so.
+    let mut ed = Editor::default();
+    let side = [v(0.0, 0.0), v(40.0, 0.0), v(38.0, 30.0), v(0.0, 30.0)];
+    let (lines, ends) = run_of(&mut ed, &side, 0, false);
+    for line in [lines[0], lines[2]] {
+        relate(&mut ed, Constraint::Horizontal { line });
+    }
+    let ways = straightened(&mut ed, "Horizontal", &lines, &ends);
+    assert_eq!(ways, [1.0; 3]);
+    assert!(ed.redo());
+    assert_eq!(ed.doc.constraints().count(), 2);
+    // One that clearly doubles back goes the nearer way: it folds as it did.
+    let mut ed = Editor::default();
+    let (lines, ends) = run_of(
+        &mut ed,
+        &[v(0.0, 0.0), v(40.0, 6.0), v(5.0, 20.0)],
+        0,
+        false,
+    );
+    assert_eq!(
+        straightened(&mut ed, "Horizontal", &lines, &ends),
+        [1.0, -1.0]
+    );
+    // What isn't picked stretches: its far end stays.
+    let mut ed = Editor::default();
+    let at_ = [v(0.0, 0.0), v(40.0, 3.0), v(80.0, -3.0), v(95.0, 30.0)];
+    let (lines, ends) = run_of(&mut ed, &at_, 0, false);
+    straightened(&mut ed, "Horizontal", &lines[..2], &ends[..2]);
+    assert!(ed.redo());
+    assert_eq!(line_of(&ed, lines[2]).1, at_[3]);
+    assert!(ed.undo());
+    // Unless it is held: then nothing changes, and it says by what.
+    let [a, b] = ends[2];
+    let value = at_[2].distance(at_[3]);
+    relate(&mut ed, Constraint::Distance { a, b, value });
+    for p in [b, ends[0][0]] {
+        let at = at(&ed, p);
+        relate(&mut ed, Constraint::Fix { point: p, at });
+    }
+    let picks: Vec<OncePick> = lines[..2].iter().map(|id| alone(*id)).collect();
+    refused(&mut ed, "Vertical", None, &picks, "held by Distance");
+    // Lines that go right round can't all be level, each as long as it is.
+    let mut ed = Editor::default();
+    let sides = ring(&mut ed, &[v(0.0, 0.0), v(40.0, 0.0), v(9.0, 30.0)], false);
+    let picks: Vec<OncePick> = sides.iter().map(|id| alone(*id)).collect();
+    let why = "they can't all get there: try one at a time";
+    refused(&mut ed, "Horizontal", None, &picks, why);
+}
+
+/// A shape picked whole with a line that runs on from it: both turn, the shape keeping its size
+/// and what holds it square, and the line its length, still joined.
+#[test]
+fn a_shape_and_the_line_joined_to_it_go_together() {
+    for level in [false, true] {
+        for (label, square) in [("Horizontal", "Vertical"), ("Vertical", "Horizontal")] {
+            let mut ed = Editor::default();
+            let turn = DVec2::from_angle(if level { 0.0 } else { 0.3 });
+            let to = |x: f64, y: f64| turn.rotate(v(x, y));
+            let corners = [to(0.0, 0.0), to(40.0, 0.0), to(40.0, 25.0), to(0.0, 25.0)];
+            let sides = ring(&mut ed, &corners, level);
+            let corner = ends(&ed, sides[1])[1];
+            ed.doc.begin();
+            let end = ed.doc.add_point(to(70.0, 38.0));
+            let tail = ed.doc.add_line(corner, end).unwrap();
+            ed.commit("Tail");
+            ed.sync();
+            let long = |ed: &Editor, id| line_of(ed, id).0.distance(line_of(ed, id).1);
+            let all = [&sides[..], &[tail]].concat();
+            let was: Vec<f64> = all.iter().map(|id| long(&ed, *id)).collect();
+            let relations = ed.doc.constraints().count();
+            let picks = [whole(sides[0], &sides), alone(tail)];
+            let done = ed.relate_once_with(label, None, &picks);
+            assert_eq!(done, Ok(Aligned::Moved), "{label}, {level}");
+            for (id, axis) in [
+                (sides[0], label),
+                (tail, label),
+                (sides[1], square),
+                (sides[2], label),
+            ] {
+                assert!(off_by(&ed, axis, None, id, None) <= 1.0, "{label}, {level}");
+            }
+            for (id, was) in all.iter().zip(&was) {
+                assert!((long(&ed, *id) - was).abs() < 1e-7, "{label}, {level}");
+            }
+            assert_eq!(ed.doc.constraints().count(), relations, "{label}, {level}");
+            assert_eq!(ends(&ed, tail)[0], ends(&ed, sides[1])[1]);
+        }
+    }
+}
+
+/// Open runs at random, however they bend: no length changes, and none folds over the one
+/// before unless it doubled back on it.
+#[test]
+fn runs_at_random_keep_their_lengths() {
+    for seed in 0..600 {
+        let mut dice = Dice(seed * 0x9E37_79B9 + 7);
+        for _ in 0..4 {
+            dice.unit();
+        }
+        let o = if seed % 3 == 2 { FAR } else { DVec2::ZERO };
+        let bend = dice.of(&[0.2, 1.5, 3.1]);
+        let mut way = dice.between(0.0, 6.2);
+        let mut at_ = vec![dice.place(o)];
+        for _ in 0..2 + dice.below(5) {
+            let length = dice.between(3.0, 60.0);
+            at_.push(at_[at_.len() - 1] + DVec2::from_angle(way) * length);
+            way += dice.between(-bend, bend);
+        }
+        let backwards = dice.below(1 << (at_.len() - 1));
+        let mut ed = Editor::default();
+        let (mut lines, ends) = run_of(&mut ed, &at_, backwards, dice.odds(0.3));
+        // (Picked in any order.)
+        for k in (1..lines.len()).rev() {
+            lines.swap(k, dice.below(k + 1));
+        }
+        for label in ["Horizontal", "Vertical"] {
+            let ways = straightened(&mut ed, label, &lines, &ends);
+            for (k, w) in ways.windows(2).enumerate() {
+                let turned = (at_[k + 1] - at_[k]).dot(at_[k + 2] - at_[k + 1]);
+                assert!(w[0] == w[1] || turned < 0.0, "seed {seed}, {label}: {k}");
+            }
+        }
+    }
+}
+
 /// Horizontal and Vertical turn every line picked, the last too; points go to the last.
 #[test]
 fn level_and_plumb_turn_every_line_and_bring_points_to_the_last() {
@@ -2313,8 +2543,10 @@ fn random_case(seed: u64, label: &str, tied: bool, far: bool, tally: &mut Tally)
                 if !moves || sized {
                     continue;
                 }
-                // Whole shapes keep their shape; one alone its size, where it is the only one.
-                if pick.whole || picks.len() - usize::from(!both) == 1 {
+                // Whole shapes keep their shape; one alone its size, where it is the only one, or
+                // all are made level and nothing ties one to another.
+                let only = picks.len() - usize::from(!both) == 1;
+                if pick.whole || only || both && !tied {
                     // (Each point to four bars, so two of them to eight.)
                     let bar = 9.0 * bar(&ed, &pick.moves.iter().copied().collect::<Vec<_>>());
                     let now = spans(&ed, &pick.moves);

@@ -72,8 +72,9 @@ pub(crate) struct QuickBar {
     items: Vec<Item>,
     /// How many of them show: the rest are under "More".
     shown: usize,
-    /// Where the picks show, for [`Held`].
+    /// Where the picks show, and what the bar lies on, for [`Held`].
     picks: Vec<egui::Rect>,
+    under: Under,
     /// The Keep and Once switch leads the relations.
     switch: bool,
     extras: Extras,
@@ -86,6 +87,14 @@ pub(crate) struct Held {
     canvas: egui::Rect,
     picks: Vec<egui::Rect>,
     at: egui::Pos2,
+    /// What it lay on already, there being no better place: that doesn't move it now.
+    under: Under,
+}
+
+/// What a bar lies on: a pick, and which of what is clicked on the canvas and the panels.
+struct Under {
+    pick: bool,
+    others: Vec<egui::Rect>,
 }
 
 /// What the bar offers besides relations and dimensions. None of it leaves a relation.
@@ -421,57 +430,70 @@ impl DriftApp {
         self.bar_held =
             held.filter(|held| switch && held.canvas == map.rect && held.picks == picks);
         let right = map.rect.right() - MARGIN;
-        let room = self
-            .bar_held
-            .as_ref()
-            .map_or(map.rect.width() - 2.0 * MARGIN, |held| right - held.at.x);
-        let count = how_many(painter, &items, switch, room);
-        let (shown, more) = items.split_at(count);
-        let width = |extras| bar_width(painter, shown, !more.is_empty(), switch, extras);
-        // (Each is left off where the canvas is too narrow for it: the menus have them too.
-        // The first thing on the bar always shows.)
-        let mut extras = Extras::default();
-        for (offered, with) in [
-            (
-                combine,
-                Extras {
-                    combine: true,
-                    ..extras
-                },
-            ),
-            (
-                distribute,
-                Extras {
-                    distribute: true,
-                    ..extras
-                },
-            ),
-        ] {
-            let with = extras.and(with);
-            let first = items.is_empty() && !switch && !extras.any();
-            if offered && (first || width(with) <= room) {
-                extras = with;
+        // How many items and which extras show in this much room, and how big that is.
+        let fill = |room: f32| {
+            let count = how_many(painter, &items, switch, room);
+            let (shown, more) = items.split_at(count);
+            let width = |extras| bar_width(painter, shown, !more.is_empty(), switch, extras);
+            // (Each is left off where the canvas is too narrow for it: the menus have them too.
+            // The first thing on the bar always shows.)
+            let mut extras = Extras::default();
+            for (offered, with) in [
+                (
+                    combine,
+                    Extras {
+                        combine: true,
+                        ..extras
+                    },
+                ),
+                (
+                    distribute,
+                    Extras {
+                        distribute: true,
+                        ..extras
+                    },
+                ),
+            ] {
+                let with = extras.and(with);
+                let first = items.is_empty() && !switch && !extras.any();
+                if offered && (first || width(with) <= room) {
+                    extras = with;
+                }
             }
-        }
-        let size = egui::vec2(width(extras), HEIGHT);
-        let panels = self.floating_windows();
-        // (Where it was, unless that is over something now.)
-        let held = self.bar_held.as_ref().map(|held| {
-            let left = held.at.x.min(right - size.x).max(map.rect.left() + MARGIN);
-            egui::Rect::from_min_size(egui::pos2(left, held.at.y).round(), size)
-        });
-        let clear = |bar: &egui::Rect| {
-            let on_pick = picks.iter().any(|pick| pick.intersects(bar.expand(8.0)));
-            !on_pick && !keep_clear.iter().chain(&panels).any(|r| r.intersects(*bar))
+            (count, extras, egui::vec2(width(extras), HEIGHT))
         };
-        let rect = held
-            .filter(clear)
-            .unwrap_or_else(|| place(map.rect, size, &picks, keep_clear, &panels));
+        let panels = self.floating_windows();
+        let under = |bar: egui::Rect| Under {
+            pick: picks.iter().any(|pick| pick.intersects(bar.expand(8.0))),
+            others: (keep_clear.iter().chain(&panels).copied())
+                .filter(|r| r.intersects(bar))
+                .collect(),
+        };
+        // Where it was, unless that is over something it wasn't over then.
+        let held = self.bar_held.as_ref().and_then(|held| {
+            let (count, extras, size) = fill(right - held.at.x);
+            let left = held.at.x.min(right - size.x).max(map.rect.left() + MARGIN);
+            let rect = egui::Rect::from_min_size(egui::pos2(left, held.at.y).round(), size);
+            let (now, then) = (under(rect), &held.under);
+            let clear =
+                (!now.pick || then.pick) && now.others.iter().all(|r| then.others.contains(r));
+            clear.then_some((rect, count, extras))
+        });
+        if held.is_none() {
+            self.bar_held = None;
+        }
+        let (rect, shown, extras) = held.unwrap_or_else(|| {
+            let (count, extras, size) = fill(map.rect.width() - 2.0 * MARGIN);
+            let rect = place(map.rect, size, &picks, keep_clear, &panels);
+            (rect, count, extras)
+        });
+        let under = under(rect);
         Some(QuickBar {
             rect,
-            shown: count,
+            shown,
             items,
             picks,
+            under,
             switch,
             extras,
         })
@@ -523,6 +545,7 @@ impl DriftApp {
             items,
             shown,
             picks,
+            under,
             switch,
             extras,
         } = bar;
@@ -618,6 +641,7 @@ impl DriftApp {
                 canvas,
                 picks,
                 at: rect.min,
+                under,
             });
         }
         let now = ctx.input(|i| i.time);

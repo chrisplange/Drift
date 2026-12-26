@@ -5,6 +5,7 @@
 //! A move or a turn is worked out first and then made as [`Editor::align`] makes its own; a
 //! size is solved for as a typed one is.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use drift_core::blocks::exact_rotor;
@@ -225,17 +226,15 @@ struct Job {
     points: BTreeSet<EntityId>,
     /// It keeps its shape: more than `by` moves.
     whole: bool,
-    /// Where it is joined to one gone through before it, which is level (or upright) by then:
-    /// it turns about that.
-    corner: Option<Corner>,
 }
 
-/// The end of a line that is another's end too.
-#[derive(Clone, Copy, Debug)]
-struct Corner {
-    mine: EntityId,
-    other: EntityId,
-    its: EntityId,
+/// One of the jobs, or of several that are joined, to be made level or upright together.
+struct Link {
+    /// Which of the jobs.
+    job: usize,
+    /// Which of the links before it is joined to it, and the point where, of this one and
+    /// of that. (None: the first.)
+    on: Option<(usize, EntityId, EntityId)>,
 }
 
 /// The picks, sorted out for one relation.
@@ -286,8 +285,17 @@ impl Path {
         self.turn != DVec2::X
     }
 
+    fn degrees(&self) -> f64 {
+        self.turn.y.atan2(self.turn.x).to_degrees()
+    }
+
     fn lands(&self, x: DVec2) -> DVec2 {
-        self.to + self.turn.rotate(x - self.from)
+        if self.turns() {
+            self.to + self.turn.rotate(x - self.from)
+        } else {
+            // (To the bit where it was, where it doesn't move.)
+            x + (self.to - self.from)
+        }
     }
 }
 
@@ -469,7 +477,7 @@ impl Editor {
             jobs.sort_by_key(|j| j.by);
             return Ok(Picks {
                 stays: Vec::new(),
-                jobs: self.corner_by_corner(how, jobs),
+                jobs,
             });
         }
         if how == How::Symmetric {
@@ -496,41 +504,6 @@ impl Editor {
             stays: vec![stay],
             jobs,
         })
-    }
-
-    /// Lines to make level or upright, those that are joined one after the other, each to turn
-    /// about the corner it shares with one before: turned about their middles, each would pull
-    /// the next off again. (From one that is pinned or there already, or else the first.)
-    fn corner_by_corner(&self, how: How, mut jobs: Vec<Job>) -> Vec<Job> {
-        let joined = self.coincidences();
-        let ends = |line: EntityId| {
-            let ends = self.doc.get(line).and_then(|e| e.kind.ends());
-            ends.into_iter().flatten()
-        };
-        jobs.sort_by_cached_key(|j| {
-            let there = || !self.is_met(&how.relation(None, j, None));
-            (self.fixed_point(j).is_none(), there())
-        });
-        let mut left = jobs;
-        let mut out: Vec<Job> = Vec::new();
-        // The corners reached, each with a line that ends there.
-        let mut reached: HashMap<EntityId, (EntityId, EntityId)> = HashMap::new();
-        while !left.is_empty() {
-            let next = left.iter().enumerate().find_map(|(k, job)| {
-                let mine = ends(job.by).find(|p| reached.contains_key(&joined.top(*p)))?;
-                Some((k, mine))
-            });
-            let mut job = left.remove(next.map_or(0, |(k, _)| k));
-            job.corner = next.and_then(|(_, mine)| {
-                let (other, its) = *reached.get(&joined.top(mine))?;
-                Some(Corner { mine, other, its })
-            });
-            for p in ends(job.by) {
-                reached.entry(joined.top(p)).or_insert((job.by, p));
-            }
-            out.push(job);
-        }
-        out
     }
 
     /// Whether `curves` are lines alone, joined with no way round: each of them can be made
@@ -706,7 +679,6 @@ impl Editor {
             points: self.doc.defining_points(thing.ids.iter().copied()),
             whole: thing.ids.len() > 1,
             thing,
-            corner: None,
         })
     }
 
@@ -746,12 +718,21 @@ impl Editor {
         let degenerate = drift_solver::degenerate_entities(&self.doc);
         let many = picks.jobs.len() > 1;
         let mut placed: Vec<Places> = Vec::new();
-        for job in &picks.jobs {
+        for run in self.runs(how, picks, &joined) {
             // (One before may have pulled it there.)
-            if self.is_met(&how.relation(picks.reference(), job, axis)) {
+            let met = |link: &Link| {
+                let job = &picks.jobs[link.job];
+                self.is_met(&how.relation(picks.reference(), job, axis))
+            };
+            if run.iter().all(met) {
                 continue;
             }
-            placed.push(self.bring(how, picks, job, &joined, &stays, &degenerate)?);
+            let job = &picks.jobs[run[0].job];
+            if run.len() == 1 {
+                placed.push(self.bring(how, picks, job, &joined, &stays, &degenerate)?);
+            } else {
+                placed.extend(self.straighten(how, &picks.jobs, &run, &joined)?);
+            }
             self.still(&stays).ok_or_else(|| job.stuck(STAY_MOVES))?;
         }
         if placed.is_empty() {
@@ -847,16 +828,7 @@ impl Editor {
                 DVec2::Y
             };
             let (_, e) = self.along(job.by)?;
-            // (Square to it, either way round is as near: on from the one before, not back
-            // over it.)
-            let on = job.corner.filter(|_| e.dot(along).abs() < 1e-12);
-            let on = on.and_then(|c| {
-                let mine = self.doc.end_direction(job.by, c.mine)?;
-                let its = self.doc.end_direction(c.other, c.its)?;
-                Some(turn_to(mine, -its))
-            });
-            let turn = on.unwrap_or_else(|| turn_near(e, along));
-            return Ok(Some(Path::about(self.pivot(job)?, turn)));
+            return Ok(Some(Path::about(self.pivot(job)?, turn_near(e, along))));
         };
         let at = |id: EntityId| self.doc.point(id).map_err(|e| misfit(&e));
         Ok(Some(match how {
@@ -1105,12 +1077,9 @@ impl Editor {
         }
     }
 
-    /// What a turn that meets nothing is about: the corner it shares with the one before, the
-    /// one point that is fixed, or the middle.
+    /// What a turn that meets nothing is about: the one point that is fixed, or the middle.
     fn pivot(&self, job: &Job) -> Result<DVec2, Stop> {
-        let corner = job.corner.and_then(|c| self.doc.point(c.mine).ok());
-        corner
-            .or_else(|| self.fixed_point(job))
+        self.fixed_point(job)
             .or(job.thing.body)
             .or_else(|| self.middle(job.by))
             .ok_or(UNFIT.into())
@@ -1118,15 +1087,220 @@ impl Editor {
 
     /// Where the one point of `job` held by a full Fix is.
     fn fixed_point(&self, job: &Job) -> Option<DVec2> {
-        let fixed = self.doc.constraints().filter_map(|(_, c)| match c {
-            Constraint::Fix { point, .. } if job.points.contains(point) => Some(*point),
-            _ => None,
-        });
-        let fixed: BTreeSet<EntityId> = fixed.collect();
+        let fixed = self.fixed_points(job);
         match fixed.len() {
             1 => fixed.first().and_then(|p| self.doc.point(*p).ok()),
             _ => None,
         }
+    }
+
+    fn fixed_points(&self, job: &Job) -> BTreeSet<EntityId> {
+        let fixed = self.doc.constraints().filter_map(|(_, c)| match c {
+            Constraint::Fix { point, .. } if job.points.contains(point) => Some(*point),
+            _ => None,
+        });
+        fixed.collect()
+    }
+
+    // ----- Runs ---------------------------------------------------------------------------
+
+    /// The jobs in the order they are gone through, each on its own. But those made level or
+    /// upright that are joined go together, from one that is pinned or there already, or else
+    /// the first: turned one at a time, each would pull the next off or stretch it. (Not walls,
+    /// nor groups with block copies.)
+    fn runs(&self, how: How, picks: &Picks, joined: &Joined) -> Vec<Vec<Link>> {
+        let jobs = &picks.jobs;
+        let first = |job: usize| Link { job, on: None };
+        let mut left: Vec<usize> = (0..jobs.len()).collect();
+        if !matches!(how, How::Level(_)) || picks.reference().is_some() {
+            return left.into_iter().map(|k| vec![first(k)]).collect();
+        }
+        left.sort_by_cached_key(|k| {
+            let there = self.is_met(&how.relation(None, &jobs[*k], None));
+            (Reverse(self.fixed_points(&jobs[*k]).len()), !there)
+        });
+        let ends = |job: &Job| {
+            let ends = self.doc.get(job.by).and_then(|e| e.kind.ends());
+            ends.into_iter().flatten()
+        };
+        // What each may be joined at (the ends of its line last, which are what counts).
+        let corners: Vec<HashMap<EntityId, EntityId>> = jobs
+            .iter()
+            .map(|j| {
+                let plain = j.thing.wall.is_none() && j.thing.instances.is_empty();
+                let points = j.points.iter().copied().chain(ends(j));
+                let points = points.filter(|_| plain);
+                points.map(|p| (joined.top(p), p)).collect()
+            })
+            .collect();
+        let shared = |k: usize, other: usize| {
+            let both = corners[k]
+                .iter()
+                .filter_map(|(top, mine)| Some((*mine, *corners[other].get(top)?)));
+            let is_end = |j: usize, p: EntityId| ends(&jobs[j]).any(|e| e == p);
+            both.min_by_key(|&(mine, its)| (!(is_end(k, mine) && is_end(other, its)), mine))
+        };
+        let mut out = Vec::new();
+        while !left.is_empty() {
+            let mut run = vec![first(left.remove(0))];
+            let mut at = 0;
+            while at < run.len() {
+                let other = run[at].job;
+                left.retain(|&job| {
+                    let on = shared(job, other).map(|(mine, its)| (at, mine, its));
+                    run.extend(on.map(|_| Link { job, on }));
+                    on.is_none()
+                });
+                at += 1;
+            }
+            out.push(run);
+        }
+        out
+    }
+
+    /// Which way along the axis the line of each of a run's jobs is to point, and whether it
+    /// is to turn at all. Each goes the nearer way, but on from the one it is joined to where
+    /// they carried on from each other: it folds back only where they did, and both leant
+    /// clearly along the axis. (The one that is there already, or else leans the most, goes
+    /// the nearer way whatever the rest do.)
+    fn ways(&self, how: How, jobs: &[Job], run: &[Link]) -> Result<Vec<(DVec2, bool)>, Stop> {
+        /// The sine of how far from square to the axis a line's way is clear (15°).
+        const CLEAR: f64 = 0.26;
+        let axis = if how == How::Level(true) {
+            DVec2::X
+        } else {
+            DVec2::Y
+        };
+        let leans: Result<Vec<f64>, Refusal> = run
+            .iter()
+            .map(|link| Ok(self.along(jobs[link.job].by)?.1.dot(axis)))
+            .collect();
+        let leans = leans?;
+        let near = |k: usize| if leans[k] < 0.0 { -1.0 } else { 1.0 };
+        let mut ways: Vec<f64> = Vec::new();
+        for (k, link) in run.iter().enumerate() {
+            let Some((other, mine, its)) = link.on else {
+                ways.push(near(k));
+                continue;
+            };
+            let (job, before) = (&jobs[link.job], &jobs[run[other].job]);
+            let out = |job: &Job, p: EntityId| {
+                let (_, e) = self.along(job.by).ok()?;
+                let out = self.doc.end_direction(job.by, p)?;
+                Some((out, out.dot(e).signum()))
+            };
+            let on = out(job, mine)
+                .zip(out(before, its))
+                .filter(|((m, _), (i, _))| {
+                    let clear = leans[k].abs() > CLEAR && leans[other].abs() > CLEAR;
+                    !(clear && m.dot(*i) > CLEAR && m.dot(axis) * i.dot(axis) > 0.0)
+                });
+            ways.push(match on {
+                Some(((_, mine), (_, its))) => -ways[other] * mine * its,
+                None => ways[other] * near(other) * near(k),
+            });
+        }
+        let met = |k: usize| self.is_met(&how.relation(None, &jobs[run[k].job], None));
+        let mut lead = 0;
+        if !met(0) {
+            for k in 1..run.len() {
+                if leans[k].abs() > leans[lead].abs() {
+                    lead = k;
+                }
+            }
+        }
+        let flip = ways[lead] * near(lead);
+        let way = |k: usize| {
+            let way = ways[k] * flip;
+            (axis * way, way != near(k) || !met(k))
+        };
+        Ok((0..run.len()).map(way).collect())
+    }
+
+    /// Make a run of joined lines (or shapes, by a line of each) level or upright, all at
+    /// once: worked out from the first on, each as long as it is, what comes after a line
+    /// going along with its end.
+    fn straighten(
+        &mut self,
+        how: How,
+        jobs: &[Job],
+        run: &[Link],
+        joined: &Joined,
+    ) -> Result<Vec<Places>, Stop> {
+        let ids: Vec<EntityId> = run
+            .iter()
+            .flat_map(|link| jobs[link.job].thing.ids.iter().copied())
+            .collect();
+        let bar = self.places(ids.iter().copied()).bar;
+        let scope = self.drag_scope(&ids);
+        let locked = self.doc.held_entities_in(&scope);
+        let mut paths: Vec<Path> = Vec::new();
+        let mut placed: Vec<Places> = Vec::new();
+        let mut at: HashMap<EntityId, DVec2> = HashMap::new();
+        for (link, (way, turns)) in run.iter().zip(self.ways(how, jobs, run)?) {
+            let job = &jobs[link.job];
+            let turn = if turns {
+                turn_to(self.along(job.by)?.1, way)
+            } else {
+                DVec2::X
+            };
+            let path = match link.on {
+                None => Path::about(self.pivot(job)?, turn),
+                Some((other, mine, _)) => {
+                    let from = self.doc.point(mine).map_err(|e| misfit(&e))?;
+                    let to = paths[other].lands(from);
+                    Path { from, to, turn }
+                }
+            };
+            if path.turns() {
+                self.may_turn(job, &path)?;
+            }
+            let mut there = self.places(job.thing.ids.iter().copied());
+            for (p, place) in &mut there.points {
+                let to = path.lands(*place);
+                if to != *place && locked.contains(p) {
+                    return Err("it is joined to something on a locked layer".into());
+                }
+                // (Round a loop of them, they don't all meet again.)
+                *place = *at.entry(joined.top(*p)).or_insert(to);
+                if place.distance(to) > bar {
+                    return Err(NOT_ALL.into());
+                }
+            }
+            paths.push(path);
+            placed.push(there);
+        }
+        // What the level and plumb relations of each that turns are, off while it does.
+        let last = |ed: &Self| ed.doc.constraints().map(|(id, _)| id).max();
+        let before = last(self);
+        let mut turned = Vec::new();
+        for (link, path) in run.iter().zip(&paths).filter(|(_, path)| path.turns()) {
+            let job = &jobs[link.job];
+            let dims = self.level_dimensions(&job.thing.ids, &job.points);
+            let level = self.level_relations(job);
+            for (id, _) in &level {
+                self.doc.remove_constraint(*id);
+            }
+            let level: Vec<Constraint> = level.into_iter().map(|(_, c)| c).collect();
+            turned.push((level, dims, path.degrees()));
+        }
+        let all = Places {
+            points: placed.iter().flat_map(|p| p.points.clone()).collect(),
+            radii: placed.iter().flat_map(|p| p.radii.clone()).collect(),
+            bar,
+        };
+        self.close_in(&all, &scope);
+        self.carry_hatches();
+        for (link, there) in run.iter().zip(&placed) {
+            if !self.at_places(there) {
+                return Err(jobs[link.job].held());
+            }
+        }
+        for (level, dims, degrees) in turned {
+            let last = before.max(last(self));
+            self.put_back_turned(&level, dims, last, degrees);
+        }
+        Ok(placed)
     }
 
     // ----- Moving -------------------------------------------------------------------------
@@ -1190,7 +1364,7 @@ impl Editor {
         let turned = along(path.turn);
         let mut met = self.is_met(wanted) && self.as_good_as(&turned, was.bar);
         let mut may_turn = may_turn;
-        let degrees = path.turn.y.atan2(path.turn.x).to_degrees();
+        let degrees = path.degrees();
         let rounded = exact_rotor(degrees);
         if !met && rounded != DVec2::X {
             std::mem::replace(&mut may_turn, Ok(()))?;
@@ -1285,7 +1459,7 @@ impl Editor {
 
     /// Whether `job` may turn as `path` has it: not a wall others join, nor against a Fix
     /// (the turn would take it along), nor one side of a shape that something holds level
-    /// (the turn would take that off).
+    /// (the turn would take that off, unless it is half way round: then it holds as before).
     fn may_turn(&self, job: &Job, path: &Path) -> Result<(), Stop> {
         let turns = job.thing.turns.map_err(mid_sentence);
         turns.map_err(|why| Refusal::from(why.as_str()))?;
@@ -1309,7 +1483,8 @@ impl Editor {
         if !fixes.is_empty() {
             return Err(held(fixes));
         }
-        if job.whole || !self.joins_others(job) {
+        let half = path.turn.x < 0.0 && is_quarter_turn(path.degrees());
+        if job.whole || half || !self.joins_others(job) {
             return Ok(());
         }
         let level: Vec<ConstraintId> = (self.level_relations(job).into_iter())

@@ -102,10 +102,12 @@ def run(exe, out, prop, seed, timeout, strict=False):
     """Run one property at one seed; (property, seed, passed, note). `strict`: with the
     similarity property's singular drags held to 1e-6 like any other (see below)."""
     env = dict(os.environ, PROPTEST_RNG_SEED=str(seed), PROPTEST_DISABLE_FAILURE_PERSISTENCE="1")
-    log_path = out / f"{prop}-{seed}.log"
+    # (A module's `::` is no part of a file's name: GitHub takes no artifact with a colon.)
+    name = prop.replace("::", "-")
+    log_path = out / f"{name}-{seed}.log"
     if strict:
         env["DRIFT_SIMILARITY_STRICT"] = "1"
-        log_path = out / f"{prop}-{seed}-strict.log"
+        log_path = out / f"{name}-{seed}-strict.log"
     else:
         env.pop("DRIFT_SIMILARITY_STRICT", None)
     try:

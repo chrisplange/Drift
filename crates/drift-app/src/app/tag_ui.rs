@@ -40,6 +40,47 @@ impl DriftApp {
         }
     }
 
+    /// To lay a sheet's texts out at the size they print, so that how far the sheet is zoomed changes
+    /// nothing: its world is paper mm.
+    fn paper_painter(&self, ctx: &egui::Context) -> (egui::Painter, ScreenMap) {
+        let rect = self.drawing.view.canvas_rect;
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
+        let map = ScreenMap {
+            rect: egui::Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)),
+            camera: Camera {
+                turn: Default::default(),
+                center: DVec2::ZERO,
+                scale: f64::from(crate::annotations::PT_PER_MM),
+            },
+        };
+        (painter, map)
+    }
+
+    /// Where the texts of `sheet` (sheet `id`) are on the paper (mm), each with its frame.
+    pub(crate) fn sheet_texts(
+        &self,
+        ctx: &egui::Context,
+        id: SheetId,
+        sheet: &drift_core::Sheet,
+    ) -> Vec<(drift_core::SheetAnnotationId, drift_core::Bounds)> {
+        let (painter, map) = self.paper_painter(ctx);
+        let on = SheetFields::at(&self.drawing.editor.doc, sheet, id)
+            .with_facts(self.drawing.view.facts.clone());
+        crate::sheet_notes::layout_sheet_annotations_typing(&painter, &on, &map, None)
+            .iter()
+            .filter(|l| !matches!(l.shape, SheetShape::Line(_)))
+            .filter_map(|l| Some((l.id, text_box(l)?)))
+            .map(|(id, r)| {
+                let (a, b) = (map.to_world(r.min), map.to_world(r.max));
+                let b = drift_core::Bounds {
+                    min: a.min(b),
+                    max: a.max(b),
+                };
+                (id, b)
+            })
+            .collect()
+    }
+
     /// Tag all of `kind` in the picked view.
     pub(crate) fn tag_all(&mut self, ctx: &egui::Context, kind: TagKind, now: f64) {
         match self.picked_port() {
@@ -63,34 +104,11 @@ impl DriftApp {
             self.set_status("Finish editing the block first".into(), true, now);
             return;
         }
-        let painter = egui::Painter::new(
-            ctx.clone(),
-            egui::LayerId::background(),
-            self.drawing.view.canvas_rect,
-        );
-        // (Laid out at the size it prints, so how far the sheet is zoomed changes nothing.)
-        let scale = f64::from(crate::annotations::PT_PER_MM);
-        let map = ScreenMap {
-            rect: egui::Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)),
-            camera: Camera {
-                center: DVec2::ZERO,
-                scale,
-            },
-        };
+        let (painter, map) = self.paper_painter(ctx);
+        let scale = map.camera.scale;
+        let taken = self.sheet_texts(ctx, sheet, &s);
+        let taken = taken.into_iter().map(|(_, b)| b).collect();
         let ed = &mut self.drawing.editor;
-        let on = SheetFields::at(&ed.doc, &s, sheet).with_facts(self.drawing.view.facts.clone());
-        let taken = crate::sheet_notes::layout_sheet_annotations_typing(&painter, &on, &map, None)
-            .iter()
-            .filter(|l| !matches!(l.shape, SheetShape::Line(_)))
-            .filter_map(text_box)
-            .map(|r| {
-                let (a, b) = (map.to_world(r.min), map.to_world(r.max));
-                drift_core::Bounds {
-                    min: a.min(b),
-                    max: a.max(b),
-                }
-            })
-            .collect();
         // The areas of all there are, for the tags to be as big as what they will say.
         let shapes = ed.fill_shapes();
         let fills = shapes

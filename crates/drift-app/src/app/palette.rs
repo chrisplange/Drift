@@ -387,6 +387,11 @@ impl DriftApp {
             Command::Arrange(how) => self.arrange(ctx, how),
             Command::ArrangeViews(front) => self.arrange_views(front, now),
             Command::TagAll(kind) => self.tag_all(ctx, kind, now),
+            Command::TurnViews(by) => {
+                if let Some(sheet) = self.current_sheet() {
+                    self.turn_picked_views(ctx, sheet, by);
+                }
+            }
             Command::Rename => self.start_rename(),
             Command::Ungroup => {
                 self.drawing.editor.ungroup();

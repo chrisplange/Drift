@@ -323,6 +323,16 @@ impl NoteStyle {
     }
 }
 
+/// The angle on the paper (degrees) of a note set at `angle` in a model turned by `turn` there: a
+/// level note stays level, and one set to follow something still does, never upside down.
+pub fn angle_on_paper(angle: f64, turn: crate::QuarterTurn) -> f64 {
+    if angle == 0.0 || turn == crate::QuarterTurn::None {
+        return angle;
+    }
+    let a = (angle + turn.degrees() + 90.0).rem_euclid(180.0) - 90.0;
+    if a <= -90.0 + 1e-9 { a + 180.0 } else { a }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

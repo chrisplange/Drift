@@ -4080,3 +4080,22 @@ fn runs_that_no_longer_fit_the_text_are_dropped() {
     assert_eq!(parts("SE"), []);
     assert_eq!(parts(""), []);
 }
+
+#[test]
+fn a_viewports_turn_round_trips() {
+    let mut d = drawing();
+    let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+    assert!(!round_trip(&d.doc).contains("turn"));
+    let turns = drift_core::QuarterTurn::ALL;
+    for (p, turn) in s.viewports.iter_mut().zip(&turns[1..]) {
+        p.turn = *turn;
+    }
+    d.doc.set_sheet(d.sheet, s);
+    let text = round_trip(&d.doc);
+    for n in [90, 180, 270] {
+        assert!(text.contains(&format!(r#""turn":{n}.0"#)), "{text}");
+    }
+    let bad = text.replacen(r#""turn":90.0"#, r#""turn":45.0"#, 1);
+    let why = load_with_notes(&bad).unwrap_err().to_string();
+    assert!(why.contains("turn"), "{why}");
+}

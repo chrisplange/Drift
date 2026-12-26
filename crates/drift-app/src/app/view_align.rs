@@ -74,11 +74,17 @@ impl AlignTo {
 
 /// Where a view's drawing sits on the paper: the paper point of the model's origin.
 fn offset(v: &PlacedView) -> DVec2 {
-    v.frame.at - v.center / v.scale
+    v.frame.at - v.paper_way(v.center) / v.scale
 }
 
 pub(crate) fn same_scale(a: &PlacedView, b: &PlacedView) -> bool {
     (a.scale - b.scale).abs() <= 1e-9 * a.scale.max(1.0)
+}
+
+/// Whether one part of the model is as big in both and lies the same way, so that their drawings can
+/// line up.
+pub(crate) fn same_drawing(a: &PlacedView, b: &PlacedView) -> bool {
+    same_scale(a, b) && a.turn == b.turn
 }
 
 /// The nearest thing to snap to on one axis, so far: how far to go, and what to show.
@@ -285,7 +291,7 @@ pub(crate) fn snap_drag(
                 .iter()
                 .copied()
                 .chain(traced)
-                .filter(|o| same_scale(o, &moved))
+                .filter(|o| same_drawing(o, &moved))
             {
                 let theirs = offset(o);
                 near.consider(
@@ -377,7 +383,7 @@ pub(crate) fn align_view(
     let shift = match box_shift(target.frame.bounds(), view.frame.bounds(), how) {
         Some(shift) => shift,
         None => {
-            if !same_scale(view, target) {
+            if !same_drawing(view, target) {
                 return false;
             }
             let d = offset(target) - offset(view);
@@ -406,6 +412,7 @@ mod tests {
             name: String::new(),
             scale,
             center,
+            turn: Default::default(),
             frame: drift_core::ViewFrame { at, size },
             dimensions: true,
             notes: true,
@@ -688,7 +695,13 @@ mod tests {
         assert_eq!(views[1].frame.at.x, 420.0);
         assert!(align_view(&mut views, 1, 0, AlignTo::Left));
         assert_eq!(views[1].frame.at.x, 50.0 + 75.0);
-        // Drawings at different scales can't line up.
+        // Nor can drawings that lie different ways, or at different scales.
+        views[1].turn = drift_core::QuarterTurn::Left;
+        assert!(!align_view(&mut views, 1, 0, AlignTo::DrawingsDown));
+        views[0].turn = drift_core::QuarterTurn::Left;
+        assert!(align_view(&mut views, 1, 0, AlignTo::DrawingsDown));
+        let x = |v: &PlacedView| v.to_paper(DVec2::new(3.0, 4.0)).x;
+        assert!((x(&views[0]) - x(&views[1])).abs() < 1e-9);
         views[1].scale = 48.0;
         assert!(!align_view(&mut views, 1, 0, AlignTo::DrawingsDown));
         assert!(

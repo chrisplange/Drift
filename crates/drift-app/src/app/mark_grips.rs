@@ -108,7 +108,7 @@ impl MarkDrag {
             }
             (MarkGrip::Label, Annotation::Spot { label, what, .. }) => {
                 let far = DVec2::splat(SPOT_REACH);
-                let to = *label + DVec2::new(f64::from(by.x / mm), f64::from(-by.y / mm));
+                let to = *label + map.unway(by / mm);
                 if to.is_finite() {
                     *label = to.clamp(-far, far);
                 }

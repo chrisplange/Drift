@@ -221,7 +221,7 @@ pub const EXTENSION: &str = "drift";
 /// `spacing`, `list`, `angle`, and `runs`, its parts set their own way); 54.10 keynotes
 /// (`keynotes`), the one a sheet note writes (`keynote`) and which a list of them has (`shows` in
 /// a table); 54.11 what legends say (`legend_words`), and how each is arranged (`legend` in a
-/// table).
+/// table); 54.12 how far a view is turned on a sheet (`turn` in a sheet's `viewports`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

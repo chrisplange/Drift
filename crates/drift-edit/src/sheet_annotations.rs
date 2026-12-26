@@ -502,7 +502,9 @@ impl Editor {
                         leader: Leader {
                             // A bend is given from the tip: model mm there, paper mm here.
                             shape: match l.shape {
-                                LeaderShape::Bent(b) => LeaderShape::Bent(b / scale),
+                                LeaderShape::Bent(b) => {
+                                    LeaderShape::Bent(view.paper_way(b) / scale)
+                                }
                                 other => other,
                             },
                             ..*l
@@ -518,7 +520,10 @@ impl Editor {
                     text: words.clone(),
                     at,
                     leaders,
-                    style: style.clone(),
+                    style: drift_core::NoteStyle {
+                        angle: drift_core::note_runs::angle_on_paper(style.angle, view.turn),
+                        ..style.clone()
+                    },
                     look,
                 })
             }
@@ -693,6 +698,8 @@ pub struct Now {
     pub label: Option<DVec2>,
     /// The scale of the view a revision cloud is seen through.
     pub scale: Option<f64>,
+    /// How far the view it is seen through is turned.
+    pub turn: drift_core::QuarterTurn,
 }
 
 /// `a` with what a drag moves put `by` further (paper mm): a note's text, a dimension's
@@ -707,7 +714,8 @@ pub fn moved(a: &SheetAnnotation, by: DVec2, now: Now) -> SheetAnnotation {
         SheetAnnotation::Note { at, .. } => *at += by,
         SheetAnnotation::Dimension { label, .. } => {
             if let Some(from) = label.or(now.label) {
-                *label = Some(from + by);
+                // (It is kept along the model's axes.)
+                *label = Some(from + now.turn.undo(by));
             }
         }
         SheetAnnotation::Line { shape, .. } => *shape = shape.moved(by),
@@ -723,7 +731,7 @@ pub fn moved(a: &SheetAnnotation, by: DVec2, now: Now) -> SheetAnnotation {
         SheetAnnotation::Cloud(c) => {
             let by = match c.port {
                 None => by,
-                Some(_) => by * now.scale.unwrap_or(0.0),
+                Some(_) => now.turn.undo(by) * now.scale.unwrap_or(0.0),
             };
             for p in &mut c.ring {
                 *p += by;
@@ -2038,6 +2046,28 @@ mod tests {
             ),
             SheetAnnotation::Dimension { label: Some(l), .. } if l == V(1.0, -5.0)
         ));
+        // Through a view on its side, 2 mm up the paper is 2 mm along the model's X; and so a
+        // cloud's corners go, as far as the view's scale has it.
+        let now = Now {
+            label: Some(V(0.0, -7.0)),
+            scale: Some(10.0),
+            turn: drift_core::QuarterTurn::Left,
+        };
+        assert!(matches!(
+            moved(&d, V(0.0, 2.0), now),
+            SheetAnnotation::Dimension { label: Some(l), .. } if l == V(2.0, -7.0)
+        ));
+        let c = drift_core::RevisionCloud {
+            ring: vec![V(0.0, 0.0), V(9.0, 0.0), V(9.0, 9.0)],
+            port: Some(PortId(1)),
+            issue: None,
+            tag: None,
+            arc: 5.0,
+        };
+        let SheetAnnotation::Cloud(c) = moved(&SheetAnnotation::Cloud(c), V(0.0, 2.0), now) else {
+            panic!("a cloud");
+        };
+        assert_eq!(c.ring[0], V(20.0, 0.0));
     }
 }
 

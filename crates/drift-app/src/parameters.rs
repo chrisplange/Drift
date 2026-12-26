@@ -667,8 +667,7 @@ impl DriftApp {
             }
             match freedom {
                 Freedom::Line(d) => {
-                    // World y-up → screen y-down.
-                    let dir = vec2(d.x as f32, -(d.y as f32));
+                    let dir = map.way(*d);
                     arrow(at, dir);
                     arrow(at, -dir);
                 }

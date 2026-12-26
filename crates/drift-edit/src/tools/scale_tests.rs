@@ -585,6 +585,7 @@ fn a_held_array_says_so() {
             spacing: 40.0.into(),
         },
         clear: false,
+        across: None,
     };
     let draft = ed.array_draft(&l, &[], layout, Default::default());
     ed.make_array(draft).unwrap();

@@ -1191,13 +1191,17 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at(&format!("offsets regenerate: {report:?}"))
             );
         }
-        // Arrays (54.5): a row of four places, one empty, and a ring of four; making them
-        // again changes nothing.
+        // Arrays (54.5): a row of four places, one empty, and a ring of four; from 54.14 the
+        // row has a second, a place of it empty. Making them again changes nothing.
         let made: Vec<usize> = doc
             .arrays()
             .map(|(_, a)| a.made.curves.len() + a.made.blocks.len())
             .collect();
-        let want = if has_arrays { vec![4, 3] } else { vec![] };
+        let want = match has_arrays {
+            true if (version, addition) >= (54, 14) => vec![10, 3],
+            true => vec![4, 3],
+            false => vec![],
+        };
         assert_eq!(made, want, "{}", at("arrays"));
         let again = drift_geom::arrays::regenerate(&mut doc.clone());
         assert_eq!(again, Default::default(), "{}", at("arrays made again"));
@@ -2361,7 +2365,31 @@ fn fixture_drawing() -> Document {
     let master = doc.add_sheet_master(fixture_master(&sheet)).unwrap();
     sheet.master = Some(master);
     doc.set_sheet(id, sheet);
+    // (54.14) The first array has a second row, slanted.
+    add_grid(&mut doc);
     doc
+}
+
+/// A second direction for the first array (54.14): two rows over a length, at an angle from
+/// an expression, a place of the second left empty.
+fn add_grid(doc: &mut Document) {
+    let (id, mut a) = doc.arrays().next().map(|(id, a)| (id, a.clone())).unwrap();
+    if let drift_core::ArrayLayout::Linear { across, .. } = &mut a.layout {
+        *across = Some(drift_core::Across {
+            angle: drift_core::Amount {
+                value: -75.0,
+                expr: Some("-25 * 3".into()),
+            },
+            sizing: drift_core::Sizing::Length {
+                count: 2.0.into(),
+                length: 700.0.into(),
+            },
+            clear: false,
+        });
+    }
+    a.skip.insert(drift_core::arrays::place_at(1, 1));
+    doc.set_array(id, a).unwrap();
+    drift_geom::arrays::regenerate(doc);
 }
 
 /// Keynotes (54.10): one in a group, and one with no text.
@@ -2579,6 +2607,7 @@ fn add_arrays(doc: &mut Document) {
                 length: 1500.0.into(),
             },
             clear: true,
+            across: None,
         },
         ArrayBase::Point(b),
     );

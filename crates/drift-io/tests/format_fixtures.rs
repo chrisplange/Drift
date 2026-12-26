@@ -178,9 +178,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // (From 54.5 an array's source: a line, a circle and their three points.)
         let has_arrays = (version, addition) >= (54, 5);
         let array_sources = if has_arrays { 5 } else { 0 };
+        // (From 54.14 what angles about a point are on: four points and a line. No arms.)
+        let hinges = if (version, addition) >= (54, 14) {
+            5
+        } else {
+            0
+        };
         assert_eq!(
             plain,
-            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources,
+            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources + hinges,
             "{}",
             at("entities")
         );
@@ -197,9 +203,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         };
         // (From 51.1 a dimension across the door's jambs, which holds its width: #777.)
         let door_width = usize::from((version, addition) >= (51, 1));
+        // (From 54.14 two angles about a point.)
+        let angles = if (version, addition) >= (54, 14) {
+            2
+        } else {
+            0
+        };
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar + on_chair + door_width + linked,
+            CONSTRAINTS + fixes + sides + collar + on_chair + door_width + linked + angles,
             "{}",
             at("constraints")
         );
@@ -390,6 +402,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             assert_eq!((masters.len(), follows), (0, None), "{}", at("no masters"));
         }
+        // (54.14) Angles about a point.
+        let want: &[f64] = if (version, addition) >= (54, 14) {
+            &[270.0, 90.0, 0.0]
+        } else {
+            &[]
+        };
+        assert_eq!(point_angles(&doc), want, "{}", at("angles about a point"));
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -1013,7 +1032,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.underlays().count(), UNDERLAYS, "{}", at("underlays"));
         assert_eq!(
             doc.measurements().count(),
-            MEASUREMENTS,
+            MEASUREMENTS + usize::from((version, addition) >= (54, 14)),
             "{}",
             at("measurements")
         );
@@ -2361,7 +2380,29 @@ fn fixture_drawing() -> Document {
     let master = doc.add_sheet_master(fixture_master(&sheet)).unwrap();
     sheet.master = Some(master);
     doc.set_sheet(id, sheet);
+    // (54.14) Angles about a point: past half a turn on three drawn points, and one by a formula
+    // whose first side is a line of the drawing's.
+    let at = doc.add_point(DVec2::new(9000.0, 500.0));
+    let ends = [(9400.0, 500.0), (9000.0, 900.0), (8800.0, 500.0)];
+    let [a, b, c] = ends.map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+    doc.add_line(at, b).unwrap();
+    let angles = [(a, c, 180.0), (b, a, 270.0), (b, c, 90.0)];
+    let angles = angles.map(|(a, b, degrees)| Constraint::PointAngle { at, a, b, degrees });
+    doc.add_measurement(angles[0]).unwrap();
+    doc.add_constraint(angles[1]).unwrap();
+    let id = doc.add_constraint(angles[2]).unwrap();
+    doc.set_expression(id, Some("45 * 2".into()));
     doc
+}
+
+/// The angles about a point of a drawing, with their values (0 for one only measured).
+fn point_angles(doc: &Document) -> Vec<f64> {
+    let own = doc
+        .constraints()
+        .map(|(_, c)| (c, c.value().unwrap_or(0.0)));
+    let all = own.chain(doc.measurements().map(|(_, c)| (c, 0.0)));
+    let all = all.filter(|(c, _)| matches!(c, Constraint::PointAngle { .. }));
+    all.map(|(_, degrees)| degrees).collect()
 }
 
 /// Keynotes (54.10): one in a group, and one with no text.

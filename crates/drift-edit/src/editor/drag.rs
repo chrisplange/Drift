@@ -178,6 +178,7 @@ fn pins(c: &Constraint) -> bool {
         | Constraint::VerticalDistance { .. }
         | Constraint::PointLineDistance { .. }
         | Constraint::RadialGap { .. }
+        | Constraint::PointAngle { .. }
         | Constraint::Angle { .. } => false,
     }
 }
@@ -203,6 +204,7 @@ fn held_on(c: &Constraint) -> Option<(EntityId, [EntityId; 2])> {
         | Constraint::VerticalDistance { .. }
         | Constraint::PointLineDistance { .. }
         | Constraint::Smooth { .. }
+        | Constraint::PointAngle { .. }
         | Constraint::Fix { .. }
         | Constraint::FixX { .. }
         | Constraint::FixY { .. } => None,
@@ -315,6 +317,8 @@ struct DragPart {
     moves_whole: bool,
     /// Its smooth anchors (see [`DragFrame::smooth`]).
     smooth: Vec<(EntityId, EntityId, EntityId)>,
+    /// Its angles about a point (see [`DragFrame::hinges`]).
+    hinges: Vec<[EntityId; 3]>,
     /// Its relations as the solver reads them, its stored constraints, and the lines its
     /// lowered relations measure from: found once, not looked for among the whole
     /// drawing's at each of its solves (see [`DragFrame::relations`]).
@@ -406,6 +410,8 @@ struct DragFrame<'a> {
     lowering: Option<Rc<drift_solver::Lowering>>,
     /// The smooth anchors in the scope: the anchor and its two handles.
     smooth: &'a [(EntityId, EntityId, EntityId)],
+    /// The driving angles about a point in the scope: the corner and its two side points.
+    hinges: &'a [[EntityId; 3]],
     /// The relations of the scope as the solver reads them (lowered), the stored constraints
     /// on it (for its orientation), and the lines its lowered relations measure from: those
     /// of the drawing that relate something in the scope, so that a drag of many small parts
@@ -671,6 +677,7 @@ impl Editor {
                 needs_solve: part.needs_solve,
                 lowering: lowering.clone(),
                 smooth: &part.smooth,
+                hinges: &part.hinges,
                 relations: &part.relations,
                 constraints: &part.constraints,
                 lowered_lines: &part.lowered_lines,
@@ -1016,6 +1023,7 @@ impl Editor {
                 needs_solve: false,
                 moves_whole: false,
                 smooth: Vec::new(),
+                hinges: Vec::new(),
                 relations: Rc::new(Vec::new()),
                 constraints: Vec::new(),
                 lowered_lines: Vec::new(),
@@ -1110,6 +1118,11 @@ impl Editor {
                 out[k].smooth.push(anchor);
             }
         }
+        for hinge in self.point_angles(Some(scope)) {
+            if let Some(k) = at(&hinge[0]) {
+                out[k].hinges.push(hinge);
+            }
+        }
         for part in &mut out {
             part.moves_whole = !part.needs_solve
                 && !self.stretches_hanging_line(&part.ids, &part.dragged_set, &part.start);
@@ -1194,7 +1207,8 @@ impl Editor {
     /// is dragged.
     ///
     /// Not held, so never judged: what walls and offsets make (they are made again from their
-    /// sources after the drag moves), and a line no longer than [`NO_WAY_ROUND`], which has no
+    /// sources after the drag moves), a line along the side of an angle about a point whose other
+    /// side the drag moves (it points where that one does, however far and fast that goes), and a line no longer than [`NO_WAY_ROUND`], which has no
     /// way round to keep.
     ///
     /// `locked` is what no solve moves ([`Document::held_entities`]) and `made`
@@ -1275,6 +1289,28 @@ impl Editor {
         let unheld = |id: EntityId, points: &[EntityId]| {
             made.contains(&id) || points.iter().any(|p| moved.contains(p))
         };
+        // The sides of angles about a point that go round with a side the drag moves, each as the
+        // corner and its point.
+        let mut sides: HashSet<[EntityId; 2]> = HashSet::new();
+        for &[at, a, b] in part.hinges.iter().filter(|h| !moved.contains(&h[0])) {
+            sides.extend(
+                [a, b]
+                    .iter()
+                    .filter(|p| moved.contains(p))
+                    .map(|&p| [at, p]),
+            );
+        }
+        let mut changed = !sides.is_empty();
+        while changed {
+            changed = false;
+            for &[at, a, b] in &part.hinges {
+                if sides.contains(&[at, a]) != sides.contains(&[at, b]) {
+                    sides.extend([[at, a], [at, b]]);
+                    changed = true;
+                }
+            }
+        }
+        let goes_round = |a, b| sides.contains(&[a, b]) || sides.contains(&[b, a]);
         let mut held: Vec<(EntityId, f64)> = Vec::new();
         let mut lines: Vec<(EntityId, DVec2, DVec2)> = Vec::new();
         for &id in part.scope.iter() {
@@ -1292,6 +1328,7 @@ impl Editor {
                 ),
                 Some(EntityKind::Line { a, b }) => {
                     if !unheld(id, &[a, b])
+                        && !goes_round(a, b)
                         && let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b))
                         && pa.distance(pb) > NO_WAY_ROUND
                     {
@@ -2510,7 +2547,7 @@ impl Editor {
                 .iter()
                 .any(|q| frame.dragged_set.contains(q))
         };
-        let carried_lines: Vec<(EntityId, EntityId, EntityId, DVec2)> = before
+        let mut carried_lines: Vec<(EntityId, EntityId, EntityId, DVec2)> = before
             .lines
             .iter()
             .filter_map(|&(line, began)| match self.doc.get(line)?.kind {
@@ -2539,6 +2576,7 @@ impl Editor {
                 _ => None,
             })
             .collect();
+        let spans = self.kept_spans(frame.hinges, 1.0);
         self.doc
             .translate_within(ids.iter().copied(), delta, frame.scope);
         // Translating keeps the arcs it touches circular by putting their ends back on their
@@ -2561,6 +2599,15 @@ impl Editor {
         }
         if !ablation::off(Switch::SmoothAnchors) {
             self.keep_smooth_anchors(frame.smooth, ids, delta);
+        }
+        // (What it swings points another way on purpose: it is kept from there.)
+        let swung = self.keep_hinges(frame.hinges, ids);
+        for (_, a, b, was) in &mut carried_lines {
+            if (swung.contains(a) || swung.contains(b))
+                && let (Ok(a), Ok(b)) = (self.doc.point(*a), self.doc.point(*b))
+            {
+                *was = b - a;
+            }
         }
         self.put_back(frame.locked);
         frame.solves_left -= 1;
@@ -2591,6 +2638,7 @@ impl Editor {
                 } else {
                     before.lengths.clone()
                 },
+                spans,
                 lowering: frame.lowering.clone(),
                 relations: Some(frame.relations.clone()),
                 touching: Some(frame.touching.clone()),
@@ -2643,6 +2691,10 @@ impl Editor {
             frame.kept_wandered = frame.kept_wandered.max(report.wandered);
             return true;
         }
+        eprintln!(
+            "DBG unfinished {unfinished} flipped {flipped:?} turned {:?} {report:?} swung {swung:?}",
+            orientation.turned(&self.doc)
+        );
         // (A step of no length has no halves: each is the same solve from the same place, to
         // fail the same way. The settle's solve is one, `settle_by_the_pointer`, its dragged
         // points put by `Geometry::asked`; halved, one that failed ran 7 times.)
@@ -2700,6 +2752,74 @@ impl Editor {
                 _ => None,
             })
             .collect()
+    }
+
+    /// After `ids` moved: swing the other side of each angle about a point round with the one
+    /// dragged, about the corner, where nothing else is on it, and so on through the angles
+    /// there. The angle then holds as it is; a solve would have the dragged side's turn to make
+    /// up, and can't by itself make up one of more than a quarter (see
+    /// [`turn_side`](Self::turn_side)). The points swung.
+    fn keep_hinges(&mut self, hinges: &[[EntityId; 3]], ids: &[EntityId]) -> Vec<EntityId> {
+        let mut swung = Vec::new();
+        if hinges.is_empty() {
+            return swung;
+        }
+        let moved = self.doc.defining_points(ids.iter().copied());
+        // Nothing but angles at the corner `at`, how far it is from there and one line is on `p`.
+        let free = |ed: &Self, at: EntityId, p: EntityId| {
+            let line = |u| {
+                let kind = ed.doc.get(u).map(|e| e.kind);
+                matches!(kind, Some(EntityKind::Line { .. }))
+            };
+            ed.doc.users_of(p).count() < 2
+                && ed.doc.users_of(p).all(line)
+                && ed
+                    .doc
+                    .constraints_on(p)
+                    .all(|c| match ed.doc.constraint(c) {
+                        Some(Constraint::PointAngle { at: c, .. }) => *c == at,
+                        Some(Constraint::Distance { a, b, .. }) => *a == at || *b == at,
+                        _ => false,
+                    })
+        };
+        let mut corners: Vec<EntityId> = hinges.iter().map(|h| h[0]).collect();
+        corners.sort_unstable();
+        corners.dedup();
+        for at in corners.into_iter().filter(|at| !moved.contains(at)) {
+            // From the sides taken to those an angle ties to them, and on from those.
+            let mut round: Vec<EntityId> = Vec::new();
+            for &p in (hinges.iter().filter(|h| h[0] == at)).flat_map(|h| &h[1..]) {
+                if moved.contains(&p) && !round.contains(&p) {
+                    round.push(p);
+                }
+            }
+            let mut next = 0;
+            while let Some(&p) = round.get(next) {
+                next += 1;
+                let angles: Vec<(ConstraintId, EntityId, bool)> = self
+                    .doc
+                    .constraints_on(p)
+                    .filter(|id| !self.doc.is_driven(*id))
+                    .filter_map(|id| match *self.doc.constraint(id)? {
+                        Constraint::PointAngle { at: c, a, b, .. } if c == at && a == p => {
+                            Some((id, b, false))
+                        }
+                        Constraint::PointAngle { at: c, a, b, .. } if c == at && b == p => {
+                            Some((id, a, true))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for (id, other, first) in angles {
+                    if !round.contains(&other) && free(self, at, other) {
+                        self.turn_side(id, first, false);
+                        round.push(other);
+                        swung.push(other);
+                    }
+                }
+            }
+        }
+        swung
     }
 
     /// After `ids` moved by `delta`: keep the `smooth` anchors smooth the way a drawing

@@ -631,3 +631,34 @@ fn a_rectangle_held_by_x_and_y_locks_mirrors_about_a_level_axis_fully_defined() 
             == 2
     );
 }
+
+/// An angle about a point runs the other way in a mirror: from the second side to the first.
+#[test]
+fn a_mirrored_point_angle_swaps_its_sides() {
+    for degrees in [60.0, 210.0_f64] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let at = ed.doc.add_point(v(0.0, 0.0));
+        let a = ed.doc.add_point(v(10.0, 0.0));
+        let b = ed
+            .doc
+            .add_point(DVec2::from_angle(degrees.to_radians()) * 8.0);
+        let lines = [a, b].map(|p| ed.doc.add_line(at, p).unwrap());
+        let angle = Constraint::PointAngle { at, a, b, degrees };
+        ed.doc.add_constraint(angle).unwrap();
+        ed.commit("Vee");
+        ed.selection = lines.into();
+        let mut tool = MirrorTool::default();
+        click(&mut ed, &mut tool, v(20.0, 0.0));
+        click(&mut ed, &mut tool, v(21.0, 2.0));
+        assert_eq!(ed.out.notice, None);
+        let all: Vec<Constraint> = ed.doc.constraints().map(|(_, c)| *c).collect();
+        let angles = all.iter().filter(|c| c.is_angle());
+        assert_eq!(angles.clone().count(), 2, "{all:?}");
+        for c in angles {
+            assert_eq!(c.value(), Some(degrees));
+            let now = drift_solver::measure(&ed.doc, c).unwrap();
+            assert!((now - degrees).abs() < 1e-6, "{now}");
+        }
+    }
+}

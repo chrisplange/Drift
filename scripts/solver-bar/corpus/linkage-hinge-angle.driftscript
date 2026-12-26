@@ -1,0 +1,8 @@
+# Two leaves of a hinge held 210 degrees apart about the pin, by the pin and a hole in each: no
+# line joins them. A stop on one leaf goes with it.
+point pin at 0,0 fixed
+circle hole1 r 4 at 50,0
+circle hole2 r 4 at -34.64,-20
+circle knuckle r 8 at pin
+line stop from hole2.center to -60,-40 length 30
+#> constraint point_angle $pin $hole1.center $hole2.center 210

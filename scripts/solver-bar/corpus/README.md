@@ -9,7 +9,7 @@ these hold every relation and dimension kind, circles, ellipses and curves.
 |---|---|
 | `profile-` | sections and outlines: slot, L angle, T, channel, rounded rectangle, keyhole, D, stepped shaft, dovetail, I beam, ogee, a filleted corner |
 | `bracket-` | plates with holes: L bracket, bolt circle, symmetric flange, gusset, slotted plate, hinge leaf, shelf bracket, clamp, lug, a bushing (a ring with its wall set as a gap) |
-| `linkage-` | mechanisms with one or two freedoms: four-bar, crank and slider, scissor, pantograph, toggle, bell crank, cam and follower, Watt's linkage, belt, piston |
+| `linkage-` | mechanisms with one or two freedoms: four-bar, crank and slider, scissor, pantograph, toggle, bell crank, cam and follower, Watt's linkage, belt, piston, a hinge and a bar on an angle about a point |
 | `plan-` | rooms with walls, doors, windows and openings, free-standing walls, a corridor, a column grid |
 | `pattern-` | rows, grids and rings of holes, a mirrored pair, evenly spaced slats, a hexagon |
 | others | ellipses with points riding on them, curves meeting smoothly, arcs on one circle, point-to-line dimensions |
@@ -71,7 +71,7 @@ for what the language has no statement for:
 The first two are tool calls as the AI link takes them, with `$name` standing for a name of
 the script, or one bound by `name = add_geometry …` (the first shape made; `name.center`
 and the like for its points). `constraint` adds a relation no tool makes: `smooth`,
-`corner`, `equal_distance`, `midpoint_of`, `fix_radius`, `fix_x`, `fix_y`.
+`corner`, `equal_distance`, `midpoint_of`, `fix_radius`, `fix_x`, `fix_y`, `point_angle`.
 
 Two things the script language does that shape a sketch: a line drawn level or plumb, or
 within about a degree of it, is given that relation; and `fixed` on a line pins its start

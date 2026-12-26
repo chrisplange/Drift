@@ -157,6 +157,11 @@ pub struct SolveOptions {
     /// line's length below its direction, and the lengths of what a new relation names lower
     /// still (see `Editor::kept_shapes`); a drag ranks none.
     pub length_ranks: HashMap<EntityId, f64>,
+    /// Pairs of points and how far apart they should stay where they can, as the ends of lines
+    /// among [`lengths`](Self::lengths) do, each with its weight (see
+    /// [`length_ranks`](Self::length_ranks)): the sides of an angle about a point, which no line
+    /// need join. Ignored where one of the two is dragged.
+    pub spans: Vec<([EntityId; 2], f64, f64)>,
     /// Keep shapes as a relation's solve did before the audit's PR 6: a direction's offset as
     /// `l·sin θ` (met by a line turned end for end, and smaller for a shorter line), and an
     /// edit's preference steps not bounded together. Only for an edit that keeping shapes
@@ -895,6 +900,17 @@ pub fn solve(doc: &mut Document, options: &SolveOptions) -> SolveReport {
                 sys.keep_rank
                     .push(options.length_ranks.get(&line).copied().unwrap_or(1.0));
             }
+        }
+    }
+    for &([a, b], length, rank) in &options.spans {
+        if dragged_group(a) || dragged_group(b) {
+            continue;
+        }
+        let ends = [Param::X(a), Param::Y(a), Param::X(b), Param::Y(b)]
+            .map(|p| sys.param_index.get(&p).copied());
+        if let [Some(ax), Some(ay), Some(bx), Some(by)] = ends {
+            sys.keep.push(Shape::Distance([ax, ay, bx, by], length));
+            sys.keep_rank.push(rank);
         }
     }
     // Which kept shapes read each group (see `reach`).

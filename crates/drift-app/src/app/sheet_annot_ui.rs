@@ -1861,7 +1861,7 @@ impl DriftApp {
                     });
                 }
                 let units = self.drawing.editor.doc.units();
-                let angle = matches!(measure, drift_core::Constraint::Angle { .. });
+                let angle = measure.is_angle();
                 // (Its sizes and fit are typed as its text is: one undo step for a run.)
                 typing |= tolerance_rows(ui, &mut note.tolerance, false, angle, units).typed;
                 style_change = style_rows(

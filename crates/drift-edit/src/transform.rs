@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use drift_core::tolerance;
-use drift_core::{Bounds, Constraint, DVec2, EntityId, EntityKind};
+use drift_core::{Bounds, DVec2, EntityId, EntityKind};
 use drift_solver::Param;
 
 use crate::arrays::{ArrayMotion, MovingArray};
@@ -397,7 +397,7 @@ impl Editor {
                 .constraints()
                 .filter(|(id, c)| {
                     c.is_dimension()
-                        && !matches!(c, Constraint::Angle { .. })
+                        && !c.is_angle()
                         && !self.doc.is_driven(*id)
                         && c.entities().all(|e| inside.contains(&e))
                 })

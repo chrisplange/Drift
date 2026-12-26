@@ -728,6 +728,7 @@ impl Editor {
             | Constraint::Parallel { .. }
             | Constraint::Perpendicular { .. }
             | Constraint::Angle { .. }
+            | Constraint::PointAngle { .. }
             | Constraint::Equal { .. }
             | Constraint::EqualDistance { .. }
             | Constraint::RadialGap { .. }

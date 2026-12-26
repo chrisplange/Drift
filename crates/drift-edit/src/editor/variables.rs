@@ -32,10 +32,16 @@ impl Editor {
             let (Ok(value), Some(c)) = (value, self.doc.constraint(*id).copied()) else {
                 continue;
             };
-            if c.value() != Some(*value) {
+            // (As it is kept: an angle about a point goes round at 360.)
+            let now = c.with_value(*value);
+            if c.value() != now.value() {
                 self.doc
-                    .set_constraint(*id, c.with_value(*value))
+                    .set_constraint(*id, now)
                     .map_err(|e| EditError::Invalid(e.to_string()))?;
+                if matches!(now, Constraint::PointAngle { .. }) && !self.doc.is_driven(*id) {
+                    self.turned_angles.push(*id);
+                    self.turn_side(*id, self.turns_first(*id), true);
+                }
             }
         }
         self.apply_wall_thickness()?;
@@ -50,16 +56,19 @@ impl Editor {
         label: &str,
         degenerate_before: &[EntityId],
     ) -> Result<(), EditError> {
-        let result = self.apply_parameters().and_then(|()| {
-            let report = self.solve_commit();
-            if self.new_conflicts(&report) {
-                Err(EditError::Conflict)
-            } else if self.new_degeneracy(degenerate_before) {
-                Err(EditError::Degenerate)
-            } else {
-                Ok(())
+        let start = self.points_and_circles();
+        self.turned_angles.clear();
+        let mut result = self.settle_parameters(degenerate_before);
+        // An angle about a point can turn by its other side, where the first couldn't.
+        let angles = std::mem::take(&mut self.turned_angles);
+        if matches!(result, Err(EditError::Conflict | EditError::Degenerate)) && !angles.is_empty()
+        {
+            self.restore_geometry(&start);
+            for id in angles {
+                self.turn_side(id, !self.turns_first(id), true);
             }
-        });
+            result = self.settle_parameters(degenerate_before);
+        }
         match result {
             Ok(()) => {
                 // (What is drawn on a linked view's guides may be solved only now.)
@@ -74,6 +83,20 @@ impl Editor {
                 Err(e)
             }
         }
+    }
+
+    /// Apply parameters and solve, and say what is wrong with where that left the drawing.
+    fn settle_parameters(&mut self, degenerate_before: &[EntityId]) -> Result<(), EditError> {
+        self.apply_parameters().and_then(|()| {
+            let report = self.solve_commit();
+            if self.new_conflicts(&report) {
+                Err(EditError::Conflict)
+            } else if self.new_degeneracy(degenerate_before) {
+                Err(EditError::Degenerate)
+            } else {
+                Ok(())
+            }
+        })
     }
 
     /// Why the commit just refused was undone, from what it said, for an edit that says so

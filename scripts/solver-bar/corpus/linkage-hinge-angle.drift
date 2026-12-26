@@ -1,0 +1,32 @@
+{
+  "format": "drift",
+  "version": 54,
+  "reader": 54,
+  "meta": {"units":"mm"},
+  "layers": [
+    {"id":"l0","name":"Layer 1","weight":0.25,"linetype":"continuous"}
+  ],
+  "entities": [
+    {"type":"point","id":"e1","at":[0.0,0.0]},
+    {"type":"point","id":"e2","at":[50.0,0.0]},
+    {"type":"circle","id":"e3","center":"e2","radius":4.0},
+    {"type":"point","id":"e4","at":[-34.64025404063889,-19.999559995159917]},
+    {"type":"circle","id":"e5","center":"e4","radius":4.0},
+    {"type":"circle","id":"e6","center":"e1","radius":8.0},
+    {"type":"point","id":"e7","at":[-58.19648044756485,-38.57654030590053]},
+    {"type":"line","id":"e8","a":"e4","b":"e7"},
+    {"type":"line","id":"e9","a":"e1","b":"e2","style":"construction","arm":true},
+    {"type":"line","id":"e10","a":"e1","b":"e4","style":"construction","arm":true}
+  ],
+  "constraints": [
+    {"type":"fix","id":"c1","point":"e1","at":[0.0,0.0]},
+    {"type":"radius","id":"c2","curve":"e3","value":4.0},
+    {"type":"radius","id":"c3","curve":"e5","value":4.0},
+    {"type":"radius","id":"c4","curve":"e6","value":8.0},
+    {"type":"distance","id":"c5","a":"e4","b":"e7","value":30.0,"label":[-6.1924265081578875,7.851996812344202],"paper_label":[-6.1924265081578875,7.851996812344202]},
+    {"type":"angle","id":"c6","a":"e9","b":"e10","degrees":30.0,"by_points":true,"reads":210.0}
+  ],
+  "figures": [
+    {"id":"d1","curves":["e8"]}
+  ]
+}

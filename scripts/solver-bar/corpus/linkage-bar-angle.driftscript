@@ -1,0 +1,7 @@
+# Three bars: the first two held 120 degrees apart about their joint by three points, the third
+# back to a fixed foot at its length.
+point joint at 0,0 fixed
+line first from joint to 40,10 length 40
+line second from joint to -30,40 length 50
+line third from second.end to -90,0 length 70
+#> constraint point_angle $joint $first.end $second.end 120

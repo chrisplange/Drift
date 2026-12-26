@@ -46,6 +46,7 @@ PROPERTIES = [
     "drag_out_and_back_does_not_creep_heavy",
     "drag_is_deterministic_heavy",
     "face_dimensions_hold_through_drags_heavy",
+    "hinges::a_point_angle_holds_through_drags_heavy",
 ]
 
 

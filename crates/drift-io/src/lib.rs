@@ -82,6 +82,7 @@ mod pdf_glyphs;
 mod pdf_image;
 pub mod pdf_import;
 mod pdf_text;
+mod point_angles;
 mod preds;
 pub mod profiles;
 mod rooms;
@@ -222,7 +223,8 @@ pub const EXTENSION: &str = "drift";
 /// (`keynotes`), the one a sheet note writes (`keynote`) and which a list of them has (`shows` in
 /// a table); 54.11 what legends say (`legend_words`), and how each is arranged (`legend` in a
 /// table); 54.12 how far a view is turned on a sheet (`turn` in a sheet's `viewports`);
-/// 54.13 title block masters (`sheet_masters`) and the one a sheet follows (`master` in its `set`).
+/// 54.13 title block masters (`sheet_masters`) and the one a sheet follows (`master` in its `set`);
+/// 54.14 angles about a point (`by_points` and `reads` on an `angle`, `arm` on a line).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -280,6 +282,21 @@ pub struct Metadata {
     /// What the file had that this build doesn't know, written back on saving.
     #[serde(skip)]
     pub carried: Carried,
+    /// The ids the lines of angles about a point had in the file, for them to have again.
+    #[serde(skip)]
+    pub arms: ArmIds,
+}
+
+/// The ids a file had for the lines it wrote angles about a point between, where the drawing has no
+/// line (see `point_angles`): each by the corner and the side point. (Two drawings are no different
+/// for them.)
+#[derive(Clone, Debug, Default)]
+pub struct ArmIds(std::sync::Arc<BTreeMap<[EntityId; 2], EntityId>>);
+
+impl PartialEq for ArmIds {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// What a file had that this build doesn't know (fields and tables from a newer Drift), kept
@@ -307,6 +324,7 @@ impl Default for Metadata {
             generator: None,
             older_rules: false,
             carried: Carried::default(),
+            arms: ArmIds::default(),
         }
     }
 }
@@ -405,7 +423,7 @@ impl From<Style> for LineKind {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum EntityRecord {
     Point {
@@ -436,6 +454,9 @@ enum EntityRecord {
         weight: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         linetype: Option<String>,
+        /// Only an arm of an angle about a point (54.14; see [`point_angles`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        arm: bool,
     },
     Circle {
         id: String,
@@ -539,6 +560,13 @@ struct ConstraintRecord {
     value: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     degrees: Option<f64>,
+    /// It is the angle about the point its two lines share, from the way to the far end of the one
+    /// to the way to that of the other (54.14; see [`point_angles`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_points: bool,
+    /// Its whole value, where that is half a turn more than `degrees` (54.14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reads: Option<f64>,
     /// Dimension label offset from its anchor, in world mm at the drawing scale (as builds
     /// before `paper_label` read it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -980,6 +1008,10 @@ fn constraint_record(
             (r.a, r.b, r.degrees) = (s(a), s(b), Some(degrees));
             "angle"
         }
+        Constraint::PointAngle { at, a, b, degrees } => {
+            (r.point, r.a, r.b, r.degrees) = (s(at), s(a), s(b), Some(degrees));
+            point_angles::KIND
+        }
     };
     r.kind = kind.to_owned();
     r
@@ -1103,6 +1135,12 @@ fn parse_constraint(r: ConstraintRecord) -> Result<ParsedConstraint, LoadError> 
             value: number(r.value, "value")?,
         },
         "angle" => Constraint::Angle {
+            a: a()?,
+            b: b()?,
+            degrees: number(r.degrees, "degrees")?,
+        },
+        point_angles::KIND => Constraint::PointAngle {
+            at: entity(&r.point, "point")?,
             a: a()?,
             b: b()?,
             degrees: number(r.degrees, "degrees")?,
@@ -1417,6 +1455,7 @@ fn record(id: EntityId, entity: &Entity) -> EntityRecord {
             color,
             weight,
             linetype,
+            arm: false,
         },
         EntityKind::Circle { center, radius } => EntityRecord::Circle {
             id,
@@ -1644,6 +1683,42 @@ fn write(doc: &Document, meta: &Metadata) -> String {
     layout::to_file(&file_out(doc, meta))
 }
 
+/// `file`, with `doc`'s angles about a point as builds before them know angles.
+fn with_arms<'a>(
+    doc: &Document,
+    meta: &Metadata,
+    as_read: &AsRead,
+    mut file: FileOut<'a>,
+) -> FileOut<'a> {
+    let Some(mut arms) = point_angles::Arms::of(doc, &meta.arms.0) else {
+        as_read.arms.put_back(&mut file);
+        return file;
+    };
+    for table in [&mut file.constraints, &mut file.measurements] {
+        table.retain_mut(|r| {
+            let angle = r.kind == point_angles::KIND;
+            let names = point_angles::Names {
+                kind: &mut r.kind,
+                point: &mut r.point,
+                a: &mut r.a,
+                b: &mut r.b,
+                by_points: &mut r.by_points,
+            };
+            let written = arms.name(names);
+            if angle && written {
+                point_angles::halved(r);
+            }
+            written
+        });
+    }
+    for sheet in &mut file.sheets {
+        sheet.name_angles(&mut arms);
+    }
+    file.entities.extend(arms.records());
+    as_read.arms.put_back(&mut file);
+    file
+}
+
 /// The records of the file for `doc`.
 fn file_out<'a>(doc: &'a Document, meta: &'a Metadata) -> FileOut<'a> {
     file_out_as_read(doc, meta, &AsRead::default())
@@ -1652,6 +1727,8 @@ fn file_out<'a>(doc: &'a Document, meta: &'a Metadata) -> FileOut<'a> {
 /// What was repaired on reading, as the file had it.
 #[derive(Default)]
 struct AsRead {
+    /// Arms of angles about a point that were none's, and what the angles had with them.
+    arms: point_angles::Taken,
     /// The sheets whose own annotations were (v45).
     sheets: Vec<(drift_core::SheetId, drift_core::Sheet)>,
     layers: lost_layers::LostLayers,
@@ -1771,7 +1848,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
         .chain(doc.only_in_settings().map(|(r, _)| r))
         .collect();
     let rules = RulesRecord::from_rules(doc.rules());
-    FileOut {
+    let file = FileOut {
         format: FORMAT_TAG,
         version: FORMAT_VERSION,
         reader: READER_VERSION,
@@ -1977,7 +2054,8 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .map(|(id, l)| links::link_record(id, l))
             .collect(),
         figures: figure_records(doc),
-    }
+    };
+    with_arms(doc, meta, as_read, file)
 }
 
 /// The drawing's [`SHAREABLE`] sections as [`file_out_as_read`] writes them.
@@ -2073,7 +2151,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         .get("version")
         .and_then(serde_json::Value::as_u64)
         .is_some_and(|v| v < 39);
-    let value = migrate(value)?;
+    let mut value = migrate(value)?;
+    let arms = point_angles::take_arms(&mut value);
     // What whole-sketch options share with the drawing.
     let sections: BTreeMap<&str, serde_json::Value> = SHAREABLE
         .into_iter()
@@ -2238,7 +2317,12 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     }
     read_measurements(&mut doc, &mut said, file.measurements)?;
     read_options(&mut doc, &mut said, file.options, &sections)?;
+    // (No line drawn from here on is given one's id.)
+    let ids: Vec<String> = arms.ids.values().map(EntityId::to_string).collect();
+    doc.reserve_ids(ids.iter().map(String::as_str));
+    file.meta.arms = ArmIds(std::sync::Arc::new(arms.ids.clone()));
     let as_read = AsRead {
+        arms,
         sheets,
         layers,
         views,
@@ -2286,6 +2370,8 @@ fn read_entities(records: Vec<EntityRecord>) -> Result<Vec<(EntityId, Entity)>, 
                 color,
                 weight,
                 linetype,
+                // (Arms are taken out before this.)
+                arm: _,
             } => {
                 let kind = EntityKind::Line {
                     a: parse_id(&a)?,
@@ -3121,7 +3207,7 @@ fn read_measurements(
         let id_text = std::mem::replace(&mut rec.id, "c1".to_owned());
         let id = MeasurementId(parse_prefixed(&id_text, 'm')?);
         // Parse as a dimension with a placeholder value (measurements store none).
-        if rec.kind == "angle" {
+        if ["angle", point_angles::KIND].contains(&rec.kind.as_str()) {
             rec.degrees = Some(1.0);
         } else {
             rec.value = Some(1.0);

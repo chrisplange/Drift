@@ -700,3 +700,35 @@ fn fixing_all_keeps_an_end_on_its_wall() {
     assert!(ed.undo());
     assert_eq!(ed.doc.point(low).unwrap(), v(50.0, 5.3), "one step");
 }
+
+/// An angle about a point of what becomes a wall, or what an offset makes, goes in that step, and
+/// an undo brings it back.
+#[test]
+fn an_angle_about_a_point_goes_when_a_wall_takes_the_point() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let [at, a, b] = [v(0.0, 0.0), v(100.0, 0.0), v(0.0, 80.0)].map(|p| ed.doc.add_point(p));
+    let angle = Constraint::PointAngle {
+        at,
+        a,
+        b,
+        degrees: 90.0,
+    };
+    let id = ed.doc.add_constraint(angle).unwrap();
+    let measured = ed.doc.add_measurement(angle).unwrap();
+    ed.commit("Angle");
+    ed.doc.begin();
+    wall(&mut ed.doc, at, a);
+    ed.commit("Wall");
+    assert_eq!(ed.doc.constraint(id), None);
+    assert!(ed.doc.measurements().all(|(m, _)| m != measured));
+    assert_eq!(ed.out.info.as_deref(), Some(crate::sandbox::ANGLES_GONE));
+    ed.undo();
+    assert_eq!(ed.doc.constraint(id), Some(&angle));
+    // One on nothing of a wall's stays by a wall drawn elsewhere.
+    ed.doc.begin();
+    let [p, q] = [v(0.0, 300.0), v(100.0, 300.0)].map(|p| ed.doc.add_point(p));
+    wall(&mut ed.doc, p, q);
+    ed.commit("Wall");
+    assert_eq!(ed.doc.constraint(id), Some(&angle));
+}

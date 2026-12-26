@@ -491,3 +491,15 @@ fn a_reference_angle_of_none_reads_0() {
         assert!(reads < 1e-6, "{k}: {reads}");
     }
 }
+
+#[test]
+fn a_typed_point_angle_is_from_0_to_360() {
+    let (mut ed, _, id) = hinge(30.0, false);
+    for text in ["-10", "360.5", "200 * 2"] {
+        let why = ed.set_dimension_text(id, text).unwrap_err().to_string();
+        assert!(why.contains("from 0° to 360°"), "{text}: {why}");
+        reads(&ed, id, 30.0);
+    }
+    ed.set_dimension_text(id, "360").unwrap();
+    reads(&ed, id, 0.0);
+}

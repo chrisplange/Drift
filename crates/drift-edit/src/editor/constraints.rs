@@ -82,6 +82,9 @@ const ALONG_THE_SLIDE: f64 = 1e-4;
 /// properties' slack).
 const SLIDE_SLACK: f64 = 1e-8;
 
+/// Why a value typed into an angle about a point is refused.
+const ANGLE_RANGE: &str = "An angle by three points is from 0° to 360°";
+
 impl Editor {
     /// Add constraints as one undoable step. Refused if they conflict with the existing ones
     /// or add nothing new.
@@ -1297,6 +1300,12 @@ impl Editor {
             });
         }
         if evaluated.references.is_empty() {
+            // (A formula's value goes round instead: it never stops what it names being set.)
+            if matches!(c, Constraint::PointAngle { .. })
+                && !(0.0..=360.0).contains(&evaluated.value)
+            {
+                return Err(EditError::Invalid(ANGLE_RANGE.into()));
+            }
             self.doc.begin();
             self.doc.set_expression(id, None);
             let tx = self.doc.commit("Unlink");

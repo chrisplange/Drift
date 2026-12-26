@@ -257,9 +257,15 @@ pub(crate) fn unmarked(file: &str) -> Option<String> {
 /// One whose lines no longer meet at a corner is the angle between them.
 pub(crate) fn take_arms(file: &mut Value) -> Ids {
     let mut ids = Ids::new();
+    // (Most drawings have none: their every line and point is not looked up for them.)
+    let mut any = false;
+    records(file, &mut |r| any |= r.contains_key("by_points"));
     let Some(rows) = file.get("entities").and_then(Value::as_array) else {
         return ids;
     };
+    if !any && !rows.iter().any(|r| r.get("arm").is_some()) {
+        return ids;
+    }
     let mut lines: BTreeMap<String, [String; 2]> = BTreeMap::new();
     let mut points: BTreeMap<String, DVec2> = BTreeMap::new();
     // (Each arm, and how often it is named.)

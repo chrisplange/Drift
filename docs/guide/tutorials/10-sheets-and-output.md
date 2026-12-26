@@ -455,7 +455,8 @@ progress, then puts the tool down.
   size, so a 1:100 plan and a 5:1 detail both read at 3.5 mm. In the tool's **Chain** or
   **Baseline** mode a row goes on as it does in the model: after the first dimension, each
   click on the next point or line adds the next one, through the same view and on one
-  line, until Esc, Enter or a right-click (B switches between chain and baseline). Each
+  line, until Esc, Enter or a right-click (B switches between chain and baseline). In
+  **Angle (3 points)** mode, click a corner and a point on each side. Each
   one is its own undo step, and with **Overall** on, the row ends with its overall.
 - **Note:** click the paper for a note there. Click geometry inside a view first for a
   leader tied to it, then where the text goes; Shift+click more geometry for more leaders.

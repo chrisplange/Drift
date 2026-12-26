@@ -11,7 +11,8 @@ use std::f64::consts::FRAC_PI_4;
 
 use acadrust::entities::{
     AttachmentPointType, Dimension as CadDimension, DimensionAligned, DimensionAngular2Ln,
-    DimensionBase, DimensionDiameter, DimensionLinear, DimensionOrdinate, DimensionRadius, Solid,
+    DimensionAngular3Pt, DimensionBase, DimensionDiameter, DimensionLinear, DimensionOrdinate,
+    DimensionRadius, Solid,
 };
 use acadrust::tables::DimStyle;
 use acadrust::xdata::{ExtendedDataRecord, XDataValue};
@@ -397,6 +398,17 @@ fn entity(what: &Measures) -> CadDimension {
             on(&mut d.base, b[1]);
             CadDimension::Angular2Ln(d)
         }
+        Measures::PointAngle { at, a, b, arc } => {
+            let mut d = DimensionAngular3Pt {
+                definition_point: v3(arc),
+                first_point: v3(a),
+                second_point: v3(b),
+                angle_vertex: v3(at),
+                ..DimensionAngular3Pt::default()
+            };
+            on(&mut d.base, arc);
+            CadDimension::Angular3Pt(d)
+        }
         Measures::Ordinate {
             origin,
             point,
@@ -657,13 +669,15 @@ fn particular(d: &mut DimStyle, dim: &Dimension, look: &Look) {
         TextPlace::Off { leader: false } => d.dimtmove = 2,
         TextPlace::Middle | TextPlace::Moved => {}
     }
-    if matches!(
-        dim.what,
-        Measures::Radius { .. } | Measures::Diameter { .. } | Measures::Angle { .. }
-    ) {
+    if dim.what.is_angle()
+        || matches!(
+            dim.what,
+            Measures::Radius { .. } | Measures::Diameter { .. }
+        )
+    {
         (d.dimtih, d.dimtoh, d.dimtad) = (true, true, 0);
     }
-    let angle = matches!(dim.what, Measures::Angle { .. });
+    let angle = dim.what.is_angle();
     if angle {
         // (The mark of a length's unit.)
         d.dimpost.clear();

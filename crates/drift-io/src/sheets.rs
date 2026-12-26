@@ -854,10 +854,13 @@ struct MeasureRecord {
     point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     curve: Option<String>,
+    /// As a dimension of the model's has it (54.14).
+    #[serde(default, skip_serializing_if = "is_false")]
+    by_points: bool,
 }
 
 /// The kinds of dimension a sheet dimension can be.
-const MEASURES: [&str; 8] = [
+const MEASURES: [&str; 9] = [
     "distance",
     "horizontal_distance",
     "vertical_distance",
@@ -866,6 +869,7 @@ const MEASURES: [&str; 8] = [
     "diameter",
     "radial_gap",
     "angle",
+    crate::point_angles::KIND,
 ];
 
 /// An annotation placed on a sheet (v45): a note (text at a paper point, with leaders), a
@@ -1213,6 +1217,7 @@ fn sheet_annotation_record(
                     line: r.line,
                     point: r.point,
                     curve: r.curve,
+                    by_points: false,
                 },
                 label: label.map(|l| l.to_array()),
                 label_at: spot.map(|s| s.at.to_array()),
@@ -1470,7 +1475,7 @@ fn parse_sheet_annotation(
                 return Err(missing(&id, "measure"));
             }
             // Parsed as a dimension with a placeholder value (it has none of its own).
-            let angle = measure.kind == "angle";
+            let angle = ["angle", crate::point_angles::KIND].contains(&measure.kind.as_str());
             let rec = crate::ConstraintRecord {
                 kind: measure.kind,
                 id: "c1".to_owned(),
@@ -1831,6 +1836,25 @@ pub(crate) struct SheetRecord {
     /// Its group among the sheets and its own values of the drawing's fields (54.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     set: Option<SetRecord>,
+}
+
+impl SheetRecord {
+    /// What its dimensions measure of angles about a point, as `arms` names it. One that can't be
+    /// named is left out.
+    pub(crate) fn name_angles(&mut self, arms: &mut crate::point_angles::Arms) {
+        self.annotations.retain_mut(|a| match a {
+            SheetAnnotationRecord::Dimension { measure: m, .. } => {
+                arms.name(crate::point_angles::Names {
+                    kind: &mut m.kind,
+                    point: &mut m.point,
+                    a: &mut m.a,
+                    b: &mut m.b,
+                    by_points: &mut m.by_points,
+                })
+            }
+            _ => true,
+        });
+    }
 }
 
 fn item_key(item: &SheetItem) -> String {

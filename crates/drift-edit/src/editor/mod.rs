@@ -49,6 +49,9 @@ mod items;
 mod kept_shapes_tests;
 mod layers;
 mod links;
+#[cfg(test)]
+mod point_angle_tests;
+pub use constraints::ANGLE_RANGE;
 pub use links::broken_why;
 #[cfg(test)]
 mod links_tests;
@@ -186,6 +189,8 @@ struct Scrub {
 #[derive(Default)]
 pub struct Editor {
     pub doc: Document,
+    /// The angles about a point whose values the variables changed in the edit being made.
+    turned_angles: Vec<ConstraintId>,
     /// The tool preferences this drawing is edited with (the app copies them in when it
     /// opens a drawing).
     pub prefs: EditPrefs,
@@ -529,6 +534,7 @@ impl Editor {
     pub(crate) fn bare(doc: Document, prefs: EditPrefs) -> Self {
         let mut editor = Self {
             doc,
+            turned_angles: Vec::new(),
             prefs,
             ..Default::default()
         };
@@ -560,6 +566,7 @@ impl Editor {
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
+        let angles_gone = editor.drop_made_angles();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
@@ -571,6 +578,9 @@ impl Editor {
         }
         if !in_options.is_empty() {
             notices.push(format!("In saved options: {}", in_options.notice()));
+        }
+        if angles_gone > 0 {
+            notices.push(crate::sandbox::ANGLES_GONE.to_owned());
         }
         if repaired > 0 {
             notices.push(format!(

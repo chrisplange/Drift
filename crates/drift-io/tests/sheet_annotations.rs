@@ -4137,3 +4137,317 @@ fn a_viewports_turn_round_trips() {
     let why = load_with_notes(&bad).unwrap_err().to_string();
     assert!(why.contains("turn"), "{why}");
 }
+
+/// A corner, two drawn points round it and the angle between them, `degrees` and drawn so.
+fn about_a_point(degrees: f64) -> (Document, [EntityId; 3], drift_core::ConstraintId) {
+    let mut doc = Document::new();
+    let at = doc.add_point(DVec2::new(100.0, 50.0));
+    let a = doc.add_point(DVec2::new(140.0, 50.0));
+    let b = DVec2::from_angle(degrees.to_radians()) * 30.0;
+    let b = doc.add_point(DVec2::new(100.0, 50.0) + b);
+    let id = doc
+        .add_constraint(Constraint::PointAngle { at, a, b, degrees })
+        .unwrap();
+    (doc, [at, a, b], id)
+}
+
+fn json(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap()
+}
+
+/// The file's records of a type.
+fn of_type<'a>(file: &'a serde_json::Value, table: &str, kind: &str) -> Vec<&'a serde_json::Value> {
+    let rows = file[table].as_array().unwrap().iter();
+    rows.filter(|r| r["type"] == kind).collect()
+}
+
+#[test]
+fn a_point_angle_round_trips() {
+    for degrees in [0.0, 60.0, 180.0, 210.123_456_789_012_3, 359.5] {
+        let (doc, [at, a, b], id) = about_a_point(degrees);
+        let saved = save(&doc, &Metadata::default());
+        let (back, meta, notes) = load_with_notes(&saved).unwrap();
+        assert!(notes.is_empty() && back == doc, "{degrees}: {notes:?}");
+        let want = Constraint::PointAngle { at, a, b, degrees };
+        assert_eq!(back.constraint(id), Some(&want), "to the last digit");
+        assert_eq!(save(&back, &meta), saved);
+        // What a build before it reads: an angle under 180 between two construction lines.
+        let file = json(&saved);
+        let angle = of_type(&file, "constraints", "angle")[0].clone();
+        assert!((0.0..180.0).contains(&angle["degrees"].as_f64().unwrap()));
+        assert_eq!(angle.get("reads").is_some(), degrees >= 180.0);
+        let arms = of_type(&file, "entities", "line");
+        assert_eq!(arms.len(), 2);
+        assert!(
+            arms.iter()
+                .all(|l| l["arm"] == true && l["style"] == "construction")
+        );
+        assert!(!saved.contains("point_angle"));
+    }
+    // Driven, and by a formula.
+    let (mut doc, _, id) = about_a_point(60.0);
+    doc.set_driven(id, true).unwrap();
+    let (back, _) = load(&save(&doc, &Metadata::default())).unwrap();
+    assert!(back == doc && back.is_driven(id));
+    let (mut doc, _, id) = about_a_point(60.0);
+    doc.set_expression(id, Some("30 * 2".into()));
+    let (back, _) = load(&save(&doc, &Metadata::default())).unwrap();
+    assert_eq!(back.expression(id), Some("30 * 2"));
+    // A drawing without one has none of it.
+    let none = save(&Document::new(), &Metadata::default());
+    assert!(!none.contains("by_points") && !none.contains("arm"));
+}
+
+#[test]
+fn a_point_angle_names_the_drawings_own_line_where_there_is_one() {
+    let (mut doc, [at, a, b], _) = about_a_point(210.0);
+    let line = doc.add_line(a, at).unwrap();
+    let saved = save(&doc, &Metadata::default());
+    let file = json(&saved);
+    let lines = of_type(&file, "entities", "line");
+    assert_eq!(lines.len(), 2);
+    let angle = of_type(&file, "constraints", "angle")[0];
+    assert_eq!(angle["a"], line.to_string());
+    let (back, meta) = load(&saved).unwrap();
+    assert!(back == doc && save(&back, &meta) == saved);
+    // Two angles share the arm they both have.
+    let c = doc.add_point(DVec2::new(100.0, 90.0));
+    let more = Constraint::PointAngle {
+        at,
+        a: b,
+        b: c,
+        degrees: 240.0,
+    };
+    doc.add_constraint(more).unwrap();
+    let saved = save(&doc, &Metadata::default());
+    assert_eq!(of_type(&json(&saved), "entities", "line").len(), 3);
+    assert!(load(&saved).unwrap().0 == doc);
+}
+
+#[test]
+fn a_sheet_dimension_and_a_measurement_of_a_point_angle_round_trip() {
+    let (mut doc, [at, a, b], id) = about_a_point(210.0);
+    doc.remove_constraint(id);
+    let c = Constraint::PointAngle {
+        at,
+        a,
+        b,
+        degrees: 0.0,
+    };
+    doc.add_measurement(c).unwrap();
+    let crop = drift_core::Bounds {
+        min: DVec2::ZERO,
+        max: DVec2::new(200.0, 100.0),
+    };
+    let view = doc.add_view(drift_core::View::new("Plan", crop, 1.0));
+    let mut s = Sheet::new("Sheet");
+    s.viewports
+        .push(drift_core::Viewport::new(view, DVec2::new(200.0, 150.0)));
+    let sheet = doc.add_sheet(s);
+    let port = doc.tie_viewport(sheet, 0).unwrap();
+    doc.add_sheet_annotation(sheet, SheetAnnotation::dimension(port, c, None))
+        .unwrap();
+    let saved = save(&doc, &Metadata::default());
+    let (back, meta, notes) = load_with_notes(&saved).unwrap();
+    assert!(
+        notes.is_empty() && !saved.contains("point_angle"),
+        "{notes:?}"
+    );
+    let measured = |doc: &Document| -> Vec<Vec<EntityId>> {
+        let of = |c: &Constraint| c.entities().collect();
+        let own = doc.sheet(sheet).unwrap().annotations.values().cloned();
+        let own = own.filter_map(|a| match a {
+            SheetAnnotation::Dimension { measure, .. } => Some(of(&measure)),
+            _ => None,
+        });
+        own.chain(doc.measurements().map(|(_, c)| of(c))).collect()
+    };
+    assert_eq!(measured(&back), [[at, a, b], [at, a, b]]);
+    assert_eq!(save(&back, &meta), saved);
+}
+
+/// What 2.0.7 can make of the arms and the angle between them, and what is read of it.
+#[test]
+fn a_point_angle_an_older_build_changed_is_read_by_its_geometry() {
+    let (doc, [at, a, b], id) = about_a_point(210.0);
+    let saved = json(&save(&doc, &Metadata::default()));
+    let read = |file: &serde_json::Value| {
+        let (doc, meta, notes) = load_with_notes(&file.to_string()).unwrap();
+        // (None of it is taken for something a newer build wrote.)
+        assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+        doc
+    };
+    let lines = |doc: &Document| -> Vec<EntityId> {
+        let line = |e: &drift_core::Entity| matches!(e.kind, drift_core::EntityKind::Line { .. });
+        doc.iter()
+            .filter(|(_, e)| line(e))
+            .map(|(id, _)| id)
+            .collect()
+    };
+    let place = |file: &mut serde_json::Value, p: EntityId, to: DVec2| {
+        let rows = file["entities"].as_array_mut().unwrap();
+        let row = rows.iter_mut().find(|r| r["id"] == p.to_string()).unwrap();
+        row["at"] = serde_json::json!([to.x, to.y]);
+    };
+    let round =
+        |degrees: f64| DVec2::new(100.0, 50.0) + DVec2::from_angle(f64::to_radians(degrees)) * 30.0;
+    // Another value typed, which it holds the way round it was; as it types them, or a formula.
+    for (typed, drawn, want) in [
+        (40.0, 220.0, 220.0),
+        (40.0, 40.0, 40.0),
+        (250.0, 250.0, 250.0),
+    ] {
+        let mut file = saved.clone();
+        file["constraints"][0]["degrees"] = typed.into();
+        place(&mut file, b, round(drawn));
+        let got = read(&file);
+        let now = Constraint::PointAngle {
+            at,
+            a,
+            b,
+            degrees: want,
+        };
+        assert_eq!((got.constraint(id), lines(&got).len()), (Some(&now), 0));
+    }
+    // An arm deleted took the angle with it: the other goes too.
+    let mut file = saved.clone();
+    file["constraints"] = serde_json::json!([]);
+    file["entities"].as_array_mut().unwrap().pop();
+    assert!(lines(&read(&file)).is_empty());
+    // One used for something else is a line of the drawing's, and the angle is still one.
+    let arm = of_type(&saved, "entities", "line")[1]["id"].clone();
+    let mut file = saved.clone();
+    let more = serde_json::json!({ "type": "horizontal", "id": "c90", "line": arm });
+    file["constraints"].as_array_mut().unwrap().push(more);
+    let got = read(&file);
+    let kept = lines(&got);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(got.constraints().count(), 2);
+    let again = save(&got, &Metadata::default());
+    let named = json(&again);
+    let angle = of_type(&named, "constraints", "angle")[0];
+    assert_eq!(angle["b"], arm, "it names the line that is there now");
+    // The corner cut off: an angle between two lines, which are the drawing's.
+    let mut file = saved.clone();
+    let end = serde_json::json!({ "type": "point", "id": "e90", "at": [100.0, 55.0] });
+    let rows = file["entities"].as_array_mut().unwrap();
+    rows.push(end);
+    let row = rows.iter_mut().find(|r| r["id"] == arm).unwrap();
+    let key = if row["a"] == at.to_string() { "a" } else { "b" };
+    row[key] = "e90".into();
+    let got = read(&file);
+    assert_eq!(lines(&got).len(), 2);
+    let c = got.constraint(id).unwrap();
+    assert!(matches!(c, Constraint::Angle { .. }), "{c:?}");
+}
+
+#[test]
+fn an_arm_is_on_a_layer_where_it_holds_and_cuts_nothing() {
+    let (mut doc, [at, ..], _) = about_a_point(60.0);
+    let more = doc.add_layer(drift_core::Layer::new("More"));
+    let mut l = doc.layer(drift_core::LayerId::DEFAULT).unwrap().clone();
+    l.locked = true;
+    doc.set_layer(drift_core::LayerId::DEFAULT, l);
+    assert_eq!(doc.get(at).unwrap().layer, drift_core::LayerId::DEFAULT);
+    let file = json(&save(&doc, &Metadata::default()));
+    let on: Vec<_> = of_type(&file, "entities", "line")
+        .iter()
+        .map(|l| l["layer"].clone())
+        .collect();
+    assert_eq!(on, [more.to_string(), more.to_string()]);
+}
+
+#[test]
+fn arms_keep_their_ids_from_save_to_save() {
+    let (doc, [at, a, _], _) = about_a_point(60.0);
+    let saved = save(&doc, &Metadata::default());
+    let arms = |text: &str| -> Vec<(String, String)> {
+        let file = json(text);
+        let lines = of_type(&file, "entities", "line");
+        let arms = lines.into_iter().filter(|l| l["arm"] == true);
+        arms.map(|l| (l["id"].to_string(), l["b"].to_string()))
+            .collect()
+    };
+    let (mut back, meta) = load(&saved).unwrap();
+    let was = arms(&saved);
+    assert_eq!(was.len(), 2);
+    // What is drawn next has an id of its own, and one of an arm's goes with a line of the drawing's.
+    let p = back.add_point(DVec2::new(300.0, 0.0));
+    assert!(was.iter().all(|(id, _)| *id != format!("\"{p}\"")));
+    assert_eq!(arms(&save(&back, &meta)), was);
+    back.add_line(at, a).unwrap();
+    assert_eq!(arms(&save(&back, &meta)), was[1..]);
+}
+
+#[test]
+fn an_option_and_a_block_keep_their_point_angles() {
+    let (mut doc, ..) = about_a_point(210.0);
+    let sketch = doc.sketch_copy();
+    doc.add_variant(drift_core::Variant::sketch("Other", &sketch));
+    let saved = save(&doc, &Metadata::default());
+    assert!(!saved.contains("point_angle"), "2.0.7 knows no such type");
+    let (back, meta, notes) = load_with_notes(&saved).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    let (_, option) = back.variants().next().unwrap();
+    let held = option.sketch.as_ref().unwrap();
+    assert!(held.constraints().any(|(_, c)| c.value() == Some(210.0)));
+    assert_eq!(held.iter().count(), 3);
+    assert_eq!(save(&back, &meta), saved);
+}
+
+#[test]
+fn an_angle_on_a_walls_point_or_a_copys_is_not_written() {
+    let (mut doc, [at, a, _], id) = about_a_point(60.0);
+    let line = doc.add_line(at, a).unwrap();
+    let path = doc.add_path(drift_core::Path {
+        curves: vec![line],
+        closed: false,
+    });
+    let wall = drift_core::Wall::new(path.unwrap(), 10.0, doc.current_layer());
+    doc.add_wall(wall).unwrap();
+    assert!(doc.constraint(id).is_some());
+    let saved = save(&doc, &Metadata::default());
+    assert!(!saved.contains("point_angle") && !saved.contains("by_points"));
+    let (back, _) = load(&saved).unwrap();
+    assert_eq!(back.constraint(id), None);
+}
+
+/// A sheet's dimension, or an option's sketch, that 2.0.7 made something else of has no mark that a
+/// newer build's would.
+#[test]
+fn what_an_older_build_left_of_a_point_angle_is_not_carried() {
+    let (mut doc, [at, a, b], _) = about_a_point(60.0);
+    let sketch = doc.sketch_copy();
+    doc.add_variant(drift_core::Variant::sketch("Other", &sketch));
+    let mut file = json(&save(&doc, &Metadata::default()));
+    let end = serde_json::json!({ "type": "point", "id": "e90", "at": [100.0, 55.0] });
+    // In the option: one arm cut off the corner, so an angle between two lines there.
+    let held = &mut file["options"][0]["sketch"]["entities"];
+    held.as_array_mut().unwrap().push(end);
+    let line = held
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["type"] == "line");
+    line.unwrap()["a"] = "e90".into();
+    let (back, meta, notes) = load_with_notes(&file.to_string()).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    let own = back.constraints().next().unwrap().1;
+    let want = Constraint::PointAngle {
+        at,
+        a,
+        b,
+        degrees: 60.0,
+    };
+    assert_eq!(
+        (own, back.iter().count()),
+        (&want, 3),
+        "the drawing's own is as it was"
+    );
+    let again = save(&back, &meta);
+    let held = json(&again)["options"][0]["sketch"].to_string();
+    assert!(
+        !held.contains("by_points") && !held.contains("arm"),
+        "{held}"
+    );
+}

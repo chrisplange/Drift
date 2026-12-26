@@ -2901,3 +2901,113 @@ fn an_array_scales_by_the_ids_given() {
     ok(&mut s, "transform", scale(&all));
     assert!((step(&s) - 80.0).abs() < 1e-9);
 }
+
+/// A corner, a point 1000 to its right and one 800 up, drawn as two lines.
+fn a_corner(s: &mut Session) -> [String; 3] {
+    let made = ok(
+        s,
+        "add_geometry",
+        json!({ "auto_relations": false, "items": [
+            { "type": "line", "from": [0, 0], "to": [1000, 0] },
+            { "type": "line", "from": [0, 0], "to": [0, 800] }
+        ]}),
+    );
+    let at = |k: usize, end: &str| str_at(&made["created"][k], &[end]).to_owned();
+    [at(0, "a"), at(0, "b"), at(1, "b")]
+}
+
+#[test]
+fn an_angle_by_three_points_is_added_and_read_back() {
+    let mut s = Session::new();
+    let [at, a, b] = a_corner(&mut s);
+    let dim = |a: &str, b: &str, value: Value| json!({ "dimensions": [{ "type": "angle", "at": at, "a": a, "b": b, "value": value }] });
+    let d = ok(&mut s, "add_dimensions", dim(&a, &b, json!(60)));
+    let added = &d["added"][0];
+    assert_eq!(
+        (&added["type"], &added["at"]),
+        (&json!("angle"), &json!(at))
+    );
+    assert_eq!(added["value"], json!(60.0), "{d}");
+    let id = str_at(added, &["id"]).to_owned();
+    // Counterclockwise from a to b: the other way round it is the rest of the turn.
+    let mut other = dim(&b, &a, Value::Null);
+    other["dimensions"][0]["driven"] = json!(true);
+    let d = ok(&mut s, "add_dimensions", other);
+    let reads = d["added"][0]["value"].as_f64().unwrap();
+    assert!((reads - 300.0).abs() < 1e-6, "{d}");
+    let list = ok(&mut s, "list_constraints", json!({ "type": "angle" }));
+    assert_eq!(list["constraints"].as_array().unwrap().len(), 2, "{list}");
+    ok(&mut s, "set_dimension", json!({ "id": id, "value": 210 }));
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "A", "value": "45°", "kind": "angle" }] }),
+    );
+    let d = ok(
+        &mut s,
+        "set_dimension",
+        json!({ "id": id, "value": "A * 2" }),
+    );
+    assert!(d.to_string().contains("A * 2"), "{d}");
+    // A number out of the turn is refused as typed text is.
+    for value in [json!(400), json!(-30), json!("400°")] {
+        let e = err(&mut s, "set_dimension", json!({ "id": id, "value": value }));
+        assert!(e.contains("0° to 360°"), "{e}");
+    }
+}
+
+#[test]
+fn an_angle_by_three_points_says_what_it_cannot_be_of() {
+    let mut s = Session::new();
+    let [at, a, b] = a_corner(&mut s);
+    let walls = ok(
+        &mut s,
+        "run_script",
+        json!({ "script": "room bed 3 m x 4 m at 5 m,0 walls 200" }),
+    );
+    let on_wall = str_at(&walls["names"], &["bed.sw"]).to_owned();
+    let count = s.editor.doc.constraint_count();
+    let steps = s.editor.history.undo_depth();
+    let line = s
+        .editor
+        .doc
+        .users_of(parsed(&a))
+        .next()
+        .unwrap()
+        .to_string();
+    for (dim, why) in [
+        (
+            json!({ "type": "angle", "at": at, "a": line, "b": b }),
+            "is not a point",
+        ),
+        (
+            json!({ "type": "angle", "at": at, "a": at, "b": b }),
+            "at the corner",
+        ),
+        (
+            json!({ "type": "angle", "a": a, "b": b }),
+            "needs its corner",
+        ),
+        (
+            json!({ "type": "distance", "at": at, "a": a, "b": b }),
+            "an angle's corner",
+        ),
+        (
+            json!({ "type": "angle", "at": at, "a": a, "b": on_wall }),
+            "a wall's points",
+        ),
+        (
+            json!({ "type": "angle", "at": at, "a": a, "b": on_wall, "driven": true }),
+            "a wall's points",
+        ),
+    ] {
+        let e = err(&mut s, "add_dimensions", json!({ "dimensions": [dim] }));
+        assert!(e.contains(why), "{why}: {e}");
+        assert_eq!(s.editor.doc.constraint_count(), count);
+        assert_eq!(s.editor.history.undo_depth(), steps);
+    }
+}
+
+fn parsed(id: &str) -> drift_core::EntityId {
+    drift_core::EntityId(id[1..].parse().unwrap())
+}

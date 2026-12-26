@@ -353,7 +353,7 @@ impl Editor {
     pub fn dimension_options(&self) -> Vec<ConstraintOption> {
         // (No dimension is of more than two things: a big pick isn't sorted by kind to find
         // that out, every frame, #253.)
-        const MOST: usize = 2;
+        const MOST: usize = 3;
         let picks = self.constraint_picks();
         let measurable = picks.iter().filter(|id| {
             self.doc.get(**id).is_some_and(|e| match e.kind {
@@ -405,6 +405,26 @@ impl Editor {
                     "Vertical distance",
                     Constraint::VerticalDistance { a, b, value: 0.0 },
                 );
+            }
+            // Three: the angle about the one picked last, the shorter way round.
+            ([_, _, _], [], []) if sel.midpoints.is_empty() => {
+                let corner = self.active().filter(|p| refs.contains(p));
+                let sides: Vec<EntityId> = (refs.iter().copied())
+                    .filter(|p| Some(*p) != corner)
+                    .collect();
+                if let (Some(at), &[a, b]) = (corner, &sides[..]) {
+                    let angle = |a, b| Constraint::PointAngle {
+                        at,
+                        a,
+                        b,
+                        degrees: 0.0,
+                    };
+                    let c = angle(a, b);
+                    if self.no_point_angle(&c).is_none() {
+                        let over = drift_solver::measure(&self.doc, &c).is_some_and(|v| v > 180.0);
+                        push("Angle", if over { angle(b, a) } else { c });
+                    }
+                }
             }
             ([point], [line], []) => push(
                 "Distance",

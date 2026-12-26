@@ -1253,6 +1253,16 @@ impl DriftApp {
         let busy = self.tool.is_busy();
         let text = match self.tool.kind() {
             ToolKind::Measure => format!("Measure · {} · Esc for Select", self.tool.hint()),
+            ToolKind::Dimension
+                if self.drawing.editor.prefs.dim_mode == drift_edit::editor::DimMode::Angle =>
+            {
+                let esc = if busy {
+                    "Esc cancels"
+                } else {
+                    "Esc for Select"
+                };
+                format!("{} · {esc}", self.tool.hint())
+            }
             ToolKind::Dimension if busy => {
                 "Click where the dimension goes, or another point or line · Esc cancels".to_owned()
             }
@@ -1861,7 +1871,7 @@ impl DriftApp {
                     });
                 }
                 let units = self.drawing.editor.doc.units();
-                let angle = matches!(measure, drift_core::Constraint::Angle { .. });
+                let angle = measure.is_angle();
                 // (Its sizes and fit are typed as its text is: one undo step for a run.)
                 typing |= tolerance_rows(ui, &mut note.tolerance, false, angle, units).typed;
                 style_change = style_rows(

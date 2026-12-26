@@ -882,7 +882,7 @@ impl Document {
 /// The kind of value a dimension holds.
 pub fn dimension_kind(c: &Constraint) -> Kind {
     match c {
-        Constraint::Angle { .. } => Kind::Angle,
+        c if c.is_angle() => Kind::Angle,
         _ => Kind::Length,
     }
 }

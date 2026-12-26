@@ -771,6 +771,16 @@ impl System {
                     source: Some(cid),
                     owner: None,
                 }),
+                Constraint::PointAngle { at, a, b, degrees } => rows.push(Row {
+                    equation: Equation::point_angle(
+                        point(at),
+                        point(a),
+                        point(b),
+                        degrees.to_radians(),
+                    ),
+                    source: Some(cid),
+                    owner: None,
+                }),
                 Constraint::Equal { a, b } => rows.push(Row {
                     equation: Equation::EqualLength {
                         a: length(a),

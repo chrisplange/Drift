@@ -700,3 +700,53 @@ fn fixing_all_keeps_an_end_on_its_wall() {
     assert!(ed.undo());
     assert_eq!(ed.doc.point(low).unwrap(), v(50.0, 5.3), "one step");
 }
+
+/// An angle about a point of what becomes a wall, or what an offset makes, goes in that step, and
+/// an undo brings it back.
+#[test]
+fn an_angle_about_a_point_goes_when_a_wall_takes_the_point() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let [at, a, b] = [v(0.0, 0.0), v(100.0, 0.0), v(0.0, 80.0)].map(|p| ed.doc.add_point(p));
+    let angle = Constraint::PointAngle {
+        at,
+        a,
+        b,
+        degrees: 90.0,
+    };
+    let id = ed.doc.add_constraint(angle).unwrap();
+    let measured = ed.doc.add_measurement(angle).unwrap();
+    ed.commit("Angle");
+    ed.doc.begin();
+    wall(&mut ed.doc, at, a);
+    ed.commit("Wall");
+    assert_eq!(ed.doc.constraint(id), None);
+    assert!(ed.doc.measurements().all(|(m, _)| m != measured));
+    assert_eq!(ed.out.info.as_deref(), Some(crate::sandbox::ANGLES_GONE));
+    ed.undo();
+    assert_eq!(ed.doc.constraint(id), Some(&angle));
+    // One on nothing of a wall's stays by a wall drawn elsewhere.
+    ed.doc.begin();
+    let [p, q] = [v(0.0, 300.0), v(100.0, 300.0)].map(|p| ed.doc.add_point(p));
+    wall(&mut ed.doc, p, q);
+    ed.commit("Wall");
+    assert_eq!(ed.doc.constraint(id), Some(&angle));
+}
+
+/// In a saved option too, and it is said.
+#[test]
+fn an_options_angle_on_a_walls_point_goes_on_opening() {
+    let mut doc = Document::default();
+    let [at, a, b] = [v(0.0, 0.0), v(100.0, 0.0), v(0.0, 80.0)].map(|p| doc.add_point(p));
+    let mut held = doc.sketch_copy();
+    wall(&mut held, at, a);
+    let degrees = 90.0;
+    let angle = Constraint::PointAngle { at, a, b, degrees };
+    held.add_constraint(angle).unwrap();
+    let option = doc.add_variant(drift_core::Variant::sketch("Other", &held));
+    let ed = Editor::new(doc);
+    let sketch = ed.doc.variant(option).unwrap().sketch.clone().unwrap();
+    assert!(sketch.constraints().all(|(_, c)| !c.is_angle()));
+    let said = ed.out.info.unwrap();
+    assert!(said.contains(crate::sandbox::ANGLES_GONE), "{said}");
+}

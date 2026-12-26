@@ -238,6 +238,10 @@ pub fn default_offset(doc: &Document, c: &Constraint, scale: f64) -> DVec2 {
                 angle_sectors(doc, a, b, degrees).map_or(diagonal, |sectors| sectors[0].bisector());
             bisector * d * 2.0
         }
+        Constraint::PointAngle { at, a, b, .. } => {
+            let sector = point_sector(doc, [at, a, b]);
+            sector.map_or(diagonal, |s| s.bisector()) * d * 2.0
+        }
         _ => DVec2::ZERO,
     }
 }
@@ -325,6 +329,23 @@ pub fn angle_sectors(
         between - std::f64::consts::PI * between.signum()
     };
     Some([Sector { from: r1, sweep }, Sector { from: -r1, sweep }])
+}
+
+/// The angle about a point `at` from the way to `a` counter-clockwise to the way to `b`, as it is
+/// drawn: up to a whole turn.
+pub(crate) fn point_sector(doc: &Document, [at, a, b]: [EntityId; 3]) -> Option<Sector> {
+    let corner = doc.point(at).ok()?;
+    let way = |p| (doc.point(p).ok()? - corner).try_normalize();
+    let (from, to) = (way(a)?, way(b)?);
+    let sweep = from.perp_dot(to).atan2(from.dot(to));
+    // (None at all, a hair short as it is solved, is not once round.)
+    let turned = sweep <= -drift_solver::NO_TURN;
+    let sweep = if turned {
+        sweep + std::f64::consts::TAU
+    } else {
+        sweep.max(0.0)
+    };
+    Some(Sector { from, sweep })
 }
 
 /// How far drawn geometry runs from `at` in the direction `out` (a unit vector): along lines
@@ -1619,7 +1640,7 @@ pub fn dimension_text(c: &Constraint, units: &Units) -> String {
 fn dimension_text_styled(c: &Constraint, units: &Units, style: &DraftStyle) -> String {
     let v = c.value().unwrap_or(0.0);
     let (n, exact) = match c {
-        Constraint::Angle { .. } => (style.angle(units, v), style.is_exact_angle(units, v)),
+        c if c.is_angle() => (style.angle(units, v), style.is_exact_angle(units, v)),
         _ => (style.length(units, v), style.is_exact(units, v)),
     };
     let n = if exact { n } else { format!("~{n}") };
@@ -1674,7 +1695,7 @@ pub(crate) fn dimension_label_own(
         *c
     };
     let value = shown.value().unwrap_or(0.0);
-    let angle = matches!(c, Constraint::Angle { .. });
+    let angle = c.is_angle();
     // (A tolerance, or a limit.)
     let fmt = |v: f64| {
         if angle {
@@ -2613,6 +2634,45 @@ pub fn layout_dimension_own(
                     radius,
                     start,
                     sweep,
+                },
+                label,
+            )
+        }
+        Constraint::PointAngle { at, a, b, .. } => {
+            let center = s(anchor);
+            let sector = point_sector(doc, [at, a, b])?;
+            let from = map.camera.turn.apply(sector.from);
+            let radius = (label - center).length().max(12.0);
+            // From each side point to the arc, whichever is further out, unless a line of the
+            // drawing's runs there.
+            let reach = |end: usize, side: EntityId, dir: DVec2| -> Option<[Pos2; 2]> {
+                if !style.extensions.shows(end) {
+                    return None;
+                }
+                let side = doc.point(side).ok()?;
+                let near = s(side);
+                let tip = center + map.way(dir) * radius;
+                let inward = (near - center).length() > radius;
+                let along = if inward { -dir } else { dir };
+                let run = (geometry_run(doc, side, along) * map.camera.scale) as f32;
+                let far = (tip - near).length();
+                if run >= far - 1.0 {
+                    return None;
+                }
+                let out = map.way(along);
+                let start = match style.ext_length {
+                    fixed if fixed > 0.0 => (far - fixed).max(run + 2.0),
+                    _ => run + 2.0,
+                };
+                Some([near + out * start, tip + out * 5.0])
+            };
+            (
+                DimShape::Angular {
+                    extensions: [reach(0, a, sector.from), reach(1, b, sector.to())],
+                    center,
+                    radius,
+                    start: (-from.y).atan2(from.x) as f32,
+                    sweep: -(sector.sweep as f32),
                 },
                 label,
             )
@@ -6666,6 +6726,95 @@ mod tests {
         );
         let one = lengths(&|s| s.extensions = ExtensionLines::End);
         assert!(one[0].is_none() && one[1].is_some());
+    }
+
+    /// The arc, its extension lines and the label of an angle about a point, `degrees` round from
+    /// a side point 40 out to one 60 out, the label `out` from the corner; with `lines`, a line
+    /// drawn along each side.
+    fn about_a_point(degrees: f64, out: f64, lines: bool) -> (DimLayout, Pos2) {
+        let mut doc = Document::new();
+        let at = doc.add_point(DVec2::new(10.0, 20.0));
+        let far =
+            |d: f64, out: f64| DVec2::new(10.0, 20.0) + DVec2::from_angle(d.to_radians()) * out;
+        let a = doc.add_point(far(0.0, 40.0));
+        let b = doc.add_point(far(degrees, 60.0));
+        if lines {
+            doc.add_line(at, a).unwrap();
+            doc.add_line(at, b).unwrap();
+        }
+        let c = Constraint::PointAngle { at, a, b, degrees };
+        let id = doc.add_constraint(c).unwrap();
+        let map = ScreenMap {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
+            camera: drift_render::Camera {
+                turn: Default::default(),
+                center: DVec2::ZERO,
+                scale: f64::from(PT_PER_MM),
+            },
+        };
+        let space = AnnoSpace::sheet(&map, 1.0);
+        let place = far(degrees / 2.0, out) - DVec2::new(10.0, 20.0);
+        let dim = layout_dimension(&painter(), &doc, Some(id), &c, Some(place), &space).unwrap();
+        (dim, map.to_screen(DVec2::new(10.0, 20.0)))
+    }
+
+    #[test]
+    fn a_point_angles_arc_goes_the_way_it_is_measured() {
+        for degrees in [30.0, 180.0, 210.0, 355.0_f64] {
+            let (dim, corner) = about_a_point(degrees, 50.0, false);
+            assert_eq!(dim.label.before, format!("{degrees}°"));
+            let DimShape::Angular {
+                center,
+                radius,
+                start,
+                sweep,
+                ..
+            } = dim.shape
+            else {
+                panic!("an arc")
+            };
+            assert!(center.distance(corner) < 0.01);
+            assert!((radius - 50.0 * PT_PER_MM).abs() < 0.01);
+            // (On screen y goes down: counterclockwise is negative.)
+            assert!(start.abs() < 1e-5, "from the first side: {start}");
+            let want = -(degrees.to_radians() as f32);
+            assert!((sweep - want).abs() < 1e-4, "{degrees}: {sweep}");
+        }
+    }
+
+    #[test]
+    fn a_point_angles_extension_lines_reach_the_arc_from_its_points() {
+        let ends = |out: f64, lines: bool| {
+            let (dim, corner) = about_a_point(90.0, out, lines);
+            let DimShape::Angular { extensions, .. } = dim.shape else {
+                panic!("an arc")
+            };
+            let mm = |p: Pos2| f64::from(p.distance(corner) / PT_PER_MM);
+            extensions.map(|e| e.map(|[from, to]| (mm(from), mm(to))))
+        };
+        let pt = 1.0 / f64::from(PT_PER_MM);
+        // Past both points: outward from each. (A gap at the point, and a little past the arc.)
+        let [Some(a), Some(b)] = ends(80.0, false) else {
+            panic!("two lines")
+        };
+        for ((from, to), at) in [(a, 40.0), (b, 60.0)] {
+            assert!((from - at - 2.0 * pt).abs() < 0.01, "{from}");
+            assert!((to - 80.0 - 5.0 * pt).abs() < 0.01, "{to}");
+        }
+        // Short of both: inward.
+        let [Some(a), Some(b)] = ends(20.0, false) else {
+            panic!("two lines")
+        };
+        for ((from, to), at) in [(a, 40.0), (b, 60.0)] {
+            assert!((at - from - 2.0 * pt).abs() < 0.01, "{from}");
+            assert!((20.0 - to - 5.0 * pt).abs() < 0.01, "{to}");
+        }
+        // None where a line of the drawing's runs already; past its end, from there.
+        assert_eq!(ends(20.0, true), [None, None]);
+        let [Some((from, _)), None] = ends(50.0, true) else {
+            panic!("one line, past the shorter side")
+        };
+        assert!((from - 40.0 - 2.0 * pt).abs() < 0.01, "{from}");
     }
 
     #[test]

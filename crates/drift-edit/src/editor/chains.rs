@@ -1,0 +1,221 @@
+//! Whole chains under the pointer (#924): with Click picks on Whole chain
+//! ([`EditPrefs::pick_chains`]), the hover, a click, a drag and a right-click take all the
+//! curves joined end to end with the one under the pointer. Tab goes down to the one curve
+//! and back. With it off nothing here picks or lights anything.
+//!
+//! `hovered` stays the one curve: what is lit with it is [`Editor::lit_chain`].
+
+use std::rc::Rc;
+
+use drift_core::GroupId;
+
+use super::*;
+
+/// What a chain found holds for: the drawing's make-up, the group open and the one being
+/// edited, and the pick filter. (Not its revision: a move leaves chains as they are.)
+type ChainKey = (u64, Option<GroupId>, Option<GroupId>, PickFilter);
+
+/// The chains found so far, one shared by all its curves (None: that curve has none).
+#[derive(Default)]
+pub(crate) struct ChainCache {
+    key: Option<ChainKey>,
+    of: HashMap<EntityId, Option<Rc<BTreeSet<EntityId>>>>,
+}
+
+impl Editor {
+    /// What picking the chain of curve `id` picks, whatever the preference: the curves joined
+    /// end to end with it ([`chain_of`](Self::chain_of)) that can be picked, with the closed
+    /// groups any of them are in. None for a point, a circle, a curve joined to nothing,
+    /// and what is picked whole its own way: a wall or opening, an offset, an array's copy
+    /// and a closed group.
+    pub fn whole_chain(&self, id: EntityId) -> Option<Rc<BTreeSet<EntityId>>> {
+        // (On a sheet the model isn't picked.)
+        if self.on_sheet.is_some() {
+            return None;
+        }
+        self.doc.get(id)?.kind.ends()?;
+        let key = (
+            self.doc.make_up(),
+            self.open_group,
+            self.edit_group(),
+            self.prefs.pick_filter,
+        );
+        {
+            let mut cache = self.chain_cache.borrow_mut();
+            if cache.key != Some(key) {
+                *cache = ChainCache {
+                    key: Some(key),
+                    of: HashMap::new(),
+                };
+            }
+            if let Some(found) = cache.of.get(&id) {
+                return found.clone();
+            }
+        }
+        let (chain, shared_by) = self.find_whole_chain(id);
+        let mut cache = self.chain_cache.borrow_mut();
+        for c in shared_by {
+            cache.of.insert(c, chain.clone());
+        }
+        cache.of.insert(id, chain.clone());
+        chain
+    }
+
+    /// [`whole_chain`](Self::whole_chain), and the curves it is the chain of (only `id`, to
+    /// have none: another may, where `id` is outside the group being edited).
+    fn find_whole_chain(&self, id: EntityId) -> (Option<Rc<BTreeSet<EntityId>>>, Vec<EntityId>) {
+        let own_way = |id: EntityId| self.is_made(id) || self.build_at(id).is_some();
+        let groups = self.doc.group_index();
+        let closed = |id: &EntityId| groups.get(id).is_some_and(|g| self.open_group != Some(*g));
+        if own_way(id) || closed(&id) {
+            return (None, Vec::new());
+        }
+        // (The index knows the curves on a point; the document looks through them all.)
+        let mut chain = if self.index.is_current(&self.doc) {
+            self.walk_chain(id, |p| self.index.users_of(p).collect())
+        } else {
+            self.chain_of(id)
+        };
+        chain.retain(|c| self.in_pick_scope(*c) && !own_way(*c));
+        let single: Vec<EntityId> = chain.iter().copied().filter(|c| !closed(c)).collect();
+        let mut set = self.pick_sets(chain);
+        set.retain(|c| self.can_stay_picked(*c));
+        if set.len() < 2 || !set.contains(&id) {
+            return (None, Vec::new());
+        }
+        (Some(Rc::new(set)), single)
+    }
+
+    /// The chain a click on curve `id` picks: its whole one, with Click picks on Whole chain
+    /// and Tab not having gone down to the one curve.
+    pub fn chain_to_pick(&self, id: EntityId) -> Option<Rc<BTreeSet<EntityId>>> {
+        if !self.prefs.pick_chains {
+            return None;
+        }
+        self.whole_chain(id)
+            .filter(|c| !self.chain_single.is_some_and(|s| c.contains(&s)))
+    }
+
+    /// Whether Tab went down to one curve of the chain `id` is in: a click or a drag there
+    /// takes `id` alone.
+    pub(crate) fn tab_took(&self, id: EntityId) -> bool {
+        self.prefs.pick_chains
+            && self
+                .chain_single
+                .is_some_and(|s| self.whole_chain(id).is_some_and(|c| c.contains(&s)))
+    }
+
+    /// Whether the last Tab went down to one curve of its chain (for the status bar).
+    pub fn tab_took_one_curve(&self) -> bool {
+        self.prefs.pick_chains && self.chain_single.is_some()
+    }
+
+    /// Whether a plain drag from curve `id` would have it alone, to re-size a circle or a
+    /// fillet, rather than move more with it.
+    pub fn drags_alone(&self, id: EntityId) -> bool {
+        if self.selection.contains(&id) {
+            self.selection.len() == 1 || self.tab_took(id)
+        } else {
+            self.chain_to_pick(id).is_none()
+        }
+    }
+
+    /// The pointer is over `hovered`: light the chain a click there picks (`still`: nothing
+    /// is being dragged). Tab's one curve lasts while the pointer is on its chain (its
+    /// lines' middles and its corners too), or the button is down: a drag takes what was
+    /// lit when it was pressed.
+    pub(crate) fn light_chain(&mut self, still: bool) {
+        self.chain_hover = None;
+        if !self.prefs.pick_chains {
+            self.chain_single = None;
+            return;
+        }
+        if let Some(single) = self.chain_single
+            && !self.pointer_down
+            && !self.on_chain_of(single)
+        {
+            self.chain_single = None;
+        }
+        if still && let Some(h) = self.hovered {
+            self.chain_hover = self.chain_to_pick(h).map(|chain| (h, chain));
+        }
+    }
+
+    /// Whether the pointer is on the whole chain of curve `id`: a curve of it, a line's
+    /// middle or an end point.
+    fn on_chain_of(&self, id: EntityId) -> bool {
+        let Some(chain) = self.whole_chain(id) else {
+            return false;
+        };
+        let Some(at) = self.hovered.or(self.hovered_midpoint) else {
+            return false;
+        };
+        chain.contains(&at)
+            || self.index.users_of(at).any(|c| {
+                chain.contains(&c)
+                    && self
+                        .doc
+                        .get(c)
+                        .and_then(|e| e.kind.ends())
+                        .is_some_and(|ends| ends.contains(&at))
+            })
+    }
+
+    /// The chain lit up under the pointer, which a click there picks.
+    pub fn lit_chain(&self) -> Option<&BTreeSet<EntityId>> {
+        self.chain_hover
+            .as_ref()
+            .filter(|(h, _)| self.hovered == Some(*h))
+            .map(|(_, chain)| &**chain)
+    }
+
+    /// No chain is lit until the pointer is next over one (the app calls it each frame,
+    /// before the hover: the pointer may have left the canvas, or something else may have
+    /// taken it).
+    pub fn clear_chain_hover(&mut self) {
+        self.chain_hover = None;
+    }
+
+    /// Nothing lit, and nothing of Tab's: the tool is changed or the pointer is gone.
+    pub fn forget_chain_hover(&mut self) {
+        self.chain_hover = None;
+        self.chain_single = None;
+    }
+
+    /// Tab over a curve with a whole chain, with Click picks on Whole chain: down to the one
+    /// curve, or back up. How many curves are lit then (0: the one). None elsewhere.
+    pub(super) fn tab_whole_chain(&mut self) -> Option<usize> {
+        if !self.prefs.pick_chains {
+            return None;
+        }
+        // (At a line's middle too, and at a corner with the one curve taken already.)
+        let is_curve = |id: &EntityId| self.doc.get(*id).is_some_and(|e| !e.kind.is_point());
+        let h = self
+            .hovered
+            .filter(is_curve)
+            .or(self.hovered_midpoint)
+            .or(self.chain_single)?;
+        let chain = self.whole_chain(h)?;
+        self.chain_preview = None;
+        // (After a click near a corner, the next there would go on to the neighbour.)
+        self.pick_cycle.reset();
+        let back = self.chain_single.is_some_and(|s| chain.contains(&s));
+        self.chain_single = (!back).then_some(h);
+        let n = if back { chain.len() } else { 0 };
+        self.chain_hover = (back && self.hovered == Some(h)).then_some((h, chain));
+        Some(n)
+    }
+
+    /// Pick the whole chain a click on curve `id` picks, `id` active (a right-click there).
+    /// False, with nothing changed, where a click picks no chain.
+    pub fn pick_chain_at(&mut self, id: EntityId) -> bool {
+        let Some(chain) = self.chain_to_pick(id) else {
+            return false;
+        };
+        self.set_picked_seg(None);
+        self.selection = (*chain).clone();
+        self.set_active(Some(id));
+        self.sync_group_fills();
+        true
+    }
+}

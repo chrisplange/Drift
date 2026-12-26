@@ -2862,6 +2862,111 @@ fn perf_offset_long_chain() {
     }
 }
 
+/// Click picks on Whole chain (#924) over a chain of 10,000 lines (an open zigzag, a closed
+/// 10,000-gon) and over the short ones of a 70,000-curve plan, with the same on Single curve to
+/// compare: the hover that finds a chain, the next along it, the frame's items with it lit,
+/// the click, and a drag's start and frames.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_chain_hover() {
+    use crate::tools::{Input, Modifiers, SelectTool, Tool};
+    let long = |closed: bool| {
+        let mut doc = Document::new();
+        let n = 10_000;
+        let at = |i: usize| {
+            if closed {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                v(a.cos(), a.sin()) * 5_000.0
+            } else {
+                v(i as f64 * 10.0, if i.is_multiple_of(2) { 0.0 } else { 6.0 })
+            }
+        };
+        let ps: Vec<EntityId> = (0..n).map(|i| doc.add_point(at(i))).collect();
+        for i in 0..if closed { n } else { n - 1 } {
+            doc.add_line(ps[i], ps[(i + 1) % n]).unwrap();
+        }
+        // A third and two thirds of the way along lines apart, clear of their middles.
+        let on = |i: usize, t: f64| at(i).lerp(at(i + 1), t);
+        (doc, [on(100, 0.25), on(5_000, 0.75)])
+    };
+    let mut plan = Document::new();
+    drift_io::dxf::add_to_document(&mut plan, &crate::test_sketches::big_drawing(7_000));
+    let plan = (plan, [v(600.0, 0.0), v(1_800.0, 2_000.0)]);
+    let once = |label: &str, f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        report(label, (ms, ms, ms));
+    };
+    for (name, (doc, at)) in [
+        ("zigzag of 10,000", long(false)),
+        ("10,000-gon", long(true)),
+        ("plan of 70,000 curves", plan),
+    ] {
+        for chains in [false, true] {
+            println!(
+                "\n{name}, {}:",
+                if chains {
+                    "whole chain"
+                } else {
+                    "single curve"
+                }
+            );
+            let mut ed = Editor::new(doc.clone());
+            ed.prefs.pick_chains = chains;
+            let mut sel = SelectTool::default();
+            let mut items = crate::frame_items::ItemsCache::default();
+            items.prepare(&ed, true, false, None);
+            items.restore();
+            let p = |at: DVec2| crate::editor::Pointer::new(at, 0.5);
+            once("  first hover", &mut || {
+                sel.handle(Input::Hover(p(at[0])), &mut ed)
+            });
+            let lit = ed.lit_chain().map_or(0, BTreeSet::len);
+            assert_eq!(lit > 0, chains);
+            report(
+                "  next hover, on another curve of it",
+                time(200, |i| sel.handle(Input::Hover(p(at[i % 2])), &mut ed)),
+            );
+            report(
+                &format!("  a frame's items, {lit} lit with the hover"),
+                time(50, |_| {
+                    std::hint::black_box(items.prepare(&ed, true, false, None));
+                    items.restore();
+                }),
+            );
+            let none = Modifiers::default();
+            once("  click", &mut || {
+                sel.handle(Input::Click(p(at[0]), none), &mut ed);
+                ed.sync();
+            });
+            ed.selection.clear();
+            ed.pick_cycle.reset();
+            sel.handle(Input::Hover(p(at[0])), &mut ed);
+            once("  drag start", &mut || {
+                sel.handle(Input::DragStart(p(at[0]), none), &mut ed);
+                ed.sync();
+            });
+            let by = |i: usize| at[0] + v(0.1, 0.1) * (i as f64 + 1.0);
+            once("  first drag frame", &mut || {
+                sel.handle(Input::Drag(p(by(0))), &mut ed);
+                ed.sync();
+            });
+            report(
+                "  drag frames after it",
+                time(10, |i| {
+                    sel.handle(Input::Drag(p(by(i + 1))), &mut ed);
+                    ed.sync();
+                }),
+            );
+            once("  let go", &mut || {
+                sel.handle(Input::DragEnd(p(by(10)), none), &mut ed);
+                ed.sync();
+            });
+        }
+    }
+}
+
 /// What guides add to a pointer move on the 10,000-curve sketch: deciding where the pointer
 /// goes with seven sources, over the snap alone.
 #[test]

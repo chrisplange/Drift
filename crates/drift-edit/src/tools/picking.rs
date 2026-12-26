@@ -291,7 +291,8 @@ pub(super) fn target_at(ed: &mut Editor, p: &Pointer, purpose: Purpose) -> Optio
 /// rest of the geometry (points, then curves, nearest first), sketch texts (smallest first),
 /// the copy of a block, and the fills (topmost first; a wall by its poché), as the filter and
 /// the open group let pick. Two that would pick the same count once: a line and its
-/// midpoint, members of one closed group, a wall segment's face and its poché.
+/// midpoint, members of one closed group or of a chain picked whole, a wall segment's face
+/// and its poché.
 pub(super) fn candidates_at(ed: &mut Editor, p: &Pointer) -> Vec<Pick> {
     let filter = ed.prefs.pick_filter;
     let scoped = ed.edit_scope().is_some();
@@ -350,6 +351,8 @@ enum Picks {
     Group(drift_core::GroupId),
     /// An array, or a copy (by its place) of the open one.
     Array(drift_core::ArrayId, Option<u32>),
+    /// A whole chain (#924).
+    Chain(std::rc::Rc<BTreeSet<EntityId>>),
     One(EntityId),
     Other(Pick),
 }
@@ -394,6 +397,12 @@ fn picks_of(ed: &Editor, pick: Pick) -> Picks {
     }
     if let Some(x) = ed.offset_of(id) {
         return Picks::Offset(x);
+    }
+    // (Not from a line's midpoint, which picks as a point does.)
+    if let Pick::Geometry(Target::Entity(_)) = pick
+        && let Some(chain) = ed.chain_to_pick(id)
+    {
+        return Picks::Chain(chain);
     }
     match ed.doc.group_of(id) {
         Some(g) if ed.open_group != Some(g) => Picks::Group(g),

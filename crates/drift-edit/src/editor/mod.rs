@@ -26,6 +26,7 @@ use drag::DragSession;
 #[cfg(test)]
 mod active_tests;
 mod caches;
+mod chains;
 #[cfg(test)]
 mod constant_tests;
 mod constraints;
@@ -327,6 +328,15 @@ pub struct Editor {
     /// Tab over a curve: its chain, highlighted to be picked by the next click (the curve
     /// the pointer was on, and the chain).
     pub chain_preview: Option<(EntityId, BTreeSet<EntityId>)>,
+    /// The curve under the pointer and its chain, lit up for a click to pick, with
+    /// [`pick_chains`](EditPrefs::pick_chains) on (see [`lit_chain`](Self::lit_chain)).
+    chain_hover: Option<(EntityId, std::rc::Rc<BTreeSet<EntityId>>)>,
+    /// The curve Tab took alone, out of the chain lit up.
+    pub(crate) chain_single: Option<EntityId>,
+    /// The primary button is down (kept up to date by the app): what Tab took alone stays so
+    /// on the way to a drag.
+    pub pointer_down: bool,
+    chain_cache: std::cell::RefCell<chains::ChainCache>,
     /// The tool in hand draws curves (kept up to date by the app): with
     /// [`draw_construction`](EditPrefs::draw_construction), what it adds is construction.
     pub drawing_curves: bool,

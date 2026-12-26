@@ -52,6 +52,8 @@ mod opening;
 mod opening_tests;
 mod pen;
 #[cfg(test)]
+mod pick_chain_tests;
+#[cfg(test)]
 mod pick_cycle_tests;
 mod picking;
 mod place_block;

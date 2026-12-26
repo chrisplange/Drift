@@ -3172,8 +3172,13 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Tab",
-                "Highlight the chain under the pointer (click to pick it); with nothing under \
-                 the pointer, widen the selection to whole chains",
+                "Highlight the chain under the pointer (click to pick it), or with Click picks \
+                 on Whole chain, the one curve; with nothing under the pointer, widen the \
+                 selection to whole chains",
+            ),
+            (
+                "Double-click a curve",
+                "With Click picks on Whole chain (Preferences → Editing): pick that curve alone",
             ),
             ("Click near a line's middle", "Pick its midpoint"),
             ("Arrow keys", "Nudge one grid step; Shift+arrow, ten"),

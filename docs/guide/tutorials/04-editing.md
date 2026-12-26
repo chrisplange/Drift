@@ -108,6 +108,13 @@ to end)
 is highlighted, as in Revit. Click to pick the chain; Shift+click adds it, Ctrl+click takes
 it away. Press Tab again to go back to the single curve.
 
+To have every click take the whole chain, set **Preferences → Editing → Click picks** to **Whole
+chain**. The chain lights up as you point at any curve of it, and a click, Shift+click, Ctrl+click or
+right-click there takes all of it. A corner, or the middle of a line, is still picked on its own.
+For the one curve, press Tab and click, or double-click it. Dragging a side then moves the whole
+shape: to stretch the shape by a side, or to re-size a fillet by its arc, take that one curve
+first, then drag it. Walls, offsets, arrays and closed groups pick as they always do.
+
 With nothing under the pointer, Tab widens the current selection to whole chains.
 
 ## Move with G

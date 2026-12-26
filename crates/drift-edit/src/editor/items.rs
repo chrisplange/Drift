@@ -368,7 +368,8 @@ impl Editor {
                 || self
                     .chain_preview
                     .as_ref()
-                    .is_some_and(|(_, set)| set.contains(&id)))
+                    .is_some_and(|(_, set)| set.contains(&id))
+                || self.lit_chain().is_some_and(|set| set.contains(&id)))
         {
             Emphasis::Hovered
         } else {

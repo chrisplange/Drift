@@ -237,6 +237,10 @@ impl ItemsCache {
         // Kept corners and fillet centres their fillet or lines light up (#501).
         let muted = ed.muted_lit_by(&moving);
         moving.extend(muted);
+        // (A whole chain lit for a click to pick, without its points: they don't show.)
+        if let Some(chain) = ed.lit_chain() {
+            moving.extend(chain.iter().copied());
+        }
         for id in moving {
             let Ok(at) = self.slots.binary_search_by_key(&id, |(e, _)| *e) else {
                 continue;
@@ -539,6 +543,27 @@ mod tests {
         check(&mut ed, &mut cache, "highlight and a snap");
         ed.chain_preview = Some((curves[3], curves[3..9].iter().copied().collect()));
         check(&mut ed, &mut cache, "a chain previewed");
+        ed.chain_preview = None;
+        // A whole chain lit under the pointer (#924).
+        ed.prefs.pick_chains = true;
+        let seed = curves
+            .iter()
+            .copied()
+            .find(|c| ed.whole_chain(*c).is_some())
+            .expect("a chain");
+        ed.hovered = Some(seed);
+        ed.light_chain(true);
+        assert!(ed.lit_chain().is_some_and(|c| c.len() > 1));
+        check(&mut ed, &mut cache, "a whole chain lit");
+        ed.selection = [seed].into();
+        check(
+            &mut ed,
+            &mut cache,
+            "a whole chain lit, one curve of it picked",
+        );
+        ed.selection.clear();
+        ed.prefs.pick_chains = false;
+        ed.light_chain(true);
         ed.selection = curves.iter().step_by(13).copied().collect();
         ed.hovered = Some(curves[13]);
         check(&mut ed, &mut cache, "picked and hovered");

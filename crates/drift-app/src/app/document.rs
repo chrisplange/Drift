@@ -305,6 +305,7 @@ impl DriftApp {
             ),
             ("ai", self.ai_link),
             ("models", self.model_views),
+            ("chainpick", self.drawing.editor.prefs.pick_chains),
         ];
         let mut prefs: Vec<String> = flags
             .iter()
@@ -419,6 +420,7 @@ impl DriftApp {
                 "auto" => self.drawing.editor.prefs.auto_relations = on,
                 "merge" => self.drawing.editor.prefs.auto_merge = on,
                 "ends" => self.drawing.editor.prefs.always_endpoints = on,
+                "chainpick" => self.drawing.editor.prefs.pick_chains = on,
                 "crops" => self.show_view_crops = on,
                 "sheetguides" => self.show_sheet_guides = on,
                 "combs" => self.show_combs = on,
@@ -1570,6 +1572,7 @@ impl DriftApp {
             self.tool = kind.create();
             self.drawing.editor.pick_cycle.reset();
             self.drawing.editor.hovered = None;
+            self.drawing.editor.forget_chain_hover();
             self.drawing.editor.reach = None;
             self.drawing.editor.hovered_fill = None;
         }

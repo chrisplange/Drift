@@ -109,6 +109,7 @@ impl DriftApp {
         drawing.editor.highlight.clear();
         drawing.editor.pick_cycle.reset();
         drawing.editor.hovered = None;
+        drawing.editor.forget_chain_hover();
         drawing.editor.reach = None;
         drawing.editor.hovered_fill = None;
         drawing.view.pointer = None;

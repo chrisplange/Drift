@@ -1777,26 +1777,24 @@ impl DriftApp {
                 let (Some(entity), Some(shape)) = (ed.doc.get(*id), ed.index.shape(*id)) else {
                     return;
                 };
-                let mut layer = ed
-                    .doc
-                    .layer(entity.layer)
-                    .map_or(String::new(), |l| format!("On layer {}", l.name));
-                // A kept corner or a fillet's centre says what it is (#501).
-                if let Some(kind) = ed.muted_kind(*id) {
-                    layer = format!("{} · {layer}", kind.label());
-                }
+                // A kept corner or a fillet's centre says what it is (#501). (Its layer is
+                // the row under the title.)
+                let what = ed.muted_kind(*id).map_or("", |kind| kind.label());
                 title(
                     ui,
                     Some(kind_icon(&entity.kind)),
                     entity.kind.type_name(),
-                    &layer,
+                    what,
                 );
                 let shape = *shape;
                 self.inspector_layer_row(ui);
                 let ed = &self.drawing.editor;
-                theme::section(ui, "Geometry");
-                size_edit = size_rows(ui, ed, *id);
-                property_rows(ui, &shape, ed.doc.units());
+                size_edit = theme::fold(ui, "inspector_geometry", "Geometry", true, |ui| {
+                    let edit = size_rows(ui, ed, *id);
+                    property_rows(ui, &shape, ed.doc.units());
+                    edit
+                })
+                .flatten();
             }
             many => {
                 let n = many.len();
@@ -1811,21 +1809,26 @@ impl DriftApp {
             }
         }
 
+        // What holds the selection comes before how it looks: only the Inspector lists it.
+        self.constraint_list(ui);
+
         let d = &mut self.drawing;
         if let Some(shown) = d.pick_memo.line_kind(&d.editor) {
-            theme::section(ui, "Appearance");
-            if let Some(style) = theme::segmented(
-                ui,
-                shown,
-                &[
-                    (LineKind::Solid, "Geometry"),
-                    (LineKind::Construction, "Construction"),
-                    (LineKind::Center, "Center line"),
-                ],
-            ) {
-                self.set_selection_style(style);
-            }
-            self.appearance_panel(ui);
+            // Folded until asked for: the bar over the canvas sets the same.
+            theme::fold(ui, "inspector_appearance", "Appearance", false, |ui| {
+                if let Some(style) = theme::segmented(
+                    ui,
+                    shown,
+                    &[
+                        (LineKind::Solid, "Geometry"),
+                        (LineKind::Construction, "Construction"),
+                        (LineKind::Center, "Center line"),
+                    ],
+                ) {
+                    self.set_selection_style(style);
+                }
+                self.appearance_panel(ui);
+            });
             // Filled shapes among the picked curves (a group's, say): their fills too.
             let shapes = self.drawing.editor.shapes_in_selection();
             if !shapes.fills.is_empty() {
@@ -1837,8 +1840,9 @@ impl DriftApp {
                 self.shapes_fill_section(ui, &shapes);
             }
             self.shown_when_section(ui);
-            theme::section(ui, "Arrange");
-            self.arrange_icons(ui);
+            theme::fold(ui, "inspector_arrange", "Arrange", true, |ui| {
+                self.arrange_icons(ui);
+            });
         }
 
         let now = ui.input(|i| i.time);
@@ -1894,14 +1898,7 @@ impl DriftApp {
         self.grid_line_section(ui);
         self.constraint_buttons(ui);
         self.array_panel(ui, now);
-        self.constraint_list(ui);
-
-        if !self.drawing.editor.selection.is_empty() {
-            ui.add_space(12.0);
-            if theme::danger_button(ui, "Delete selection").clicked() {
-                self.drawing.editor.delete_selection();
-            }
-        }
+        // (Delete is the bar's bin and the Delete key.)
         ui.add_space(10.0);
     }
 
@@ -1969,35 +1966,36 @@ impl DriftApp {
             if options.is_empty() {
                 continue;
             }
-            theme::section(ui, heading);
             // Which of what is picked stays (#333).
             let hint = (!is_dimension)
                 .then(|| self.drawing.editor.active_hint())
                 .flatten();
-            if let Some(hint) = hint {
-                theme::hint(ui, hint);
-            }
             let mut chosen = None;
             let ed = &self.drawing.editor;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for option in &options {
-                    let mut response = theme::chip(ui, option.label);
-                    if !is_dimension && let Some(role) = ed.relation_role(option.label) {
-                        response = response.on_hover_text(role);
-                    }
-                    if response.clicked() {
-                        // (A relation offered by name: what it adds is found now, and
-                        // nothing if it is no longer offered.)
-                        chosen = if is_dimension {
-                            Some(option.clone())
-                        } else {
-                            ed.relation_options()
-                                .into_iter()
-                                .find(|o| o.label == option.label)
-                        };
-                    }
+            theme::fold(ui, ("inspector_add", is_dimension), heading, true, |ui| {
+                if let Some(hint) = hint {
+                    theme::hint(ui, hint);
                 }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    for option in &options {
+                        let mut response = theme::chip(ui, option.label);
+                        if !is_dimension && let Some(role) = ed.relation_role(option.label) {
+                            response = response.on_hover_text(role);
+                        }
+                        if response.clicked() {
+                            // (A relation offered by name: what it adds is found now, and
+                            // nothing if it is no longer offered.)
+                            chosen = if is_dimension {
+                                Some(option.clone())
+                            } else {
+                                ed.relation_options()
+                                    .into_iter()
+                                    .find(|o| o.label == option.label)
+                            };
+                        }
+                    }
+                });
             });
             if let Some(option) = chosen
                 && let Some(id) = self.apply_constraint_option(&option, is_dimension, now)
@@ -2045,10 +2043,10 @@ impl DriftApp {
         let redundant = ed.analysis().redundant.clone();
         let picked = self.picked_relations().to_vec();
         let everything = ed.selection.is_empty() && ed.selected_midpoints.is_empty();
-        theme::section(
-            ui,
-            &format!("Relations & dimensions · {}", constraints.len()),
-        );
+        let heading = format!("Relations & dimensions · {}", constraints.len());
+        if !theme::fold_header(ui, "inspector_relations", &heading, true) {
+            return;
+        }
         // With nothing selected this lists the whole sketch: folded away unless asked for (or
         // something conflicts).
         if everything && conflicts.is_empty() {

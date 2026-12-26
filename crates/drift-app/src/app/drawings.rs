@@ -183,6 +183,10 @@ impl DriftApp {
         let Some(index) = self.tab_of(id) else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(drawing) = self.drawing_mut(id) {
+            drawing.leave_blender();
+        }
         if self.parked.is_empty() {
             self.show_start = !cfg!(test);
             let doc = self.new_document();

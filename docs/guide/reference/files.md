@@ -180,7 +180,8 @@ half a file. One that would say the same is left alone.
 
 **File → Export → Link to Blender** starts keeping `Plan.drift-link.json` beside `Plan.drift`, for the
 same add-on; see [Plans in Blender](../tutorials/16-plans-in-blender.md). It is written as the profiles
-file is. The link is on for as long as the file is there: choosing the command again deletes it.
+file is. The link is on for as long as the file is there: choosing the command again deletes it. Closing a
+drawing without saving puts both files back to the saved drawing.
 
 Its format is its own too (`"format": "drift-link"`, `"version": 1`), in meters with y up, in the
 drawing's coordinates. It holds:
@@ -192,6 +193,7 @@ drawing's coordinates. It holds:
 - `copies`: each copy's block, place, angle, scale, mirroring and layer.
 - `walls`: each run of joined walls, as outlines with the openings cut through, and each opening's
   kind, mark, width, height and the two stretches of wall face it took out.
+- `held`: walls that can't be made as they are just now, which Blender leaves as they were.
 
 Texts, dimensions, fills, underlays and sheets are left out.
 

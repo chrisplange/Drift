@@ -766,6 +766,13 @@ def kept():
     f.back()
     assert abs(volume(f.walls("w3")) - first[1]) < 1e-4
 
+    # One that Drift can't make just now stays as it was, and goes when it is deleted.
+    f.drift(lambda data: data.update(held=["w3"]) or data["walls"].pop())
+    assert not f.walls("w3").hide_viewport
+    f.drift(lambda data: data.pop("held"))
+    assert f.walls("w3").hide_viewport
+    f.back()
+
     # Another scene, in millimetres, in front: the plan stays as it is and still follows.
     other = bpy.data.scenes.new("Other")
     other.unit_settings.scale_length = 0.001

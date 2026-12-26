@@ -137,6 +137,8 @@ def parse_link(text):
     )
     if not all(place_ok(c["at"]) for c in data["copies"]):
         raise ProfileError("a copy that isn't anywhere")
+    if not isinstance(data.get("held", []), list):
+        raise ProfileError("the walls held aren't a list")
     check_records(data.get("walls"), "walls", walls=list, layer=str, regions=list, openings=list)
     for w in data["walls"]:
         check_records(w["regions"], "outlines of a wall", outer=dict, holes=list)

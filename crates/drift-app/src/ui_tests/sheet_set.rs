@@ -320,7 +320,15 @@ fn sheets_are_grouped_from_their_menu_and_setup() {
     h.state_mut().open_sheet_setup(&ctx, ids[0]);
     h.run();
     h.run();
-    choose(&mut h, "None", "Sections");
+    // (Its Group menu, over that of its title block's master, which is None too.)
+    let menus: Vec<_> = h.get_all_by_value("None").map(|n| n.rect()).collect();
+    assert_eq!(menus.len(), 2);
+    assert!(menus[0].top() < menus[1].top());
+    h.get_all_by_value("None").next().unwrap().click();
+    h.run();
+    h.get_by_label("Sections").click();
+    h.run();
+    h.run();
     assert_eq!(
         set(&h),
         ["Sections:A-201", "Sections:A-102", "Sections:A-101"]

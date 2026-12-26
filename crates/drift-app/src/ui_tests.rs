@@ -134,6 +134,7 @@ mod sheet_inspector;
 /// Lines drawn on a sheet's paper: drawn, printed, picked, moved, copied and deleted.
 mod sheet_lines;
 /// Filled areas of a sheet's paper, and Arrange among its things.
+mod sheet_masters;
 mod sheet_regions;
 /// The drawing's own sheet fields, and groups of sheets (#805).
 mod sheet_set;
@@ -11467,6 +11468,7 @@ fn saved_preferences_read_back_unchanged() {
     // into it and the snap pie, so its key is read and no longer written.)
     // (And views from 3D models since: off, its default.)
     // (And what sheets' paper looks like on screen since: white, its default.)
+    // (And sheets' guide lines since #805: shown, their default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
     let written = h
         .state()
@@ -11479,6 +11481,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")
         .replace("paper=white;", "")
+        .replace("sheetguides=1;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,

@@ -200,6 +200,23 @@ fn offer_gaps(near: &mut Nearest, k: usize, moving: Bounds, targets: &[Bounds]) 
     }
 }
 
+/// Snap moving `lines` to a master's `guides`.
+fn offer_guides(near: &mut Nearest, k: usize, lines: &[f64], guides: impl Iterator<Item = f64>) {
+    for at in guides {
+        for line in lines {
+            near.consider(
+                at - line,
+                AlignGuide {
+                    vertical: k == 0,
+                    at,
+                    drawings: false,
+                    gaps: None,
+                },
+            );
+        }
+    }
+}
+
 /// Snap a box being moved on the paper (a sheet note's text): whichever of its edges and
 /// middle comes within `tol` of one of `targets`' or of `area`'s goes to it, and so does the
 /// box to a spot that evens two gaps (see [`offer_gaps`]). Returns how far it goes, and what
@@ -208,12 +225,19 @@ pub(crate) fn snap_box(
     moving: Bounds,
     targets: &[Bounds],
     area: Bounds,
+    lines: &drift_core::Guides,
     tol: f64,
 ) -> (DVec2, Vec<AlignGuide>) {
     let mut shift = DVec2::ZERO;
     let mut guides = Vec::new();
     for k in 0..2 {
         let mut near = Nearest { tol, best: None };
+        offer_guides(
+            &mut near,
+            k,
+            &side(moving, k),
+            lines.along(k).iter().copied(),
+        );
         offer_lines(&mut near, k, &side(moving, k), targets, area);
         offer_gaps(&mut near, k, moving, targets);
         if let Some((by, guide)) = near.best {
@@ -236,6 +260,7 @@ pub(crate) fn snap_drag(
     sheet: &Sheet,
     views: &[PlacedView],
     traced: &[PlacedView],
+    guide_lines: &drift_core::Guides,
     index: usize,
     was: &PlacedView,
     grip: ViewGrip,
@@ -306,6 +331,11 @@ pub(crate) fn snap_drag(
                 );
             }
         }
+        // (Before the frames, so that it is a guide of two alike. Not one outside the drawing area:
+        // a view is kept inside it after.)
+        let inside = area.min[k]..=area.max[k];
+        let on = guide_lines.along(k).iter().copied();
+        offer_guides(&mut near, k, &lines, on.filter(|g| inside.contains(g)));
         offer_lines(&mut near, k, &lines, &lined, area);
         if grip == ViewGrip::Move {
             offer_gaps(&mut near, k, frame, &frames);
@@ -401,6 +431,7 @@ pub(crate) fn align_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drift_core::Guides;
 
     fn v(x: f64, y: f64) -> DVec2 {
         DVec2::new(x, y)
@@ -450,7 +481,7 @@ mod tests {
         let (sheet, views) = two_elevations();
         let was = views[1].clone();
         let snap = |views: &[PlacedView], was: &PlacedView, grip, d| {
-            snap_drag(&sheet, views, &[], 1, was, grip, d, 1.0)
+            snap_drag(&sheet, views, &[], &Guides::default(), 1, was, grip, d, 1.0)
         };
         // Moving view 2 down by 2.5: its drawing is then 0.5 off the first's: it snaps level.
         let (snapped, guides) = snap(&views, &was, ViewGrip::Move, v(0.0, -2.5));
@@ -503,6 +534,7 @@ mod tests {
             &sheet,
             &views,
             &[],
+            &Guides::default(),
             2,
             &was,
             ViewGrip::Move,
@@ -521,6 +553,7 @@ mod tests {
             &sheet,
             &views[2..],
             &views[..2],
+            &Guides::default(),
             0,
             &was,
             ViewGrip::Move,
@@ -537,6 +570,7 @@ mod tests {
             &sheet,
             &views,
             &[],
+            &Guides::default(),
             2,
             &was,
             ViewGrip::Move,
@@ -553,6 +587,7 @@ mod tests {
             &sheet,
             &views,
             &[],
+            &Guides::default(),
             2,
             &was,
             ViewGrip::Move,
@@ -567,6 +602,7 @@ mod tests {
             &sheet,
             &views,
             &[],
+            &Guides::default(),
             2,
             &was,
             ViewGrip::Move,
@@ -579,6 +615,7 @@ mod tests {
             &sheet,
             &views,
             &[],
+            &Guides::default(),
             2,
             &was,
             ViewGrip::Resize(1, 0),
@@ -598,7 +635,7 @@ mod tests {
             boxed(v(123.0, 403.0), v(163.0, 443.0)),
         ];
         let moving = boxed(v(283.7, 400.0), v(323.7, 600.0));
-        let (by, guides) = snap_box(moving, &stagger, area, 1.0);
+        let (by, guides) = snap_box(moving, &stagger, area, &Guides::default(), 1.0);
         assert_eq!(
             (by.x, guides.iter().any(|g| g.gaps.is_some())),
             (0.0, false)
@@ -610,7 +647,7 @@ mod tests {
             boxed(v(201.0, 403.0), v(241.0, 443.0)),
             boxed(v(123.0, 517.0), v(163.0, 557.0)),
         ];
-        let (by, guides) = snap_box(moving, &column, area, 1.0);
+        let (by, guides) = snap_box(moving, &column, area, &Guides::default(), 1.0);
         assert!((by.x + 0.7).abs() < 1e-9, "{by:?}");
         let g = guides.iter().find(|g| g.gaps.is_some()).expect("a gap");
         assert_eq!(g.gaps.unwrap()[0], (163.0, 203.0));
@@ -649,14 +686,26 @@ mod tests {
         ];
         // Its left edge 0.6 from the first's, its top 0.4 under the second's bottom.
         let moving = boxed(v(50.6, 92.6), v(80.6, 99.6));
-        let (by, guides) = snap_box(moving, &targets, area, 1.0);
+        let (by, guides) = snap_box(moving, &targets, area, &Guides::default(), 1.0);
         assert!((by - v(-0.6, 0.4)).length() < 1e-9, "{by:?}");
         assert!(guides.iter().any(|g| g.vertical && g.at == 50.0));
         assert!(guides.iter().any(|g| !g.vertical && g.at == 100.0));
         // The drawing area's edges count; far from everything, it stays.
-        let (by, _) = snap_box(boxed(v(10.5, 30.0), v(30.5, 37.0)), &targets, area, 1.0);
+        let (by, _) = snap_box(
+            boxed(v(10.5, 30.0), v(30.5, 37.0)),
+            &targets,
+            area,
+            &Guides::default(),
+            1.0,
+        );
         assert!((by.x + 0.5).abs() < 1e-9, "{by:?}");
-        let (by, guides) = snap_box(boxed(v(300.3, 30.0), v(320.3, 37.0)), &targets, area, 1.0);
+        let (by, guides) = snap_box(
+            boxed(v(300.3, 30.0), v(320.3, 37.0)),
+            &targets,
+            area,
+            &Guides::default(),
+            1.0,
+        );
         assert_eq!((by, guides.len()), (DVec2::ZERO, 0));
     }
 
@@ -667,7 +716,17 @@ mod tests {
         let (alone, traced) = (&views[1..], &views[..1]);
         let was = alone[0].clone();
         let snap = |traced: &[PlacedView], grip, d| {
-            snap_drag(&sheet, alone, traced, 0, &was, grip, d, 1.0)
+            snap_drag(
+                &sheet,
+                alone,
+                traced,
+                &Guides::default(),
+                0,
+                &was,
+                grip,
+                d,
+                1.0,
+            )
         };
         // Nearly on the traced view's middle (150, 200): it goes there, drawings level.
         let (snapped, guides) = snap(traced, ViewGrip::Move, v(-270.4, -2.5));
@@ -780,5 +839,78 @@ mod tests {
         ];
         let why = distribute_boxes(&crossing, Axis::Horizontal, Even::Gaps).expect_err("passes");
         assert!(why.contains("would pass each other"), "{why}");
+    }
+
+    #[test]
+    fn a_dragged_view_snaps_to_a_masters_guide() {
+        let mut doc = drift_core::Document::new();
+        let mut sheet = Sheet::new("Sheet 1");
+        sheet.set_title_block(drift_core::TitleBlock::Iso);
+        let mut master = drift_core::SheetMaster::of("Studio", &sheet);
+        master.guides.x = vec![5.0, 101.0, 250.0, 9000.0];
+        master.guides.y = vec![120.0];
+        sheet.master = Some(doc.add_sheet_master(master).unwrap());
+        let id = doc.add_sheet(sheet);
+        let sheet = doc.sheet(id).unwrap();
+        let guides = doc.guides_of(sheet).on(sheet.size());
+        assert_eq!(guides.x, [5.0, 101.0, 250.0], "those on the paper");
+        // A view 60 by 40 whose left edge is at 100, its bottom at 100.
+        let was = placed(100.0, v(0.0, 0.0), v(130.0, 120.0), v(60.0, 40.0));
+        let drag = |grip, d: DVec2, guides: &Guides| {
+            let (by, shown) = snap_drag(
+                sheet,
+                std::slice::from_ref(&was),
+                &[],
+                guides,
+                0,
+                &was,
+                grip,
+                d,
+                1.0,
+            );
+            // (Less what rounding adds.)
+            ((by * 1e6).round() / 1e6, shown)
+        };
+        let (by, shown) = drag(ViewGrip::Move, v(0.4, 7.0), &guides);
+        assert_eq!(by, v(1.0, 7.0), "its left edge");
+        assert_eq!(
+            (shown.len(), shown[0].vertical, shown[0].at),
+            (1, true, 101.0)
+        );
+        assert_eq!(
+            drag(ViewGrip::Move, v(119.5, 0.3), &guides).0,
+            v(120.0, 0.0),
+            "middles"
+        );
+        assert_eq!(
+            drag(ViewGrip::Move, v(90.5, 7.0), &guides).0.x,
+            90.0,
+            "its right edge"
+        );
+        assert_eq!(
+            drag(ViewGrip::Resize(1, 0), v(90.5, 0.0), &guides).0.x,
+            90.0
+        );
+        assert_eq!(
+            drag(ViewGrip::Move, v(2.5, 7.0), &guides).0,
+            v(2.5, 7.0),
+            "too far"
+        );
+        assert_eq!(drag(ViewGrip::Pan, v(0.4, 0.3), &guides).0, v(0.4, 0.3));
+        // One in the margin, where no view is kept, takes none.
+        let (by, shown) = drag(ViewGrip::Move, v(-95.4, 7.0), &guides);
+        assert_eq!((by, shown.len()), (v(-95.4, 7.0), 0));
+        assert!(
+            drag(ViewGrip::Move, v(0.4, 7.0), &Guides::default())
+                .1
+                .is_empty()
+        );
+        // A note's text goes to it too.
+        let text = Bounds {
+            min: v(101.4, 60.0),
+            max: v(111.4, 64.0),
+        };
+        let area = drift_draft::sheet::drawing_area(sheet);
+        assert!((snap_box(text, &[], area, &guides, 1.0).0.x + 0.4).abs() < 1e-9);
     }
 }

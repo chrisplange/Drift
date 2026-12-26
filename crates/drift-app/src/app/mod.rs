@@ -82,6 +82,7 @@ pub(crate) mod sheet_groups;
 pub(crate) mod sheet_inspector;
 pub(crate) mod sheet_leaders;
 pub(crate) mod sheet_list_ui;
+pub(crate) mod sheet_masters_ui;
 pub(crate) mod sheet_select;
 pub(crate) mod sheet_set_ui;
 pub(crate) mod sheet_setup;

@@ -1921,6 +1921,9 @@ pub(crate) fn uncropped_sheet(
     })
 }
 
+/// What draws a view on a sheet (see [`sheet_with`]).
+type DrawView<'a> = dyn FnMut(&mut Editor, &Space, (usize, bool), &mut Drawing) + 'a;
+
 /// A sheet with whatever `draw` draws of each view: through the space, the view's place among
 /// them and whether its own paper is under it already, onto the page so far.
 fn sheet_with(
@@ -1929,7 +1932,7 @@ fn sheet_with(
     sheet: &Sheet,
     views: &[PlacedView],
     number: (usize, usize),
-    draw: &mut dyn FnMut(&mut Editor, &Space, (usize, bool), &mut Drawing),
+    draw: &mut DrawView,
 ) -> Drawing {
     let mut d = Drawing::new(sheet.size());
     d.sheet = Some(drift_draft::page::PageName {

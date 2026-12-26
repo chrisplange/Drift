@@ -184,9 +184,11 @@ fn a_turned_view_comes_back_as_it_was() {
 #[test]
 fn other_units_keep_their_viewport_scale() {
     let page = page();
-    let mut units = Units::default();
     // Feet and inches: the layout is in inches, and 1/4" = 1'-0" is 1:48.
-    units.length = drift_core::LengthFormat::Architectural;
+    let mut units = Units {
+        length: drift_core::LengthFormat::Architectural,
+        ..Units::default()
+    };
     let quarter = LayoutView {
         scale: 48.0,
         ..view()

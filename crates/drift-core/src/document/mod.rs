@@ -52,6 +52,7 @@ mod named_styles;
 mod offsets;
 mod rooms;
 mod settings;
+mod sheet_masters;
 mod sheets;
 #[cfg(test)]
 mod tests;
@@ -110,6 +111,8 @@ pub struct Document {
     /// The styles they can follow, by name.
     named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
     view_templates: Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>,
+    /// Title block masters, by id.
+    sheet_masters: Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>,
     rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
     keynotes: Shared<BTreeMap<crate::KeynoteId, crate::Keynote>>,
     /// What its legends say of what they list, where words were typed for it.
@@ -368,6 +371,7 @@ impl PartialEq for Document {
             && self.styles == other.styles
             && self.named_styles == other.named_styles
             && self.view_templates == other.view_templates
+            && self.sheet_masters == other.sheet_masters
             && self.rooms == other.rooms
             && self.keynotes == other.keynotes
             && self.legend_words == other.legend_words
@@ -419,6 +423,7 @@ impl Default for Document {
             styles: BTreeMap::new().into(),
             named_styles: Shared::default(),
             view_templates: Shared::default(),
+            sheet_masters: Shared::default(),
             rooms: Shared::default(),
             keynotes: Shared::default(),
             legend_words: Shared::default(),
@@ -534,8 +539,8 @@ impl Document {
                 'v' | 'k' | 'm' | 'l' => self.next_param_id = self.next_param_id.max(next),
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
-                // revisions (`j`), named styles, view templates, rooms and keynotes (`h`), and views
-                // (`w`, like walls).
+                // revisions (`j`), named styles, view templates, rooms, keynotes and title block
+                // masters (`h`), and views (`w`, like walls).
                 'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
@@ -581,6 +586,7 @@ impl Document {
                     || self.view_template(crate::ViewTemplateId(n)).is_some()
                     || self.room(crate::RoomId(n)).is_some()
                     || self.keynote(crate::KeynoteId(n)).is_some()
+                    || self.sheet_master(crate::SheetMasterId(n)).is_some()
             }
             'j' => self.issue(crate::IssueId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),

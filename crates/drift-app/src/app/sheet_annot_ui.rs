@@ -753,6 +753,7 @@ impl DriftApp {
                             moving,
                             &targets,
                             drift_draft::sheet::drawing_area(sheet),
+                            &self.sheet_guides(sheet),
                             6.0 / zoom,
                         );
                         to = moved(&drag.was, by + shift, drag.now);

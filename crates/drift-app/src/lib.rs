@@ -385,6 +385,8 @@ struct Drawing {
     open_thing: Option<(drift_core::ViewId, drift_core::ViewThing)>,
     /// The view template open in Drawing settings.
     open_template: Option<drift_core::ViewTemplateId>,
+    /// The title block master open in Drawing settings.
+    open_master: Option<drift_core::SheetMasterId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
@@ -718,6 +720,8 @@ struct CanvasView {
     paired_double: bool,
     /// The model's note or dimension a right-click on the sheet landed on, and the viewport
     /// it is seen through: what the menu's Move and Bring onto sheet act on.
+    /// Where on the paper (mm) a sheet's menu was opened.
+    menu_paper: Option<DVec2>,
     sheet_model_hit: Option<(
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
@@ -834,6 +838,7 @@ impl Default for CanvasView {
             last_click: None,
             paired_double: false,
             sheet_model_hit: None,
+            menu_paper: None,
             sheet_thing_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),
@@ -1004,6 +1009,8 @@ pub struct DriftApp {
     pdf_place_dialog: Option<app::sheets_ui::PlacePrompt>,
     /// Show views' crops and names on the canvas (View → View crops).
     show_view_crops: bool,
+    /// Whether sheets show the guide lines of their title block masters.
+    show_sheet_guides: bool,
     /// What sheets' paper looks like on screen.
     sheet_paper: sheet_paper::SheetPaper,
     /// Dimensions and annotations hidden on the canvas are drawn (faded) and can be picked.
@@ -1280,6 +1287,7 @@ impl DriftApp {
             cad_format: Default::default(),
             pdf_place_dialog: None,
             show_view_crops: true,
+            show_sheet_guides: true,
             sheet_paper: Default::default(),
             show_hidden_annotations: false,
             show_temp_dims: true,

@@ -948,27 +948,33 @@ impl DriftApp {
 
     /// A new sheet titled after the file.
     pub(crate) fn fresh_sheet(&self, name: &str) -> Sheet {
+        self.fresh_sheet_in(&self.drawing.editor.doc, name)
+    }
+
+    /// The same for `doc`.
+    pub(crate) fn fresh_sheet_in(&self, doc: &Document, name: &str) -> Sheet {
         let mut sheet = Sheet::new(name);
-        let last = self
-            .drawing
-            .editor
-            .doc
-            .sheets()
-            .last()
-            .map(|(_, s)| s.fields.number.clone());
-        let doc = &self.drawing.editor.doc;
+        let last = doc.sheets().last().map(|(_, s)| s.fields.number.clone());
         sheet.fields.number = crate::app::sheet_editor::free_sheet_number(doc, last.as_deref());
         // (After the last sheet, and with it.)
-        let group = self.drawing.editor.doc.sheets().last();
+        let group = doc.sheets().last();
         sheet.set_group = group.map(|(_, s)| s.set_group.clone()).unwrap_or_default();
         // The title is the project's; with no project name yet, the file's.
-        if self.drawing.editor.doc.project().name.trim().is_empty() {
+        if doc.project().name.trim().is_empty() {
             sheet.fields.title = self.file_stem();
         }
         sheet.fields.date = today();
         // The title block template new sheets start with (#445), if one is set.
         if let Some(t) = &self.new_drawing.title_block {
             sheet.set_template(Some(t.clone()));
+        }
+        // (The last sheet's master, before that; and its paper, which the master's guides are on.)
+        if let Some((_, last)) = doc.sheets().last()
+            && let Some(master) = last.master.and_then(|id| doc.sheet_master(id))
+        {
+            master.give(&mut sheet);
+            sheet.master = last.master;
+            (sheet.paper, sheet.portrait) = (last.paper, last.portrait);
         }
         sheet
     }
@@ -3490,6 +3496,7 @@ impl DriftApp {
         let dark_paper = self.paper_is_dark(ui.ctx());
         let white = crate::sheet_paper::shown(drift_core::Rgb([0xff; 3]), dark_paper);
         self.paint_page(&painter, rect, size, white);
+        self.paint_sheet_guides(&painter, rect, &sheet);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_hidden_things(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         // As they are now: laid out again only if a drag or a tool changed the drawing since
@@ -3671,6 +3678,8 @@ impl DriftApp {
                 self.drawing.view.sheet_model_hit,
                 self.drawing.view.sheet_thing_hit,
             ) = (None, None);
+            let map = self.paper_map(rect);
+            self.drawing.view.menu_paper = response.interact_pointer_pos().map(|p| map.to_world(p));
         }
         if response.secondary_clicked()
             && !self.sheet_tool()
@@ -3815,6 +3824,8 @@ impl DriftApp {
             // Bare paper or the title block: the sheet's own setup.
             response.context_menu(|ui| {
                 self.command_items(ui, &[Some(crate::commands::Command::SheetSetup)]);
+                ui.separator();
+                self.guide_items(ui, sheet);
             });
         }
     }
@@ -4344,7 +4355,15 @@ impl DriftApp {
             let index = (0..drag.index).filter(|i| !moving(*i)).count();
             let traced = self.traced_views();
             let (snapped, guides) = crate::app::view_align::snap_drag(
-                sheet, &others, &traced, index, &drag.was, drag.grip, paper, tol,
+                sheet,
+                &others,
+                &traced,
+                &self.sheet_guides(sheet),
+                index,
+                &drag.was,
+                drag.grip,
+                paper,
+                tol,
             );
             paper = snapped;
             self.drawing.view.view_guides = guides;

@@ -1,7 +1,6 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
 //! (format 45; linework on the paper from 52, filled areas from 53).
 
-use drift_core::QuarterTurn;
 use drift_core::{Anchor, BlockId, FillKind, FillStyle, PaperSymbol};
 use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
@@ -14,6 +13,7 @@ use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
 use drift_core::{FieldSet, Project, View, ViewFrame, ViewId, Viewport};
+use drift_core::{Guides, QuarterTurn, SheetMaster, SheetMasterId};
 use drift_core::{LayerId, LayerLook, NoteFrame, SheetItem, TextAlign};
 use drift_core::{LeaderEnd, LineType, LineWeight, PaperPen, PaperShape, Rgb};
 use drift_core::{ViewTemplate, ViewTemplateId, ViewThing};
@@ -123,6 +123,10 @@ pub(crate) struct SetRecord {
     group: String,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     custom: std::collections::BTreeMap<String, String>,
+    /// The title block master the sheet follows (54.13). Here and not beside its title block, so
+    /// that it is found again with the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master: Option<String>,
 }
 
 /// Each sheet's group and own values, by its place among `records`: those written with it,
@@ -187,14 +191,83 @@ pub(crate) fn sets_of(records: &[SheetRecord]) -> Vec<SheetSet> {
     let mut out: Vec<SheetSet> = records.iter().map(|_| Default::default()).collect();
     for (set, j) in sets.iter().zip(to) {
         if let (Some(set), Some(j)) = (set, j) {
-            out[j] = (set.group.clone(), set.custom.clone());
+            // (One that is no id is refused with its sheet.)
+            let master = set.master.as_deref();
+            let master = master.and_then(|m| parse_prefixed(m, 'h').ok());
+            out[j] = SheetSet {
+                group: set.group.clone(),
+                custom: set.custom.clone(),
+                master: master.map(SheetMasterId),
+            };
         }
     }
     out
 }
 
-/// A sheet's group, and its own values of the drawing's fields.
-pub(crate) type SheetSet = (String, std::collections::BTreeMap<String, String>);
+/// A sheet's group, its own values of the drawing's fields, and the master it follows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SheetSet {
+    pub(crate) group: String,
+    pub(crate) custom: std::collections::BTreeMap<String, String>,
+    pub(crate) master: Option<SheetMasterId>,
+}
+
+/// A title block master (54.13): its title block as a sheet has one, and its guide lines, mm from
+/// the paper's left and bottom edges.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SheetMasterRecord {
+    id: String,
+    #[serde(default)]
+    name: String,
+    title_block: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<crate::title_blocks::TemplateRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guides_x: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guides_y: Vec<f64>,
+}
+
+pub(crate) fn sheet_master_record((id, m): (&SheetMasterId, &SheetMaster)) -> SheetMasterRecord {
+    let template = m.template.as_deref();
+    SheetMasterRecord {
+        id: id.to_string(),
+        name: m.name.clone(),
+        title_block: m.title_block.key().into(),
+        template: template.map(crate::title_blocks::template_record),
+        guides_x: m.guides.x.clone(),
+        guides_y: m.guides.y.clone(),
+    }
+}
+
+pub(crate) fn parse_sheet_master(
+    r: SheetMasterRecord,
+) -> Result<(SheetMasterId, SheetMaster), LoadError> {
+    let id = parse_prefixed(&r.id, 'h')?;
+    if id >= u32::MAX / 2 {
+        return Err(LoadError::BadId(r.id));
+    }
+    let title_block = TitleBlock::parse(&r.title_block).ok_or_else(|| LoadError::MissingField {
+        id: r.id.clone(),
+        field: "title_block",
+    })?;
+    let template = match r.template {
+        Some(t) => Some(crate::title_blocks::parse_template(t, &r.id)?),
+        None => None,
+    };
+    let master = SheetMaster {
+        name: r.name,
+        title_block,
+        template: template
+            .filter(|t| t.fallback() == title_block)
+            .map(std::sync::Arc::new),
+        guides: Guides {
+            x: r.guides_x,
+            y: r.guides_y,
+        },
+    };
+    Ok((SheetMasterId(id), master))
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RevisionRecord {
@@ -1869,10 +1942,13 @@ pub(crate) fn sheet_record(
             .iter()
             .map(|g| g.iter().map(item_key).collect())
             .collect(),
-        set: (!s.set_group.is_empty() || !s.custom.is_empty()).then(|| SetRecord {
-            sheet: [f.number.clone(), s.name.clone()],
-            group: s.set_group.clone(),
-            custom: s.custom.clone(),
+        set: (!s.set_group.is_empty() || !s.custom.is_empty() || s.master.is_some()).then(|| {
+            SetRecord {
+                sheet: [f.number.clone(), s.name.clone()],
+                group: s.set_group.clone(),
+                custom: s.custom.clone(),
+                master: s.master.map(|m| m.to_string()),
+            }
         }),
     }
 }
@@ -2072,7 +2148,10 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
         None => SheetColours::Colour,
     };
     let f = r.fields;
+    let master = r.set.as_ref().and_then(|s| s.master.as_deref());
+    let master = master.map(|m| parse_prefixed(m, 'h')).transpose()?;
     let sheet = Sheet {
+        master: master.map(SheetMasterId),
         name: r.name,
         paper,
         portrait: r.portrait,

@@ -1132,6 +1132,8 @@ pub struct Sheet {
     /// is the template's [`fallback`](TitleBlockTemplate::fallback): see [`Self::template`].
     /// Shared, as many sheets carry the same one.
     pub template: Option<Arc<TitleBlockTemplate>>,
+    /// The title block master it follows, whose title block those two then are.
+    pub master: Option<crate::SheetMasterId>,
     pub fields: TitleFields,
     pub revisions: Vec<Revision>,
     /// The colours it prints and exports in (and shows in the sheet preview).
@@ -1166,6 +1168,7 @@ impl Sheet {
             viewports: Vec::new(),
             title_block: TitleBlock::Modern,
             template: None,
+            master: None,
             fields: TitleFields::default(),
             revisions: Vec::new(),
             colours: SheetColours::Colour,
@@ -1473,18 +1476,19 @@ impl Sheet {
             .filter(|t| t.fallback() == self.title_block)
     }
 
-    /// Draw it with `template`, or with its built-in title block again (`None`).
+    /// Draw it with `template`, or with its built-in title block again (`None`): one of its own, so
+    /// that it follows no master.
     pub fn set_template(&mut self, template: Option<Arc<TitleBlockTemplate>>) {
         if let Some(t) = &template {
             self.title_block = t.fallback();
         }
-        self.template = template;
+        (self.template, self.master) = (template, None);
     }
 
-    /// Draw it with the built-in `title_block`, letting any template go.
+    /// Draw it with the built-in `title_block`, letting any template and master go.
     pub fn set_title_block(&mut self, title_block: TitleBlock) {
         self.title_block = title_block;
-        self.template = None;
+        (self.template, self.master) = (None, None);
     }
 
     /// Its title block fields with the project's filled in where its own are empty.

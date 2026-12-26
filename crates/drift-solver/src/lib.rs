@@ -3530,31 +3530,26 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             // arc), it settles between them, the radius off by its share, and the solve was
             // unfinished at every size of step, so the drag stopped where it could have gone
             // on (#689). So a part left with a radius off that its free geometry can still
-            // change where the solve ended, and a length or direction off with it, is solved
-            // again from where it began with those
+            // change where the solve ended, in a part that keeps a length or direction too,
+            // is solved again from where it began with those
             // radii as rows: the lengths and directions then give way to them, and are kept
             // as nearly as the radii allow. Not where a radius left off has come to a fold of
             // the free geometry (`ComponentOutcome::free_radii` is empty then), and where the
             // radii can't be held so (the rows conflict or leave another radius off, within the
             // work allowed, `HELD_WORK`) the first solve's result stands: unfinished either
             // way, and the drag stops there, by the binding rule, as before.
-            // (Only where a kept length or direction is left off too: that is the weighing.
-            // A radius left off with nothing weighed against it, as in a point's drag, which
-            // keeps no lengths, is the second stage not finishing for another reason: a held
+            // (Only where the part keeps a length or direction at all: that is what a radius
+            // is weighed against. Whether one is, not how far off it was left: over a slow
+            // drag a length's misfit crosses any bar from frame to frame, and with it some
+            // frames were solved again and others not, the part going back and forth (the
+            // slow-drag census's 3016 and 2608). A part that keeps radii alone, as a point's
+            // drag does, which keeps no lengths, leaves one off for another reason: a held
             // radius traded against another, or the edge of what the radii allow. Solved
             // again there, 10 more of the random census's stops went and the heavy matrix's
             // free-move seeds 6 and 17, but where such a drag rested turned on round-off
             // (similarity seed 6, by up to 4 mm), one jumped a hundred times the pointer's
             // move in a frame, and one that stops either way took four times the solves.)
-            let weighed = shapes.iter().any(|&k| {
-                k >= sys.radii_kept
-                    && sys.keep[k]
-                        .offset(|p| values[sys.group_of[p]])
-                        .is_some_and(|(_, off)| {
-                            off.abs()
-                                > met_within(&sys.keep[k], |p| values[sys.group_of[p]], outcome.bar)
-                        })
-            });
+            let weighed = shapes.iter().any(|&k| k >= sys.radii_kept);
             if outcome.unkept
                 && weighed
                 && !outcome.free_radii.is_empty()

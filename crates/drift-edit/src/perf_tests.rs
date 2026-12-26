@@ -1967,6 +1967,78 @@ fn perf_arrays() {
     time("let the slider go", &mut || ed.end_scrub());
 }
 
+/// Forty grids of 25 by 20 squares, 20,000 copies in all (#874), and a line that has nothing
+/// to do with them: a drag of its end costs what it does in as big a drawing of plain
+/// squares, and so does its commit. Then the arrays made again from nothing changed.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_many_copies() {
+    use drift_core::{Across, ArrayBase, ArrayLayout, Sizing};
+    println!();
+    let by = |count: f64, spacing: f64| Sizing::Spacing {
+        count: count.into(),
+        spacing: spacing.into(),
+    };
+    for detached in [true, false] {
+        let mut ed = Editor::default();
+        for k in 0..40 {
+            ed.doc.begin();
+            let at = DVec2::new(f64::from(k % 8) * 600.0, f64::from(k / 8) * 500.0);
+            let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+                .map(|(x, y)| ed.doc.add_point(at + DVec2::new(x, y)));
+            let lines: Vec<EntityId> = (0..4)
+                .map(|k| ed.doc.add_line(corners[k], corners[(k + 1) % 4]).unwrap())
+                .collect();
+            ed.commit("Square");
+            let layout = ArrayLayout::Linear {
+                direction: 0.0.into(),
+                sizing: by(25.0, 20.0),
+                clear: false,
+                across: Some(Across {
+                    angle: 90.0.into(),
+                    sizing: by(20.0, 20.0),
+                    clear: false,
+                }),
+            };
+            let draft = ed.array_draft(&lines, &[], layout, ArrayBase::default());
+            let id = ed.make_array(draft).unwrap();
+            if detached {
+                ed.detach_arrays(&[id]);
+            }
+        }
+        ed.selection.clear();
+        ed.doc.begin();
+        let a = ed.doc.add_point(DVec2::new(-100.0, 0.0));
+        let b = ed.doc.add_point(DVec2::new(-50.0, 0.0));
+        ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+        let what = if detached { "plain" } else { "in arrays" };
+        ed.doc.begin();
+        let mut frames: Vec<f64> = (0..40)
+            .map(|_| {
+                let t = Instant::now();
+                assert!(ed.drag(&[b], DVec2::new(0.1, 0.05), &[]));
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        frames.sort_by(f64::total_cmp);
+        let t = Instant::now();
+        ed.commit("Drag");
+        let commit = t.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "20,000 squares {what}: a drag frame of something else {:.2} ms (median), its \
+             commit {commit:.1} ms",
+            frames[20]
+        );
+        if !detached {
+            let t = Instant::now();
+            drift_geom::arrays::regenerate(&mut ed.doc);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            println!("  regenerate all 40 (nothing changed): {ms:.1} ms");
+        }
+    }
+}
+
 /// A hundred rectangle offsets (#247): made again from nothing changed, one source corner
 /// moved and committed (the regeneration of the offsets the edit touched), and twenty drag
 /// frames of one source point of a pen-curve offset (re-fitted every frame). New lines with

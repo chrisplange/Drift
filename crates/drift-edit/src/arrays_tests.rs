@@ -1470,3 +1470,236 @@ fn a_copys_end_isnt_welded() {
     assert!(ed.weld_points(crate::weld::WeldAt::Centre).is_err());
     assert!(ed.doc == before);
 }
+
+/// On a big drawing fills follow an edit later: the array changed meanwhile keeps the copies'
+/// fills made then, one for each, in each step.
+#[test]
+fn fills_that_follow_late_arent_made_twice() {
+    let layouts = [row(4.0, 50.0), row(2.0, 50.0), row(3.0, 60.0)];
+    for (layout, fills) in layouts.into_iter().zip([4, 2, 3]) {
+        let mut ed = Editor::default();
+        let ids = square(&mut ed);
+        ed.doc.begin();
+        let (a, b) = (v(5.0, -5.0), v(5.0, 15.0));
+        let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        let cross = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Cross");
+        ed.add_fill_at(v(2.0, 5.0)).unwrap();
+        let id = array(&mut ed, &ids, row(3.0, 50.0));
+        let before = ed.doc.clone();
+        ed.areas.defer = Some(true);
+        ed.selection = [cross].into();
+        ed.delete_selection();
+        assert!(ed.areas.pending.is_some());
+        set_layout(&mut ed, id, layout);
+        ed.settle_areas();
+        assert_eq!(ed.doc.fills().count(), fills);
+        assert_eq!(ed.doc.array(id).unwrap().made.fills.len(), fills - 1);
+        assert!(up_to_date(&ed));
+        let after = ed.doc.clone();
+        ed.undo();
+        assert_eq!(ed.doc.fills().count(), 3);
+        assert!(up_to_date(&ed));
+        ed.undo();
+        assert!(ed.doc == before);
+        ed.redo();
+        ed.redo();
+        assert!(ed.doc == after);
+    }
+}
+
+/// The same with steps of their own on top: a copy left out, one detached, the array deleted
+/// or detached before the fills follow.
+#[test]
+fn late_fills_go_where_their_copies_did() {
+    let after = |edit: &dyn Fn(&mut Editor, ArrayId), fills: usize, what: &str| {
+        let mut ed = Editor::default();
+        let ids = square(&mut ed);
+        ed.doc.begin();
+        let (a, b) = (v(5.0, -5.0), v(5.0, 15.0));
+        let (a, b) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        let cross = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Cross");
+        ed.add_fill_at(v(2.0, 5.0)).unwrap();
+        let id = array(&mut ed, &ids, row(4.0, 50.0));
+        ed.areas.defer = Some(true);
+        ed.selection = [cross].into();
+        ed.delete_selection();
+        edit(&mut ed, id);
+        ed.settle_areas();
+        assert_eq!(ed.doc.fills().count(), fills, "{what}");
+        let whole = |f: &drift_core::Fill| f.boundary.iter().all(|c| ed.doc.contains(*c));
+        assert!(ed.doc.fills().all(|(_, f)| whole(f)), "{what}");
+        assert!(!ed.doc.has_arrays() || up_to_date(&ed), "{what}");
+    };
+    after(
+        &|ed, id| assert!(ed.leave_out(id, &[2].into()).unwrap()),
+        3,
+        "left out",
+    );
+    after(
+        &|ed, id| assert!(ed.detach_copies(id, &[2].into())),
+        4,
+        "a copy detached",
+    );
+    after(&|ed, id| assert!(ed.detach_arrays(&[id])), 4, "detached");
+    let delete = |ed: &mut Editor, id: ArrayId| {
+        ed.selection = ed.array_pick_set(id);
+        ed.delete_selection();
+    };
+    after(&delete, 1, "deleted");
+}
+
+/// An edit of the source that leaves its array nothing it can be made by is undone and said,
+/// however it is made; one already so in the file doesn't stop other edits, and is said on
+/// opening.
+#[test]
+fn a_source_its_array_cant_be_made_of_is_refused() {
+    let mut ed = Editor::default();
+    let w = ed.add_variable("W", "10", Kind::Length).unwrap();
+    let ids = square(&mut ed);
+    let ends = |ed: &Editor| {
+        let EntityKind::Line { a, b } = ed.doc.get(ids[0]).unwrap().kind else {
+            panic!()
+        };
+        (a, b)
+    };
+    let (a, b) = ends(&ed);
+    ed.doc.begin();
+    for line in [ids[1], ids[3]] {
+        let c = drift_core::Constraint::Vertical { line };
+        ed.doc.add_constraint(c).unwrap();
+    }
+    ed.doc
+        .add_constraint(drift_core::Constraint::Fix {
+            point: a,
+            at: v(0.0, 0.0),
+        })
+        .unwrap();
+    let wide = drift_core::Constraint::HorizontalDistance { a, b, value: 10.0 };
+    let wide = ed.doc.add_constraint(wide).unwrap();
+    ed.commit("Relations");
+    ed.set_dimension_text(wide, "W").unwrap();
+    let mut layout = row(3.0, -5.0);
+    if let ArrayLayout::Linear { clear, .. } = &mut layout {
+        *clear = true;
+    }
+    let id = array(&mut ed, &ids, layout.clone());
+    let before = ed.doc.clone();
+    // By its variable, and by a slider, which stays where it could go.
+    let e = ed.set_variable(w, "4").unwrap_err().to_string();
+    assert!(e.contains("on top of each other"), "{e}");
+    assert!(ed.doc == before);
+    assert!(ed.scrub_variable(w, 8.0));
+    assert!(!ed.scrub_variable(w, 4.0));
+    ed.end_scrub();
+    assert!(near(&starts(&ed, id)[..1], &[v(3.0, 0.0)]));
+    assert!(up_to_date(&ed));
+    ed.undo();
+    assert!(ed.doc == before);
+    // By a drag of its side.
+    let mut free = Editor::default();
+    let ids = square(&mut free);
+    let id = array(&mut free, &ids, layout);
+    let before = free.doc.clone();
+    free.selection = [ids[1]].into();
+    move_by(&mut free, &[v(-3.0, 0.0), v(-6.0, 0.0)]);
+    let notice = free.out.notice.take().unwrap_or_default();
+    assert!(
+        notice.contains("undone. The array can't be made"),
+        "{notice}"
+    );
+    assert!(free.doc == before);
+    // So in the file: it opens as it is, says so, and lets other things be drawn.
+    let mut doc = free.doc.clone();
+    let mut a = doc.array(id).unwrap().clone();
+    if let ArrayLayout::Linear {
+        sizing: Sizing::Spacing { spacing, .. },
+        ..
+    } = &mut a.layout
+    {
+        *spacing = (-50.0).into();
+    }
+    doc.set_array(id, a).unwrap();
+    let mut opened = Editor::new(doc);
+    let said = opened.out.info.clone().unwrap_or_default();
+    assert!(said.contains("can't be made as it is set"), "{said}");
+    opened.selection = [ids[1]].into();
+    let depth = opened.history.undo_depth();
+    opened.nudge(v(1.0, 0.0));
+    assert_eq!(opened.history.undo_depth(), depth + 1);
+    set_layout(&mut opened, id, row(3.0, 50.0));
+    assert!(up_to_date(&opened));
+}
+
+/// Join corners leaves copies' corners out: with none else it says why, and is not offered.
+#[test]
+fn copies_corners_arent_joined() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let at = [
+        v(0.0, 0.0),
+        v(5.0, 5.0),
+        v(10.0, 0.0),
+        v(0.0, -5.0),
+        v(30.0, -5.0),
+    ];
+    let p = at.map(|p| ed.doc.add_point(p));
+    let end = ed.doc.add_point(v(30.0, 0.0));
+    let source = [
+        ed.doc.add_line(p[0], p[1]).unwrap(),
+        ed.doc.add_line(p[1], p[2]).unwrap(),
+    ];
+    ed.doc.add_line(p[0], p[3]).unwrap();
+    ed.doc.add_line(p[3], p[4]).unwrap();
+    ed.doc.add_line(p[4], end).unwrap();
+    ed.commit("Zigzag");
+    array(&mut ed, &source, row(3.0, 10.0));
+    ed.selection.clear();
+    let fill = ed.add_fill_at(v(5.0, -2.0)).unwrap();
+    ed.selected_fills = [fill].into();
+    assert_eq!(ed.joinable_fill(), None);
+    let (before, depth) = (ed.doc.clone(), ed.history.undo_depth());
+    assert!(
+        ed.join_corners(fill)
+            .unwrap_err()
+            .contains("follow their source")
+    );
+    assert!(ed.doc == before && ed.history.undo_depth() == depth);
+}
+
+/// Copies of a block spaced by a clear gap follow the block's size, and an edit of something
+/// else leaves them be.
+#[test]
+fn block_copies_keep_their_gap_as_the_block_changes() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.selection = ids.into_iter().collect();
+    let desk = ed.make_block("Desk").unwrap();
+    let mut layout = row(4.0, 5.0);
+    if let ArrayLayout::Linear { clear, .. } = &mut layout {
+        *clear = true;
+    }
+    let draft = ed.array_draft(&[], &[desk], layout, ArrayBase::default());
+    let id = ed.make_array(draft).unwrap();
+    let xs = |ed: &Editor| -> Vec<f64> {
+        let from = ed.doc.instance(desk).unwrap().at.x;
+        let made = &ed.doc.array(id).unwrap().made.blocks;
+        (made.values())
+            .map(|i| ed.doc.instance(*i).unwrap().at.x - from)
+            .collect()
+    };
+    assert_eq!(xs(&ed), [15.0, 30.0, 45.0]);
+    let block = ed.doc.instance(desk).unwrap().block;
+    ed.doc.begin();
+    let mut b = ed.doc.block(block).unwrap().clone();
+    for item in &mut b.items {
+        if let Shape::Line { a, b } = &mut item.shape {
+            (a.x, b.x) = (a.x * 2.0, b.x * 2.0);
+        }
+    }
+    ed.doc.set_block(block, b);
+    ed.commit("Wider");
+    assert_eq!(xs(&ed), [25.0, 50.0, 75.0]);
+    assert!(up_to_date(&ed));
+}

@@ -145,6 +145,7 @@ pub const MOST_PLACES: u32 = 2000;
 /// (20003 is place 3 of row 2, both from 0). So a place keeps its number as the counts change.
 /// Files hold these numbers: this can't change.
 const ROW: u32 = 10_000;
+const _: () = assert!(MOST_PLACES < ROW, "a row's places run into the next's");
 
 /// The number of place `along` its row, in row `row`.
 pub fn place_at(along: u32, row: u32) -> u32 {

@@ -237,6 +237,7 @@ impl Editor {
     /// do, and nothing paid, on a drawing without arrays. Whether any was looked at (so
     /// driven dimensions on them want measuring again).
     pub(crate) fn follow_arrays(&mut self) -> bool {
+        self.array_refused = None;
         if !self.doc.has_arrays() || !self.doc.in_transaction() {
             return false;
         }
@@ -268,13 +269,17 @@ impl Editor {
                     .get(*id)
                     .is_some_and(|e| e.kind.points().any(|p| touched.contains(&p)))
         };
+        // (By the owners where they are known, or by looking through every copy.)
+        let moved: Option<BTreeSet<ArrayId>> = self
+            .owners_known()
+            .map(|o| touched.iter().filter_map(|e| o.array(*e)).collect());
         let mut which = BTreeSet::new();
         // (Moved or changed by themselves, copies go back where their source puts them.)
         let mut own = BTreeSet::new();
         let going = &self.arrays_going;
         for (id, a) in self.doc.arrays().filter(|(id, _)| !going.contains(id)) {
             // (A block copy's size, for a clear gap, changes with its block.)
-            let sized = !a.blocks.is_empty() && a.layout.sized_by_source();
+            let sized = !a.blocks.is_empty() && self.array_is_off(a);
             let source = sized
                 || records.contains(&id)
                 || a.source.iter().any(hit)
@@ -282,12 +287,18 @@ impl Editor {
                 || (!fills.is_empty()
                     && (a.made.fills.keys().any(|(_, f)| fills.contains(f))
                         || fills.iter().any(|f| self.fills_source(*f, a))));
-            let made = a.made.entities().any(|e| touched.contains(&e))
-                || a.made.blocks.values().any(|i| copies.contains(i))
-                || a.made.fills.values().any(|f| fills.contains(f));
+            let made = || {
+                let entities = match &moved {
+                    Some(moved) => moved.contains(&id),
+                    None => a.made.entities().any(|e| touched.contains(&e)),
+                };
+                entities
+                    || (!copies.is_empty() && a.made.blocks.values().any(|i| copies.contains(i)))
+                    || (!fills.is_empty() && a.made.fills.values().any(|f| fills.contains(f)))
+            };
             if source {
                 which.insert(id);
-            } else if made {
+            } else if made() {
                 own.insert(id);
             }
         }
@@ -301,12 +312,43 @@ impl Editor {
             self.out.notice.get_or_insert_with(|| FOLLOWS.into());
         }
         let report = drift_geom::arrays::regenerate_some(&mut self.doc, &which);
+        for (id, why) in report.unmade.iter().zip(&report.notices) {
+            if !self.arrays_unmade.contains(id) {
+                self.array_refused = Some(why.clone());
+            }
+        }
+        // (Made again, it is one to be refused for.)
+        self.arrays_unmade
+            .retain(|id| !which.contains(id) || report.unmade.contains(id));
         if self.out.notice.is_none()
             && let Some(n) = report.notices.first()
         {
             self.out.notice = Some(n.clone());
         }
         true
+    }
+
+    /// Whether an array of block copies spaced by a clear gap isn't where its source, as big
+    /// as it is now, puts it: a block edited changes no copy of it.
+    fn array_is_off(&self, a: &Array) -> bool {
+        if !a.layout.sized_by_source() {
+            return false;
+        }
+        let Ok(steps) = self.array_steps(a) else {
+            return true;
+        };
+        let (along, across) = (1, drift_core::arrays::place_at(0, 1));
+        [along, across].iter().any(|k| {
+            (a.blocks.iter()).any(|of| {
+                let made = a.made.blocks.get(&(*k, *of));
+                let at = |i| self.doc.instance(i).map(|i| i.at);
+                match (made.and_then(|i| at(*i)), at(*of)) {
+                    (Some(is), Some(from)) => is.distance(steps.point(*k, from)) > 1e-9,
+                    // (Left out, or not there yet.)
+                    _ => steps.has(*k),
+                }
+            })
+        })
     }
 
     /// Whether fill `f` fills an area of the array's source.
@@ -703,6 +745,7 @@ impl Editor {
             return 0;
         }
         let r = drift_geom::arrays::regenerate(&mut self.doc);
+        self.arrays_unmade = r.unmade.iter().copied().collect();
         r.rebuilt + r.created + r.deleted
     }
 

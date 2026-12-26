@@ -41,14 +41,25 @@ pub struct Preset {
 const INCH: f64 = drift_core::units::MM_PER_INCH;
 
 impl Editor {
-    /// Who owns which entity among the walls (cached by document revision).
+    /// Who owns which entity among what walls, offsets and arrays made, if it is known
+    /// without going through them all.
+    pub(crate) fn owners_known(&self) -> Option<Rc<Owners>> {
+        let kept = self.wall_owner_cache.borrow();
+        let (of, owners) = kept.as_ref()?;
+        (*of == self.doc.make_up()).then(|| owners.clone())
+    }
+
+    /// Who owns which entity among the walls (kept while the drawing's make-up is the same:
+    /// moving things changes no owner, so a drag doesn't ask again).
     pub fn wall_owners(&self) -> Rc<Owners> {
-        let revision = self.doc.revision();
-        if let Some((r, o)) = &*self.wall_owner_cache.borrow()
-            && *r == revision
-        {
-            return o.clone();
+        if let Some(o) = self.owners_known() {
+            debug_assert!(
+                self.doc.len() > 2000 || *o == self.doc.wall_owners(),
+                "the owners kept aren't the drawing's"
+            );
+            return o;
         }
+        let revision = self.doc.make_up();
         let o = Rc::new(self.doc.wall_owners());
         *self.wall_owner_cache.borrow_mut() = Some((revision, o.clone()));
         o

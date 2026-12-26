@@ -19,6 +19,8 @@ pub struct Report {
     pub rebuilt: usize,
     pub created: usize,
     pub deleted: usize,
+    /// The arrays that couldn't be made.
+    pub unmade: Vec<ArrayId>,
 }
 
 /// Regenerate every array of `doc`, inside its open transaction or outside one.
@@ -30,9 +32,10 @@ pub fn regenerate(doc: &mut Document) -> Report {
 /// [`regenerate`] for the arrays in `ids` only. One that can't be made keeps what it had.
 pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<ArrayId>) -> Report {
     let mut report = Report::default();
+    let filled = Filled::of(doc, ids);
     for &id in ids {
         if let Some(a) = doc.array(id).cloned() {
-            regenerate_one(doc, id, a, &mut report);
+            regenerate_one(doc, id, a, &filled, &mut report);
         }
     }
     report
@@ -115,15 +118,45 @@ pub fn base_at(doc: &Document, a: &Array, at: DVec2) -> ArrayBase {
     ArrayBase::Middle(middle(doc, a).map_or(DVec2::ZERO, |m| at - m))
 }
 
-/// The fills that go with `curves`: those whose whole outline is among them.
-fn fills_of(doc: &Document, curves: &BTreeSet<EntityId>) -> Vec<(FillId, Fill)> {
-    doc.fills()
-        .filter(|(_, f)| !f.boundary.is_empty() && f.boundary.iter().all(|c| curves.contains(c)))
-        .map(|(id, f)| (id, f.clone()))
-        .collect()
+/// The fills and paths wholly on the sources of the arrays being made: found once, not by
+/// looking through the drawing's for each array.
+struct Filled {
+    fills: Vec<(FillId, Fill)>,
+    paths: Vec<(PathId, Path)>,
 }
 
-fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Report) {
+impl Filled {
+    fn of(doc: &Document, ids: &BTreeSet<ArrayId>) -> Self {
+        let sources: BTreeSet<EntityId> = (ids.iter())
+            .filter_map(|id| doc.array(*id))
+            .flat_map(|a| a.source.iter().copied())
+            .collect();
+        let on =
+            |curves: &[EntityId]| !curves.is_empty() && curves.iter().all(|c| sources.contains(c));
+        if sources.is_empty() {
+            return Self {
+                fills: Vec::new(),
+                paths: Vec::new(),
+            };
+        }
+        Self {
+            fills: (doc.fills().filter(|(_, f)| on(&f.boundary)))
+                .map(|(id, f)| (id, f.clone()))
+                .collect(),
+            paths: (doc.paths().filter(|(_, p)| on(&p.curves)))
+                .map(|(id, p)| (id, p.clone()))
+                .collect(),
+        }
+    }
+}
+
+fn regenerate_one(
+    doc: &mut Document,
+    id: ArrayId,
+    mut a: Array,
+    filled: &Filled,
+    report: &mut Report,
+) {
     // 1. The source as it is now (nothing left: the prune step takes the record).
     a.source
         .retain(|c| doc.get(*c).is_some_and(|e| !e.kind.is_point()));
@@ -137,6 +170,7 @@ fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Re
             report
                 .notices
                 .push(format!("The array can't be made: {e}. It stays as it was"));
+            report.unmade.push(id);
             return;
         }
     };
@@ -145,7 +179,7 @@ fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Re
     let mut new = ArrayMade::default();
     let moved = write_curves(doc, &a, &steps, &places, &old, &mut new, report);
     write_blocks(doc, &a, &steps, &places, &old, &mut new, report);
-    report.rebuilt += write_fills(doc, &a, &steps, &places, &old, &mut new, &moved);
+    report.rebuilt += write_fills(doc, &a, &steps, &places, &old, &mut new, &moved, filled);
 
     // 2. The record first (so the prune step sees the copies that are there), then what has
     // gone.
@@ -411,6 +445,7 @@ fn write_blocks(
 }
 
 /// The fills, and the paths they fill, at each place; how many had a look of their own.
+#[allow(clippy::too_many_arguments)]
 fn write_fills(
     doc: &mut Document,
     a: &Array,
@@ -419,21 +454,21 @@ fn write_fills(
     old: &ArrayMade,
     new: &mut ArrayMade,
     moved: &BTreeSet<u32>,
+    filled: &Filled,
 ) -> usize {
     let mut restyled = 0;
     if a.source.is_empty() {
         return restyled;
     }
     let curves: BTreeSet<EntityId> = a.source.iter().copied().collect();
-    let paths: Vec<(PathId, Path)> = doc
-        .paths()
-        .filter(|(_, p)| !p.curves.is_empty() && p.curves.iter().all(|c| curves.contains(c)))
-        .map(|(id, p)| (id, p.clone()))
+    let on = |of: &[EntityId]| of.iter().all(|c| curves.contains(c));
+    let paths = || filled.paths.iter().filter(|(_, p)| on(&p.curves));
+    let fills: Vec<&(FillId, Fill)> = (filled.fills.iter())
+        .filter(|(_, f)| on(&f.boundary))
         .collect();
-    let fills = fills_of(doc, &curves);
     for &k in places {
         let to = |c: &EntityId| new.curves.get(&(k, *c)).copied();
-        for (of, p) in &paths {
+        for (of, p) in paths() {
             let Some(on) = p.curves.iter().map(to).collect::<Option<Vec<_>>>() else {
                 continue;
             };
@@ -457,7 +492,7 @@ fn write_fills(
             }
         }
         let place = steps.placement(k);
-        for (of, f) in &fills {
+        for (of, f) in fills.iter().copied() {
             let Some(mut on) = f.boundary.iter().map(to).collect::<Option<Vec<_>>>() else {
                 continue;
             };

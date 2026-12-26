@@ -72,6 +72,7 @@ mod layer_on_pick;
 mod layer_panel;
 /// Alt-click a layer's lock or snap to set the other layers.
 mod layer_toggles;
+mod legends;
 /// The library's parametric families: sizes as types (#610).
 mod library_types;
 /// The live link: assistants editing the open drawing.

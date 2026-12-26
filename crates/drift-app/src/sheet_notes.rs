@@ -13,7 +13,7 @@ use drift_core::{
     TitleFields, ViewId, ViewRef,
 };
 use drift_draft::sheet::sheet_token;
-use drift_edit::tags::TagAreas;
+use drift_edit::legends::SheetFacts;
 use eframe::egui::{self, Pos2};
 
 use crate::annotations::{
@@ -377,7 +377,7 @@ fn place_at(doc: &Document, id: SheetId) -> Option<(usize, usize)> {
 /// printed): `sheet` may be a copy with something changed, so it is the one that holds one
 /// of its annotations or tied viewports (their ids are the drawing's own, on one sheet
 /// each), else the one equal to it.
-fn sheet_id_of(doc: &Document, sheet: &Sheet) -> Option<SheetId> {
+pub(crate) fn sheet_id_of(doc: &Document, sheet: &Sheet) -> Option<SheetId> {
     let same = |s: &Sheet| {
         sheet
             .annotations
@@ -414,8 +414,8 @@ pub struct SheetFields<'a> {
     reads: OnceCell<SheetReads<'a>>,
     /// Which wall or opening the drawing's geometry belongs to, for the first note that asks.
     owners: OnceCell<Owners>,
-    /// The areas of the fills its notes write one of.
-    areas: Rc<TagAreas>,
+    /// What its tables and tags read that is found with the drawing's areas.
+    facts: Rc<SheetFacts>,
     /// What each view leaves out, for the first dimension through it that asks.
     left_out: std::cell::RefCell<std::collections::BTreeMap<ViewId, Rc<LeftOut>>>,
 }
@@ -430,7 +430,7 @@ impl<'a> SheetFields<'a> {
             id: Some(id),
             reads: OnceCell::new(),
             owners: OnceCell::new(),
-            areas: Rc::default(),
+            facts: Rc::default(),
             left_out: Default::default(),
         }
     }
@@ -445,14 +445,19 @@ impl<'a> SheetFields<'a> {
             id: None,
             reads: OnceCell::new(),
             owners: OnceCell::new(),
-            areas: Rc::default(),
+            facts: Rc::default(),
             left_out: Default::default(),
         }
     }
 
-    /// With what `{area}` reads ([`drift_edit::editor::Editor::tag_areas`]).
-    pub fn with_areas(self, areas: Rc<TagAreas>) -> Self {
-        Self { areas, ..self }
+    /// With what `{area}` and legends read ([`drift_edit::editor::Editor::sheet_facts`]): without
+    /// it, they have none.
+    pub fn with_facts(self, facts: Rc<SheetFacts>) -> Self {
+        Self { facts, ..self }
+    }
+
+    pub fn facts(&self) -> &SheetFacts {
+        &self.facts
     }
 
     /// With what its views leave out, as `ed` keeps it.
@@ -505,9 +510,9 @@ impl<'a> SheetFields<'a> {
         of.or(l.host)
     }
 
-    /// The area of a fill or a room (mm²), if it was looked for ([`Self::with_areas`]).
+    /// The area of a fill or a room (mm²), if it was looked for ([`Self::with_facts`]).
     pub fn area(&self, of: TagHost) -> Option<f64> {
-        self.areas.get(&of).copied()
+        self.facts.areas.get(&of).copied()
     }
 
     /// What the first of `leaders` on something that has field `key` reads for it.

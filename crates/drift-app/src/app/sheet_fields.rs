@@ -25,7 +25,7 @@ pub(crate) struct FieldEdit {
     sheet: SheetId,
     pub(crate) field: SheetField,
     kept: Kept,
-    text: String,
+    pub(crate) text: String,
     /// The text as it was.
     was: String,
     /// The first frame: the field takes the keyboard.
@@ -93,6 +93,7 @@ fn name(field: SheetField) -> &'static str {
         SheetField::TableTitle(_) => "Table title",
         SheetField::TableHeading(..) => "Table heading",
         SheetField::TableCell(..) => "Table cell",
+        SheetField::LegendText(..) => "Legend text",
     }
 }
 
@@ -233,6 +234,15 @@ impl DriftApp {
             SheetField::ViewNumber(i) => {
                 views.get(i).map_or_else(String::new, |v| v.number.clone())
             }
+            SheetField::LegendText(id, row) => {
+                let doc = &self.drawing.editor.doc;
+                let on = self
+                    .current_sheet()
+                    .and_then(|s| self.legend_row(s, id, row));
+                on.map_or_else(String::new, |r| {
+                    crate::sheet_tables::legend_says(doc, &r).to_owned()
+                })
+            }
             // (A heading as the table keeps it: the default given back would refill the box
             // as soon as it is emptied.)
             SheetField::TableTitle(_)
@@ -251,6 +261,10 @@ impl DriftApp {
 
     /// Put the text typed so far where it is kept.
     fn put_field(&mut self, edit: &mut FieldEdit) -> Result<(), String> {
+        if let SheetField::LegendText(id, row) = edit.field {
+            self.put_legend_text(edit, id, row);
+            return Ok(());
+        }
         let doc = &self.drawing.editor.doc;
         let Some(mut sheet) = doc.sheet(edit.sheet).cloned() else {
             return Ok(());
@@ -362,7 +376,8 @@ impl DriftApp {
             }
             SheetField::TableTitle(_)
             | SheetField::TableHeading(..)
-            | SheetField::TableCell(..) => {
+            | SheetField::TableCell(..)
+            | SheetField::LegendText(..) => {
                 if let Some((id, part)) = crate::sheet_tables::part_of(edit.field)
                     && let Some(SheetAnnotation::Table(t)) = sheet.annotations.get_mut(&id)
                 {
@@ -423,6 +438,40 @@ impl DriftApp {
         Ok(())
     }
 
+    /// What legend `id` says in a row, typed so far: the drawing's, so every legend says it.
+    fn put_legend_text(
+        &mut self,
+        edit: &mut FieldEdit,
+        id: drift_core::SheetAnnotationId,
+        row: usize,
+    ) {
+        let Some(row) = self.legend_row(edit.sheet, id, row) else {
+            return;
+        };
+        let doc = &mut self.drawing.editor.doc;
+        let words = crate::app::sheet_table_ui::kept_words(&row, &edit.text);
+        let label = "Edit legend text";
+        let had = doc.legend_words(&row).unwrap_or_default() == words;
+        // (One that isn't changed gives the rest of what the row is of nothing.)
+        if had {
+            return;
+        }
+        doc.begin();
+        doc.set_legend_words(&row.keys, &words);
+        if let Some(kept) = doc.legend_words(&row).filter(|_| !words.is_empty()) {
+            // (Cut to what a table holds: typing goes on from there.)
+            edit.text = kept.to_owned();
+        }
+        let tx = doc.commit(label);
+        if edit.merge && self.drawing.editor.history.undo_label() == Some(label) {
+            self.drawing.editor.history.merge_into_last(tx);
+        } else {
+            self.drawing.editor.history.push(tx);
+        }
+        edit.merge = true;
+        self.drawing.editor.sync();
+    }
+
     /// Stop typing the field, keeping its text (`keep`; a scale or size typed half-way goes
     /// back otherwise).
     fn finish_field(&mut self, mut edit: FieldEdit, keep: bool, now: f64) {
@@ -438,7 +487,11 @@ impl DriftApp {
     /// Where the fields Tab goes round are while `field` is typed: a table's own words, or
     /// the sheet's fields.
     fn spots_with(&self, sheet: &Sheet, views: &[PlacedView], field: SheetField) -> Vec<FieldSpot> {
-        let Some((id, _)) = crate::sheet_tables::part_of(field) else {
+        let table = match field {
+            SheetField::LegendText(id, _) => Some(id),
+            _ => crate::sheet_tables::part_of(field).map(|(id, _)| id),
+        };
+        let Some(id) = table else {
             return self.sheet_field_spots(sheet, views);
         };
         let Some(SheetAnnotation::Table(t)) = sheet.annotations.get(&id) else {
@@ -449,7 +502,8 @@ impl DriftApp {
         if matches!(field, SheetField::TableTitle(_)) && t.title.trim().is_empty() {
             t.title = "-".into();
         }
-        let on = crate::sheet_notes::SheetFields::of(&self.drawing.editor.doc, sheet);
+        let on = crate::sheet_notes::SheetFields::of(&self.drawing.editor.doc, sheet)
+            .with_facts(self.drawing.view.facts.clone());
         crate::sheet_tables::spots(&on, id, &t)
     }
 
@@ -580,7 +634,18 @@ impl DriftApp {
         // Undone or changed elsewhere while typing: shown as it is.
         if !waits(edit.field) && !edit.starting {
             let text = self.field_text(&sheet, &views, edit.field, edit.kept);
-            if text != edit.text {
+            // (A legend's row reads its name again as soon as it is emptied: not the box.)
+            let same = match edit.field {
+                SheetField::LegendText(id, row) => {
+                    let kept = |t: &str| {
+                        let row = self.legend_row(edit.sheet, id, row)?;
+                        Some(crate::app::sheet_table_ui::kept_words(&row, t))
+                    };
+                    kept(&text) == kept(&edit.text)
+                }
+                _ => text == edit.text,
+            };
+            if !same {
                 edit.text = text;
                 edit.merge = false;
             }

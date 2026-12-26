@@ -2,9 +2,10 @@
 //! right-click menu's rows and columns, and the rail's Table button.
 
 use drift_core::{
-    DVec2, OpeningsShown, PaperTable, SheetAnnotation, SheetAnnotationId, SheetId, Shows,
-    TableSource,
+    DVec2, LegendKey, LegendRow, OpeningsShown, PaperTable, SheetAnnotation, SheetAnnotationId,
+    SheetId, Shows, TableSource,
 };
+use drift_draft::sheet::SheetField;
 use drift_edit::find_text::TableText;
 use eframe::egui;
 
@@ -29,14 +30,15 @@ pub(crate) struct TableEdgeDrag {
     was: PaperTable,
 }
 
-/// The Inspector's rows for one table. `area` is the sheet's drawing area.
+/// The Inspector's rows for one table. `area` is the sheet's drawing area. Handed back: words
+/// typed for what a legend lists, which are the drawing's.
 pub(crate) fn table_rows(
     ui: &mut egui::Ui,
     on: &SheetFields,
     t: &mut PaperTable,
     area: Option<drift_core::Bounds>,
     imperial: bool,
-) {
+) -> Option<LegendWords> {
     let doc = on.doc();
     theme::row(ui, "Source", |ui| {
         egui::ComboBox::from_id_salt("table-source")
@@ -44,9 +46,15 @@ pub(crate) fn table_rows(
             .selected_text(t.source.label())
             .width(ui.available_width())
             .show_ui(ui, |ui| {
-                for s in TableSource::DRAWN {
-                    if ui.selectable_label(t.source == s, s.label()).clicked() && t.source != s {
-                        t.set_source(s);
+                for (k, group) in TableSource::OFFERED.into_iter().enumerate() {
+                    if k > 0 {
+                        ui.separator();
+                    }
+                    for s in group {
+                        let picked = t.source == *s;
+                        if ui.selectable_label(picked, s.label()).clicked() && !picked {
+                            t.set_source(*s);
+                        }
                     }
                 }
             })
@@ -77,31 +85,33 @@ pub(crate) fn table_rows(
         theme::checkbox(ui, &mut t.each, "A row for each")
             .on_hover_text("One row for every opening, rather than one for all of a type and size");
     }
-    if t.source == TableSource::Keynotes {
+    if t.source.shows().len() > 1 {
         theme::row(ui, "Shows", |ui| {
-            egui::ComboBox::from_id_salt("table-keynotes")
+            egui::ComboBox::from_id_salt("table-shows")
                 .icon(crate::theme::combo_icon)
                 .selected_text(t.shows.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for s in Shows::ALL {
-                        ui.selectable_value(&mut t.shows, s, s.label());
+                    for s in t.source.shows() {
+                        ui.selectable_value(&mut t.shows, *s, s.label());
                     }
                 })
                 .response
-                .on_hover_text(
+                .on_hover_text(if t.source.is_legend() {
+                    "What the views on this sheet draw, or those of every sheet in the index"
+                } else {
                     "The keynotes this sheet's notes use, those of every sheet in the index, or \
-                     all there are",
-                );
+                     all there are"
+                });
         });
-        if doc.row_count_on(t, &on.table_on(&|_| None)) == 0 {
-            let said = match t.shows {
-                Shows::Sheet => "Nothing to list: no keynote on this sheet",
-                Shows::Sheets => "Nothing to list: no keynote on any sheet",
-                Shows::All => "Nothing to list: the drawing has no keynotes",
-            };
-            ui.label(egui::RichText::new(said).small().weak());
-        }
+    }
+    if t.source == TableSource::Keynotes && doc.row_count_on(t, &on.table_on(&|_| None)) == 0 {
+        let said = match t.shows {
+            Shows::Sheet => "Nothing to list: no keynote on this sheet",
+            Shows::Sheets => "Nothing to list: no keynote on any sheet",
+            Shows::All => "Nothing to list: the drawing has no keynotes",
+        };
+        ui.label(egui::RichText::new(said).small().weak());
     }
     header_and_height(ui, doc, &mut [&mut *t]);
     if let Some(area) = area {
@@ -122,6 +132,11 @@ pub(crate) fn table_rows(
             );
         }
     }
+    let words = if t.source.is_legend() {
+        legend_section(ui, on, t)
+    } else {
+        None
+    };
     theme::section(ui, "Columns");
     columns(ui, t, imperial, &doc.project().custom);
     ui.add_space(4.0);
@@ -146,6 +161,150 @@ pub(crate) fn table_rows(
         .small()
         .weak(),
     );
+    words
+}
+
+/// What was typed for a legend's row, and what the row is of.
+pub(crate) type LegendWords = (Vec<LegendKey>, String);
+
+/// `typed` as it is kept for `row`: nothing where it only says what the row is called, which it
+/// goes on following.
+pub(crate) fn kept_words(row: &LegendRow, typed: &str) -> String {
+    if typed.trim().is_empty() || typed.trim() == row.says {
+        String::new()
+    } else {
+        typed.to_owned()
+    }
+}
+
+/// A legend's rows in the Inspector: what each says, which show, and their order.
+fn legend_section(ui: &mut egui::Ui, on: &SheetFields, t: &mut PaperTable) -> Option<LegendWords> {
+    let doc = on.doc();
+    let all = on.facts().legend(t.source, t.shows);
+    let rows = t.legend.in_order(all);
+    theme::section(ui, "Rows");
+    if rows.is_empty() {
+        let what = match t.source {
+            TableSource::Patterns => "a pattern or a fill",
+            TableSource::LineTypes => "a line",
+            TableSource::Layers => "a layer",
+            _ => "a block",
+        };
+        let said = match t.shows {
+            Shows::Sheet => format!("Nothing to list: no view here shows {what}"),
+            _ => format!("Nothing to list: no view on any sheet shows {what}"),
+        };
+        ui.label(egui::RichText::new(said).small().weak());
+        return None;
+    }
+    let mut words = None;
+    let mut set = t.legend.clone();
+    let hidden = rows.iter().filter(|r| set.hides(r)).count();
+    let mut shown = hidden == 0;
+    let tick = theme::Checkbox::new(&mut shown, "Show all")
+        .indeterminate(hidden > 0 && hidden < rows.len());
+    if ui.add(tick).changed() {
+        for r in &rows {
+            set.show(r, shown);
+        }
+    }
+    let mut held: Option<(usize, bool)> = None;
+    let mut places: Vec<egui::Rect> = Vec::new();
+    for (k, r) in rows.iter().enumerate() {
+        // (By what it is, so that a field being typed in stays with its row.)
+        ui.push_id(("legend-row", &r.keys), |ui| {
+            let line = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if rows.len() > 1 {
+                    let grip = theme::drag_grip(ui, false, &format!("Drag {} to reorder", r.says))
+                        .on_hover_text("Drag to another place");
+                    if grip.dragged() || grip.drag_stopped() {
+                        held = Some((k, grip.drag_stopped()));
+                    }
+                }
+                let mut on = !set.hides(r);
+                let tick = theme::checkbox(ui, &mut on, "");
+                if tick.on_hover_text("Show in this legend").changed() {
+                    set.show(r, on);
+                }
+                let kept = doc.legend_words(r).unwrap_or_default();
+                // (While it is typed in, what is typed stays, though it says no more than the
+                // row's name so far.)
+                let id = ui.make_persistent_id("legend-words");
+                let typed = ui.data(|d| d.get_temp::<String>(id));
+                let typed = typed.filter(|t| {
+                    ui.memory(|m| m.has_focus(id)) && kept_words(r, t) == kept_words(r, kept)
+                });
+                let mut typed = typed.unwrap_or_else(|| kept.to_owned());
+                let field = egui::TextEdit::singleline(&mut typed)
+                    .id(id)
+                    .hint_text(r.says.as_str())
+                    .desired_width(ui.available_width());
+                let field = theme::field(ui, field);
+                let about = format!("What legends say of {}", r.says);
+                field.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &about)
+                });
+                if field
+                    .on_hover_text("What it says in every legend")
+                    .changed()
+                {
+                    words = Some((r.keys.clone(), kept_words(r, &typed)));
+                }
+                ui.data_mut(|d| d.insert_temp(id, typed));
+            });
+            places.push(line.response.rect);
+        });
+    }
+    if let Some((from, to)) = dropped_row(ui, held, &places) {
+        set.move_row(&rows, from, to);
+    }
+    if !set.order.is_empty()
+        && ui
+            .button("Usual order")
+            .on_hover_text("Forget the order they were dragged into")
+            .clicked()
+    {
+        set.order.clear();
+    }
+    t.legend = set;
+    words
+}
+
+/// The row `held` by its grip among `rows` (and whether it is let go of now): from where to where
+/// it goes, once it is let go of, though not with Esc. Until then a line shows where that is.
+fn dropped_row(
+    ui: &egui::Ui,
+    held: Option<(usize, bool)>,
+    rows: &[egui::Rect],
+) -> Option<(usize, usize)> {
+    let (from, released) = held?;
+    let at = ui.ctx().pointer_latest_pos()?;
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return None;
+    }
+    let slot = rows.iter().filter(|r| r.center().y < at.y).count();
+    let to = if slot > from { slot - 1 } else { slot };
+    if released {
+        return Some((from, to));
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    let y = match (
+        slot.checked_sub(1).and_then(|k| rows.get(k)),
+        rows.get(slot),
+    ) {
+        (Some(a), Some(b)) => (a.bottom() + b.top()) / 2.0,
+        (None, Some(b)) => b.top() - 1.0,
+        (Some(a), None) => a.bottom() + 1.0,
+        (None, None) => at.y,
+    };
+    if to != from {
+        let accent = theme::accent(ui.visuals().dark_mode);
+        let across = ui.max_rect().x_range();
+        ui.painter()
+            .hline(across, y, egui::Stroke::new(2.0, accent));
+    }
+    None
 }
 
 /// The rows tables picked together share: whether their headings are drawn, and how high
@@ -254,35 +413,8 @@ fn columns(
             rows.push(row.response.rect);
         });
     }
-    // A line shows where the one held would go; let go of (not with Esc), it goes there.
-    let at = ui.ctx().pointer_latest_pos();
-    let dropped = !ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if let Some((from, released)) = held
-        && let Some(at) = at
-        && dropped
-    {
-        let slot = rows.iter().filter(|r| r.center().y < at.y).count();
-        let to = if slot > from { slot - 1 } else { slot };
-        if released {
-            t.move_column(from, to);
-        } else {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            let y = match (
-                slot.checked_sub(1).and_then(|k| rows.get(k)),
-                rows.get(slot),
-            ) {
-                (Some(a), Some(b)) => (a.bottom() + b.top()) / 2.0,
-                (None, Some(b)) => b.top() - 1.0,
-                (Some(a), None) => a.bottom() + 1.0,
-                (None, None) => at.y,
-            };
-            if to != from {
-                let accent = theme::accent(ui.visuals().dark_mode);
-                let across = ui.max_rect().x_range();
-                ui.painter()
-                    .hline(across, y, egui::Stroke::new(2.0, accent));
-            }
-        }
+    if let Some((from, to)) = dropped_row(ui, held, &rows) {
+        t.move_column(from, to);
     }
     if let Some(c) = remove {
         t.remove_column(c);
@@ -376,12 +508,22 @@ impl DriftApp {
         let Some(SheetAnnotation::Table(t)) = s.annotations.get(&id) else {
             return;
         };
-        match sheet_tables::part_at(&SheetFields::at(doc, &s, sheet), t, at) {
+        match sheet_tables::part_at(
+            &SheetFields::at(doc, &s, sheet).with_facts(self.drawing.view.facts.clone()),
+            t,
+            at,
+        ) {
             Some(TablePart::Typed(part)) => {
                 let views = doc.placed_views(&s);
                 self.start_field(sheet, &s, &views, sheet_tables::field_of(id, part));
             }
-            Some(TablePart::Filled(_)) if t.source.is_live() => {
+            Some(TablePart::Legend(r, c))
+                if t.columns.get(c).is_some_and(|c| c.key == "description") =>
+            {
+                let views = doc.placed_views(&s);
+                self.start_field(sheet, &s, &views, SheetField::LegendText(id, r));
+            }
+            Some(TablePart::Filled(_) | TablePart::Legend(..)) if t.source.is_live() => {
                 self.status_next = Some("Filled from the drawing".into());
             }
             _ => {}
@@ -447,7 +589,10 @@ impl DriftApp {
         let Some(s) = doc.sheet(sheet) else {
             return false;
         };
-        let boxes = sheet_tables::boxes(&SheetFields::at(doc, s, sheet), t);
+        let boxes = sheet_tables::boxes(
+            &SheetFields::at(doc, s, sheet).with_facts(self.drawing.view.facts.clone()),
+            t,
+        );
         let ruled = egui::Rect::from_two_pos(
             map.to_screen(boxes.ruled.min),
             map.to_screen(boxes.ruled.max),
@@ -504,10 +649,37 @@ impl DriftApp {
         let at = self.paper_map(rect).to_world(pos);
         let doc = &self.drawing.editor.doc;
         let part = self.picked_table().and_then(|(sheet, _, t)| {
-            let on = SheetFields::at(doc, doc.sheet(sheet)?, sheet);
+            let on = SheetFields::at(doc, doc.sheet(sheet)?, sheet)
+                .with_facts(self.drawing.view.facts.clone());
             sheet_tables::part_at(&on, t, at)
         });
         self.drawing.view.table_part = part;
+    }
+
+    /// Row `row` of legend `id`, by its place among those it shows on `sheet`, the sheet shown.
+    pub(crate) fn legend_row(
+        &self,
+        sheet: SheetId,
+        id: SheetAnnotationId,
+        row: usize,
+    ) -> Option<LegendRow> {
+        let doc = &self.drawing.editor.doc;
+        let s = doc.sheet(sheet)?;
+        let SheetAnnotation::Table(t) = s.annotations.get(&id)? else {
+            return None;
+        };
+        let on = SheetFields::at(doc, s, sheet).with_facts(self.drawing.view.facts.clone());
+        let rows = sheet_tables::legend_rows(&on, t);
+        rows.get(row).map(|r| (*r).clone())
+    }
+
+    /// Have every legend say `typed` for `row`: one undo step for a run of typing in one place,
+    /// `key`.
+    pub(crate) fn say_in_legends(&mut self, keys: &[LegendKey], typed: &str, key: &str) {
+        let doc = &mut self.drawing.editor.doc;
+        doc.begin();
+        doc.set_legend_words(keys, typed);
+        self.commit_typing("Edit legend text", Some(key));
     }
 
     /// The right-click menu's rows and columns for the picked table.
@@ -524,13 +696,25 @@ impl DriftApp {
         let column = match part {
             Some(
                 TablePart::Typed(TableText::Cell(_, c) | TableText::Heading(c))
-                | TablePart::Filled(c),
+                | TablePart::Filled(c)
+                | TablePart::Legend(_, c),
             ) => Some(c),
             _ => None,
         };
         let last = t.columns.len() < 2;
         type Change = Box<dyn FnOnce(&mut PaperTable)>;
         let mut act: Option<(&str, Change)> = None;
+        let hiding = !t.legend.hidden.is_empty();
+        if let Some(TablePart::Legend(r, _)) = part
+            && let Some(row) = self.legend_row(sheet, id, r)
+            && ui.button("Hide row").clicked()
+        {
+            act = Some(("Hide row", Box::new(move |t| t.legend.show(&row, false))));
+        }
+        if hiding && ui.button("Show all rows").clicked() {
+            let change: Change = Box::new(|t| t.legend.hidden.clear());
+            act = Some(("Show all rows", change));
+        }
         if let Some(r) = row {
             if ui.button("Insert row above").clicked() {
                 act = Some(("Insert row", Box::new(move |t| _ = t.insert_row(r))));
@@ -582,15 +766,21 @@ impl DriftApp {
                 "Table",
                 "",
                 "An index of the sheets, a list of their revisions or views, or a schedule of \
-                 openings, blocks, areas or keynotes, kept up to date; or a table you type",
+                 openings, blocks, areas or keynotes, or a legend of what its views draw, kept up \
+                 to date; or a table you type",
             );
         });
         let mut pick = None;
         egui::Popup::menu(&button).show(|ui| {
             ui.set_min_width(150.0);
-            for source in TableSource::DRAWN {
-                if ui.button(source.label()).clicked() {
-                    pick = Some(source);
+            for (k, group) in TableSource::OFFERED.into_iter().enumerate() {
+                if k > 0 {
+                    ui.separator();
+                }
+                for source in group {
+                    if ui.button(source.label()).clicked() {
+                        pick = Some(*source);
+                    }
                 }
             }
         });

@@ -525,6 +525,15 @@ fn a_grouped_lines_end_meets_another_but_stays_its_own_point() {
         panic!("{ends:?}")
     };
     assert_eq!(first_end, second_start);
+    // Again: they meet already, so there is nothing to do and no step for it.
+    let depth = ed.history.undo_depth();
+    assert!(
+        ed.simplify(None, &Options::new(TOL))
+            .unwrap()
+            .plan
+            .is_empty()
+    );
+    assert_eq!(ed.history.undo_depth(), depth);
 }
 
 #[test]
@@ -598,4 +607,29 @@ fn an_arc_made_up_to_a_held_lines_end_leaves_that_end_untouched() {
         }
     }
     assert_eq!(kept, 4);
+}
+
+#[test]
+fn a_third_shape_ending_where_two_were_joined_stays_its_own() {
+    // Three lines drawn apart, an end of each within a hair of one place. The first two
+    // become one shape; where they now meet is a corner of it, not an open end, so the
+    // third stays a shape of its own (as it would, dragged there a line at a time).
+    let mut lines = Vec::new();
+    let mut ed = Editor::default();
+    for (a, b) in [
+        (v(0.0, 0.0), v(10.0, 0.0)),
+        (v(10.0003, 0.0), v(20.0, 5.0)),
+        (v(10.0, 0.0003), v(10.0, 20.0)),
+    ] {
+        ed.doc.begin();
+        let (p, q) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        lines.push(ed.doc.add_line(p, q).unwrap());
+        assert!(ed.commit("Line"));
+    }
+    let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.removed(Pass::Gaps), 2);
+    assert_eq!(points(&ed), 4);
+    let figure = |id: EntityId| ed.doc.figure_of(id);
+    assert_eq!(figure(lines[0]), figure(lines[1]));
+    assert_ne!(figure(lines[0]), figure(lines[2]));
 }

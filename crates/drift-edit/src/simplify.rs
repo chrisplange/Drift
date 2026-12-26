@@ -378,23 +378,52 @@ impl Editor {
         let grouped = |used: &[EntityId]| -> BTreeSet<Option<GroupId>> {
             used.iter().map(|u| groups.get(u).copied()).collect()
         };
+        // Figures that are to be one, each by the one that stands for it: joins are noted
+        // here and made in the drawing together (one walk of it), but every later join
+        // sees them as made.
+        let mut into: HashMap<FigureId, FigureId> = HashMap::new();
+        fn root(into: &HashMap<FigureId, FigureId>, mut f: FigureId) -> FigureId {
+            while let Some(&next) = into.get(&f) {
+                f = next;
+            }
+            f
+        }
+        fn settle(ed: &mut Editor, into: &mut HashMap<FigureId, FigureId>) {
+            if into.is_empty() {
+                return;
+            }
+            let moves: Vec<(EntityId, FigureId)> = ed
+                .doc
+                .iter()
+                .filter_map(|(id, e)| {
+                    let f = e.figure?;
+                    let to = root(into, f);
+                    (to != f).then_some((id, to))
+                })
+                .collect();
+            for (id, to) in moves {
+                ed.doc.set_figure(id, Some(to));
+            }
+            into.clear();
+        }
         // The curves that are the only one of their figure (or of no figure) to end at a
         // point: there, a shape has an open end.
-        let open_ends = |ed: &Self, used: &[EntityId], at: EntityId| -> Vec<EntityId> {
+        let open_ends = |ed: &Self,
+                         into: &HashMap<FigureId, FigureId>,
+                         used: &[EntityId],
+                         at: EntityId|
+         -> Vec<EntityId> {
             let mut by_figure: BTreeMap<Option<FigureId>, Vec<EntityId>> = BTreeMap::new();
             for &u in used {
                 let Some(e) = ed.doc.get(u) else { continue };
+                let figure = e.figure.map(|f| root(into, f));
                 for _ in e.kind.ends().into_iter().flatten().filter(|q| *q == at) {
-                    by_figure.entry(e.figure).or_default().push(u);
+                    by_figure.entry(figure).or_default().push(u);
                 }
             }
             let lone = by_figure.into_values().filter(|curves| curves.len() == 1);
             lone.flatten().collect()
         };
-        // Shapes to make one: where two points became one and each was an open end, as
-        // dragging an end onto another joins two paths (`Document::merge_points` does the
-        // same, a point at a time).
-        let mut joined: Vec<Vec<EntityId>> = Vec::new();
         let mut done = Vec::new();
         for w in welds {
             let mut made = w.clone();
@@ -404,15 +433,22 @@ impl Editor {
                     continue;
                 }
                 let (mine, theirs) = (on(users, p), on(users, w.into));
-                let one = !grouped(&mine).is_disjoint(&grouped(&theirs))
+                // One point only where every curve on this one is in a group (or in none)
+                // that a curve on the other is in too, and the point is no group's itself:
+                // a group's curves end at points of its own.
+                let one = !groups.contains_key(&p)
+                    && grouped(&mine).is_subset(&grouped(&theirs))
                     && !layers(self, &mine, p).is_disjoint(&layers(self, &theirs, w.into));
                 if !one {
-                    if self.doc.set_point(p, w.at).is_ok() {
+                    // (Already there, as a Simplify before this one left it: nothing done.)
+                    let there = self.doc.point(p).is_ok_and(|at| at == w.at);
+                    if !there && self.doc.set_point(p, w.at).is_ok() {
                         made.points.push(p);
                     }
                     continue;
                 }
-                let (a, b) = (open_ends(self, &mine, p), open_ends(self, &theirs, w.into));
+                let a = open_ends(self, &into, &mine, p);
+                let b = open_ends(self, &into, &theirs, w.into);
                 // Each curve on the point is put on the other. All of them or none: if one
                 // can't be (it would shrink to nothing), those already moved go back.
                 let was: Vec<(EntityId, EntityKind)> = mine
@@ -434,8 +470,39 @@ impl Editor {
                     }
                     continue;
                 }
+                // Where each point was an open end of a shape, the shapes are one from now
+                // on, as dragging an end onto another joins two paths (what
+                // `Document::merge_points` does, a point at a time).
                 if !a.is_empty() && !b.is_empty() {
-                    joined.push(a.into_iter().chain(b).collect());
+                    let both: Vec<EntityId> = a.into_iter().chain(b).collect();
+                    let figures: Vec<FigureId> = both
+                        .iter()
+                        .filter_map(|c| self.doc.get(*c).and_then(|e| e.figure))
+                        .collect();
+                    if figures.len() == both.len() {
+                        for pair in figures.windows(2) {
+                            let (x, y) = (root(&into, pair[0]), root(&into, pair[1]));
+                            if x != y {
+                                into.insert(x.max(y), x.min(y));
+                            }
+                        }
+                    } else if !figures.is_empty() {
+                        // A curve in no figure (a file from before figures) takes the
+                        // other's, with the chain it is in as the points are now: the
+                        // drawing does that itself, once the joins so far are in it.
+                        settle(self, &mut into);
+                        let back: Vec<(EntityId, EntityKind)> = was
+                            .iter()
+                            .filter_map(|(u, _)| Some((*u, self.doc.get(*u)?.kind)))
+                            .collect();
+                        for (u, kind) in &was {
+                            let _ = self.doc.set_entity_kind(*u, *kind);
+                        }
+                        self.doc.join_figures(&both);
+                        for (u, kind) in back {
+                            let _ = self.doc.set_entity_kind(u, kind);
+                        }
+                    }
                 }
                 users.remove(&p);
                 users.entry(w.into).or_default().extend(mine);
@@ -446,47 +513,7 @@ impl Editor {
                 done.push(made);
             }
         }
-        // Figures become one through every join, then in one walk of the drawing. (A curve
-        // in no figure takes the other's with its chain: files from before figures only,
-        // so one at a time.)
-        let figure = |ed: &Self, c: &EntityId| ed.doc.get(*c).and_then(|e| e.figure);
-        let mut into: HashMap<FigureId, FigureId> = HashMap::new();
-        let root = |into: &HashMap<FigureId, FigureId>, mut f: FigureId| {
-            while let Some(&next) = into.get(&f) {
-                f = next;
-            }
-            f
-        };
-        let mut unfigured: Vec<Vec<EntityId>> = Vec::new();
-        for curves in joined {
-            let figures: Vec<FigureId> = curves.iter().filter_map(|c| figure(self, c)).collect();
-            for pair in figures.windows(2) {
-                let (a, b) = (root(&into, pair[0]), root(&into, pair[1]));
-                if a != b {
-                    into.insert(a.max(b), a.min(b));
-                }
-            }
-            if !figures.is_empty() && figures.len() < curves.len() {
-                unfigured.push(curves);
-            }
-        }
-        if !into.is_empty() {
-            let moves: Vec<(EntityId, FigureId)> = self
-                .doc
-                .iter()
-                .filter_map(|(id, e)| {
-                    let f = e.figure?;
-                    let to = root(&into, f);
-                    (to != f).then_some((id, to))
-                })
-                .collect();
-            for (id, to) in moves {
-                self.doc.set_figure(id, Some(to));
-            }
-        }
-        for curves in unfigured {
-            self.doc.join_figures(&curves);
-        }
+        settle(self, &mut into);
         done
     }
 }

@@ -159,8 +159,26 @@ impl Document {
         Some((jamb(0)? + jamb(1)?) / 2.0)
     }
 
-    /// The entities walls (and the openings in them) and offsets generated: never solver
-    /// unknowns.
+    /// [`generated_entities`](Self::generated_entities), kept while the drawing's make-up is
+    /// the same: a drag asks on every solve, and with thousands of an array's copies making
+    /// the set took longer than the rest of the frame.
+    pub fn generated(&self) -> std::sync::Arc<std::collections::HashSet<EntityId>> {
+        let make_up = self.make_up();
+        let Ok(mut kept) = self.generated.0.lock() else {
+            return self.generated_entities().into();
+        };
+        match &*kept {
+            Some((of, set)) if *of == make_up => set.clone(),
+            _ => {
+                let set = std::sync::Arc::new(self.generated_entities());
+                *kept = Some((make_up, set.clone()));
+                set
+            }
+        }
+    }
+
+    /// The entities walls (and the openings in them), offsets and arrays generated: never
+    /// solver unknowns.
     pub fn generated_entities(&self) -> std::collections::HashSet<EntityId> {
         self.walls
             .values()

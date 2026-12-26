@@ -5,7 +5,7 @@
 //! constraint solver solves for; [`Constraint`]s relate them.
 
 use crate::shared::Shared;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::TAU;
 
 use glam::DVec2;
@@ -70,8 +70,22 @@ pub use sheets::PortNamers;
 pub use transplant::Transplanted;
 pub use variables::{MeasurementId, Variable, VariableId, Variant, VariantId};
 
+/// What walls, offsets and arrays generated, kept for the make-up it was found in
+/// ([`Document::generated`]).
+#[derive(Debug, Default)]
+struct KeptGenerated(std::sync::Mutex<Option<(u64, std::sync::Arc<HashSet<EntityId>>)>>);
+
+impl Clone for KeptGenerated {
+    fn clone(&self) -> Self {
+        // (A copy of the drawing has the same make-up until it is changed.)
+        let kept = self.0.lock().ok().and_then(|k| k.clone());
+        Self(std::sync::Mutex::new(kept))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Document {
+    generated: KeptGenerated,
     entities: Shared<BTreeMap<EntityId, Entity>>,
     constraints: Shared<BTreeMap<ConstraintId, Constraint>>,
     /// Where dimension labels sit: an offset in world units from the dimension's anchor
@@ -401,6 +415,7 @@ impl PartialEq for Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
+            generated: KeptGenerated::default(),
             entities: BTreeMap::new().into(),
             constraints: BTreeMap::new().into(),
             placements: BTreeMap::new().into(),

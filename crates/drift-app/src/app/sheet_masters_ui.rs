@@ -166,7 +166,7 @@ pub(crate) fn places(text: &str, was: &[f64], imperial: bool) -> Result<Vec<f64>
         if !(0.0..=drift_core::sheet_masters::FARTHEST_GUIDE).contains(&mm) {
             let far = drift_core::sheet_masters::FARTHEST_GUIDE / per;
             let unit = if imperial { "in" } else { "mm" };
-            return Err(format!("A guide goes from 0 to {far:.0} {unit}"));
+            return Err(format!("A guide goes from 0 to {} {unit}", far.floor()));
         }
         let same = was.iter().find(|w| (**w - mm).abs() < 0.005);
         out.push(same.copied().unwrap_or(mm));
@@ -404,6 +404,10 @@ impl DriftApp {
         let mut now = None;
         for (k, name) in [(0, "Add vertical guide"), (1, "Add horizontal guide")] {
             let there = at.zip(master.as_ref());
+            let most = drift_core::sheet_masters::MOST_GUIDES;
+            let full = (master.as_ref()).is_some_and(|(_, m)| m.guides.along(k).len() >= most);
+            let why = if full { "100 guides at most" } else { why };
+            let there = there.filter(|_| !full);
             let item = ui
                 .add_enabled(there.is_some(), egui::Button::new(name))
                 .on_hover_text("A line on every sheet of the master, which views snap to")
@@ -444,11 +448,13 @@ impl DriftApp {
         if let (Some((m, label, said)), Some((id, was))) = (now, master) {
             let time = ui.input(|i| i.time);
             let name = m.name.clone();
+            // (One added is seen, and what is said is of it, not of the switch.)
+            if !std::mem::replace(&mut self.show_sheet_guides, true) {
+                self.view_seen = None;
+            }
             if m.guides.settled() == was.guides {
                 self.set_status("There is a guide there already".into(), false, time);
             } else if self.change_sheet_master(id, m, label, time) {
-                // (One added is seen.)
-                self.show_sheet_guides = true;
                 let on = on_sheets(self.drawing.editor.doc.sheets_on_master(id).len());
                 self.set_status(format!("{said} master {name}{on}"), false, time);
             }
@@ -483,5 +489,8 @@ mod tests {
         );
         assert!(places("6000", &[], false).unwrap_err().contains("5000 mm"));
         assert!(places("-1", &[], false).is_err());
+        let far = places("200", &[], true).unwrap_err();
+        assert_eq!(far, "A guide goes from 0 to 196 in");
+        assert!(places("196", &[], true).is_ok());
     }
 }

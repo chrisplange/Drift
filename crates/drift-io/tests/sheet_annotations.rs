@@ -3445,6 +3445,44 @@ fn a_reorder_by_an_older_build_keeps_each_sheets_group_and_values() {
     assert_eq!(save(&back, &meta), again);
 }
 
+/// The same of the title block masters they follow, which are looked for by it.
+#[test]
+fn a_reorder_by_an_older_build_keeps_each_sheets_master() {
+    let mut doc = sheet_set();
+    let ids: Vec<_> = doc.sheets().map(|(id, _)| id).collect();
+    for (k, block) in [drift_core::TitleBlock::Iso, drift_core::TitleBlock::Ansi]
+        .into_iter()
+        .enumerate()
+    {
+        let mut from = Sheet::new("");
+        from.set_title_block(block);
+        let master = drift_core::SheetMaster::of(format!("Master {k}"), &from);
+        let master = doc.add_sheet_master(master).unwrap();
+        let mut s = doc.sheet(ids[k]).unwrap().clone();
+        s.master = Some(master);
+        doc.set_sheet(ids[k], s);
+    }
+    let saved = save(&doc, &Metadata::default());
+    // All two sheets hold changes places there, but for what 2.0.7 doesn't know.
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let sheets = file["sheets"].as_array_mut().unwrap();
+    sheets.swap(0, 1);
+    let kept = [0, 1].map(|k: usize| (sheets[k]["id"].take(), sheets[k]["set"].take()));
+    for (k, (id, set)) in kept.into_iter().rev().enumerate() {
+        (sheets[k]["id"], sheets[k]["set"]) = (id, set);
+    }
+    let (back, meta, notes) = load_with_notes(&file.to_string()).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    for (id, from) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+        let (now, was) = (back.sheet(id).unwrap(), doc.sheet(from).unwrap());
+        assert_eq!((&now.name, now.master), (&was.name, was.master));
+        assert_eq!(now.title_block, was.title_block);
+    }
+    let again = save(&back, &meta);
+    let (twice, meta) = load(&again).unwrap();
+    assert!(twice == back && save(&twice, &meta) == again);
+}
+
 #[test]
 fn a_sheet_renamed_by_an_older_build_keeps_its_group_and_values() {
     let doc = sheet_set();

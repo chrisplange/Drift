@@ -65,9 +65,11 @@ impl DriftApp {
                     Some((name, on)) => {
                         format!("Load a title block file (.drifttb) into {name}{on}")
                     }
-                    None => "Draw this sheet's title block from a template file (.drifttb). It is \
-                             kept in the drawing, and new sheets start with it."
-                        .to_owned(),
+                    None => format!(
+                        "Draw this sheet's title block from a template file (.drifttb). It is \
+                         kept in the drawing{}.",
+                        self.new_sheets_start()
+                    ),
                 })
                 .clicked();
             save = ui
@@ -98,6 +100,17 @@ impl DriftApp {
         if let (true, Some(t)) = (every, template) {
             sheet.set_template(Some(t.clone()));
             self.template_on_every_sheet(t);
+        }
+    }
+
+    /// What is said of a title block loaded: whether new sheets start with it. Not where they
+    /// follow the last sheet's master.
+    fn new_sheets_start(&self) -> &'static str {
+        let last = self.drawing.editor.doc.sheets().last();
+        if last.is_some_and(|(_, s)| s.master.is_some()) {
+            ""
+        } else {
+            ", and new sheets start with it"
         }
     }
 
@@ -176,7 +189,10 @@ impl DriftApp {
         };
         let mut said = match words {
             Some((master, on)) => format!("{name} is now {master}'s title block{on}"),
-            None => format!("{name} is now this sheet's title block, and new sheets start with it"),
+            None => {
+                let starts = self.new_sheets_start();
+                format!("{name} is now this sheet's title block{starts}")
+            }
         };
         if !unknown.is_empty() {
             let list: Vec<String> = unknown.iter().map(|u| format!("{{{u}}}")).collect();

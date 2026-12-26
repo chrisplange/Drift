@@ -892,7 +892,8 @@ impl DriftApp {
         ui.label(
             egui::RichText::new(
                 "A title block template loaded onto a sheet is kept for new sheets, in any \
-                 drawing.",
+                 drawing. One loaded into a title block master isn't. A new sheet follows the \
+                 last sheet's master, if it has one.",
             )
             .small()
             .weak(),

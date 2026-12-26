@@ -251,6 +251,28 @@ mod tests {
     }
 
     #[test]
+    fn a_master_goes_with_its_sheets_order_and_with_an_option() {
+        let (mut doc, id, sheets) = office();
+        let option = doc.sketch_copy();
+        let mut history = History::default();
+        doc.begin();
+        doc.remove_sheet_master(id);
+        history.push(doc.commit("Delete title block master"));
+        let without = doc.clone();
+        doc.begin();
+        doc.restore_sketch(&option);
+        history.push(doc.commit("Apply option"));
+        assert!(doc.same_sketch(&option));
+        assert_eq!(doc.sheets_on_master(id), sheets[..2]);
+        history.undo(&mut doc);
+        assert!(doc == without);
+        history.redo(&mut doc);
+        // The third sheet to the front: what the ids hold moves along.
+        doc.move_sheet(sheets[2], 0);
+        assert_eq!(doc.sheets_on_master(id), sheets[1..]);
+    }
+
+    #[test]
     fn deleting_a_master_leaves_its_sheets_as_they_look() {
         let (mut doc, id, sheets) = office();
         let was = doc.clone();

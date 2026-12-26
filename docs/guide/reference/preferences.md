@@ -129,6 +129,7 @@ says in the status bar what it just did.
 | **Relations** (**Off**, **Picked only**: the relations of what is picked, on everything each one holds, or **All**) | Alt+R steps through them | Yes |
 | **Curvature combs** (on picked Bézier curves, while 50 or fewer are picked) | | Yes |
 | **View crops** | Shift+Alt+B | Yes |
+| **Sheet guides** (the guide lines of title block masters, on sheets) | | Yes |
 | **Wall centrelines** (every wall's centreline, not only a picked or hovered wall's; command palette) | | Yes |
 | **Free directions** (Parameters) | | No: hidden again at each start |
 | **Option ghosts** (each option's eye, Parameters) | | No: hidden again at each start |

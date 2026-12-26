@@ -304,6 +304,10 @@ fn a_guide_added_from_the_paper_menu_snaps_a_dragged_view() {
     };
     let id = master(&mut h, TitleBlock::None, &[], &ids[..1]);
     let steps = depth(&h);
+    // (Hidden, they show once one is added; and that is what is said.)
+    h.state_mut().show_sheet_guides = false;
+    h.run();
+    h.run();
     let at = on_paper(&h, V(330.2, 40.0));
     secondary_click(&mut h, at);
     assert!(h.query_by_label("Remove guide").is_none());
@@ -316,6 +320,7 @@ fn a_guide_added_from_the_paper_menu_snaps_a_dragged_view() {
     };
     assert_eq!(guides(&h).x, [330.0]);
     assert_eq!(depth(&h), steps + 1);
+    assert!(h.state().show_sheet_guides);
     let said = h.state().status.as_ref().map(|s| s.text.clone());
     assert_eq!(
         said.as_deref(),

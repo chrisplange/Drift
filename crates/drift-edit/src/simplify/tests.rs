@@ -327,3 +327,25 @@ fn the_tolerance_follows_the_size_of_what_is_simplified() {
     assert_eq!(t, tolerance::IMPORT_JOIN_CAD_MM);
     assert_eq!(Editor::simplify_tolerance(&[]), tolerance::SAME);
 }
+
+#[test]
+fn the_summary_counts_each_fault_and_says_how_far_things_moved() {
+    let mut ed = drawn(|doc| {
+        line(doc, v(0.0, 0.0), v(30.0, 0.0));
+        line(doc, v(30.0, 0.0), v(70.0, 0.0));
+        let (a, b) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(30.0, 0.0)));
+        doc.add_line(a, b).unwrap();
+        segmented_circle(doc, v(30.0, 30.0), 10.0, 64);
+    });
+    let plan = ed.simplify(None, &Options::new(TOL)).unwrap();
+    let text = summary(&plan, |mm| format!("{mm:.3} mm"));
+    assert_eq!(
+        text,
+        "Simplified: 1 curve drawn twice removed, 1 piece joined, 1 arc made from 64 \
+         segments. Arcs stand up to 0.012 mm off the segments they replace."
+    );
+    assert_eq!(
+        summary(&Plan::default(), |_| String::new()),
+        "Nothing to simplify"
+    );
+}

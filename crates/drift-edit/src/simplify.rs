@@ -284,5 +284,56 @@ impl Editor {
     }
 }
 
+/// What a plan did, in a line: each kind of fault with its count, then how far anything
+/// moved (lengths written by `length`).
+pub fn summary(plan: &Plan, length: impl Fn(f64) -> String) -> String {
+    use drift_geom::simplify::Pass;
+    let count = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    };
+    let arcs = plan.made(Pass::Arcs);
+    let parts: Vec<String> = [
+        count(
+            plan.removed(Pass::Degenerate),
+            "curve with no length removed",
+            "curves with no length removed",
+        ),
+        count(
+            plan.removed(Pass::Duplicates),
+            "curve drawn twice removed",
+            "curves drawn twice removed",
+        ),
+        count(
+            plan.removed(Pass::Overlaps),
+            "overlapping curve merged",
+            "overlapping curves merged",
+        ),
+        count(plan.removed(Pass::Join), "piece joined", "pieces joined"),
+        count(arcs, "arc", "arcs")
+            .map(|a| format!("{a} made from {} segments", plan.removed(Pass::Arcs) + arcs)),
+        count(plan.removed(Pass::Gaps), "end joined", "ends joined"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        return "Nothing to simplify".into();
+    }
+    let mut text = format!("Simplified: {}.", parts.join(", "));
+    // (Less than rounding is nothing.)
+    if plan.moved() > tolerance::SAME {
+        text += &format!(" Nothing moved more than {}.", length(plan.moved()));
+    }
+    if plan.sag() > tolerance::SAME {
+        text += &format!(
+            " Arcs stand up to {} off the segments they replace.",
+            length(plan.sag())
+        );
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests;

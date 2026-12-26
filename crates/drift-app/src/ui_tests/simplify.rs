@@ -1,0 +1,76 @@
+//! Simplify: the picked curves or the whole drawing, with a line saying what was done.
+
+use std::f64::consts::TAU;
+
+use drift_core::{DVec2, EntityId};
+
+use super::*;
+use crate::commands::Command;
+
+fn run(h: &mut Harness<'_, DriftApp>, command: Command) {
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, command);
+    h.run();
+}
+
+fn status(h: &Harness<'_, DriftApp>) -> String {
+    let status = h.state().status.as_ref();
+    status.map(|s| s.text.clone()).unwrap_or_default()
+}
+
+fn curves(h: &Harness<'_, DriftApp>) -> usize {
+    let doc = &h.state().drawing.editor.doc;
+    doc.iter().filter(|(_, e)| !e.kind.is_point()).count()
+}
+
+/// Two circles of radius 10 drawn as 32 lines each, at x = 0 and x = 50: the first's lines.
+fn two_segmented_circles(h: &mut Harness<'_, DriftApp>) -> Vec<EntityId> {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let mut first = Vec::new();
+    for x in [0.0, 50.0] {
+        let points: Vec<EntityId> = (0..32)
+            .map(|k| {
+                let at = DVec2::new(x, 0.0) + DVec2::from_angle(TAU * k as f64 / 32.0) * 10.0;
+                ed.doc.add_point(at)
+            })
+            .collect();
+        for k in 0..32 {
+            let line = ed.doc.add_line(points[k], points[(k + 1) % 32]).unwrap();
+            if x == 0.0 {
+                first.push(line);
+            }
+        }
+    }
+    assert!(ed.commit_import("Import"));
+    first
+}
+
+#[test]
+fn simplify_cleans_what_is_picked_then_everything_and_undoes_in_one_step() {
+    let Some(mut h) = harness() else { return };
+    let first = two_segmented_circles(&mut h);
+    assert_eq!(curves(&h), 64);
+    // Picked: only that circle.
+    h.state_mut().drawing.editor.selection = first.into_iter().collect();
+    run(&mut h, Command::Simplify);
+    assert_eq!(curves(&h), 1 + 32);
+    assert!(
+        status(&h).starts_with("Simplified: 1 arc made from 32 segments."),
+        "{}",
+        status(&h)
+    );
+    // Nothing picked: the rest of the drawing.
+    h.state_mut().drawing.editor.selection.clear();
+    run(&mut h, Command::Simplify);
+    assert_eq!(curves(&h), 2);
+    // Nothing left to do, and no undo step for saying so.
+    let depth = h.state().drawing.editor.history.undo_depth();
+    run(&mut h, Command::Simplify);
+    assert_eq!(status(&h), "Nothing to simplify");
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth);
+    run(&mut h, Command::Undo);
+    assert_eq!(curves(&h), 1 + 32);
+    run(&mut h, Command::Undo);
+    assert_eq!(curves(&h), 64);
+}

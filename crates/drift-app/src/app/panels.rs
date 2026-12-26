@@ -1358,6 +1358,41 @@ impl DriftApp {
         );
     }
 
+    /// Simplify (#918) the picked curves, or everything if no curve is picked, and say what
+    /// was done.
+    pub(crate) fn simplify(&mut self, now: f64) {
+        use drift_edit::simplify::summary;
+        self.abort_operation();
+        let ed = &mut self.drawing.editor;
+        let picked: std::collections::BTreeSet<_> = ed
+            .selection
+            .iter()
+            .copied()
+            .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
+            .collect();
+        let only = (!picked.is_empty()).then_some(&picked);
+        let curves = ed.simplify_curves(only);
+        let options = drift_geom::simplify::Options::new(
+            drift_edit::editor::Editor::simplify_tolerance(&curves),
+        );
+        match ed.simplify(only, &options) {
+            Ok(plan) if plan.is_empty() => {
+                let what = if only.is_some() {
+                    "Nothing to simplify in what is picked"
+                } else {
+                    "Nothing to simplify"
+                };
+                self.set_status(what.into(), false, now);
+            }
+            Ok(plan) => {
+                let units = self.drawing.editor.doc.units();
+                let text = summary(&plan, |mm| units.format_length(mm));
+                self.set_status(text, false, now);
+            }
+            Err(why) => self.set_status(why, true, now),
+        }
+    }
+
     /// Pick the relations that conflict (#305): their geometry is selected and their rows in
     /// the Relations list show picked, so the one to delete or change is in front of you.
     pub(crate) fn select_conflicts(&mut self, now: f64) {

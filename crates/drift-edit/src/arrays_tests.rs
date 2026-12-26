@@ -87,7 +87,7 @@ pub(crate) fn one_step(ed: &mut Editor, edit: impl FnOnce(&mut Editor)) {
     assert!(ed.doc == after, "redone");
 }
 
-fn set_layout(ed: &mut Editor, id: ArrayId, layout: ArrayLayout) {
+pub(crate) fn set_layout(ed: &mut Editor, id: ArrayId, layout: ArrayLayout) {
     assert!(ed.edit_array(id, "Array", |a| a.layout = layout).unwrap());
 }
 

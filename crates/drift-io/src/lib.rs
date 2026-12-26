@@ -223,7 +223,7 @@ pub const EXTENSION: &str = "drift";
 /// a table); 54.11 what legends say (`legend_words`), and how each is arranged (`legend` in a
 /// table); 54.12 how far a view is turned on a sheet (`turn` in a sheet's `viewports`);
 /// 54.13 title block masters (`sheet_masters`) and the one a sheet follows (`master` in its `set`);
-/// 54.14 an array's second direction (`across`).
+/// 54.14 an array's second direction (`across`); 54.15 its rows' dimensions (`dims`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1949,7 +1949,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .collect(),
         property_dims: doc
             .property_dims()
-            .map(|(id, d)| walls::property_dim_record(id, d))
+            .filter_map(|(id, d)| walls::property_dim_record(id, d))
             .collect(),
         openings: doc
             .openings()

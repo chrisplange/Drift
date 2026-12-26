@@ -507,6 +507,10 @@ square at the last's (drag it for the length), or a cross at a circular array's 
 has the same two for its second direction, at the first copy of the second and last rows. Dragging
 one of the first direction's round turns the whole grid.
 
+Tick **Dimension the spacing** in the **Inspector** to show it on the drawing, beside the row.
+Double-click the dimension to type another value or an expression, and drag it where you want it.
+For a row set by its length it shows the length, and a grid has one for each direction.
+
 To move, turn or scale the whole array, pick the original with the copies. Moving the original
 alone moves a row with it, but a circular array keeps its center. Copies can't be edited or
 related on their own: click **Detach** to make them all ordinary geometry.

@@ -67,6 +67,19 @@ fn extent(shapes: &[Shape], along: DVec2) -> f64 {
     (hi - lo).max(0.0)
 }
 
+/// How far `shapes` go from `from` against the unit direction `way`, and along it.
+pub fn reach(shapes: impl Iterator<Item = Shape>, from: DVec2, way: DVec2) -> (f64, f64) {
+    let turned = Placement::from_axes(DVec2::ZERO, DVec2::new(way.x, -way.y), false);
+    let at = turned.apply(from).x;
+    let (mut back, mut on) = (0.0_f64, 0.0_f64);
+    for s in shapes {
+        let b = turned.shape(&s).bounds();
+        back = back.max(at - b.min.x);
+        on = on.max(b.max.x - at);
+    }
+    (back, on)
+}
+
 /// The array's layout worked out for its source as it is now, or why it can't be made.
 pub fn steps(doc: &Document, a: &Array) -> Result<Steps, String> {
     a.layout

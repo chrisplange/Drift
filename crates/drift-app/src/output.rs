@@ -1384,6 +1384,19 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
                 gaps.insert(dims.len(), [gap.from, gap.to]);
             }
             layout
+        } else if let Some(gap) = drift_edit::array_dims::row_dimension(doc, q) {
+            let source = (q.target.array())
+                .and_then(|a| doc.array(a))
+                .map(|a| a.source.clone())
+                .unwrap_or_default();
+            if s.leaves_out(doc, &source) {
+                continue;
+            }
+            let layout = annotations::layout_gap(painter, doc, &gap, &space);
+            if layout.is_some() {
+                gaps.insert(dims.len(), [gap.from, gap.to]);
+            }
+            layout
         } else {
             None
         };

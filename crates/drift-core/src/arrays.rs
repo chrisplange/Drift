@@ -331,6 +331,11 @@ impl ArrayLayout {
             .collect()
     }
 
+    /// Whether it has a row in its first direction (a ring has none), or its second.
+    pub fn has_row(&self, second: bool) -> bool {
+        matches!(self, ArrayLayout::Linear { across, .. } if !second || across.is_some())
+    }
+
     /// Whether a spacing is a clear gap, so that it goes by the size of the source.
     pub fn sized_by_source(&self) -> bool {
         match self {

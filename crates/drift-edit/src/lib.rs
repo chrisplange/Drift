@@ -18,6 +18,9 @@ mod areas_props;
 pub mod array_copies;
 #[cfg(test)]
 mod array_copies_tests;
+pub mod array_dims;
+#[cfg(test)]
+mod array_dims_tests;
 #[cfg(test)]
 mod array_grid_tests;
 pub mod arrays;

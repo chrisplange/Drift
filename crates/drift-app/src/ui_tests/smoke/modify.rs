@@ -856,3 +856,153 @@ fn smoke_a_second_direction_starts_as_the_row_is() {
         status(&h)
     );
 }
+
+/// #874: a row's spacing shown as a dimension from the Inspector: a double-click on it types
+/// a new one, and a drag moves it; one step each.
+#[test]
+fn smoke_an_arrays_spacing_is_a_dimension() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-30.0, -40.0), DVec2::new(150.0, 70.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let id = {
+        let ed = &mut h.state_mut().drawing.editor;
+        let by = |count: f64, spacing: f64| drift_core::Sizing::Spacing {
+            count: count.into(),
+            spacing: spacing.into(),
+        };
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: by(4.0, 30.0),
+            clear: false,
+            across: Some(drift_core::Across {
+                angle: 90.0.into(),
+                sizing: by(2.0, 25.0),
+                clear: false,
+            }),
+        };
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        ed.make_array(draft).unwrap()
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    h.get_by_label("Dimension the spacing").click();
+    h.run();
+    h.get_by_label("Dimension the rows' spacing").click();
+    h.run();
+    h.run();
+    save_png("drift_ui_array_dimensions.png", &mut h);
+    let label = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        let q = h.state().drawing.editor.array_dimension(id, false).unwrap();
+        let d = doc.property_dim(q).unwrap();
+        drift_edit::array_dims::row_dimension(doc, d).unwrap().label
+    };
+    let depth = h.state().drawing.editor.history.undo_depth();
+    let at = screen(&h, label(&h));
+    double_click(&mut h, at);
+    h.run();
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    type_text(&mut h, "35");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    let across = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        ed.array_steps(ed.doc.array(id).unwrap()).unwrap()
+    };
+    let step = drift_core::Step::Move(DVec2::new(35.0, 0.0));
+    assert_eq!(across(&h).step, step, "{}", status(&h));
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    let was = label(&h);
+    let (from, to) = (screen(&h, was), screen(&h, was + DVec2::new(4.0, -12.0)));
+    drag_steps(&mut h, from, to, 6, None);
+    h.run();
+    let moved = label(&h) - was;
+    assert!(moved.distance(DVec2::new(4.0, -12.0)) < 1.0, "{moved}");
+    assert_eq!(across(&h).step, step);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 2);
+}
+
+/// The dimensions of a wall's thickness, an offset's distance and an array's spacing are
+/// drawn on the canvas, not only there to double-click.
+#[test]
+fn smoke_the_dimensions_of_properties_are_painted() {
+    for kind in ["wall", "offset", "array"] {
+        let Some(mut h) = harness() else { return };
+        h.state_mut().grid_snap = false;
+        view(&mut h, DVec2::new(-30.0, -40.0), DVec2::new(150.0, 70.0));
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let a = ed.doc.add_point(DVec2::ZERO);
+        let b = ed.doc.add_point(DVec2::new(100.0, 0.0));
+        let line = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Setup");
+        match kind {
+            "wall" => {
+                ed.doc.begin();
+                let path = drift_core::Path {
+                    curves: vec![line],
+                    closed: false,
+                };
+                let centre = ed.doc.add_path(path).unwrap();
+                let layer = ed.doc.get(line).unwrap().layer;
+                let wall = drift_core::Wall::new(centre, 25.0, layer);
+                let w = ed.doc.add_wall(wall).unwrap();
+                ed.commit("Wall");
+                assert!(ed.show_wall_thickness(w));
+            }
+            "offset" => {
+                ed.doc.begin();
+                let offset =
+                    drift_core::Offset::new(vec![line], drift_core::offsets::Side::Left, 25.0);
+                let x = ed.doc.add_offset(offset).unwrap();
+                ed.commit("Offset");
+                assert!(ed.show_offset_distance(x));
+            }
+            _ => {
+                let layout = drift_core::ArrayLayout::Linear {
+                    direction: 90.0.into(),
+                    sizing: drift_core::Sizing::Spacing {
+                        count: 2.0.into(),
+                        spacing: 25.0.into(),
+                    },
+                    clear: false,
+                    across: None,
+                };
+                let draft = ed.array_draft(&[line], &[], layout, Default::default());
+                let id = ed.make_array(draft).unwrap();
+                assert!(ed.show_array_dimension(id, false, true));
+            }
+        }
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selection.clear();
+        ed.out.notice = None;
+        h.run();
+        h.run();
+        let doc = &h.state().drawing.editor.doc;
+        let (_, d) = doc.property_dims().next().unwrap();
+        let at = drift_edit::walls::thickness_dimension(doc, d)
+            .and_then(|(c, at)| Some(drift_edit::labels::dimension_anchor(doc, &c)? + at))
+            .or_else(|| drift_edit::offsets::distance_dimension(doc, d).map(|g| g.label))
+            .or_else(|| drift_edit::array_dims::row_dimension(doc, d).map(|g| g.label))
+            .unwrap();
+        let at = screen(&h, at);
+        let mut shot = |on: bool| {
+            h.state_mut().show_dimensions = on;
+            h.run();
+            h.run();
+            h.render().expect("a picture")
+        };
+        let (with, without) = (shot(true), shot(false));
+        let changed = (-20..=20)
+            .flat_map(|x| (-12..=12).map(move |y| (x, y)))
+            .filter(|(x, y)| {
+                let (x, y) = ((at.x as i32 + x) as u32, (at.y as i32 + y) as u32);
+                with.get_pixel(x, y) != without.get_pixel(x, y)
+            })
+            .count();
+        assert!(changed > 30, "{kind}: {changed} pixels at {at:?}");
+    }
+}

@@ -407,6 +407,8 @@ struct Drawing {
     /// A dimension being dragged by its label or (`true`) its dimension line, and the grab
     /// offset from the label or the line's place (world units).
     label_drag: Option<(ConstraintId, DVec2, bool)>,
+    /// An array row's dimension being dragged, and where on it the pointer took it.
+    array_dim_drag: Option<(drift_core::PropertyDimId, DVec2)>,
     /// Dimensions moved with the one dragged by its line (#782): it first, then the others
     /// picked with it, each with its label offset (world mm) when the drag began.
     row_drag: Vec<(ConstraintId, DVec2)>,

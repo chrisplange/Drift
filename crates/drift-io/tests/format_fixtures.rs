@@ -1105,7 +1105,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         assert_eq!(
             doc.property_dims().count(),
-            usize::from(has_walls) + usize::from(has_offsets),
+            usize::from(has_walls)
+                + usize::from(has_offsets)
+                + 2 * usize::from((version, addition) >= (54, 15)),
             "{}",
             at("property dimensions")
         );
@@ -1203,6 +1205,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             false => vec![],
         };
         assert_eq!(made, want, "{}", at("arrays"));
+        // (From 54.15 its rows' dimensions.)
+        let of_rows: Vec<_> = (doc.property_dims())
+            .filter(|(_, d)| d.target.array().is_some())
+            .map(|(_, d)| *d)
+            .collect();
+        let want = match doc.arrays().next() {
+            Some((id, _)) if (version, addition) >= (54, 15) => row_dimensions(id).to_vec(),
+            _ => vec![],
+        };
+        assert_eq!(of_rows, want, "{}", at("the rows' dimensions"));
         let again = drift_geom::arrays::regenerate(&mut doc.clone());
         assert_eq!(again, Default::default(), "{}", at("arrays made again"));
         if version >= 39 {
@@ -2370,6 +2382,16 @@ fn fixture_drawing() -> Document {
     doc
 }
 
+/// The dimensions of the first array's two rows (54.15).
+fn row_dimensions(array: drift_core::ArrayId) -> [drift_core::PropertyDim; 2] {
+    [(false, -60.0), (true, 75.5)].map(|(across, out)| drift_core::PropertyDim {
+        target: drift_core::PropertyRef::ArrayRow { array, across },
+        seg: 0,
+        along: 0.4,
+        out,
+    })
+}
+
 /// A second direction for the first array (54.14): two rows over a length, at an angle from
 /// an expression, a place of the second left empty.
 fn add_grid(doc: &mut Document) {
@@ -2389,6 +2411,9 @@ fn add_grid(doc: &mut Document) {
     }
     a.skip.insert(drift_core::arrays::place_at(1, 1));
     doc.set_array(id, a).unwrap();
+    for dim in row_dimensions(id) {
+        doc.add_property_dim(dim).unwrap();
+    }
     drift_geom::arrays::regenerate(doc);
 }
 

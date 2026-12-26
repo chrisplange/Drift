@@ -53,8 +53,26 @@ impl Document {
         }
         self.check_array(&a)?;
         self.touch_key(Key::Array(id));
+        let rows = [false, true].map(|across| a.layout.has_row(across));
         self.arrays.insert(id, a);
+        // (The dimension of a direction it has no more goes.)
+        self.drop_array_dims(id, |across| !rows[usize::from(across)]);
         Ok(())
+    }
+
+    /// Remove the dimensions of array `id`'s rows that `which` says, by whether they are of
+    /// its second direction.
+    fn drop_array_dims(&mut self, id: ArrayId, which: impl Fn(bool) -> bool) {
+        let gone: Vec<crate::PropertyDimId> = (self.property_dims.iter())
+            .filter(|(_, d)| {
+                matches!(d.target, crate::PropertyRef::ArrayRow { array, across }
+                    if array == id && which(across))
+            })
+            .map(|(q, _)| *q)
+            .collect();
+        for q in gone {
+            self.remove_property_dim(q);
+        }
     }
 
     /// Remove an array's record. What it made stays, as plain geometry (Detach), unless the
@@ -63,6 +81,7 @@ impl Document {
         if self.arrays.contains_key(&id) {
             self.touch_key(Key::Array(id));
             self.arrays.remove(&id);
+            self.drop_array_dims(id, |_| true);
         }
     }
 

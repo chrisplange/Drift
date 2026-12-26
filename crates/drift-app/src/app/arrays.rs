@@ -789,6 +789,29 @@ impl DriftApp {
         true
     }
 
+    /// Whether what each of array `id`'s rows is sized by shows as a dimension.
+    fn dimension_rows(&mut self, ui: &mut egui::Ui, id: ArrayId) {
+        let ed = &mut self.drawing.editor;
+        for across in [false, true] {
+            if !(ed.doc.array(id)).is_some_and(|a| a.layout.has_row(across)) {
+                continue;
+            }
+            let what = match (across, ed.array_row_is_length(id, across)) {
+                (false, false) => "Dimension the spacing",
+                (false, true) => "Dimension the length",
+                (true, false) => "Dimension the rows' spacing",
+                (true, true) => "Dimension the rows' length",
+            };
+            let mut shown = ed.array_dimension(id, across).is_some();
+            if theme::checkbox(ui, &mut shown, what)
+                .on_hover_text("On the drawing: double-click it to change it, drag it to move it")
+                .changed()
+            {
+                ed.show_array_dimension(id, across, shown);
+            }
+        }
+    }
+
     /// The places of array `id` left empty, and Put back.
     fn empty_places_row(&mut self, ui: &mut egui::Ui, id: ArrayId) {
         let ed = &mut self.drawing.editor;
@@ -857,6 +880,7 @@ impl DriftApp {
             };
             self.arrays.editing.insert(id, typing);
         }
+        self.dimension_rows(ui, id);
         self.empty_places_row(ui, id);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
     Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, DVec2, Document, FillId,
-    InstanceId, PathId, Sizing,
+    InstanceId, PathId, PropertyDim, PropertyDimId, PropertyRef, Sizing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,9 @@ pub(crate) struct ArrayRecord {
     base_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<[f64; 2]>,
+    /// The dimensions of its rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dims: Vec<RowDimRecord>,
     /// Places left empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     skip: BTreeSet<u32>,
@@ -86,6 +89,17 @@ struct AcrossRecord {
     length: Option<AmountRecord>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     clear: bool,
+}
+
+/// A dimension that shows what a row is sized by (54.15).
+#[derive(Debug, Serialize, Deserialize)]
+struct RowDimRecord {
+    id: String,
+    /// Of the second direction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    across: bool,
+    along: f64,
+    out: f64,
 }
 
 /// How an error names an array and what it made.
@@ -153,6 +167,17 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
         angle: None,
         base_point: None,
         base: None,
+        dims: (doc.property_dims())
+            .filter_map(|(q, d)| match d.target {
+                PropertyRef::ArrayRow { array, across } if array == id => Some(RowDimRecord {
+                    id: q.to_string(),
+                    across,
+                    along: d.along,
+                    out: d.out,
+                }),
+                _ => None,
+            })
+            .collect(),
         skip: a.skip.clone(),
         curves: keyed(&a.made.curves, |c| doc.contains(*c)),
         points: keyed(&a.made.points, |p| doc.contains(*p)),
@@ -383,7 +408,32 @@ pub(crate) fn insert_all(
             skip: r.skip,
             made,
         };
+        let rows = [false, true].map(|across| array.layout.has_row(across));
         doc.insert_array(id, array).map_err(LoadError::Document)?;
+        for d in &r.dims {
+            let q = PropertyDimId(parse_prefixed(&d.id, 'q')?);
+            if doc.property_dim(q).is_some() {
+                return Err(LoadError::DuplicateId(d.id.clone()));
+            }
+            if !(d.along.is_finite() && d.out.is_finite()) {
+                return Err(LoadError::NonFinite(d.id.clone()));
+            }
+            // (One of a direction the array hasn't got.)
+            if !rows[usize::from(d.across)] {
+                continue;
+            }
+            let dim = PropertyDim {
+                target: PropertyRef::ArrayRow {
+                    array: id,
+                    across: d.across,
+                },
+                seg: 0,
+                along: d.along,
+                out: d.out,
+            };
+            doc.insert_property_dim(q, dim)
+                .map_err(LoadError::Document)?;
+        }
     }
     Ok(notes)
 }

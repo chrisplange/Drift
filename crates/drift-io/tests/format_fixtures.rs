@@ -2903,7 +2903,15 @@ fn a_template_an_older_build_replaced_is_let_go() {
     let sheet = doc.sheets().next().unwrap().1;
     assert_eq!(sheet.title_block, drift_core::TitleBlock::Iso);
     assert!(sheet.template.is_none());
-    assert!(!save(&doc, &fixture_meta()).contains("Fixture block"));
+    // (And the master it followed, which has that block still.)
+    assert_eq!(sheet.master, None);
+    let again: serde_json::Value = serde_json::from_str(&save(&doc, &fixture_meta())).unwrap();
+    assert!(!again["sheets"].to_string().contains("Fixture block"));
+    let masters = doc.sheet_masters().values();
+    let blocks: Vec<_> = masters
+        .map(|m| m.template.as_ref().unwrap().name.as_str())
+        .collect();
+    assert_eq!(blocks, ["Fixture block"]);
 }
 
 /// A counter top 600 by 400 filled with paper, and a stool's round seat under it, filled

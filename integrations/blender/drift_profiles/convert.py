@@ -41,6 +41,8 @@ def load(text):
         data = json.loads(text)
     except json.JSONDecodeError as e:
         raise ProfileError("not a Drift profiles or link file: {}".format(e)) from None
+    except RecursionError:
+        raise ProfileError("not a Drift profiles or link file") from None
     if not isinstance(data, dict) or data.get("format") not in (FORMAT, LINK_FORMAT):
         raise ProfileError("not a Drift profiles or link file")
     return data
@@ -59,13 +61,37 @@ def check(data, newest):
         raise ProfileError("unknown units {!r}".format(data.get("units")))
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def place_ok(value):
+    return isinstance(value, list) and len(value) == 2 and all(number(v) for v in value)
+
+
 def check_loops(loops, what):
     if not isinstance(loops, list):
         raise ProfileError("{} has no loops".format(what))
     for loop in loops:
         knots = loop.get("knots") if isinstance(loop, dict) else None
-        if not isinstance(knots, list) or not knots:
+        if not isinstance(knots, list) or not knots or not isinstance(loop.get("closed"), bool):
             raise ProfileError("{} has a loop with no knots".format(what))
+        for k in knots:
+            if not isinstance(k, dict) or not all(
+                place_ok(k.get(key)) for key in ("co", "left", "right")
+            ):
+                raise ProfileError("{} has a knot that isn't one".format(what))
+
+
+def check_records(records, what, **keys):
+    """A list of records, each with these keys, of these types."""
+    if not isinstance(records, list):
+        raise ProfileError("no list of {}".format(what))
+    for record in records:
+        for key, kind in keys.items():
+            value = record.get(key) if isinstance(record, dict) else None
+            if not isinstance(value, kind) or (kind is not bool and isinstance(value, bool)):
+                raise ProfileError("one of the {} has no {}".format(what, key))
 
 
 def parse(text):
@@ -74,15 +100,13 @@ def parse(text):
     if data["format"] != FORMAT:
         raise ProfileError("not a Drift profiles file")
     check(data, VERSION)
-    profiles = data.get("profiles")
-    if not isinstance(profiles, list):
-        raise ProfileError("the file has no profiles")
-    for p in profiles:
-        if not isinstance(p.get("id"), str) or not isinstance(p.get("loops"), list):
-            raise ProfileError("a profile without an id or loops")
+    check_records(data.get("profiles"), "profiles", id=str, name=str, loops=list)
+    for p in data["profiles"]:
         check_loops(p["loops"], "profile {}".format(p["id"]))
-        for t in p.get("types", []):
-            check_loops(t.get("loops"), "a type of profile {}".format(p["id"]))
+        if "types" in p:
+            check_records(p["types"], "types", id=str, name=str, loops=list)
+            for t in p["types"]:
+                check_loops(t["loops"], "a type of profile {}".format(p["id"]))
     return data
 
 
@@ -92,38 +116,62 @@ def parse_link(text):
     if data["format"] != LINK_FORMAT:
         raise ProfileError("not a Drift link file")
     check(data, LINK_VERSION)
-    for key in ("layers", "curves", "blocks", "copies", "walls"):
-        if not isinstance(data.get(key), list):
-            raise ProfileError("the file has no {}".format(key))
+    real = (int, float)
+    check_records(data.get("layers"), "layers", id=str, name=str, visible=bool)
+    check_records(data.get("curves"), "curves", layer=str, loops=list)
     for c in data["curves"]:
-        check_loops(c.get("loops"), "layer {}".format(c.get("layer")))
+        check_loops(c["loops"], "layer {}".format(c["layer"]))
+    check_records(data.get("blocks"), "blocks", id=str, name=str, sets=list)
     for b in data["blocks"]:
-        for s in b.get("sets", []):
-            check_loops(s.get("loops"), "block {}".format(b.get("id")))
+        check_records(b["sets"], "sets of a block", id=str, loops=list)
+        for s in b["sets"]:
+            check_loops(s["loops"], "block {}".format(b["id"]))
+    check_records(
+        data.get("copies"),
+        "copies",
+        **{"id": str, "block": str, "set": str, "layer": str},
+        at=list,
+        angle=real,
+        scale=real,
+        mirror=bool,
+    )
+    if not all(place_ok(c["at"]) for c in data["copies"]):
+        raise ProfileError("a copy that isn't anywhere")
+    check_records(data.get("walls"), "walls", walls=list, layer=str, regions=list, openings=list)
     for w in data["walls"]:
-        for region in w.get("regions", []):
-            check_loops([region.get("outer")] + region.get("holes", []), "a wall")
-        for o in w.get("openings", []):
-            check_loops(o.get("sides"), "opening {}".format(o.get("id")))
+        check_records(w["regions"], "outlines of a wall", outer=dict, holes=list)
+        for region in w["regions"]:
+            check_loops([region["outer"]] + region["holes"], "a wall")
+        check_records(w["openings"], "openings", id=str, kind=str, sides=list)
+        for o in w["openings"]:
+            check_loops(o["sides"], "opening {}".format(o["id"]))
+            if len(o["sides"]) != 2 or not number(o.get("height", 0.0)):
+                raise ProfileError("opening {} isn't as it should be".format(o["id"]))
     return data
+
+
+def text_of(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ProfileError("not a Drift profiles or link file") from None
 
 
 def read(path):
     """Read and check the profiles file at ``path``."""
-    with open(path, "r", encoding="utf-8") as f:
-        return parse(f.read())
+    return parse(text_of(path))
 
 
 def read_link(path):
     """Read and check the link file at ``path``."""
-    with open(path, "r", encoding="utf-8") as f:
-        return parse_link(f.read())
+    return parse_link(text_of(path))
 
 
 def is_link(path):
     """Whether the file at ``path`` is a link file (else it is a profiles file)."""
-    with open(path, "r", encoding="utf-8") as f:
-        return load(f.read())["format"] == LINK_FORMAT
+    return load(text_of(path))["format"] == LINK_FORMAT
 
 
 def find(data, profile_id):

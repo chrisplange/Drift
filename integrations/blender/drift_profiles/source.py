@@ -17,7 +17,8 @@ RELATIVE = "drift_source_relative"
 MTIME = "drift_mtime"
 # Set while what the object shows is no longer in the file (deleted or unmarked in Drift).
 MISSING = "drift_missing"
-# What the object was last made from, to leave it alone when only others have changed.
+# On a curve or a mesh: what it was last made from, to leave it alone when only others have
+# changed. (On the data, not its object: Blender's undo can put one back without the other.)
 SHAPE = "drift_shape"
 
 GONE = "gone"
@@ -75,9 +76,25 @@ def changed(objects):
     return out
 
 
+def local(ids):
+    """Those that are this .blend's own: what is linked from another can't be changed here."""
+    return [x for x in ids if x.library is None]
+
+
+def scene_of(obj, scene):
+    """The scene an object is in: ``scene``, if it is in that or in none."""
+    scenes = obj.users_scene
+    return scene if not scenes or scene in scenes else scenes[0]
+
+
+def followed(objects, scene):
+    """Those of ``objects`` in a scene with Auto-reload on."""
+    return [o for o in objects if scene_of(o, scene).drift_auto_reload]
+
+
 def failed(path, objects, stamp, error):
-    """The file couldn't be read. One that isn't Drift's won't be until it changes; one that
-    couldn't be opened may be in a moment."""
+    """The file couldn't be read or used. One that isn't as it should be won't be until it
+    changes; one that couldn't be opened may be in a moment."""
     if isinstance(error, OSError):
         _retry_at[path] = time.monotonic() + RETRY
     else:
@@ -100,7 +117,7 @@ def remember_relative(obj, blend):
 def on_save(filepath, *_):
     """Before the .blend is saved at ``filepath``: note where each file is from there."""
     blend = filepath if isinstance(filepath, str) and filepath else bpy.data.filepath
-    for obj in bpy.data.objects:
+    for obj in local(bpy.data.objects):
         if SOURCE in obj:
             remember_relative(obj, blend)
 
@@ -112,7 +129,7 @@ def on_load(*_):
     if not bpy.data.filepath:
         return
     folder = os.path.dirname(bpy.data.filepath)
-    for obj in bpy.data.objects:
+    for obj in local(bpy.data.objects):
         relative = obj.get(RELATIVE)
         if SOURCE not in obj or not relative:
             continue

@@ -188,7 +188,7 @@ drawing's coordinates. It holds:
 - `layers`: id, name, color and whether each is shown.
 - `curves`: each layer's solid curves, as loops like the profiles file's. Walls' faces are left out.
 - `blocks`: for each block with copies, its curves in each way a copy shows it (as drawn, a type, or a
-  copy's own values).
+  copy's own values, with the type they change).
 - `copies`: each copy's block, place, angle, scale, mirroring and layer.
 - `walls`: each run of joined walls, as outlines with the openings cut through, and each opening's
   kind, mark, width, height and the two stretches of wall face it took out.

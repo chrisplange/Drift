@@ -114,7 +114,7 @@ In Drift, edit `Crown` (double-click a copy) and change it: drag a point, or cha
 The moulding in Blender follows within a fraction of a second. The **Drift** tab's status line says
 what was updated, and when.
 
-- **Auto-reload** in the Drift tab does this. Importing turns it on; untick it to stop. Without it,
+- **Auto-reload** in the Drift tab does this, for each scene. Importing turns it on; untick it to stop. Without it,
   click **Reload All**, or select the profile objects and click **Selected**.
 - Drift writes the profiles file as the drawing changes, undo included, at most ten times a second.
 - The drawing must have been saved once, so the file has a place beside it. The drawing itself isn't

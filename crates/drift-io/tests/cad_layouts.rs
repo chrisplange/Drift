@@ -142,6 +142,8 @@ fn a_sheet_with_one_view_writes_a_layout_with_one_viewport_at_its_scale() {
         assert_eq!(on(&doc, tab).len(), 3);
         assert_eq!(tab.viewports.len(), 2, "{:?}", tab.viewports);
         assert_eq!(tab.viewports[0], tab.viewport);
+        // What is on the paper plots over the views,
+        assert!(tab.plot_flags.draw_viewports_first);
     }
 }
 
@@ -338,6 +340,8 @@ fn a_view_is_drawn_where_it_is_among_what_is_on_the_paper() {
             .collect();
         assert_eq!(kinds, ["viewport", "wipeout", "circle", "viewport", "line"]);
         let port = ports(&doc, tab)[0];
+        // but for paper that lies under one.
+        assert!(!tab.plot_flags.draw_viewports_first);
         assert_eq!(port.clip_boundary_handle, all[2].common().handle);
         assert!(port.status.non_rectangular_clipping && port.status.locked);
         // A layout is no block: nothing on it is "by block".

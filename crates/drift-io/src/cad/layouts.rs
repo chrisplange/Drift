@@ -11,7 +11,7 @@ use acadrust::entities::{Viewport, ViewportStatusFlags, Wipeout};
 use acadrust::objects::{KnownXRecordKind, ObjectType, PlotFlags, Scale, XRecordValue};
 use acadrust::{Circle, Color, EntityType, Handle};
 use drift_core::{Bounds, DVec2, PaperSize, QuarterTurn, Rgb};
-use drift_draft::page::{Drawing, LayerInfo};
+use drift_draft::page::{Drawing, Item, LayerInfo, Prim};
 
 use super::{CadWriter, Look, cad_layer, cad_name, numbered, v2, v3, weight};
 use crate::dxf::DxfUnits;
@@ -35,6 +35,18 @@ pub struct Layout<'a> {
     pub page: &'a Drawing,
     /// Its views, in the order they are drawn.
     pub views: Vec<LayoutView>,
+}
+
+impl Layout<'_> {
+    /// Whether a view covers part of one before it: there is paper under it, which plotted after
+    /// the views would hide it. (Then they are plotted in their order.)
+    fn has_views_over_views(&self) -> bool {
+        self.views.iter().any(|v| {
+            let under = self.page.items.iter().take(v.after);
+            let mut paper = under.filter(|i| matches!(i.prim, Prim::Fill { mask: true, .. }));
+            paper.any(|i| i.bounds().intersects(&v.frame))
+        })
+    }
 }
 
 /// A view of the model as a viewport. Layers are by the model's own names.
@@ -191,7 +203,7 @@ impl CadWriter {
 
         let names = tab_names(layouts.iter().map(|l| l.name.to_owned()));
         for (k, (l, name)) in layouts.iter().zip(&names).enumerate() {
-            let owner = self.layout_tab(k, name, l.page.size, unit)?;
+            let owner = self.layout_tab(k, name, l.page.size, unit, !l.has_views_over_views())?;
             self.spaces.push(owner);
             let page = l.page.scaled(1.0 / unit);
             let mut done = 0;
@@ -256,6 +268,7 @@ impl CadWriter {
         name: &str,
         size: DVec2,
         unit: f64,
+        paper_last: bool,
     ) -> Result<Handle, String> {
         let said = |e: acadrust::DxfError| format!("could not write layout {name}: {e}");
         // A new document has one tab already, which would be left blank.
@@ -296,9 +309,10 @@ impl CadWriter {
         l.plot_type = 5;
         (l.plot_scale_numerator, l.plot_scale_denominator) = (1.0, 1.0);
         (l.plot_scale_type, l.plot_scale_factor) = (16, 1.0);
-        // Standard scale, plot styles and line weights. Not 512, viewports first: what lies under
-        // one is drawn under it.
-        l.plot_flags = PlotFlags::from_bits(16 | 32 | 128);
+        // Standard scale, plot styles and line weights; and what is on the paper plotted over the
+        // viewports, which it covers and adds to.
+        let over = if paper_last { 512 } else { 0 };
+        l.plot_flags = PlotFlags::from_bits(16 | 32 | 128 | over);
         let (plotter, paper) = paper_name(size);
         (l.plot_printer_name, l.paper_size) = (plotter.to_owned(), paper);
         (l.min_limits, l.max_limits) = ((0.0, 0.0), (on_paper.x, on_paper.y));
@@ -398,12 +412,10 @@ impl CadWriter {
 
     /// Items of a layout: as elsewhere, but that paper which covers what is under it (a mask) is
     /// kept, as a WIPEOUT.
-    fn add_page(&mut self, items: &[drift_draft::page::Item], owner: Handle) {
-        let mask = |i: &drift_draft::page::Item| {
-            matches!(&i.prim, drift_draft::page::Prim::Fill { mask: true, .. })
-        };
+    fn add_page(&mut self, items: &[Item], owner: Handle) {
+        let mask = |i: &Item| matches!(&i.prim, Prim::Fill { mask: true, .. });
         for run in items.chunk_by(|a, b| !mask(a) && !mask(b)) {
-            let drift_draft::page::Prim::Fill {
+            let Prim::Fill {
                 rings, mask: true, ..
             } = &run[0].prim
             else {

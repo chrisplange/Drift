@@ -165,6 +165,7 @@ impl DriftApp {
         }
         if stays {
             to.caption.offset = was.caption.offset;
+            to.turn = was.turn;
             // (Letting go of its own crop would give it the view's.)
             to.own |= was.own;
         }

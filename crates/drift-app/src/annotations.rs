@@ -747,6 +747,7 @@ impl AnnoSpace {
             map: ScreenMap {
                 rect: Rect::from_center_size(Pos2::ZERO, map.rect.size()),
                 camera: drift_render::Camera {
+                    turn: map.camera.turn,
                     center: map.camera.center,
                     scale: paper,
                 },
@@ -2416,7 +2417,7 @@ fn paint_label(pen: &dyn Pen, center: Pos2, angle: f32, g: &LabelGalleys, color:
 }
 
 /// Readable text direction along `u`: never upside down (vertical reads bottom to top).
-fn reading_angle(u: Vec2) -> f32 {
+pub(crate) fn reading_angle(u: Vec2) -> f32 {
     use std::f32::consts::{FRAC_PI_2, PI};
     let mut a = u.y.atan2(u.x);
     if a > FRAC_PI_2 - 1e-4 {
@@ -2505,6 +2506,23 @@ pub fn layout_dimension_own(
 
     let linear = |p1: Pos2, p2: Pos2| linear_shape(p1, p2, label, &style);
     let measured = measured_ends(doc, c, anchor + offset);
+    // One whose line runs across the screen, or up it, whatever its points do.
+    let level = |p1: Pos2, p2: Pos2, across: bool| {
+        let (d, text) = if across {
+            let y = relieved(label.y, p1.y.min(p2.y), p1.y.max(p2.y));
+            ([pos2(p1.x, y), pos2(p2.x, y)], pos2(label.x, y))
+        } else {
+            let x = relieved(label.x, p1.x.min(p2.x), p1.x.max(p2.x));
+            ([pos2(x, p1.y), pos2(x, p2.y)], pos2(x, label.y))
+        };
+        let shape = DimShape::Linear {
+            p: [p1, p2],
+            d,
+            start: [style.gap; 2],
+            ends: [None; 2],
+        };
+        (shape, text)
+    };
 
     let (shape, text_pos) = match *c {
         Constraint::Distance { a, b, .. } => linear(s(p(a)?), s(p(b)?)),
@@ -2513,28 +2531,10 @@ pub fn layout_dimension_own(
             linear(s(q), s(foot(doc, q, line)?))
         }
         Constraint::HorizontalDistance { a, b, .. } => {
-            let (p1, p2) = (s(p(a)?), s(p(b)?));
-            let y = relieved(label.y, p1.y.min(p2.y), p1.y.max(p2.y));
-            let d = [pos2(p1.x, y), pos2(p2.x, y)];
-            let shape = DimShape::Linear {
-                p: [p1, p2],
-                d,
-                start: [style.gap; 2],
-                ends: [None; 2],
-            };
-            (shape, pos2(label.x, y))
+            level(s(p(a)?), s(p(b)?), !map.camera.turn.is_sideways())
         }
         Constraint::VerticalDistance { a, b, .. } => {
-            let (p1, p2) = (s(p(a)?), s(p(b)?));
-            let x = relieved(label.x, p1.x.min(p2.x), p1.x.max(p2.x));
-            let d = [pos2(x, p1.y), pos2(x, p2.y)];
-            let shape = DimShape::Linear {
-                p: [p1, p2],
-                d,
-                start: [style.gap; 2],
-                ends: [None; 2],
-            };
-            (shape, pos2(x, label.y))
+            level(s(p(a)?), s(p(b)?), map.camera.turn.is_sideways())
         }
         Constraint::Radius { curve, .. } | Constraint::Diameter { curve, .. } => {
             let center = s(center_of(doc, curve)?);
@@ -2542,7 +2542,9 @@ pub fn layout_dimension_own(
             let v = dir(center, label);
             if matches!(c, Constraint::Radius { .. }) {
                 let sweep = match doc.shape(curve) {
-                    Some(drift_core::Shape::Arc { start, sweep, .. }) => Some((start, sweep)),
+                    Some(drift_core::Shape::Arc { start, sweep, .. }) => {
+                        Some((start + map.camera.turn.radians(), sweep))
+                    }
                     _ => None,
                 };
                 let (tip, from, text) = radius_leader(center, label, r, sweep);
@@ -2568,15 +2570,15 @@ pub fn layout_dimension_own(
             let center = s(anchor);
             // Of the two angles that measure this, the one the label sits in.
             let sectors = angle_sectors(doc, a, b, degrees)?;
-            let toward = vec2(label.x - center.x, -(label.y - center.y));
-            let toward = DVec2::new(f64::from(toward.x), f64::from(toward.y));
+            let toward = map.unway(label - center);
             let sector = if sectors[1].bisector().dot(toward) > sectors[0].bisector().dot(toward) {
                 sectors[1]
             } else {
                 sectors[0]
             };
             // Screen angles are y-down, so world counter-clockwise is negative.
-            let start = (-sector.from.y).atan2(sector.from.x) as f32;
+            let from = map.camera.turn.apply(sector.from);
+            let start = (-from.y).atan2(from.x) as f32;
             let sweep = -(sector.sweep as f32);
             let radius = (label - center).length().max(12.0);
             // Where an end of the arc is off its line, an extension line reaches it.
@@ -2586,7 +2588,7 @@ pub fn layout_dimension_own(
                 }
                 let (pa, pb) = line_points(doc, line)?;
                 let (sa, sb) = (s(pa), s(pb));
-                let tip = center + vec2(dir.x as f32, -dir.y as f32) * radius;
+                let tip = center + map.way(dir) * radius;
                 let along = sb - sa;
                 let t = if along.length_sq() > 0.0 {
                     (tip - sa).dot(along) / along.length_sq()
@@ -3328,6 +3330,7 @@ struct GlyphKey {
     structure: u64,
     revision: u64,
     scale: u64,
+    turn: drift_core::QuarterTurn,
 }
 
 impl GlyphCache {
@@ -3351,6 +3354,7 @@ impl GlyphCache {
             structure: doc.structure(),
             revision: doc.revision(),
             scale: map.camera.scale.to_bits(),
+            turn: map.camera.turn,
         };
         // How far the view has panned since they were laid out.
         let shift = |(world, then): (DVec2, Pos2)| map.to_screen(world) - then;
@@ -4201,7 +4205,7 @@ fn curve_spot(
     let scale = map.camera.scale;
     // World to screen for a direction (screen y is down).
     let screen_dir = |v: DVec2| {
-        let u = vec2(v.x as f32, -v.y as f32);
+        let u = map.way(v);
         if u.length() > 1e-9 {
             u.normalized()
         } else {
@@ -5335,6 +5339,7 @@ mod tests {
         let map = ScreenMap {
             rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::new(20.0, 60.0),
                 scale: 2.0,
             },
@@ -5578,6 +5583,7 @@ mod tests {
         ScreenMap {
             rect: Rect::from_center_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale,
             },
@@ -6410,6 +6416,7 @@ mod tests {
         let map = ScreenMap {
             rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::new(50.0, 0.0),
                 scale: f64::from(PT_PER_MM),
             },
@@ -6493,6 +6500,7 @@ mod tests {
         let map = ScreenMap {
             rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale: f64::from(PT_PER_MM),
             },
@@ -6627,6 +6635,7 @@ mod tests {
         let map = ScreenMap {
             rect: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale: f64::from(PT_PER_MM),
             },

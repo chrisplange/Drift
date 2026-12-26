@@ -25,6 +25,18 @@ impl ScreenMap {
         self.camera
             .view_to_world(DVec2::new(f64::from(v.x), f64::from(v.y)))
     }
+
+    /// The way `v` in the world runs on the screen, as long as it was.
+    pub fn way(&self, v: DVec2) -> egui::Vec2 {
+        let v = self.camera.turn.apply(v);
+        vec2(v.x as f32, -v.y as f32)
+    }
+
+    /// The way `v` on the screen runs in the world, as long as it was.
+    pub fn unway(&self, v: egui::Vec2) -> DVec2 {
+        let up = DVec2::new(f64::from(v.x), -f64::from(v.y));
+        self.camera.turn.undo(up)
+    }
 }
 
 /// `path` dashed, as far as it shows in `painter`'s clip rectangle (see [`dashes_from`]).
@@ -361,7 +373,7 @@ pub fn axis_line(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dir: DVec2
     // (From the place on it nearest the canvas's middle, however far off `at` is.)
     let middle = map.to_world(map.rect.center());
     let near = map.to_screen(at + dir * (middle - at).dot(dir));
-    let reach = vec2(dir.x as f32, -dir.y as f32) * map.rect.size().length();
+    let reach = map.way(dir) * map.rect.size().length();
     let stroke = Stroke::new(1.5, AXES[slot].gamma_multiply(0.85));
     painter.line_segment([near - reach, near + reach], stroke);
 }
@@ -386,7 +398,7 @@ pub fn local_axes(
         let lit = look.is_ok_and(|locked| locked.is_none_or(|l| l == axis));
         let color = AXES[slot].gamma_multiply(if lit { 1.0 } else { 0.35 });
         let width = if locked == Some(axis) { 3.0 } else { 2.0 };
-        let way = vec2(dir.x as f32, -dir.y as f32);
+        let way = map.way(dir);
         // (Clear of the base point's ring.)
         let ends = [c + way * 8.0, c + way * LOCAL_AXIS];
         painter.line_segment(ends, Stroke::new(width, color));

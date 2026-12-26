@@ -34,6 +34,7 @@ pub mod openings;
 pub mod params;
 pub mod paths;
 pub mod polygon;
+pub mod quarter_turn;
 pub mod rooms;
 pub mod rules;
 pub mod shape;
@@ -90,6 +91,7 @@ pub use openings::{
     Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, SizeSetId, Symbol, WallFace,
 };
 pub use paths::{Path, PathId};
+pub use quarter_turn::QuarterTurn;
 pub use rooms::{Room, RoomId};
 pub use rules::DrawingRules;
 pub use shape::{CanvasImage, DofState, Emphasis, FillMesh, LineKind, Shape, SketchItem};

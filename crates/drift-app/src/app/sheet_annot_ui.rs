@@ -97,11 +97,11 @@ impl DriftApp {
             sheet,
             drag.id,
             &moving,
-            from + by,
+            from + drag.now.turn.undo(by),
             &paper,
         );
         self.drawing.view.sheet_dim_guide = guide;
-        snapped - from
+        drag.now.turn.apply(snapped - from)
     }
 
     /// A row of the sheet's dimensions just finished by the Dimension tool, picked together
@@ -167,6 +167,7 @@ impl DriftApp {
         ScreenMap {
             rect,
             camera: Camera {
+                turn: Default::default(),
                 center: self.drawing.view.preview.center,
                 scale: f64::from(self.drawing.view.preview.zoom),
             },

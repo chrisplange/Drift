@@ -171,6 +171,7 @@ mod view_templates;
 mod view_things;
 mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
+mod view_turn;
 mod walls;
 mod weld;
 /// A block's yes/no values: shown by one, and ticked on a copy (#820).
@@ -1470,6 +1471,7 @@ fn extension_lines_start_past_geometry_and_their_grips_drag_and_reset() {
     h.run();
     h.state_mut().drawing.view.fit_target = None;
     h.state_mut().drawing.view.camera = drift_render::Camera {
+        turn: Default::default(),
         center: DVec2::new(20.0, 70.0),
         scale: 3.0,
     };
@@ -9027,6 +9029,7 @@ fn library_contact_sheets() {
             h.state_mut().drawing.editor.selected_instances.clear();
             h.state_mut().drawing.view.fit_target = None;
             h.state_mut().drawing.view.camera = drift_render::Camera {
+                turn: Default::default(),
                 center: bounds.center(),
                 scale,
             };
@@ -11079,6 +11082,7 @@ fn dragging_a_hatch_over_another_moves_only_its_own_outline() {
     h.run();
     h.state_mut().drawing.view.fit_target = None;
     h.state_mut().drawing.view.camera = drift_render::Camera {
+        turn: Default::default(),
         center: v(-150.0, 38.0),
         scale: 1.8,
     };

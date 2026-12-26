@@ -988,6 +988,7 @@ pub fn spot_text(doc: &Document, a: &Annotation, style: &DraftStyle) -> Option<S
 #[allow(clippy::too_many_arguments)]
 fn lay_out_spot(
     painter: &egui::Painter,
+    map: &crate::overlay::ScreenMap,
     doc: &Document,
     what: SpotKind,
     on: &Anchor,
@@ -999,24 +1000,28 @@ fn lay_out_spot(
 ) {
     match what {
         SpotKind::Level { .. } => {
-            let way = if by.x < 0.0 { -1.0 } else { 1.0 };
-            let foot = at + vec2(by.x, 0.0);
+            // (Along the model's level, and up from it, whichever way those run here.)
+            let (right, up) = (map.way(DVec2::X), map.way(DVec2::Y));
+            let along = by.dot(right);
+            let way = if along < 0.0 { -right } else { right };
+            let foot = at + right * along;
             let (half, height) = (0.45 * font, 0.8 * font);
-            let corners = [-way, way].map(|k| foot + vec2(k * half, -height));
+            let corners = [-way, way].map(|k| foot + k * half + up * height);
+            let angle = crate::annotations::reading_angle(right);
             let probe = place_text(painter, text.clone(), foot, 0.0, font);
             let size = probe.rect.size();
-            let end = corners[1] + vec2(way * size.x, 0.0);
-            let middle = egui::pos2((corners[1].x + end.x) / 2.0, corners[1].y - size.y / 2.0);
-            let past = vec2(way * half, 0.0);
+            let end = corners[1] + way * size.x;
+            let middle = corners[1] + (end - corners[1]) / 2.0 + up * (size.y / 2.0);
+            let past = way * half;
             layout.marks.push(Mark::Stroke(vec![
-                if by.x == 0.0 { at - past } else { at },
+                if along == 0.0 { at - past } else { at },
                 foot + past,
             ]));
             layout
                 .marks
                 .push(Mark::Stroke(vec![corners[0], foot, corners[1]]));
             layout.marks.push(Mark::Stroke(vec![corners[0], end]));
-            layout.text = Some(place_text(painter, text, middle, 0.0, font));
+            layout.text = Some(place_text(painter, text, middle, angle, font));
         }
         SpotKind::Coordinates { .. } => {
             let arm = 0.4 * font;
@@ -1034,7 +1039,7 @@ fn lay_out_spot(
                 return;
             };
             let down = down.normalize_or(DVec2::X);
-            let way = vec2(down.x as f32, -down.y as f32);
+            let way = map.way(down);
             // The text reads left to right, or up.
             let reads = if way.x > 1e-4 || (way.x > -1e-4 && way.y < 0.0) {
                 way
@@ -1450,7 +1455,13 @@ pub fn layout_annotations(
                         Some((*l, s(tip), bend))
                     })
                     .collect();
-                layout = layout_note(painter, id, text, s(pos), &tips, style, font, space.sizing);
+                let turn = space.map.camera.turn;
+                let mut style = std::borrow::Cow::Borrowed(style);
+                let angle = drift_core::note_runs::angle_on_paper(style.angle, turn);
+                if angle != style.angle {
+                    style.to_mut().angle = angle;
+                }
+                layout = layout_note(painter, id, text, s(pos), &tips, &style, font, space.sizing);
             }
             Annotation::CentreMark { .. } | Annotation::Centreline { .. } => {}
             Annotation::Section { flip, .. } => {
@@ -1460,7 +1471,7 @@ pub fn layout_annotations(
                 // square to its first stretch, whatever corners it goes through.
                 let first = line.get(1).map_or(DVec2::X, |p| *p - line[0]);
                 let world = first.normalize_or(DVec2::X).perp() * if *flip { -1.0 } else { 1.0 };
-                let look = vec2(world.x as f32, -world.y as f32);
+                let look = space.map.way(world);
                 let r = flag_radius(font);
                 // The cutting line, heavy at each end and corner. The flags stand clear of its
                 // ends, so no line runs into a circle.
@@ -1498,7 +1509,7 @@ pub fn layout_annotations(
                         let d = DVec2::from_angle(arm.angle.to_radians());
                         let (label, sheet) =
                             reference(doc, &arm.label, &arm.sheet, (arm.view, arm.port));
-                        (vec2(d.x as f32, -d.y as f32), label, sheet)
+                        (space.map.way(d), label, sheet)
                     })
                     .collect();
                 if more.is_empty() {
@@ -1569,8 +1580,19 @@ pub fn layout_annotations(
                 if at.entity().is_some_and(|e| !doc.is_visible(e)) {
                     continue;
                 }
-                let by = vec2(label.x as f32, -label.y as f32) * space.placed_mm();
-                lay_out_spot(painter, doc, *what, at, s(p), by, text, font, &mut layout);
+                let by = space.map.way(*label) * space.placed_mm();
+                lay_out_spot(
+                    painter,
+                    &space.map,
+                    doc,
+                    *what,
+                    at,
+                    s(p),
+                    by,
+                    text,
+                    font,
+                    &mut layout,
+                );
             }
             Annotation::HoleCallout { curve, at, suffix } => {
                 let (Some((c, r)), Some(text)) = (
@@ -1618,9 +1640,15 @@ pub fn layout_annotations(
                 } else {
                     style.stepped_length(&units, v)
                 };
-                let (end, angle) = match axis {
-                    OrdinateAxis::X => (DVec2::new(p.x, o.y + at), -std::f32::consts::FRAC_PI_2),
-                    OrdinateAxis::Y => (DVec2::new(o.x + at, p.y), 0.0),
+                let end = match axis {
+                    OrdinateAxis::X => DVec2::new(p.x, o.y + at),
+                    OrdinateAxis::Y => DVec2::new(o.x + at, p.y),
+                };
+                let upright = (*axis == OrdinateAxis::X) != space.map.camera.turn.is_sideways();
+                let angle = if upright {
+                    -std::f32::consts::FRAC_PI_2
+                } else {
+                    0.0
                 };
                 let (sp, se) = (s(p), s(end));
                 let away = (se - sp).normalized();
@@ -1631,9 +1659,10 @@ pub fn layout_annotations(
                 };
                 // The label sits just past the leader's end, reading along it.
                 let probe = place_text(painter, text.clone(), se, angle, font);
-                let half = match axis {
-                    OrdinateAxis::X => probe.half.x - TEXT_ROOM.x + TEXT_ROOM.y,
-                    OrdinateAxis::Y => probe.rect.width() / 2.0,
+                let half = if upright {
+                    probe.half.x - TEXT_ROOM.x + TEXT_ROOM.y
+                } else {
+                    probe.rect.width() / 2.0
                 };
                 let t = place_text(painter, text, se + away * (half + 2.0), angle, font);
                 layout.leaders.push(LeaderPath {
@@ -2005,6 +2034,7 @@ mod tests {
         let map = crate::overlay::ScreenMap {
             rect: Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale: f64::from(PT_PER_MM) / 10.0,
             },
@@ -2138,6 +2168,7 @@ mod tests {
         let map = crate::ScreenMap {
             rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale: 2.0,
             },

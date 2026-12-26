@@ -66,6 +66,8 @@ pub struct Pointer {
     pub snap: Option<Snap>,
     /// Picking tolerance in world units.
     pub tolerance: f64,
+    /// How far what it is over is turned on the screen (a view worked in on its sheet).
+    pub turn: drift_core::QuarterTurn,
     /// Inference adjustment, used unless the pointer snapped to an existing point.
     pub guide: Option<Guide>,
     /// The points guides start from, the one used last and what is being drawn at the end.
@@ -116,11 +118,17 @@ pub struct Pointer {
 }
 
 impl Pointer {
+    /// How far right on the screen it is of `from` (world units).
+    pub fn right_of(&self, from: DVec2) -> f64 {
+        self.turn.apply(self.raw - from).x
+    }
+
     pub fn new(raw: DVec2, tolerance: f64) -> Self {
         Self {
             raw,
             snap: None,
             tolerance,
+            turn: drift_core::QuarterTurn::None,
             guide: None,
             sources: [None; crate::guides::MOST + 2],
             held: None,

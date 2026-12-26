@@ -130,7 +130,7 @@ impl DriftApp {
         };
         let screen = map.to_screen(at);
         let a = degrees.to_radians();
-        let arm = egui::vec2(a.cos() as f32, -a.sin() as f32) * ARM;
+        let arm = map.way(DVec2::from_angle(a)) * ARM;
         // The arm into the area, so the knob stays clear of the transform box's handles.
         let flipped = !region.contains(map.to_world(screen + arm))
             && region.contains(map.to_world(screen - arm));

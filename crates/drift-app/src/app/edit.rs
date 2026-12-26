@@ -248,6 +248,8 @@ impl DriftApp {
         if delta == DVec2::ZERO {
             return;
         }
+        // (The way the arrows point on the screen, in a view that is turned too.)
+        let delta = self.drawing.view.camera.turn.undo(delta);
         // Openings picked without their wall slide along it (as much of the nudge as runs
         // along each). Where they alone can't, no relation holds them: say nothing.
         let only_openings = self.drawing.editor.moves_only_openings();

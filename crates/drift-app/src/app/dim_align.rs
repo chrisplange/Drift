@@ -222,7 +222,7 @@ pub(crate) fn sheet_dim_line(
         return None;
     };
     let view = doc.port_view(sheet, *port)?;
-    let u = measure_dir(doc, measure)?;
+    let u = view.paper_way(measure_dir(doc, measure)?);
     let anchor = view.to_paper(drift_edit::labels::dimension_anchor(doc, measure)?);
     let offset = match label.or(*placed) {
         Some(l) => l,
@@ -234,13 +234,22 @@ pub(crate) fn sheet_dim_line(
     };
     Some(DimLine {
         key: id,
-        label: anchor + offset,
+        label: anchor + view.paper_way(offset),
         u,
         anchor,
     })
 }
 
-/// Snap a sheet dimension's label `offset` (paper mm from its anchor) while it is dragged:
+/// The way `v` on the paper runs in the view dimension `id` measures through: its label is kept so.
+fn label_way(doc: &Document, sheet: &Sheet, id: SheetAnnotationId, v: DVec2) -> DVec2 {
+    let port = match sheet.annotations.get(&id) {
+        Some(SheetAnnotation::Dimension { port, .. }) => doc.port_view(sheet, *port),
+        _ => None,
+    };
+    port.map_or(v, |p| p.model_way(v))
+}
+
+/// Snap a sheet dimension's label `offset` (paper mm from its anchor, along the model's axes) while it is dragged:
 /// level with the nearest parallel dimension of the sheet within [`SNAP_PT`] on screen
 /// (not one of `with`: those move with it). The offset to use, and a guide (paper) from
 /// its label to the other's.
@@ -261,7 +270,14 @@ pub(crate) fn snap_sheet_label(
         .filter(|other| **other != id && !with.contains(other))
         .filter_map(|other| sheet_dim_line(doc, sheet, *other, None, paper))
         .map(|l| (l.label, l.u));
-    snap_offset(ours.anchor, offset, ours.u, others, paper.camera.scale)
+    let (to, guide) = snap_offset(
+        ours.anchor,
+        ours.label - ours.anchor,
+        ours.u,
+        others,
+        paper.camera.scale,
+    );
+    (label_way(doc, sheet, id, to), guide)
 }
 
 /// The sheet dimensions of `ids` parallel to the first of them.
@@ -340,7 +356,7 @@ impl DriftApp {
             }
             let mut a = sheet.annotations.get(&id)?.clone();
             if let SheetAnnotation::Dimension { label, .. } = &mut a {
-                *label = Some(offset);
+                *label = Some(label_way(doc, sheet, id, offset));
             }
             Some((id, a))
         })
@@ -469,6 +485,7 @@ mod tests {
         let map = crate::overlay::ScreenMap {
             rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale,
             },

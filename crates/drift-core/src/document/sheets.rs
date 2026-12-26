@@ -500,8 +500,8 @@ impl Document {
                                         && old.title == p.title
                                         && old.border == p.border
                                         && old.framing == p.framing
-                                        && (old.colours, old.halftone, old.clear)
-                                            == (p.colours, p.halftone, p.clear))
+                                        && (old.colours, old.halftone, old.clear, old.turn)
+                                            == (p.colours, p.halftone, p.clear, p.turn))
                         })
                     };
                     let k = match here {
@@ -1553,7 +1553,7 @@ impl Document {
             return;
         };
         let view_id = port.view;
-        let was = port.framing;
+        let (was, turned) = (port.framing, port.turn);
         let made_round = placed.is_round() && !view.is_round();
         placed.apply(&mut view, port);
         let annotation = self.draft_style().scale;
@@ -1561,8 +1561,9 @@ impl Document {
             *now = now.after(&was, annotation);
         }
         // (Every viewport of a sheet with one has an id from then on, so a build that doesn't
-        // know framings carries each one with its own viewport.)
-        if was.is_none() && placed.own {
+        // know framings or turns carries each one with its own viewport.)
+        let turns = turned == crate::QuarterTurn::None && placed.turn != turned;
+        if was.is_none() && placed.own || turns {
             sheet.keep_view_numbers();
         }
         // A detail made round is as wide as it was long wherever it is, whichever placement

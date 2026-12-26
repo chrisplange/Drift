@@ -591,6 +591,7 @@ mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(100.0, 75.0),
                 scale: 10.0,
             },
@@ -653,6 +654,7 @@ mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(100.0, 75.0),
                 scale: 2.0,
             },

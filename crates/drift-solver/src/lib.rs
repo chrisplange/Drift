@@ -736,10 +736,13 @@ pub const FOLD_MET: f64 = 1e-9;
 /// holds its radii as rows may take (see `run`), and the fewest it is allowed. Where the radii
 /// can be held, that solve is the easier of the two: over #377's random census it finished in
 /// 1 iteration at the median and 16 at the ninetieth percentile, in 0.6 of the first solve's
-/// at the median. One that needs more is creeping towards radii its rows can't hold, to the
-/// cap if let (1,309 of 5,961 did), and a drag that rightly stops paid for it on every step
-/// (`perf_drag_refused`'s radii line, 0.5 ms a frame to 1.3). Unbounded, 23 of the census's
-/// 331 stops went; bounded so, 22.
+/// at the median. One that needs more is mostly creeping towards radii its rows can't hold,
+/// to the cap if let (1,309 of 5,961 did), and a drag that rightly stops paid for it on every
+/// step (`perf_drag_refused`'s radii line, 0.5 ms a frame to 1.3). It is where the solve
+/// stops, not a verdict on it: one that ends there with its rows met and no radius off is
+/// kept like any solve that ends at its cap (155 of the 1,658 that ended there in the census
+/// had; dropped, the same drag went at one size and was split at another, the heavy
+/// matrix's similarity seed 12).
 const HELD_WORK: usize = 3;
 const HELD_WORK_LEAST: usize = 20;
 
@@ -3039,6 +3042,11 @@ fn newton(
                     unkept(&free_radius, values),
                 );
             }
+            // (A solve about to end at the cap notes its free radii too: `run` reads none
+            // noted as a radius at a fold, and would not solve the part again.)
+            if iteration + 1 == cap {
+                note_free_at_the_end(values);
+            }
             continue;
         }
 
@@ -3518,9 +3526,9 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             // radii as rows: the lengths and directions then give way to them, and are kept
             // as nearly as the radii allow. Not where a radius left off has come to a fold of
             // the free geometry (`ComponentOutcome::free_radii` is empty then), and where the
-            // radii can't be held so (the rows conflict, leave another radius off, or aren't
-            // met within the work allowed, `HELD_WORK`) the first solve's result stands:
-            // unfinished either way, and the drag stops there, by the binding rule, as before.
+            // radii can't be held so (the rows conflict or leave another radius off, within the
+            // work allowed, `HELD_WORK`) the first solve's result stands: unfinished either
+            // way, and the drag stops there, by the binding rule, as before.
             if outcome.unkept
                 && !outcome.free_radii.is_empty()
                 && dragging
@@ -3572,7 +3580,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 // (Both solves' iterations count, kept or not: they are the work a frame
                 // whose solves don't finish is cut off by, `Editor::drag`'s `UNFINISHED_WORK`.)
                 let iterations = outcome.iterations + again.iterations;
-                if again.converged && !again.unkept && again.iterations < allowed {
+                if again.converged && !again.unkept {
                     outcome = ComponentOutcome {
                         iterations,
                         wandered: again.wandered.max(outcome.wandered),

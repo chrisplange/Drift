@@ -78,8 +78,7 @@ impl DriftApp {
             },
         };
         let ed = &mut self.drawing.editor;
-        let on =
-            SheetFields::at(&ed.doc, &s, sheet).with_areas(self.drawing.view.tag_areas.clone());
+        let on = SheetFields::at(&ed.doc, &s, sheet).with_facts(self.drawing.view.facts.clone());
         let taken = crate::sheet_notes::layout_sheet_annotations_typing(&painter, &on, &map, None)
             .iter()
             .filter(|l| !matches!(l.shape, SheetShape::Line(_)))
@@ -102,8 +101,9 @@ impl DriftApp {
             .iter()
             .filter_map(|(r, s)| Some((TagHost::Room(*r), s.own()?)));
         let areas = std::rc::Rc::new(fills.chain(rooms).collect());
+        let areas = std::rc::Rc::new(drift_edit::legends::SheetFacts::of_areas(areas));
         let size = |doc: &drift_core::Document, s: &drift_core::Sheet, a: &SheetAnnotation| {
-            let on = SheetFields::at(doc, s, sheet).with_areas(std::rc::Rc::clone(&areas));
+            let on = SheetFields::at(doc, s, sheet).with_facts(std::rc::Rc::clone(&areas));
             let id = drift_core::SheetAnnotationId(0);
             let l = layout_sheet_annotation(&painter, &on, &map, id, a);
             let r = l

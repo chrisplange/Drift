@@ -6,7 +6,9 @@ use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
     TitleBlock, TitleFields,
 };
-use drift_core::{CloudShow, OpeningsShown, PaperTable, RevisionCloud, TableColumn, TableSource};
+use drift_core::{
+    CloudShow, OpeningsShown, PaperTable, RevisionCloud, Shows, TableColumn, TableSource,
+};
 use drift_core::{
     Constraint, NoteStyle, PortId, SheetAnnotation, SheetAnnotationId, SheetLeader, StyleOverride,
 };
@@ -816,12 +818,17 @@ enum SheetAnnotationRecord {
         italic: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f64>,
+        #[serde(flatten)]
+        more: crate::drafting::NoteMore,
         /// Its own settings over the drafting style.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<StyleRecord>,
         /// The view its `{view}` fields read (54.4); absent is the one its leader points into.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reads: Option<ViewRefRecord>,
+        /// The drawing's keynote it writes (54.10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keynote: Option<String>,
     },
     Dimension {
         id: String,
@@ -948,6 +955,13 @@ enum SheetAnnotationRecord {
         only: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         each: bool,
+        /// Which keynotes a list of them has (54.10): those `sheets` use, or `all`; left out for
+        /// those its own sheet does, as is one this build doesn't know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shows: Option<String>,
+        /// A legend's own order, and the rows it leaves out (54.11).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legend: Option<crate::legends::LegendSetRecord>,
     },
     /// A revision cloud (v53): its corners (model mm seen through viewport `port`, or paper mm
     /// without one), the drawing's revision it is for, the middle of its tag (paper mm from
@@ -1053,7 +1067,11 @@ fn parse_region_fill(id: &str, mut r: PocheRecord) -> Result<FillStyle, LoadErro
     Ok(fill)
 }
 
-fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetAnnotationRecord {
+fn sheet_annotation_record(
+    doc: Option<&drift_core::Document>,
+    id: SheetAnnotationId,
+    a: &SheetAnnotation,
+) -> SheetAnnotationRecord {
     let look = |look: &StyleOverride| {
         (!look.is_empty()).then(|| crate::drafting::look_record(String::new(), look))
     };
@@ -1065,6 +1083,7 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             style,
             look: own,
             reads,
+            keynote,
         } => SheetAnnotationRecord::Note {
             id: id.to_string(),
             text: text.clone(),
@@ -1089,11 +1108,13 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             bold: style.bold,
             italic: style.italic,
             height: style.height,
+            more: crate::drafting::note_more(style, text),
             style: look(own),
             reads: reads.map(|r| ViewRefRecord {
                 view: r.view.to_string(),
                 port: r.port.map(|p| p.to_string()),
             }),
+            keynote: keynote.map(|k| k.to_string()),
         },
         SheetAnnotation::Dimension {
             port,
@@ -1258,6 +1279,8 @@ fn sheet_annotation_record(id: SheetAnnotationId, a: &SheetAnnotation) -> SheetA
             height: t.text_height,
             only: (t.openings != OpeningsShown::All).then(|| t.openings.key().into()),
             each: t.each,
+            shows: (t.shows != Shows::Sheet).then(|| t.shows.key().into()),
+            legend: crate::legends::set_record(doc, &t.legend),
         },
         SheetAnnotation::Cloud(c) => SheetAnnotationRecord::Cloud {
             id: id.to_string(),
@@ -1301,8 +1324,10 @@ fn parse_sheet_annotation(
             bold,
             italic,
             height,
+            more,
             style,
             reads,
+            keynote,
         } => {
             let reads = match reads {
                 Some(r) => Some(drift_core::ViewRef {
@@ -1335,6 +1360,7 @@ fn parse_sheet_annotation(
                     height,
                 )?
             };
+            let note_style = crate::drafting::with_more(&id, note_style, more, &text)?;
             let a = SheetAnnotation::Note {
                 text,
                 at: finite(&id, at)?,
@@ -1342,6 +1368,9 @@ fn parse_sheet_annotation(
                 style: note_style,
                 look: look(&id, style)?,
                 reads,
+                keynote: keynote
+                    .map(|k| parse_prefixed(&k, 'h').map(drift_core::KeynoteId))
+                    .transpose()?,
             };
             (id, a)
         }
@@ -1577,6 +1606,8 @@ fn parse_sheet_annotation(
             height,
             only,
             each,
+            shows,
+            legend,
         } => {
             let bad = |field| LoadError::InvalidField {
                 id: id.clone(),
@@ -1602,6 +1633,10 @@ fn parse_sheet_annotation(
                     .and_then(OpeningsShown::parse)
                     .unwrap_or_default(),
                 each,
+                shows: shows.as_deref().and_then(Shows::parse).unwrap_or_default(),
+                legend: legend
+                    .map(|l| crate::legends::parse_set(&l))
+                    .unwrap_or_default(),
             };
             if let Some(field) = t.fault() {
                 return Err(bad(field));
@@ -1741,7 +1776,12 @@ fn parse_items(keys: &[String]) -> std::collections::BTreeSet<SheetItem> {
     keys.iter().filter_map(item).collect()
 }
 
-pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
+/// `doc`: the drawing it is written of; none for a sheet as it was read.
+pub(crate) fn sheet_record(
+    doc: Option<&drift_core::Document>,
+    id: SheetId,
+    s: &Sheet,
+) -> SheetRecord {
     let f = &s.fields;
     SheetRecord {
         id: id.to_string(),
@@ -1815,7 +1855,7 @@ pub(crate) fn sheet_record(id: SheetId, s: &Sheet) -> SheetRecord {
         annotations: s
             .annotations
             .iter()
-            .map(|(id, a)| sheet_annotation_record(*id, a))
+            .map(|(id, a)| sheet_annotation_record(doc, *id, a))
             .collect(),
         order: s.order.iter().map(ToString::to_string).collect(),
         locked: s.locked.iter().map(item_key).collect(),

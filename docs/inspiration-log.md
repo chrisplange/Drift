@@ -222,7 +222,7 @@ Entries that add to one of these: D-12, D-13 and D-15 (#594), D-05 (#597), O-34 
 | O-37 | Cross-check DWG reading with files Drift didn't write | later | test or tooling | small | gated | #289 |
 | O-38 | Settle a title block template format before any editor (#445) | parked | new feature | large | gated | #445 |
 | O-39 | Consider more insulation hatch patterns | parked | new feature | small | auto | - |
-| O-40 | Sheet scale bar, north arrow, legend and revision clouds | parked | new feature | several small | mixed | - |
+| O-40 | Sheet scale bar, north arrow, legend and revision clouds | done | new feature | several small | mixed | - |
 | C-01 | Stop reopening the drawing that just crashed Drift | ready | bug lead | medium | mixed | - |
 | C-02 | Autosave the last edit even when nothing repaints | ready | bug lead | small | auto | - |
 | C-03 | Fix the order of near-equal directions where areas meet | ready | bug lead | small | auto | - |
@@ -1522,11 +1522,11 @@ new feature · small · auto tier · high confidence
 new feature · several small · mixed tier · medium confidence
 
 - **From:** Lapin has sheet scale bars, north arrows and legends; OCD has revision clouds (read in code only).
-- **Drift today:** The scale bar and the north arrow are done (#805 W15), and revision clouds (#805 W14). Legends aren't.
+- **Drift today:** The scale bar and the north arrow are done (#805 W15), revision clouds (#805 W14), and legends (#805 W40).
 - **Change:** Keep as a list.
 - **Why:** Common on issued sheets.
 - **Next step:** None now.
-- **Notes:** New features; legends and schedules that need model data are non-goals.
+- **Notes:** Legends and schedules that read the model were non-goals until #805.
 - **Drift code:** no match in the app, edit, core and draft crates
 
 ## 11. Reliability, speed, AI link and process

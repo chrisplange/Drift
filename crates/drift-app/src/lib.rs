@@ -82,6 +82,7 @@ use drift_core::{
 };
 use drift_geom::SnapOptions;
 use drift_io::Metadata;
+use drift_platform::version::Version;
 use drift_platform::{FileEvent, FilePath, FileType, Files};
 use drift_render::Camera;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers as EguiModifiers, PointerButton};
@@ -161,6 +162,8 @@ const UNTITLED: &str = "Untitled.drift";
 const KEY_DOCUMENT: &str = "drift.document";
 const KEY_NAME: &str = "drift.name";
 const KEY_PATH: &str = "drift.path";
+/// Which version of the file it is of (see `drift_platform::version`).
+const KEY_FILE_TIME: &str = "drift.file_time";
 const KEY_DIRTY: &str = "drift.dirty";
 /// Recently opened or saved sketches, one path per line, newest first.
 const KEY_RECENT: &str = "drift.recent";
@@ -189,10 +192,8 @@ struct FileState {
     meta: Metadata,
     /// Document revision at the last save or load. `None` means never saved.
     clean_revision: Option<u64>,
-    /// When the file was last changed, as it was read or written here: which version of it the
-    /// drawing comes from (see `app::session::file_time`).
-    #[cfg(not(target_arch = "wasm32"))]
-    file_time: Option<u64>,
+    /// Which version of its file the drawing comes from: as it was last read or written here.
+    version: Version,
 }
 
 /// An action that may have to ask about unsaved changes first: closing a drawing or the
@@ -237,9 +238,8 @@ struct OpenedDrawing {
     meta: Metadata,
     /// What the status line says once it's shown.
     status: (String, bool),
-    /// Which version of its file was read (see `app::session::file_time`).
-    #[cfg(not(target_arch = "wasm32"))]
-    file_time: Option<u64>,
+    /// Which version of its file was read.
+    version: Version,
 }
 
 /// The prompt for a dimension that would over-define the sketch (#244): what would drive,
@@ -360,10 +360,14 @@ struct Drawing {
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
-    /// What the drawing carries from a newer Drift once the save in progress is written, and
-    /// the document revision that was written: edits made while Save As's picker was open
-    /// aren't in the file, so they stay unsaved.
-    saving: Option<(drift_io::Carried, u64)>,
+    /// Saving would go over a version of the file that something else has written since: the
+    /// prompt asking first is up. Whether [`Self::lossy_save`]'s was answered with "Save
+    /// anyway" before it.
+    changed_save: Option<bool>,
+    /// What the drawing carries from a newer Drift once the save in progress is written, what
+    /// the file holds then (its time still to come) and the document revision that was written:
+    /// edits made while Save As's picker was open aren't in the file, so they stay unsaved.
+    saving: Option<(drift_io::Carried, u64, Version)>,
     /// The hint that the drawing scale leaves its annotations too small to read was closed
     /// (or acted on): it isn't shown again for this drawing.
     scale_hint_closed: bool,
@@ -531,6 +535,9 @@ struct Drawing {
     type_picker: Option<app::type_picker::TypePicker>,
     /// The types table of a parametric block, while its window is open.
     types_table: Option<app::types_table::TypesTable>,
+    /// The Keynotes window and the picker of one, while they are open.
+    keynotes_window: Option<app::keynotes_ui::KeynotesWindow>,
+    keynote_picker: Option<app::keynotes_ui::KeynotePicker>,
     /// The report of the last import, until it is closed.
     import_report: Option<app::sheets_ui::ImportSummary>,
     /// The temporary dimensions showing on a picked curve.
@@ -649,7 +656,13 @@ struct CanvasView {
     sheet_leader_drag: Option<app::sheet_leaders::SheetLeaderDrag>,
     sheet_leader_aim: Option<app::sheet_leaders::SheetLeaderAim>,
     /// The words a sheet note had when it was picked, for a locked one that is emptied.
-    note_words: Option<(drift_core::SheetAnnotationId, String)>,
+    note_words: Option<(
+        drift_core::SheetAnnotationId,
+        String,
+        Vec<drift_core::NoteRun>,
+    )>,
+    /// A font just chosen for notes, to be kept in the drawing.
+    note_font: Option<String>,
     /// The chain of sheet dimensions the next clicks add a point to, or take one from.
     sheet_chain_aim: Option<app::dim_chain::ChainAim>,
     /// A detail view being called out on the sheet, and a callout being dragged.
@@ -668,6 +681,8 @@ struct CanvasView {
     /// A placed view's title being dragged.
     title_drag: Option<app::title_ui::TitleDrag>,
     table_part: Option<sheet_tables::TablePart>,
+    /// The keynote the Note tool puts on the sheet, chosen in the picker.
+    keynote_tool: Option<drift_core::KeynoteId>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
     /// see [`drift_edit::sheet_annotations::SheetPort`]).
@@ -686,8 +701,8 @@ struct CanvasView {
     /// written instead: the one being typed in place, while its `{fields}` would read
     /// otherwise filled.
     sheet_note_written: Option<drift_core::SheetAnnotationId>,
-    /// The areas the notes of the sheet shown write, as its page was last drawn.
-    tag_areas: std::rc::Rc<drift_edit::tags::TagAreas>,
+    /// What the tables and notes of the sheet shown read, as its page was last drawn.
+    facts: std::rc::Rc<drift_edit::legends::SheetFacts>,
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
@@ -793,6 +808,7 @@ impl Default for CanvasView {
             sheet_leader_drag: None,
             sheet_leader_aim: None,
             note_words: None,
+            note_font: None,
             sheet_chain_aim: None,
             detail_draft: None,
             detail_shape: Default::default(),
@@ -803,12 +819,13 @@ impl Default for CanvasView {
             table_edge: None,
             title_drag: None,
             table_part: None,
+            keynote_tool: None,
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,
             sheet_note_caret: None,
             sheet_note_written: None,
-            tag_areas: Default::default(),
+            facts: Default::default(),
             sheet_note_placed: None,
             last_click: None,
             paired_double: false,
@@ -1153,8 +1170,7 @@ impl DriftApp {
                     path: None,
                     meta: Metadata::default(),
                     clean_revision: Some(0),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    file_time: None,
+                    version: Version::default(),
                 },
                 // The app's starting tool preferences, as `Editor::new` sets them
                 // (`auto_relations` on). The drawing in front holds the app's copy: it goes
@@ -1396,6 +1412,8 @@ impl DriftApp {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         storage.set_string(KEY_PATH, path);
+        let time = self.drawing.file.version.time;
+        storage.set_string(KEY_FILE_TIME, time.map_or(String::new(), |t| t.to_string()));
         storage.set_string(KEY_DIRTY, if self.is_dirty() { "1" } else { "0" }.into());
     }
 }
@@ -1631,7 +1649,11 @@ impl eframe::App for DriftApp {
         if let Some(wait) = self.live_profiles(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
-        fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font);
+        self.keep_note_font(now);
+        if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
+            // (A page set while they were on their way was set in another.)
+            self.drawing.preview_cache = None;
+        }
         // What an edit did, plainly; a refusal or failure as an error (shown over it).
         if let Some(info) = self.drawing.editor.out.info.take() {
             self.set_status(info, false, now);

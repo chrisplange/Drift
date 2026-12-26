@@ -29,7 +29,7 @@ impl ScreenMap {
 
 /// `path` dashed, as far as it shows in `painter`'s clip rectangle (see [`dashes_from`]).
 pub fn dashed(painter: &egui::Painter, path: &[Pos2], stroke: Stroke, dash: f32, gap: f32) {
-    dashed_from(painter, path, stroke, dash, gap, 0.0);
+    dashed_from(painter, path, stroke, &[dash, gap], 0.0);
 }
 
 /// [`dashed`], starting `phase` points into the pattern (a piece of a cropped item, #258).
@@ -37,16 +37,14 @@ pub fn dashed_from(
     painter: &egui::Painter,
     path: &[Pos2],
     stroke: Stroke,
-    dash: f32,
-    gap: f32,
+    pattern: &[f32],
     phase: f64,
 ) {
     painter.extend(dashes_from(
         path,
         painter.clip_rect(),
         stroke,
-        dash,
-        gap,
+        pattern,
         phase,
     ));
 }
@@ -54,10 +52,10 @@ pub fn dashed_from(
 /// [`dashes_from`] the pattern's start.
 #[cfg(test)]
 pub fn dashes(path: &[Pos2], clip: Rect, stroke: Stroke, dash: f32, gap: f32) -> Vec<egui::Shape> {
-    dashes_from(path, clip, stroke, dash, gap, 0.0)
+    dashes_from(path, clip, stroke, &[dash, gap], 0.0)
 }
 
-/// `path` as dashes, only where it crosses `clip` (padded by the stroke): a frame or
+/// `path` in dashes and gaps by turns, as long as `pattern` says, only where it crosses `clip` (padded by the stroke): a frame or
 /// leader zoomed far past the canvas costs no more than the part of it on screen (#150).
 /// Each dash keeps its place along the whole path, so panning doesn't make them crawl. The
 /// pattern starts `phase` points in (a piece of an item cropped at a view's window, #258).
@@ -65,12 +63,11 @@ pub fn dashes_from(
     path: &[Pos2],
     clip: Rect,
     stroke: Stroke,
-    dash: f32,
-    gap: f32,
+    pattern: &[f32],
     phase: f64,
 ) -> Vec<egui::Shape> {
     let clip = clip.expand(stroke.width + 1.0);
-    let period = f64::from(dash + gap);
+    let period: f64 = pattern.iter().map(|v| f64::from(*v)).sum();
     let mut out = Vec::new();
     if period <= 0.0 || !period.is_finite() {
         return out;
@@ -84,10 +81,14 @@ pub fn dashes_from(
             let at = |s: f64| a + (b - a) * ((s - along) / length) as f32;
             let mut k = (s0 / period).floor();
             while k * period < s1 {
-                let start = (k * period).max(s0);
-                let end = (k * period + f64::from(dash)).min(s1);
-                if end > start {
-                    out.push(egui::Shape::line_segment([at(start), at(end)], stroke));
+                let mut from = k * period;
+                for pair in pattern.chunks(2) {
+                    let dash = f64::from(pair[0]);
+                    let (start, end) = (from.max(s0), (from + dash).min(s1));
+                    if end > start {
+                        out.push(egui::Shape::line_segment([at(start), at(end)], stroke));
+                    }
+                    from += dash + pair.get(1).map_or(0.0, |g| f64::from(*g));
                 }
                 k += 1.0;
             }
@@ -1273,6 +1274,44 @@ mod tests {
     }
     /// A piece of a path cropped at a view's window (#258), dashed from how far along the
     /// whole path it starts, has its dashes where the whole path has them.
+    /// A centre line's short dash is drawn too, and a phantom line's two.
+    #[test]
+    fn center_and_phantom_dashes_differ() {
+        let path = [Pos2::new(0.0, 0.0), Pos2::new(39.0, 0.0)];
+        let clip = Rect::from_min_max(Pos2::new(-9.0, -9.0), Pos2::new(99.0, 9.0));
+        let drawn = |t: drift_core::LineType| -> Vec<[f32; 2]> {
+            let pattern: Vec<f32> = t.paper_dashes().iter().map(|v| *v as f32).collect();
+            let stroke = Stroke::new(1.0, Color32::BLACK);
+            let shapes = dashes_from(&path, clip, stroke, &pattern, 0.0);
+            let ends = shapes.iter().map(|s| match s {
+                egui::Shape::LineSegment { points, .. } => points.map(|p| p.x),
+                other => panic!("a dash: {other:?}"),
+            });
+            ends.collect()
+        };
+        assert_eq!(
+            drawn(drift_core::LineType::Center),
+            [
+                [0.0, 12.0],
+                [13.5, 15.0],
+                [16.5, 28.5],
+                [30.0, 31.5],
+                [33.0, 39.0]
+            ]
+        );
+        assert_eq!(
+            drawn(drift_core::LineType::Phantom),
+            [
+                [0.0, 12.0],
+                [13.5, 15.0],
+                [16.5, 18.0],
+                [19.5, 31.5],
+                [33.0, 34.5],
+                [36.0, 37.5]
+            ]
+        );
+    }
+
     #[test]
     fn a_cropped_piece_dashes_from_where_it_starts() {
         let clip = Rect::from_min_max(Pos2::new(-100.0, -100.0), Pos2::new(300.0, 300.0));
@@ -1285,7 +1324,7 @@ mod tests {
         // From 23.5 along.
         let piece = [Pos2::new(23.5, 20.0), whole[1], whole[2]];
         let all = ends(&dashes(&whole, clip, stroke, 6.0, 4.0));
-        let cut = ends(&dashes_from(&piece, clip, stroke, 6.0, 4.0, 23.5));
+        let cut = ends(&dashes_from(&piece, clip, stroke, &[6.0, 4.0], 23.5));
         let unshifted = ends(&dashes(&piece, clip, stroke, 6.0, 4.0));
         let within = |p: Pos2, [c, d]: [Pos2; 2]| {
             (c.distance(p) + p.distance(d) - c.distance(d)).abs() < 1e-3

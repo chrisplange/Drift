@@ -38,6 +38,8 @@ pub(super) enum Key {
     NamedStyles,
     ViewTemplates,
     Room(crate::RoomId),
+    Keynote(crate::KeynoteId),
+    LegendWords,
     Fonts,
     Sheet(SheetId),
     View(ViewId),
@@ -87,6 +89,8 @@ pub(super) enum Record {
     NamedStyles(Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>),
     ViewTemplates(Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>),
     Room(Box<crate::Room>),
+    Keynote(Box<crate::Keynote>),
+    LegendWords(Shared<Vec<(crate::LegendKey, String)>>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
     View(Box<View>),
@@ -161,6 +165,8 @@ impl Record {
             Record::Variable(v) => v.name.len() + v.expr.len(),
             Record::Expression(e) => e.len(),
             Record::Room(r) => r.name.len() + r.number.len(),
+            Record::Keynote(k) => k.key.len() + k.text.len() + k.group.len(),
+            Record::LegendWords(all) => all.iter().map(|(k, t)| size_of_val(k) + t.len()).sum(),
             Record::ViewTemplates(all) => all
                 .values()
                 .map(|t| {
@@ -185,8 +191,15 @@ impl Record {
                 })
                 .sum(),
             Record::Annotation(a) => match &**a {
-                Annotation::Note { text, leaders, .. } => {
-                    text.len() + std::mem::size_of_val(leaders.as_slice())
+                Annotation::Note {
+                    text,
+                    leaders,
+                    style,
+                    ..
+                } => {
+                    text.len()
+                        + std::mem::size_of_val(leaders.as_slice())
+                        + std::mem::size_of_val(style.runs.as_slice())
                 }
                 _ => 0,
             },
@@ -946,9 +959,14 @@ impl Document {
             Key::Rules => Some(Record::Rules(self.rules)),
             Key::Project => Some(Record::Project(Box::new(self.project.clone()))),
             Key::Issues => Some(Record::Issues(self.issues.clone())),
+            Key::LegendWords => Some(Record::LegendWords(self.legend_words.clone())),
             Key::NamedStyles => Some(Record::NamedStyles(self.named_styles.clone())),
             Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
             Key::Room(id) => self.rooms.get(&id).cloned().map(Box::new).map(Record::Room),
+            Key::Keynote(id) => {
+                let k = self.keynotes.get(&id).cloned();
+                k.map(Box::new).map(Record::Keynote)
+            }
             Key::Fonts => Some(Record::Fonts(self.fonts.clone())),
             Key::Sheet(id) => self
                 .sheets
@@ -1197,6 +1215,8 @@ impl Document {
             (Key::Project, _) => {}
             (Key::Issues, Some(Record::Issues(i))) => self.issues = i,
             (Key::Issues, _) => {}
+            (Key::LegendWords, Some(Record::LegendWords(w))) => self.legend_words = w,
+            (Key::LegendWords, _) => {}
             (Key::NamedStyles, Some(Record::NamedStyles(s))) => self.named_styles = s,
             (Key::NamedStyles, _) => {}
             (Key::ViewTemplates, Some(Record::ViewTemplates(t))) => self.view_templates = t,
@@ -1206,6 +1226,12 @@ impl Document {
             }
             (Key::Room(id), _) => {
                 self.rooms.remove(&id);
+            }
+            (Key::Keynote(id), Some(Record::Keynote(k))) => {
+                self.keynotes.insert(id, *k);
+            }
+            (Key::Keynote(id), _) => {
+                self.keynotes.remove(&id);
             }
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
@@ -1353,9 +1379,11 @@ impl Document {
         keys.push(Key::Rules);
         keys.push(Key::Project);
         keys.push(Key::Issues);
+        keys.push(Key::LegendWords);
         keys.push(Key::NamedStyles);
         keys.push(Key::ViewTemplates);
         keys.extend(self.rooms.keys().map(|id| Key::Room(*id)));
+        keys.extend(self.keynotes.keys().map(|id| Key::Keynote(*id)));
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));

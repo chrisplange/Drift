@@ -248,6 +248,11 @@ fn item_ops(
                         angle.to_degrees(),
                         style.tracking,
                     );
+                    let contours = if style.italic {
+                        drift_draft::outline::slanted(contours, origin, *angle)
+                    } else {
+                        contours
+                    };
                     let _ = writeln!(out, "{} {} {} rg", n(r), n(g), n(b));
                     for contour in &contours {
                         let mut first = true;

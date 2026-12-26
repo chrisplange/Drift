@@ -987,6 +987,7 @@ pub fn scale_galley(galley: &egui::Galley, r: f32) -> egui::Galley {
     let job = std::sync::Arc::make_mut(&mut g.job);
     for s in &mut job.sections {
         s.format.font_id.size *= r;
+        s.format.line_height = s.format.line_height.map(|h| h * r);
     }
     job.wrap.max_width *= r;
     g
@@ -1029,8 +1030,7 @@ pub fn outline_shapes(
     use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex};
 
     let format = &galley.job.sections.first()?.format;
-    let bold = crate::fonts::is_bold(&format.font_id.family);
-    let face = crate::fonts::screen_face(bold)?;
+    let face = crate::fonts::face_of_family(&format.font_id.family)?;
     // The galley's font size is its em (epaint scales by size over units per em).
     let em = f64::from(format.font_id.size);
     let cap = em * face.cap_ratio();
@@ -1172,7 +1172,12 @@ impl ZoomPen<'_> {
             .first()
             .map_or(12.0, |s| s.format.font_id.size);
         // The screen's font may stand taller or shorter than the drawing's: match capitals.
-        let correction = crate::fonts::screen_cap_correction();
+        let family = galley
+            .job
+            .sections
+            .first()
+            .map(|s| &s.format.font_id.family);
+        let correction = family.map_or(1.0, crate::fonts::cap_correction);
         let shown = self.zoom.len(size) * correction;
         let rot = egui::emath::Rot2::from_angle(angle);
         // Off screen: nothing to set (zoomed in, most labels are).
@@ -1200,20 +1205,31 @@ impl ZoomPen<'_> {
                 .collect();
             return ShownText::Greeked(bars);
         }
+        ShownText::Set(self.set_shown(galley, size, shown))
+    }
+
+    /// `galley`, set at `size`, set as it is shown at `shown`.
+    fn set_shown(
+        &self,
+        galley: &std::sync::Arc<egui::Galley>,
+        size: f32,
+        shown: f32,
+    ) -> std::sync::Arc<egui::Galley> {
         let raster = ladder(shown);
         let f = raster / size;
         let mut job = (*galley.job).clone();
         for s in &mut job.sections {
             s.format.font_id.size *= f;
+            s.format.line_height = s.format.line_height.map(|h| h * f);
         }
         job.wrap.max_width *= f;
         let set = self.inner.painter().layout_job(job);
         // Scaled the rest of the way: to the size it is shown at.
         let r = shown / raster;
         if (r - 1.0).abs() < 1e-5 {
-            ShownText::Set(set)
+            set
         } else {
-            ShownText::Set(std::sync::Arc::new(scale_galley(&set, r)))
+            std::sync::Arc::new(scale_galley(&set, r))
         }
     }
 }
@@ -1275,6 +1291,25 @@ impl Pen for ZoomPen<'_> {
 
     fn highlight(&self, rect: Rect, color: Color32) {
         self.inner.highlight(self.zoom.rect(rect), color);
+    }
+
+    fn as_drawn(
+        &self,
+        galley: std::sync::Arc<egui::Galley>,
+    ) -> (std::sync::Arc<egui::Galley>, f32) {
+        let Some(font) = galley.job.sections.first().map(|s| &s.format.font_id) else {
+            return (galley, 1.0);
+        };
+        let shown = self.zoom.len(font.size) * crate::fonts::cap_correction(&font.family);
+        if self.greeked(font.size) || shown < GREEK_PT {
+            return (galley, 1.0);
+        }
+        let set = self.set_shown(&galley, font.size, shown);
+        (set, 1.0 / self.zoom.len(1.0))
+    }
+
+    fn greeked(&self, size: f32) -> bool {
+        self.zoom.len(size) < GREEK_PT
     }
 }
 
@@ -1978,6 +2013,42 @@ pub trait Pen {
     }
     /// A picked or hovered outline (screen only).
     fn highlight(&self, rect: Rect, color: Color32);
+    /// Text on one line laid out in `galley`, as it is drawn here, and how many times bigger that
+    /// is to be to be as it was laid out.
+    fn as_drawn(
+        &self,
+        galley: std::sync::Arc<egui::Galley>,
+    ) -> (std::sync::Arc<egui::Galley>, f32) {
+        (galley, 1.0)
+    }
+    /// Whether text at `size` is too small here to be shown as letters.
+    fn greeked(&self, _size: f32) -> bool {
+        false
+    }
+    /// A note drawn a piece at a time, its middle at `center`, turned by `angle` about it.
+    fn note_pieces(
+        &self,
+        center: Pos2,
+        angle: f32,
+        note: &crate::notes::NotePieces,
+        color: Color32,
+    ) {
+        let rot = egui::emath::Rot2::from_angle(angle);
+        let drawn =
+            |p: &crate::notes::NotePiece| self.as_drawn(p.galley(self.painter(), note, color).0);
+        for (piece, (start, line)) in note.pieces.iter().zip(note.placed(&drawn)) {
+            if !piece.text.trim().is_empty() {
+                let (galley, base) = piece.galley(self.painter(), note, color);
+                let at = vec2(start, piece.at.y) - base;
+                self.text(center + rot * at, galley, angle, color);
+            }
+            if let Some(line) = line.filter(|_| !self.greeked(note.size)) {
+                let under = piece.at.y + crate::notes::UNDERLINE * note.size;
+                let ends = line.map(|x| center + rot * vec2(x, under));
+                self.line(&ends, Stroke::new(1.0, color));
+            }
+        }
+    }
     /// Large text as filled glyph outlines (see [`outline_text`]). `false` where this pen
     /// doesn't draw it so, or can't: the text then comes to [`Pen::text`].
     fn outlined_text(
@@ -2123,6 +2194,16 @@ impl Pen for LinesPen<'_> {
         self.inner.highlight(rect, color);
     }
 
+    fn note_pieces(
+        &self,
+        center: Pos2,
+        angle: f32,
+        note: &crate::notes::NotePieces,
+        color: Color32,
+    ) {
+        self.inner.note_pieces(center, angle, note, color);
+    }
+
     fn outlined_text(
         &self,
         top_left: Pos2,
@@ -2132,6 +2213,15 @@ impl Pen for LinesPen<'_> {
     ) -> bool {
         self.inner.outlined_text(top_left, galley, angle, color)
     }
+}
+
+/// A piece of a line of a note ([`crate::notes::NotePiece`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Piece {
+    pub font: Option<drift_core::TextFont>,
+    pub joined: bool,
+    pub starts: bool,
+    pub underline: Option<[bool; 2]>,
 }
 
 /// Graphics recorded by a [`Recorder`], in its screen space.
@@ -2159,6 +2249,9 @@ pub enum Recorded {
         italic: bool,
         /// In the paper's colour, cut out of a solid shape under it.
         paper: bool,
+        /// What it is of a note drawn a piece at a time. (None: a line of its own, in the
+        /// drawing's font.)
+        piece: Option<Piece>,
     },
 }
 
@@ -2235,6 +2328,32 @@ impl Pen for Recorder<'_> {
     }
 
     fn highlight(&self, _rect: Rect, _color: Color32) {}
+
+    fn note_pieces(
+        &self,
+        center: Pos2,
+        angle: f32,
+        note: &crate::notes::NotePieces,
+        _color: Color32,
+    ) {
+        let rot = egui::emath::Rot2::from_angle(angle);
+        let mut items = self.items.borrow_mut();
+        items.extend(note.pieces.iter().map(|p| Recorded::Text {
+            baseline: center + rot * p.at,
+            angle,
+            size: note.size,
+            text: p.text.clone(),
+            bold: p.bold,
+            italic: p.italic,
+            paper: false,
+            piece: Some(Piece {
+                font: note.font.clone(),
+                joined: p.joined,
+                starts: p.starts,
+                underline: p.underline,
+            }),
+        }));
+    }
 }
 
 impl Recorder<'_> {
@@ -2260,6 +2379,7 @@ impl Recorder<'_> {
                 bold,
                 italic,
                 paper,
+                piece: None,
             });
         }
     }

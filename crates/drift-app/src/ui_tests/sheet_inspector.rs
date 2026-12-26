@@ -19,7 +19,8 @@ const V: fn(f64, f64) -> DVec2 = DVec2::new;
 fn picked_on_sheet(
     add: impl FnOnce(&mut Plan) -> Vec<SheetAnnotationId>,
 ) -> Option<(Harness<'static, DriftApp>, Plan, Vec<SheetAnnotationId>)> {
-    let mut h = harness()?;
+    // (Tall enough for the Inspector's last rows in any computer's font.)
+    let mut h = harness_sized(1280.0, crate::ui_tests::sheet_annotations::TALL)?;
     let mut p = plan();
     let ids = add(&mut p);
     h.state_mut().drawing.editor = drift_edit::editor::Editor::new(p.ed.doc.clone());
@@ -641,6 +642,9 @@ fn a_leader_takes_a_box_end_and_a_size_of_its_own() {
     h.state_mut().drawing.view.sheet_leader = None;
     h.run();
     h.run();
+    h.get_by_label("Attach").scroll_to_me();
+    h.run();
+    h.run();
     let menu = on_row(&h, "Attach", Role::ComboBox)[0];
     choose(&mut h, menu, "Underline");
     let now = leaders(&h, &p, id);
@@ -654,7 +658,10 @@ fn a_leader_takes_a_box_end_and_a_size_of_its_own() {
     assert_eq!(menu_text(&h, menu), "Top");
     click(&mut h, menu.center());
     assert!(h.query_by_label("Bottom").is_some());
-    assert!(h.query_by_label("Underline").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Underline")
+            .is_none()
+    );
 }
 
 #[test]
@@ -1107,6 +1114,7 @@ fn a_note_s_own_text_is_told_from_a_dimension_picked_with_it() {
         let dim = p.dimension();
         let note = SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "Oak".into(),
             at: V(60.0, 60.0),
             leaders: Vec::new(),
@@ -1370,4 +1378,50 @@ fn a_drawings_dimensions_are_all_set_in_drawing_settings_and_one_goes_its_own_wa
     h.run();
     let note = h.state().drawing.editor.doc.dim_note(id).cloned();
     assert_eq!(note.map(|n| n.above).as_deref(), Some("CLEAR"));
+}
+
+/// A note's angle typed a letter at a time: -90 is 270, not what 351 with a 0 after it is. And how
+/// it is set, for two notes at once, a step each.
+#[test]
+fn notes_are_turned_and_set_from_the_inspector() {
+    let Some((mut h, p, ids)) = picked_on_sheet(|p| vec![p.note(), p.note()]) else {
+        return;
+    };
+    let styles = |h: &Harness<'_, DriftApp>| {
+        ids.iter()
+            .map(|id| match annotation(h, &p, *id) {
+                SheetAnnotation::Note { style, .. } => style,
+                a => panic!("{a:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = depth(&h);
+    type_on_row(&mut h, "Angle", "-90");
+    assert!(
+        styles(&h).iter().all(|s| s.angle == 270.0),
+        "{:?}",
+        styles(&h)
+    );
+    assert_eq!(depth(&h), before + 1);
+    type_on_row(&mut h, "Spacing", "1.5");
+    assert!(styles(&h).iter().all(|s| s.spacing == Some(1.5)));
+    assert_eq!(depth(&h), before + 2);
+    let menu = on_row(&h, "List", Role::ComboBox)[0];
+    choose(&mut h, menu, "Numbers");
+    assert!(
+        styles(&h)
+            .iter()
+            .all(|s| s.list == drift_core::NoteList::Numbers)
+    );
+    assert_eq!(depth(&h), before + 3);
+    let menu = on_row(&h, "Font", Role::ComboBox)[0];
+    choose(&mut h, menu, "Monospace");
+    assert!(
+        styles(&h)
+            .iter()
+            .all(|s| s.font == Some(drift_core::TextFont::Mono))
+    );
+    assert_eq!(depth(&h), before + 4);
+    h.run();
+    save_png("drift_ui_sheet_notes_set.png", &mut h);
 }

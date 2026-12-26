@@ -198,11 +198,11 @@ impl DriftApp {
     pub(crate) fn remember_words(&mut self, id: SheetAnnotationId) {
         let doc = &self.drawing.editor.doc;
         let sheet = self.current_sheet();
-        if let Some(SheetAnnotation::Note { text, .. }) =
+        if let Some(SheetAnnotation::Note { text, style, .. }) =
             sheet.and_then(|s| doc.sheet_annotation(s, id))
             && !text.trim().is_empty()
         {
-            self.drawing.view.note_words = Some((id, text.clone()));
+            self.drawing.view.note_words = Some((id, text.clone(), style.runs.clone()));
         }
     }
 
@@ -218,11 +218,12 @@ impl DriftApp {
             return;
         };
         let words = self.drawing.view.note_words.clone();
-        if let SheetAnnotation::Note { text, .. } = &mut a
+        if let SheetAnnotation::Note { text, style, .. } = &mut a
             && text.trim().is_empty()
-            && let Some((_, words)) = words.filter(|(of, _)| *of == id)
+            && let Some((_, words, runs)) = words.filter(|(of, ..)| *of == id)
         {
             *text = words;
+            style.runs = runs;
             let _ = ed.set_sheet_annotation(sheet, id, a, "Sheet note");
         }
     }

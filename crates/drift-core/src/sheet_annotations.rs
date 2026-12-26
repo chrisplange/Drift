@@ -403,6 +403,8 @@ pub enum SheetAnnotation {
         look: StyleOverride,
         /// The view its `{view}` fields read. `None`: the one its first leader points into.
         reads: Option<ViewRef>,
+        /// The drawing's keynote its `{keynote}` fields read.
+        keynote: Option<crate::KeynoteId>,
     },
     /// A reference dimension of model geometry, seen through viewport `port`. `measure` is a
     /// dimension [`Constraint`] used only to say what is measured (its value is never read:
@@ -529,6 +531,16 @@ impl SheetAnnotation {
             if leaders.iter().all(|l| l.host.is_none()) && crate::tags::only_tag(text))
     }
 
+    /// The keynote it writes, if it is a note that names one and has a field for it.
+    pub fn writes_keynote(&self) -> Option<crate::KeynoteId> {
+        match self {
+            SheetAnnotation::Note { text, keynote, .. } => {
+                keynote.filter(|_| crate::keynotes::in_text(text))
+            }
+            _ => None,
+        }
+    }
+
     /// What its leaders point at, as things.
     pub fn hosts(&self) -> impl Iterator<Item = crate::TagHost> {
         let leaders = match self {
@@ -570,14 +582,17 @@ impl SheetAnnotation {
         let given = self.clone();
         match (&mut *self, was) {
             (
-                SheetAnnotation::Note { at, leaders, .. },
+                SheetAnnotation::Note {
+                    at, leaders, style, ..
+                },
                 SheetAnnotation::Note {
                     at: was_at,
                     leaders: had,
+                    style: was_style,
                     ..
                 },
             ) => {
-                *at = *was_at;
+                (*at, style.angle) = (*was_at, was_style.angle);
                 if leaders.len() == had.len() {
                     for (l, was) in leaders.iter_mut().zip(had) {
                         (l.port, l.leader.to) = (was.port, was.leader.to);
@@ -688,6 +703,7 @@ impl SheetAnnotation {
     pub fn note(text: impl Into<String>, at: DVec2) -> Self {
         SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: text.into(),
             at,
             leaders: Vec::new(),
@@ -837,8 +853,7 @@ impl SheetAnnotation {
             } => {
                 paper(*at)
                     && look_ok(look)
-                    && style.height.is_none_or(|h| h.is_finite() && h > 0.0)
-                    && style.wrap.is_none_or(|w| w.is_finite() && w > 0.0)
+                    && style.is_valid()
                     && leaders.iter().all(|l| {
                         let to_ok = match l.leader.to {
                             Anchor::Free(p) if l.port.is_none() => paper(p),
@@ -960,6 +975,7 @@ impl SheetAnnotation {
                 style,
                 look,
                 reads,
+                keynote,
             } => {
                 let leaders = leaders
                     .iter()
@@ -971,10 +987,11 @@ impl SheetAnnotation {
                     .collect();
                 Some(SheetAnnotation::Note {
                     reads: *reads,
+                    keynote: *keynote,
                     text: text.clone(),
                     at: *at,
                     leaders,
-                    style: *style,
+                    style: style.clone(),
                     look: *look,
                 })
             }
@@ -1105,6 +1122,7 @@ mod tests {
                     sheet,
                     SheetAnnotation::Note {
                         reads: None,
+                        keynote: None,
                         text: "Edge".into(),
                         at: V(300.0, 200.0),
                         leaders: vec![
@@ -1393,6 +1411,7 @@ mod tests {
                 sheet,
                 SheetAnnotation::Note {
                     reads: None,
+                    keynote: None,
                     text: "Corner".into(),
                     at: V(250.0, 250.0),
                     leaders: vec![SheetLeader::through(port, Anchor::Point(corner))],

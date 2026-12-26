@@ -41,7 +41,7 @@ impl LeaderLook {
 /// How a note or dimension looks, taken from one to give to others: its own settings over
 /// the drafting style and, of a note, how its text is set and how its first leader ends.
 /// Never its words, where it is, or what it points at.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub over: StyleOverride,
     /// A note's text settings (`None`: taken from a dimension).
@@ -51,15 +51,12 @@ pub struct Look {
 }
 
 impl Look {
-    /// `style` with this look's text settings. The width the text wraps to stays the
-    /// note's own: it was set for its words. From a dimension a note takes only the text
+    /// `style` with this look's text settings. The width the text wraps to, its angle and its
+    /// parts stay the note's own ([`NoteStyle::shared`]). From a dimension a note takes only the text
     /// height, which is in the settings over the drafting style ([`Look::over_for`]).
     fn note_style(&self, style: NoteStyle) -> NoteStyle {
-        match self.note {
-            Some(from) => NoteStyle {
-                wrap: style.wrap,
-                ..from
-            },
+        match &self.note {
+            Some(from) => style.like(from),
             None => NoteStyle {
                 height: None,
                 ..style
@@ -77,7 +74,11 @@ impl Look {
             return self.over;
         }
         StyleOverride {
-            text_height: self.note.and_then(|n| n.height).or(self.over.text_height),
+            text_height: self
+                .note
+                .as_ref()
+                .and_then(|n| n.height)
+                .or(self.over.text_height),
             arrow_size: self.over.arrow_size,
             color: self.over.color,
             ..own
@@ -97,13 +98,15 @@ impl Look {
 
 /// What Select similar compares: the kind, and the look as it is drawn (the drawing's
 /// drafting style with the annotation's own settings in place).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Alike {
     Note {
         height: f64,
         frame: NoteFrame,
         bold: bool,
         italic: bool,
+        underline: bool,
+        font: Option<drift_core::TextFont>,
     },
     Dimension {
         height: f64,
@@ -120,6 +123,8 @@ fn note_alike(doc: &Document, style: &NoteStyle, over: StyleOverride) -> Alike {
         frame: style.frame,
         bold: style.bold,
         italic: style.italic,
+        underline: style.underline,
+        font: style.font.clone(),
     }
 }
 
@@ -173,7 +178,7 @@ pub fn look_of(doc: &Document, of: Annotated) -> Option<Look> {
         Annotated::Model(r @ AnnotationRef::Annotation(id)) => match doc.annotation(id)? {
             Annotation::Note { style, leaders, .. } => Some(Look {
                 over: doc.style_override(r),
-                note: Some(*style),
+                note: Some(style.clone()),
                 leader: leaders.first().map(LeaderLook::of),
             }),
             _ => None,
@@ -186,7 +191,7 @@ pub fn look_of(doc: &Document, of: Annotated) -> Option<Look> {
                 ..
             } => Some(Look {
                 over: *look,
-                note: Some(*style),
+                note: Some(style.clone()),
                 leader: leaders.first().map(|l| LeaderLook::of(&l.leader)),
             }),
             SheetAnnotation::Dimension { look, .. } => Some(Look {
@@ -229,7 +234,7 @@ pub fn similar(doc: &Document, of: Annotated) -> Vec<Annotated> {
             .collect(),
     };
     all.into_iter()
-        .filter(|a| alike(doc, *a) == Some(want))
+        .filter(|a| alike(doc, *a).as_ref() == Some(&want))
         .collect()
 }
 
@@ -297,7 +302,7 @@ impl Editor {
                 a.set_look(look.over_for(is_note, a.look()));
                 if let SheetAnnotation::Note { leaders, style, .. } = &mut a {
                     leaders.iter_mut().for_each(|l| look.lead(&mut l.leader));
-                    *style = look.note_style(*style);
+                    *style = look.note_style(style.clone());
                 }
                 a != was
                     && self
@@ -484,6 +489,7 @@ mod tests {
         let mut note = |text: &str, style: NoteStyle, look: StyleOverride| {
             let a = SheetAnnotation::Note {
                 reads: None,
+                keynote: None,
                 text: text.into(),
                 at: V(50.0, 50.0),
                 leaders: Vec::new(),

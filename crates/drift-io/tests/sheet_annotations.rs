@@ -232,6 +232,7 @@ fn every_kind_of_sheet_annotation_round_trips() {
     paper.leader.shoulder_len = 5.0;
     d.add(SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "SEE DETAIL 3 \"A\"".into(),
         at: V(200.0, 250.0),
         leaders: vec![bent, curved, model_point, paper],
@@ -243,6 +244,17 @@ fn every_kind_of_sheet_annotation_round_trips() {
             bold: true,
             italic: true,
             height: Some(5.0),
+            font: Some(drift_core::TextFont::System("Arial".into())),
+            underline: true,
+            spacing: Some(1.5),
+            list: drift_core::NoteList::Bullets,
+            angle: 30.0,
+            runs: vec![drift_core::NoteRun {
+                at: 0,
+                len: 1,
+                bold: Some(false),
+                ..Default::default()
+            }],
         },
         look: StyleOverride {
             arrow_size: Some(3.0),
@@ -644,12 +656,119 @@ fn every_kind_of_table_round_trips() {
     assert_eq!(text.matches("\"header\"").count(), 1, "only when it is off");
 }
 
+fn keynote(key: &str, text: &str, group: &str) -> drift_core::Keynote {
+    drift_core::Keynote {
+        key: key.into(),
+        text: text.into(),
+        group: group.into(),
+    }
+}
+
+/// A drawing with two keynotes, a note that writes the first, and a list of all of them.
+fn keynoted() -> (Drawing, String) {
+    let mut d = drawing();
+    let id = d
+        .doc
+        .add_keynote(&keynote("A3", "5/8\" board", "Walls"))
+        .unwrap();
+    d.doc.add_keynote(&keynote("A4", "", "")).unwrap();
+    let mut note = SheetAnnotation::note("{keynote}", V(50.0, 50.0));
+    if let SheetAnnotation::Note { keynote, .. } = &mut note {
+        *keynote = Some(id);
+    }
+    d.add(note);
+    let mut list = PaperTable::new(TableSource::Keynotes, V(20.0, 280.0));
+    list.shows = drift_core::Shows::All;
+    d.add(SheetAnnotation::Table(list));
+    let text = save(&d.doc, &Metadata::default());
+    (d, text)
+}
+
 #[test]
-fn a_reserved_table_source_opens_and_saves_unchanged() {
+fn keynotes_round_trip() {
+    let (d, _) = keynoted();
+    let text = round_trip(&d.doc);
+    let id = d.doc.keynote_by_key("A3").unwrap();
+    for want in [
+        format!(r#"{{"id":"{id}","key":"A3","text":"5/8\" board","group":"Walls"}}"#),
+        format!(r#""keynote":"{id}""#),
+        r#""key":"A4"}"#.to_owned(),
+        r#""shows":"all""#.to_owned(),
+    ] {
+        assert!(text.contains(&want), "{want} in {text}");
+    }
+    // A drawing without any writes none of it.
+    let plain = save(&drawing().doc, &Metadata::default());
+    assert!(!plain.contains("keynote") && !plain.contains("\"shows\""));
+}
+
+#[test]
+fn a_note_whose_keynote_is_gone_reads_none() {
+    let (d, text) = keynoted();
+    let id = d.doc.keynote_by_key("A3").unwrap();
+    let lost = text.replace(&format!(r#""keynote":"{id}""#), r#""keynote":"h9999""#);
+    let (doc, meta, notes) = load_with_notes(&lost).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let sheet = doc.sheet(d.sheet).unwrap();
+    assert!(
+        sheet
+            .annotations
+            .values()
+            .all(|a| a.writes_keynote().is_none())
+    );
+    // It isn't a newer Drift's data, to be put back and let go of on every opening.
+    let again = save(&doc, &meta);
+    assert!(!again.contains("h9999"), "{again}");
+    // A list's choice left on another table is let go of too.
+    let other = text.replace(r#""source":"keynotes""#, r#""source":"sheets""#);
+    let (doc, meta, _) = load_with_notes(&other).unwrap();
+    assert!(!save(&doc, &meta).contains("\"shows\""));
+    // One this build doesn't know lists its own sheet's, and is kept.
+    let newer = text.replace(r#""shows":"all""#, r#""shows":"level""#);
+    let (doc, meta, notes) = load_with_notes(&newer).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(save(&doc, &meta), newer);
+}
+
+#[test]
+fn keynotes_that_cant_be_kept_as_they_are_dont_refuse_the_file() {
+    let (_, text) = keynoted();
+    let (doc, meta, notes) =
+        load_with_notes(&text.replace(r#""key":"A4""#, r#""key":"a3""#)).unwrap();
+    assert_eq!(notes, ["Two keynotes were called a3: one is a3 (2) now"]);
+    let again = save(&doc, &meta);
+    assert!(again.contains(r#""key":"a3 (2)""#), "{again}");
+    assert!(load_with_notes(&again).unwrap().2.is_empty());
+    let long = "K".repeat(60);
+    let cut = text.replace(r#""key":"A4""#, &format!(r#""key":"{long}""#));
+    let (doc, meta, notes) = load_with_notes(&cut).unwrap();
+    assert_eq!(notes, ["1 keynote was too long and was cut"]);
+    assert!(doc.keynote_by_key(&"k".repeat(40)).is_some());
+    assert!(!save(&doc, &meta).contains(&long));
+    let none = text.replace(r#""key":"A4""#, r#""key":" ""#);
+    let (doc, meta, notes) = load_with_notes(&none).unwrap();
+    assert_eq!(notes, ["1 keynote without a key left out"]);
+    assert_eq!(doc.keynotes().len(), 1);
+    assert_eq!(save(&doc, &meta).matches(r#""key":" ""#).count(), 0);
+    // An id twice does.
+    let (a, b) = (doc.keynotes().next().unwrap().0, text.clone());
+    let ids: Vec<String> = keynoted()
+        .0
+        .doc
+        .keynotes()
+        .map(|(id, _)| id.to_string())
+        .collect();
+    let twice = b.replace(
+        &format!(r#""id":"{}","key""#, ids[1]),
+        &format!(r#""id":"{a}","key""#),
+    );
+    assert!(load_with_notes(&twice).is_err());
+}
+
+#[test]
+fn a_column_of_a_newer_drifts_is_kept() {
     let (d, text) = tables();
-    let mut seen = 0;
-    for source in TableSource::ALL.into_iter().filter(|s| s.is_reserved()) {
-        // One of a newer Drift's, with a column this build doesn't know.
+    for source in TableSource::ALL.into_iter().filter(|s| s.is_live()) {
         let newer = text
             .replacen(
                 r#""source":"sheets""#,
@@ -657,7 +776,6 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
                 1,
             )
             .replacen(r#""key":"rev""#, r#""key":"fire_rating""#, 1);
-        assert_ne!(newer, text);
         let (doc, meta, notes) = load_with_notes(&newer).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(save(&doc, &meta), newer);
@@ -668,9 +786,179 @@ fn a_reserved_table_source_opens_and_saves_unchanged() {
                 .values()
                 .any(|a| matches!(a, SheetAnnotation::Table(t) if t.source == source))
         );
-        seen += 1;
     }
-    assert_eq!(seen, 5);
+}
+
+/// A drawing whose legends say something of one of each kind of thing, and the words.
+fn legends() -> (Drawing, Vec<drift_core::LegendKey>) {
+    use drift_core::{LegendInk, LegendKey};
+    let mut d = drawing();
+    let layer = d.doc.add_layer(drift_core::Layer::new("Demolished"));
+    let set = drift_core::ValueSet {
+        name: "Queen".into(),
+        ..Default::default()
+    };
+    let block = d.doc.add_block(drift_core::Block {
+        name: "Bed".into(),
+        sketch: Some(Document::new().into()),
+        sets: [(3, set)].into_iter().collect(),
+        ..Default::default()
+    });
+    let keys = vec![
+        LegendKey::Hatch {
+            pattern: "ansi31".into(),
+            background: None,
+            ink: LegendInk::Layer(layer),
+        },
+        LegendKey::Hatch {
+            pattern: "earth".into(),
+            background: Some(Rgb([0xf2, 0xea, 0xd8])),
+            ink: LegendInk::Own(Rgb([0x7a, 0x5c, 0x3a])),
+        },
+        LegendKey::Solid {
+            opacity: 35,
+            ink: LegendInk::Layer(layer),
+        },
+        LegendKey::LineType(LineType::Dashed),
+        LegendKey::Layer(layer),
+        LegendKey::Block { block, of: None },
+        LegendKey::Block { block, of: Some(3) },
+    ];
+    for (k, key) in keys.iter().enumerate() {
+        let text = format!("Words {k}");
+        d.doc.set_legend_words(std::slice::from_ref(key), &text);
+    }
+    (d, keys)
+}
+
+fn legend_of(doc: &Document, source: TableSource) -> PaperTable {
+    let mut all = doc.sheets().flat_map(|(_, s)| s.annotations.values());
+    all.find_map(|a| match a {
+        SheetAnnotation::Table(t) if t.source == source => Some(t.clone()),
+        _ => None,
+    })
+    .expect("the legend")
+}
+
+#[test]
+fn a_legend_and_its_words_round_trip() {
+    let (mut d, keys) = legends();
+    for source in TableSource::ALL.into_iter().filter(|s| s.is_legend()) {
+        let mut t = PaperTable::new(source, V(20.0, 280.0));
+        let its = keys.iter().filter(|k| k.source() == source);
+        t.legend.order = its.clone().cloned().collect();
+        t.legend.hidden = its.take(1).cloned().collect();
+        t.shows = drift_core::Shows::Sheets;
+        d.add(SheetAnnotation::Table(t));
+    }
+    let text = round_trip(&d.doc);
+    for want in [
+        r##"{"hatch":"earth","color":"#7a5c3a","background":"#f2ead8","text":"Words 1"}"##,
+        r#""solid":35.0"#,
+        r#"{"line_type":"dashed","text":"Words 3"}"#,
+        r#""type":3,"text":"Words 6""#,
+        r#""shows":"sheets","legend":{"order":[{"line_type":"dashed"}],"hidden":[{"line_type":"dashed"}]}"#,
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    // Nothing is written of a legend that sets nothing.
+    let mut d = drawing();
+    let t = PaperTable::new(TableSource::Layers, V(20.0, 280.0));
+    d.add(SheetAnnotation::Table(t));
+    assert!(!round_trip(&d.doc).contains(r#""legend"#));
+}
+
+#[test]
+fn what_a_legend_says_of_what_is_gone_or_unknown_is_dropped() {
+    let (mut d, keys) = legends();
+    let mut t = PaperTable::new(TableSource::Layers, V(20.0, 280.0));
+    t.legend.hidden = vec![keys[4].clone()];
+    d.add(SheetAnnotation::Table(t));
+    let mut t = PaperTable::new(TableSource::LineTypes, V(20.0, 180.0));
+    t.legend.order = vec![keys[3].clone()];
+    t.shows = drift_core::Shows::Sheets;
+    d.add(SheetAnnotation::Table(t));
+    let text = save(&d.doc, &Metadata::default());
+    // Its layer deleted: the words stay for Undo, and go with the save.
+    let drift_core::LegendKey::Layer(layer) = keys[4] else {
+        unreachable!()
+    };
+    d.doc.remove_layer(layer).unwrap();
+    assert_eq!(d.doc.all_legend_words().len(), 7);
+    let (back, ..) = load_with_notes(&save(&d.doc, &Metadata::default())).unwrap();
+    assert_eq!(back.all_legend_words().len(), 4);
+    assert!(legend_of(&back, TableSource::Layers).legend.is_empty());
+    // Of a kind this build doesn't know, said twice, not whole, or blank.
+    let newer = text
+        .replace(
+            r#"{"line_type":"dashed","text""#,
+            r#"{"finish":"oak","text""#,
+        )
+        .replace(r#""solid":35.0"#, r#""solid":350.0"#)
+        .replace(r##""color":"#7a5c3a""##, r#""color":"brown""#)
+        .replace(r#""text":"Words 4""#, r#""text":"  ""#);
+    let (back, _, notes) = load_with_notes(&newer).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.all_legend_words().len(), 3);
+    assert_eq!(
+        legend_of(&back, TableSource::LineTypes).legend.order.len(),
+        1
+    );
+    // On a table of another source: 2.0.7 keeps them where the source is changed.
+    let other = text.replace(r#""source":"line_types""#, r#""source":"revisions""#);
+    let (back, _, notes) = load_with_notes(&other).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(legend_of(&back, TableSource::Revisions).legend.is_empty());
+}
+
+/// A type deleted in 2.0.7, which keeps what this build's legends say of it: that isn't put on the
+/// next type made here, which has its number, now or once it is saved.
+#[test]
+fn what_legends_said_of_a_type_deleted_elsewhere_is_not_the_next_ones() {
+    use drift_core::LegendKey;
+    let (mut d, keys) = legends();
+    let queen = keys[6].clone();
+    let LegendKey::Block { block, .. } = queen else {
+        unreachable!()
+    };
+    for k in &keys[..6] {
+        d.doc.set_legend_words(std::slice::from_ref(k), "");
+    }
+    let mut t = PaperTable::new(TableSource::BlockTypes, V(20.0, 280.0));
+    t.legend.hidden = vec![queen.clone()];
+    d.add(SheetAnnotation::Table(t));
+    let text = save(&d.doc, &Metadata::default());
+    let without = text.replace(r#""type":3"#, r#""type":4"#);
+    assert_ne!(text, without);
+    let (mut doc, meta, notes) = load_with_notes(&without).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(doc.all_legend_words().is_empty());
+    assert!(legend_of(&doc, TableSource::BlockTypes).legend.is_empty());
+    let mut b = doc.block(block).unwrap().clone();
+    let set = drift_core::ValueSet {
+        name: "King".into(),
+        ..Default::default()
+    };
+    b.sets.insert(4, set);
+    doc.set_block(block, b);
+    let (doc, ..) = load_with_notes(&save(&doc, &meta)).unwrap();
+    assert!(doc.all_legend_words().is_empty());
+    assert!(legend_of(&doc, TableSource::BlockTypes).legend.is_empty());
+}
+
+/// So many that looking through them all for each would take minutes.
+#[test]
+fn very_many_legend_words_open() {
+    let mut d = drawing();
+    let key = |k| drift_core::LegendKey::Hatch {
+        pattern: format!("p{k}"),
+        background: None,
+        ink: drift_core::LegendInk::Own(Rgb([0; 3])),
+    };
+    let many = (0..60_000).map(|k| (key(k), "x".to_owned())).collect();
+    d.doc.put_legend_words(many);
+    let (back, ..) = load_with_notes(&save(&d.doc, &Metadata::default())).unwrap();
+    assert_eq!(back.all_legend_words().len(), 60_000);
 }
 
 #[test]
@@ -1203,11 +1491,12 @@ fn every_head_frame_and_attachment_round_trips() {
                 text: "N".into(),
                 at: V(5.0, 5.0),
                 leaders: leaders.clone(),
-                style,
+                style: style.clone(),
             })
             .unwrap();
         d.add(SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "S".into(),
             at: V(50.0, 50.0),
             leaders: leaders
@@ -1275,6 +1564,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     let mut d = drawing();
     d.add(SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1307,6 +1597,7 @@ fn a_bad_leader_size_or_attach_is_refused() {
     // And one can't be put on a sheet.
     let bad = SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "S".into(),
         at: V(50.0, 50.0),
         leaders: vec![SheetLeader {
@@ -1354,6 +1645,7 @@ fn tied() -> (Drawing, String) {
     ));
     d.add(SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "WALL".into(),
         at: V(60.0, 260.0),
         leaders: vec![
@@ -1969,6 +2261,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
             height,
         } => SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: text.clone(),
             at: *at,
             leaders: leaders
@@ -2118,6 +2411,7 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 .collect();
             let n = columns.len();
             SheetAnnotation::Table(PaperTable {
+                shows: drift_core::Shows::Sheet,
                 at: *at,
                 source,
                 rows: rows.iter().map(|t| vec![t.clone(); n]).collect(),
@@ -2127,6 +2421,15 @@ fn build(d: &Drawing, m: &Made) -> SheetAnnotation {
                 text_height: *height,
                 openings: drift_core::OpeningsShown::All,
                 each: false,
+                legend: if source == TableSource::LineTypes {
+                    let key = drift_core::LegendKey::LineType;
+                    drift_core::LegendSet {
+                        order: vec![key(LineType::Hidden), key(LineType::Center)],
+                        hidden: vec![key(LineType::ALL[rows.len() % 5])],
+                    }
+                } else {
+                    drift_core::LegendSet::default()
+                },
             })
         }
         Made::Symbol {
@@ -2469,10 +2772,11 @@ fn a_named_style_round_trips_and_a_dangling_name_is_dropped() {
     let on = doc.add_sheet_annotation(sheet, on).unwrap();
     let mut text = SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: "Oak".into(),
         at: V(50.0, 50.0),
         leaders: Vec::new(),
-        style: doc.named_style(notes).unwrap().note.unwrap(),
+        style: doc.named_style(notes).unwrap().note.clone().unwrap(),
         look: StyleOverride::default(),
     };
     // (With no other setting over the drafting style: the name alone is kept.)
@@ -3632,4 +3936,147 @@ fn no_word_left_over_moves_a_drawings_values() {
             }
         }
     }
+}
+
+/// `text` as a note of the model's and as one of a sheet's, set in `style`.
+fn noted(text: &str, style: &NoteStyle) -> (Document, drift_core::AnnotationId, SheetId) {
+    let mut doc = Document::new();
+    let id = doc
+        .add_annotation(drift_core::Annotation::Note {
+            text: text.into(),
+            at: V(5.0, 5.0),
+            leaders: Vec::new(),
+            style: style.clone(),
+        })
+        .unwrap();
+    let sheet = doc.add_sheet(Sheet::new("A-101"));
+    let note = SheetAnnotation::Note {
+        reads: None,
+        keynote: None,
+        text: text.into(),
+        at: V(50.0, 50.0),
+        leaders: Vec::new(),
+        style: style.clone(),
+        look: StyleOverride::default(),
+    };
+    doc.add_sheet_annotation(sheet, note).unwrap();
+    (doc, id, sheet)
+}
+
+/// How the notes of [`noted`] are set.
+fn styles_of(doc: &Document) -> Vec<NoteStyle> {
+    let model = doc.annotations().filter_map(|(_, a)| match a {
+        drift_core::Annotation::Note { style, .. } => Some(style.clone()),
+        _ => None,
+    });
+    let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
+    let on_sheets = on_sheets.filter_map(|a| match a {
+        SheetAnnotation::Note { style, .. } => Some(style.clone()),
+        _ => None,
+    });
+    model.chain(on_sheets).collect()
+}
+
+fn run(at: usize, len: usize, bold: Option<bool>) -> drift_core::NoteRun {
+    drift_core::NoteRun {
+        at,
+        len,
+        bold,
+        ..Default::default()
+    }
+}
+
+/// How a note is set beyond the whole of it (54.9): its parts, whatever letters are before them,
+/// and its font, line spacing, list and angle; and a style's, which has no parts or angle.
+#[test]
+fn runs_round_trip() {
+    use drift_core::{NamedStyle, NoteList, NoteRun, TextFont};
+    let style = NoteStyle {
+        bold: true,
+        font: Some(TextFont::System("Arial".into())),
+        underline: true,
+        spacing: Some(1.5),
+        list: NoteList::Numbers,
+        angle: 90.0,
+        runs: vec![
+            run(0, 2, Some(false)),
+            NoteRun {
+                italic: Some(true),
+                underline: Some(false),
+                ..run(8, 6, None)
+            },
+        ],
+        ..Default::default()
+    };
+    let (mut doc, _, _) = noted("É\u{1F6AA} \nVOIR DÉTAIL e12", &style);
+    let shared = NamedStyle {
+        name: "Notes".into(),
+        look: StyleOverride::default(),
+        note: Some(style.clone()),
+    };
+    let id = doc.add_named_style(shared).unwrap();
+    let kept = doc.named_style(id).unwrap().note.clone().unwrap();
+    assert_eq!(kept, style.shared(), "a style has none of a note's own");
+    let text = round_trip(&doc);
+    assert_eq!(text.matches(r#""words":"="#).count(), 4, "{text}");
+    assert_eq!(styles_of(&load(&text).unwrap().0), vec![style; 2]);
+    // As they come, notes have none of it.
+    let (plain, _, _) = noted("PLAIN", &NoteStyle::default());
+    let text = round_trip(&plain);
+    for field in [
+        "runs",
+        "spacing",
+        "underline",
+        "angle",
+        "\"list",
+        "\"font\"",
+    ] {
+        assert!(!text.contains(field), "{field}");
+    }
+    // What can't be read is refused, or passed over and kept.
+    let (doc, _, _) = noted(
+        "ONE",
+        &NoteStyle {
+            spacing: Some(2.0),
+            ..Default::default()
+        },
+    );
+    let text = round_trip(&doc);
+    assert!(load(&text.replace(r#""spacing":2.0"#, r#""spacing":-2.0"#)).is_err());
+    let odd = text.replace(r#""spacing":2.0"#, r#""list":"letters","font":"what""#);
+    let (read, meta) = load(&odd).unwrap();
+    assert_eq!(styles_of(&read), vec![NoteStyle::default(); 2]);
+    assert_eq!(save(&read, &meta), odd);
+}
+
+/// Parts are of the words they were given to: where a build that doesn't know of them has changed
+/// the text, those whose words aren't there any more go, and the others stay.
+#[test]
+fn runs_that_no_longer_fit_the_text_are_dropped() {
+    let style = NoteStyle {
+        runs: vec![run(0, 3, Some(true)), run(4, 6, Some(true))],
+        ..Default::default()
+    };
+    let (doc, _, _) = noted("SEE DETAIL e12", &style);
+    let text = save(&doc, &Metadata::default());
+    let parts = |now: &str| {
+        let changed = text.replace("SEE DETAIL e12", now);
+        let (read, meta) = load(&changed).unwrap();
+        // (And what is saved after that opens the same.)
+        let (again, _) = load(&save(&read, &meta)).unwrap();
+        assert_eq!(styles_of(&again), styles_of(&read), "{now}");
+        let all = styles_of(&read);
+        assert_eq!(all[0], all[1]);
+        all[0]
+            .runs
+            .iter()
+            .map(|r| (r.at, r.len))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parts("SEE DETAIL e12"), [(0, 3), (4, 6)]);
+    assert_eq!(parts("SEE PLAN 12"), [(0, 3)]);
+    assert_eq!(parts("THE DETAIL"), [(4, 6)]);
+    assert_eq!(parts("PLEASE SEE DETAIL"), []);
+    assert_eq!(parts("SE"), []);
+    assert_eq!(parts(""), []);
 }

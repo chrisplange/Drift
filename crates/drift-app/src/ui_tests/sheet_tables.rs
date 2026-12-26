@@ -87,10 +87,21 @@ fn table(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId) -> PaperTab
     }
 }
 
+/// Where the parts of `t` are on `sheet`.
+fn boxes(
+    h: &Harness<'_, DriftApp>,
+    sheet: drift_core::SheetId,
+    t: &PaperTable,
+) -> drift_draft::table::TableBoxes {
+    let doc = &h.state().drawing.editor.doc;
+    let on = crate::sheet_notes::SheetFields::at(doc, doc.sheet(sheet).unwrap(), sheet);
+    sheet_tables::boxes(&on, t)
+}
+
 /// The middle of the cell `(row, column)`, as it is drawn (the drawing's rows first).
 fn cell(h: &Harness<'_, DriftApp>, p: &Plan, id: SheetAnnotationId, at: (usize, usize)) -> DVec2 {
     let t = table(h, p, id);
-    sheet_tables::boxes(&h.state().drawing.editor.doc, &t).cells[at.0][at.1].center()
+    boxes(h, p.sheet, &t).cells[at.0][at.1].center()
 }
 
 pub(super) fn depth(h: &Harness<'_, DriftApp>) -> usize {
@@ -230,7 +241,7 @@ fn an_emptied_heading_reads_its_default() {
     };
     let id = id.unwrap();
     let t = table(&h, &p, id);
-    let boxes = sheet_tables::boxes(&h.state().drawing.editor.doc, &t);
+    let boxes = boxes(&h, p.sheet, &t);
     let at = on_paper(&h, boxes.headings[1].center());
     double_click(&mut h, at);
     assert_eq!(typing(&h), Some(SheetField::TableHeading(id, 1)));

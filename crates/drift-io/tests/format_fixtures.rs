@@ -308,6 +308,25 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             assert!(things.is_none_or(|(h, l)| h.is_empty() && l.is_empty()));
         }
+        // (54.9) A note set every way there is, in the model and on the sheet, and a style.
+        let model = doc.annotations().filter_map(|(_, a)| match a {
+            Annotation::Note { style, text, .. } if text == RICH => Some(style.clone()),
+            _ => None,
+        });
+        let on_sheet = doc.sheets().flat_map(|(_, s)| s.annotations.values());
+        let on_sheet = on_sheet.filter_map(|a| match a {
+            drift_core::SheetAnnotation::Note { style, text, .. } if text == RICH => {
+                Some(style.clone())
+            }
+            _ => None,
+        });
+        let rich: Vec<_> = model.chain(on_sheet).collect();
+        let want = if (version, addition) >= (54, 9) {
+            vec![fixture_rich(); 2]
+        } else {
+            vec![]
+        };
+        assert_eq!(rich, want, "{}", at("a note set every way"));
         // (54.8) How the drawing's dimensions are drawn, and text over one's line.
         let style = doc.draft_style();
         let graphics = drift_core::StyleOverride {
@@ -340,6 +359,36 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(rooms, want, "{}", at("rooms"));
+        // (54.11) What legends say.
+        let want = if (version, addition) >= (54, 11) {
+            fixture_legend_words()
+        } else {
+            vec![]
+        };
+        assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.10) Keynotes, and a note that writes the first.
+        let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
+        let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
+        let writing: Vec<_> = on_sheets
+            .filter(|a| a.writes_keynote().is_some())
+            .cloned()
+            .collect();
+        if (version, addition) >= (54, 10) {
+            assert_eq!(keynotes, fixture_keynotes(), "{}", at("keynotes"));
+            let first = doc.keynotes().next().unwrap().0;
+            assert_eq!(
+                writing,
+                [fixture_keynote_note(first)],
+                "{}",
+                at("a keynote")
+            );
+        } else {
+            assert!(
+                keynotes.is_empty() && writing.is_empty(),
+                "{}",
+                at("keynotes")
+            );
+        }
         // (54.4) A note that reads a view, and a detail's callout that is a bubble.
         let noted = || doc.sheets().flat_map(|(_, s)| s.annotations.values());
         let read: Vec<_> = noted().filter_map(view_read).collect();
@@ -412,6 +461,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             // (54.8: and one with all there is of a dimension's graphics.)
             let mut want = fixture_named_styles().to_vec();
             want.extend(((version, addition) >= (54, 8)).then(fixture_graphics));
+            want.extend(((version, addition) >= (54, 9)).then(fixture_note_style));
             assert_eq!(styles, want, "{}", at("named styles"));
             let look = first_sheet_dimension(&doc).1.look();
             assert_eq!(look.named, Some(named[0].0), "{}", at("a followed style"));
@@ -427,10 +477,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             assert!(named.is_empty(), "{}", at("named styles"));
         }
         // (53) Marks in the model.
+        // (And the last of all from 54.9 a note.)
+        let after = linked + usize::from((version, addition) >= (54, 9));
         let marks: Vec<Annotation> = doc
             .annotations()
             // (The last from 54 is the linked view's mark.)
-            .take(doc.annotations().count() - linked)
+            .take(doc.annotations().count() - after)
             .skip(ANNOTATIONS)
             .map(|(_, a)| a.clone())
             .collect();
@@ -443,7 +495,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         }
         assert_eq!(
             doc.annotations().count() - marks.len(),
-            ANNOTATIONS + linked,
+            ANNOTATIONS + after,
             "{}",
             at("annotations")
         );
@@ -730,6 +782,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                     13 + usize::from((version, addition) >= (54, 1))
                         + usize::from((version, addition) >= (54, 4))
                         + 2 * usize::from((version, addition) >= (54, 7))
+                        + usize::from((version, addition) >= (54, 9))
+                        + 2 * usize::from((version, addition) >= (54, 10))
+                        + usize::from((version, addition) >= (54, 11))
                 }
                 53 => 12,
                 45.. => 2,
@@ -774,6 +829,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 vec![]
             };
             want.extend(((version, addition) >= (54, 7)).then(fixture_areas));
+            want.extend(((version, addition) >= (54, 10)).then(fixture_keynote_list));
+            want.extend(((version, addition) >= (54, 11)).then(fixture_legend));
             assert_eq!(schedule, want, "{}", at("the schedule"));
             let listed: Vec<bool> = doc.sheets().map(|(_, s)| s.listed).collect();
             assert!(!listed[0], "{}", at("listed"));
@@ -812,11 +869,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let mut order = order.filter_map(|id| sheet.annotations.get(&id));
             // (And before the areas of 54.7.)
             let areas = |a: &drift_core::SheetAnnotation| match a {
-                drift_core::SheetAnnotation::Table(t) => t.source == drift_core::TableSource::Areas,
+                drift_core::SheetAnnotation::Table(t) => {
+                    use drift_core::TableSource::{Areas, Keynotes};
+                    matches!(t.source, Areas | Keynotes)
+                }
                 _ => false,
             };
             let later = |a: &drift_core::SheetAnnotation| {
-                a.hosts().next().is_some() || view_read(a).is_some() || areas(a)
+                let rich = matches!(a, drift_core::SheetAnnotation::Note { text, .. }
+                    if text == RICH);
+                let keynote = a.writes_keynote().is_some();
+                let read = view_read(a).is_some() || keynote;
+                a.hosts().next().is_some() || read || areas(a) || rich
             };
             let top = order.find(|a| !later(a));
             assert!(
@@ -2230,7 +2294,135 @@ fn fixture_drawing() -> Document {
     let mut note = doc.dim_note(first).cloned().unwrap_or_default();
     note.above = "CLEAR OPENING".into();
     doc.set_dim_note(first, Some(note));
+    // (54.9) Notes set every way there is, and a style for them.
+    doc.add_annotation(Annotation::Note {
+        text: RICH.into(),
+        at: DVec2::new(500.0, 500.0),
+        leaders: Vec::new(),
+        style: fixture_rich(),
+    })
+    .unwrap();
+    let mut rich = drift_core::SheetAnnotation::note(RICH, DVec2::new(80.0, 80.0));
+    if let drift_core::SheetAnnotation::Note { style, .. } = &mut rich {
+        *style = fixture_rich();
+    }
+    doc.add_sheet_annotation(id, rich).unwrap();
+    doc.add_named_style(fixture_note_style()).unwrap();
+    // (54.10) Keynotes, a note that writes the first, and a list of them all.
+    let mut ids = fixture_keynotes()
+        .map(|k| doc.add_keynote(&k).unwrap())
+        .into_iter();
+    let note = fixture_keynote_note(ids.next().unwrap());
+    doc.add_sheet_annotation(id, note).unwrap();
+    let list = drift_core::SheetAnnotation::Table(fixture_keynote_list());
+    doc.add_sheet_annotation(id, list).unwrap();
+    // (54.11) A legend with an order of its own and a row left out, and what legends say.
+    for (key, text) in fixture_legend_words() {
+        doc.set_legend_words(&[key], &text);
+    }
+    let legend = drift_core::SheetAnnotation::Table(fixture_legend());
+    doc.add_sheet_annotation(id, legend).unwrap();
     doc
+}
+
+/// Keynotes (54.10): one in a group, and one with no text.
+fn fixture_keynotes() -> [drift_core::Keynote; 2] {
+    let keynote = |key: &str, text: &str, group: &str| drift_core::Keynote {
+        key: key.into(),
+        text: text.into(),
+        group: group.into(),
+    };
+    [
+        keynote("09 29 00.A1", "5/8\" type X gypsum board", "Gypsum board"),
+        keynote("K2", "", ""),
+    ]
+}
+
+/// A note that writes keynote `id` (54.10).
+fn fixture_keynote_note(id: drift_core::KeynoteId) -> drift_core::SheetAnnotation {
+    let mut a = drift_core::SheetAnnotation::note("{keynote}", DVec2::new(100.0, 80.0));
+    if let drift_core::SheetAnnotation::Note { keynote, .. } = &mut a {
+        *keynote = Some(id);
+    }
+    a
+}
+
+/// A list of all the keynotes (54.10).
+fn fixture_keynote_list() -> drift_core::PaperTable {
+    let source = drift_core::TableSource::Keynotes;
+    drift_core::PaperTable {
+        shows: drift_core::Shows::All,
+        ..drift_core::PaperTable::new(source, DVec2::new(20.0, 60.0))
+    }
+}
+
+/// What legends say of a hatch, a fill, a line type and a layer (54.11).
+fn fixture_legend_words() -> Vec<(drift_core::LegendKey, String)> {
+    use drift_core::{LegendInk, LegendKey};
+    let on = drift_core::LayerId::DEFAULT;
+    let hatch = LegendKey::Hatch {
+        pattern: "ansi31".into(),
+        background: Some(drift_core::Rgb([240, 230, 210])),
+        ink: LegendInk::Own(drift_core::Rgb([120, 90, 60])),
+    };
+    let solid = LegendKey::Solid {
+        opacity: 35,
+        ink: LegendInk::Layer(on),
+    };
+    let dashed = LegendKey::LineType(drift_core::LineType::Dashed);
+    [
+        (hatch, "Brick, existing"),
+        (solid, "New wall"),
+        (dashed, "Overhead"),
+        (LegendKey::Layer(on), "As built"),
+    ]
+    .map(|(k, t)| (k, t.to_owned()))
+    .to_vec()
+}
+
+/// A legend of the line types of every sheet (54.11).
+fn fixture_legend() -> drift_core::PaperTable {
+    use drift_core::{LegendKey::LineType, LineType as T};
+    let source = drift_core::TableSource::LineTypes;
+    drift_core::PaperTable {
+        shows: drift_core::Shows::Sheets,
+        legend: drift_core::LegendSet {
+            order: vec![LineType(T::Hidden), LineType(T::Continuous)],
+            hidden: vec![LineType(T::Phantom)],
+        },
+        ..drift_core::PaperTable::new(source, DVec2::new(300.0, 120.0))
+    }
+}
+
+/// What the notes of 54.9 say.
+const RICH: &str = "Oak floor\nSee DETAIL 4";
+
+/// How they are set.
+fn fixture_rich() -> drift_core::NoteStyle {
+    drift_core::NoteStyle {
+        font: Some(drift_core::TextFont::Mono),
+        underline: true,
+        spacing: Some(1.25),
+        list: drift_core::NoteList::Numbers,
+        angle: 30.0,
+        runs: vec![drift_core::NoteRun {
+            at: 14,
+            len: 6,
+            bold: Some(true),
+            italic: Some(true),
+            underline: Some(false),
+        }],
+        ..Default::default()
+    }
+}
+
+/// A style for notes, with all of it that a style has (54.9).
+fn fixture_note_style() -> drift_core::NamedStyle {
+    drift_core::NamedStyle {
+        name: "Specifications".into(),
+        look: Default::default(),
+        note: Some(fixture_rich().shared()),
+    }
 }
 
 /// How the drawing's dimensions are drawn (54.8).
@@ -2765,6 +2957,7 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
         sheet,
         SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "SEE DETAIL 3".into(),
             at: DVec2::new(300.0, 220.0),
             leaders: vec![to_wall, SheetLeader::on_paper(DVec2::new(310.0, 200.0))],
@@ -2833,6 +3026,7 @@ fn add_sheet_annotations(doc: &mut Document, a: EntityId, b: EntityId, wall: Ent
         sheet,
         SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "2".into(),
             at: DVec2::new(270.0, 50.0),
             leaders: vec![delta],

@@ -52,7 +52,7 @@ pub(crate) fn sheet_leader_at(
     pos: egui::Pos2,
 ) -> Option<usize> {
     let n = note_layout(layouts, id)?;
-    let on_text = n.text.as_ref().is_some_and(|t| t.rect.contains(pos));
+    let on_text = n.text.as_ref().is_some_and(|t| t.contains(pos, 0.0));
     (!on_text).then(|| n.leader_at(pos)).flatten()
 }
 
@@ -199,7 +199,10 @@ impl DriftApp {
             }
             LeaderGrip::Shoulder(_) => {
                 // Out from where it meets the text; very short turns the shoulder off.
-                let reach = f64::from((pos.x - path.landing.x).abs()) / map.camera.scale;
+                let text = note_layout(layouts, id)?.text.as_ref();
+                let along = egui::Vec2::angled(text.map_or(0.0, |t| t.angle));
+                let out = (pos - path.landing).dot(along).abs();
+                let reach = f64::from(out) / map.camera.scale;
                 l.leader.shoulder = reach >= 0.5;
                 if l.leader.shoulder {
                     l.leader.shoulder_len = reach.min(100.0);
@@ -416,7 +419,7 @@ impl DriftApp {
             self.paint_lit_shape(painter, &map, &view, shape, dark);
         }
         let on = sheet_notes::SheetFields::at(doc, &r.sheet, sheet)
-            .with_areas(self.drawing.view.tag_areas.clone());
+            .with_facts(self.drawing.view.facts.clone());
         if let Some(l) = sheet_notes::layout_sheet_annotation(painter, &on, &map, id, &r.note) {
             l.paint(painter, AnnotationState::Preview, &colors);
         }

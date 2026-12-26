@@ -229,6 +229,16 @@ fn caps_at(
         first_line: box_size.y,
         last_line: box_size.y,
         first_width: box_size.x,
+        font: None,
+        spans: vec![drift_core::note_runs::Span {
+            bytes: 0..text.len(),
+            bold,
+            italic: false,
+            underline: false,
+        }],
+        spacing: None,
+        list: drift_core::NoteList::None,
+        half: box_size / 2.0,
     }
 }
 

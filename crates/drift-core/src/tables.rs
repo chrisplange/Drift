@@ -24,8 +24,7 @@ pub const MAX_TEXT: usize = 2_000;
 pub const WIDTHS: std::ops::RangeInclusive<f64> = 2.0..=1_000.0;
 pub const HEIGHTS: std::ops::RangeInclusive<f64> = 0.5..=100.0;
 
-/// What a table's rows come from. The reserved ones are kept in a drawing and drawn as a
-/// note that they need a newer Drift: this build has no rows for them.
+/// What a table's rows come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TableSource {
     /// Typed by hand: all its rows are its own.
@@ -40,6 +39,7 @@ pub enum TableSource {
     Blocks,
     Areas,
     Keynotes,
+    /// Legends: what the views draw, each beside a sample ([`crate::legends`]).
     Patterns,
     LineTypes,
     Layers,
@@ -64,15 +64,26 @@ impl TableSource {
         TableSource::Layers,
         TableSource::BlockTypes,
     ];
-    /// The ones this build fills, in the order they are offered.
-    pub const DRAWN: [TableSource; 7] = [
-        TableSource::Sheets,
-        TableSource::Revisions,
-        TableSource::Views,
-        TableSource::Openings,
-        TableSource::Blocks,
-        TableSource::Areas,
-        TableSource::Typed,
+    /// Them all in the order they are offered: lists, schedules, legends, and one typed by hand.
+    pub const OFFERED: [&'static [TableSource]; 4] = [
+        &[
+            TableSource::Sheets,
+            TableSource::Revisions,
+            TableSource::Views,
+        ],
+        &[
+            TableSource::Openings,
+            TableSource::Blocks,
+            TableSource::Areas,
+        ],
+        &[
+            TableSource::Keynotes,
+            TableSource::Patterns,
+            TableSource::LineTypes,
+            TableSource::Layers,
+            TableSource::BlockTypes,
+        ],
+        &[TableSource::Typed],
     ];
 
     pub fn key(self) -> &'static str {
@@ -113,14 +124,24 @@ impl TableSource {
         }
     }
 
-    /// Whether the drawing fills it (or will, in a newer Drift).
+    /// Whether the drawing fills it.
     pub fn is_live(self) -> bool {
         self != TableSource::Typed
     }
 
-    /// Whether this build has no rows for it.
-    pub fn is_reserved(self) -> bool {
-        !Self::DRAWN.contains(&self)
+    /// Whether it is a legend: what the views draw, each beside a sample.
+    pub fn is_legend(self) -> bool {
+        use TableSource as T;
+        matches!(self, T::Patterns | T::LineTypes | T::Layers | T::BlockTypes)
+    }
+
+    /// Whose things it can list; the first until another is picked.
+    pub fn shows(self) -> &'static [Shows] {
+        match self {
+            TableSource::Keynotes => &Shows::ALL,
+            _ if self.is_legend() => &[Shows::Sheet, Shows::Sheets],
+            _ => &[Shows::Sheet],
+        }
     }
 
     /// The columns it offers.
@@ -167,7 +188,33 @@ impl TableSource {
                 ("name", "Room", 70.0),
                 ("area", "Area", 30.0),
             ],
-            _ => &[],
+            TableSource::Keynotes => &[
+                ("key", "Key", 25.0),
+                ("text", "Keynote", 110.0),
+                ("group", "Group", 40.0),
+            ],
+            TableSource::Patterns => &[
+                ("swatch", "Pattern", 20.0),
+                ("description", "Description", 60.0),
+                ("name", "Name", 35.0),
+            ],
+            TableSource::LineTypes => &[
+                ("swatch", "Line", 40.0),
+                ("description", "Description", 60.0),
+                ("name", "Line type", 30.0),
+            ],
+            TableSource::Layers => &[
+                ("swatch", "Line", 40.0),
+                ("description", "Description", 60.0),
+                ("name", "Layer", 40.0),
+            ],
+            TableSource::BlockTypes => &[
+                ("swatch", "Symbol", 25.0),
+                ("description", "Description", 60.0),
+                ("block", "Block", 45.0),
+                ("type", "Type", 40.0),
+            ],
+            TableSource::Typed => &[],
         }
     }
 
@@ -177,6 +224,8 @@ impl TableSource {
         match self {
             TableSource::Sheets => all.get(..4).unwrap_or(all),
             TableSource::Openings => all.get(..6).unwrap_or(all),
+            TableSource::Keynotes => all.get(..2).unwrap_or(all),
+            _ if self.is_legend() => all.get(..2).unwrap_or(all),
             _ => all,
         }
     }
@@ -238,6 +287,77 @@ impl OpeningsShown {
     }
 }
 
+/// Whose things a table lists that lists what is used: its own sheet's, those of every sheet in
+/// the index too, or all there are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shows {
+    #[default]
+    Sheet,
+    Sheets,
+    All,
+}
+
+impl Shows {
+    pub const ALL: [Shows; 3] = [Shows::Sheet, Shows::Sheets, Shows::All];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Shows::Sheet => "sheet",
+            Shows::Sheets => "sheets",
+            Shows::All => "all",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Shows::Sheet => "This sheet",
+            Shows::Sheets => "All sheets",
+            Shows::All => "The whole list",
+        }
+    }
+}
+
+/// What a table's rows are worked out from besides the drawing: the sheet it is on, as it is
+/// being drawn, which of the drawing's sheets that is, and what `area` gives for a room's area
+/// (mm²).
+#[derive(Clone, Copy)]
+pub struct TableOn<'a> {
+    pub sheet: Option<&'a Sheet>,
+    pub id: Option<crate::SheetId>,
+    pub area: &'a dyn Fn(crate::TagHost) -> Option<f64>,
+}
+
+impl Default for TableOn<'_> {
+    fn default() -> Self {
+        Self {
+            sheet: None,
+            id: None,
+            area: &|_| None,
+        }
+    }
+}
+
+/// A row the drawing gives a table: a cell for each of its columns.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableRow {
+    pub cells: Vec<String>,
+    pub kind: RowKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowKind {
+    #[default]
+    Plain,
+    /// The total of those above it.
+    Total,
+    /// Its first cell is written across all of it: a group's name.
+    Across,
+}
+
 /// A table on a sheet's paper.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaperTable {
@@ -256,6 +376,10 @@ pub struct PaperTable {
     /// An opening schedule's: which it lists, and whether each has a row of its own.
     pub openings: OpeningsShown,
     pub each: bool,
+    /// Whose things a list of keynotes or a legend has ([`TableSource::shows`]).
+    pub shows: Shows,
+    /// A legend's order, and the rows it leaves out.
+    pub legend: crate::LegendSet,
 }
 
 /// `text` as a table keeps it: no longer than [`MAX_TEXT`].
@@ -277,6 +401,8 @@ impl PaperTable {
             text_height: None,
             openings: OpeningsShown::All,
             each: false,
+            shows: Shows::Sheet,
+            legend: crate::LegendSet::default(),
         };
         t.set_source(source);
         t
@@ -307,6 +433,7 @@ impl PaperTable {
         let untitled = self.title.is_empty() || self.title == self.usual_title();
         self.source = source;
         (self.openings, self.each) = (OpeningsShown::All, false);
+        (self.shows, self.legend) = (Shows::Sheet, crate::LegendSet::default());
         if untitled {
             self.title = self.usual_title().to_owned();
         }
@@ -500,7 +627,7 @@ pub(crate) fn is_iso_date(s: &str) -> bool {
 }
 
 /// A view's number as it sorts: whole numbers first, by value, then the rest as text.
-fn number_order(n: &str) -> (bool, u64, String) {
+pub fn number_order(n: &str) -> (bool, u64, String) {
     match n.trim().parse::<u64>() {
         Ok(v) => (false, v, String::new()),
         Err(_) => (true, 0, n.trim().to_owned()),
@@ -512,40 +639,98 @@ fn number_order(n: &str) -> (bool, u64, String) {
 type OpeningRow<'a> = (FamilyKind, &'a str, &'a str, [i64; 3], Option<OpeningId>);
 
 impl Document {
-    /// The rows the drawing gives table `t`, a cell for each of its columns (see
-    /// [`Self::table_rows`]). (Rooms' areas aren't known here: [`Self::rows_with`].)
+    /// The cells of the rows the drawing gives table `t`, on no sheet in particular
+    /// ([`Self::rows_on`]).
     pub fn rows_of(&self, t: &PaperTable) -> Vec<Vec<String>> {
-        self.rows_with(t, &|_| None)
+        let rows = self.rows_on(t, &TableOn::default());
+        rows.into_iter().map(|r| r.cells).collect()
     }
 
-    /// [`Self::rows_of`], with what `area` gives for a room's area (mm²).
-    pub fn rows_with(
-        &self,
-        t: &PaperTable,
-        area: &dyn Fn(crate::TagHost) -> Option<f64>,
-    ) -> Vec<Vec<String>> {
+    /// The rows the drawing gives table `t`, a cell for each of its columns (see
+    /// [`Self::table_rows`]), where it is `on`.
+    pub fn rows_on(&self, t: &PaperTable, on: &TableOn) -> Vec<TableRow> {
         let keys: Vec<&str> = t.columns.iter().map(|c| c.key.as_str()).collect();
-        match t.source {
+        let cells = match t.source {
             TableSource::Openings => self.opening_rows(t.openings, t.each, &keys),
-            TableSource::Areas => self.room_rows(&keys, area),
+            TableSource::Areas => self.room_rows(&keys, on.area),
+            TableSource::Keynotes => return self.keynote_rows(t, on, &keys),
             source => self.table_rows(source, &keys),
-        }
+        };
+        let total = self.total_row_of(t);
+        let row = |(k, cells): (usize, Vec<String>)| TableRow {
+            cells,
+            kind: if total == Some(k) {
+                RowKind::Total
+            } else {
+                RowKind::Plain
+            },
+        };
+        cells.into_iter().enumerate().map(row).collect()
     }
 
-    /// How many rows [`Self::rows_of`] gives, without making them.
-    pub fn row_count_of(&self, t: &PaperTable) -> usize {
+    /// How many rows [`Self::rows_on`] gives, without making them.
+    pub fn row_count_on(&self, t: &PaperTable, on: &TableOn) -> usize {
         match t.source {
             TableSource::Openings => self.opening_groups(t.openings, t.each).len(),
             TableSource::Areas => self.rooms().len() + usize::from(self.total_row_of(t).is_some()),
+            TableSource::Keynotes => self.rows_on(t, on).len(),
             source => self.table_row_count(source),
         }
     }
 
     /// Which row of table `t`, of those the drawing gives it, is the total: an area schedule's
     /// last, where it has a column for areas.
-    pub fn total_row_of(&self, t: &PaperTable) -> Option<usize> {
+    fn total_row_of(&self, t: &PaperTable) -> Option<usize> {
         let areas = t.source == TableSource::Areas && t.columns.iter().any(|c| c.key == "area");
         (areas && self.rooms().len() > 0).then_some(self.rooms().len())
+    }
+
+    /// A keynote list's rows, by key; under their groups' names if any has one and there is no
+    /// column for it, those with none first. No more than a table can have: the last says how
+    /// many are left out.
+    fn keynote_rows(&self, t: &PaperTable, on: &TableOn, keys: &[&str]) -> Vec<TableRow> {
+        let shown = self.keynotes_shown(t.shows, on);
+        let mut all: Vec<&crate::Keynote> =
+            shown.iter().filter_map(|id| self.keynote(*id)).collect();
+        all.sort_by_cached_key(|k| crate::keynotes::key_order(&k.key));
+        let headed = !keys.contains(&"group") && all.iter().any(|k| !k.group.is_empty());
+        if headed {
+            all.sort_by_cached_key(|k| crate::keynotes::key_order(&k.group));
+        }
+        let across = |text: String| {
+            let mut cells = vec![String::new(); keys.len()];
+            if let Some(first) = cells.first_mut() {
+                *first = text;
+            }
+            TableRow {
+                cells,
+                kind: RowKind::Across,
+            }
+        };
+        let mut rows: Vec<TableRow> = Vec::new();
+        let mut group = String::new();
+        for (n, k) in all.iter().enumerate() {
+            let named = headed && crate::keynotes::folded(&k.group) != group;
+            if rows.len() + usize::from(named) + 1 >= MAX_ROWS && n + 1 < all.len() {
+                rows.push(across(format!("\u{2026} and {} more", all.len() - n)));
+                break;
+            }
+            if named {
+                group = crate::keynotes::folded(&k.group);
+                rows.push(across(k.group.clone()));
+            }
+            let cell = |key: &&str| match *key {
+                "key" => k.key.clone(),
+                "text" => k.text.clone(),
+                "group" => k.group.clone(),
+                _ => String::new(),
+            };
+            rows.push(TableRow {
+                cells: keys.iter().map(cell).collect(),
+                kind: RowKind::Plain,
+            });
+        }
+        rows
     }
 
     /// An area schedule's rows: a room to each, then their total.
@@ -709,7 +894,8 @@ impl Document {
     }
 
     /// The rows the drawing gives a table of `source`, a cell for each of `keys` (empty for a
-    /// key it doesn't know). None for a typed table, or a source this build doesn't fill.
+    /// key it doesn't know). None for a typed table, or for a legend, whose rows are found with the
+    /// drawing's areas.
     pub fn table_rows(&self, source: TableSource, keys: &[&str]) -> Vec<Vec<String>> {
         let row = |cell: &dyn Fn(&str) -> String| keys.iter().map(|k| cell(k)).collect();
         match source {
@@ -935,7 +1121,7 @@ mod tests {
         doc.move_sheet(plan, 0);
         assert_eq!(rows(&doc)[0][0], "A-101");
         assert!(doc.table_rows(TableSource::Typed, &keys).is_empty());
-        assert!(doc.table_rows(TableSource::Keynotes, &keys).is_empty());
+        assert!(doc.table_rows(TableSource::Patterns, &keys).is_empty());
     }
 
     #[test]
@@ -1114,7 +1300,10 @@ mod tests {
         let mut doc = Document::new();
         let w = wall(&mut doc);
         assert_eq!(
-            doc.row_count_of(&PaperTable::new(TableSource::Openings, V(0.0, 0.0))),
+            doc.row_count_on(
+                &PaperTable::new(TableSource::Openings, V(0.0, 0.0)),
+                &TableOn::default()
+            ),
             0
         );
         let single = |leaf: f64| opening(w, "door.single", "900 × 2040", leaf);
@@ -1140,7 +1329,7 @@ mod tests {
         let mut t = PaperTable::new(TableSource::Openings, V(0.0, 0.0));
         let rows = |doc: &Document, t: &PaperTable| {
             let rows = doc.opening_rows(t.openings, t.each, &OPENING_KEYS);
-            assert_eq!(rows.len(), doc.row_count_of(t));
+            assert_eq!(rows.len(), doc.row_count_on(t, &TableOn::default()));
             assert_eq!(rows.len(), doc.rows_of(t).len());
             rows
         };
@@ -1287,7 +1476,7 @@ mod tests {
                 ["bed", "No type", "1"],
             ]
         );
-        assert_eq!(doc.row_count_of(&t), 5);
+        assert_eq!(doc.row_count_on(&t, &TableOn::default()), 5);
     }
 
     #[test]
@@ -1314,7 +1503,15 @@ mod tests {
         let mut t = PaperTable::new(TableSource::Areas, crate::DVec2::ZERO);
         // By number, not as text; a room with no area has a dash and adds nothing. The total is
         // of the areas, not of what they are rounded to.
-        let rows = doc.rows_with(&t, &area);
+        let on = TableOn {
+            area: &area,
+            ..TableOn::default()
+        };
+        let cells = |t: &PaperTable| {
+            let rows = doc.rows_on(t, &on);
+            rows.into_iter().map(|r| r.cells).collect::<Vec<_>>()
+        };
+        let rows = cells(&t);
         let want = [
             ["2", "Kitchen", "20 m²"],
             ["3", "Larder", "–"],
@@ -1324,16 +1521,204 @@ mod tests {
         ];
         assert_eq!(rows, want);
         assert_eq!(doc.total_row_of(&t), Some(4));
-        assert_eq!(doc.row_count_of(&t), rows.len());
+        assert_eq!(doc.row_count_on(&t, &TableOn::default()), rows.len());
         assert_eq!(doc.rows_of(&t)[4][2], "–", "none is known");
         // With no areas in it there is nothing to total.
         t.columns.retain(|c| c.key != "area");
-        assert_eq!(doc.rows_with(&t, &area).len(), 4);
-        assert_eq!((doc.row_count_of(&t), doc.total_row_of(&t)), (4, None));
+        assert_eq!(cells(&t).len(), 4);
+        assert_eq!(
+            (
+                doc.row_count_on(&t, &TableOn::default()),
+                doc.total_row_of(&t)
+            ),
+            (4, None)
+        );
         for r in [hall, store, kitchen, lost] {
             doc.remove_room(r);
         }
         let t = PaperTable::new(TableSource::Areas, crate::DVec2::ZERO);
-        assert_eq!((doc.rows_of(&t).len(), doc.row_count_of(&t)), (0, 0));
+        assert_eq!(
+            (
+                doc.rows_of(&t).len(),
+                doc.row_count_on(&t, &TableOn::default())
+            ),
+            (0, 0)
+        );
+    }
+
+    /// A drawing with keynotes `(key, text, group)`, by key.
+    fn with_keynotes(all: &[(&str, &str, &str)]) -> (Document, BTreeMap<String, crate::KeynoteId>) {
+        let mut doc = Document::new();
+        let mut ids = BTreeMap::new();
+        for (key, text, group) in all {
+            let k = crate::Keynote {
+                key: (*key).into(),
+                text: (*text).into(),
+                group: (*group).into(),
+            };
+            ids.insert((*key).to_owned(), doc.add_keynote(&k).unwrap());
+        }
+        (doc, ids)
+    }
+
+    fn writing(text: &str, keynote: Option<crate::KeynoteId>) -> crate::SheetAnnotation {
+        let mut a = crate::SheetAnnotation::note(text, V(10.0, 10.0));
+        if let crate::SheetAnnotation::Note { keynote: k, .. } = &mut a {
+            *k = keynote;
+        }
+        a
+    }
+
+    #[test]
+    fn the_keynote_legend_lists_only_keys_used_on_the_sheet() {
+        let (mut doc, ids) = with_keynotes(&[
+            ("A10", "Ten", ""),
+            ("A2", "Two", ""),
+            ("B1", "Elsewhere", ""),
+            ("C1", "Draft", ""),
+            ("D1", "Unused", ""),
+        ]);
+        let first = doc.add_sheet(sheet("A-101", "Plan", Vec::new()));
+        let second = doc.add_sheet(sheet("A-102", "Section", Vec::new()));
+        let mut draft = sheet("A-999", "Draft", Vec::new());
+        draft.listed = false;
+        let draft = doc.add_sheet(draft);
+        for (on, text, key) in [
+            (first, "{keynote}", "A10"),
+            (first, "{keynote_text} TYP.", "A2"),
+            (first, "{keynote|-}", "A2"),
+            // (It names one and doesn't write it.)
+            (first, "SEE PLAN", "D1"),
+            (second, "{keynote}", "B1"),
+            (draft, "{keynote}", "C1"),
+        ] {
+            let a = writing(text, Some(ids[key]));
+            doc.add_sheet_annotation(on, a).unwrap();
+        }
+        let mut t = PaperTable::new(TableSource::Keynotes, V(0.0, 0.0));
+        assert_eq!(t.title, "Keynotes");
+        let keys = |t: &PaperTable, id| {
+            let on = TableOn {
+                sheet: doc.sheet(id),
+                id: Some(id),
+                ..TableOn::default()
+            };
+            assert_eq!(doc.row_count_on(t, &on), doc.rows_on(t, &on).len());
+            let rows = doc.rows_on(t, &on);
+            rows.into_iter()
+                .map(|r| r.cells[0].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&t, first), ["A2", "A10"]);
+        assert_eq!(keys(&t, second), ["B1"]);
+        t.shows = Shows::Sheets;
+        assert_eq!(keys(&t, second), ["A2", "A10", "B1"]);
+        // (One not in the index counts for its own table.)
+        assert_eq!(keys(&t, draft), ["A2", "A10", "B1", "C1"]);
+        t.shows = Shows::All;
+        assert_eq!(keys(&t, second), ["A2", "A10", "B1", "C1", "D1"]);
+    }
+
+    #[test]
+    fn legend_groups_have_a_heading_and_ungrouped_come_first() {
+        let (doc, _) = with_keynotes(&[
+            ("9", "Board", "Finishes"),
+            ("1", "Slab", "Concrete"),
+            ("2", "Wall", "concrete"),
+            ("5", "By others", ""),
+        ]);
+        let mut t = PaperTable::new(TableSource::Keynotes, V(0.0, 0.0));
+        t.shows = Shows::All;
+        let rows = doc.rows_on(&t, &TableOn::default());
+        let first: Vec<(&str, RowKind)> =
+            rows.iter().map(|r| (r.cells[0].as_str(), r.kind)).collect();
+        let (plain, across) = (RowKind::Plain, RowKind::Across);
+        assert_eq!(
+            first,
+            [
+                ("5", plain),
+                ("Concrete", across),
+                ("1", plain),
+                ("2", plain),
+                ("Finishes", across),
+                ("9", plain)
+            ]
+        );
+        // With a column for them, there are none.
+        t.insert_column(usize::MAX, "group", 40.0);
+        let rows = doc.rows_on(&t, &TableOn::default());
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].cells, ["1", "Slab", "Concrete"]);
+    }
+
+    #[test]
+    fn a_list_of_very_many_keynotes_says_how_many_are_left_out() {
+        let mut doc = Document::new();
+        let rows: Vec<_> = (0..MAX_ROWS + 30)
+            .map(|n| (n.to_string(), String::new(), None))
+            .collect();
+        assert_eq!(doc.put_keynotes(&rows), Ok((MAX_ROWS + 30, 0)));
+        assert_eq!(doc.put_keynotes(&rows), Ok((0, 0)));
+        let mut t = PaperTable::new(TableSource::Keynotes, V(0.0, 0.0));
+        t.shows = Shows::All;
+        let rows = doc.rows_on(&t, &TableOn::default());
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(rows[MAX_ROWS - 1].cells[0], "\u{2026} and 31 more");
+        assert_eq!(rows[MAX_ROWS - 2].cells[0], "998");
+    }
+
+    #[test]
+    fn deleting_a_keynote_lets_its_notes_go_and_undo_brings_them_back() {
+        let (mut doc, ids) = with_keynotes(&[("A1", "One", ""), ("A2", "Two", "")]);
+        let on = doc.add_sheet(sheet("A-101", "Plan", Vec::new()));
+        let id = doc
+            .add_sheet_annotation(on, writing("{keynote}", Some(ids["A1"])))
+            .unwrap();
+        let of = |doc: &Document| match doc.sheet_annotation(on, id) {
+            Some(crate::SheetAnnotation::Note { keynote, .. }) => *keynote,
+            a => panic!("{a:?}"),
+        };
+        assert_eq!(of(&doc), Some(ids["A1"]));
+        doc.begin();
+        doc.remove_keynote(ids["A1"]);
+        assert_eq!(of(&doc), None);
+        assert_eq!(doc.keynotes().len(), 1);
+        doc.rollback();
+        assert_eq!(of(&doc), Some(ids["A1"]));
+        assert_eq!(doc.keynotes().len(), 2);
+        // One put on a sheet for a keynote that isn't there has none.
+        let stray = writing("{keynote}", Some(crate::KeynoteId(900)));
+        let id = doc.add_sheet_annotation(on, stray).unwrap();
+        assert!(matches!(
+            doc.sheet_annotation(on, id),
+            Some(crate::SheetAnnotation::Note { keynote: None, .. })
+        ));
+    }
+
+    #[test]
+    fn a_key_is_taken_in_any_case() {
+        let (mut doc, ids) = with_keynotes(&[("A1", "One", ""), ("A2", "Two", "")]);
+        let k = |key: &str| crate::Keynote {
+            key: key.into(),
+            ..Default::default()
+        };
+        let taken = crate::KeynoteError::Taken("A1".into());
+        assert_eq!(doc.add_keynote(&k(" a1 ")), Err(taken.clone()));
+        assert_eq!(doc.set_keynote(ids["A2"], &k("a1")), Err(taken));
+        assert_eq!(doc.add_keynote(&k(" ")), Err(crate::KeynoteError::NoKey));
+        // Its own key, spelled otherwise, is its own.
+        assert_eq!(doc.set_keynote(ids["A1"], &k("a1")), Ok(()));
+        assert_eq!(doc.keynote(ids["A1"]).unwrap().key, "a1");
+        // From a file, a taken one is called something else, however long.
+        let long = "9".repeat(60);
+        let ids = 80..;
+        let all = ["A2", &long, &long, ""].map(k);
+        let ids = ids.map(crate::KeynoteId);
+        let said = doc.insert_keynotes(ids.zip(all));
+        assert_eq!(said[0], ("A2".into(), Some("A2 (2)".into())));
+        let named = said[1].1.as_ref().unwrap();
+        assert!(named.ends_with(" (2)") && named.len() == crate::keynotes::KEY);
+        assert_eq!(said[2].1, None);
+        assert_eq!(doc.keynotes().len(), 5);
     }
 }

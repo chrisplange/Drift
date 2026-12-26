@@ -42,7 +42,9 @@ mod geometry;
 mod grouping;
 mod issues;
 mod journal;
+mod keynotes;
 mod layers;
+mod legends;
 mod links;
 #[cfg(test)]
 mod links_tests;
@@ -109,6 +111,9 @@ pub struct Document {
     named_styles: Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>,
     view_templates: Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>,
     rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
+    keynotes: Shared<BTreeMap<crate::KeynoteId, crate::Keynote>>,
+    /// What its legends say of what they list, where words were typed for it.
+    legend_words: Shared<Vec<(crate::LegendKey, String)>>,
     draft: DraftStyle,
     /// Hatch patterns imported from `.pat` files, as `.pat` text, so they travel with the file.
     patterns: Shared<String>,
@@ -364,6 +369,8 @@ impl PartialEq for Document {
             && self.named_styles == other.named_styles
             && self.view_templates == other.view_templates
             && self.rooms == other.rooms
+            && self.keynotes == other.keynotes
+            && self.legend_words == other.legend_words
             && self.draft == other.draft
             && self.patterns == other.patterns
             && self.logo == other.logo
@@ -413,6 +420,8 @@ impl Default for Document {
             named_styles: Shared::default(),
             view_templates: Shared::default(),
             rooms: Shared::default(),
+            keynotes: Shared::default(),
+            legend_words: Shared::default(),
             draft: DraftStyle::default(),
             patterns: String::new().into(),
             logo: String::new().into(),
@@ -525,7 +534,8 @@ impl Document {
                 'v' | 'k' | 'm' | 'l' => self.next_param_id = self.next_param_id.max(next),
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
-                // revisions (`j`), named styles, view templates and rooms (`h`), and views (`w`, like walls).
+                // revisions (`j`), named styles, view templates, rooms and keynotes (`h`), and views
+                // (`w`, like walls).
                 'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
@@ -570,6 +580,7 @@ impl Document {
                 self.named_style(crate::StyleId(n)).is_some()
                     || self.view_template(crate::ViewTemplateId(n)).is_some()
                     || self.room(crate::RoomId(n)).is_some()
+                    || self.keynote(crate::KeynoteId(n)).is_some()
             }
             'j' => self.issue(crate::IssueId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),

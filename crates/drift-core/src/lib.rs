@@ -23,9 +23,12 @@ pub mod drafting;
 pub mod expr;
 pub mod fonts;
 pub mod groups;
+pub mod keynotes;
 pub mod layers;
+pub mod legends;
 pub mod links;
 pub mod named_styles;
+pub mod note_runs;
 pub mod offsets;
 pub mod openings;
 pub mod params;
@@ -67,18 +70,21 @@ pub use drafting::{
     Anchor, AngleFormat, Annotation, AnnotationId, AnnotationRef, Arm, ArrowStyle, Attach, DimNote,
     DimTextAt, DraftStyle, ExtensionLines, Fill, FillId, FillKind, FillStyle, GRID_SHIFT_MAX,
     Hatch, LabelSpot, LastShape, Leader, LeaderEnd, LeaderShape, MOST_ARMS, MOST_CORNERS,
-    MOST_DECIMALS, MarkSet, MarkStyle, NoteFrame, NoteStyle, OrdinateAxis, OutlineEdge, SPOT_REACH,
-    Shown, SlopeFormat, SpotKind, SpotValue, Standard, StyleOverride, Tolerance,
+    MOST_DECIMALS, MarkSet, MarkStyle, NoteFrame, NoteList, NoteStyle, OrdinateAxis, OutlineEdge,
+    SPOT_REACH, Shown, SlopeFormat, SpotKind, SpotValue, Standard, StyleOverride, Tolerance,
 };
 pub use fonts::{EmbeddedFont, FontFile, FontSet};
 pub use glam::{DVec2, DVec3};
 pub use groups::{Group, GroupId};
+pub use keynotes::{Keynote, KeynoteError, KeynoteId};
 pub use layers::{Appearance, Layer, LayerId, LayerLook, LineType, LineWeight, Rgb};
+pub use legends::{LegendInk, LegendKey, LegendRow, LegendSet, Printed, Swatch};
 pub use links::{
     CornerAt, GuideMade, LastingEnd, LastingStation, Link, LinkId, LinkSource, LinkedView,
     LinkedViewId, ViewPlace, ViewRange,
 };
 pub use named_styles::{NamedStyle, NamedStyleError, StyleId};
+pub use note_runs::{NoteRun, RunKind};
 pub use offsets::{Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};
 pub use openings::{
     Hand, Opening, OpeningAt, OpeningId, OpeningMade, SegEnd, SizeSetId, Symbol, WallFace,
@@ -98,7 +104,9 @@ pub use sheets::{
     SheetId, SheetItem, TitleBlock, TitleFields, View, ViewFrame, ViewId, ViewNumberError,
     Viewport,
 };
-pub use tables::{OpeningsShown, PaperTable, TableColumn, TableSource};
+pub use tables::{
+    OpeningsShown, PaperTable, RowKind, Shows, TableColumn, TableOn, TableRow, TableSource,
+};
 pub use tags::TagHost;
 pub use texts::{SketchText, TextAlign, TextFont, TextId};
 pub use title_template::{

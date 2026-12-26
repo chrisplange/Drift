@@ -10,19 +10,40 @@ use drift_core::{
 use eframe::egui;
 
 use crate::app::drafting_ui::{StyleRows, differ, style_rows, tolerance_rows};
+use crate::app::note_look::{angle_field, kind_buttons, list_menu, spacing_field};
 use crate::app::note_ui::{LeaderRow, WRAP_START, leader_rows};
 use crate::*;
 
 /// One change to how the picked notes' text is set.
-pub(crate) type NoteEdit = Box<dyn Fn(&mut NoteStyle)>;
+pub(crate) struct NoteEdit {
+    pub set: Box<dyn Fn(&mut NoteStyle)>,
+    /// The undo step it is part of, for one typed or dragged.
+    pub typed: Option<&'static str>,
+}
+
+impl NoteEdit {
+    pub(crate) fn new(set: impl Fn(&mut NoteStyle) + 'static) -> Self {
+        Self {
+            set: Box::new(set),
+            typed: None,
+        }
+    }
+
+    pub(crate) fn typed(label: &'static str, set: impl Fn(&mut NoteStyle) + 'static) -> Self {
+        Self {
+            typed: Some(label),
+            ..Self::new(set)
+        }
+    }
+}
 
 /// The undo step a run of typing in several dimensions' tolerance makes.
 const TYPED_TOLERANCES: &str = "Edit sheet dimension tolerances";
 /// The undo step a run of typing in several notes' leader end size makes.
 const TYPED_END_SIZES: &str = "Edit sheet leader end sizes";
 
-/// How the picked sheet notes' text is set: its height, alignment, wrap width, frame, weight
-/// and background. Each row shows the first note's value, or that they differ; what is
+/// How the picked sheet notes' text is set: its height, weight, alignment, spacing, list, wrap
+/// width, angle, frame and background. Each row shows the first note's value, or that they differ; what is
 /// changed is returned, for them all.
 pub(crate) fn sheet_note_rows(
     ui: &mut egui::Ui,
@@ -33,28 +54,33 @@ pub(crate) fn sheet_note_rows(
     note_rows(ui, styles, draft, unit, true)
 }
 
-/// [`sheet_note_rows`], with the row for the width they wrap to only if `wrap` (a named style
-/// has none).
+/// [`sheet_note_rows`], with the rows for what is each note's own, the width it wraps to and its
+/// angle, only if `own` (a named style has none).
 pub(crate) fn note_rows(
     ui: &mut egui::Ui,
     styles: &[NoteStyle],
     draft: &DraftStyle,
     unit: TextSizeUnit,
-    wrap: bool,
+    own: bool,
 ) -> Option<NoteEdit> {
-    let first = *styles.first()?;
+    let first = styles.first()?;
     let mut edit: Option<NoteEdit> = None;
     let mixed = |of: fn(&NoteStyle) -> bool| differ(styles.iter().map(of));
     let height = |s: &NoteStyle| s.height.unwrap_or(draft.text_height);
     theme::row(ui, "Text height", |ui| {
-        let mut h = height(&first);
+        let mut h = height(first);
         let several = differ(styles.iter().map(height));
         let w = ui.available_width();
         if crate::theme::text_size(ui, w, &mut h, unit, 0.5..=100.0, several)
             .on_hover_text("The height of its capitals on the paper")
             .changed()
         {
-            edit = Some(Box::new(move |s| s.height = Some(h)));
+            edit = Some(NoteEdit::new(move |s| s.height = Some(h)));
+        }
+    });
+    theme::row(ui, "Style", |ui| {
+        if let Some(e) = kind_buttons(ui, styles) {
+            edit = Some(e);
         }
     });
     theme::row(ui, "Align", |ui| {
@@ -63,10 +89,22 @@ pub(crate) fn note_rows(
         let now = (!several).then_some(first.align);
         let options = TextAlign::ALL.map(|a| (Some(a), theme::us(a.label())));
         if let Some(Some(al)) = theme::segmented(ui, now, &options) {
-            edit = Some(Box::new(move |s| s.align = al));
+            edit = Some(NoteEdit::new(move |s| s.align = al));
         }
     });
-    if wrap {
+    theme::row(ui, "Spacing", |ui| {
+        let w = ui.available_width();
+        if let Some(e) = spacing_field(ui, w, styles) {
+            edit = Some(e);
+        }
+    });
+    theme::row(ui, "List", |ui| {
+        let w = ui.available_width();
+        if let Some(e) = list_menu(ui, w, styles) {
+            edit = Some(e);
+        }
+    });
+    if own {
         theme::row(ui, "Wrap", |ui| {
             let several = differ(styles.iter().map(|s| s.wrap));
             // (A mixed tick is a dash; a click wraps them all.)
@@ -77,7 +115,7 @@ pub(crate) fn note_rows(
                 .on_hover_text("Wrap the text to a width")
                 .changed()
             {
-                edit = Some(Box::new(move |s| {
+                edit = Some(NoteEdit::new(move |s| {
                     s.wrap = wraps.then(|| s.wrap.unwrap_or(WRAP_START));
                 }));
             }
@@ -92,7 +130,13 @@ pub(crate) fn note_rows(
                 .on_hover_text("The width on the paper its lines break at")
                 .changed()
             {
-                edit = Some(Box::new(move |s| s.wrap = Some(w)));
+                edit = Some(NoteEdit::new(move |s| s.wrap = Some(w)));
+            }
+        });
+        theme::row(ui, "Angle", |ui| {
+            let w = ui.available_width();
+            if let Some(e) = angle_field(ui, w, styles) {
+                edit = Some(e);
             }
         });
     }
@@ -110,29 +154,10 @@ pub(crate) fn note_rows(
                 for f in NoteFrame::ALL {
                     let on = !several && first.frame == f;
                     if ui.selectable_label(on, f.label()).clicked() && !on {
-                        edit = Some(Box::new(move |s| s.frame = f));
+                        edit = Some(NoteEdit::new(move |s| s.frame = f));
                     }
                 }
             });
-    });
-    theme::row(ui, "Style", |ui| {
-        // (Mixed: off, and a click sets them all.)
-        let mut bold = first.bold && !mixed(|s| s.bold);
-        if ui
-            .toggle_value(&mut bold, egui::RichText::new("B").strong())
-            .on_hover_text("Bold")
-            .changed()
-        {
-            edit = Some(Box::new(move |s| s.bold = bold));
-        }
-        let mut italic = first.italic && !mixed(|s| s.italic);
-        if ui
-            .toggle_value(&mut italic, egui::RichText::new("I").italics())
-            .on_hover_text("Italic")
-            .changed()
-        {
-            edit = Some(Box::new(move |s| s.italic = italic));
-        }
     });
     let several = mixed(|s| s.mask);
     let mut mask = first.mask && !several;
@@ -142,7 +167,7 @@ pub(crate) fn note_rows(
         .on_hover_text("Opaque: paper behind the text, so it reads over lines and hatches")
         .changed()
     {
-        edit = Some(Box::new(move |s| s.mask = mask));
+        edit = Some(NoteEdit::new(move |s| s.mask = mask));
     }
     edit
 }
@@ -321,7 +346,7 @@ impl DriftApp {
         let Some(sheet) = self.current_sheet() else {
             return;
         };
-        let doc = &self.drawing.editor.doc;
+        let mut doc = &self.drawing.editor.doc;
         let picked: Vec<(SheetAnnotationId, SheetAnnotation)> = self
             .picked_sheet_annotations()
             .into_iter()
@@ -355,7 +380,7 @@ impl DriftApp {
         let styles: Vec<NoteStyle> = picked
             .iter()
             .filter_map(|(_, a)| match a {
-                SheetAnnotation::Note { style, .. } => Some(*style),
+                SheetAnnotation::Note { style, .. } => Some(style.clone()),
                 SheetAnnotation::Dimension { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
@@ -367,7 +392,12 @@ impl DriftApp {
         let notes = styles.len() == picked.len();
         if notes {
             label = "Edit sheet notes";
-            let edit = sheet_note_rows(ui, &styles, &draft, units.text_size_unit());
+            let font = self.note_font_row(ui, &styles);
+            doc = &self.drawing.editor.doc;
+            let edit = sheet_note_rows(ui, &styles, &draft, units.text_size_unit()).or(font);
+            if let Some(field) = edit.as_ref().and_then(|e| e.typed) {
+                (typing, label) = (true, field);
+            }
             let ends: Vec<LeaderEnd> = picked
                 .iter()
                 .flat_map(|(_, a)| match a {
@@ -390,7 +420,7 @@ impl DriftApp {
             for (_, a) in &mut after {
                 if let SheetAnnotation::Note { style, leaders, .. } = a {
                     if let Some(edit) = &edit {
-                        edit(style);
+                        (edit.set)(style);
                     }
                     if let Some(end) = end {
                         for l in leaders.iter_mut() {
@@ -542,7 +572,7 @@ impl DriftApp {
             .iter()
             .filter(|(_, a)| !drawn(a))
             .map(|(_, a)| match a {
-                SheetAnnotation::Note { style, .. } => Some(*style),
+                SheetAnnotation::Note { style, .. } => Some(style.clone()),
                 _ => None,
             })
             .collect();

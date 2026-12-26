@@ -2355,8 +2355,20 @@ mod tests {
         ed.undo();
         assert_eq!(names(&ed), ["Slim", "Wide", "Custom"]);
         assert_eq!(set_of(&ed, first), wide);
-        // With nothing in its place: the block as drawn.
+        // With nothing in its place: the block as drawn. What legends said of it goes too: the
+        // next type made can have its number.
+        let key = |of| drift_core::LegendKey::Block {
+            block,
+            of: Some(of),
+        };
+        ed.doc.set_legend_words(&[key(wide)], "Wide desk");
+        ed.doc.set_legend_words(&[key(narrow)], "Slim desk");
         ed.delete_type(block, wide, None).unwrap();
+        let said = |ed: &Editor| ed.doc.all_legend_words().to_vec();
+        assert_eq!(said(&ed), [(key(narrow), "Slim desk".to_owned())]);
+        ed.undo();
+        assert_eq!(said(&ed).len(), 2);
+        ed.redo();
         assert_eq!(set_of(&ed, first), drift_core::blocks::AS_DRAWN);
         assert!(near(size(&ed, first), 600.0, 400.0));
         assert!(near(size(&ed, third), 750.0, 400.0));

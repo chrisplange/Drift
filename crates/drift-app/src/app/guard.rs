@@ -163,6 +163,7 @@ impl DriftApp {
         // planned for, and the drawing is already back.
         self.tool = ToolKind::Select.create();
         self.drawing.typing = None;
+        self.drawing.view.keynote_tool = None;
         self.drawing.guide_sources.clear();
         self.drawing.editor.sync();
         // Fewer steps to undo than before it: one it took off the history to amend (an

@@ -357,6 +357,7 @@ pub(crate) struct PaperGripDrag {
 /// edited, which doesn't snap to itself.
 fn snap_points(
     doc: &drift_core::Document,
+    facts: &std::rc::Rc<drift_edit::legends::SheetFacts>,
     sheet: &Sheet,
     views: &[PlacedView],
     skip: Option<SheetAnnotationId>,
@@ -389,7 +390,8 @@ fn snap_points(
                 }
             }
             SheetAnnotation::Table(t) => {
-                let b = crate::sheet_tables::boxes(doc, t).outer;
+                let on = crate::sheet_notes::SheetFields::of(doc, sheet).with_facts(facts.clone());
+                let b = crate::sheet_tables::boxes(&on, t).outer;
                 let (lo, hi) = (b.min, b.max);
                 out.extend([lo, hi, DVec2::new(lo.x, hi.y), DVec2::new(hi.x, lo.y)]);
             }
@@ -826,7 +828,13 @@ impl DriftApp {
                 from
             } else {
                 snapped(
-                    &snap_points(&self.drawing.editor.doc, sheet, views, None),
+                    &snap_points(
+                        &self.drawing.editor.doc,
+                        &self.drawing.view.facts,
+                        sheet,
+                        views,
+                        None,
+                    ),
                     from,
                     reach,
                 )
@@ -852,7 +860,13 @@ impl DriftApp {
             Some(p) => (p, false),
             None if alt => (raw, false),
             None => {
-                let mut points = snap_points(&self.drawing.editor.doc, sheet, views, None);
+                let mut points = snap_points(
+                    &self.drawing.editor.doc,
+                    &self.drawing.view.facts,
+                    sheet,
+                    views,
+                    None,
+                );
                 // (Its own start, to close it.)
                 if draft.open_ended() && draft.points.len() >= 3 {
                     points.push(draft.points[0]);
@@ -997,9 +1011,15 @@ impl DriftApp {
                     );
                 }
                 // A table as big as it will be.
-                if let PaperTool::Table(source) = draft.kind {
+                if let PaperTool::Table(source) = draft.kind
+                    && let Some(id) = self.current_sheet()
+                    && let Some(sheet) = self.drawing.editor.doc.sheet(id)
+                {
                     let table = drift_core::PaperTable::new(source, at);
-                    let b = crate::sheet_tables::boxes(&self.drawing.editor.doc, &table).outer;
+                    let doc = &self.drawing.editor.doc;
+                    let on = crate::sheet_notes::SheetFields::at(doc, sheet, id)
+                        .with_facts(self.drawing.view.facts.clone());
+                    let b = crate::sheet_tables::boxes(&on, &table).outer;
                     let r = egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max));
                     painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
                 }
@@ -1106,7 +1126,13 @@ impl DriftApp {
                     raw
                 } else {
                     snapped(
-                        &snap_points(&self.drawing.editor.doc, sheet, views, Some(drag.id)),
+                        &snap_points(
+                            &self.drawing.editor.doc,
+                            &self.drawing.view.facts,
+                            sheet,
+                            views,
+                            Some(drag.id),
+                        ),
                         raw,
                         reach,
                     )

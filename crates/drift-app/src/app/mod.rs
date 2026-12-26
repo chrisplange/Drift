@@ -33,6 +33,7 @@ pub(crate) mod import_ui;
 pub(crate) mod issue_set;
 mod keyboard;
 pub(crate) mod keymap_ui;
+pub(crate) mod keynotes_ui;
 mod layer_guard;
 pub(crate) mod layer_looks_ui;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,6 +47,7 @@ pub(crate) mod model_3d;
 pub(crate) mod model_ui;
 pub(crate) mod named_styles_ui;
 pub(crate) mod new_drawing;
+pub(crate) mod note_look;
 pub(crate) mod note_ui;
 pub(crate) mod nudge;
 pub(crate) mod offset_ui;

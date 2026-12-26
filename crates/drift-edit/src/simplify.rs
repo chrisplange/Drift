@@ -11,7 +11,7 @@
 //! so is one on a locked or hidden layer. Those are still seen: an end is brought to one of
 //! theirs, and a run of segments stops at one.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use drift_core::{
     Appearance, DVec2, EntityId, EntityKind, GroupId, LayerId, Path, PathId, Shape, tolerance,
@@ -75,7 +75,13 @@ impl Editor {
         let mut curves = Vec::new();
         let mut fixed: HashSet<EntityId> = HashSet::new();
         for (id, e) in doc.iter() {
-            if e.kind.is_point() || scope.as_ref().is_some_and(|s| !s.contains(&id)) {
+            if e.kind.is_point() {
+                continue;
+            }
+            // (What isn't part of the block or group being edited is none of Simplify's:
+            // not looked at, and no point of it is moved or made another.)
+            if scope.as_ref().is_some_and(|s| !s.contains(&id)) {
+                fixed.extend(e.kind.points());
                 continue;
             }
             let Some(shape) = doc.shape(id) else { continue };
@@ -254,7 +260,9 @@ impl Editor {
                 let kind = self.kind_of(keep, b);
                 made = match (before, kind) {
                     (Some(before), Some(kind)) => {
-                        let set = self.doc.set_entity_kind(keep, kind).is_ok();
+                        // (Exactly on the points named: an arc's end is on its circle to rounding
+                        // already, and isn't to be put on it again. Another curve ends there.)
+                        let set = self.doc.set_entity_kind_exact(keep, kind).is_ok();
                         let (old, new) = if set { (before, kind) } else { (kind, before) };
                         left.extend(old.points().filter(|p| !new.points().any(|q| q == *p)));
                         set
@@ -346,27 +354,47 @@ impl Editor {
     }
 
     /// Bring ends together (see [`carry_out`](Self::carry_out)): each point of a weld
-    /// becomes the weld's own where they are on one layer and in one group, else it is
-    /// moved to the same place and stays itself (#428; a group's curves end at its own
-    /// points). `users` is what uses each point, kept up; points left unused are added to
-    /// `left`. Gives back the welds as far as they were made.
+    /// becomes the weld's own where curves on the two share a layer and a group (or are in
+    /// none), else it is moved to the same place and stays itself (#428; a group's curves
+    /// end at its own points). `users` is what uses each point, kept up; points left unused
+    /// are added to `left`. Gives back the welds as far as they were made.
     fn weld(
         &mut self,
         welds: &[drift_geom::simplify::Weld],
         users: &mut HashMap<EntityId, Vec<EntityId>>,
         left: &mut Vec<EntityId>,
     ) -> Vec<drift_geom::simplify::Weld> {
+        use drift_core::FigureId;
         let groups = self.doc.group_index();
-        let layers = |ed: &Self, users: &HashMap<EntityId, Vec<EntityId>>, p: EntityId| {
-            let used = users.get(&p).into_iter().flatten();
+        let on = |users: &HashMap<EntityId, Vec<EntityId>>, p: EntityId| -> Vec<EntityId> {
+            users.get(&p).cloned().unwrap_or_default()
+        };
+        let layers = |ed: &Self, used: &[EntityId], p: EntityId| {
             std::iter::once(p)
-                .chain(used.copied())
+                .chain(used.iter().copied())
                 .filter_map(|id| ed.doc.get(id).map(|e| e.layer))
                 .collect::<BTreeSet<LayerId>>()
         };
-        // Figures to make one: of shapes that each had an open end where two points became
-        // one, as dragging an end onto another joins two paths.
-        let mut joined: Vec<(drift_core::FigureId, drift_core::FigureId)> = Vec::new();
+        let grouped = |used: &[EntityId]| -> BTreeSet<Option<GroupId>> {
+            used.iter().map(|u| groups.get(u).copied()).collect()
+        };
+        // The curves that are the only one of their figure (or of no figure) to end at a
+        // point: there, a shape has an open end.
+        let open_ends = |ed: &Self, used: &[EntityId], at: EntityId| -> Vec<EntityId> {
+            let mut by_figure: BTreeMap<Option<FigureId>, Vec<EntityId>> = BTreeMap::new();
+            for &u in used {
+                let Some(e) = ed.doc.get(u) else { continue };
+                for _ in e.kind.ends().into_iter().flatten().filter(|q| *q == at) {
+                    by_figure.entry(e.figure).or_default().push(u);
+                }
+            }
+            let lone = by_figure.into_values().filter(|curves| curves.len() == 1);
+            lone.flatten().collect()
+        };
+        // Shapes to make one: where two points became one and each was an open end, as
+        // dragging an end onto another joins two paths (`Document::merge_points` does the
+        // same, a point at a time).
+        let mut joined: Vec<Vec<EntityId>> = Vec::new();
         let mut done = Vec::new();
         for w in welds {
             let mut made = w.clone();
@@ -375,61 +403,42 @@ impl Editor {
                 if !self.doc.contains(p) || !self.doc.contains(w.into) {
                     continue;
                 }
-                let one = groups.get(&p) == groups.get(&w.into)
-                    && !layers(self, users, p).is_disjoint(&layers(self, users, w.into));
+                let (mine, theirs) = (on(users, p), on(users, w.into));
+                let one = !grouped(&mine).is_disjoint(&grouped(&theirs))
+                    && !layers(self, &mine, p).is_disjoint(&layers(self, &theirs, w.into));
                 if !one {
                     if self.doc.set_point(p, w.at).is_ok() {
                         made.points.push(p);
                     }
                     continue;
                 }
-                // Each curve on the point, as it will be on the other.
-                let moved: Vec<(EntityId, EntityKind)> = users
-                    .get(&p)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|u| {
-                        let mut kind = self.doc.get(*u)?.kind;
-                        kind.replace_point(p, w.into);
-                        Some((*u, kind))
-                    })
-                    .collect();
-                // (Not where a curve would shrink to nothing: left as it is.)
-                let collapses = moved.iter().any(|(_, k)| {
-                    let mut points: Vec<EntityId> = k.points().collect();
-                    points.sort();
-                    points.windows(2).any(|w| w[0] == w[1])
-                });
-                if collapses {
-                    continue;
-                }
-                let open_end = |ed: &Self, at: EntityId| -> Option<drift_core::FigureId> {
-                    let mut ends = users
-                        .get(&at)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|u| ed.doc.get(*u))
-                        .filter(|e| e.kind.ends().is_some_and(|ends| ends.contains(&at)));
-                    let first = ends.next()?;
-                    ends.next().is_none().then_some(first.figure).flatten()
-                };
-                let figures = open_end(self, p).zip(open_end(self, w.into));
-                if moved
+                let (a, b) = (open_ends(self, &mine, p), open_ends(self, &theirs, w.into));
+                // Each curve on the point is put on the other. All of them or none: if one
+                // can't be (it would shrink to nothing), those already moved go back.
+                let was: Vec<(EntityId, EntityKind)> = mine
                     .iter()
-                    .any(|(u, kind)| self.doc.set_entity_kind(*u, *kind).is_err())
-                {
-                    // (Some curve stays on the point: it stays too.)
-                    *users = HashMap::new();
-                    for (id, e) in self.doc.iter() {
-                        for q in e.kind.points() {
-                            users.entry(q).or_default().push(id);
-                        }
+                    .filter_map(|u| Some((*u, self.doc.get(*u)?.kind)))
+                    .collect();
+                let mut moved = 0;
+                for (u, kind) in &was {
+                    let mut kind = *kind;
+                    kind.replace_point(p, w.into);
+                    if self.doc.set_entity_kind(*u, kind).is_err() {
+                        break;
+                    }
+                    moved += 1;
+                }
+                if moved < was.len() {
+                    for (u, kind) in &was[..moved] {
+                        let _ = self.doc.set_entity_kind(*u, *kind);
                     }
                     continue;
                 }
-                joined.extend(figures);
-                let now = users.remove(&p).unwrap_or_default();
-                users.entry(w.into).or_default().extend(now);
+                if !a.is_empty() && !b.is_empty() {
+                    joined.push(a.into_iter().chain(b).collect());
+                }
+                users.remove(&p);
+                users.entry(w.into).or_default().extend(mine);
                 left.push(p);
                 made.points.push(p);
             }
@@ -437,22 +446,32 @@ impl Editor {
                 done.push(made);
             }
         }
-        if !joined.is_empty() {
-            // Each figure's stand-in, through every join; then one walk of the drawing.
-            let mut into: HashMap<drift_core::FigureId, drift_core::FigureId> = HashMap::new();
-            let root = |into: &HashMap<_, _>, mut f: drift_core::FigureId| {
-                while let Some(&next) = into.get(&f) {
-                    f = next;
-                }
-                f
-            };
-            for (a, b) in joined {
-                let (a, b) = (root(&into, a), root(&into, b));
+        // Figures become one through every join, then in one walk of the drawing. (A curve
+        // in no figure takes the other's with its chain: files from before figures only,
+        // so one at a time.)
+        let figure = |ed: &Self, c: &EntityId| ed.doc.get(*c).and_then(|e| e.figure);
+        let mut into: HashMap<FigureId, FigureId> = HashMap::new();
+        let root = |into: &HashMap<FigureId, FigureId>, mut f: FigureId| {
+            while let Some(&next) = into.get(&f) {
+                f = next;
+            }
+            f
+        };
+        let mut unfigured: Vec<Vec<EntityId>> = Vec::new();
+        for curves in joined {
+            let figures: Vec<FigureId> = curves.iter().filter_map(|c| figure(self, c)).collect();
+            for pair in figures.windows(2) {
+                let (a, b) = (root(&into, pair[0]), root(&into, pair[1]));
                 if a != b {
                     into.insert(a.max(b), a.min(b));
                 }
             }
-            let moves: Vec<(EntityId, drift_core::FigureId)> = self
+            if !figures.is_empty() && figures.len() < curves.len() {
+                unfigured.push(curves);
+            }
+        }
+        if !into.is_empty() {
+            let moves: Vec<(EntityId, FigureId)> = self
                 .doc
                 .iter()
                 .filter_map(|(id, e)| {
@@ -464,6 +483,9 @@ impl Editor {
             for (id, to) in moves {
                 self.doc.set_figure(id, Some(to));
             }
+        }
+        for curves in unfigured {
+            self.doc.join_figures(&curves);
         }
         done
     }

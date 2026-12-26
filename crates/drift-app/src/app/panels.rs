@@ -1388,7 +1388,7 @@ impl DriftApp {
                 let units = self.drawing.editor.doc.units();
                 let text = summary(&done.plan, |mm| units.format_length(mm));
                 self.drawing.simplified_from = Some(crate::SimplifiedFrom {
-                    revision: self.drawing.editor.doc.revision(),
+                    depth: self.drawing.editor.history.undo_depth(),
                     before: done.before,
                     hidden: false,
                 });
@@ -1405,9 +1405,9 @@ impl DriftApp {
     /// What the last Simplify changed, as it was, if the drawing is still as Simplify left
     /// it.
     pub(crate) fn simplified_from(&self) -> Option<&crate::SimplifiedFrom> {
-        let revision = self.drawing.editor.doc.revision();
+        let history = &self.drawing.editor.history;
         let from = self.drawing.simplified_from.as_ref();
-        from.filter(|s| s.revision == revision)
+        from.filter(|s| s.depth == history.undo_depth() && history.undo_label() == Some("Simplify"))
     }
 
     /// Show or hide the original geometry of the last Simplify.

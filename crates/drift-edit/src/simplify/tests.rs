@@ -491,3 +491,111 @@ fn locked_geometry_nearby_does_not_stop_the_rest() {
     assert_eq!(done.plan.made(Pass::Arcs), 1);
     assert_eq!(curves(&ed).len(), 1 + 3);
 }
+
+#[test]
+fn a_grouped_lines_end_meets_another_but_stays_its_own_point() {
+    let mut grouped = EntityId(0);
+    let mut ed = drawn(|doc| {
+        let (a, b) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(10.0, 0.0)));
+        grouped = doc.add_line(a, b).unwrap();
+        let (c, d) = (doc.add_point(v(10.0004, 0.0)), doc.add_point(v(20.0, 5.0)));
+        doc.add_line(c, d).unwrap();
+    });
+    ed.doc.begin();
+    ed.doc
+        .add_group(drift_core::Group {
+            name: "Group".into(),
+            members: [grouped].into(),
+        })
+        .unwrap();
+    assert!(ed.commit("Group"));
+    assert!(ed.doc.group_of(grouped).is_some(), "the line is grouped");
+    let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.welds.len(), 1);
+    // The ends are at one place, and still two points: the group's line ends at its own.
+    assert_eq!(points(&ed), 4);
+    let ends: Vec<Shape> = curves(&ed).into_iter().map(|(_, s)| s).collect();
+    let (
+        Shape::Line { b: first_end, .. },
+        Shape::Line {
+            a: second_start, ..
+        },
+    ) = (ends[0], ends[1])
+    else {
+        panic!("{ends:?}")
+    };
+    assert_eq!(first_end, second_start);
+}
+
+#[test]
+fn shapes_whose_open_ends_are_brought_together_become_one_figure() {
+    let mut lines = Vec::new();
+    let mut ed = Editor::default();
+    // Two shapes drawn apart, each a figure of its own, an end of each a hair from the
+    // other's; and a third that ends at a closed corner, which stays its own.
+    for (a, b) in [(v(0.0, 0.0), v(10.0, 0.0)), (v(10.0003, 0.0), v(20.0, 5.0))] {
+        ed.doc.begin();
+        let (p, q) = (ed.doc.add_point(a), ed.doc.add_point(b));
+        lines.push(ed.doc.add_line(p, q).unwrap());
+        assert!(ed.commit("Line"));
+    }
+    let figure = |ed: &Editor, id: EntityId| ed.doc.figure_of(id);
+    assert!(figure(&ed, lines[0]).is_some());
+    assert_ne!(figure(&ed, lines[0]), figure(&ed, lines[1]));
+    let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.welds.len(), 1);
+    assert_eq!(points(&ed), 3);
+    assert_eq!(figure(&ed, lines[0]), figure(&ed, lines[1]));
+    assert!(ed.undo());
+    assert_ne!(figure(&ed, lines[0]), figure(&ed, lines[1]));
+}
+
+#[test]
+fn an_arc_made_up_to_a_held_lines_end_leaves_that_end_untouched() {
+    let mut held = EntityId(0);
+    let mut ed = drawn(|doc| {
+        // A third of a circle in 24 segments, and a line on from its last corner.
+        let at = |k: usize| v(3.0, 7.0) + DVec2::from_angle(0.3 + 2.0 * k as f64 / 24.0) * 17.0;
+        for k in 0..24 {
+            line(doc, at(k), at(k + 1));
+        }
+        held = line(doc, at(24), at(24) + v(-9.0, 4.0));
+    });
+    let Some(EntityKind::Line { a, b }) = ed.doc.get(held).map(|e| e.kind) else {
+        panic!("not a line")
+    };
+    ed.doc.begin();
+    ed.doc
+        .add_constraint(Constraint::Distance {
+            a,
+            b,
+            value: ed.doc.point(a).unwrap().distance(ed.doc.point(b).unwrap()),
+        })
+        .unwrap();
+    assert!(ed.commit("Dimension"));
+    // (The last segment shares the dimensioned point, so it is held too: the arc is made
+    // of the 23 before it, and ends at that segment's start.)
+    let all: Vec<(EntityId, DVec2)> = ed
+        .doc
+        .iter()
+        .filter_map(|(id, e)| match e.kind {
+            EntityKind::Point(at) => Some((id, at)),
+            _ => None,
+        })
+        .collect();
+    let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.made(Pass::Arcs), 1);
+    assert_eq!(curves(&ed).len(), 3);
+    // Every point still there is where it was, to the bit.
+    let mut kept = 0;
+    for (id, was) in all {
+        if let Ok(now) = ed.doc.point(id) {
+            assert_eq!(
+                (now.x.to_bits(), now.y.to_bits()),
+                (was.x.to_bits(), was.y.to_bits())
+            );
+            kept += 1;
+        }
+    }
+    assert_eq!(kept, 4);
+}

@@ -711,6 +711,15 @@ impl Editor {
         if self.follow_arrays() {
             self.refresh_driven();
         }
+        // (An array that can't be made of what its source has become, as a value typed for it
+        // that it can't be made by, is refused: its copies would be left behind.)
+        if let Some(why) = self.array_refused.take() {
+            self.doc.rollback();
+            let why = why.trim_end_matches(". It stays as it was");
+            self.out.notice = Some(format!("{label} undone. {why}"));
+            self.sync();
+            return false;
+        }
         self.follow_paths();
         self.settle_array_paths();
         // Whatever the edit, it doesn't change what is on a locked layer: a fillet resized, a
@@ -1196,6 +1205,13 @@ impl Editor {
         for tx in aside.into_iter().rev() {
             self.doc.begin();
             self.doc.replay(&tx);
+            // (Its arrays' copies take the fills the followed ones have now.)
+            let arrays = self
+                .doc
+                .arrays_touched_in_transaction()
+                .into_iter()
+                .collect();
+            drift_geom::arrays::regenerate_some(&mut self.doc, &arrays);
             let tx = self.doc.commit(tx.label.clone());
             self.history.put_back(tx);
         }

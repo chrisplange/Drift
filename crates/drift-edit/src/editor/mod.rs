@@ -511,6 +511,10 @@ pub struct Editor {
     pub legend_walks: usize,
     /// What views leave out ([`Self::left_out`]), at a revision of the document.
     pub(crate) left_out_cache: std::cell::RefCell<crate::view_things::LeftOutCache>,
+    /// Arrays that couldn't be made when the file was opened: an edit isn't refused for them.
+    pub(crate) arrays_unmade: BTreeSet<drift_core::ArrayId>,
+    /// Why the last follow of the arrays left one unmade that could be before.
+    pub(crate) array_refused: Option<String>,
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,
     /// The parts of every wall and opening, by document revision (see
     /// [`Editor::build_at`]).
@@ -581,6 +585,16 @@ impl Editor {
             notices.push(format!(
                 "Arrays were repaired: {arrays_repaired} copies edited outside the array were \
                  rebuilt"
+            ));
+        }
+        if !editor.arrays_unmade.is_empty() {
+            let which: Vec<String> = (editor.arrays_unmade.iter())
+                .map(ToString::to_string)
+                .collect();
+            notices.push(format!(
+                "Array {} can't be made as it is set: its copies are left as they were. Pick \
+                 its source to change it",
+                which.join(", ")
             ));
         }
         if offsets_repaired > 0 {

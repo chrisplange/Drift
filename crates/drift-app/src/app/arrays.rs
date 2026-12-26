@@ -9,8 +9,8 @@
 use std::rc::Rc;
 
 use drift_core::{
-    Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayLayout, EntityId, InstanceId, Sizing,
-    SketchItem, Steps, TextId,
+    Across, Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayLayout, EntityId, InstanceId,
+    Sizing, SketchItem, Steps, TextId,
 };
 use drift_edit::arrays::{CanvasSet, OnCanvas, RowBy};
 
@@ -50,6 +50,21 @@ pub(crate) struct ArrayFields {
     pub(crate) angle: String,
     pub(crate) cx: String,
     pub(crate) cy: String,
+    /// A second direction, and what it is when it is on.
+    pub(crate) grid: bool,
+    pub(crate) across: AcrossFields,
+}
+
+/// The fields of a grid's second direction.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AcrossFields {
+    pub(crate) size_by: SizeBy,
+    pub(crate) rows: String,
+    pub(crate) spacing: String,
+    pub(crate) length: String,
+    /// From the first direction.
+    pub(crate) angle: String,
+    pub(crate) clear: bool,
 }
 
 impl Default for ArrayFields {
@@ -66,6 +81,15 @@ impl Default for ArrayFields {
             angle: "360".into(),
             cx: "0".into(),
             cy: "0".into(),
+            grid: false,
+            across: AcrossFields {
+                size_by: SizeBy::Spacing,
+                rows: "3".into(),
+                spacing: "20".into(),
+                length: "40".into(),
+                angle: "90".into(),
+                clear: false,
+            },
         }
     }
 }
@@ -175,6 +199,10 @@ struct Exact {
     angle: Amount,
     cx: Amount,
     cy: Amount,
+    rows: Amount,
+    row_spacing: Amount,
+    row_length: Amount,
+    row_angle: Amount,
 }
 
 /// What was done in an array's fields.
@@ -241,47 +269,45 @@ fn array_fields(
         }
         t.changed |= response.changed();
     };
+    // (A choice, not a field typed into.)
+    let mut chosen = false;
     let count = "How many, the original too; takes an expression, as in ceil(Width / (16in)) + 1";
     match f.mode {
         ArrayMode::Linear => {
-            let by = [
-                (SizeBy::Spacing, "Spacing"),
-                (SizeBy::Length, "Length"),
-                (SizeBy::Fill, "Fill"),
-            ];
-            let picked = theme::segmented(ui, f.size_by, &by);
-            ui.add_space(6.0);
+            let own = RowFields {
+                size_by: &mut f.size_by,
+                count: ("Count", &mut f.linear_count, count),
+                spacing: &mut f.spacing,
+                length: &mut f.length,
+                angle: ("Direction", &mut f.direction, "0° is to the right, 90° up"),
+                clear: &mut f.clear,
+            };
+            chosen |= row_fields(ui, own, &mut field);
+            ui.add_space(4.0);
+            if theme::checkbox(ui, &mut f.grid, "Second direction")
+                .on_hover_text("Rows of the row, for a grid")
+                .changed()
             {
-                let spacing = "From each copy to the next";
-                let length = "From the first to the last";
-                match f.size_by {
-                    SizeBy::Spacing => {
-                        field(ui, "Count", &mut f.linear_count, Kind::Number, count);
-                        field(ui, "Every", &mut f.spacing, Kind::Length, spacing);
-                    }
-                    SizeBy::Length => {
-                        field(ui, "Count", &mut f.linear_count, Kind::Number, count);
-                        field(ui, "Over", &mut f.length, Kind::Length, length);
-                    }
-                    SizeBy::Fill => {
-                        let most = "The most the spacing may be: as many as it takes, evenly";
-                        field(ui, "At most", &mut f.spacing, Kind::Length, most);
-                        field(ui, "Over", &mut f.length, Kind::Length, length);
-                    }
+                chosen = true;
+                // (Not set yet, the rows are as far apart as the copies.)
+                let unset = f.across == ArrayFields::default().across;
+                if f.grid && unset && f.size_by != SizeBy::Length {
+                    f.across.spacing = f.spacing.clone();
                 }
-                let turn = "0° is to the right, 90° up";
-                field(ui, "Direction", &mut f.direction, Kind::Angle, turn);
             }
-            if let Some(by) = picked {
-                f.size_by = by;
-                (t.changed, t.settled) = (true, true);
-            }
-            if f.size_by != SizeBy::Length
-                && theme::checkbox(ui, &mut f.clear, "Clear gap between copies")
-                    .on_hover_text("The spacing is the gap left, not center to center")
-                    .changed()
-            {
-                (t.changed, t.settled) = (true, true);
+            if f.grid {
+                let x = &mut f.across;
+                let rows = "How many rows, the first too";
+                let turn = "From the first direction: 90° is square, anything else slants";
+                let second = RowFields {
+                    size_by: &mut x.size_by,
+                    count: ("Rows", &mut x.rows, rows),
+                    spacing: &mut x.spacing,
+                    length: &mut x.length,
+                    angle: ("Angle", &mut x.angle, turn),
+                    clear: &mut x.clear,
+                };
+                ui.push_id("across", |ui| chosen |= row_fields(ui, second, &mut field));
             }
         }
         ArrayMode::Circular => {
@@ -292,7 +318,123 @@ fn array_fields(
             field(ui, "Center Y", &mut f.cy, Kind::Length, "");
         }
     }
+    t.changed |= chosen;
+    t.settled |= chosen;
     t
+}
+
+/// The fields a row is set by: a name, the text and a tip for those that differ between a
+/// row and a grid's second direction.
+struct RowFields<'a> {
+    size_by: &'a mut SizeBy,
+    count: (&'a str, &'a mut String, &'a str),
+    spacing: &'a mut String,
+    length: &'a mut String,
+    angle: (&'a str, &'a mut String, &'a str),
+    clear: &'a mut bool,
+}
+
+/// Draws a field: its name, its text, what it takes and its tip.
+type DrawField<'a> = &'a mut dyn FnMut(&mut egui::Ui, &str, &mut String, Kind, &str);
+
+/// A row's fields. Whether a choice was made in them.
+fn row_fields(ui: &mut egui::Ui, f: RowFields<'_>, field: DrawField<'_>) -> bool {
+    let by = [
+        (SizeBy::Spacing, "Spacing"),
+        (SizeBy::Length, "Length"),
+        (SizeBy::Fill, "Fill"),
+    ];
+    let picked = theme::segmented(ui, *f.size_by, &by);
+    ui.add_space(6.0);
+    let (name, text, tip) = f.count;
+    let length = "From the first to the last";
+    match f.size_by {
+        SizeBy::Spacing => {
+            field(ui, name, text, Kind::Number, tip);
+            let next = "From each to the next";
+            field(ui, "Every", f.spacing, Kind::Length, next);
+        }
+        SizeBy::Length => {
+            field(ui, name, text, Kind::Number, tip);
+            field(ui, "Over", f.length, Kind::Length, length);
+        }
+        SizeBy::Fill => {
+            let most = "The most the spacing may be: as many as it takes, evenly";
+            field(ui, "At most", f.spacing, Kind::Length, most);
+            field(ui, "Over", f.length, Kind::Length, length);
+        }
+    }
+    let (name, text, tip) = f.angle;
+    field(ui, name, text, Kind::Angle, tip);
+    let mut chosen = picked.is_some();
+    if let Some(by) = picked {
+        *f.size_by = by;
+    }
+    if *f.size_by != SizeBy::Length {
+        chosen |= theme::checkbox(ui, f.clear, "Clear gap between copies")
+            .on_hover_text("The spacing is the gap left, not center to center")
+            .changed();
+    }
+    chosen
+}
+
+/// A row's sizing from its fields.
+fn sizing_of(
+    by: SizeBy,
+    count: impl Fn() -> Result<Amount, String>,
+    spacing: impl Fn() -> Result<Amount, String>,
+    length: impl Fn() -> Result<Amount, String>,
+) -> Result<Sizing, String> {
+    Ok(match by {
+        SizeBy::Spacing => Sizing::Spacing {
+            count: count()?,
+            spacing: spacing()?,
+        },
+        SizeBy::Length => Sizing::Length {
+            count: count()?,
+            length: length()?,
+        },
+        SizeBy::Fill => Sizing::Fill {
+            most: spacing()?,
+            length: length()?,
+        },
+    })
+}
+
+/// What a row is sized by, its values put in their places.
+fn sized_by(s: &Sizing, n: &mut Amount, spacing: &mut Amount, length: &mut Amount) -> SizeBy {
+    match s.clone() {
+        Sizing::Spacing {
+            count,
+            spacing: next,
+        } => {
+            (*n, *spacing) = (count, next);
+            SizeBy::Spacing
+        }
+        Sizing::Length {
+            count,
+            length: whole,
+        } => {
+            (*n, *length) = (count, whole);
+            SizeBy::Length
+        }
+        Sizing::Fill {
+            most,
+            length: whole,
+        } => {
+            (*spacing, *length) = (most, whole);
+            SizeBy::Fill
+        }
+    }
+}
+
+/// The editor's name for a way of sizing.
+fn row_by(by: SizeBy) -> RowBy {
+    match by {
+        SizeBy::Spacing => RowBy::Spacing,
+        SizeBy::Length => RowBy::Length,
+        SizeBy::Fill => RowBy::Fill,
+    }
 }
 
 impl DriftApp {
@@ -333,21 +475,21 @@ impl DriftApp {
         Ok(match f.mode {
             ArrayMode::Linear => ArrayLayout::Linear {
                 direction: value(|f| &f.direction, |x| &x.direction, Kind::Angle)?,
-                sizing: match f.size_by {
-                    SizeBy::Spacing => Sizing::Spacing {
-                        count: count()?,
-                        spacing: spacing()?,
-                    },
-                    SizeBy::Length => Sizing::Length {
-                        count: count()?,
-                        length: length()?,
-                    },
-                    SizeBy::Fill => Sizing::Fill {
-                        most: spacing()?,
-                        length: length()?,
-                    },
-                },
+                sizing: sizing_of(f.size_by, count, spacing, length)?,
                 clear: f.clear && f.size_by != SizeBy::Length,
+                across: match f.grid {
+                    false => None,
+                    true => Some(Across {
+                        angle: value(|f| &f.across.angle, |x| &x.row_angle, Kind::Angle)?,
+                        sizing: sizing_of(
+                            f.across.size_by,
+                            || value(|f| &f.across.rows, |x| &x.rows, Kind::Number),
+                            || value(|f| &f.across.spacing, |x| &x.row_spacing, Kind::Length),
+                            || value(|f| &f.across.length, |x| &x.row_length, Kind::Length),
+                        )?,
+                        clear: f.across.clear && f.across.size_by != SizeBy::Length,
+                    }),
+                },
             },
             ArrayMode::Circular => ArrayLayout::Circular {
                 center: [
@@ -358,6 +500,38 @@ impl DriftApp {
                 angle: value(|f| &f.angle, |x| &x.angle, Kind::Angle)?,
             },
         })
+    }
+
+    /// The layout array `a` takes from its fields, which showed `shown`. A row sized another way
+    /// stays the row it is, with what was typed just before (a click on Length ends the
+    /// typing of a count, and is the choice).
+    fn settled_layout(
+        &self,
+        a: &Array,
+        fields: &ArrayFields,
+        shown: &(ArrayFields, Exact),
+    ) -> Result<ArrayLayout, String> {
+        let was = &shown.0;
+        let first = fields.size_by != was.size_by;
+        let second = fields.grid && was.grid && fields.across.size_by != was.across.size_by;
+        if fields.mode != was.mode || !(first || second) {
+            return self.array_layout(fields, Some(shown));
+        }
+        let mut typed = fields.clone();
+        typed.size_by = was.size_by;
+        typed.across.size_by = was.across.size_by;
+        let mut a = a.clone();
+        if typed != *was {
+            a.layout = self.array_layout(&typed, Some(shown))?;
+        }
+        let ed = &self.drawing.editor;
+        if first {
+            a.layout = ed.array_sized_by(&a, false, row_by(fields.size_by))?;
+        }
+        if second {
+            a.layout = ed.array_sized_by(&a, true, row_by(fields.across.size_by))?;
+        }
+        Ok(a.layout)
     }
 
     /// The fields that say array `a`'s layout, and the values they show. What the layout
@@ -379,29 +553,40 @@ impl DriftApp {
             x.length = (way.length() * f64::from(gaps)).into();
             x.direction = way.to_angle().to_degrees().into();
             (x.cx, x.cy) = (middle.x.into(), middle.y.into());
+            // (A second direction not there yet: three rows, or as many as there may be, as far
+            // apart as the copies are.)
+            let grid = s.rows > 1;
+            let next = if grid {
+                s.across.length()
+            } else {
+                way.length()
+            };
+            // (Measured between places, so off by a rounding.)
+            let next = (next * 1e9).round() / 1e9;
+            let fit = drift_core::arrays::MOST_PLACES / s.count.max(1);
+            let rows = if grid { s.rows } else { fit.clamp(1, 3) };
+            x.rows = f64::from(rows).into();
+            x.row_spacing = next.into();
+            x.row_length = (next * f64::from(rows - 1)).into();
         }
+        x.row_angle = 90.0.into();
         let mut f = ArrayFields::default();
         match &a.layout {
             ArrayLayout::Linear {
                 direction,
                 sizing,
                 clear,
+                across,
             } => {
                 x.direction = direction.clone();
                 f.clear = *clear;
-                match sizing.clone() {
-                    Sizing::Spacing { count, spacing } => {
-                        f.size_by = SizeBy::Spacing;
-                        (x.linear_count, x.spacing) = (count, spacing);
-                    }
-                    Sizing::Length { count, length } => {
-                        f.size_by = SizeBy::Length;
-                        (x.linear_count, x.length) = (count, length);
-                    }
-                    Sizing::Fill { most, length } => {
-                        f.size_by = SizeBy::Fill;
-                        (x.spacing, x.length) = (most, length);
-                    }
+                f.size_by = sized_by(sizing, &mut x.linear_count, &mut x.spacing, &mut x.length);
+                if let Some(y) = across {
+                    f.grid = true;
+                    f.across.clear = y.clear;
+                    x.row_angle = y.angle.clone();
+                    let (next, whole) = (&mut x.row_spacing, &mut x.row_length);
+                    f.across.size_by = sized_by(&y.sizing, &mut x.rows, next, whole);
                 }
             }
             ArrayLayout::Circular {
@@ -429,6 +614,10 @@ impl DriftApp {
         (f.spacing, f.length) = (length(&x.spacing), length(&x.length));
         (f.direction, f.angle) = (angle(&x.direction), angle(&x.angle));
         (f.cx, f.cy) = (length(&x.cx), length(&x.cy));
+        f.across.rows = text(&x.rows, &plain);
+        f.across.spacing = length(&x.row_spacing);
+        f.across.length = length(&x.row_length);
+        f.across.angle = angle(&x.row_angle);
         (f, x)
     }
 
@@ -464,17 +653,17 @@ impl DriftApp {
         let draft = ed.array_draft(&ids, &instances, layout, base);
         let plain = ed.no_live_array(&ids, &instances, &riders);
         let made = ed.array_steps(&draft).and_then(|steps| {
-            if steps.count < 2 {
+            if steps.total() < 2 {
                 return Err("the count must be at least 2".to_owned());
             }
             let Some(why) = plain else {
                 return ed
                     .make_array(draft)
-                    .map(|id| (steps.count, Ok(id)))
+                    .map(|id| (steps.total(), Ok(id)))
                     .map_err(|e| e.to_string());
             };
             ed.array_plain(&ids, &instances, &riders, &steps)
-                .map(|_| (steps.count, Err(why)))
+                .map(|_| (steps.total(), Err(why)))
                 .map_err(|e| e.to_string())
         });
         match made {
@@ -519,7 +708,7 @@ impl DriftApp {
         {
             return false;
         }
-        let count = ed.array_steps(a).map_or(0, |s| s.count);
+        let count = ed.array_steps(a).map_or(0, |s| s.total());
         let detail = format!("{count} places, the source's too");
         app::panels::title(ui, Some(ToolKind::Array), &format!("Array {id}"), &detail);
         theme::section(ui, "Array");
@@ -555,7 +744,15 @@ impl DriftApp {
         let several = places.len() > 1;
         // (Counted as the array's Count is: the source is 1.)
         let name = match places.first() {
-            Some(k) if !several => format!("Copy {} of {}", k + 1, id),
+            Some(k) if !several => {
+                let (along, row) = drift_core::arrays::place_of(*k);
+                let grid = ed.array_steps(a).is_ok_and(|s| s.rows > 1);
+                if grid {
+                    format!("Copy {}, row {} of {id}", along + 1, row + 1)
+                } else {
+                    format!("Copy {} of {id}", along + 1)
+                }
+            }
             _ => format!("{} copies of {id}", places.len()),
         };
         let detail = "Shift adds another · Esc: whole array";
@@ -642,18 +839,7 @@ impl DriftApp {
         let t = array_fields(ui, &mut fields, &bad);
         self.arrays.editing.remove(&id);
         if t.settled && !t.esc && as_is != fields {
-            // (Sized another way, the row stays the row it is.)
-            let resized = fields.mode == as_is.mode && fields.size_by != as_is.size_by;
-            let layout = if resized {
-                let by = match fields.size_by {
-                    SizeBy::Spacing => RowBy::Spacing,
-                    SizeBy::Length => RowBy::Length,
-                    SizeBy::Fill => RowBy::Fill,
-                };
-                self.drawing.editor.array_sized_by(&a, by)
-            } else {
-                self.array_layout(&fields, Some(&shown))
-            };
+            let layout = self.settled_layout(&a, &fields, &shown);
             let set = layout.and_then(|layout| {
                 self.drawing
                     .editor
@@ -757,10 +943,10 @@ impl DriftApp {
             let r = if lit == Some(set) { 6.0 } else { 4.5 };
             let stroke = egui::Stroke::new(if lit == Some(set) { 2.0 } else { 1.5 }, colors.window);
             match set {
-                CanvasSet::Spacing => {
+                CanvasSet::Spacing | CanvasSet::AcrossSpacing => {
                     painter.circle_stroke(c, r, stroke);
                 }
-                CanvasSet::Length => {
+                CanvasSet::Length | CanvasSet::AcrossLength => {
                     let square = egui::Rect::from_center_size(c, egui::Vec2::splat(r * 2.0));
                     painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Middle);
                 }

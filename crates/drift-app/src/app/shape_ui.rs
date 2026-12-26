@@ -43,9 +43,9 @@ impl DriftApp {
             return false;
         };
         let first = shapes.fills[0];
-        let Some(fill) = self.drawing.editor.doc.fill(first).cloned() else {
+        if self.drawing.editor.doc.fill(first).is_none() {
             return false;
-        };
+        }
         let (name, detail) = match shapes.fills.len() {
             1 => {
                 // A lone circle or ellipse goes by its name; anything else is a shape.
@@ -58,13 +58,7 @@ impl DriftApp {
                         .map_or("Shape", |e| e.kind.type_name()),
                     _ => "Shape",
                 };
-                let layer = self
-                    .drawing
-                    .editor
-                    .doc
-                    .layer(fill.layer)
-                    .map_or(String::new(), |l| format!("On layer {}", l.name));
-                (name.to_owned(), layer)
+                (name.to_owned(), String::new())
             }
             n => (format!("{n} shapes"), String::new()),
         };
@@ -74,24 +68,27 @@ impl DriftApp {
         self.group_inspector(ui);
         self.fill_notices(ui, first);
 
-        theme::section(ui, "Stroke");
-        self.stroke_section(ui, &shapes.curves);
+        if theme::fold_header(ui, "inspector_stroke", "Stroke", true) {
+            self.stroke_section(ui, &shapes.curves);
+        }
 
-        theme::section(ui, "Fill");
-        if self.shapes_fill_section(ui, &shapes) {
+        if theme::fold_header(ui, "inspector_fill", "Fill", true)
+            && self.shapes_fill_section(ui, &shapes)
+        {
             return true;
         }
 
         self.shown_when_section(ui);
-        theme::section(ui, "Arrange");
-        self.arrange_icons(ui);
+        if theme::fold_header(ui, "inspector_arrange", "Arrange", true) {
+            self.arrange_icons(ui);
+        }
         if let ([_], Some(shape)) = (
             shapes.fills.as_slice(),
             self.drawing.editor.fill_shapes().get(&first).cloned(),
-        ) {
+        ) && theme::fold_header(ui, "inspector_size", "Size", true)
+        {
             let units = self.drawing.editor.doc.units();
             let r = &shape.region;
-            theme::section(ui, "Size");
             theme::row(ui, "Area", |ui| {
                 ui.label(units.format_area(r.area));
             });

@@ -72,6 +72,8 @@ pub(crate) enum Command {
     ExportSvg,
     ExportDxf,
     ExportProfiles,
+    /// Keep a file of the drawing beside it for Blender to follow, or stop.
+    BlenderLink,
     ExportModelSvg,
     ExportModelPdf,
     ExportPng,
@@ -1301,12 +1303,22 @@ fn table() -> Vec<Spec> {
         .aliases(&["PNGOUT"])
         .words("png image picture raster transparent canva slides"),
         Spec::new(
+            "file.blender_link",
+            C::File,
+            K::BlenderLink,
+            "Link to Blender",
+            "Keep a file of the drawing beside it, with its curves, blocks and walls, for the \
+             Drift Profiles add-on: Blender follows the drawing as you work. Again to stop",
+        )
+        .when(When::Desktop)
+        .words("live link blender 3d walls add-on"),
+        Spec::new(
             "file.export_profiles",
             C::File,
             K::ExportProfiles,
             "Export Blender profiles…",
-            "The blocks marked as Blender profiles, for the Drift Profiles add-on (saving \
-             writes them beside the drawing too)",
+            "The blocks marked as Blender profiles, for the Drift Profiles add-on (they are kept \
+             beside the drawing too)",
         )
         .menu("Blender profiles…"),
         Spec::new(

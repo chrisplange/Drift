@@ -498,43 +498,46 @@ impl DriftApp {
                 return true;
             }
             self.fill_notices(ui, first);
-            theme::section(ui, "Style");
-            let mut style = FillStyle::of(&fill);
-            let aligned = fills.len() == 1 && matches!(fill.kind, FillKind::Hatch(_));
-            let doc = &self.drawing.editor.doc;
-            let on = FillOn::Layer(fill_by_layer_follows(
-                doc,
-                fills.iter().filter_map(|f| doc.fill(*f)).map(|f| f.layer),
-            ));
-            if fill_style_editor(
-                ui,
-                &mut style,
-                &self.hatch_patterns,
-                on,
-                dark,
-                "selected",
-                !aligned,
-            ) {
-                self.drawing.editor.doc.begin();
-                for id in &fills {
-                    if let Some(mut f) = self.drawing.editor.doc.fill(*id).cloned() {
-                        style.apply(&mut f);
-                        self.drawing.editor.doc.set_fill(*id, f);
+            if theme::fold_header(ui, "inspector_fill_style", "Style", true) {
+                let mut style = FillStyle::of(&fill);
+                let aligned = fills.len() == 1 && matches!(fill.kind, FillKind::Hatch(_));
+                let doc = &self.drawing.editor.doc;
+                let on = FillOn::Layer(fill_by_layer_follows(
+                    doc,
+                    fills.iter().filter_map(|f| doc.fill(*f)).map(|f| f.layer),
+                ));
+                if fill_style_editor(
+                    ui,
+                    &mut style,
+                    &self.hatch_patterns,
+                    on,
+                    dark,
+                    "selected",
+                    !aligned,
+                ) {
+                    self.drawing.editor.doc.begin();
+                    for id in &fills {
+                        if let Some(mut f) = self.drawing.editor.doc.fill(*id).cloned() {
+                            style.apply(&mut f);
+                            self.drawing.editor.doc.set_fill(*id, f);
+                        }
                     }
+                    self.drawing.editor.commit("Edit fill");
                 }
-                self.drawing.editor.commit("Edit fill");
-            }
-            if aligned {
-                self.made_to_size(ui, first);
-                self.pattern_alignment(ui, first);
+                if aligned {
+                    self.made_to_size(ui, first);
+                    self.pattern_alignment(ui, first);
+                }
             }
             self.shown_when_section(ui);
-            theme::section(ui, "Arrange");
-            self.arrange_icons(ui);
-            if let Some(shape) = shape {
+            if theme::fold_header(ui, "inspector_arrange", "Arrange", true) {
+                self.arrange_icons(ui);
+            }
+            if let Some(shape) = shape
+                && theme::fold_header(ui, "inspector_area", "Area", true)
+            {
                 let units = self.drawing.editor.doc.units();
                 let r = &shape.region;
-                theme::section(ui, "Area");
                 theme::row(ui, "Area", |ui| {
                     ui.label(units.format_area(r.area));
                 });

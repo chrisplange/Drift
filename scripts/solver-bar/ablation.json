@@ -660,6 +660,60 @@
    ]
   }
  },
+ "held-radii-as-rows": {
+  "corpus": {
+   "drags": 9610,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 0,
+   "newly_passing": 0,
+   "moved": 6,
+   "refusals_differ": 0,
+   "cases": [],
+   "cost": {
+    "solves": 1657490,
+    "refused": 5212,
+    "cap": 79065
+   },
+   "shards_broke": []
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
+    "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept"
+   ]
+  }
+ },
  "landing-passes": {
   "corpus": {
    "drags": 9580,

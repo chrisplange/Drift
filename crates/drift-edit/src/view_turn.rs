@@ -52,6 +52,16 @@ fn back_in(frame: Bounds, area: Bounds) -> DVec2 {
     by
 }
 
+/// How far what is `half` big (half of it) at `to` goes to be in `area`, if it was at `was`.
+fn kept_in(was: DVec2, to: DVec2, half: DVec2, area: Bounds) -> DVec2 {
+    let around = |at| Bounds::from_center_half_size(at, half);
+    if area.contains(&around(was)) {
+        back_in(around(to), area)
+    } else {
+        DVec2::ZERO
+    }
+}
+
 /// Where what is `d` from the middle of something `half` big goes as that is turned by `turn`: round
 /// with it, but itself level, so that a text `text` big (half of it) that stood clear of a side
 /// stands as far clear of it still.
@@ -96,6 +106,21 @@ impl Editor {
             views: picked.len(),
             ..Turned::default()
         };
+        // Whose each north arrow is, and whether it stands on that view, before anything turns.
+        let arrows: Vec<_> = (was.annotations.iter())
+            .filter_map(|(id, a)| match a {
+                SheetAnnotation::Symbol {
+                    what: what @ PaperSymbol::NorthArrow { .. },
+                    at,
+                    angle,
+                } => {
+                    let on = port_at(&self.doc, &was, *at).is_some();
+                    let of = arrow_view(&self.doc, &was, *at);
+                    Some((*id, (*what, *at, *angle), of, on))
+                }
+                _ => None,
+            })
+            .collect();
         self.doc.begin();
         for i in &picked {
             let from = &views[*i];
@@ -103,30 +128,26 @@ impl Editor {
             self.doc.set_placed_view(sheet, *i, &to);
             self.turn_annotations(sheet, &was, *i, [from, &to], by, text);
         }
-        for (id, a) in &was.annotations {
-            let SheetAnnotation::Symbol {
-                what: what @ PaperSymbol::NorthArrow { .. },
-                at,
-                angle,
-            } = a
-            else {
-                continue;
-            };
-            let of = arrow_view(&self.doc, &was, *at);
-            let locked = self.doc.stays_on_sheet(&was, SheetItem::Annotation(*id));
+        for (id, (what, at, angle), of, on) in arrows {
+            let item = SheetItem::Annotation(id);
             match of.filter(|i| picked.contains(i)) {
-                Some(i) if !locked => {
-                    // (One standing on the view goes round with it.)
-                    let on = port_at(&self.doc, &was, *at).is_some();
+                Some(i) if !self.doc.stays_on_sheet(&was, item) => {
+                    // One standing on the view goes round with it, if its frame does.
                     let now = self.doc.sheet(sheet).map(|s| self.doc.placed_views(s));
-                    let to = now.and_then(|v| Some(v.get(i)?.frame.at)).filter(|_| on);
-                    let at = to.map_or(*at, |to| to + by.apply(*at - views[i].frame.at));
+                    let now = now.and_then(|v| Some(v.get(i)?.frame.bounds()));
+                    let frame = views[i].frame.bounds();
+                    let goes = on && was.group_of(item).is_none();
+                    let to = now.filter(|f| goes && *f != frame);
+                    let at = to.map_or(at, |f| {
+                        let to = f.center() + by.apply(at - frame.center());
+                        to + kept_in(at, to, DVec2::ZERO, area)
+                    });
                     let arrow = SheetAnnotation::Symbol {
-                        what: *what,
+                        what,
                         at,
                         angle: (angle + by.degrees() + 180.0).rem_euclid(360.0) - 180.0,
                     };
-                    let _ = self.doc.set_sheet_annotation(sheet, *id, arrow);
+                    let _ = self.doc.set_sheet_annotation(sheet, id, arrow);
                     done.arrows += 1;
                 }
                 Some(_) => done.check_arrow = true,
@@ -188,14 +209,20 @@ impl Editor {
         text: &dyn Fn(SheetAnnotationId) -> Option<Bounds>,
     ) {
         let half = from.frame.size * 0.5;
+        let area = drawing_area(was);
         for id in crate::sheet_copies::annotations_of_views(was, &[i]) {
             let locked = self.doc.stays_on_sheet(was, SheetItem::Annotation(id));
             let Some(mut a) = was.annotations.get(&id).filter(|_| !locked).cloned() else {
                 continue;
             };
+            // (With things the view isn't grouped with: it goes where they do, as in a drag.)
+            let group = was.group_of(SheetItem::Annotation(id));
+            let view = was.view_item(i);
+            let grouped = group.is_some() && group != view.and_then(|v| was.group_of(v));
             match &mut a {
                 SheetAnnotation::Note { at, leaders, .. } => {
                     let size = text(id).map_or(DVec2::ZERO, |b| b.size() * 0.5);
+                    let stood = *at;
                     let d = *at - from.frame.at;
                     let clear = (d.abs() - half - size).max_element() >= 0.0;
                     let tip = leaders.first().filter(|_| !clear);
@@ -208,6 +235,11 @@ impl Editor {
                         }
                         None => to.frame.at + round(d, by, half, size),
                     };
+                    // (Never off the sheet; and one in a group stays with it.)
+                    *at += kept_in(stood, *at, size, area);
+                    if grouped {
+                        *at = stood;
+                    }
                     for l in leaders {
                         if let LeaderShape::Bent(b) = &mut l.leader.shape {
                             *b = by.apply(*b);
@@ -215,10 +247,11 @@ impl Editor {
                     }
                 }
                 SheetAnnotation::Cloud(c) => c.tag = c.tag.map(|t| by.apply(t)),
-                SheetAnnotation::Symbol { at, .. } => {
+                SheetAnnotation::Symbol { at, .. } if !grouped => {
                     *at += to.frame.bounds().min - from.frame.bounds().min;
                 }
                 SheetAnnotation::Dimension { .. }
+                | SheetAnnotation::Symbol { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }
                 | SheetAnnotation::Table(_) => continue,
@@ -421,6 +454,44 @@ mod tests {
         p.ed.doc.set_sheet(p.sheet, s);
         let did = p.turn(0, LEFT);
         assert_eq!((did.arrows, did.check_arrow), (0, true));
+    }
+
+    #[test]
+    fn an_arrow_on_a_view_that_fills_the_sheet_turns_where_it_stands() {
+        let mut p = plan();
+        let area = drawing_area(p.sheet());
+        let mut v = p.ed.doc.placed_views(p.sheet())[0].clone();
+        (v.frame.at, v.frame.size) = (area.center(), area.size());
+        p.ed.doc.set_placed_view(p.sheet, 0, &v);
+        // Another plan on it, so that where the arrow stands is all there is to go by.
+        let crop = Bounds::from_center_half_size(V(0.0, 0.0), V(100.0, 50.0));
+        let v = p.ed.doc.add_view(View::new("Key plan", crop, 10.0));
+        let mut s = p.sheet().clone();
+        s.viewports.push(Viewport::new(v, V(50.0, 50.0)));
+        p.ed.doc.set_sheet(p.sheet, s);
+        let at = V(area.max.x - 10.0, area.max.y - 40.0);
+        let id = p.arrow(at);
+        let did = p.turn(0, LEFT);
+        assert_eq!((did.arrows, did.check_arrow), (1, false));
+        assert_eq!(p.at(id), (at, 90.0));
+    }
+
+    #[test]
+    fn a_note_stays_on_the_sheet_and_with_its_group() {
+        let mut p = plan();
+        let area = drawing_area(p.sheet());
+        // In the right margin, whose way round leads off the top.
+        let far = p.note(0, V(380.0, 150.0));
+        let held = p.note(0, V(330.0, 150.0));
+        let line = p.arrow(V(330.0, 20.0));
+        let mut s = p.sheet().clone();
+        s.group([held, line].map(SheetItem::Annotation).into());
+        p.ed.doc.set_sheet(p.sheet, s);
+        p.turn(0, LEFT);
+        let text = Bounds::from_center_half_size(p.at(far).0, V(10.0, 2.0));
+        assert!(area.contains(&text), "{text:?} in {area:?}");
+        assert_eq!(p.at(held).0, V(330.0, 150.0));
+        assert_eq!(p.at(line), (V(330.0, 20.0), 90.0));
     }
 
     #[test]

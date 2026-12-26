@@ -11,7 +11,7 @@ fn v(x: f64, y: f64) -> DVec2 {
 fn at(axis: Axis, along: f64, across: f64) -> DVec2 {
     match axis {
         Axis::Horizontal => v(along, across),
-        Axis::Vertical => v(across, -along),
+        _ => v(across, -along),
     }
 }
 
@@ -260,7 +260,7 @@ fn one_that_is_held_is_refused_and_nothing_moves() {
                 &mut ed,
                 match axis {
                     Axis::Horizontal => Constraint::FixY { point, y: 0.0 },
-                    Axis::Vertical => Constraint::FixX { point, x: 0.0 },
+                    _ => Constraint::FixX { point, x: 0.0 },
                 },
             );
             assert_eq!(ed.distribute(axis, spacing), Ok(Distributed::Moved));
@@ -718,4 +718,26 @@ fn gaps_that_would_turn_the_order_round_are_refused() {
     assert_eq!(state(&ed), before);
     // Without the frame they are spaced.
     ed.distribute(Axis::Horizontal, Spacing::Gaps).unwrap();
+}
+
+#[test]
+fn an_axis_seen_through_a_turned_view_runs_as_it_does_on_the_screen() {
+    use drift_core::QuarterTurn;
+    let boxes: Vec<Bounds> = [0.0, 30.0, 100.0]
+        .map(|x| Bounds::from_center_half_size(DVec2::new(x, 0.0), DVec2::splat(5.0)))
+        .to_vec();
+    for turn in QuarterTurn::ALL {
+        // The same row as it lies on the screen, in the model.
+        let model: Vec<Bounds> = boxes
+            .iter()
+            .map(|b| Bounds::from_center_half_size(turn.undo(b.center()), DVec2::splat(5.0)))
+            .collect();
+        let axis = Axis::Horizontal.seen(turn);
+        let by = spaced_boxes(&model, axis, Spacing::Gap(10.0)).unwrap();
+        let by: Vec<DVec2> = by.into_iter().map(|v| turn.apply(v)).collect();
+        let want = [0.0, -10.0, -60.0].map(|x| DVec2::new(x, 0.0));
+        for (a, b) in by.iter().zip(want) {
+            assert!(a.distance(b) < 1e-9, "{turn:?}: the leftmost stays: {by:?}");
+        }
+    }
 }

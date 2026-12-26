@@ -25,14 +25,32 @@ pub enum Axis {
     Horizontal,
     /// Top to bottom.
     Vertical,
+    /// Right to left, and bottom to top: as the first two run in the model when they are seen
+    /// through a view that is turned ([`Self::seen`]).
+    Leftward,
+    Upward,
 }
 
 impl Axis {
+    /// The way in the model that this one on the screen is, where what is shown there is turned.
+    #[must_use]
+    pub fn seen(self, turn: drift_core::QuarterTurn) -> Self {
+        let mut way = DVec2::ZERO;
+        way[self.slot()] = self.sign();
+        let way = turn.undo(way);
+        match (way.x, way.y) {
+            (x, _) if x > 0.0 => Axis::Horizontal,
+            (x, _) if x < 0.0 => Axis::Leftward,
+            (_, y) if y > 0.0 => Axis::Upward,
+            _ => Axis::Vertical,
+        }
+    }
+
     /// The coordinate it goes along.
     fn slot(self) -> usize {
         match self {
-            Axis::Horizontal => 0,
-            Axis::Vertical => 1,
+            Axis::Horizontal | Axis::Leftward => 0,
+            Axis::Vertical | Axis::Upward => 1,
         }
     }
 
@@ -40,17 +58,16 @@ impl Axis {
     /// are taken as read, from the left and from the top.
     fn sign(self) -> f64 {
         match self {
-            Axis::Horizontal => 1.0,
-            Axis::Vertical => -1.0,
+            Axis::Horizontal | Axis::Upward => 1.0,
+            Axis::Vertical | Axis::Leftward => -1.0,
         }
     }
 
     /// A move this far along it, towards the last object.
     fn along(self, shift: f64) -> DVec2 {
-        match self {
-            Axis::Horizontal => DVec2::new(self.sign() * shift, 0.0),
-            Axis::Vertical => DVec2::new(0.0, self.sign() * shift),
-        }
+        let mut by = DVec2::ZERO;
+        by[self.slot()] = self.sign() * shift;
+        by
     }
 }
 
@@ -191,7 +208,8 @@ fn shifts(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Vec<f64> {
     // Ties go by where they start, then as read across the axis, then as they were made.
     let across = match axis {
         Axis::Horizontal => Axis::Vertical,
-        Axis::Vertical => Axis::Horizontal,
+        Axis::Leftward => Axis::Upward,
+        Axis::Vertical | Axis::Upward => Axis::Horizontal,
     };
     let mut order: Vec<usize> = (0..boxes.len()).collect();
     let key = |i: usize| {

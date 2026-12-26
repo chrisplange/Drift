@@ -3053,7 +3053,7 @@ impl DriftApp {
         let Some(drift_core::Shape::Arc { center, .. }) = ed.doc.shape(arc) else {
             return None;
         };
-        let v = f.corner - center;
+        let v = self.drawing.view.camera.turn.apply(f.corner - center);
         // Screen directions: y is down.
         let eighth = (v.y.atan2(v.x) / std::f64::consts::FRAC_PI_4).round() as i64;
         Some(match eighth.rem_euclid(4) {

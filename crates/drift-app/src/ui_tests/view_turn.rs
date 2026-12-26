@@ -229,7 +229,7 @@ fn no_text_in_a_turned_view_reads_upside_down() {
             texts += 1;
             let a = (angle + PI).rem_euclid(2.0 * PI) - PI;
             assert!(
-                a > -FRAC_PI_2 - 1e-3 + 1e-9 && a <= FRAC_PI_2 + 1e-3,
+                a > -FRAC_PI_2 + 1e-3 && a <= FRAC_PI_2 + 1e-3,
                 "{turn:?} {text}: {a}"
             );
             if text == "Oak" {

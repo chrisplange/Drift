@@ -43,9 +43,9 @@ impl DriftApp {
             return false;
         };
         let first = shapes.fills[0];
-        let Some(fill) = self.drawing.editor.doc.fill(first).cloned() else {
+        if self.drawing.editor.doc.fill(first).is_none() {
             return false;
-        };
+        }
         let (name, detail) = match shapes.fills.len() {
             1 => {
                 // A lone circle or ellipse goes by its name; anything else is a shape.
@@ -58,13 +58,7 @@ impl DriftApp {
                         .map_or("Shape", |e| e.kind.type_name()),
                     _ => "Shape",
                 };
-                let layer = self
-                    .drawing
-                    .editor
-                    .doc
-                    .layer(fill.layer)
-                    .map_or(String::new(), |l| format!("On layer {}", l.name));
-                (name.to_owned(), layer)
+                (name.to_owned(), String::new())
             }
             n => (format!("{n} shapes"), String::new()),
         };

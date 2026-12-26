@@ -58,6 +58,7 @@ use drift_core::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod blender_link;
 mod blocks;
 mod carry;
 pub mod clip;
@@ -224,7 +225,8 @@ pub const EXTENSION: &str = "drift";
 /// a table); 54.11 what legends say (`legend_words`), and how each is arranged (`legend` in a
 /// table); 54.12 how far a view is turned on a sheet (`turn` in a sheet's `viewports`);
 /// 54.13 title block masters (`sheet_masters`) and the one a sheet follows (`master` in its `set`);
-/// 54.14 angles about a point (`by_points` and `reads` on an `angle`, `arm` on a line).
+/// 54.14 an array's second direction (`across`);
+/// 54.15 angles about a point (`by_points` and `reads` on an `angle`, `arm` on a line).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -454,7 +456,7 @@ enum EntityRecord {
         weight: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         linetype: Option<String>,
-        /// Only an arm of an angle about a point (54.14; see [`point_angles`]).
+        /// Only an arm of an angle about a point (54.15; see [`point_angles`]).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         arm: bool,
     },
@@ -561,10 +563,10 @@ struct ConstraintRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     degrees: Option<f64>,
     /// It is the angle about the point its two lines share, from the way to the far end of the one
-    /// to the way to that of the other (54.14; see [`point_angles`]).
+    /// to the way to that of the other (54.15; see [`point_angles`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     by_points: bool,
-    /// Its whole value, where that is half a turn more than `degrees` (54.14).
+    /// Its whole value, where that is half a turn more than `degrees` (54.15).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reads: Option<f64>,
     /// Dimension label offset from its anchor, in world mm at the drawing scale (as builds

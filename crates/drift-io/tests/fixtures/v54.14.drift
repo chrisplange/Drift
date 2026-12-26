@@ -190,13 +190,21 @@
     {"type":"point","id":"e167","at":[20050.0,1580.0]},
     {"type":"line","id":"e168","a":"e165","b":"e166"},
     {"type":"circle","id":"e169","center":"e167","radius":20.0},
-    {"type":"point","id":"e170","at":[9000.0,500.0]},
-    {"type":"point","id":"e171","at":[9400.0,500.0]},
-    {"type":"point","id":"e172","at":[9000.0,900.0]},
-    {"type":"point","id":"e173","at":[8800.0,500.0]},
-    {"type":"line","id":"e174","a":"e170","b":"e172"},
-    {"type":"line","id":"e175","a":"e170","b":"e171","style":"construction","arm":true},
-    {"type":"line","id":"e176","a":"e170","b":"e173","style":"construction","arm":true}
+    {"type":"point","id":"e170","at":[20676.148078402348,181.17333157176452]},
+    {"type":"point","id":"e171","at":[20776.148078402348,181.17333157176452]},
+    {"type":"point","id":"e172","at":[20726.148078402348,261.1733315717645]},
+    {"type":"line","id":"e173","a":"e170","b":"e171"},
+    {"type":"circle","id":"e174","center":"e172","radius":20.0},
+    {"type":"point","id":"e175","at":[20676.148078402348,1181.1733315717645]},
+    {"type":"point","id":"e176","at":[20776.148078402348,1181.1733315717645]},
+    {"type":"point","id":"e177","at":[20726.148078402348,1261.1733315717645]},
+    {"type":"line","id":"e178","a":"e175","b":"e176"},
+    {"type":"circle","id":"e179","center":"e177","radius":20.0},
+    {"type":"point","id":"e180","at":[20676.148078402348,1681.1733315717645]},
+    {"type":"point","id":"e181","at":[20776.148078402348,1681.1733315717645]},
+    {"type":"point","id":"e182","at":[20726.148078402348,1761.1733315717645]},
+    {"type":"line","id":"e183","a":"e180","b":"e181"},
+    {"type":"circle","id":"e184","center":"e182","radius":20.0}
   ],
   "constraints": [
     {"type":"fix","id":"c1","point":"e1","at":[0.0,0.0]},
@@ -218,13 +226,10 @@
     {"type":"distance","id":"c17","a":"e1","b":"e133","value":1414.213562373095,"driven":true},
     {"type":"distance","id":"c18","a":"e1","b":"e135","value":1732.4116139070413,"driven":true},
     {"type":"distance","id":"c19","a":"e1","b":"e136","value":1414.213562373095,"driven":true},
-    {"type":"collinear","id":"c20","a":"e142","b":"e154"},
-    {"type":"angle","id":"c21","a":"e174","b":"e175","degrees":90.0,"by_points":true,"reads":270.0},
-    {"type":"angle","id":"c22","a":"e174","b":"e176","degrees":90.0,"by_points":true,"expr":"45 * 2"}
+    {"type":"collinear","id":"c20","a":"e142","b":"e154"}
   ],
   "measurements": [
-    {"type":"distance","id":"m5","a":"e1","b":"e3"},
-    {"type":"angle","id":"m8","a":"e175","b":"e176","by_points":true}
+    {"type":"distance","id":"m5","a":"e1","b":"e3"}
   ],
   "options": [
     {"id":"k6","name":"Narrow","values":{"v3":"3600 mm"}},
@@ -346,7 +351,7 @@
     {"id":"x10","source":["e121"],"side":"right","distance":25.0,"curves":{"e121.0":"e130"}}
   ],
   "arrays": [
-    {"id":"A17","source":["e158","e159"],"layout":"linear","spacing":400.0,"length":1500.0,"direction":90.0,"clear":true,"base_point":"e156","skip":[2],"curves":{"1.e158":"e163","1.e159":"e164","3.e158":"e168","3.e159":"e169"},"points":{"1.e155":"e160","1.e156":"e161","1.e157":"e162","3.e155":"e165","3.e156":"e166","3.e157":"e167"}},
+    {"id":"A17","source":["e158","e159"],"layout":"linear","spacing":400.0,"length":1500.0,"direction":90.0,"clear":true,"across":{"angle":{"value":-75.0,"expr":"-25 * 3"},"count":2.0,"length":700.0},"base_point":"e156","skip":[2,10001],"curves":{"1.e158":"e163","1.e159":"e164","10000.e158":"e173","10000.e159":"e174","10002.e158":"e178","10002.e159":"e179","10003.e158":"e183","10003.e159":"e184","3.e158":"e168","3.e159":"e169"},"points":{"1.e155":"e160","1.e156":"e161","1.e157":"e162","10000.e155":"e170","10000.e156":"e171","10000.e157":"e172","10002.e155":"e175","10002.e156":"e176","10002.e157":"e177","10003.e155":"e180","10003.e156":"e181","10003.e157":"e182","3.e155":"e165","3.e156":"e166","3.e157":"e167"}},
     {"id":"A18","blocks":["i7"],"layout":"circular","count":{"value":4.0,"expr":"2 * 2"},"center":[21000.0,1000.0],"angle":360.0,"base":[5.0,0.0],"copies":{"1.i7":"i64","2.i7":"i65","3.i7":"i66"}}
   ],
   "linked_views": [

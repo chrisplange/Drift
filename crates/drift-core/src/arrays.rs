@@ -64,6 +64,8 @@ pub enum ArrayLayout {
         direction: Amount,
         sizing: Sizing,
         clear: bool,
+        /// The whole row repeated in a second direction, for a grid.
+        across: Option<Across>,
     },
     /// Turned about a center, over `angle` degrees (360: evenly round the full circle, the
     /// last one step short of the source).
@@ -72,6 +74,15 @@ pub enum ArrayLayout {
         count: Amount,
         angle: Amount,
     },
+}
+
+/// The second direction of a grid: how its rows are set out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Across {
+    /// Degrees from the row's own direction, so a grid turns with it.
+    pub angle: Amount,
+    pub sizing: Sizing,
+    pub clear: bool,
 }
 
 /// The point of the source an array is set out by, on the canvas: what the pointer carries,
@@ -130,11 +141,30 @@ impl ArrayMade {
 /// The most places an array may have, the source's among them.
 pub const MOST_PLACES: u32 = 2000;
 
-/// An array's layout worked out: how many places, and the step from each to the next.
+/// A place's number is its place along its row, and so many more for each row after the first
+/// (20003 is place 3 of row 2, both from 0). So a place keeps its number as the counts change.
+/// Files hold these numbers: this can't change.
+const ROW: u32 = 10_000;
+const _: () = assert!(MOST_PLACES < ROW, "a row's places run into the next's");
+
+/// The number of place `along` its row, in row `row`.
+pub fn place_at(along: u32, row: u32) -> u32 {
+    row * ROW + along
+}
+
+/// A place's own place along its row, and its row (both from 0: the source is at 0, 0).
+pub fn place_of(place: u32) -> (u32, u32) {
+    (place % ROW, place / ROW)
+}
+
+/// An array's layout worked out: how many places, and the step from each to the next; and for
+/// a grid, how many rows, and the move from each to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Steps {
     pub count: u32,
     pub step: Step,
+    pub rows: u32,
+    pub across: DVec2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,11 +178,41 @@ pub enum Step {
 }
 
 impl Steps {
+    /// One row, or a ring.
+    pub fn row(count: u32, step: Step) -> Self {
+        Self {
+            count,
+            step,
+            rows: 1,
+            across: DVec2::ZERO,
+        }
+    }
+
+    /// How many places there are, the source's too.
+    pub fn total(&self) -> u32 {
+        self.count.saturating_mul(self.rows)
+    }
+
+    /// Every place but the source's, row by row.
+    pub fn places(&self) -> impl Iterator<Item = u32> + use<> {
+        let count = self.count;
+        (0..self.rows)
+            .flat_map(move |row| (0..count).map(move |k| place_at(k, row)))
+            .filter(|k| *k != 0)
+    }
+
+    /// Whether there is a copy at `place` (but for those left out).
+    pub fn has(&self, place: u32) -> bool {
+        let (along, row) = place_of(place);
+        place != 0 && along < self.count && row < self.rows
+    }
+
     /// Where place `k` (0: the source's own) takes the source.
     pub fn placement(&self, k: u32) -> Placement {
         let mut place = Placement::IDENTITY;
+        let (k, row) = place_of(k);
         match self.step {
-            Step::Move(d) => place.at = d * f64::from(k),
+            Step::Move(d) => place.at = d * f64::from(k) + self.across * f64::from(row),
             Step::Turn { center, degrees } => {
                 place.angle = degrees * f64::from(k);
                 place.at = center - exact_rotor(place.angle).rotate(center);
@@ -163,8 +223,9 @@ impl Steps {
 
     /// Where place `k` takes the point `p` (quarter turns exact).
     pub fn point(&self, k: u32, p: DVec2) -> DVec2 {
+        let (k, row) = place_of(k);
         match self.step {
-            Step::Move(d) => p + d * f64::from(k),
+            Step::Move(d) => p + d * f64::from(k) + self.across * f64::from(row),
             Step::Turn { center, degrees } => {
                 center + exact_rotor(degrees * f64::from(k)).rotate(p - center)
             }
@@ -193,20 +254,66 @@ fn positive(a: &Amount, what: &str) -> Result<f64, String> {
     }
 }
 
+impl Sizing {
+    /// The numbers it is set by.
+    fn amounts_mut(&mut self) -> [(&mut Amount, crate::Kind); 2] {
+        use crate::Kind::{Length, Number};
+        match self {
+            Sizing::Spacing { count, spacing } => [(count, Number), (spacing, Length)],
+            Sizing::Length { count, length } => [(count, Number), (length, Length)],
+            Sizing::Fill { most, length } => [(most, Length), (length, Length)],
+        }
+    }
+
+    /// How many places a row so sized has, and how far each is from the last, for a source
+    /// `own` long along it (0 unless the spacing is a clear gap).
+    fn row(&self, clear: bool, own: f64) -> Result<(u32, f64), String> {
+        Ok(match self {
+            Sizing::Spacing { count, spacing } => {
+                let step = spacing.value + own;
+                // (Backwards is a row the other way; a clear gap may be negative, to
+                // overlap, but not so far as to turn the row round.)
+                if step.abs() <= tolerance::NONE || (clear && step < 0.0) {
+                    return Err("the spacing leaves the copies on top of each other".into());
+                }
+                (places(count)?, step)
+            }
+            Sizing::Length { count, length } => {
+                let length = positive(length, "length")?;
+                let n = places(count)?;
+                (n, length / f64::from(n.max(2) - 1))
+            }
+            Sizing::Fill { most, length } => {
+                let length = positive(length, "length")?;
+                let most = most.value + own;
+                if most <= tolerance::NONE {
+                    return Err("the spacing must be more than 0".into());
+                }
+                let gaps = (length / most - 1e-6).ceil().max(1.0);
+                (places(&Amount::new(gaps + 1.0))?, length / gaps)
+            }
+        })
+    }
+}
+
 impl ArrayLayout {
     /// The numbers it is set by.
     pub fn amounts_mut(&mut self) -> Vec<(&mut Amount, crate::Kind)> {
         use crate::Kind::{Angle, Length, Number};
         match self {
             ArrayLayout::Linear {
-                direction, sizing, ..
+                direction,
+                sizing,
+                across,
+                ..
             } => {
-                let [a, b] = match sizing {
-                    Sizing::Spacing { count, spacing } => [(count, Number), (spacing, Length)],
-                    Sizing::Length { count, length } => [(count, Number), (length, Length)],
-                    Sizing::Fill { most, length } => [(most, Length), (length, Length)],
-                };
-                vec![(direction, Angle), a, b]
+                let mut out = vec![(direction, Angle)];
+                out.extend(sizing.amounts_mut());
+                if let Some(a) = across {
+                    out.push((&mut a.angle, Angle));
+                    out.extend(a.sizing.amounts_mut());
+                }
+                out
             }
             ArrayLayout::Circular {
                 center: [x, y],
@@ -224,6 +331,16 @@ impl ArrayLayout {
             .collect()
     }
 
+    /// Whether a spacing is a clear gap, so that it goes by the size of the source.
+    pub fn sized_by_source(&self) -> bool {
+        match self {
+            ArrayLayout::Linear { clear, across, .. } => {
+                *clear || across.as_ref().is_some_and(|x| x.clear)
+            }
+            ArrayLayout::Circular { .. } => false,
+        }
+    }
+
     /// The layout worked out for a source `extent` long in the direction of the row, or why
     /// it can't be made. (The extent matters only to clear gaps.)
     pub fn steps(&self, extent: impl Fn(DVec2) -> f64) -> Result<Steps, String> {
@@ -235,38 +352,28 @@ impl ArrayLayout {
                 direction,
                 sizing,
                 clear,
+                across,
             } => {
-                let along = exact_rotor(direction.value);
-                let own = if *clear { extent(along) } else { 0.0 };
-                let (count, step) = match sizing {
-                    Sizing::Spacing { count, spacing } => {
-                        let step = spacing.value + own;
-                        // (Backwards is a row the other way; a clear gap may be negative, to
-                        // overlap, but not so far as to turn the row round.)
-                        if step.abs() <= tolerance::NONE || (*clear && step < 0.0) {
-                            return Err("the spacing leaves the copies on top of each other".into());
-                        }
-                        (places(count)?, step)
-                    }
-                    Sizing::Length { count, length } => {
-                        let length = positive(length, "length")?;
-                        let n = places(count)?;
-                        (n, length / f64::from(n.max(2) - 1))
-                    }
-                    Sizing::Fill { most, length } => {
-                        let length = positive(length, "length")?;
-                        let most = most.value + own;
-                        if most <= tolerance::NONE {
-                            return Err("the spacing must be more than 0".into());
-                        }
-                        let gaps = (length / most - 1e-6).ceil().max(1.0);
-                        (places(&Amount::new(gaps + 1.0))?, length / gaps)
-                    }
+                let row = |degrees: f64, sizing: &Sizing, clear: bool| {
+                    let along = exact_rotor(degrees);
+                    let own = if clear { extent(along) } else { 0.0 };
+                    let (count, step) = sizing.row(clear, own)?;
+                    Ok::<_, String>((count, along * step))
                 };
-                Ok(Steps {
-                    count,
-                    step: Step::Move(along * step),
-                })
+                let (count, step) = row(direction.value, sizing, *clear)?;
+                let mut steps = Steps::row(count, Step::Move(step));
+                if let Some(a) = across {
+                    // (Along the row its rows would lie on each other.)
+                    if exact_rotor(a.angle.value).y.abs() <= 1e-6 {
+                        return Err("the second direction can't run along the first".into());
+                    }
+                    (steps.rows, steps.across) =
+                        row(direction.value + a.angle.value, &a.sizing, a.clear)?;
+                    if steps.total() > MOST_PLACES {
+                        return Err(format!("the counts can't come to more than {MOST_PLACES}"));
+                    }
+                }
+                Ok(steps)
             }
             ArrayLayout::Circular {
                 center,
@@ -280,13 +387,13 @@ impl ArrayLayout {
                 }
                 let full = (turn.abs() / 90.0 - 4.0).abs() <= tolerance::QUARTER_TURN;
                 let gaps = if full { count } else { count.max(2) - 1 };
-                Ok(Steps {
+                Ok(Steps::row(
                     count,
-                    step: Step::Turn {
+                    Step::Turn {
                         center: DVec2::new(center[0].value, center[1].value),
                         degrees: turn / f64::from(gaps),
                     },
-                })
+                ))
             }
         }
     }
@@ -301,6 +408,7 @@ mod tests {
             direction: 0.0.into(),
             sizing,
             clear,
+            across: None,
         }
     }
 

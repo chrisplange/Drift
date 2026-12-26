@@ -441,7 +441,7 @@ impl System {
         let held: Vec<Param> = dragged.iter().chain(carried).copied().collect();
         // Walls' faces and corners are generated from their centrelines: never unknowns. A
         // corner someone's own curve was drawn from is in, pinned where it is.
-        let generated = doc.generated_entities();
+        let generated = doc.generated();
         // (A scope's own entities, not the whole drawing's: a drag solving each of 2,000 small
         // parts beside a wall walked every entity of the drawing for each, #373. A set, so the
         // order they are found in doesn't matter.)

@@ -442,6 +442,8 @@ impl DriftApp {
                     space.layout_dimension(painter, doc, None, &c, Some(at))
                 } else if let Some(gap) = drift_edit::offsets::distance_dimension(doc, d) {
                     space.layout_gap(painter, doc, &gap)
+                } else if let Some(gap) = drift_edit::array_dims::row_dimension(doc, d) {
+                    space.layout_gap(painter, doc, &gap)
                 } else {
                     None
                 };
@@ -729,6 +731,36 @@ impl DriftApp {
 
         // Dragging a dimension label or line: with the Dimension tool too, between
         // dimensions, so a row just placed can be moved (#782).
+        // (An array row's, by its label or its line: the line goes along.)
+        if annotating
+            && self.drawing.label_drag.is_none()
+            && self.drawing.array_dim_drag.is_none()
+            && response.drag_started_by(PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some(dim) = dim_at(origin).or_else(|| line_at(origin))
+            && let Some(q) = dim.property
+            && let Some(d) = self.drawing.editor.doc.property_dim(q).copied()
+            && let Some(gap) = drift_edit::array_dims::row_dimension(&self.drawing.editor.doc, &d)
+        {
+            self.drawing.array_dim_drag = Some((q, map.to_world(origin) - gap.label));
+            self.drawing.editor.doc.begin();
+        }
+        if let Some((q, grab)) = self.drawing.array_dim_drag {
+            let at = response.interact_pointer_pos().map(|p| map.to_world(p));
+            let done = !response.dragged_by(PointerButton::Primary);
+            let ok = self.guarded("while moving the dimension", |app| {
+                if let Some(at) = at {
+                    app.drawing.editor.place_array_dimension(q, at - grab);
+                }
+                if done {
+                    app.drawing.editor.commit("Move dimension");
+                }
+            });
+            if done || ok.is_none() {
+                self.drawing.array_dim_drag = None;
+            }
+            return true;
+        }
         if annotating
             && self.drawing.label_drag.is_none()
             && response.drag_started_by(PointerButton::Primary)
@@ -1054,6 +1086,12 @@ impl DriftApp {
                 };
                 (o.distance_expr.clone(), o.distance)
             }
+            drift_core::PropertyRef::ArrayRow { array, across } => {
+                let Some(a) = self.drawing.editor.array_row_amount(array, across) else {
+                    return;
+                };
+                (a.expr, a.value)
+            }
         };
         let text = expr.unwrap_or_else(|| doc.units().format_length(value));
         self.drawing.property_edit = Some((q, text, true));
@@ -1082,6 +1120,9 @@ impl DriftApp {
                 }
                 Some(drift_core::PropertyRef::OffsetDistance(x)) => {
                     app.drawing.editor.set_offset_distance(&[x], &text)
+                }
+                Some(drift_core::PropertyRef::ArrayRow { array, across }) => {
+                    app.drawing.editor.set_array_row(array, across, &text)
                 }
                 None => Ok(()),
             });
@@ -2784,6 +2825,17 @@ impl DriftApp {
             .iter()
             .partition(|d| d.id.is_none_or(|id| state(id) == AnnotationState::Normal));
         for dim in rest.into_iter().chain(lit_dims) {
+            // A wall's thickness, an offset's distance, an array row's spacing.
+            if let Some(q) = dim.property
+                && self.drawing.property_edit.as_ref().is_none_or(|e| e.0 != q)
+            {
+                let state = if self.drawing.array_dim_drag.is_some_and(|d| d.0 == q) {
+                    AnnotationState::Selected
+                } else {
+                    AnnotationState::Normal
+                };
+                space.paint_dimension(pen, dim, state, &dim_colors);
+            }
             if let Some(id) = dim.id
                 && self
                     .drawing

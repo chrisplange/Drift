@@ -229,6 +229,7 @@ impl DriftApp {
             self.drawing.editor.sync();
         }
         self.drawing.label_drag = None;
+        self.drawing.array_dim_drag = None;
         self.drawing.row_drag.clear();
         self.drawing.ext_drag = None;
         self.drawing.note_drag = None;

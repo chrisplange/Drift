@@ -438,8 +438,6 @@ last two open):
   drag", LOG.md 2026-11-11), so #398 removed the whole-part slide: such a move stops at the last
   valid shape. Free-move seeds 3, 6, 17, 18 and 19 (`free_move_is_accepted_heavy`) are expected
   failures in `expected.txt` until the stage-2 stall is fixed (#400, or PRs 4/5).
-  (Seeds 6 and 17 go since #689: their solves left a held radius off, weighed against a kept
-  length, and the solve now holds such a radius as a row. 3 and 18 are still expected.)
 - **A drag's steps are bounded together** by the drawing's size at the solve's start (not each
   alone), in both stages: `flung_centre` threw a point 6 to 23 m out of a 20 mm sketch in 21 of
   39 one-ulp nudges (and failed on Linux and macOS). Commits are left unbounded, a dimension typed

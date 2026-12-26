@@ -734,15 +734,13 @@ pub const FOLD_MET: f64 = 1e-9;
 
 /// How many times the iterations of a drag's solve that left a held radius off the solve that
 /// holds its radii as rows may take (see `run`), and the fewest it is allowed. Where the radii
-/// can be held, that solve is the easier of the two: over #377's random census it finished in
-/// 1 iteration at the median and 16 at the ninetieth percentile, in 0.6 of the first solve's
-/// at the median. One that needs more is mostly creeping towards radii its rows can't hold,
-/// to the cap if let (1,309 of 5,961 did), and a drag that rightly stops paid for it on every
-/// step (`perf_drag_refused`'s radii line, 0.5 ms a frame to 1.3). It is where the solve
-/// stops, not a verdict on it: one that ends there with its rows met and no radius off is
-/// kept like any solve that ends at its cap (155 of the 1,658 that ended there in the census
-/// had; dropped, the same drag went at one size and was split at another, the heavy
-/// matrix's similarity seed 12).
+/// can be held, that solve is the easier of the two: over #377's random census, of 732 such
+/// solves 636 were kept, in 3 iterations at the median and 35 at the ninetieth percentile,
+/// half the first solve's at the median. The other 96 all ran to this limit with their rows
+/// unmet, creeping towards radii the rows can't hold, and would creep to the cap if let. It
+/// is where the solve stops, not a verdict on it: one that ends there with its rows met and
+/// no radius off is kept like any solve that ends at its cap (16 of the 636; dropped, the
+/// same drag went at one size and was split at another).
 const HELD_WORK: usize = 3;
 const HELD_WORK_LEAST: usize = 20;
 
@@ -3522,14 +3520,33 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             // arc), it settles between them, the radius off by its share, and the solve was
             // unfinished at every size of step, so the drag stopped where it could have gone
             // on (#689). So a part left with a radius off that its free geometry can still
-            // change where the solve ended is solved again from where it began with those
+            // change where the solve ended, and a length or direction off with it, is solved
+            // again from where it began with those
             // radii as rows: the lengths and directions then give way to them, and are kept
             // as nearly as the radii allow. Not where a radius left off has come to a fold of
             // the free geometry (`ComponentOutcome::free_radii` is empty then), and where the
             // radii can't be held so (the rows conflict or leave another radius off, within the
             // work allowed, `HELD_WORK`) the first solve's result stands: unfinished either
             // way, and the drag stops there, by the binding rule, as before.
+            // (Only where a kept length or direction is left off too: that is the weighing.
+            // A radius left off with nothing weighed against it, as in a point's drag, which
+            // keeps no lengths, is the second stage not finishing for another reason: a held
+            // radius traded against another, or the edge of what the radii allow. Solved
+            // again there, 10 more of the random census's stops went and the heavy matrix's
+            // free-move seeds 6 and 17, but where such a drag rested turned on round-off
+            // (similarity seed 6, by up to 4 mm), one jumped a hundred times the pointer's
+            // move in a frame, and one that stops either way took four times the solves.)
+            let weighed = shapes.iter().any(|&k| {
+                k >= sys.radii_kept
+                    && sys.keep[k]
+                        .offset(|p| values[sys.group_of[p]])
+                        .is_some_and(|(_, off)| {
+                            off.abs()
+                                > met_within(&sys.keep[k], |p| values[sys.group_of[p]], outcome.bar)
+                        })
+            });
             if outcome.unkept
+                && weighed
                 && !outcome.free_radii.is_empty()
                 && dragging
                 && !ablation::off(Switch::HeldRadiiAsRows)

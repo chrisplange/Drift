@@ -1943,12 +1943,15 @@ fn a_step_the_solve_does_not_finish_is_not_kept() {
     }
 }
 
-/// #281 J2 (f10, #282): moving a line whose neighbouring arc turns at every step size
-/// carries the arc along, and that carried step doesn't finish whole; in halves it does. It
-/// was refused unhalved ("a conflict is the same at any size"), though a rigid move meets
-/// every relation.
+/// #281 J2 (f10, #282): moving a line whose end is the middle of a line that two arcs end on.
+/// A rigid move meets every relation, and the move goes and lands, the two arcs' held radii
+/// kept. Until #689 it went only with the arc carried along and its carried step taken in
+/// halves, which this test was named for; it guards neither now (it passes with
+/// `carry-holding` or `split-steps` thrown). What it pins is #689's rule: its solves leave
+/// the two radii off, weighed against the line's length, and go by holding them as rows.
+/// (`seeds::f_free_move_refused_unconverged` still needs the carry.)
 #[test]
-fn a_carried_step_that_does_not_finish_whole_goes_in_halves() {
+fn a_move_that_gives_up_a_length_for_two_held_radii_goes() {
     let p = DVec2::new;
     let sketch = Sketch {
         points: vec![
@@ -1970,10 +1973,7 @@ fn a_carried_step_that_does_not_finish_whole_goes_in_halves() {
         rels: vec![Rel::Midpoint(4, 0)],
     };
     let offset = p(-17.99131491084439, 0.0);
-    // (Until #689 the move didn't go without the line holding the dragged midpoint carried
-    // along, and a premise check here said so: its solves left the two arcs' held radii off,
-    // weighed against the line's length. The solve holds those radii as rows now, so it goes
-    // without the carry too.)
+    // (Without the line holding the dragged midpoint carried along, too.)
     let mut without = Built::new(&sketch, Similarity::IDENTITY).unwrap();
     without.ed.drag_no_carry = true;
     let ids = [without.curves[2]];
@@ -2336,7 +2336,7 @@ fn a_move_that_lands_off_takes_the_line_its_midpoint_is_held_on_along() {
         let (went, end, pushed) = move_once(&sketch, t, &[3, 4, 5], MIDPOINT_MOVE, false, |_| ());
         // (Carried by one solve of the whole move. In steps (#362) the line follows by
         // itself, nothing pushed: either way it ends moved whole, as below. The carry itself
-        // is tested by `a_carried_step_that_does_not_finish_whole_goes_in_halves` and the
+        // is tested by `a_move_that_gives_up_a_length_for_two_held_radii_goes` and the
         // `f_free_move_refused_*` pins, which fail with it switched off.)
         let _ = pushed;
         assert!(went, "at scale {}", t.scale);

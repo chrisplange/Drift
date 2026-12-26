@@ -676,27 +676,37 @@ impl Editor {
             return true;
         }
         let mut dims = self.level_dimensions(&plan.ids, &plan.points);
-        let measuring = |dims: &LevelDims| dims.values().flatten().filter(|d| d.driven).count();
-        let measured = measuring(&dims);
         let last = self.doc.constraints().map(|(id, _)| id).max();
         let (ok, removed) = self.rotate_geometry(&plan.ids, &plan.points, plan.to, plan.degrees);
         self.place_arrays(&arrays, ArrayMotion::Turn { pivot, degrees });
         if ok && is_quarter_turn(plan.degrees) {
             self.restore_after_rotation(&removed, plan.degrees);
             self.say_again(&mut dims, last, plan.degrees);
-        } else if ok && !removed.is_empty() {
-            let lost = self.hold_square(&removed, &mut dims, plan.degrees);
-            // (A dimension that only measures held nothing: nothing to say of it.)
-            if removed.len() == measured - measuring(&dims) {
-                return ok;
-            }
-            self.out.inform(match lost {
-                0 => "Turned: its level and plumb relations now hold it square".to_owned(),
-                1 => "Turned: one level or plumb relation no longer applied".to_owned(),
-                n => format!("Turned: {n} level or plumb relations no longer applied"),
-            });
+        } else if ok {
+            self.stay_square(&removed, dims, plan.degrees);
         }
         ok
+    }
+
+    /// Something turned by `degrees`, no quarter turn, had the relations `removed` taken off,
+    /// and `dims` said what its level and plumb dimensions did: see
+    /// [`hold_square`](Self::hold_square). Says what came of them.
+    fn stay_square(&mut self, removed: &[Constraint], mut dims: LevelDims, degrees: f64) {
+        if removed.is_empty() {
+            return;
+        }
+        let measuring = |dims: &LevelDims| dims.values().flatten().filter(|d| d.driven).count();
+        let measured = measuring(&dims);
+        let lost = self.hold_square(removed, &mut dims, degrees);
+        // (A dimension that only measures held nothing: nothing to say of it.)
+        if removed.len() == measured - measuring(&dims) {
+            return;
+        }
+        self.out.inform(match lost {
+            0 => "Turned: its level and plumb relations now hold it square".to_owned(),
+            1 => "Turned: one level or plumb relation no longer applied".to_owned(),
+            n => format!("Turned: {n} level or plumb relations no longer applied"),
+        });
     }
 
     /// The points that must not move with `edge` as the reference, and where they are.

@@ -7,12 +7,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use drift_core::blocks::exact_rotor;
 use drift_core::{Constraint, ConstraintId, DVec2, Document, DocumentError, EntityId, EntityKind};
 use drift_solver::{BAR, FLOOR_ULPS, Lowered, Param, radius_of};
 
 use super::{Aligned, Joined, Plan, Refusal, Thing, landed, sides_kept, unlocked};
 use crate::build::BuildHit;
-use crate::editor::{EditError, Editor};
+use crate::editor::{EditError, Editor, is_quarter_turn};
 
 /// What one pick goes by and what moves with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +38,10 @@ pub enum GoBy {
 
 /// More picks than this aren't gone through: each is moved and checked on its own.
 const MOST: usize = 200;
+
+/// Sizes solved for at once, times what is in the drawing: each solve goes through all of it
+/// (10,000 lines, 60 ms), and this many take a second or two.
+const MOST_SOLVED: usize = 1_000_000;
 
 const UNFIT: &str = "doesn't fit this selection";
 const NOTHING_STAYS: &str = "Shift-click the one that should stay, then try again";
@@ -657,6 +662,7 @@ impl Editor {
             .iter()
             .map(|j| self.places(j.thing.ids.iter().copied()))
             .collect();
+        self.not_too_many(how, picks, &joined, &stays)?;
         let degenerate = drift_solver::degenerate_entities(&self.doc);
         let many = picks.jobs.len() > 1;
         let mut placed: Vec<Places> = Vec::new();
@@ -719,20 +725,22 @@ impl Editor {
             (How::Equal | How::Coradial, Some(stay)) => stay,
             _ => {
                 let path = self.path(how, picks, job, joined)?;
-                return path.map_or_else(|| Ok(Places::default()), |p| self.travel(job, &p));
+                let wanted = how.relation(picks.reference(), job, picks.axis());
+                return path
+                    .map_or_else(|| Ok(Places::default()), |p| self.travel(job, &p, &wanted));
             }
         };
         // (A fillet sized goes along its corner, off the centre it was put on: then it is put
         // there again.)
         const TRIES: usize = 4;
         for _ in 0..TRIES {
-            if let Some(path) = self.path(how, picks, job, joined)? {
-                self.travel(job, &path)?;
-            }
             let equal = Constraint::Equal {
                 a: sized.by,
                 b: job.by,
             };
+            if let Some(path) = self.path(how, picks, job, joined)? {
+                self.travel(job, &path, &equal)?;
+            }
             if !self.is_met(&equal) {
                 self.size((sized, stays), job, joined, degenerate)?;
             }
@@ -1031,8 +1039,8 @@ impl Editor {
 
     // ----- Moving -------------------------------------------------------------------------
 
-    /// Move `job` along `path`, all the way or not at all.
-    fn travel(&mut self, job: &Job, path: &Path) -> Result<Places, Stop> {
+    /// Move `job` along `path`, all the way or not at all, so that `wanted` holds.
+    fn travel(&mut self, job: &Job, path: &Path, wanted: &Constraint) -> Result<Places, Stop> {
         let ids = &job.thing.ids;
         let scope = self.drag_scope(ids);
         let locked = self.doc.held_entities_in(&scope);
@@ -1043,9 +1051,11 @@ impl Editor {
                 "it is joined to something on a locked layer".into()
             });
         }
-        if path.turns() {
-            self.may_turn(job, path)?;
-        }
+        let may_turn = if path.turns() {
+            self.may_turn(job, path)
+        } else {
+            Ok(())
+        };
         let was = self.places(ids.iter().copied());
         let along = |turn: DVec2| {
             let path = Path { turn, ..*path };
@@ -1072,18 +1082,113 @@ impl Editor {
             degrees,
         };
         let mut there = along(DVec2::X);
+        there.bar = was.bar;
         if path.to != path.from {
             self.make_move(&plan(path.from, path.to, 0.0));
-            there = self.land(job, there, &scope)?;
+            there = match self.land(job, there, &scope) {
+                Ok(there) => there,
+                Err(stop) => return Err(may_turn.err().unwrap_or(stop)),
+            };
         }
-        if path.turns() {
-            let degrees = path.turn.y.atan2(path.turn.x).to_degrees();
+        if !path.turns() {
+            return Ok(there);
+        }
+        // (One that is as good as there needs no turn: two directions worked out from
+        // coordinates are hardly ever the same to the bit.)
+        let turned = along(path.turn);
+        let mut met = self.is_met(wanted) && self.as_good_as(&turned, was.bar);
+        let mut may_turn = may_turn;
+        let degrees = path.turn.y.atan2(path.turn.x).to_degrees();
+        let rounded = exact_rotor(degrees);
+        if !met && rounded != DVec2::X {
+            std::mem::replace(&mut may_turn, Ok(()))?;
             if !self.make_move(&plan(path.to, path.to, degrees)) {
                 return Err(job.held());
             }
-            there = self.land(job, along(path.turn), &scope)?;
+            there = self.land(job, along(rounded), &scope)?;
+            if !is_quarter_turn(degrees) {
+                return Ok(there);
+            }
+            met = self.is_met(wanted) && self.as_good_as(&turned, was.bar);
         }
-        Ok(there)
+        // What Rotate rounds off a turn is left.
+        let there = met.then_some(there);
+        self.turn_a_hair(job, turned, there, &scope, wanted, may_turn)
+    }
+
+    /// Put `job` at its places where all that is left is a turn so small that Rotate would
+    /// round it off. With its relations in place, if they leave room for it; else it stays
+    /// where it is, if `wanted` holds `there`; else, if it `may_turn`, as any other turn:
+    /// without the level and plumb ones.
+    fn turn_a_hair(
+        &mut self,
+        job: &Job,
+        mut to: Places,
+        there: Option<Places>,
+        scope: &std::rc::Rc<HashSet<EntityId>>,
+        wanted: &Constraint,
+        may_turn: Result<(), Stop>,
+    ) -> Result<Places, Stop> {
+        to.bar = self.places(job.thing.ids.iter().copied()).bar;
+        let was = self.places(scope.iter().copied());
+        // (Not for the last few ulps.)
+        if there.is_none() || !self.as_good_as(&to, 0.0) {
+            self.close_in(&to, scope);
+            if self.as_good_as(&to, to.bar) && self.is_met(wanted) {
+                return Ok(to);
+            }
+            self.put_places(&was);
+            self.index.update_moved(&self.doc, scope.iter().copied());
+        }
+        if let Some(there) = there {
+            return Ok(there);
+        }
+        may_turn?;
+        let dims = self.level_dimensions(&job.thing.ids, &job.points);
+        let level = self.level_relations(job);
+        let removed: Vec<Constraint> = level.iter().map(|(_, c)| *c).collect();
+        for (id, _) in level {
+            self.doc.remove_constraint(id);
+        }
+        self.close_in(&to, scope);
+        self.stay_square(&removed, dims, 0.0);
+        if self.at_places(&to) {
+            Ok(to)
+        } else {
+            Err(job.held())
+        }
+    }
+
+    /// Whether every point is within half of `bar` of its place, or a few ulps: the two ends of
+    /// a line may be off it to either side, and it still points the right way to the bar.
+    fn as_good_as(&self, places: &Places, bar: f64) -> bool {
+        places.points.iter().all(|(p, to)| {
+            let off = self
+                .doc
+                .point(*p)
+                .map_or(f64::INFINITY, |at| at.distance(*to));
+            off <= (bar / 2.0).max(floor_of(&[*to]) / 2.0)
+        })
+    }
+
+    /// The level and plumb relations and dimensions within `job`, which a turn takes off.
+    fn level_relations(&self, job: &Job) -> Vec<(ConstraintId, Constraint)> {
+        let within = |e: EntityId| job.thing.ids.contains(&e) || job.points.contains(&e);
+        self.doc
+            .constraints()
+            .filter(|(_, c)| {
+                matches!(
+                    c,
+                    Constraint::Horizontal { .. }
+                        | Constraint::Vertical { .. }
+                        | Constraint::HorizontalPoints { .. }
+                        | Constraint::VerticalPoints { .. }
+                        | Constraint::HorizontalDistance { .. }
+                        | Constraint::VerticalDistance { .. }
+                ) && c.entities().all(within)
+            })
+            .map(|(id, c)| (id, *c))
+            .collect()
     }
 
     /// Whether `job` may turn as `path` has it: not a wall others join, nor against a Fix
@@ -1114,23 +1219,9 @@ impl Editor {
         if job.whole || !self.joins_others(job) {
             return Ok(());
         }
-        let level: Vec<ConstraintId> = self
-            .doc
-            .constraints()
-            .filter(|(id, c)| {
-                !self.doc.is_driven(*id)
-                    && matches!(
-                        c,
-                        Constraint::Horizontal { .. }
-                            | Constraint::Vertical { .. }
-                            | Constraint::HorizontalPoints { .. }
-                            | Constraint::VerticalPoints { .. }
-                            | Constraint::HorizontalDistance { .. }
-                            | Constraint::VerticalDistance { .. }
-                    )
-                    && c.entities().all(|e| e == job.by || job.points.contains(&e))
-            })
+        let level: Vec<ConstraintId> = (self.level_relations(job).into_iter())
             .map(|(id, _)| id)
+            .filter(|id| !self.doc.is_driven(*id))
             .collect();
         if level.is_empty() {
             Ok(())
@@ -1207,21 +1298,44 @@ impl Editor {
 
     // ----- Sizing -------------------------------------------------------------------------
 
-    /// Give what `job` goes by the size of what stays: a line about one end, a round about
-    /// its centre (a fillet between its sides).
-    fn size(
-        &mut self,
-        (stay, stays): (&Stay, &Places),
+    /// Refused where more sizes are to be solved for than are done in a moment.
+    fn not_too_many(
+        &self,
+        how: How,
+        picks: &Picks,
+        joined: &Joined,
+        stays: &Places,
+    ) -> Result<(), Stop> {
+        let (true, Some(stay)) = (matches!(how, How::Equal | How::Coradial), picks.reference())
+        else {
+            return Ok(());
+        };
+        let most = (MOST_SOLVED / self.doc.len().max(1)).max(1);
+        if picks.jobs.len() <= most {
+            return Ok(());
+        }
+        let solved = |job: &&Job| {
+            let scope = self.drag_scope(&[job.by]);
+            let c = self.size_of(stay, job, joined, &self.doc.held_entities_in(&scope));
+            c.is_ok_and(|(c, _)| self.sized_alone(job.by, &c, &scope, stays).is_none())
+                && !self.is_met(&how.relation(Some(stay), job, None))
+        };
+        if picks.jobs.iter().filter(solved).count() <= most {
+            return Ok(());
+        }
+        let why = format!("more than {most} picked with relations on them: take fewer at a time");
+        Err(why.as_str().into())
+    }
+
+    /// The size `job` is to have, and what of it stays: a line's one end, a round's centre.
+    fn size_of(
+        &self,
+        stay: &Stay,
         job: &Job,
         joined: &Joined,
-        degenerate: &[EntityId],
-    ) -> Result<(), Stop> {
-        let scope = self.drag_scope(&[job.by]);
-        let locked = self.doc.held_entities_in(&scope);
-        if locked.contains(&job.by) {
-            return Err("it is joined to something on a locked layer".into());
-        }
-        let (c, keep) = match self.doc.get(job.by).map(|e| e.kind) {
+        locked: &BTreeSet<EntityId>,
+    ) -> Result<(Constraint, EntityId), Stop> {
+        Ok(match self.doc.get(job.by).map(|e| e.kind) {
             Some(EntityKind::Line { a, b }) => {
                 // The end they meet at stays, or the fixed one, or the one others are joined
                 // to where the other end hangs, or its start.
@@ -1256,19 +1370,44 @@ impl Editor {
                 (c, center)
             }
             _ => return Err(UNFIT.into()),
-        };
+        })
+    }
+
+    /// Give what `job` goes by the size of what stays: a line about one end, a round about
+    /// its centre (a fillet between its sides).
+    fn size(
+        &mut self,
+        (stay, stays): (&Stay, &Places),
+        job: &Job,
+        joined: &Joined,
+        degenerate: &[EntityId],
+    ) -> Result<(), Stop> {
+        let scope = self.drag_scope(&[job.by]);
+        let locked = self.doc.held_entities_in(&scope);
+        if locked.contains(&job.by) {
+            return Err("it is joined to something on a locked layer".into());
+        }
+        let (c, keep) = self.size_of(stay, job, joined, &locked)?;
+        if locked.is_empty()
+            && let Some(there) = self.sized_alone(job.by, &c, &scope, stays)
+        {
+            self.put_places(&there);
+            self.index.update_moved(&self.doc, scope.iter().copied());
+            return Ok(());
+        }
         let sized = self
             .size_dimension(&c)
             .filter(|id| !self.doc.is_driven(*id));
         let was = self.places(scope.iter().copied());
-        if locked.is_empty() {
-            self.settle_side(job.by, &c, &scope);
-        }
         let mut done = self.resize_in_transaction(c, Some(keep), degenerate);
         // (A size solved for where nothing holds what stays may take it along, as the next
-        // side of a rectangle no relation keeps square: then again with that pinned.)
+        // side of a rectangle no relation keeps square: then again with that pinned, and the
+        // line at its length to begin with, or it tilts on the way there.)
         if done.is_ok() && !self.at_places(stays) {
             self.put_places(&was);
+            if let Some((p, to)) = self.lengthened(job.by, &c) {
+                let _ = self.doc.set_point(p, to);
+            }
             let pins = self.pin(stays, &scope);
             done = self.resize_in_transaction(c, Some(keep), degenerate);
             for pin in pins {
@@ -1295,19 +1434,62 @@ impl Editor {
         }
     }
 
-    /// Before a line's size is solved for where no relation is in play: put it at that size,
-    /// the next side slid along with its end and the one after it stretched to meet that, so
-    /// the shape keeps its angles and its other sizes. (The solve then has nothing to move. On
-    /// its own it made a rectangle's other sides longer too: it steps there round a curve.)
-    fn settle_side(&mut self, line: EntityId, c: &Constraint, scope: &HashSet<EntityId>) {
+    /// Where the end of `line` that the size `c` moves goes, straight along it. None where
+    /// other than lines end there: they can't just stretch.
+    fn lengthened(&self, line: EntityId, c: &Constraint) -> Option<(EntityId, DVec2)> {
         let Constraint::Distance { a, b, value } = *c else {
-            return;
+            return None;
         };
-        let related = |c: &Constraint| c.entities().any(|e| scope.contains(&e));
-        if self.doc.constraints().any(|(_, c)| related(c)) {
-            return;
+        let is_line = |id: EntityId| self.kind_of(id) == Kind::Line;
+        if !self.index.users_of(b).all(|id| id == line || is_line(id)) {
+            return None;
         }
-        // The one line that goes on from `line` at `p`, to its other end; none where nothing
+        let (pa, pb) = (self.doc.point(a).ok()?, self.doc.point(b).ok()?);
+        Some((b, pa + (pb - pa).try_normalize()? * value))
+    }
+
+    /// Where the size `c` of `curve` puts things when no relation is in play and only lines
+    /// join it, so that it needs no solve: none otherwise.
+    ///
+    /// A round about its centre. A line along itself, and the next side slid along with its
+    /// end and the one after it stretched to meet that, so the shape keeps its angles and its
+    /// other sizes. But where that would throw the next corner further than the end goes, turn
+    /// a side round or move what stays, the end goes alone and the next side turns with it.
+    fn sized_alone(
+        &self,
+        curve: EntityId,
+        c: &Constraint,
+        scope: &HashSet<EntityId>,
+        stays: &Places,
+    ) -> Option<Places> {
+        let driving = |id: ConstraintId| !self.doc.is_driven(id);
+        let related = |c: &Constraint| c.entities().any(|e| scope.contains(&e));
+        if (self.doc.constraints()).any(|(id, c)| driving(id) && related(c)) {
+            return None;
+        }
+        let mut there = Places::default();
+        if let Constraint::Radius { value, .. } = *c {
+            let Some(EntityKind::Circle { .. }) = self.doc.get(curve).map(|e| e.kind) else {
+                return None;
+            };
+            there.radii.push((curve, value));
+            return Some(there);
+        }
+        let stay = |p: EntityId| stays.points.iter().any(|(q, _)| *q == p);
+        let (b, to) = self.lengthened(curve, c).filter(|(b, _)| !stay(*b))?;
+        there.points.push((b, to));
+        let next = self.next_corner(curve, b, to).filter(|(q, _)| !stay(*q));
+        there.points.extend(next);
+        Some(there)
+    }
+
+    /// Where the far end of the side after `line` goes with its end `b`, put at `to`: see
+    /// [`sized_alone`](Self::sized_alone). None where it had better stay.
+    fn next_corner(&self, line: EntityId, b: EntityId, to: DVec2) -> Option<(EntityId, DVec2)> {
+        /// How many times as far as the end the corner may go: as far where the sides on
+        /// either side of it are parallel, further the nearer it is to lying straight.
+        const FURTHER: f64 = 1.5;
+        // The other end of the one line that goes on from `line` at `p`; none where nothing
         // does, and not to be told where something else does.
         let next = |line: EntityId, p: EntityId| -> Option<Option<(EntityId, EntityId)>> {
             let mut on = self.index.users_of(p).filter(|c| *c != line);
@@ -1321,32 +1503,29 @@ impl Editor {
                 _ => None,
             }
         };
-        let settled = || {
-            let at = |p: EntityId| self.doc.point(p).ok();
-            let (pa, pb) = (at(a)?, at(b)?);
-            let to = pa + (pb - pa).try_normalize()? * value;
-            let mut settled = vec![(b, to)];
-            if let Some((side, q)) = next(line, b)? {
-                let pq = at(q)?;
-                let along = pq - pb;
-                let far = match next(side, q)? {
-                    None => to + along,
-                    Some((_, r)) => {
-                        let on = at(r)? - pq;
-                        let across = along.perp_dot(on);
-                        if across.abs() <= 1e-9 * along.length() * on.length() {
-                            return None;
-                        }
-                        to + along * ((pq - to).perp_dot(on) / across)
-                    }
-                };
-                settled.push((q, far));
-            }
-            Some(settled)
+        let at = |p: EntityId| self.doc.point(p).ok();
+        let pb = at(b)?;
+        let (side, q) = next(line, b)??;
+        let pq = at(q)?;
+        let along = pq - pb;
+        let Some((after, r)) = next(side, q)? else {
+            return Some((q, to + along));
         };
-        for (p, at) in settled().unwrap_or_default() {
-            let _ = self.doc.set_point(p, at);
+        let on = at(r)? - pq;
+        if after == line {
+            return None;
         }
+        let keeps_on = |far: DVec2| (far - to).dot(along) > 0.0 && (pq + on - far).dot(on) > 0.0;
+        let across = along.perp_dot(on);
+        if across.abs() > 1e-9 * along.length() * on.length() {
+            let far = to + along * ((pq - to).perp_dot(on) / across);
+            if keeps_on(far) && far.distance(pq) <= FURTHER * to.distance(pb) {
+                return Some((q, far));
+            }
+        }
+        // (Left alone it stays, unless the end goes past it: then it goes as far.)
+        let far = to + along;
+        ((pq - to).dot(along) <= 0.0 && keeps_on(far)).then_some((q, far))
     }
 
     /// Fix what stays, of `scope`, for one solve.

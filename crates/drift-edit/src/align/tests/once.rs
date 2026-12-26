@@ -717,8 +717,7 @@ fn equal_sizes_the_clicked_side() {
         let stays = line(&mut ed, v(0.0, 0.0), v(0.0, 42.0));
         let sides = rect(&mut ed, v(20.0, 60.0), v(50.0, 75.0), level);
         made(&mut ed, "Equal", &alone(stays), &[whole(sides[0], &sides)]);
-        let long =
-            |ed: &Editor, k: usize| line_of(ed, sides[k]).0.distance(line_of(ed, sides[k]).1);
+        let long = |ed: &Editor, k: usize| long(ed, sides[k]);
         assert!((long(&ed, 1) - 15.0).abs() < 1e-6);
         assert!((long(&ed, 2) - 42.0).abs() < 1e-6);
         ed.undo();
@@ -740,6 +739,165 @@ fn equal_sizes_the_clicked_side() {
     let [a, b] = ell(&mut ed, v(20.0, 60.0), v(50.0, 60.0), v(60.0, 80.0));
     made(&mut ed, "Equal", &alone(stays), &[alone(a)]);
     assert_eq!(line_of(&ed, b), (v(50.0, 60.0), v(60.0, 80.0)));
+}
+
+/// A line's length.
+fn long(ed: &Editor, id: EntityId) -> f64 {
+    line_of(ed, id).0.distance(line_of(ed, id).1)
+}
+
+/// The next side slides along with the end only where that keeps the shape: in a chain that
+/// bends gently, or where it would turn the side after it round, the end goes alone.
+#[test]
+fn equal_moves_only_the_end_where_the_next_corner_would_be_thrown() {
+    for o in [DVec2::ZERO, FAR] {
+        let mut ed = Editor::default();
+        let stays = line(&mut ed, o + v(0.0, 80.0), o + v(30.0, 80.0));
+        ed.doc.begin();
+        let points = [
+            v(-40.0, -3.0),
+            v(0.0, 0.0),
+            v(40.0, 0.0),
+            v(79.4, 6.9),
+            v(118.7, 14.5),
+            v(150.0, 30.0),
+        ]
+        .map(|p| ed.doc.add_point(o + p));
+        let sides: Vec<EntityId> = points
+            .windows(2)
+            .map(|p| ed.doc.add_line(p[0], p[1]).unwrap())
+            .collect();
+        ed.commit("Chain");
+        ed.sync();
+        let was = points.map(|p| at(&ed, p));
+        made(&mut ed, "Equal", &alone(stays), &[whole(sides[1], &sides)]);
+        for (k, p) in points.into_iter().enumerate() {
+            let to = if k == 2 { o + v(30.0, 0.0) } else { was[k] };
+            assert!(at(&ed, p).distance(to) < 1e-6, "{k}: {}", at(&ed, p));
+        }
+
+        let mut ed = Editor::default();
+        let stays = line(&mut ed, o + v(0.0, 80.0), o + v(42.0, 80.0));
+        let corners = [v(0.0, 0.0), v(60.0, 0.0), v(35.0, 25.0), v(25.0, 25.0)].map(|p| o + p);
+        let sides = ring(&mut ed, &corners, false);
+        made(&mut ed, "Equal", &alone(stays), &[alone(sides[0])]);
+        assert!(line_of(&ed, sides[0]).1.distance(o + v(42.0, 0.0)) < 1e-6);
+        assert_eq!(line_of(&ed, sides[2]), (corners[2], corners[3]));
+
+        // Going past the next corner, it takes that along instead of folding the side back.
+        let mut ed = Editor::default();
+        let stays = line(&mut ed, o + v(0.0, 80.0), o + v(40.0, 80.0));
+        let corners = [v(0.0, 0.0), v(20.0, 0.0), v(25.0, 5.0), v(25.0, 60.0)].map(|p| o + p);
+        let sides = ring(&mut ed, &corners, false);
+        made(&mut ed, "Equal", &alone(stays), &[alone(sides[0])]);
+        assert!(line_of(&ed, sides[1]).0.distance(o + v(40.0, 0.0)) < 1e-6);
+        assert!(line_of(&ed, sides[1]).1.distance(o + v(45.0, 5.0)) < 1e-6);
+        assert_eq!(line_of(&ed, sides[3]), (corners[3], corners[0]));
+    }
+}
+
+/// Equal between opposite sides of a free shape: the clicked one grows along itself, and the
+/// one that stays isn't pulled at.
+#[test]
+fn equal_to_the_opposite_side_does_not_tilt_the_clicked_one() {
+    for o in [DVec2::ZERO, FAR] {
+        for (corners, label) in [
+            (
+                [v(0.0, 0.0), v(60.0, 0.0), v(45.0, 25.0), v(15.0, 25.0)],
+                "even",
+            ),
+            (
+                [v(0.0, 0.0), v(100.0, 0.0), v(70.0, 20.0), v(30.0, 20.0)],
+                "wide",
+            ),
+            (
+                [v(0.0, 0.0), v(60.0, 8.0), v(41.0, 25.0), v(15.0, 21.0)],
+                "askew",
+            ),
+        ] {
+            for (clicked, stays) in [(0, 2), (2, 0), (1, 3), (3, 1)] {
+                let mut ed = Editor::default();
+                let sides = ring(&mut ed, &corners.map(|p| o + p), false);
+                if (long(&ed, sides[clicked]) - long(&ed, sides[stays])).abs() < 1e-6 {
+                    continue;
+                }
+                let was = edge(&ed, sides[clicked]);
+                made(
+                    &mut ed,
+                    "Equal",
+                    &alone(sides[stays]),
+                    &[alone(sides[clicked])],
+                );
+                let now = edge(&ed, sides[clicked]);
+                let what = format!("{label}: {clicked} to {stays}");
+                assert!(was.direction().distance(now.direction()) < 1e-9, "{what}");
+                assert!(was.a.distance(now.a) < 1e-9, "{what}: one end stays");
+            }
+        }
+    }
+}
+
+/// So it is where relations hold the two level.
+#[test]
+fn equal_to_the_opposite_side_of_a_level_shape_moves_one_end() {
+    for clicked in [0, 2] {
+        let mut ed = Editor::default();
+        let corners = [v(0.0, 0.0), v(60.0, 0.0), v(45.0, 25.0), v(15.0, 25.0)];
+        let sides = ring(&mut ed, &corners, false);
+        for line in [sides[0], sides[2]] {
+            relate(&mut ed, Constraint::Horizontal { line });
+        }
+        let (a, _) = line_of(&ed, sides[clicked]);
+        made(
+            &mut ed,
+            "Equal",
+            &alone(sides[2 - clicked]),
+            &[alone(sides[clicked])],
+        );
+        assert!(line_of(&ed, sides[clicked]).0.distance(a) < 1e-9);
+    }
+}
+
+/// Many free lines are sized without a solve each, so a big drawing takes as many as any
+/// other relation; lines with relations on them are solved for one by one, and past a few it
+/// says so before it starts.
+#[test]
+fn equal_on_many_lines_of_a_big_drawing_is_only_for_free_ones() {
+    let mut ed = Editor::default();
+    let stays = line(&mut ed, v(0.0, -80.0), v(42.0, -80.0));
+    ed.doc.begin();
+    let mut lines = Vec::new();
+    for k in 0..60 {
+        let o = v(20.0 * f64::from(k), 0.0);
+        let (a, b) = (ed.doc.add_point(o), ed.doc.add_point(o + v(3.0, 9.0)));
+        lines.push(ed.doc.add_line(a, b).unwrap());
+    }
+    for k in 0..19_760 {
+        ed.doc.add_point(v(f64::from(k), 500.0));
+    }
+    ed.commit("Many");
+    ed.sync();
+    let picks: Vec<OncePick> = lines.iter().map(|l| alone(*l)).collect();
+    made(&mut ed, "Equal", &alone(stays), &picks);
+    ed.undo();
+    ed.doc.begin();
+    for l in &lines[..60] {
+        let (a, b) = line_of(&ed, *l);
+        let value = a.distance(b) / 2.0;
+        let on = ends(&ed, *l)[0];
+        let m = ed.doc.add_point(a.midpoint(b));
+        let c = Constraint::Distance { a: on, b: m, value };
+        ed.doc.add_constraint(c).unwrap();
+    }
+    ed.commit("Tie");
+    ed.sync();
+    refused(
+        &mut ed,
+        "Equal",
+        Some(&alone(stays)),
+        &picks,
+        "more than 49 picked with relations on them: take fewer at a time",
+    );
 }
 
 /// In a large part, whose solves are held to a coarser bar, two short lines are still made
@@ -999,6 +1157,116 @@ fn a_level_side_of_a_joined_shape_does_not_turn() {
     made(&mut ed, "Parallel", &s, &pick);
     assert!(ed.doc.constraints().any(|(id, c)| ed.doc.is_driven(id)
         && matches!(c, Constraint::HorizontalDistance { value, .. } if *value < 29.0)));
+}
+
+/// A turn that is only rounding isn't made: a side held upright goes to a line an ulp off
+/// plumb, and a slanted one with a width goes along itself, its dimension left alone.
+#[test]
+fn a_turn_of_rounding_size_is_no_turn() {
+    // (Not the same number as 0.3.)
+    let x = 0.1 + 0.2;
+    let mut ed = Editor::default();
+    let sides = rect(&mut ed, v(20.0, 60.0), v(50.0, 75.0), true);
+    let stays = line(&mut ed, v(x, 0.0), v(0.3, 40.0));
+    let relations = ed.doc.constraints().count();
+    for pick in [alone(sides[1]), whole(sides[1], &sides)] {
+        made(&mut ed, "Collinear", &alone(stays), &[pick]);
+        assert_eq!(ed.doc.constraints().count(), relations);
+        ed.undo();
+    }
+
+    let d = v(30.0, 17.3);
+    // (All below its middle, or picked whole it would turn over.)
+    for along in [v(-7.0, 30.0), v(13.0, 44.0), v(31.7, -9.1), v(3.3, 61.7)] {
+        let mut ed = Editor::default();
+        let a = v(20.0, 60.0);
+        let corners = [a, a + d, a + d + v(-9.0, 21.0), a + v(-9.0, 21.0)];
+        let sides = ring(&mut ed, &corners, false);
+        let [p, q] = ends(&ed, sides[0]);
+        let c = Constraint::HorizontalDistance {
+            a: p,
+            b: q,
+            value: 30.0,
+        };
+        let width = relate(&mut ed, c);
+        let stays = line(&mut ed, along, along + d * 1.7);
+        for pick in [alone(sides[0]), whole(sides[0], &sides)] {
+            made(&mut ed, "Collinear", &alone(stays), &[pick]);
+            assert_eq!(ed.doc.constraint(width), Some(&c), "{along}");
+            ed.undo();
+        }
+    }
+}
+
+/// A turn too small for Rotate, which rounds it off, but not for the solver's bar is made all
+/// the same: by itself, after a quarter turn, and of a shape held level.
+#[test]
+fn a_hair_of_a_turn_is_made() {
+    for off in [6e-8, 1e-7, 1.5e-7, 1e-6] {
+        let hair = v(100.0, off);
+        for (label, to) in [("Parallel", hair), ("Perpendicular", hair.perp())] {
+            for lone in [true, false] {
+                let mut ed = Editor::default();
+                let stays = line(&mut ed, v(0.0, 0.0), to);
+                let sides = if lone {
+                    vec![line(&mut ed, v(0.0, 20.0), v(100.0, 20.0))]
+                } else {
+                    ring(
+                        &mut ed,
+                        &[v(0.0, 20.0), v(100.0, 20.0), v(80.0, 70.0)],
+                        false,
+                    )
+                };
+                made(&mut ed, label, &alone(stays), &[whole(sides[0], &sides)]);
+            }
+        }
+        // Upright, and to lie level: a quarter turn and the hair.
+        let mut ed = Editor::default();
+        let stays = line(&mut ed, v(0.0, 0.0), hair);
+        let plumb = line(&mut ed, v(10.0, 20.0), v(10.0, 120.0));
+        relate(&mut ed, Constraint::Vertical { line: plumb });
+        made(&mut ed, "Perpendicular", &alone(plumb), &[alone(stays)]);
+        ed.undo();
+        made(&mut ed, "Parallel", &alone(stays), &[alone(plumb)]);
+        // On its own, level.
+        let mut ed = Editor::default();
+        let one = line(&mut ed, v(0.0, 20.0), v(0.0, 20.0) + hair);
+        let done = ed.relate_once_with("Horizontal", Some(&alone(one)), &[]);
+        assert_eq!(done, Ok(Aligned::Moved), "{off}");
+        assert!(off_by(&ed, "Horizontal", None, one, None) <= 1.0);
+        // A level base lets go, as for any other turn. (The least is in the bar as it is.)
+        if off < 1e-7 {
+            continue;
+        }
+        let mut ed = Editor::default();
+        let corners = [v(0.0, 0.0), v(80.0, 0.0), v(0.0, 60.0)];
+        let sides = ring(&mut ed, &corners, false);
+        relate(&mut ed, Constraint::Horizontal { line: sides[0] });
+        let at = v(150.0, 20.0);
+        let along = v(-80.0, 60.0) + v(0.6, 0.8) * off;
+        let stays = line(&mut ed, at, at + along);
+        made(
+            &mut ed,
+            "Collinear",
+            &alone(stays),
+            &[whole(sides[1], &sides)],
+        );
+        assert_eq!(
+            ed.out.info.as_deref(),
+            Some("Turned: one level or plumb relation no longer applied")
+        );
+    }
+    // One side of a shape that is held level isn't turned, by a hair either.
+    let mut ed = Editor::default();
+    let sides = rect(&mut ed, v(0.0, 20.0), v(100.0, 60.0), true);
+    let stays = line(&mut ed, v(0.0, 0.0), v(100.0, 1e-7));
+    refused(
+        &mut ed,
+        "Parallel",
+        Some(&alone(stays)),
+        &[alone(sides[0])],
+        "held by Horizontal",
+    );
 }
 
 #[test]
@@ -1594,6 +1862,31 @@ fn shape(ed: &mut Editor, dice: &mut Dice, o: DVec2, kinds: &[u8]) -> Vec<Entity
             false,
         ),
         4 => vec![circle(ed, c, size * 0.5)],
+        9 => {
+            // A chain that bends a little at each corner, or a lot.
+            let bend = dice.of(&[0.2, 1.2]);
+            ed.doc.begin();
+            let (mut p, mut way) = (v(0.0, 0.0), 0.0);
+            let mut points = vec![ed.doc.add_point(to(0.0, 0.0))];
+            for _ in 0..5 {
+                way += dice.between(-bend, bend);
+                p += DVec2::from_angle(way) * dice.between(0.5, 1.2);
+                points.push(ed.doc.add_point(to(p.x, p.y)));
+            }
+            let ids = points.windows(2).map(|p| ed.doc.add_line(p[0], p[1]));
+            let ids = ids.map(Result::unwrap).collect();
+            ed.commit("Chain");
+            ed.sync();
+            ids
+        }
+        10 => {
+            // Four sides, no two of a length or parallel.
+            let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 0.8), (0.0, 0.8)].map(|(x, y)| {
+                let by = v(dice.between(-0.25, 0.25), dice.between(-0.25, 0.25));
+                to(x + by.x, y + by.y)
+            });
+            ring(ed, &corners, false)
+        }
         kind => {
             // Open: an L, an L with a round corner, an arc, or a line into a pen curve.
             ed.doc.begin();
@@ -1690,7 +1983,8 @@ fn random_case(seed: u64, label: &str, tied: bool, far: bool, tally: &mut Tally)
     let of: &[u8] = match label {
         "Concentric" | "Coradial" => &[1, 4, 4, 6, 7],
         "Tangent" => &[0, 1, 4, 6, 7, 8, 8],
-        "Equal" | "On curve" => &[0, 1, 2, 3, 4, 5, 6, 7],
+        "On curve" => &[0, 1, 2, 3, 4, 5, 6, 7],
+        "Equal" => &[0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 10],
         _ => &[0, 0, 1, 2, 3, 5, 6],
     };
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1CE);
@@ -1903,6 +2197,42 @@ fn random_case(seed: u64, label: &str, tied: bool, far: bool, tally: &mut Tally)
                 );
             }
             let sized = matches!(label, "Equal" | "Coradial");
+            // Sized where nothing is related, no corner goes much further than the ends of
+            // what was clicked, and a side clicked alone points the way it did.
+            if label == "Equal" && !tied && want.starts_with('l') {
+                let length = |doc: &Document, id: EntityId| match doc.shape(id) {
+                    Some(Shape::Line { a, b }) => a.distance(b),
+                    _ => 0.0,
+                };
+                let way = |doc: &Document, id: EntityId| match doc.shape(id) {
+                    Some(Shape::Line { a, b }) => (b - a).normalize(),
+                    _ => DVec2::ZERO,
+                };
+                let grown: f64 = targets
+                    .iter()
+                    .map(|t| (length(&ed.doc, *t) - length(&before, *t)).abs())
+                    .sum();
+                for p in ed.doc.defining_points(curves.iter().copied()) {
+                    let gone = at(&ed, p).distance(before.point(p).unwrap());
+                    let most = 1.5 * grown + bar(&ed, &curves);
+                    assert!(gone <= most, "{what}: {p:?} went {gone}, {grown} grown");
+                }
+                if let [t] = targets[..] {
+                    let turned = way(&ed.doc, t).distance(way(&before, t));
+                    assert!(turned < 1e-6, "{what}: {t:?} turned {turned}");
+                }
+                // The others point the way they did, but the next one if the end went past it.
+                let ends = ed.doc.defining_points(targets.iter().copied());
+                for c in curves.iter().filter(|c| !targets.contains(c)) {
+                    if way(&ed.doc, *c).dot(way(&before, *c)) < 0.0 {
+                        let next = !ed.doc.defining_points([*c]).is_disjoint(&ends);
+                        assert!(
+                            next && length(&before, *c) <= grown,
+                            "{what}: {c:?} turned round"
+                        );
+                    }
+                }
+            }
             for (k, (pick, id)) in picks.iter().enumerate() {
                 let moves = both || k > 0 && Some(*id) != axis;
                 if !moves || sized {
@@ -1981,11 +2311,20 @@ fn rounds_at_random_are_exact_or_nothing_changes() {
 }
 
 /// Cases the long sweep found wrong once: a side almost of no length far out, which the
-/// commit's solve turned by an ulp after the last check; and circles kept equal far out.
+/// commit's solve turned by an ulp after the last check; circles kept equal far out; and those
+/// said below.
 #[test]
 fn what_went_wrong_at_random_once() {
     for (label, seed) in [("On curve", 1001), ("Horizontal", 1805), ("Coradial", 2801)] {
         random_case(seed, label, true, true, &mut Tally::default());
+    }
+    // And lines whose turn is about as small as the bar.
+    for seed in [1348, 1767] {
+        random_case(seed, "Collinear", true, false, &mut Tally::default());
+    }
+    // And sides made equal that threw the next corner away or turned one round.
+    for seed in [118, 130, 182, 386] {
+        random_case(seed, "Equal", false, false, &mut Tally::default());
     }
 }
 

@@ -118,7 +118,11 @@ pub(crate) fn dimension_in(d: &DimLayout, area: Area, crossing: bool) -> bool {
             for e in extensions.iter().flatten() {
                 pieces.push(Piece::Line(e.to_vec()));
             }
-            let n = 24;
+            let n = if sweep.abs() > std::f32::consts::PI {
+                48
+            } else {
+                24
+            };
             let arc = (0..=n)
                 .map(|i| {
                     let a = start + sweep * i as f32 / n as f32;

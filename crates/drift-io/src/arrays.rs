@@ -112,7 +112,7 @@ struct RowDimRecord {
     /// Of the second direction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     across: bool,
-    /// Of a ring's angle (54.17).
+    /// Of a ring's angle (54.18).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     angle: bool,
     along: f64,

@@ -193,6 +193,12 @@ ellipse-riders e4p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e5p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e6p ok ok ok ok ok ok ok ok ok ok
 ellipse-riders e7c ok ok ok ok ok ok ok ok ok ok
+linkage-bar-angle e2p ok ok ok ok ok ok ok ok ok ok
+linkage-bar-angle e3c ok ok ok ok ok ok ok ok ok ok
+linkage-bar-angle e4p ok ok ok ok ok ok ok ok ok ok
+linkage-bar-angle e5c ok ok ok ok ok ok ok ok ok ok
+linkage-bar-angle e6p ok ok ok ok ok ok ok ok ok ok
+linkage-bar-angle e7c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e2p ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e3c ok ok ok ok ok ok ok ok ok ok
 linkage-bell-crank e4p ok ok ok ok ok ok ok ok ok ok
@@ -231,6 +237,12 @@ linkage-four-bar e5c ok ok ok ok ok ok ok ok ok ok
 linkage-four-bar e6p ok ok ok ok ok ok ok ok ok ok
 linkage-four-bar e7c ok ok ok ok ok ok ok ok ok ok
 linkage-four-bar e8c ok ok ok ok ok ok ok ok ok ok
+linkage-hinge-angle e2p ok ok ok ok ok ok ok ok ok ok
+linkage-hinge-angle e3c ok ok ok ok ok ok ok ok ok ok
+linkage-hinge-angle e4p ok ok ok ok ok ok ok ok ok ok
+linkage-hinge-angle e5c ok ok ok ok ok ok ok ok ok ok
+linkage-hinge-angle e7p ok ok ok ok ok ok ok ok ok ok
+linkage-hinge-angle e8c ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e2p ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e3c ok ok ok ok ok ok ok ok ok ok
 linkage-pantograph e4p ok ok ok ok ok ok ok ok ok ok

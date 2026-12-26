@@ -470,25 +470,34 @@ impl Editor {
         Ok(())
     }
 
-    /// Whether a side of an angle about a point is now under a hundredth of what it was in
-    /// `start`: with next to no length it can point any way. Not one a distance sizes: that long
-    /// is what it was asked to be.
-    pub(super) fn shut_a_side(&self, start: &Geometry) -> bool {
+    /// Whether an edit from `start` all but shut a side of an angle about a point: with next to no
+    /// length it can point any way. That is under a hundredth of what it was, and of what it is
+    /// joined to now (all of it asked to be small is not shut). Not one a distance sizes: that
+    /// long is what it was asked to be.
+    pub(crate) fn shut_a_side(&self, start: &Geometry) -> bool {
         let angles = self.point_angles(None);
         if angles.is_empty() {
             return false;
         }
         let was: HashMap<EntityId, DVec2> = start.points.iter().copied().collect();
         angles.iter().any(|&[at, a, b]| {
-            [a, b].iter().any(|p| {
-                let (Some(c0), Some(p0)) = (was.get(&at), was.get(p)) else {
+            [a, b].into_iter().any(|p| {
+                let (Some(c0), Some(p0)) = (was.get(&at), was.get(&p)) else {
                     return false;
                 };
-                let (Ok(c), Ok(place)) = (self.doc.point(at), self.doc.point(*p)) else {
+                let (Ok(c), Ok(now)) = (self.doc.point(at), self.doc.point(p)) else {
                     return false;
                 };
-                let short = c.distance(place) < 1e-2 * c0.distance(*p0);
-                short && !self.sized_apart(at, *p)
+                let long = c.distance(now);
+                if long >= 1e-2 * c0.distance(*p0) || self.sized_apart(at, p) {
+                    return false;
+                }
+                let joined = drift_solver::connected_with(&self.doc, [at], None);
+                let reach = (joined.into_iter())
+                    .filter_map(|e| self.doc.point(e).ok())
+                    .map(|q| c.distance(q))
+                    .fold(0.0, f64::max);
+                long < 1e-2 * reach || long < 1e-5 * c0.distance(*p0)
             })
         })
     }

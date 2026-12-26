@@ -205,7 +205,7 @@ fn text<'a>(r: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str>
 }
 
 /// What is written in a file in someone's own words, or worked out: `e4` there is no entity.
-const WORDS: [&str; 34] = [
+const WORDS: [&str; 41] = [
     "name",
     "text",
     "title",
@@ -236,11 +236,21 @@ const WORDS: [&str; 34] = [
     "date",
     "material",
     "key",
+    "type",
     "type_name",
     "family",
     "title_text",
     "file_names",
+    "rows",
+    "font",
+    "drawing",
+    "by",
+    "rev",
+    "sheet",
 ];
+
+/// What is so where it is one word: a list, or a record, there names what it is of.
+const ONE_WORD: [&str; 3] = ["source", "group", "to"];
 
 /// How often each of `of` is named anywhere in `v`, but in [`WORDS`].
 fn count(v: &Value, of: &mut BTreeMap<String, usize>) {
@@ -251,15 +261,22 @@ fn count(v: &Value, of: &mut BTreeMap<String, usize>) {
             }
         }
         Value::Array(all) => all.iter().for_each(|v| count(v, of)),
-        Value::Object(all) => {
-            for (key, v) in all.iter().filter(|(k, _)| !WORDS.contains(&k.as_str())) {
-                count(v, of);
-                if let Some(n) = of.get_mut(key) {
-                    *n += 1;
-                }
-            }
-        }
+        Value::Object(all) => count_row(all, "", of),
         _ => {}
+    }
+}
+
+/// [`count`] in a record, but for its `except`.
+fn count_row(r: &serde_json::Map<String, Value>, except: &str, of: &mut BTreeMap<String, usize>) {
+    for (key, v) in r {
+        let word = ONE_WORD.contains(&key.as_str()) && v.is_string();
+        if key == except || word || WORDS.contains(&key.as_str()) {
+            continue;
+        }
+        count(v, of);
+        if let Some(n) = of.get_mut(key) {
+            *n += 1;
+        }
     }
 }
 
@@ -337,8 +354,7 @@ pub(crate) fn take_arms(file: &mut Value) -> Ids {
                 continue;
             };
             for row in rows.iter().filter_map(Value::as_object) {
-                let own = row.iter().filter(|(key, _)| *key != "sketch");
-                own.for_each(|(_, v)| count(v, &mut arms));
+                count_row(row, "sketch", &mut arms);
             }
         }
     }

@@ -4465,6 +4465,20 @@ fn a_name_like_an_arms_id_keeps_no_arm() {
         })
         .unwrap();
     }
+    // Of a block, an option, what it sets and a sheet, too.
+    let block = Block {
+        name: "e4".into(),
+        ..Default::default()
+    };
+    doc.add_block(block);
+    let sketch = doc.sketch_copy();
+    doc.add_variant(drift_core::Variant::sketch("e5", &sketch));
+    let (id, _) = doc.variables().next().unwrap();
+    let values = [(id, "e4".to_owned())].into();
+    doc.add_variant(drift_core::Variant::values("e4", values));
+    let mut sheet = Sheet::new("e5");
+    sheet.fields.author = "e4".into();
+    doc.add_sheet(sheet);
     let saved = save(&doc, &Metadata::default());
     let arms = json(&saved);
     let arms = of_type(&arms, "entities", "line");

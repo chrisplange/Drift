@@ -232,6 +232,7 @@ pub fn draw_with(
     let to = numbers(&asked)?;
     let orientation = drift_solver::Orientation::of(&ed.doc, None);
     let degenerate_before = drift_solver::degenerate_entities(&ed.doc);
+    let start = ed.points_and_circles();
     ed.doc.begin();
     for step in 1..STEPS {
         let t = step as f64 / STEPS as f64;
@@ -258,6 +259,7 @@ pub fn draw_with(
     if drift_solver::degenerate_entities(&ed.doc)
         .iter()
         .any(|id| !degenerate_before.contains(id))
+        || ed.shut_a_side(&start)
     {
         return Err(EditError::Degenerate);
     }

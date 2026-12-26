@@ -99,7 +99,7 @@ pub use scope::EditScope;
 /// Where some geometry is, to put it back after a drag step that went wrong
 /// ([`Editor::drag`]), and what the drag keeps.
 #[derive(Clone, Default)]
-struct Geometry {
+pub(crate) struct Geometry {
     points: Vec<(EntityId, DVec2)>,
     circles: Vec<(EntityId, f64)>,
     /// Arcs' radii.

@@ -101,7 +101,7 @@ enum On {
 
 /// A side taken where the other can't just go round with it (review of #932): whatever goes meets
 /// the angle, and neither side is ever shut by the corner coming to its point. How many frames
-/// were refused.
+/// were refused, and how many times as far as the pointer anything else went in one.
 fn held_side(
     degrees: f64,
     long: [f64; 2],
@@ -109,7 +109,8 @@ fn held_side(
     lines: bool,
     to: (f64, f64),
     steps: u32,
-) -> Result<u32, TestCaseError> {
+    drag_corner: bool,
+) -> Result<(u32, f64), TestCaseError> {
     let corner = DVec2::new(100.0, 50.0);
     let mut ed = Editor::default();
     ed.doc.begin();
@@ -148,14 +149,20 @@ fn held_side(
     let angle = Constraint::PointAngle { at, a, b, degrees };
     ed.doc.add_constraint(angle).unwrap();
     prop_assert!(ed.commit("Hinge"));
-    let from = place(&ed, a);
+    let taken = if drag_corner { at } else { a };
+    let from = place(&ed, taken);
+    let mut jump: f64 = 0.0;
     let target = corner + DVec2::from_angle(to.0.to_radians()) * to.1;
     let mut refused = 0;
     ed.doc.begin();
     for k in 1..=steps {
         let next = from.lerp(target, f64::from(k) / f64::from(steps));
-        let by = next - place(&ed, a);
-        refused += u32::from(!ed.drag(&[a], by, &Param::point(a)));
+        let by = next - place(&ed, taken);
+        let was = [at, a, b].map(|p| place(&ed, p));
+        refused += u32::from(!ed.drag(&[taken], by, &Param::point(taken)));
+        for (p, was) in [at, a, b].into_iter().zip(was).filter(|(p, _)| *p != taken) {
+            jump = jump.max(place(&ed, p).distance(was) / by.length().max(1e-9));
+        }
         prop_assert!(
             broken(&ed.doc, None).is_none(),
             "step {k}: {:?}",
@@ -165,14 +172,18 @@ fn held_side(
             let (p, c) = (place(&ed, p), place(&ed, at));
             // (But by the pointer, on the corner where it stays.)
             let shut = p.distance(c) < 0.9e-3 * long && c.distance(corner) > p.distance(c);
-            prop_assert!(!shut, "step {k}: a side of {long} is {}", p.distance(c));
+            prop_assert!(
+                drag_corner || !shut,
+                "step {k}: a side of {long} is {}",
+                p.distance(c)
+            );
         }
     }
     ed.commit("Drag");
     let now = drift_solver::measure(&ed.doc, &angle).unwrap();
     let off = (now - degrees).rem_euclid(360.0);
     prop_assert!(off.min(360.0 - off) < 1e-4, "{now} for {degrees}");
-    Ok(refused)
+    Ok((refused, jump))
 }
 
 fn on() -> impl Strategy<Value = On> {
@@ -182,7 +193,7 @@ fn on() -> impl Strategy<Value = On> {
 property!(a_side_is_never_shut, a_side_is_never_shut_heavy,
     (degrees in 5.0..355.0, long in [10.0f64..60.0, 10.0f64..60.0], on in on(), lines in any::<bool>(),
         to in (0.0..360.0, 5.0..90.0), steps in 1u32..=30)
-        => held_side(degrees, long, on, lines, to, steps).map(|_| ()));
+        => held_side(degrees, long, on, lines, to, steps, false).map(|_| ()));
 
 /// How many frames of such drags are refused: printed, for comparing builds.
 #[test]
@@ -197,17 +208,27 @@ fn held_side_refusals() {
         any::<bool>(),
     );
     let case = (case, (0.0..360.0, 5.0..90.0));
-    let mut by: std::collections::BTreeMap<String, [u32; 3]> = Default::default();
-    for _ in 0..1500 {
+    let mut by: std::collections::BTreeMap<String, [u32; 5]> = Default::default();
+    for k in 0..1500 {
         let ((degrees, long, on, lines), to) = case.new_tree(&mut runner).unwrap().current();
-        let n = by.entry(format!("{on:?} lines {lines}")).or_default();
-        n[0] += 30;
-        match held_side(degrees, long, on, lines, to, 30) {
-            Ok(refused) => n[1] += refused,
+        let corner = k % 3 == 0;
+        let n = by
+            .entry(format!("{on:?} lines {lines} corner {corner}"))
+            .or_default();
+        n[0] += 60;
+        match held_side(degrees, long, on, lines, to, 60, corner) {
+            Ok((refused, jump)) => {
+                n[1] += refused;
+                n[3] += u32::from(jump > 10.0);
+                n[4] += u32::from(jump > 25.0);
+            }
             Err(_) => n[2] += 1,
         }
     }
-    println!("frames, refused, drags gone wrong: {by:#?}");
+    println!("frames, refused, drags gone wrong, past 10 times the pointer, past 25:");
+    for (of, n) in by {
+        println!("{of}: {n:?}");
+    }
 }
 
 /// An angle between three points of a random sketch, as drawn, through a drag of it: every frame

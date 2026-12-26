@@ -675,3 +675,75 @@ fn an_angle_turned_on_opening_is_said() {
     let (ed, ..) = hinge(225.0, false);
     assert_eq!(Editor::new(ed.doc.clone()).out.info, None);
 }
+
+/// A side asked to be a hundredth as long, with all the rest, is not shut.
+#[test]
+fn a_figure_made_small_keeps_its_angle() {
+    let (mut ed, [c, a, b], id) = hinge(90.0, true);
+    ed.doc.begin();
+    let sides = [a, b].map(|p| ed.doc.users_of(p).next().unwrap());
+    ed.doc.set_point(b, v(100.0, 90.0)).unwrap();
+    ed.doc
+        .add_constraint(Constraint::Equal {
+            a: sides[0],
+            b: sides[1],
+        })
+        .unwrap();
+    let long = Constraint::Distance {
+        a: c,
+        b: a,
+        value: 40.0,
+    };
+    let long = ed.doc.add_constraint(long).unwrap();
+    ed.commit("Equal");
+    let w = ed
+        .add_variable("w", "40", drift_core::Kind::Length)
+        .unwrap();
+    ed.set_dimension_text(long, "w").unwrap();
+    ed.set_variable(w, "0.3").unwrap();
+    reads(&ed, id, 90.0);
+    assert!((at(&ed, b).distance(at(&ed, c)) - 0.3).abs() < 1e-6);
+}
+
+/// Slowly, nothing leaps as the corner starts to go ahead of the point (the second look at #932:
+/// 26 and 95 times as far as the pointer in a frame).
+#[test]
+fn a_side_giving_way_does_not_jump() {
+    for (degrees, to) in [
+        (120.0, v(-26.9, -18.8)),
+        (20.0, v(60.0, 58.0)),
+        (140.0, v(48.0, 84.0)),
+    ] {
+        for held in [false, true] {
+            let (mut ed, [c, a, b], id) = hinge(degrees, !held);
+            if held {
+                fix(&mut ed, b);
+            } else {
+                ed.doc.begin();
+                ed.doc.add_line(a, b).unwrap();
+                let level = ed.doc.users_of(a).next().unwrap();
+                ed.doc
+                    .add_constraint(Constraint::Horizontal { line: level })
+                    .unwrap();
+                ed.commit("Third side");
+            }
+            let from = at(&ed, a);
+            ed.doc.begin();
+            for k in 1..=100 {
+                let was = [c, b].map(|p| at(&ed, p));
+                let to = from.lerp(to, f64::from(k) / 100.0);
+                let by = to - at(&ed, a);
+                ed.drag(&[a], by, &Param::point(a));
+                for (p, was) in [c, b].into_iter().zip(was) {
+                    let went = at(&ed, p).distance(was) / by.length().max(1e-9);
+                    assert!(
+                        went < 15.0,
+                        "{degrees} {held} at {k}: {went} times the pointer"
+                    );
+                }
+            }
+            assert!(ed.commit("Drag"));
+            reads(&ed, id, degrees);
+        }
+    }
+}

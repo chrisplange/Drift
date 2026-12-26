@@ -495,6 +495,10 @@ fn adding_a_drawing_revision_to_two_sheets_is_one_undo_step() {
         return;
     };
     drawing_settings(&mut h);
+    // (Below what shows of the list, where the font is taller.)
+    h.get_by_label("Add revision").scroll_to_me();
+    h.run();
+    h.run();
     h.get_by_label("Add revision").click();
     h.run();
     h.run();

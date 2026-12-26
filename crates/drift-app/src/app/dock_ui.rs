@@ -1162,6 +1162,14 @@ impl DriftApp {
         self.dock_view.overflow.insert(p, over);
     }
 
+    /// A panel's contents outside its scrolled part (drawn after it): `height` more than
+    /// [`Self::panel_scrolled`] counted.
+    pub(crate) fn panel_holds_more(&mut self, p: Panel, height: f32) {
+        if let Some(h) = self.dock_view.content.get_mut(&p) {
+            *h += height;
+        }
+    }
+
     /// How a stack's panels share `room`: a folded one just its header, and the open ones
     /// the rest (see [`Self::share_heights`]).
     fn stack_heights(&self, stack: &[Panel], folded: &[bool], room: f32) -> Vec<f32> {

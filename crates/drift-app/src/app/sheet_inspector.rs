@@ -462,10 +462,9 @@ impl DriftApp {
         let measured: Vec<(bool, &Tolerance)> = picked
             .iter()
             .filter_map(|(_, a)| match a {
-                SheetAnnotation::Dimension { measure, note, .. } => Some((
-                    matches!(measure, drift_core::Constraint::Angle { .. }),
-                    &note.tolerance,
-                )),
+                SheetAnnotation::Dimension { measure, note, .. } => {
+                    Some((measure.is_angle(), &note.tolerance))
+                }
                 SheetAnnotation::Note { .. }
                 | SheetAnnotation::Line { .. }
                 | SheetAnnotation::Region { .. }

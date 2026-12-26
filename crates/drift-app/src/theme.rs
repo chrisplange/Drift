@@ -629,6 +629,17 @@ pub fn fold<R>(
     default_open: bool,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
+    fold_header(ui, id_salt, title, default_open).then(|| body(ui))
+}
+
+/// The header of a [`fold`] alone, for a section whose body isn't one closure: whether it
+/// is open.
+pub fn fold_header(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    default_open: bool,
+) -> bool {
     let id = ui.make_persistent_id(("fold", id_salt));
     let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(id, default_open));
     let (row, response) = section_row(ui, egui::Sense::click());
@@ -653,7 +664,7 @@ pub fn fold<R>(
         galley,
         color,
     );
-    open.then(|| body(ui))
+    open
 }
 
 /// A button for destructive actions: as wide as its name, red on a faint red.

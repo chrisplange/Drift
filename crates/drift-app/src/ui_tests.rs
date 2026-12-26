@@ -4287,33 +4287,345 @@ fn a_profile_block_open_for_editing_is_written_live_without_saving() {
         let file = drift_io::profiles::parse(&text).unwrap();
         Some(file.profiles[0].loops[0].knots[1].co[0])
     };
-    // Not while the block is closed: only saving writes then.
-    assert_eq!(h.state_mut().live_profiles(0.0), None);
+    // What is due at `now` written, and how long to wait for more.
+    let live = |h: &mut Harness<'_, DriftApp>, now: f64| {
+        let wait = h.state_mut().live_blender(now);
+        h.state_mut().drawing.blender.finish();
+        wait
+    };
+    // As it was opened, there is nothing to say: only saving writes the file.
+    let app = h.state_mut();
+    app.drawing.file.clean_revision = Some(app.drawing.editor.doc.revision());
+    assert_eq!(live(&mut h, 0.0), None);
     assert!(!beside.exists());
-    // Opened for editing: written straight away, then as it changes.
+    // Opened for editing and changed: written, then as it changes.
     h.state_mut().drawing.editor.edit_block(copy);
-    assert_eq!(h.state_mut().live_profiles(1.0), None);
+    assert_eq!(live(&mut h, 1.0), None);
     assert_eq!(far_end(), Some(0.01));
-    let ed = &mut h.state_mut().drawing.editor;
-    let end = ed
-        .doc
-        .iter()
-        .map(|(id, _)| id)
-        .find(|id| ed.doc.point(*id).is_ok_and(|p| p.x > 5.0))
-        .expect("the line's far end");
-    ed.doc.set_point(end, DVec2::new(25.0, 0.0)).unwrap();
+    let stretch = |h: &mut Harness<'_, DriftApp>, to: f64| {
+        let ed = &mut h.state_mut().drawing.editor;
+        let end = ed
+            .doc
+            .iter()
+            .map(|(id, _)| id)
+            .find(|id| ed.doc.point(*id).is_ok_and(|p| p.x > 5.0))
+            .expect("the line's far end");
+        ed.doc.set_point(end, DVec2::new(to, 0.0)).unwrap();
+    };
+    stretch(&mut h, 25.0);
     // Within 0.1 s of the last write it waits (the frame asks to come back)…
-    let wait = h.state_mut().live_profiles(1.05).expect("a wait");
-    assert!((wait - 0.05).abs() < 1e-9, "{wait}");
+    let wait = live(&mut h, 1.05).expect("a wait");
+    assert!(wait > 0.049, "{wait}");
     assert_eq!(far_end(), Some(0.01));
     // …then writes the block as it is now.
-    assert_eq!(h.state_mut().live_profiles(1.11), None);
+    assert_eq!(live(&mut h, 9.0), None);
     assert_eq!(far_end(), Some(0.025));
-    // Nothing more to write until it changes again.
-    assert_eq!(h.state_mut().live_profiles(2.0), None);
+    // A change just before the edit is finished isn't lost.
+    stretch(&mut h, 30.0);
+    assert!(live(&mut h, 9.01).is_some());
     h.state_mut().drawing.editor.finish_block_edit();
-    assert_eq!(h.state_mut().live_profiles(3.0), None);
+    assert_eq!(live(&mut h, 20.0), None);
+    assert_eq!(far_end(), Some(0.03));
+    // So is what changes it with the block closed, and undo; nothing is saved meanwhile.
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut other = ed.doc.block(block).unwrap().clone();
+    other.items[0].shape = drift_core::Shape::Line {
+        a: DVec2::ZERO,
+        b: DVec2::new(77.0, 0.0),
+    };
+    ed.doc.begin();
+    ed.doc.set_block(block, other);
+    ed.commit("Change block");
+    assert_eq!(live(&mut h, 30.0), None);
+    assert_eq!(far_end(), Some(0.077));
+    h.state_mut().undo();
+    assert_eq!(live(&mut h, 35.0), None);
+    assert_eq!(far_end(), Some(0.03));
+    // Unmarked: the file is left for saving to delete.
+    h.state_mut().drawing.editor.set_block_profile(block, false);
+    assert_eq!(live(&mut h, 40.0), None);
+    assert!(beside.exists());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_linked_drawing_keeps_its_link_file_up_to_date() {
+    let Some(mut h) = harness() else { return };
+    let dir = std::env::temp_dir().join(format!("drift-ui-linked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let beside = dir.join("Plan.drift-link.json");
+    let live = |h: &mut Harness<'_, DriftApp>, now: f64| {
+        assert_eq!(h.state_mut().live_blender(now), None);
+        h.state_mut().drawing.blender.finish();
+    };
+    let loops = || {
+        let text = std::fs::read_to_string(&beside).unwrap();
+        let file = drift_io::blender_link::parse(&text).unwrap();
+        file.curves.iter().map(|c| c.loops.len()).sum::<usize>()
+    };
+    let draw = |h: &mut Harness<'_, DriftApp>, y: f64| {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let a = ed.doc.add_point(DVec2::new(0.0, y));
+        let b = ed.doc.add_point(DVec2::new(50.0, y));
+        ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+    };
+    // Not saved yet: there is nowhere for the file to go, and it says so.
+    h.state_mut().toggle_blender_link();
+    assert!(!h.state().drawing.is_blender_linked());
+    h.run();
+    assert!(
+        h.state()
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("Save the drawing first"))
+    );
+
+    draw(&mut h, 0.0);
+    h.state_mut().drawing.file.path = Some(dir.join("Plan.drift"));
+    h.state_mut().save();
+    h.run();
+    live(&mut h, 10.0);
+    assert!(!beside.exists(), "not linked");
+    h.state_mut().toggle_blender_link();
+    assert!(h.state().drawing.is_blender_linked());
+    assert_eq!(loops(), 1);
+    h.run();
+    // Followed as it changes, and on saving.
+    draw(&mut h, 10.0);
+    live(&mut h, 20.0);
+    assert_eq!(loops(), 2);
+    draw(&mut h, 20.0);
+    h.state_mut().save();
+    h.run();
+    assert_eq!(loops(), 3);
+    let said = h.state().status.as_ref().unwrap().text.clone();
+    assert!(said.contains("and the Blender link"), "{said}");
+    // Stopped, the file goes and isn't made again.
+    h.state_mut().toggle_blender_link();
+    assert!(!beside.exists());
+    draw(&mut h, 30.0);
+    live(&mut h, 40.0);
+    assert!(!beside.exists());
+    // Deleting the file by hand stops it too.
+    h.state_mut().toggle_blender_link();
+    std::fs::remove_file(&beside).unwrap();
+    draw(&mut h, 40.0);
+    live(&mut h, 50.0);
+    assert!(!beside.exists() && !h.state().drawing.is_blender_linked());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A drawing `Plan.drift` in a folder of its own (`name`), saved and linked to Blender, for
+/// what can go wrong with the link. Times are the test's own.
+#[cfg(not(target_arch = "wasm32"))]
+struct Linked {
+    h: Harness<'static, DriftApp>,
+    dir: std::path::PathBuf,
+    now: f64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Linked {
+    fn new(name: &str) -> Option<Self> {
+        let mut h = harness()?;
+        let dir = std::env::temp_dir().join(format!("drift-ui-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        h.state_mut().drawing.file.path = Some(dir.join("Plan.drift"));
+        let mut linked = Self { h, dir, now: 1e4 };
+        linked.draw();
+        linked.h.state_mut().save();
+        linked.h.run();
+        linked.h.state_mut().toggle_blender_link();
+        linked.h.run();
+        assert_eq!(linked.lines(), 1);
+        Some(linked)
+    }
+
+    fn link(&self) -> std::path::PathBuf {
+        self.dir.join("Plan.drift-link.json")
+    }
+
+    /// One more line, not saved.
+    fn draw(&mut self) {
+        let ed = &mut self.h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let y = ed.doc.iter().count() as f64 * 10.0;
+        let a = ed.doc.add_point(DVec2::new(0.0, y));
+        let b = ed.doc.add_point(DVec2::new(50.0, y));
+        ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+    }
+
+    /// The live link, `after` seconds on; how long it asks to wait.
+    fn live(&mut self, after: f64) -> Option<f64> {
+        self.now += after;
+        let wait = self.h.state_mut().live_blender(self.now);
+        let app = self.h.state_mut();
+        app.drawing.blender.finish();
+        for d in &mut app.parked {
+            d.blender.finish();
+        }
+        wait
+    }
+
+    /// How many lines the link file has.
+    fn lines(&self) -> usize {
+        let text = std::fs::read_to_string(self.link()).unwrap();
+        let file = drift_io::blender_link::parse(&text).unwrap();
+        file.curves.iter().map(|c| c.loops.len()).sum()
+    }
+
+    fn said(&mut self) -> String {
+        self.h.run();
+        self.h.state().status.as_ref().unwrap().text.clone()
+    }
+
+    fn done(self) {
+        std::fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_change_just_before_another_tab_is_shown_reaches_blender() {
+    let Some(mut l) = Linked::new("tabs") else {
+        return;
+    };
+    l.draw();
+    assert_eq!(l.live(10.0), None);
+    l.draw();
+    assert!(l.live(0.01).is_some(), "too soon after the last");
+    l.h.state_mut().perform(crate::Pending::New);
+    assert!(l.h.state().drawing.file.path.is_none());
+    assert_eq!(l.lines(), 2);
+    l.live(10.0);
+    assert_eq!(l.lines(), 3);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_blender_link_that_could_not_be_written_is_kept_and_tried_again() {
+    let Some(mut l) = Linked::new("failed") else {
+        return;
+    };
+    // On a change…
+    l.h.state_mut().drawing.blender.held = true;
+    l.draw();
+    assert_eq!(l.live(10.0), None);
+    assert!(l.h.state().drawing.is_blender_linked());
+    assert_eq!(l.lines(), 1);
+    // …it is tried again by itself, though not at once.
+    l.h.state_mut().drawing.blender.held = false;
+    assert!(l.live(0.5).is_some_and(|wait| wait > 0.4));
+    assert_eq!(l.live(1.0), None);
+    assert_eq!(l.lines(), 2);
+    // On saving, it says so, and the link is kept.
+    l.h.state_mut().drawing.blender.held = true;
+    l.draw();
+    let path = l.dir.join("Plan.drift");
+    let said = l.h.state_mut().drawing.save_for_blender(&path);
+    assert!(said.is_err_and(|e| e.contains("could not be updated")));
+    assert!(l.h.state().drawing.is_blender_linked());
+    l.h.state_mut().drawing.blender.held = false;
+    l.live(1.0);
+    assert_eq!(l.lines(), 3, "without another change");
+    // One that goes on failing isn't tried for ever, but is on the next change.
+    l.h.state_mut().drawing.blender.held = true;
+    l.draw();
+    let tries = (0..20).take_while(|_| {
+        l.live(1000.0);
+        l.live(0.0).is_some()
+    });
+    assert_eq!(tries.count(), 5);
+    l.h.state_mut().drawing.blender.held = false;
+    l.draw();
+    l.live(1000.0);
+    assert_eq!(l.lines(), 5);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn blender_goes_back_to_the_saved_drawing_when_it_is_closed_without_saving() {
+    let Some(mut l) = Linked::new("discard") else {
+        return;
+    };
+    l.draw();
+    l.live(10.0);
+    assert_eq!(l.lines(), 2);
+    let id = l.h.state().drawing.id;
+    l.h.state_mut().close_drawing(id);
+    assert_eq!(l.lines(), 1);
+    // Opened again, only to look: what another window shows Blender meanwhile stays.
+    let text = std::fs::read_to_string(l.link()).unwrap();
+    let shown = text.replace("\"Plan.drift\"", "\"Shown.drift\"");
+    assert_ne!(text, shown);
+    std::fs::write(l.link(), &shown).unwrap();
+    let saved = std::fs::read_to_string(l.dir.join("Plan.drift")).unwrap();
+    let (doc, ..) = drift_io::load_with_notes(&saved).unwrap();
+    let path = l.dir.join("Plan.drift");
+    let app = l.h.state_mut();
+    app.replace_document(
+        doc,
+        "Plan.drift".into(),
+        Some(path),
+        Default::default(),
+        true,
+    );
+    assert!(!app.drawing.is_dirty());
+    l.live(10.0);
+    assert!(l.h.state().drawing.is_blender_linked());
+    assert_eq!(std::fs::read_to_string(l.link()).unwrap(), shown);
+    // Unless the drawing has been saved since by something that didn't write it.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(l.dir.join("Plan.drift"))
+        .unwrap();
+    file.set_modified(later).unwrap();
+    l.h.state_mut().drawing.blender = Default::default();
+    l.live(10.0);
+    assert_eq!(std::fs::read_to_string(l.link()).unwrap(), text);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn saving_as_another_file_says_the_blender_link_stays_behind() {
+    let Some(mut l) = Linked::new("save-as") else {
+        return;
+    };
+    l.draw();
+    l.live(10.0);
+    let more =
+        l.h.state_mut()
+            .drawing
+            .save_for_blender(&l.dir.join("Other.drift"))
+            .unwrap();
+    assert!(more.contains("still follows Plan.drift"), "{more}");
+    assert!(!l.h.state().drawing.is_blender_linked());
+    assert!(!l.dir.join("Other.drift-link.json").exists());
+    // The old drawing doesn't have the change, so nor does what follows it.
+    assert_eq!(l.lines(), 1);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_blender_link_does_what_its_menu_item_shows() {
+    let Some(mut l) = Linked::new("menu") else {
+        return;
+    };
+    // Deleted by hand, the item still ticked: a click unticks it.
+    std::fs::remove_file(l.link()).unwrap();
+    assert!(l.h.state().drawing.is_blender_linked());
+    l.h.state_mut().toggle_blender_link();
+    assert!(!l.h.state().drawing.is_blender_linked() && !l.link().exists());
+    assert!(l.said().contains("Blender link stopped"));
+    l.done();
 }
 
 #[test]
@@ -4346,7 +4658,10 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
         .add_instance(drift_core::Instance::new(block, DVec2::new(500.0, 500.0)))
         .unwrap();
     ed.commit("Block");
-    assert!(h.state().profiles_text().is_none(), "nothing marked yet");
+    assert!(
+        h.state_mut().profiles_text().is_none(),
+        "nothing marked yet"
+    );
     h.state_mut().drawing.editor.selected_instances = [copy].into();
     h.state_mut().show_panel(Panel::Inspector);
     h.run();
@@ -4360,7 +4675,7 @@ fn a_block_marked_as_a_blender_profile_is_written_beside_the_drawing_on_save() {
     );
     save_png("drift_ui_blender_profile_inspector.png", &mut h);
     // In block coordinates, in metres, whatever the copy's placement.
-    let text = h.state().profiles_text().expect("a profile");
+    let text = h.state_mut().profiles_text().expect("a profile");
     let file = drift_io::profiles::parse(&text).unwrap();
     assert_eq!(file.profiles[0].name, "Crown");
     assert_eq!(file.profiles[0].loops[0].knots[1].co, [0.04, 0.0]);

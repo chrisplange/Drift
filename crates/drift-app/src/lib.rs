@@ -355,9 +355,8 @@ struct Drawing {
     /// its big caches since (see [`Drawing::rest`]).
     behind_since: Option<f64>,
     rested: bool,
-    /// While a Blender profile block is open for editing: the document revision last written
-    /// to the profiles file beside the drawing, and when.
-    live_profiles: Option<(u64, f64)>,
+    /// The files for Blender beside the drawing, kept up to date as it changes.
+    blender: app::blender_link::LiveFiles,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -1611,6 +1610,8 @@ impl eframe::App for DriftApp {
         self.handle_close(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         hand_off::tick(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_in_blender(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1672,9 +1673,6 @@ impl eframe::App for DriftApp {
             self.open_queued();
         }
         self.handle_file_events(now);
-        if let Some(wait) = self.live_profiles(now) {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-        }
         self.keep_note_font(now);
         if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
             // (A page set while they were on their way was set in another.)
@@ -1896,6 +1894,8 @@ impl eframe::App for DriftApp {
     fn on_exit(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         hand_off::stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.leave_blender();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(plan) = self.updates.on_exit.take()
             && let Err(e) = update::install::launch(&plan)

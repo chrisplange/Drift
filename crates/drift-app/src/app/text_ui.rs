@@ -1,5 +1,6 @@
 //! The inspector for sketch text.
 
+use crate::app::inspector::{Delete, Foot, Skeleton};
 use drift_core::{SketchText, TextAlign, TextFont};
 
 use crate::*;
@@ -592,7 +593,7 @@ impl DriftApp {
     }
 
     /// Edit the picked text: its words, size, angle and font; convert it to curves.
-    pub(crate) fn text_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn text_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let Some(id) = self.drawing.editor.sole_text() else {
             return false;
         };
@@ -603,7 +604,7 @@ impl DriftApp {
         let units = self.drawing.editor.doc.units();
         // (Its layer is the row under the title.)
         let font = t.font.label();
-        self.inspector_head(ui, Some(ToolKind::Text), "Text", &font);
+        sk.head(self, ui, Some(ToolKind::Text), "Text", &font);
         ui.add_space(4.0);
         let mut words = t.text.clone();
         let rows = words.lines().count().clamp(1, 8);
@@ -775,9 +776,10 @@ impl DriftApp {
                 self.set_status(format!("Converted the text into {n} curves"), false, now);
             }
         });
-        if app::inspector::delete(ui) {
-            self.drawing.editor.remove_text(id);
-        }
+        sk.foot(Foot {
+            delete: Some(Delete::Text(id)),
+            ..Foot::default()
+        });
         true
     }
 }

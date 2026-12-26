@@ -1,6 +1,7 @@
 //! The Wall tool's bar (thickness with presets, justification, straight or arc, fill) and
 //! the Inspector for picked walls.
 
+use crate::app::inspector::Skeleton;
 use drift_core::{Justify, WallId};
 
 use crate::*;
@@ -83,7 +84,7 @@ impl DriftApp {
     }
 
     /// The Inspector for picked walls. False when no wall is picked.
-    pub(crate) fn wall_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn wall_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let walls: Vec<WallId> = self.drawing.editor.selected_walls().into_iter().collect();
         let Some(first) = walls
             .first()
@@ -112,7 +113,7 @@ impl DriftApp {
             // (Its layer is the row under the title.)
             _ => String::new(),
         };
-        self.inspector_head(ui, Some(ToolKind::Wall), &name, &detail);
+        sk.head(self, ui, Some(ToolKind::Wall), &name, &detail);
         let doc = &self.drawing.editor.doc;
         if theme::fold_header(ui, "inspector_wall", "Wall", true) {
             // Thickness: a value or an expression of variables.

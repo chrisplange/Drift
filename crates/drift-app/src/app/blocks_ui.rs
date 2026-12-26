@@ -1,6 +1,7 @@
 //! Blocks in the app: the Blocks tab (library), the inspector for picked copies, and the
 //! block-editing banner.
 
+use crate::app::inspector::{Foot, Skeleton};
 use drift_core::{BlockId, InstanceId, Shape};
 
 use crate::*;
@@ -666,7 +667,7 @@ impl DriftApp {
     }
 
     /// The inspector for picked copies of blocks. Returns true if any are picked.
-    pub(crate) fn instance_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn instance_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         if !self.drawing.editor.selection.is_empty()
             || self.drawing.editor.selected_instances.is_empty()
         {
@@ -681,13 +682,12 @@ impl DriftApp {
         let name = doc
             .block(first.block)
             .map_or("?".to_owned(), |b| b.name.clone());
-        let one_block = picked.iter().all(|(_, i)| i.block == first.block);
         let heading = if picked.len() == 1 {
             name.clone()
         } else {
             format!("{} copies", picked.len())
         };
-        self.inspector_head(ui, Some(ToolKind::Block), &heading, "Block copy");
+        sk.head(self, ui, Some(ToolKind::Block), &heading, "Block copy");
         let doc = &self.drawing.editor.doc;
         let blocks: Vec<(BlockId, String)> =
             doc.blocks().map(|(id, b)| (id, b.name.clone())).collect();
@@ -868,8 +868,31 @@ impl DriftApp {
             let _ = self.drawing.editor.doc.set_instance(first_id, edited);
             self.drawing.editor.commit("Edit block copy");
         }
+        sk.foot(Foot {
+            array: true,
+            actions: Some(Self::instance_actions),
+            ..Foot::default()
+        });
+        true
+    }
+
+    /// A block copy's own actions, at its Inspector's foot: its base point, its other
+    /// copies, saving and replacing the block, and deleting it with every copy.
+    fn instance_actions(&mut self, ui: &mut egui::Ui) {
+        let picked: Vec<(InstanceId, drift_core::Instance)> =
+            self.drawing.editor.picked_instances();
+        let Some(&(first_id, first)) = picked.first() else {
+            return;
+        };
+        let one_block = picked.iter().all(|(_, i)| i.block == first.block);
+        let copies = self
+            .drawing
+            .editor
+            .copy_counts()
+            .get(&first.block)
+            .copied()
+            .unwrap_or(0);
         let now = ui.input(|i| i.time);
-        self.array_panel(ui, now);
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if picked.len() == 1
@@ -922,7 +945,6 @@ impl DriftApp {
         if delete_block {
             self.request_delete_block(first.block, now);
         }
-        true
     }
 
     /// The values of the picked copies of a parametric block (#607): each of the block's

@@ -396,3 +396,70 @@ fn a_long_layer_name_in_the_layer_list_is_capped() {
     }
     assert_eq!(entity_layers(&h, &[line]), vec![long]);
 }
+
+/// The top of the lowest thing labelled `label` in the Inspector.
+fn top_of(h: &Harness<'_, DriftApp>, label: &str) -> f32 {
+    h.query_all_by_label(label)
+        .map(|n| n.rect().top())
+        .max_by(f32::total_cmp)
+        .unwrap_or_else(|| panic!("no {label}"))
+}
+
+/// The lowest Delete button: the Inspector's, under the bar's bin.
+fn lowest_delete<'a>(h: &'a Harness<'_, DriftApp>) -> egui_kittest::Node<'a> {
+    h.get_all_by_label("Delete")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+}
+
+/// The skeleton every inspector is drawn on (`app::inspector`): the head, the kind's own
+/// sections, then Arrange and Delete at the foot, in that order whatever the kind.
+#[test]
+fn an_inspector_ends_in_arrange_then_delete_whatever_the_kind() {
+    // A filled shape: its own sections (Stroke, Fill, Size), then the foot.
+    let Some((mut h, _)) = inspector_harness(DVec2::new(-10.0, -10.0), DVec2::new(60.0, 40.0))
+    else {
+        return;
+    };
+    let sides = rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.prefs.fill_new_shapes = true;
+    ed.doc.begin();
+    ed.add_shape(&sides).expect("a shape");
+    ed.commit("Shape");
+    ed.selection = sides.iter().copied().collect();
+    h.run();
+    let order = ["Layer", "Stroke", "Size", "Arrange", "Delete"].map(|l| top_of(&h, l));
+    assert!(order.is_sorted(), "a shape's: {order:?}");
+    // The button deletes the whole shape: its outline, and with it its fill.
+    // (The Inspector's, under the bar's bin.)
+    lowest_delete(&h).scroll_to_me();
+    h.run();
+    lowest_delete(&h).click();
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert!(sides.iter().all(|c| !doc.contains(*c)) && doc.fills().next().is_none());
+
+    // An area fill: Style and Area, then the same foot.
+    rectangle(&mut h, DVec2::ZERO, DVec2::new(40.0, 30.0));
+    rectangle(&mut h, DVec2::new(20.0, 15.0), DVec2::new(60.0, 45.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    let fill = ed
+        .add_fill_at(DVec2::new(30.0, 20.0))
+        .expect("an area fill");
+    ed.selection.clear();
+    ed.selected_fills = [fill].into();
+    h.run();
+    let order = ["Layer", "Style", "Area", "Arrange", "Delete"].map(|l| top_of(&h, l));
+    assert!(order.is_sorted(), "a fill's: {order:?}");
+
+    // Curves: Arrange, and no Delete of the Inspector's (the bar over the canvas has the bin).
+    let line = rectangle(&mut h, DVec2::new(0.0, -8.0), DVec2::new(10.0, -4.0))[0];
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.selected_fills.clear();
+    ed.selection = [line].into();
+    h.run();
+    let order = ["Layer", "Geometry", "Arrange"].map(|l| top_of(&h, l));
+    assert!(order.is_sorted(), "a line's: {order:?}");
+    assert_eq!(h.query_all_by_label("Delete").count(), 1, "the bar's alone");
+}

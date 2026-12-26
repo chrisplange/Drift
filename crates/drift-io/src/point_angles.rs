@@ -1,4 +1,4 @@
-//! Angles about a point in the file (54.15): as the angle between two lines, one from the corner to
+//! Angles about a point in the file (54.17): as the angle between two lines, one from the corner to
 //! each side point, which builds before them know and hold. Where the drawing has no such line, the
 //! file carries one of construction, marked as only an *arm* of the angle.
 //!

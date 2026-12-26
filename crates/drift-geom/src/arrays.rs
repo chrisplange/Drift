@@ -6,8 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
-    Array, ArrayBase, ArrayId, ArrayMade, DVec2, Document, EntityId, EntityKind, Fill, FillId,
-    FillKind, Instance, InstanceId, Path, PathId, Placement, Shape, Steps, tolerance,
+    Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTie, ArrayTies, DVec2, Document,
+    EntityId, EntityKind, Fill, FillId, FillKind, Instance, InstanceId, Path, PathId, Placement,
+    Shape, Steps, tolerance,
 };
 
 /// What a regeneration did.
@@ -67,10 +68,73 @@ fn extent(shapes: &[Shape], along: DVec2) -> f64 {
     (hi - lo).max(0.0)
 }
 
+/// How far `shapes` go from `from` against the unit direction `way`, and along it.
+pub fn reach(shapes: impl Iterator<Item = Shape>, from: DVec2, way: DVec2) -> (f64, f64) {
+    let turned = Placement::from_axes(DVec2::ZERO, DVec2::new(way.x, -way.y), false);
+    let at = turned.apply(from).x;
+    let (mut back, mut on) = (0.0_f64, 0.0_f64);
+    for s in shapes {
+        let b = turned.shape(&s).bounds();
+        back = back.max(at - b.min.x);
+        on = on.max(b.max.x - at);
+    }
+    (back, on)
+}
+
 /// The array's layout worked out for its source as it is now, or why it can't be made.
 pub fn steps(doc: &Document, a: &Array) -> Result<Steps, String> {
     a.layout
         .steps(|along| extent(&source_shapes(doc, a), along))
+}
+
+/// The array's ties that hold: to points there are, of what its layout has.
+pub fn live_ties(doc: &Document, a: &Array) -> ArrayTies {
+    let (mut ties, mut layout) = (a.ties, a.layout.clone());
+    for (tie, to) in ties.each_mut() {
+        *to = to.filter(|p| doc.point(*p).is_ok() && layout.tied_mut(tie).is_some());
+    }
+    ties
+}
+
+/// The array's layout with what its ties set where their points are now. The numbers are
+/// plain ones: a tie comes instead of an expression.
+pub fn tied_layout(doc: &Document, a: &Array) -> ArrayLayout {
+    let mut layout = a.layout.clone();
+    let mut ties = live_ties(doc, a);
+    if ties == ArrayTies::default() {
+        return layout;
+    }
+    let base = base_point(doc, a);
+    for (tie, to) in ties.each_mut() {
+        let Some(at) = to.and_then(|p| doc.point(p).ok()) else {
+            continue;
+        };
+        // (The second direction's angle is from the first, which is set by now.)
+        let first = match (&layout, tie) {
+            (ArrayLayout::Linear { direction, .. }, ArrayTie::Across) => direction.value,
+            _ => 0.0,
+        };
+        let Some([one, two]) = layout.tied_mut(tie) else {
+            continue;
+        };
+        if tie == ArrayTie::Center {
+            (*one, *two) = (at.x.into(), at.y.into());
+        } else if let Some(way) = base.map(|b| at - b) {
+            one.expr = None;
+            if way != DVec2::ZERO {
+                let degrees =
+                    180.0 - (180.0 - way.to_angle().to_degrees() + first).rem_euclid(360.0);
+                let degrees = (degrees * 1e9).round() / 1e9;
+                // (The same way said otherwise, 270° for -90°, stays.)
+                let off = (degrees - one.value).rem_euclid(360.0);
+                if off.min(360.0 - off) > 1e-8 {
+                    *one = degrees.into();
+                }
+            }
+            *two = way.length().into();
+        }
+    }
+    layout
 }
 
 /// How long the array's source is along the unit direction `along`.
@@ -164,6 +228,9 @@ fn regenerate_one(
     if a.source.is_empty() && a.blocks.is_empty() {
         return;
     }
+    // (Where its ties are now. One whose point is gone lets go, the array as it was.)
+    a.ties = live_ties(doc, &a);
+    a.layout = tied_layout(doc, &a);
     let steps = match steps(doc, &a) {
         Ok(s) => s,
         Err(e) => {
@@ -593,6 +660,7 @@ mod tests {
                 across: None,
             },
             base: ArrayBase::default(),
+            ties: ArrayTies::default(),
             skip: BTreeSet::new(),
             made: ArrayMade::default(),
         })

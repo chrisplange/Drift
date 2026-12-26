@@ -1459,233 +1459,246 @@ impl DriftApp {
                 leaders,
                 style,
             } => {
-                theme::section(ui, "Text");
-                let was = text.clone();
-                let field = crate::theme::field(
-                    ui,
-                    egui::TextEdit::multiline(text)
-                        .desired_rows(3)
-                        .desired_width(ui.available_width()),
-                );
-                if *text != was {
-                    let caret = egui::TextEdit::load_state(ui.ctx(), field.id)
-                        .and_then(|state| state.cursor.char_range())
-                        .map(|r| r.primary.index.0);
-                    let runs = &style.runs;
-                    style.runs = drift_core::note_runs::followed_runs(runs, &was, text, caret);
-                }
-                theme::section(ui, "Style");
-                let all = [style.clone()];
-                let mut set = self.note_font_row(ui, &all);
-                theme::row(ui, "Size", |ui| {
-                    let mut own = style.height.is_some();
-                    if crate::theme::checkbox(ui, &mut own, "")
-                        .on_hover_text("Off: the drafting style's text height")
-                        .changed()
-                    {
-                        style.height =
-                            own.then(|| self.drawing.editor.doc.draft_style().text_height);
-                    }
-                    if let Some(h) = &mut style.height {
-                        let unit = self.drawing.editor.doc.units().text_size_unit();
-                        let w = ui.available_width();
-                        crate::theme::text_size(ui, w, h, unit, 0.5..=50.0, false);
-                    } else {
-                        ui.label(egui::RichText::new("Drafting style").weak());
-                    }
-                });
-                theme::row(ui, "Type", |ui| {
-                    if let Some(edit) = kind_buttons(ui, &all) {
-                        set = Some(edit);
-                    }
-                });
-                theme::row(ui, "Align", |ui| {
-                    if let Some(a) = theme::segmented(
+                if theme::fold_header(ui, "inspector_note_text", "Text", true) {
+                    let was = text.clone();
+                    let field = crate::theme::field(
                         ui,
-                        style.align,
-                        &TextAlign::ALL.map(|a| (a, theme::us(a.label()))),
-                    ) {
-                        style.align = a;
+                        egui::TextEdit::multiline(text)
+                            .desired_rows(3)
+                            .desired_width(ui.available_width()),
+                    );
+                    if *text != was {
+                        let caret = egui::TextEdit::load_state(ui.ctx(), field.id)
+                            .and_then(|state| state.cursor.char_range())
+                            .map(|r| r.primary.index.0);
+                        let runs = &style.runs;
+                        style.runs = drift_core::note_runs::followed_runs(runs, &was, text, caret);
                     }
-                });
-                theme::row(ui, "Spacing", |ui| {
-                    let w = ui.available_width();
-                    if let Some(edit) = spacing_field(ui, w, &all) {
-                        set = Some(edit);
-                    }
-                });
-                theme::row(ui, "List", |ui| {
-                    let w = ui.available_width();
-                    if let Some(edit) = list_menu(ui, w, &all) {
-                        set = Some(edit);
-                    }
-                });
-                theme::row(ui, "Wrap", |ui| {
-                    let mut wraps = style.wrap.is_some();
-                    if crate::theme::checkbox(ui, &mut wraps, "")
-                        .on_hover_text("Wrap the text to a width")
-                        .changed()
-                    {
-                        style.wrap = wraps.then_some(WRAP_START);
-                    }
-                    if let Some(w) = &mut style.wrap {
-                        crate::theme::drag(
-                            ui,
-                            egui::DragValue::new(w)
-                                .speed(0.5)
-                                .range(5.0..=1000.0)
-                                .suffix(" mm"),
-                        );
-                    }
-                });
-                theme::row(ui, "Angle", |ui| {
-                    let w = ui.available_width();
-                    if let Some(edit) = angle_field(ui, w, &all) {
-                        set = Some(edit);
-                    }
-                });
-                if let Some(edit) = set {
-                    (edit.set)(style);
                 }
-                if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-                    style.angle = 90.0 * k as f64;
-                }
-                theme::row(ui, "Frame", |ui| {
-                    egui::ComboBox::from_id_salt("note-frame")
-                        .icon(crate::theme::combo_icon)
-                        .selected_text(style.frame.label())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for f in NoteFrame::ALL {
-                                ui.selectable_value(&mut style.frame, f, f.label());
-                            }
-                        });
-                });
-                crate::theme::checkbox(ui, &mut style.mask, "Fill background").on_hover_text(
-                    "Opaque: paper behind the text, so it reads over hatches and lines",
-                );
-                theme::section(ui, &format!("Leaders · {}", leaders.len()));
-                let doc = &self.drawing.editor.doc;
-                let pos = doc.note_text_pos(*at, leaders);
-                let mut remove = None;
-                for (k, l) in leaders.iter_mut().enumerate() {
-                    // One line each: its number, its end and shape as icons, the shoulder,
-                    // and its delete button at the end of the line.
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{}", k + 1)).weak());
-                        let end = l.end;
-                        let menu = egui::ComboBox::from_id_salt(("leader_end", k))
-                            .icon(crate::theme::combo_icon)
-                            .width(LEADER_MENU_WIDTH)
-                            .height(crate::theme::HEADS_MENU)
-                            .selected_text("")
-                            .show_ui(ui, |ui| {
-                                for e in LeaderEnd::ALL {
-                                    if icon_choice(ui, l.end == e, e.label(), |p, r, c| {
-                                        leader_end_icon(p, r, e, c)
-                                    })
-                                    .clicked()
-                                    {
-                                        l.end = e;
-                                    }
-                                }
-                            })
-                            .response;
-                        paint_in_menu(ui, &menu, |p, r, c| leader_end_icon(p, r, end, c));
-                        menu.on_hover_text(format!("End: {}", end.label()));
-                        let tip = doc.anchor_pos(&l.to);
-                        // A new bend sits halfway to the text, a little to the side.
-                        let bend = match (tip, pos) {
-                            (Some(t), Some(p)) => (p - t) * 0.5 + (p - t).perp() * 0.15,
-                            _ => drift_core::DVec2::new(5.0, 5.0),
-                        };
-                        let shape = l.shape;
-                        let menu = egui::ComboBox::from_id_salt(("leader_shape", k))
-                            .icon(crate::theme::combo_icon)
-                            .width(LEADER_MENU_WIDTH)
-                            .selected_text("")
-                            .show_ui(ui, |ui| {
-                                for choice in [
-                                    LeaderShape::Straight,
-                                    LeaderShape::Bent(bend),
-                                    LeaderShape::Curved(0.25),
-                                ] {
-                                    let same = std::mem::discriminant(&l.shape)
-                                        == std::mem::discriminant(&choice);
-                                    if icon_choice(ui, same, choice.label(), |p, r, c| {
-                                        leader_shape_icon(p, r, choice, c)
-                                    })
-                                    .clicked()
-                                        && !same
-                                    {
-                                        l.shape = choice;
-                                    }
-                                }
-                            })
-                            .response;
-                        paint_in_menu(ui, &menu, |p, r, c| leader_shape_icon(p, r, shape, c));
-                        menu.on_hover_text(format!("Line: {}", shape.label()));
-                        crate::icons::toggle(ui, 22.0, &mut l.shoulder, "Shoulder", shoulder_icon)
-                            .on_hover_text("A short level shoulder into the text");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let tip = "Remove this leader (the text stays)";
-                            if theme::delete_button(ui, "×", tip).clicked() {
-                                remove = Some(k);
-                            }
-                        });
+                if theme::fold_header(ui, "inspector_note_style", "Style", true) {
+                    let all = [style.clone()];
+                    let mut set = self.note_font_row(ui, &all);
+                    theme::row(ui, "Size", |ui| {
+                        let mut own = style.height.is_some();
+                        if crate::theme::checkbox(ui, &mut own, "")
+                            .on_hover_text("Off: the drafting style's text height")
+                            .changed()
+                        {
+                            style.height =
+                                own.then(|| self.drawing.editor.doc.draft_style().text_height);
+                        }
+                        if let Some(h) = &mut style.height {
+                            let unit = self.drawing.editor.doc.units().text_size_unit();
+                            let w = ui.available_width();
+                            crate::theme::text_size(ui, w, h, unit, 0.5..=50.0, false);
+                        } else {
+                            ui.label(egui::RichText::new("Drafting style").weak());
+                        }
                     });
-                }
-                // For the picked leader, or all of them.
-                let picked = self.drawing.selected_leader;
-                let picked = picked.filter(|(n, _)| *n == id).map(|(_, k)| k);
-                let r = drift_core::AnnotationRef::Annotation(id);
-                let arrow_size = doc.draft_style_for(r).arrow_size;
-                let mut rows: Vec<LeaderRow<'_>> = leaders
-                    .iter_mut()
-                    .enumerate()
-                    .filter(|(k, _)| picked.is_none_or(|p| p == *k))
-                    .map(|(_, leader)| LeaderRow {
-                        leader,
-                        arrow_size,
-                        framed: style.frame != NoteFrame::None,
-                    })
-                    .collect();
-                leader_rows(ui, &mut rows);
-                if let Some(k) = remove {
-                    leaders.remove(k);
-                    if let Some(p) = pos
-                        && let Some(new_at) = doc.note_at(p, leaders)
-                    {
-                        *at = new_at;
+                    theme::row(ui, "Type", |ui| {
+                        if let Some(edit) = kind_buttons(ui, &all) {
+                            set = Some(edit);
+                        }
+                    });
+                    theme::row(ui, "Align", |ui| {
+                        if let Some(a) = theme::segmented(
+                            ui,
+                            style.align,
+                            &TextAlign::ALL.map(|a| (a, theme::us(a.label()))),
+                        ) {
+                            style.align = a;
+                        }
+                    });
+                    theme::row(ui, "Spacing", |ui| {
+                        let w = ui.available_width();
+                        if let Some(edit) = spacing_field(ui, w, &all) {
+                            set = Some(edit);
+                        }
+                    });
+                    theme::row(ui, "List", |ui| {
+                        let w = ui.available_width();
+                        if let Some(edit) = list_menu(ui, w, &all) {
+                            set = Some(edit);
+                        }
+                    });
+                    theme::row(ui, "Wrap", |ui| {
+                        let mut wraps = style.wrap.is_some();
+                        if crate::theme::checkbox(ui, &mut wraps, "")
+                            .on_hover_text("Wrap the text to a width")
+                            .changed()
+                        {
+                            style.wrap = wraps.then_some(WRAP_START);
+                        }
+                        if let Some(w) = &mut style.wrap {
+                            crate::theme::drag(
+                                ui,
+                                egui::DragValue::new(w)
+                                    .speed(0.5)
+                                    .range(5.0..=1000.0)
+                                    .suffix(" mm"),
+                            );
+                        }
+                    });
+                    theme::row(ui, "Angle", |ui| {
+                        let w = ui.available_width();
+                        if let Some(edit) = angle_field(ui, w, &all) {
+                            set = Some(edit);
+                        }
+                    });
+                    if let Some(edit) = set {
+                        (edit.set)(style);
                     }
-                    self.drawing.selected_leader = None;
-                }
-                if ui
-                    .button("Add leader")
-                    .on_hover_text(
-                        "Then click what it points to. Or drag from a + beside the picked \
-                         note's text",
-                    )
-                    .clicked()
-                {
-                    self.drawing.adding_leader = Some(id);
-                    let now = ui.input(|i| i.time);
-                    self.set_status(
-                        "Click what the new leader points to (it snaps) · Esc to stop".into(),
-                        false,
-                        now,
+                    if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
+                        style.angle = 90.0 * k as f64;
+                    }
+                    theme::row(ui, "Frame", |ui| {
+                        egui::ComboBox::from_id_salt("note-frame")
+                            .icon(crate::theme::combo_icon)
+                            .selected_text(style.frame.label())
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for f in NoteFrame::ALL {
+                                    ui.selectable_value(&mut style.frame, f, f.label());
+                                }
+                            });
+                    });
+                    crate::theme::checkbox(ui, &mut style.mask, "Fill background").on_hover_text(
+                        "Opaque: paper behind the text, so it reads over hatches and lines",
                     );
                 }
-                ui.label(
-                    egui::RichText::new(
-                        "On the canvas: drag a + beside the text to add one, a leader's square \
+                let heading = format!("Leaders · {}", leaders.len());
+                if theme::fold_header(ui, "inspector_note_leaders", &heading, true) {
+                    let doc = &self.drawing.editor.doc;
+                    let pos = doc.note_text_pos(*at, leaders);
+                    let mut remove = None;
+                    for (k, l) in leaders.iter_mut().enumerate() {
+                        // One line each: its number, its end and shape as icons, the shoulder,
+                        // and its delete button at the end of the line.
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{}", k + 1)).weak());
+                            let end = l.end;
+                            let menu = egui::ComboBox::from_id_salt(("leader_end", k))
+                                .icon(crate::theme::combo_icon)
+                                .width(LEADER_MENU_WIDTH)
+                                .height(crate::theme::HEADS_MENU)
+                                .selected_text("")
+                                .show_ui(ui, |ui| {
+                                    for e in LeaderEnd::ALL {
+                                        if icon_choice(ui, l.end == e, e.label(), |p, r, c| {
+                                            leader_end_icon(p, r, e, c)
+                                        })
+                                        .clicked()
+                                        {
+                                            l.end = e;
+                                        }
+                                    }
+                                })
+                                .response;
+                            paint_in_menu(ui, &menu, |p, r, c| leader_end_icon(p, r, end, c));
+                            menu.on_hover_text(format!("End: {}", end.label()));
+                            let tip = doc.anchor_pos(&l.to);
+                            // A new bend sits halfway to the text, a little to the side.
+                            let bend = match (tip, pos) {
+                                (Some(t), Some(p)) => (p - t) * 0.5 + (p - t).perp() * 0.15,
+                                _ => drift_core::DVec2::new(5.0, 5.0),
+                            };
+                            let shape = l.shape;
+                            let menu = egui::ComboBox::from_id_salt(("leader_shape", k))
+                                .icon(crate::theme::combo_icon)
+                                .width(LEADER_MENU_WIDTH)
+                                .selected_text("")
+                                .show_ui(ui, |ui| {
+                                    for choice in [
+                                        LeaderShape::Straight,
+                                        LeaderShape::Bent(bend),
+                                        LeaderShape::Curved(0.25),
+                                    ] {
+                                        let same = std::mem::discriminant(&l.shape)
+                                            == std::mem::discriminant(&choice);
+                                        if icon_choice(ui, same, choice.label(), |p, r, c| {
+                                            leader_shape_icon(p, r, choice, c)
+                                        })
+                                        .clicked()
+                                            && !same
+                                        {
+                                            l.shape = choice;
+                                        }
+                                    }
+                                })
+                                .response;
+                            paint_in_menu(ui, &menu, |p, r, c| leader_shape_icon(p, r, shape, c));
+                            menu.on_hover_text(format!("Line: {}", shape.label()));
+                            crate::icons::toggle(
+                                ui,
+                                22.0,
+                                &mut l.shoulder,
+                                "Shoulder",
+                                shoulder_icon,
+                            )
+                            .on_hover_text("A short level shoulder into the text");
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let tip = "Remove this leader (the text stays)";
+                                    if theme::delete_button(ui, "×", tip).clicked() {
+                                        remove = Some(k);
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    // For the picked leader, or all of them.
+                    let picked = self.drawing.selected_leader;
+                    let picked = picked.filter(|(n, _)| *n == id).map(|(_, k)| k);
+                    let r = drift_core::AnnotationRef::Annotation(id);
+                    let arrow_size = doc.draft_style_for(r).arrow_size;
+                    let mut rows: Vec<LeaderRow<'_>> = leaders
+                        .iter_mut()
+                        .enumerate()
+                        .filter(|(k, _)| picked.is_none_or(|p| p == *k))
+                        .map(|(_, leader)| LeaderRow {
+                            leader,
+                            arrow_size,
+                            framed: style.frame != NoteFrame::None,
+                        })
+                        .collect();
+                    leader_rows(ui, &mut rows);
+                    if let Some(k) = remove {
+                        leaders.remove(k);
+                        if let Some(p) = pos
+                            && let Some(new_at) = doc.note_at(p, leaders)
+                        {
+                            *at = new_at;
+                        }
+                        self.drawing.selected_leader = None;
+                    }
+                    if ui
+                        .button("Add leader")
+                        .on_hover_text(
+                            "Then click what it points to. Or drag from a + beside the picked \
+                         note's text",
+                        )
+                        .clicked()
+                    {
+                        self.drawing.adding_leader = Some(id);
+                        let now = ui.input(|i| i.time);
+                        self.set_status(
+                            "Click what the new leader points to (it snaps) · Esc to stop".into(),
+                            false,
+                            now,
+                        );
+                    }
+                    ui.label(
+                        egui::RichText::new(
+                            "On the canvas: drag a + beside the text to add one, a leader's square \
                          end to re-attach it, a bend's or a curve's circle to shape it, the \
                          diamond to lengthen its shoulder; click a leader and press Delete to \
                          remove it.",
-                    )
-                    .small()
-                    .weak(),
-                );
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
             }
             Annotation::HoleCallout { curve, suffix, .. } => {
                 if let Some(t) =

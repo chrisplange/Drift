@@ -391,6 +391,18 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             "placement is for a PDF with no sheets, not .{format}"
         ));
     }
+    // The sheets a DWG or DXF has as layouts.
+    let mut layouts = Vec::new();
+    if args::opt_bool(a, "sheets")? == Some(true) {
+        if !(cfg!(feature = "dwg") && matches!(format.as_str(), "dwg" | "dxf")) {
+            return Err(format!("sheets is for dwg and dxf, not {format}"));
+        }
+        let sheets = s.editor.doc.sheets().filter(|(_, s)| s.exported);
+        layouts.extend(sheets.map(|(id, _)| id));
+        if layouts.is_empty() {
+            return Err("there are no sheets with In exports on".into());
+        }
+    }
     let title = s.title();
     let painter = s.painter();
     let mut note = None;
@@ -422,6 +434,11 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
             };
             s.patterns.update(s.editor.doc.custom_patterns());
             let (bytes, said) = crate::output::as_finished(&mut s.editor, |ed| {
+                #[cfg(feature = "dwg")]
+                if !layouts.is_empty() {
+                    let patterns = &s.patterns;
+                    return crate::output::cad_sheets_noting(ed, patterns, &painter, cad, &layouts);
+                }
                 crate::output::cad_file_noting(ed, &s.patterns, &painter, cad)
             })?;
             note = said;

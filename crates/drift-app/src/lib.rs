@@ -1001,6 +1001,8 @@ pub struct DriftApp {
     png_sketch_style: agent::sketch::SketchStyle,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
+    /// Its tick for the sheets as layouts.
+    cad_sheets: bool,
     /// What to say of the export being written, once it is.
     export_note: Option<String>,
     cad_format: output::CadFormat,
@@ -1283,6 +1285,7 @@ impl DriftApp {
             png_by_hand: false,
             png_sketch_style: Default::default(),
             cad_dialog: false,
+            cad_sheets: true,
             export_note: None,
             cad_format: Default::default(),
             pdf_place_dialog: None,

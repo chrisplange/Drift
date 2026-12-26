@@ -87,7 +87,7 @@ pub(crate) fn one_step(ed: &mut Editor, edit: impl FnOnce(&mut Editor)) {
     assert!(ed.doc == after, "redone");
 }
 
-fn set_layout(ed: &mut Editor, id: ArrayId, layout: ArrayLayout) {
+pub(crate) fn set_layout(ed: &mut Editor, id: ArrayId, layout: ArrayLayout) {
     assert!(ed.edit_array(id, "Array", |a| a.layout = layout).unwrap());
 }
 
@@ -484,7 +484,7 @@ fn an_array_can_hold_an_offset_and_follow_it() {
 }
 
 /// The picks moved by G: the pointer to each of `offsets` in turn, the last one clicked.
-fn move_by(ed: &mut Editor, offsets: &[DVec2]) {
+pub(crate) fn move_by(ed: &mut Editor, offsets: &[DVec2]) {
     let from = v(300.0, 300.0);
     let mut tool = ToolKind::Select.create();
     assert!(tool.key(ToolKey::G, Some(&pointer(from)), ed));

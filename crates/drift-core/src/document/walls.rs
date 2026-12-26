@@ -364,10 +364,13 @@ impl Document {
         let has = match dim.target {
             PropertyRef::WallThickness(w) => self.walls.contains_key(&w),
             PropertyRef::OffsetDistance(x) => self.offsets.contains_key(&x),
+            PropertyRef::ArrayRow { array, across } => {
+                (self.arrays.get(&array)).is_some_and(|a| a.layout.has_row(across))
+            }
         };
         if !has {
             return Err(DocumentError::BadName(
-                "a property dimension needs its wall or offset".into(),
+                "a property dimension needs its wall, offset or array".into(),
             ));
         }
         if !(dim.along.is_finite() && dim.out.is_finite()) {

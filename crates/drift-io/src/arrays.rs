@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
-    Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, DVec2, Document, FillId,
-    InstanceId, PathId, Sizing,
+    Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTies, DVec2, Document,
+    EntityId, FillId, InstanceId, PathId, PropertyDim, PropertyDimId, PropertyRef, Sizing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,12 @@ pub(crate) struct ArrayRecord {
     base_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<[f64; 2]>,
+    /// The points it is tied to (54.16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ties: Option<TiesRecord>,
+    /// The dimensions of its rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dims: Vec<RowDimRecord>,
     /// Places left empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     skip: BTreeSet<u32>,
@@ -86,6 +92,28 @@ struct AcrossRecord {
     length: Option<AmountRecord>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     clear: bool,
+}
+
+/// The points an array is tied to (54.16): a ring's center, a row's end, a grid's last row's.
+#[derive(Debug, Serialize, Deserialize)]
+struct TiesRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    center: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    across: Option<String>,
+}
+
+/// A dimension that shows what a row is sized by (54.15).
+#[derive(Debug, Serialize, Deserialize)]
+struct RowDimRecord {
+    id: String,
+    /// Of the second direction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    across: bool,
+    along: f64,
+    out: f64,
 }
 
 /// How an error names an array and what it made.
@@ -153,6 +181,27 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
         angle: None,
         base_point: None,
         base: None,
+        ties: {
+            let t = drift_geom::arrays::live_ties(doc, a);
+            let [center, end, across] =
+                [t.center, t.end, t.across].map(|p| p.map(|p| p.to_string()));
+            (t != ArrayTies::default()).then_some(TiesRecord {
+                center,
+                end,
+                across,
+            })
+        },
+        dims: (doc.property_dims())
+            .filter_map(|(q, d)| match d.target {
+                PropertyRef::ArrayRow { array, across } if array == id => Some(RowDimRecord {
+                    id: q.to_string(),
+                    across,
+                    along: d.along,
+                    out: d.out,
+                }),
+                _ => None,
+            })
+            .collect(),
         skip: a.skip.clone(),
         curves: keyed(&a.made.curves, |c| doc.contains(*c)),
         points: keyed(&a.made.points, |p| doc.contains(*p)),
@@ -375,15 +424,66 @@ pub(crate) fn insert_all(
             (None, Some(d)) => ArrayBase::Middle(DVec2::from_array(d)),
             (None, None) => ArrayBase::default(),
         };
+        // (One whose point is gone, or isn't one, is left out.)
+        let mut ties = ArrayTies::default();
+        if let Some(t) = &r.ties {
+            for (to, id) in [
+                (&mut ties.center, &t.center),
+                (&mut ties.end, &t.end),
+                (&mut ties.across, &t.across),
+            ] {
+                *to = (id.as_deref().map(parse_id).transpose()?).filter(|p| doc.point(*p).is_ok());
+            }
+        }
         let array = Array {
             source,
             blocks,
             layout,
             base,
+            ties,
             skip: r.skip,
             made,
         };
+        let rows = [false, true].map(|across| array.layout.has_row(across));
         doc.insert_array(id, array).map_err(LoadError::Document)?;
+        for d in &r.dims {
+            let q = PropertyDimId(parse_prefixed(&d.id, 'q')?);
+            if doc.property_dim(q).is_some() {
+                return Err(LoadError::DuplicateId(d.id.clone()));
+            }
+            if !(d.along.is_finite() && d.out.is_finite()) {
+                return Err(LoadError::NonFinite(d.id.clone()));
+            }
+            // (One of a direction the array hasn't got.)
+            if !rows[usize::from(d.across)] {
+                continue;
+            }
+            let dim = PropertyDim {
+                target: PropertyRef::ArrayRow {
+                    array: id,
+                    across: d.across,
+                },
+                seg: 0,
+                along: d.along,
+                out: d.out,
+            };
+            doc.insert_property_dim(q, dim)
+                .map_err(LoadError::Document)?;
+        }
+    }
+    // (Tied to what an array made, which only a hand edit could say, one would chase itself.)
+    let made: HashSet<EntityId> = (doc.arrays())
+        .flat_map(|(_, a)| a.made.points.values().copied())
+        .collect();
+    let chasing: Vec<_> = (doc.arrays())
+        .filter(|(_, a)| a.ties.points().any(|p| made.contains(&p)))
+        .map(|(id, a)| (id, a.clone()))
+        .collect();
+    for (id, mut a) in chasing {
+        for (_, to) in a.ties.each_mut() {
+            *to = to.filter(|p| !made.contains(p));
+        }
+        doc.set_array(id, a).map_err(LoadError::Document)?;
     }
     Ok(notes)
 }

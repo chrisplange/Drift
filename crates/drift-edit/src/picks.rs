@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::array_copies::CopyPart;
 use crate::build::BuildObject;
 use crate::editor::{Editor, PickKind};
 use crate::tools::Modifiers;
@@ -41,7 +42,8 @@ impl BoxMode {
 enum BoxUnit {
     Build(BuildObject),
     Offset(OffsetId),
-    Array(drift_core::ArrayId),
+    /// An array, or a copy (by its place) of the open one.
+    Array(drift_core::ArrayId, Option<u32>),
     Group(GroupId),
     Alone(EntityId),
 }
@@ -241,7 +243,8 @@ impl Editor {
             } else if let Some(x) = self.offset_of(id) {
                 BoxUnit::Offset(x)
             } else if let Some(a) = self.array_of(id) {
-                BoxUnit::Array(a)
+                let place = || self.array_place(CopyPart::Entity(id)).map(|(_, k)| k);
+                BoxUnit::Array(a, (self.opened_array() == Some(a)).then(place).flatten())
             } else {
                 match groups.get(&id) {
                     Some(g) if self.open_group != Some(*g) => BoxUnit::Group(*g),
@@ -267,7 +270,7 @@ impl Editor {
             .map(|(unit, ids)| {
                 let set: BTreeSet<EntityId> = match unit {
                     BoxUnit::Alone(id) => [id].into(),
-                    BoxUnit::Array(a) => self.array_pick_set(a),
+                    BoxUnit::Array(..) => self.whole_copies(ids.into_iter().take(1)),
                     // (As a plain box widens them.)
                     BoxUnit::Build(BuildObject::Wall(w)) => self.pick_sets(self.wall_curves(w)),
                     BoxUnit::Build(_) | BoxUnit::Offset(_) => {

@@ -2820,3 +2820,45 @@ fn an_arrays_copies_are_not_changed_alone() {
     ok(&mut s, "delete", json!({ "ids": copies }));
     assert!(!s.editor.doc.has_arrays());
 }
+
+/// #874: an array scales whole when the ids given are its source and its copies, whatever is
+/// picked in the app; its source alone leaves its spacing.
+#[test]
+fn an_array_scales_by_the_ids_given() {
+    let mut s = Session::default();
+    let ed = &mut s.editor;
+    ed.doc.begin();
+    let a = ed.doc.add_point(drift_core::DVec2::new(0.0, 0.0));
+    let b = ed.doc.add_point(drift_core::DVec2::new(10.0, 0.0));
+    let line = ed.doc.add_line(a, b).unwrap();
+    ed.commit("Line");
+    let layout = drift_core::ArrayLayout::Linear {
+        direction: 90.0.into(),
+        sizing: drift_core::Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: 40.0.into(),
+        },
+        clear: false,
+    };
+    let draft = ed.array_draft(&[line], &[], layout, Default::default());
+    let id = ed.make_array(draft).unwrap();
+    let step = |s: &Session| {
+        let a = s.editor.doc.array(id).unwrap();
+        s.editor
+            .array_steps(a)
+            .unwrap()
+            .point(1, drift_core::DVec2::ZERO)
+            .y
+    };
+    let scale = |ids: &[String]| json!({ "op": "scale", "ids": ids, "factor": 2, "about": [0, 0] });
+    // (The array is picked, as it is once made.)
+    ok(&mut s, "transform", scale(&[line.to_string()]));
+    assert!((step(&s) - 40.0).abs() < 1e-9);
+    let mut all: Vec<String> = (s.editor.array_pick_set(id).iter())
+        .map(|c| c.to_string())
+        .collect();
+    all.push(line.to_string());
+    s.editor.selection.clear();
+    ok(&mut s, "transform", scale(&all));
+    assert!((step(&s) - 80.0).abs() < 1e-9);
+}

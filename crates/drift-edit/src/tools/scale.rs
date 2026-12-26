@@ -130,14 +130,16 @@ impl Sizing {
         ed.doc.rollback();
         ed.doc.begin();
         let scale = DVec2::splat(f);
-        if ed.scale_geometry(&self.frame.ids, &self.points, self.base, scale, self.dims) {
+        let arrays = ed.arrays_moving(&self.frame.ids, &[]);
+        let (ids, points) = (&self.frame.ids, &self.points);
+        if ed.scale_geometry(ids, points, self.base, scale, self.dims, &arrays) {
             self.applied = Some(wanted);
         } else {
             ed.doc.rollback();
             ed.doc.begin();
             if let Some((f, dims)) = self.applied {
                 let scale = DVec2::splat(f);
-                ed.scale_geometry(&self.frame.ids, &self.points, self.base, scale, dims);
+                ed.scale_geometry(ids, points, self.base, scale, dims, &arrays);
             }
         }
         ed.region_motion = self

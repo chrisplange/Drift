@@ -3146,6 +3146,10 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Arrow keys", "Nudge one grid step; Shift+arrow, ten"),
             ("Double-click text", "Type into it in place"),
             (
+                "Double-click an array's copy",
+                "Pick copies of the array one by one (Esc: the whole array again)",
+            ),
+            (
                 "Enter or Space",
                 "With nothing in hand: the last command or tool again",
             ),

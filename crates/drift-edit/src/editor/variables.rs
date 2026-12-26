@@ -181,29 +181,94 @@ impl Editor {
         };
         if self.scrubbing.is_none() {
             self.doc.begin();
-            self.scrubbing = Some((id, var.expr.clone()));
+            self.scrubbing = Some(Scrub {
+                id,
+                curves: self.selection.clone(),
+                blocks: self.selected_instances.clone(),
+                arrays: self.selected_arrays(),
+                open: self.open_array(),
+            });
         }
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         let previous = var.expr.clone();
         let literal = scrub_text(self.doc.units(), var.kind, value);
+        let solved = self.scrub_afresh(None);
         let _ = self.doc.set_variable_expr(id, &literal);
         let ok = self.apply_parameters().is_ok() && {
             let report = self.solve_commit();
             !self.new_conflicts(&report) && !self.new_degeneracy(&degenerate_before)
         };
         if !ok {
+            self.scrub_afresh(solved);
             let _ = self.doc.set_variable_expr(id, &previous);
             let _ = self.apply_parameters();
             self.solve_commit();
         }
+        // (What follows moves with the slider, not when it is let go.)
+        self.follow_offsets();
+        self.follow_arrays();
+        self.pick_as_scrub_began();
         self.index.update(&self.doc);
         self.evaluation = params::evaluate(&self.doc);
         ok
     }
 
+    /// Put the drawing back as it was when the slider's drag began, for its next step, with
+    /// what was solved where `solved` has it (none: where the last step left it, which is
+    /// returned). So an array's copies and an offset's pieces that are gone at one value are
+    /// the same ones, with all that is on them, at the next that has them. Only where there
+    /// are any: else the steps go on from each other.
+    fn scrub_afresh(
+        &mut self,
+        solved: Option<Vec<(EntityId, EntityKind)>>,
+    ) -> Option<Vec<(EntityId, EntityKind)>> {
+        if !self.doc.has_arrays() && !self.doc.has_offsets() {
+            return None;
+        }
+        let solved = solved.unwrap_or_else(|| {
+            (self.doc.entities_touched_in_transaction().into_iter())
+                .filter(|id| !self.is_made(*id))
+                .filter_map(|id| Some((id, self.doc.get(id)?.kind)))
+                .collect()
+        });
+        self.doc.rollback();
+        self.doc.begin();
+        for (id, kind) in &solved {
+            match kind {
+                EntityKind::Point(at) => {
+                    let _ = self.doc.set_point(*id, *at);
+                }
+                EntityKind::Circle { radius, .. } => {
+                    let _ = self.doc.set_radius(*id, *radius);
+                }
+                _ => {}
+            }
+        }
+        Some(solved)
+    }
+
+    /// Pick what was picked when the slider's drag began, as far as it is there now, whole
+    /// arrays with the copies they have now.
+    fn pick_as_scrub_began(&mut self) {
+        let Some(s) = &self.scrubbing else { return };
+        if !self.doc.has_arrays() {
+            return;
+        }
+        let there = |c: &EntityId| self.doc.contains(*c);
+        let curves = s.curves.iter().copied().filter(there).collect();
+        let copy = |i: &drift_core::InstanceId| self.doc.instance(*i).is_some();
+        let blocks = s.blocks.iter().copied().filter(copy).collect();
+        let arrays = s.arrays.clone();
+        self.open_array = s.open;
+        (self.selection, self.selected_instances) = (curves, blocks);
+        for id in arrays {
+            self.pick_array(id);
+        }
+    }
+
     /// Finish a slider drag as one undo step.
     pub fn end_scrub(&mut self) {
-        if let Some((id, _)) = self.scrubbing.take() {
+        if let Some(Scrub { id, .. }) = self.scrubbing.take() {
             let name = self
                 .doc
                 .variable(id)

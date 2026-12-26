@@ -172,6 +172,17 @@ pub(crate) type BlockAreas = (
     std::rc::Rc<crate::blocks::ItemAreas>,
 );
 
+/// A variable's slider being dragged.
+struct Scrub {
+    id: VariableId,
+    /// What was picked when it began: copies that come and go with the slider stay picked.
+    curves: BTreeSet<EntityId>,
+    blocks: BTreeSet<drift_core::InstanceId>,
+    /// The arrays picked whole, and the open one.
+    arrays: BTreeSet<drift_core::ArrayId>,
+    open: Option<drift_core::ArrayId>,
+}
+
 #[derive(Default)]
 pub struct Editor {
     pub doc: Document,
@@ -289,7 +300,7 @@ pub struct Editor {
     /// isn't free, so not every frame).
     active_option: std::cell::Cell<Option<(u64, Option<VariantId>)>>,
     /// A variable being scrubbed with a slider: its expression before the scrub started.
-    scrubbing: Option<(VariableId, String)>,
+    scrubbing: Option<Scrub>,
     /// Closed regions of the solid curves, and what they were found from.
     pub(crate) regions: Option<(RegionsKey, Regions)>,
     /// The picked region as a move found it (see [`region`](Editor::region)).
@@ -347,6 +358,9 @@ pub struct Editor {
     pub pick_cycle: crate::pick_cycle::PickCycle,
     /// The group being edited (its members pick one by one).
     pub open_group: Option<drift_core::GroupId>,
+    /// The array open for its copies to be picked one by one (see
+    /// [`open_array`](Self::open_array)).
+    pub(crate) open_array: Option<drift_core::ArrayId>,
     /// Picked and hovered copies of blocks.
     pub selected_instances: BTreeSet<drift_core::InstanceId>,
     /// The array being set out on the canvas, while the Array tool is in hand (#874).
@@ -656,6 +670,8 @@ impl Editor {
             self.reach = None;
         }
         self.drop_stale_seg();
+        // (Once what is gone is picked no more.)
+        self.settle_open_array();
     }
 
     /// Whether `id` stays picked (as of the last [`sync`](Self::sync)).

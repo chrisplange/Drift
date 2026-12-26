@@ -501,9 +501,23 @@ each change is one step to undo. Picking the original shows them too.
 A picked array has handles: a ring at the first copy's base point (drag it for the spacing), a
 square at the last's (drag it for the length), or a cross at a circular array's center.
 
-To move the whole array, pick the original with the copies. Moving the original alone moves a
-row with it, but a circular array keeps its center. Copies can't be edited or related on their
-own: click **Detach** to make them ordinary geometry.
+To move, turn or scale the whole array, pick the original with the copies. Moving the original
+alone moves a row with it, but a circular array keeps its center. Copies can't be edited or
+related on their own: click **Detach** to make them all ordinary geometry.
+
+### One copy by itself
+
+Double-click a copy to open its array. A click then picks one copy (Shift adds another), and a
+box picks the copies it touches or holds. Esc picks the whole array again.
+
+- **Leave out**, or Delete, leaves the copy's place empty. It stays empty when the count or the
+  spacing changes. With the array picked, a plus marks each empty place: click it to put the
+  copy back, or click **Put back** in the **Inspector** for all of them.
+- **Detach copy** makes the copy ordinary geometry, to edit by itself. The others go on
+  following the original.
+
+To edit a block that is arrayed, double-click a copy of it twice: into the array, then into the
+block.
 
 Arrays of walls, and of anything with texts or notes picked with it, are plain copies that don't
 follow the original. So is an array of another array's copies. The status bar says so when you

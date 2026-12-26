@@ -1100,6 +1100,7 @@ impl Editor {
     /// Start editing a copy's block in place: the copy becomes geometry in an open group;
     /// what's drawn joins it. [`finish_block_edit`](Self::finish_block_edit) writes it back.
     pub fn edit_block(&mut self, instance: InstanceId) {
+        self.open_array = None;
         if self.block_edit.is_some() {
             self.finish_block_edit();
         }

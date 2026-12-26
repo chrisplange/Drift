@@ -190,6 +190,7 @@ With no key (use the Annotate menu or the command palette): **Level or spot**, *
 | Click near a line's middle | Pick its midpoint |
 | Arrow keys | Nudge one grid step; Shift+arrow, ten |
 | Double-click text | Type into it in place |
+| Double-click an array's copy | Pick copies of the array one by one (Esc: the whole array again) |
 | Enter or Space | With nothing in hand: the last command or tool again |
 | Esc | Cancel the operation (a copy just made with Shift+D or Paste is removed), finish editing a block or group, or clear the selection; with a dialog or window open, close it (and nothing else) |
 | Right-click | In a drawing tool, finish (as Enter does); while placing a block, end the placement; in Select, the canvas menu; in a move or rotate, cancel |

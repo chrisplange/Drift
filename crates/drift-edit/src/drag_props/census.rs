@@ -190,7 +190,7 @@ fn collapsed_arcs(built: &Built) -> usize {
 }
 
 /// Each arc's radius (centre to start), in the order of `built.curves`.
-fn radii(built: &Built) -> Vec<f64> {
+pub(super) fn radii(built: &Built) -> Vec<f64> {
     let doc = &built.ed.doc;
     built
         .curves

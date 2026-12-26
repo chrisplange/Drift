@@ -47,6 +47,8 @@ mod measure;
 #[cfg(test)]
 mod mirror_tests;
 mod offset_mirror;
+#[cfg(test)]
+mod once_click_tests;
 mod opening;
 #[cfg(test)]
 mod opening_tests;

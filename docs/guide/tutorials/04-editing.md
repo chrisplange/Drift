@@ -265,8 +265,10 @@ in the tool's bar moves only the side you click, stretching the shape. **P** swi
 through edges lying on each other. Ctrl+Z takes the last one back and keeps the edge you're
 lining up with. Esc lets go of it, and Esc again leaves the tool.
 
-With things already picked, and a line picked last, **Flush** and **Parallel** after **Once** on
-the quick bar do the same in one click: the last one stays.
+With things already picked, pick the line that stays last, switch the quick bar to **Once**, and
+click **Collinear** to put the others flush with it, or **Parallel**. (See
+[Keep or Once](02-constraints-and-dimensions.md#keep-or-once). Block copies take no relations:
+use Align for those.)
 
 ## Space things evenly with Distribute
 

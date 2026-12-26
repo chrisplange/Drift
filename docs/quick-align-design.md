@@ -173,6 +173,9 @@ Pick the things to move, then what should stay, last. The quick bar and the canv
 **Flush once** and **Parallel once** beside the permanent relations. One click, the last picked
 stays (as with relations), and nothing is kept.
 
+*Since then (#925):* these two folded into the **Keep / Once** switch, which does the same for
+every relation: Once with Collinear is Flush once, and Once with Parallel is Parallel once.
+
 ---
 
 ## 3. The padlock
@@ -233,7 +236,7 @@ can only be fixed inside the solver, that case is refused and raised separately.
 |---|---|---|---|
 | 1 | **The engine, with nothing on screen.** Flush and Parallel for everything in §2.3; staying on its side; staying square; the two checks | `flush_is_exact_for_each_kind`; `the_body_stays_on_its_side`; `a_turned_rectangle_stays_square`; `the_reference_never_moves`; `a_refusal_changes_nothing`; `nothing_ties_target_to_reference` | auto |
 | 2 | **The tool.** Reference, ghost, label, choices, Tab, Space, Esc, right-click, rail, menu and key | The test at the top, run on the canvas; `undo_keeps_the_reference`; `tab_stays_in_align`; `right_click_lets_go_then_leaves`; `starting_clears_the_pick` | auto |
-| 3 | **With things picked.** Flush once and Parallel once on the quick bar and canvas menu | `flush_once_keeps_the_last_picked_and_adds_nothing` | auto |
+| 3 | **With things picked.** Flush once and Parallel once on the quick bar and canvas menu (now Collinear and Parallel with the switch on Once, #925) | `once_on_the_bar_keeps_the_last_picked_and_adds_nothing` | auto |
 | 4 | **Middles, points and gaps** (§2.4) | `a_sofa_is_flush_and_centred_in_one_click`; `aiming_at_a_middle_still_gives_flush`; `a_typed_gap_is_left` | auto |
 | 5 | **The padlock** (§3) | `the_padlock_adds_the_relation_and_nothing_moves`; `no_padlock_on_a_block_copy` | auto |
 | 6 | **Moves and turns follow marked lines** (§4). Needs PR #712 | `a_move_runs_parallel_to_a_marked_line`; `a_turn_catches_parallel_and_square`; `marking_a_line_does_not_turn_anything` | auto |

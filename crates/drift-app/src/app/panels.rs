@@ -18,8 +18,7 @@ use crate::*;
 pub(crate) struct PickMemo {
     key: Option<PickKey>,
     relations: Option<Vec<&'static str>>,
-    /// Whether they can be lined up with the one picked last, and which that was.
-    aligns: Option<(Option<drift_core::EntityId>, bool)>,
+    once: Option<OnceOffered>,
     constraints: Option<Vec<drift_core::ConstraintId>>,
     summary: Option<String>,
     curve_layers: Option<CurveLayers>,
@@ -42,6 +41,25 @@ struct PickKey {
     midpoints: std::collections::BTreeSet<drift_core::EntityId>,
     /// The segment clicked of each wall picked by a click: relations are offered for it.
     segs: Vec<(drift_core::WallId, u16)>,
+    /// What was clicked of them, in order: what a relation made once goes by.
+    once: drift_edit::editor::OnceKey,
+}
+
+/// What can be made once with the picks (#925): the relations, by name, and the line under
+/// their heading.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OnceOffered {
+    pub labels: Vec<&'static str>,
+    pub hint: &'static str,
+}
+
+impl OnceOffered {
+    fn find(ed: &Editor) -> Self {
+        Self {
+            labels: ed.once_options(),
+            hint: ed.once_hint(),
+        }
+    }
 }
 
 /// The layer of the first picked curve (not a wall's), and whether the picked curves are on
@@ -49,17 +67,15 @@ struct PickKey {
 type CurveLayers = Option<(drift_core::LayerId, bool)>;
 
 impl PickMemo {
-    /// Whether what `ed` has picked can be lined up with the line picked last.
-    pub(crate) fn aligns(&mut self, ed: &Editor) -> bool {
-        let (last, memo) = (ed.active(), self.for_picks(ed));
-        match memo.aligns {
-            Some((of, aligns)) if of == last => aligns,
-            _ => {
-                let aligns = ed.picked_to_align().is_some();
-                memo.aligns = Some((last, aligns));
-                aligns
-            }
-        }
+    /// What can be made once with the picks.
+    pub(crate) fn once(&mut self, ed: &Editor) -> OnceOffered {
+        let once = self
+            .for_picks(ed)
+            .once
+            .get_or_insert_with(|| OnceOffered::find(ed))
+            .clone();
+        debug_assert_eq!(once, OnceOffered::find(ed), "what is offered once, kept");
+        once
     }
 
     /// Itself for `ed`'s picks and make-up: emptied if either changed. (Compared where they
@@ -71,6 +87,7 @@ impl PickMemo {
                 && k.selection == ed.selection
                 && k.midpoints == ed.selected_midpoints
                 && k.segs == ed.picked_segs()
+                && k.once == ed.once_key()
         });
         if !current {
             *self = Self {
@@ -81,6 +98,7 @@ impl PickMemo {
                     selection: ed.selection.clone(),
                     midpoints: ed.selected_midpoints.clone(),
                     segs: ed.picked_segs(),
+                    once: ed.once_key(),
                 }),
                 ..Default::default()
             };
@@ -1949,10 +1967,9 @@ impl DriftApp {
     /// Relations and dimensions that fit the selection, as chips.
     pub(crate) fn constraint_buttons(&mut self, ui: &mut egui::Ui) {
         // (By name: what one adds is found when it is clicked.)
+        let switch = self.relate_switch_shows();
         let relations: Vec<drift_edit::editor::ConstraintOption> = self
-            .drawing
-            .pick_memo
-            .relations(&self.drawing.editor)
+            .relations_offered()
             .into_iter()
             .map(|label| drift_edit::editor::ConstraintOption {
                 label,
@@ -1966,42 +1983,49 @@ impl DriftApp {
             ("Add relation", relations, false),
             ("Add dimension", dimensions, true),
         ] {
-            if options.is_empty() {
+            let switch = switch && !is_dimension;
+            if options.is_empty() && !switch {
                 continue;
             }
             theme::section(ui, heading);
+            if switch {
+                let picked =
+                    theme::segmented(ui, self.relate_once, &[(false, "Keep"), (true, "Once")]);
+                self.relate_once = picked.unwrap_or(self.relate_once);
+                ui.add_space(2.0);
+            }
             // Which of what is picked stays (#333).
-            let hint = (!is_dimension)
-                .then(|| self.drawing.editor.active_hint())
-                .flatten();
+            let d = &mut self.drawing;
+            let hint = if is_dimension {
+                None
+            } else if switch && self.relate_once {
+                Some(d.pick_memo.once(&d.editor).hint)
+            } else {
+                d.editor.active_hint()
+            };
             if let Some(hint) = hint {
                 theme::hint(ui, hint);
             }
             let mut chosen = None;
-            let ed = &self.drawing.editor;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for option in &options {
                     let mut response = theme::chip(ui, option.label);
-                    if !is_dimension && let Some(role) = ed.relation_role(option.label) {
-                        response = response.on_hover_text(role);
+                    if !is_dimension && let Some(tip) = self.relation_tip(option.label) {
+                        response = response.on_hover_text(tip);
                     }
                     if response.clicked() {
-                        // (A relation offered by name: what it adds is found now, and
-                        // nothing if it is no longer offered.)
-                        chosen = if is_dimension {
-                            Some(option.clone())
-                        } else {
-                            ed.relation_options()
-                                .into_iter()
-                                .find(|o| o.label == option.label)
-                        };
+                        chosen = Some(option);
                     }
                 }
             });
-            if let Some(option) = chosen
-                && let Some(id) = self.apply_constraint_option(&option, is_dimension, now)
-            {
+            let Some(option) = chosen else {
+                continue;
+            };
+            if !is_dimension {
+                let flip = ui.input(|i| i.modifiers.alt);
+                self.apply_relation(option.label, flip, now);
+            } else if let Some(id) = self.apply_constraint_option(option, true, now) {
                 // Let the user type the value straight away.
                 self.drawing.focus_dimension = Some(id);
             }
@@ -2926,6 +2950,7 @@ mod pick_memo_tests {
             picked_constraints(ed),
             "{step}: {what}"
         );
+        assert_eq!(memo.once(ed), OnceOffered::find(ed), "{step}: {what}");
         assert_eq!(memo.summary(ed), picked_summary(ed), "{step}: {what}");
         assert_eq!(
             memo.curve_layers(ed),
@@ -3110,7 +3135,16 @@ mod pick_memo_tests {
                     if rnd(4) == 0 {
                         picks.insert(circle);
                     }
-                    ed.selection = picks;
+                    // (Half the time the same picks, with others clicked last: what is offered
+                    // once goes by that.)
+                    if rnd(2) == 0 {
+                        ed.selection = picks;
+                    }
+                    for _ in 0..rnd(3) {
+                        let id = ed.selection.iter().nth(rnd(8)).copied();
+                        ed.set_active(id);
+                        check(&mut memo, &ed, step, "another clicked last");
+                    }
                     ed.selected_midpoints = if rnd(5) == 0 {
                         [lines[rnd(lines.len())]].into()
                     } else {

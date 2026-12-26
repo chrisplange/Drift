@@ -594,51 +594,6 @@ impl Editor {
         Ok(Aligned::Moved)
     }
 
-    /// What is picked, to line up: the line picked last, which stays, and an edge of each other
-    /// thing picked. Of a thing with several edges picked, the one nearest to lying along the
-    /// line already. None where the last pick is no plain line, or nothing else is picked.
-    pub fn picked_to_align(&self) -> Option<(Edge, Vec<Edge>)> {
-        // (More than anyone lines up at once: a pick of thousands isn't gone through.)
-        const MOST: usize = 500;
-        let last = self.active()?;
-        if self.selection.len() > MOST || self.build_at(last).is_some() {
-            return None;
-        }
-        let edge = |id: EntityId| match self.doc.shape(id)? {
-            Shape::Line { a, b } if a != b => Some(Edge {
-                a,
-                b,
-                of: Source::Entity(id),
-            }),
-            _ => None,
-        };
-        let reference = edge(last)?;
-        let u = reference.direction();
-        // How far from lying along the line: its turn first, then how far off it is.
-        let off = |e: &Edge| {
-            (
-                (e.direction().perp_dot(u).abs() * 1e6).round(),
-                u.perp_dot(e.middle() - reference.a).abs(),
-            )
-        };
-        let mut things: Vec<(Thing, Edge)> = Vec::new();
-        for id in self.selection.iter().copied().filter(|id| *id != last) {
-            let Some(e) = edge(id) else { continue };
-            if let Some((_, best)) = things.iter_mut().find(|(t, _)| t.holds(self, id)) {
-                let (a, b) = (off(&e), off(best));
-                if a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).is_lt() {
-                    *best = e;
-                }
-            } else if let Ok(thing) = self.thing_of(&e, false)
-                && !thing.holds(self, last)
-            {
-                things.push((thing, e));
-            }
-        }
-        let targets: Vec<Edge> = things.into_iter().map(|(_, e)| e).collect();
-        (!targets.is_empty()).then_some((reference, targets))
-    }
-
     /// Make `plan`'s move in the open transaction: along as a drag, then round as Rotate
     /// turns. False if the turn's solve failed.
     fn make_move(&mut self, plan: &Plan) -> bool {

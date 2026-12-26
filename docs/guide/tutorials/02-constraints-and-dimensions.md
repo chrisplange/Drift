@@ -139,6 +139,33 @@ Tangent works between a line, circle or arc and a circle or arc anywhere, and be
 line or arc and a partial ellipse or pen curve where the two meet at an end: it keeps one
 carrying on along the other there.
 
+## Keep or Once
+
+The relation buttons on the quick bar and in the Inspector have a switch before them:
+
+- **Keep** adds the relation, and it holds from then on. Drift starts with this.
+- **Once** moves what you picked into place and stores no relation. It stays on until you switch
+  back.
+
+Alt+click on a relation does the other one for that click. The right-click menu and the relations
+pie follow the switch too (in the pie, Alt does nothing). **Fix** is always kept.
+
+Once, the one you pick last stays where it is, and one undo takes the rest back:
+
+- A whole chain, picked by Tab and a click, moves as one shape and keeps its size. It goes by the
+  edge you clicked. A closed group or a wall does the same.
+- One curve moves alone, and what it joins stretches.
+- **Horizontal** and **Vertical** turn every line you picked, the last one too.
+- **Coincident** puts points in the same place, but doesn't join them.
+- **Equal** and **Coradial** change the size. In a shape, only the side you clicked changes.
+- **Symmetric**: the line stays, and so does the point you picked last. The other point goes to
+  its mirror image.
+- Walls take only Horizontal, Vertical, Parallel, Perpendicular and Collinear. To put things flush
+  with a wall's face, use [Align](04-editing.md#line-things-up-with-align).
+
+After a box pick nothing was picked last: Shift+click the one that should stay. If a relation, a
+Fix or a dimension holds something where it is, nothing moves and the status bar says why.
+
 ## Automatic relations
 
 With **Auto relations** on (its switch in the status bar, or Shift+Alt+R), Drift adds relations as you draw: horizontal and

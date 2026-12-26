@@ -667,42 +667,248 @@ fn the_bar_keeps_off_a_picked_curves_temporary_dimensions() {
     }
 }
 
-/// "Once" on the bar: the other pick goes flush with the line picked last, or parallel to it,
-/// and no relation is left. Not offered where no line was picked last.
+/// With its switch on Once, the bar puts the other pick on the line picked last, or parallel to
+/// it, and no relation is left. With no line picked last it says how to pick one.
 #[test]
-fn flush_once_keeps_the_last_picked_and_adds_nothing() {
+fn once_on_the_bar_keeps_the_last_picked_and_adds_nothing() {
     let Some(mut h) = harness() else { return };
     let [first, last] = two_lines(&mut h);
-    let ends =
-        |h: &Harness<'_, DriftApp>, id: EntityId| match h.state().drawing.editor.doc.shape(id) {
-            Some(drift_core::Shape::Line { a, b }) => [a, b],
-            _ => panic!(),
-        };
-    let was = [first, last].map(|id| ends(&h, id));
-    for (name, flush) in [("Once: Flush", true), ("Once: Parallel", false)] {
-        h.state_mut().drawing.editor.set_active(None);
-        h.run();
-        assert!(h.query_by_label(name).is_none(), "none picked last");
+    let was = [first, last].map(|id| line_ends(&h, id));
+    h.get_by_label("Relations: Once").click();
+    h.run();
+    h.get_by_label("Constrain: Parallel").click();
+    h.run();
+    assert_eq!(
+        status(&h),
+        "Parallel: Shift-click the one that should stay, then try again"
+    );
+    assert_eq!([first, last].map(|id| line_ends(&h, id)), was);
+    for name in ["Constrain: Collinear", "Constrain: Parallel"] {
         h.state_mut().drawing.editor.set_active(Some(last));
         h.run();
         let on = h.get_by_label(name).rect();
         assert!(bar(&h).expect("the bar").contains_rect(on));
-        if flush {
-            save_png("drift_quick_once.png", &mut h);
-        }
         h.get_by_label(name).click();
         h.run();
-        assert_eq!(ends(&h, last), was[1], "the last picked stays");
-        let ([a, b], [c, d]) = (ends(&h, first), ends(&h, last));
+        assert_eq!(line_ends(&h, last), was[1], "the last picked stays");
+        let ([a, b], [c, d]) = (line_ends(&h, first), line_ends(&h, last));
         let u = (d - c).normalize();
         assert!((b - a).normalize().perp_dot(u).abs() < 1e-9);
         let off = u.perp_dot(a - c).abs().max(u.perp_dot(b - c).abs());
-        assert_eq!(off < 1e-9, flush, "{off}");
+        assert_eq!(off < 1e-9, name.ends_with("Collinear"), "{off}");
         assert_eq!(constraints(&h), [], "no relation");
         assert_eq!(h.state().drawing.editor.selection.len(), 2, "still picked");
+        // Again: it is there.
+        h.get_by_label(name).click();
+        h.run();
+        assert!(status(&h).starts_with("Already "), "{}", status(&h));
         // One step back.
         h.state_mut().undo();
         h.run();
-        assert_eq!(ends(&h, first), was[0]);
+        assert_eq!(line_ends(&h, first), was[0]);
     }
+}
+
+fn line_ends(h: &Harness<'_, DriftApp>, id: EntityId) -> [DVec2; 2] {
+    match h.state().drawing.editor.doc.shape(id) {
+        Some(drift_core::Shape::Line { a, b }) => [a, b],
+        other => panic!("a line, not {other:?}"),
+    }
+}
+
+fn status(h: &Harness<'_, DriftApp>) -> String {
+    let status = h.state().status.as_ref();
+    status.map(|s| s.text.clone()).unwrap_or_default()
+}
+
+/// Whether the one called `name` is the picked one of its switch.
+fn is_on(h: &Harness<'_, DriftApp>, name: &str) -> bool {
+    use egui_kittest::kittest::NodeT as _;
+    let node = h.get_by_label(name);
+    node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+fn alt_click(h: &mut Harness<'_, DriftApp>, name: &str) {
+    let at = h.get_by_label(name).rect().center();
+    super::sheets_panel::click_with(h, at, EguiModifiers::ALT);
+}
+
+/// #925: Keep to start with, and then the bar and the Inspector show the one switch.
+#[test]
+fn the_switch_starts_on_keep_and_is_one_for_the_bar_and_the_inspector() {
+    let Some(mut h) = harness() else { return };
+    assert!(!h.state().relate_once);
+    two_lines(&mut h);
+    let on = |h: &Harness<'_, DriftApp>| {
+        ["Relations: Keep", "Keep", "Relations: Once", "Once"].map(|name| is_on(h, name))
+    };
+    assert_eq!(on(&h), [true, true, false, false]);
+    // In the bar, before the relations.
+    let at = bar(&h).expect("the bar");
+    let half = h.get_by_label("Relations: Once").rect();
+    assert!(at.contains_rect(half));
+    assert!(half.right() < h.get_by_label("Constrain: Horizontal").rect().left());
+    h.get_by_label("Relations: Once").click();
+    h.run();
+    assert_eq!(on(&h), [false, false, true, true]);
+    h.get_by_label("Keep").click();
+    h.run();
+    assert_eq!(on(&h), [true, true, false, false]);
+    h.get_by_label("Once").click();
+    h.run();
+    assert_eq!(on(&h), [false, false, true, true]);
+    assert!(h.state().relate_once);
+}
+
+/// Alt+click does what the switch doesn't say, on the bar and in the Inspector, and leaves the
+/// switch as it is.
+#[test]
+fn alt_click_does_the_other_one_both_ways() {
+    let Some(mut h) = harness() else { return };
+    let [first, last] = two_lines(&mut h);
+    let was = line_ends(&h, first);
+    for once in [false, true] {
+        for name in ["Constrain: Parallel", "Parallel"] {
+            for alt in [false, true] {
+                h.state_mut().relate_once = once;
+                h.state_mut().drawing.editor.set_active(Some(last));
+                h.run();
+                if alt {
+                    alt_click(&mut h, name);
+                } else {
+                    h.get_by_label(name).click();
+                }
+                h.run();
+                let [a, b] = line_ends(&h, first);
+                let [c, d] = line_ends(&h, last);
+                let what = format!("{name}, once {once}, Alt {alt}");
+                assert!((b - a).perp_dot(d - c).abs() < 1e-6, "{what}: it moved");
+                let kept = constraints(&h).len() == 1;
+                assert_eq!(kept, once == alt, "{what}");
+                assert_eq!(h.state().relate_once, once, "{what}");
+                h.state_mut().undo();
+                h.run();
+                assert_eq!(line_ends(&h, first), was, "{what}: one step");
+                assert_eq!(constraints(&h), []);
+            }
+        }
+    }
+}
+
+/// The bar's More menu reads Alt too. (Two shapes of a line and an arc in a box, neither's edge
+/// clicked: more can be made once than the bar has room for, and none of it kept.)
+#[test]
+fn alt_click_counts_under_more() {
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let mut picks = std::collections::BTreeSet::new();
+    for x in [-30.0, 20.0] {
+        let at = [(0.0, 0.0), (0.0, 10.0), (0.0, 5.0)]
+            .map(|(dx, y)| ed.doc.add_point(DVec2::new(x + dx, y)));
+        picks.insert(ed.doc.add_line(at[1], at[0]).unwrap());
+        picks.insert(ed.doc.add_arc(at[2], at[0], at[1]).unwrap());
+    }
+    ed.commit("Two shapes");
+    ed.selection = picks;
+    h.state_mut().relate_once = true;
+    h.run();
+    h.run();
+    for (alt, says) in [
+        (
+            false,
+            "Coradial: Shift-click the one that should stay, then try again",
+        ),
+        (true, "Coradial doesn't fit this selection"),
+    ] {
+        assert!(h.query_by_label("Constrain: Coradial").is_none());
+        h.get_by_label("More constraints").click();
+        h.run();
+        if alt {
+            alt_click(&mut h, "Constrain: Coradial");
+        } else {
+            h.get_by_label("Constrain: Coradial").click();
+        }
+        h.run();
+        assert_eq!(status(&h), says);
+    }
+}
+
+/// Fix is kept, whatever the switch says and with Alt too.
+#[test]
+fn fix_is_kept_with_once_on() {
+    let Some(mut h) = harness() else { return };
+    two_lines(&mut h);
+    h.state_mut().relate_once = true;
+    h.run();
+    for alt in [false, true] {
+        if alt {
+            alt_click(&mut h, "Constrain: Fix");
+        } else {
+            h.get_by_label("Constrain: Fix").click();
+        }
+        h.run();
+        let made = constraints(&h);
+        assert!(!made.is_empty(), "Alt {alt}");
+        assert!(made.iter().all(|c| matches!(c, Constraint::Fix { .. })));
+        h.state_mut().undo();
+        h.run();
+    }
+}
+
+/// On Keep the bar adds the relation, the last picked staying, as it always has.
+#[test]
+fn keep_adds_the_relation_as_before() {
+    let Some(mut h) = harness() else { return };
+    let [first, last] = two_lines(&mut h);
+    h.state_mut().drawing.editor.set_active(Some(last));
+    h.run();
+    let was = line_ends(&h, last);
+    h.get_by_label("Constrain: Parallel").click();
+    h.run();
+    let related = |c: &Constraint| match *c {
+        Constraint::Parallel { a, b } => [a, b] == [first, last] || [b, a] == [first, last],
+        _ => false,
+    };
+    let made = constraints(&h);
+    assert!(made.len() == 1 && related(&made[0]), "{made:?}");
+    assert_eq!(line_ends(&h, last), was);
+}
+
+/// The switch stays where Once has nothing to offer, or there would be no way back, and isn't
+/// there for a pick with no relation but Fix.
+#[test]
+fn the_switch_shows_while_either_way_has_a_relation() {
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    // A line going on into an arc, picked whole by the arc: one round thing, once.
+    let p = [v(-30.0, 0.0), v(0.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)].map(|p| ed.doc.add_point(p));
+    let line = ed.doc.add_line(p[0], p[1]).unwrap();
+    let arc = ed.doc.add_arc(p[3], p[1], p[2]).unwrap();
+    let lone = ed.doc.add_point(v(-20.0, 20.0));
+    ed.commit("A line and an arc");
+    ed.prefs.pick_chains = true;
+    ed.sync();
+    assert!(ed.pick_chain_at(arc));
+    assert_eq!(ed.selection, [line, arc].into());
+    assert!(ed.once_options().is_empty());
+    h.state_mut().relate_once = true;
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Constrain: Tangent").is_none());
+    assert!(h.query_by_label("Constrain: Fix").is_some());
+    for name in ["Relations: Keep", "Keep"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    h.get_by_label("Relations: Keep").click();
+    h.run();
+    assert!(h.query_by_label("Constrain: Tangent").is_some());
+    h.state_mut().drawing.editor.selection = [lone].into();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Constrain: Fix").is_some());
+    assert!(h.query_by_label("Relations: Keep").is_none());
+    assert!(h.query_by_label("Keep").is_none());
 }

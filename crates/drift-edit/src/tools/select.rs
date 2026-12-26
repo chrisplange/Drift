@@ -8,6 +8,7 @@ use super::*;
 use crate::array_copies::CopyPart;
 use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
+use crate::editor::clicked::On;
 use crate::picks::{BoxMode, toggle_each};
 use drift_geom::SelectArea;
 
@@ -1856,8 +1857,9 @@ impl SelectTool {
                 clear_for_entity_drag(ed);
                 ed.set_picked_seg(None);
             }
-            ed.selection.extend(set);
+            ed.selection.extend(&set);
             ed.add_picked_seg(whole);
+            note_pick(ed, id, whole, set);
             ed.set_active(active_pick(ed, id));
         }
         if self.start_own_drag(id, p, ed) {
@@ -2286,8 +2288,26 @@ fn clear_fills_and_region(ed: &mut Editor) {
 /// Pick the shape of `fill` alone among fills and curves: the fill and its `outline`.
 fn pick_shape(ed: &mut Editor, fill: drift_core::FillId, outline: Vec<EntityId>) {
     ed.selected_fills = [fill].into();
-    ed.selection = outline.into_iter().collect();
+    ed.selection = outline.iter().copied().collect();
+    ed.note_click(On::Inside, outline);
     ed.selected_region = None;
+}
+
+/// What picking `curves` picked: with the closed groups and the rest they are part of.
+fn picked_with(ed: &Editor, curves: impl IntoIterator<Item = EntityId>) -> BTreeSet<EntityId> {
+    let mut set = ed.pick_sets(curves);
+    set.retain(|id| ed.selection.contains(id));
+    set
+}
+
+/// What a click on `id` picked (`whole`: the wall it is of, which goes by the segment
+/// clicked), noted for a relation made once.
+fn note_pick(ed: &mut Editor, id: EntityId, whole: Option<BuildHit>, set: BTreeSet<EntityId>) {
+    let seg = match whole {
+        Some(BuildHit::Wall { wall, seg, .. }) => ed.seg_curve(wall, seg),
+        _ => None,
+    };
+    ed.note_click(On::Part(seg.unwrap_or(id)), set);
 }
 
 /// A click with no move under way.
@@ -2310,6 +2330,7 @@ fn click(ed: &mut Editor, p: &Pointer, mods: Modifiers) {
     let plain = is_plain(mods);
     if plain {
         ed.set_active(None);
+        ed.forget_clicks();
     }
     if click_chain(ed, mods) {
         return;
@@ -2335,17 +2356,20 @@ fn click_chain(ed: &mut Editor, mods: Modifiers) -> bool {
     let Some((_, set)) = ed.chain_preview.take() else {
         return false;
     };
-    if !ed.hovered.is_some_and(|h| set.contains(&h)) {
+    let Some(h) = ed.hovered.filter(|h| set.contains(h)) else {
         return false;
-    }
+    };
     if mods.command {
         ed.selection.retain(|id| !set.contains(id));
     } else {
         if !mods.shift {
             clear_for_chain_click(ed);
         }
-        ed.selection.extend(set);
+        ed.selection.extend(&set);
         ed.expand_groups();
+        // (No curve is active. The one clicked is still the one it goes by, once.)
+        let set = picked_with(ed, set);
+        ed.note_click(On::Part(h), set);
     }
     true
 }
@@ -2359,6 +2383,7 @@ fn double_click_input(ed: &mut Editor, p: &Pointer) {
     if let Some((k, spot)) = ed.pick_cycle.step_back() {
         let target = candidates_at(ed, &p.at(spot)).get(k).copied();
         ed.set_active(None);
+        ed.forget_clicks();
         ed.set_picked_seg(None);
         click_pick(ed, p, Modifiers::default(), target);
         first = target;
@@ -2571,9 +2596,12 @@ fn area_pick(
     let toggle = mode == BoxMode::Toggle;
     // A box picks no active element (none was picked last).
     ed.set_active(None);
+    ed.settle_clicks();
     if mode == BoxMode::Replace {
         clear_for_box(ed);
+        ed.forget_clicks();
     }
+    let was = ed.selection.clone();
     let mut any = !found.is_empty();
     // (Inside a group or block open for editing, only what's in it: no copies
     // or texts, its own fills.)
@@ -2604,6 +2632,7 @@ fn area_pick(
         ed.expand_groups();
         ed.selected_fills.extend(fills);
     }
+    ed.note_several(&was);
     if filter.texts() && !scoped {
         let texts = ed.texts_in_area(area, crossing);
         any |= !texts.is_empty();
@@ -2816,6 +2845,9 @@ fn click_pick(ed: &mut Editor, p: &Pointer, mods: Modifiers, target: Option<Pick
         if click_one(&mut ed.selected_midpoints, line, mods) {
             ed.selection.clear();
         }
+        if ed.selected_midpoints.contains(&line) {
+            ed.note_click(On::Midpoint(line), [line]);
+        }
         return;
     }
     if plain {
@@ -2934,8 +2966,11 @@ fn click_wall(ed: &mut Editor, hit: BuildHit, mods: Modifiers) {
     // The segment clicked is the active one, unless it was added with a whole wall.
     let curve = ed.seg_curve(wall, seg);
     if is_plain(mods) {
-        ed.selection = set;
+        ed.selection = set.clone();
         ed.set_picked_seg(Some(hit));
+        if let Some(c) = curve {
+            ed.note_click(On::Part(c), set);
+        }
         ed.set_active(curve);
     } else {
         // (Another segment of a wall that was active: that one is now.)
@@ -2943,8 +2978,11 @@ fn click_wall(ed: &mut Editor, hit: BuildHit, mods: Modifiers) {
             .active()
             .is_some_and(|a| ed.wall_curves(wall).contains(&a));
         let alone = set.len() == 1;
-        ed.selection.extend(set);
+        ed.selection.extend(&set);
         ed.add_picked_seg(Some(hit));
+        if let Some(c) = curve {
+            ed.note_click(On::Part(c), set);
+        }
         ed.set_active(curve.filter(|_| alone || active_here));
     }
 }
@@ -2961,11 +2999,14 @@ fn click_grouped_shape(ed: &mut Editor, f: drift_core::FillId, mods: Modifiers) 
     let set = ed.pick_set(first);
     if mods.command && ed.selection.contains(&first) {
         ed.selection.retain(|e| !set.contains(e));
-    } else if mods.shift || mods.command {
-        ed.selection.extend(set);
     } else {
-        ed.selection = set;
-        clear_fills_and_region(ed);
+        if mods.shift || mods.command {
+            ed.selection.extend(&set);
+        } else {
+            ed.selection = set.clone();
+            clear_fills_and_region(ed);
+        }
+        ed.note_click(On::Inside, set);
     }
     ed.sync_group_fills();
     true
@@ -2987,11 +3028,13 @@ fn click_fill(ed: &mut Editor, f: drift_core::FillId, mods: Modifiers) {
             }
         } else {
             ed.selected_fills.insert(f);
-            ed.selection.extend(outline);
+            ed.selection.extend(&outline);
+            ed.note_click(On::Inside, outline);
         }
     } else if mods.shift {
         ed.selected_fills.insert(f);
-        ed.selection.extend(outline);
+        ed.selection.extend(&outline);
+        ed.note_click(On::Inside, outline);
     } else {
         pick_shape(ed, f, outline);
     }
@@ -3022,10 +3065,11 @@ fn click_entity(ed: &mut Editor, id: EntityId, whole: Option<BuildHit>, mods: Mo
         // curve clicked.)
         let alone = chain.is_some() || (set.len() == 1 && set.contains(&id));
         if is_plain(mods) {
-            ed.selection = set;
+            ed.selection = set.clone();
         } else {
-            ed.selection.extend(set);
+            ed.selection.extend(&set);
         }
+        note_pick(ed, id, whole, set);
         ed.set_active(alone.then_some(id));
     }
 }
@@ -3043,8 +3087,14 @@ fn click_area(ed: &mut Editor, mods: Modifiers) {
     if is_plain(mods) {
         ed.selection.clear();
     }
-    ed.selection.extend(curves);
+    ed.selection.extend(&curves);
     ed.expand_groups();
+    let set = picked_with(ed, curves);
+    // (An area may be between lines that aren't joined: those are several things.)
+    let one = set.first().is_some_and(|first| {
+        ed.whole_chain(*first).is_some_and(|c| *c == set) || ed.pick_set(*first) == set
+    });
+    ed.note_click(if one { On::Inside } else { On::Several }, set);
 }
 
 /// A double-click on a wall: the whole wall, every segment; or, in a closed group, into the
@@ -3063,8 +3113,9 @@ fn double_click_wall(ed: &mut Editor, hit: BuildHit) {
     // (A wall of one segment was picked whole by the first click.)
     if curves.len() > 1 {
         ed.set_picked_seg(None);
-        ed.selection = curves;
+        ed.selection = curves.clone();
         ed.set_active(None);
+        ed.note_click(On::Inside, curves);
     }
 }
 
@@ -3099,6 +3150,7 @@ fn pick_one_of(ed: &mut Editor, id: EntityId, p: &Pointer) {
         ed.selection.insert(id);
         ed.selected_midpoints.remove(&id);
         drop_fills_of(ed, &chain);
+        ed.note_click(On::Part(id), [id]);
         ed.set_active(Some(id));
     } else {
         pick_curve_alone(ed, id);
@@ -3156,6 +3208,7 @@ fn double_click(ed: &mut Editor, p: &Pointer, first: Option<Pick>) {
             {
                 ed.open_group = Some(g);
                 ed.selection = [id].into();
+                ed.note_click(On::Part(id), [id]);
             } else if match first {
                 None => true,
                 // (The fill of the shape the curve is a side of.)

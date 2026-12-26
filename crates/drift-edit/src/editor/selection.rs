@@ -523,6 +523,7 @@ impl Editor {
             return 0;
         }
         self.seg_pick.clear();
+        self.forget_clicks();
         // Within an open group, stay inside it.
         if let Some(g) = self.open_group.and_then(|g| self.doc.group(g)) {
             chain.retain(|id| g.members.contains(id));
@@ -940,6 +941,12 @@ impl Editor {
     /// Make `id` the active element (see [`active`](Self::active)); None clears it.
     pub fn set_active(&mut self, id: Option<EntityId>) {
         self.active = id;
+        // (Not again where the click that made it so is known, with what it picked.)
+        if let Some(id) = id
+            && !self.clicked_last(id)
+        {
+            self.note_click(clicked::On::Part(id), [id]);
+        }
     }
 
     /// Select everything the filter lets through: every curve and standalone point, and (with
@@ -951,6 +958,7 @@ impl Editor {
         let filter = self.prefs.pick_filter;
         // (Walls picked this way stay whole: no segment was clicked.)
         self.seg_pick.clear();
+        self.forget_clicks();
         let shown = |doc: &drift_core::Document, layer: drift_core::LayerId| {
             doc.layer(layer).is_some_and(|l| l.visible && !l.locked)
         };

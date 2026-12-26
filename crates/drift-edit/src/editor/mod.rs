@@ -27,6 +27,7 @@ use drag::DragSession;
 mod active_tests;
 mod caches;
 mod chains;
+pub(crate) mod clicked;
 #[cfg(test)]
 mod constant_tests;
 mod constraints;
@@ -78,6 +79,7 @@ mod tests;
 mod typed_size_tests;
 mod variables;
 
+pub use clicked::OnceKey;
 use drift_core::blocks::exact_rotor;
 pub use drift_core::blocks::is_quarter_turn;
 pub use edit_prefs::EditPrefs;
@@ -261,6 +263,9 @@ pub struct Editor {
     /// The active element: the one picked last, by a click, which a relation added between
     /// picked elements keeps (#333). Editor state, not saved; see [`active`](Self::active).
     active: Option<EntityId>,
+    /// What was clicked of what is picked, in order: what a relation made once goes by
+    /// (#925). Editor state, not saved.
+    clicks: clicked::Clicks,
     /// The segment clicked of each wall picked by a click, last clicked last (see
     /// [`picked_seg`](Self::picked_seg) and [`picked_segs`](Self::picked_segs)).
     pub(crate) seg_pick: Vec<crate::build::SegPick>,
@@ -683,6 +688,10 @@ impl Editor {
             self.reach = None;
         }
         self.drop_stale_seg();
+        // (With the same big pick as before, they are as they were.)
+        if !kept {
+            self.settle_clicks();
+        }
         // (Once what is gone is picked no more.)
         self.settle_open_array();
     }

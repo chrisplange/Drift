@@ -37,7 +37,7 @@ pub enum GoBy {
 }
 
 /// More picks than this aren't gone through: each is moved and checked on its own.
-const MOST: usize = 200;
+pub(crate) const MOST: usize = 200;
 
 /// Sizes solved for at once, times what is in the drawing: each solve goes through all of it
 /// (10,000 lines, 60 ms), and this many take a second or two.

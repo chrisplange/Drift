@@ -226,6 +226,7 @@ impl Editor {
         };
         self.set_picked_seg(None);
         self.selection = (*chain).clone();
+        self.note_click(clicked::On::Part(id), chain.iter().copied());
         self.set_active(Some(id));
         self.sync_group_fills();
         true

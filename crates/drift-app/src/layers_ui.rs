@@ -860,7 +860,7 @@ impl DriftApp {
         let room = ui.available_height();
         let area = egui::ScrollArea::vertical()
             .id_salt("layers_scroll")
-            .max_height((room - foot).max(crate::theme::LIST_ROW * 3.0))
+            .max_height((room - foot).max(crate::theme::LIST_ROW * 4.0))
             .auto_shrink([false, false]);
         let output = crate::theme::pane_scroll_viewport(ui, area, |ui, viewport| {
             // Each row's top, from the heights the rows had when last drawn.
@@ -922,8 +922,9 @@ impl DriftApp {
             self.drag_layer(ui, &rows, room);
         });
         self.panel_scrolled(ui, crate::dock::Panel::Layers, &output);
-        // Many underlays scroll among themselves, in under half the pane.
-        let most = (room * 0.45).max(96.0);
+        // They take what they hold (a picked one shows its settings), leaving the layers a
+        // few rows; past that they scroll among themselves.
+        let most = (room - crate::theme::LIST_ROW * 4.0).max(96.0);
         let area = egui::ScrollArea::vertical()
             .id_salt("underlays_scroll")
             .max_height(most)

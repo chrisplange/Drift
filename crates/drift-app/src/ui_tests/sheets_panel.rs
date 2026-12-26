@@ -89,18 +89,15 @@ fn views_nest_under_their_sheet_and_the_panel_has_no_output_section() {
             "{gone} isn't in the panel"
         );
     }
-    // Add view sits in the Views section, below the views listed there.
+    // Add view stays put over the lists, beside New sheet, however long they are.
     // (The tool column has an Add view too: this one is in the panel, on the right.)
     let add = h
         .get_all_by_label("Add view")
         .map(|n| n.rect())
         .max_by(|a, b| a.left().total_cmp(&b.left()))
         .unwrap();
-    let listed = h.get_all_by_label(&title).last().unwrap().rect();
-    assert!(
-        add.top() >= listed.bottom(),
-        "Add view is under the Views list"
-    );
+    let listed = h.get_all_by_label(&title).next().unwrap().rect();
+    assert!(add.bottom() <= listed.top(), "Add view is over the lists");
 
     // The chevron (at the left of the sheet's row, just above its first view) closes the
     // sheet's views.

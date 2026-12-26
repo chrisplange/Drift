@@ -32,7 +32,7 @@ def profile_objects(objects=None):
     """The profile curves among ``objects`` (all of the file's, by default)."""
     if objects is None:
         objects = bpy.data.objects
-    return [o for o in objects if is_profile(o)]
+    return [o for o in source.local(objects) if is_profile(o)]
 
 
 def fill(curve, splines):
@@ -92,10 +92,10 @@ def show(obj, profile, scale, always=False):
         return False
     orientation = orientation_of(obj)
     shape = source.digest(loops, orientation, scale)
-    if always or obj.get(SHAPE) != shape:
+    if always or obj.data.get(SHAPE) != shape:
         lay(obj.data, orientation)
         fill(obj.data, convert.loop_splines(loops, orientation, scale))
-        obj[SHAPE] = shape
+        obj.data[SHAPE] = shape
     return True
 
 
@@ -130,7 +130,6 @@ def reload(objects, scene, always=False):
         if not source.edited(obj):
             by_file.setdefault(path_of(obj), []).append(obj)
     updated, missing, errors = [], [], []
-    scale = unit_scale(scene)
     for path, objs in sorted(by_file.items()):
         stamp = mtime(path)
         try:
@@ -149,7 +148,8 @@ def reload(objects, scene, always=False):
         for obj in objs:
             obj[MTIME] = stamp
             profile = convert.find(data, obj[PROFILE_ID])
-            before = obj.get(SHAPE)
+            before = obj.data.get(SHAPE)
+            scale = unit_scale(source.scene_of(obj, scene))
             if profile is None or not show(obj, profile, scale, always):
                 obj[MISSING] = True
                 missing.append(obj)
@@ -160,16 +160,28 @@ def reload(objects, scene, always=False):
                 if obj.name == obj.get(NAME):
                     obj.name = profile["name"]
                 obj[NAME] = profile["name"]
-            if always or renamed or obj[SHAPE] != before or obj.get(MISSING):
+            if always or renamed or obj.data[SHAPE] != before or obj.get(MISSING):
                 updated.append(obj)
             obj[MISSING] = False
     return updated, missing, errors
 
 
+_undone = False
+
+
+def after_undo():
+    """Blender undid or redid something: what follows Drift may be as it was before."""
+    global _undone
+    _undone = True
+
+
 def changed(objects=None):
     """The profile objects whose file has changed since they were loaded (but for any open for
-    editing, which wait)."""
-    return [o for o in source.changed(profile_objects(objects)) if not source.edited(o)]
+    editing, which wait). After an undo, all of them are looked over."""
+    global _undone
+    found = profile_objects(objects)
+    stale, _undone = found if _undone else source.changed(found), False
+    return [o for o in stale if not source.edited(o)]
 
 
 def reshape(obj, scene, **properties):
@@ -189,7 +201,7 @@ def reshape(obj, scene, **properties):
         obj.data = obj.data.copy()
     for key, value in properties.items():
         obj[key] = value
-    show(obj, profile, unit_scale(scene), always=True)
+    show(obj, profile, unit_scale(source.scene_of(obj, scene)), always=True)
 
 
 def sweep(context, profile, paths):

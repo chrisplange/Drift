@@ -59,15 +59,29 @@ Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
 - **Kept:** names, materials, modifiers, heights and sills you set, and anything you add.
 - **Copies** you move up or down stay at that height. One you move sideways stays there until it moves
   in Drift.
+- **What you duplicate in Blender is yours.** It stays where you put it and doesn't follow Drift. A
+  duplicated block copy still shows its block, model and all. To add one that follows, add it in Drift.
+- **What you delete in Blender stays deleted.** **Reload All** brings it back.
+- **What you convert** (lines to a curve, say) is yours from then on. **Reload All** makes the lines
+  again beside it.
 - **Deleted in Drift:** hidden in Blender, so an undo in Drift brings it back as it was. **Delete … Gone
   from Drift** in the Drift tab clears these out.
 - **Joining or parting walls** changes which walls are one object. Each object goes on with the run
   that has most of its walls.
 - **Editing by hand** the shape of walls or lines lasts until that shape next changes in Drift. Use a
   modifier for what should last.
+- **Ctrl+Z in Blender** may first take back what Drift last added. That stays undone until Drift next
+  changes the drawing, or until **Reload All**.
+
+A plan waits while any part of it is open in Edit Mode, and while something is being moved or a render
+runs. **Reload All**, and importing the file again, put everything back to what Drift has: copies you
+moved sideways, shapes you edited and parts you deleted.
 
 ## Good to know
 
+- Auto-reload is set for each scene, and a plan goes by the scene it is in: its **Auto-reload** and its
+  unit scale.
+- If you delete the **Plan** empty, import the file again: it takes up the parts that are left.
 - Curved walls are cut into straight pieces of 7.5° or less.
 - Wall faces have no UVs. Materials with generated or object coordinates work.
 - One material covers a wall object. A second one given to some faces is lost when the walls change.

@@ -12,13 +12,22 @@ one for each of Drift's layers. In those, moving with the root:
 
 Everything goes by Drift's ids, so an update changes what is there in place and only what has
 changed. Names, materials, modifiers and what is added in Blender stay. What is deleted in Drift
-is hidden, not deleted, so undoing that in Drift brings it back as it was.
+is hidden, not deleted, so undoing that in Drift brings it back as it was. What is deleted here
+stays deleted until Reload All, and what is duplicated here is the user's own: it doesn't follow.
+
+**Blender's undo.** Updates come from a timer, outside any undo step. Changing what is there is
+fine: after an undo it is looked over and put right. Making something isn't: undoing past it with no
+step of its own crashes Blender (collections it takes to be unchanged point at objects that have
+gone). So whoever calls :func:`reload` from a timer pushes a step when :data:`made` has gone up,
+and an update the user undoes isn't made again until its file changes (or it would be there after
+every Ctrl+Z).
 """
 
 import contextlib
 import json
 import math
 import os
+import traceback
 import uuid
 
 import bpy
@@ -30,10 +39,12 @@ from .source import MISSING, MTIME, SHAPE, SOURCE
 # Custom properties. Which plan it belongs to, on everything of a plan's.
 PLAN = "drift_plan"
 # What it is there, on each object and collection: "root", "lines l0", "copy i4",
-# "walls", "layer l0", "blocks", "symbol b2/3".
+# "walls", "home", "layer l0", "blocks", "symbol b2/3" (a type), "symbol b2/own i4" (the values
+# of that copy's own, by the copy: Drift numbers them anew at each change).
 PART = "drift_part"
-# The name Drift gave it.
+# The name it was given here, and the one Drift has for it.
 NAME = "drift_name"
+WANTED = "drift_wanted"
 # A copy: where Drift had it, and the symbol it shows.
 PLACE = "drift_place"
 SYMBOL = "drift_symbol"
@@ -47,6 +58,29 @@ VISIBLE = "drift_visible"
 LAYER = "drift_layer"
 # The scene's unit scale the plan was last loaded at.
 SCALE = "drift_unit_scale"
+# The root: what the file had when last loaded (what isn't here any more was deleted here), and
+# the sills windows were given, by opening, through whatever becomes of their walls.
+KNOWN = "drift_known"
+SILLS = "drift_sills"
+# The home collection: the file, to find the plan by if its root is deleted.
+HOME = "drift_home"
+# How an object was hidden before it was hidden for being gone.
+HIDDEN = "drift_hidden"
+
+OURS = (
+    PLAN, PART, NAME, WANTED, PLACE, SYMBOL, BASE, WALLS, RECORD, VISIBLE, LAYER, SCALE, KNOWN, SILLS,
+    HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE,
+)
+
+#: How many objects, meshes and collections updates have made.
+made = 0
+
+# What each plan was last brought up to date with (its file's modification time), in this session
+# and out of undo's reach; the same for one that couldn't have everything made yet; and the plans
+# to look over because of an undo, or walls that were open for editing.
+_applied = {}
+_partial = {}
+_again = set()
 
 #: Usual sizes, in metres, for a plan's walls until they are set.
 WALL_HEIGHT = 2.4
@@ -67,8 +101,20 @@ def quietly():
         _quiet = was
 
 
+def after_undo():
+    """Blender undid or redid something: every plan is to be looked over."""
+    _again.update(r[PLAN] for r in roots())
+
+
+def forget():
+    """Another .blend was opened."""
+    _applied.clear()
+    _partial.clear()
+    _again.clear()
+
+
 def is_root(obj):
-    return obj is not None and SOURCE in obj and obj.get(PART) == "root"
+    return obj is not None and obj.library is None and SOURCE in obj and obj.get(PART) == "root"
 
 
 def roots(objects=None):
@@ -76,7 +122,7 @@ def roots(objects=None):
     if objects is None:
         return [o for o in bpy.data.objects if is_root(o)]
     plans = {o.get(PLAN) for o in objects if PLAN in o}
-    return [o for o in bpy.data.objects if is_root(o) and o[PLAN] in plans]
+    return [r for r in roots() if r[PLAN] in plans]
 
 
 def root_of(obj):
@@ -95,27 +141,46 @@ def is_copy(obj):
 
 
 def of_plan(ids, plan):
-    """The objects or collections of a plan, by what they are. (One duplicated in Blender is
-    there twice, and both follow.)"""
+    """The objects or collections of a plan, by what they are. All its walls are "walls"."""
     out = {}
-    for x in ids:
+    for x in source.local(ids):
         if x.get(PLAN) == plan and PART in x:
             out.setdefault(x[PART], []).append(x)
     return out
 
 
-def tag(x, plan, part, name):
-    x[PLAN], x[PART], x[NAME] = plan, part, name
+def disown(x):
+    """Leave an object or collection to the user: it doesn't follow any more."""
+    for key in OURS:
+        if key in x:
+            del x[key]
+
+
+def disown_duplicates():
+    """What was duplicated in Blender has everything its original says of itself. Only the
+    first made goes on following; the others are the user's."""
+    for ids in (bpy.data.objects, bpy.data.collections):
+        first = {}
+        # (One that is showing before one hidden for being gone.)
+        for x in sorted(source.local(ids), key=lambda x: (bool(x.get(MISSING)), x.session_uid)):
+            if PLAN not in x or PART not in x:
+                continue
+            key = (x[PLAN], x[PART], x.get(WALLS))
+            if first.setdefault(key, x) != x:
+                disown(x)
+
+
+def tag(x, plan, part):
+    x[PLAN], x[PART], x[NAME] = plan, part, x.name
 
 
 def rename(x, name):
     """Follow a name from Drift, unless it was renamed here."""
-    if x.get(NAME) != name:
-        # (Blender numbers names that are taken: Bed.001.)
-        head, _, tail = x.name.rpartition(".")
-        if x.name == x.get(NAME) or (tail.isdigit() and head == x.get(NAME)):
-            x.name = name
-        x[NAME] = name
+    if x.get(NAME) == x.name and WANTED in x and x[WANTED] != name:
+        x.name = name
+        # (Which Blender may number or cut short.)
+        x[NAME] = x.name
+    x[WANTED] = name
 
 
 def stem(path):
@@ -126,117 +191,228 @@ def stem(path):
 
 def import_plan(context, path):
     """Bring in the drawing whose link file is at ``path``. If its plan is here already, that
-    is brought up to date. Returns its root. Raises OSError or ``ProfileError``."""
-    path = os.path.abspath(path)
-    data = convert.read_link(path)
+    is brought up to date, with what was deleted here. Returns its root. Raises OSError or
+    ``ProfileError``."""
+    path = os.path.normpath(os.path.abspath(path))
     stamp = source.mtime(path)
-    root = next((r for r in roots() if source.path_of(r) == os.path.normpath(path)), None)
+    data = convert.read_link(path)
+    disown_duplicates()
+    root = next((r for r in roots() if source.path_of(r) == path), None)
     if root is None:
-        name = stem(path)
-        plan = uuid.uuid4().hex
-        home = bpy.data.collections.new(name)
-        tag(home, plan, "home", name)
-        context.scene.collection.children.link(home)
-        root = bpy.data.objects.new(name, None)
-        root.empty_display_type = "PLAIN_AXES"
-        tag(root, plan, "root", name)
-        source.set_path(root, path)
-        scale = source.unit_scale(context.scene)
-        with quietly():
-            root.drift_plan_settings.wall_height = WALL_HEIGHT / scale
-            root.drift_plan_settings.sill_height = SILL_HEIGHT / scale
-        home.objects.link(root)
+        root = new_root(context.scene, path)
+    if busy(root):
+        raise convert.ProfileError("{} is open for editing: leave that first".format(root.name))
     update(root, data, context.scene, always=True)
-    root[MTIME] = stamp
-    root[MISSING] = False
+    applied(root, stamp)
     return root
 
 
-def reload(found, scene, always=False):
-    """Bring plans (their roots) up to date with their files. Returns ``(updated, missing,
+def new_root(scene, path):
+    """A root for the drawing at ``path``: for a plan that is new, or whose root was deleted."""
+    name = stem(path)
+    planned = {r[PLAN] for r in roots()}
+    home = next(
+        (
+            c
+            for c in source.local(bpy.data.collections)
+            if c.get(HOME) == path and c.get(PLAN) not in planned
+        ),
+        None,
+    )
+    if home is None:
+        home = bpy.data.collections.new(name)
+        tag(home, uuid.uuid4().hex, "home")
+        scene.collection.children.link(home)
+    plan = home[PLAN]
+    root = bpy.data.objects.new(name, None)
+    root.empty_display_type = "PLAIN_AXES"
+    tag(root, plan, "root")
+    source.set_path(root, path)
+    home.objects.link(root)
+    scale = source.unit_scale(source.scene_of(root, scene))
+    root[SCALE] = scale
+    with quietly():
+        root.drift_plan_settings.wall_height = WALL_HEIGHT / scale
+        root.drift_plan_settings.sill_height = SILL_HEIGHT / scale
+    for part, objects in of_plan(bpy.data.objects, plan).items():
+        for obj in objects:
+            if part != "root" and not part.startswith("drawn ") and obj.parent is None:
+                obj.parent = root
+    return root
+
+
+def busy(root):
+    """Whether any of a plan is open for editing."""
+    return any(o.get(PLAN) == root[PLAN] and source.edited(o) for o in bpy.data.objects)
+
+
+def applied(root, stamp):
+    root[MTIME] = stamp
+    root[MISSING] = False
+    _applied[root[PLAN]] = stamp
+    _partial.pop(root[PLAN], None)
+
+
+def reload(found, scene, always=False, make=True):
+    """Bring plans (their roots) up to date with their files. Without ``make``, only what is
+    there is changed: the rest is made at the next chance. Returns ``(updated, missing,
     errors)``, as ``curves.reload`` does."""
     updated, missing, errors = [], [], []
+    if found:
+        disown_duplicates()
     for root in found:
+        plan, name = root[PLAN], root.name
+        if busy(root):
+            errors.append("{} is open for editing: leave that first".format(name))
+            continue
+        _again.discard(plan)
         path = source.path_of(root)
         stamp = source.mtime(path)
+        # Loaded already, and undone here (or only to be looked over).
+        undone = not always and _applied.get(plan) == stamp
         try:
             data = convert.read_link(path)
         except FileNotFoundError:
             # The link was stopped in Drift: what is here stays as it is.
+            raise_all(root)
+            applied(root, stamp)
             root[MISSING] = True
-            root[MTIME] = stamp
             missing.append(root)
             continue
         except (OSError, convert.ProfileError) as e:
             source.failed(path, [root], stamp, e)
+            if not isinstance(e, OSError):
+                _applied[plan] = stamp
             errors.append("{}: {}".format(os.path.basename(path), e))
             continue
-        update(root, data, scene, always)
-        root[MTIME] = stamp
-        root[MISSING] = False
-        updated.append(root)
+        try:
+            left = update(root, data, scene, always, make and not undone)
+        except Exception as e:
+            # A fault in the add-on: said once, and everything else goes on following.
+            traceback.print_exc()
+            applied(root, stamp)
+            errors.append("{} could not be updated: {}".format(name, e))
+            continue
+        if undone:
+            if left:
+                errors.append("{} was undone here: Reload All brings it back".format(name))
+        elif left:
+            _partial[plan] = stamp
+        else:
+            applied(root, stamp)
+            updated.append(root)
     return updated, missing, errors
 
 
-def changed():
-    """The roots of the plans whose files have changed since they were loaded (but for any
-    with a part open for editing, which wait)."""
-    out = source.changed(roots())
-    if out:
-        busy = {o.get(PLAN) for o in bpy.data.objects if PLAN in o and source.edited(o)}
-        out = [r for r in out if r[PLAN] not in busy]
-    return out
+def changed(scene, make=True):
+    """The roots of the plans to be brought up to date: their files have changed, or something
+    here has been undone. (Not those with a part open for editing, which wait.)"""
+    found = source.followed(roots(), scene)
+    out = [r for r in found if r[PLAN] in _again]
+    for root in source.changed([r for r in found if r not in out]):
+        stamp = source.mtime(source.path_of(root))
+        if _applied.get(root[PLAN]) != stamp and (make or _partial.get(root[PLAN]) != stamp):
+            out.append(root)
+    return [r for r in out if not busy(r)]
 
 
 class Update:
     """One plan being brought up to date."""
 
-    def __init__(self, root, data, scene, always):
-        self.root, self.data, self.scene, self.always = root, data, scene, always
+    def __init__(self, root, data, scene, always, make):
+        self.root, self.data, self.always, self.make = root, data, always, make
+        self.scene = source.scene_of(root, scene)
         self.plan = root[PLAN]
-        self.scale = source.unit_scale(scene)
+        self.scale = source.unit_scale(self.scene)
         self.objects = of_plan(bpy.data.objects, self.plan)
         self.collections = of_plan(bpy.data.collections, self.plan)
         self.layers = {}
         self.seen = set()
+        # What the file has, what it had when last loaded, and how much wasn't made.
+        self.parts = set()
+        try:
+            self.known = set(json.loads(root.get(KNOWN, "[]")))
+        except (TypeError, ValueError):
+            self.known = set()
+        self.left = 0
 
     def run(self):
-        home = self.home()
+        self.rescale()
+        self.home = self.home_collection()
+        if self.home is None:
+            return
         for layer in self.data["layers"]:
-            self.layer(home, layer)
+            self.layer(layer)
         for c in self.data["curves"]:
             self.lines(c)
-        symbols = self.symbols(home)
-        names = {
-            "{}/{}".format(b["id"], s["id"]): symbol_name(b, s)
-            for b in self.data["blocks"]
-            for s in b["sets"]
-        }
+        self.symbols()
         for c in self.data["copies"]:
-            self.copy(c, symbols, names)
+            self.copy(c)
         self.walls()
         self.hide_the_rest()
+        if self.make:
+            known = json.dumps(sorted(self.parts))
+            if self.root.get(KNOWN) != known:
+                self.root[KNOWN] = known
 
-    def home(self):
+    def may_make(self, part):
+        """Whether to make a part there isn't one of. Not one that was deleted here."""
+        if part in self.known and not self.always:
+            return False
+        if not self.make:
+            self.left += 1
+        return self.make
+
+    def rescale(self):
+        """Sizes kept here stay the same size when the scene's unit scale changes."""
+        old = self.root.get(SCALE) or self.scale
+        if old == self.scale:
+            return
+        k = old / self.scale
+        settings = self.root.drift_plan_settings
+        with quietly():
+            settings.wall_height *= k
+            settings.sill_height *= k
+            for obj in self.objects.get("walls", []):
+                obj.drift_walls_settings.height *= k
+        sills = {o: (own, sill * k) for o, (own, sill) in sills_of(self.root).items()}
+        self.root[SILLS] = json.dumps(sills)
+        self.root[SCALE] = self.scale
+
+    def new_collection(self, part, name, parent):
+        global made
+        made += 1
+        collection = bpy.data.collections.new(name)
+        tag(collection, self.plan, part)
+        parent.children.link(collection)
+        return collection
+
+    def home_collection(self):
         found = self.collections.get("home")
         if found:
-            return found[0]
-        # (Deleted in Blender: made again.)
-        home = bpy.data.collections.new(self.root.name)
-        tag(home, self.plan, "home", self.root.name)
-        self.scene.collection.children.link(home)
+            home = found[0]
+        elif self.make:
+            # (Deleted here, which left the plan nowhere to be.)
+            home = self.new_collection("home", self.root.name, self.scene.collection)
+        else:
+            self.left += 1
+            return None
+        path = source.path_of(self.root)
+        if home.get(HOME) != path:
+            home[HOME] = path
         return home
 
-    def layer(self, home, layer):
+    def layer(self, layer):
         part = "layer {}".format(layer["id"])
+        self.parts.add(part)
         found = self.collections.get(part)
         if found:
             collection = found[0]
-            rename(collection, layer["name"])
+        elif self.may_make(part):
+            collection = self.new_collection(part, layer["name"], self.home)
         else:
-            collection = bpy.data.collections.new(layer["name"])
-            tag(collection, self.plan, part, layer["name"])
-            home.children.link(collection)
+            return
+        rename(collection, layer["name"])
         # Only when Drift's changes: it can be hidden here on its own.
         if collection.get(VISIBLE) != layer["visible"]:
             if VISIBLE in collection or not layer["visible"]:
@@ -245,22 +421,30 @@ class Update:
             collection[VISIBLE] = layer["visible"]
         self.layers[layer["id"]] = collection
 
-    def found(self, part):
-        """The objects there are for a part, back in sight if they were hidden."""
-        found = self.objects.get(part, [])
-        for obj in found:
+    def found(self, part, mesh=False):
+        """The object there is for a part, back in sight if it was hidden, or None."""
+        self.parts.add(part)
+        for obj in self.objects.get(part, []):
+            if mesh and obj.type != "MESH":
+                # Converted to something else here: it is the user's now.
+                disown(obj)
+                continue
             self.back(obj)
-        return found
+            return obj
+        return None
 
     def back(self, obj):
         self.seen.add(obj)
         if obj.get(MISSING):
-            obj.hide_viewport = obj.hide_render = False
+            before = list(obj.get(HIDDEN, (False, False)))
+            obj.hide_viewport, obj.hide_render = bool(before[0]), bool(before[1])
             obj[MISSING] = False
 
     def add(self, part, name, data):
+        global made
+        made += 1
         obj = bpy.data.objects.new(name, data)
-        tag(obj, self.plan, part, name)
+        tag(obj, self.plan, part)
         obj[MISSING] = False
         obj.parent = self.root
         self.seen.add(obj)
@@ -269,12 +453,12 @@ class Update:
     def place(self, obj, layer):
         """Put an object in its layer's collection, when it is new or Drift has moved it to
         another layer."""
-        if obj.get(LAYER) == layer or layer not in self.layers:
+        if obj.get(LAYER) == layer and obj.users_collection:
             return
         old = self.layers.get(obj.get(LAYER))
         if old is not None and obj.name in old.objects:
             old.objects.unlink(obj)
-        new = self.layers[layer]
+        new = self.layers.get(layer, self.home)
         if obj.name not in new.objects:
             new.objects.link(obj)
         obj[LAYER] = layer
@@ -282,100 +466,119 @@ class Update:
     def draw(self, obj, loops):
         """Give a mesh these loops as edges, flat on XY, if it doesn't have them."""
         shape = source.digest(loops, self.scale)
-        if self.always or obj.get(SHAPE) != shape:
+        if self.always or obj.data.get(SHAPE) != shape:
             points, edges = solids.outlines(loops)
             obj.data.clear_geometry()
             obj.data.from_pydata([(x / self.scale, y / self.scale, 0.0) for x, y in points], edges, [])
             obj.data.update()
-            obj[SHAPE] = shape
+            obj.data[SHAPE] = shape
 
     def lines(self, record):
         part = "lines {}".format(record["layer"])
         layer = self.layers.get(record["layer"])
         name = "{} lines".format(layer.get(NAME) if layer else "Drift")
-        found = self.found(part)
-        if not found:
-            found = [self.add(part, name, bpy.data.meshes.new(name))]
-        for obj in found:
-            rename(obj, name)
-            self.draw(obj, record["loops"])
-            self.place(obj, record["layer"])
+        obj = self.found(part, mesh=True)
+        if obj is None:
+            if not self.may_make(part):
+                return
+            obj = self.add(part, name, bpy.data.meshes.new(name))
+        rename(obj, name)
+        self.draw(obj, record["loops"])
+        self.place(obj, record["layer"])
 
-    def symbols(self, home):
-        """A collection for each way a block is drawn, by ``block/set``."""
+    def symbols(self):
+        """A collection for each way a block is drawn. ``shown`` has each, with its name, by
+        block and set."""
+        self.shown = {}
         if not self.data["blocks"]:
-            return {}
-        found = self.collections.get("blocks")
-        if found:
-            library = found[0]
-        else:
-            name = "{} blocks".format(self.root.get(NAME))
-            library = bpy.data.collections.new(name)
-            tag(library, self.plan, "blocks", name)
-            home.children.link(library)
-            leave_out(library)
-        out = {}
+            return
+        library = next(iter(self.collections.get("blocks", [])), None)
+        first = {}
+        for c in self.data["copies"]:
+            first.setdefault((c["block"], c["set"]), c["id"])
         for block in self.data["blocks"]:
             for s in block["sets"]:
-                key = "{}/{}".format(block["id"], s["id"])
+                shown = (block["id"], s["id"])
+                key = "{}/{}".format(*shown)
+                if s.get("base") and shown in first:
+                    key = "{}/own {}".format(block["id"], first[shown])
                 name = symbol_name(block, s)
+                self.shown[shown] = (None, key, name)
                 part = "symbol {}".format(key)
+                self.parts.add(part)
                 found = self.collections.get(part)
-                if found:
-                    collection = found[0]
-                    rename(collection, name)
+                if not found:
+                    # (Deleted here or not: its copies need it.)
+                    if not self.make:
+                        self.left += 1
+                        continue
+                    if library is None:
+                        library = self.new_collection(
+                            "blocks", "{} blocks".format(stem(self.root[SOURCE])), self.home
+                        )
+                        leave_out(library)
+                    collection = self.new_collection(part, name, library)
                 else:
-                    collection = bpy.data.collections.new(name)
-                    tag(collection, self.plan, part, name)
-                    library.children.link(collection)
+                    collection = found[0]
+                    if collection.get(MISSING) and collection.get(WANTED) != name:
+                        # Another type with the number of one that was deleted: not its model.
+                        collection.drift_model = None
+                rename(collection, name)
                 base = s.get("base")
                 collection[BASE] = "{}/{}".format(block["id"], base) if base else ""
-                out[key] = collection
-                # The curves in it, unless they were deleted here for a model in their place.
+                self.shown[shown] = (collection, key, name)
                 name = "{} symbol".format(name)
-                drawn = self.objects.get("drawn {}".format(key), [])
+                drawn = [
+                    o for o in self.objects.get("drawn {}".format(key), []) if o.type == "MESH"
+                ]
+                # (Unless it was deleted here, for a model in its place.)
                 if not drawn and not found:
-                    data = bpy.data.meshes.new(name)
-                    drawn = [bpy.data.objects.new(name, data)]
-                    tag(drawn[0], self.plan, "drawn {}".format(key), name)
-                    collection.objects.link(drawn[0])
+                    obj = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+                    tag(obj, self.plan, "drawn {}".format(key))
+                    collection.objects.link(obj)
+                    drawn = [obj]
                 for obj in drawn:
                     rename(obj, name)
                     self.draw(obj, s["loops"])
         self.collections = of_plan(bpy.data.collections, self.plan)
-        return out
 
-    def copy(self, record, symbols, names):
+    def copy(self, record):
         part = "copy {}".format(record["id"])
-        key = "{}/{}".format(record["block"], record["set"])
-        name = names.get(key, "Drift block")
+        symbol, key, name = self.shown.get(
+            (record["block"], record["set"]), (None, "", "Drift block")
+        )
         place = [record[k] for k in ("at", "angle", "scale", "mirror")] + [self.scale]
         place = json.dumps(place)
-        found = self.found(part)
-        if not found:
+        obj = self.found(part)
+        if obj is None:
+            if not self.may_make(part):
+                return
             obj = self.add(part, name, None)
             obj.empty_display_size = 0.1 / self.scale
             obj.instance_type = "COLLECTION"
-            found = [obj]
-        for obj in found:
-            rename(obj, name)
-            # Only when Drift has moved it, and never up or down: that is Blender's.
-            if self.always or obj.get(PLACE) != place:
-                obj.location.x = record["at"][0] / self.scale
-                obj.location.y = record["at"][1] / self.scale
-                obj.rotation_euler.z = math.radians(record["angle"])
-                k = record["scale"]
-                obj.scale = (-k if record["mirror"] else k, k, k)
-                obj[PLACE] = place
-            obj[SYMBOL] = key
-            symbol = symbols.get(key)
-            if symbol is not None:
-                show_model(obj, symbol, self.collections)
-            self.place(obj, record["layer"])
+        rename(obj, name)
+        # Only when Drift has moved it, and never up or down: that is Blender's.
+        if self.always or obj.get(PLACE) != place:
+            obj.location.x = record["at"][0] / self.scale
+            obj.location.y = record["at"][1] / self.scale
+            obj.rotation_euler.z = math.radians(record["angle"])
+            k = record["scale"]
+            obj.scale = (-k if record["mirror"] else k, k, k)
+            obj[PLACE] = place
+        obj[SYMBOL] = key
+        if symbol is not None and obj.type == "EMPTY":
+            show_model(obj, symbol, self.collections)
+        self.place(obj, record["layer"])
 
     def walls(self):
-        objects = self.objects.get("walls", [])
+        objects = []
+        for obj in self.objects.get("walls", []):
+            if obj.type == "MESH":
+                objects.append(obj)
+            else:
+                disown(obj)
         records = self.data["walls"]
+        here = {w for o in objects for w in own_walls(o)}
         # Joining and parting walls makes other runs of them: each object goes on with the
         # run that has most of its walls.
         pairs = []
@@ -385,29 +588,35 @@ class Update:
                 shared = len(mine & set(record["walls"]))
                 if shared:
                     pairs.append((mine != set(record["walls"]), -shared, i, k))
-        run_of, taken = {}, {}
+        run_of, taken = {}, set()
         for _, _, i, k in sorted(pairs):
-            mine = own_walls(objects[i])
-            # (Duplicated in Blender, two have the same walls: both follow.)
-            if i not in run_of and taken.get(k, mine) == mine:
+            if i not in run_of and k not in taken:
                 run_of[i] = k
-                taken[k] = mine
+                taken.add(k)
         for i, k in run_of.items():
             self.raise_walls(objects[i], records[k])
         for k, record in enumerate(records):
-            if k not in taken:
-                mesh = bpy.data.meshes.new("Walls")
-                self.raise_walls(self.add("walls", "Walls", mesh), record)
+            parts = {"wall {}".format(w) for w in record["walls"]}
+            self.parts |= parts
+            if k in taken:
+                continue
+            if parts <= self.known and here.isdisjoint(record["walls"]) and not self.always:
+                # Deleted here.
+                continue
+            if not self.make:
+                self.left += 1
+                continue
+            self.raise_walls(self.add("walls", "Walls", bpy.data.meshes.new("Walls")), record)
 
     def raise_walls(self, obj, record):
         self.back(obj)
-        obj[WALLS] = json.dumps(record["walls"])
         text = json.dumps(record)
-        if self.always or obj.get(RECORD) != text or obj.get(SCALE) != self.scale:
+        if obj.get(RECORD) != text or obj.get(SCALE) != self.scale:
+            keep_windows(obj, record, self.root)
+            obj[WALLS] = json.dumps(record["walls"])
             obj[RECORD] = text
             obj[SCALE] = self.scale
-            keep_openings(obj, record)
-            raise_solid(obj, self.root)
+        raise_solid(obj, self.root, self.always)
         self.place(obj, record["layer"])
 
     def hide_the_rest(self):
@@ -416,13 +625,24 @@ class Update:
             if part == "root" or part.startswith("drawn "):
                 continue
             for obj in objs:
-                if obj not in self.seen and not obj.get(MISSING):
+                if obj not in self.seen and PLAN in obj and not obj.get(MISSING):
+                    obj[HIDDEN] = [obj.hide_viewport, obj.hide_render]
                     obj.hide_viewport = obj.hide_render = True
                     obj[MISSING] = True
+        for part, collections in self.collections.items():
+            if part.startswith(("symbol ", "layer ")):
+                missing = part not in self.parts
+                for c in collections:
+                    if bool(c.get(MISSING)) != missing:
+                        c[MISSING] = missing
 
 
-def update(root, data, scene, always=False):
-    Update(root, data, scene, always).run()
+def update(root, data, scene, always=False, make=True):
+    """Bring a plan up to date with its file's ``data``. Returns how much there was to make
+    that wasn't, without ``make``."""
+    u = Update(root, data, scene, always, make)
+    u.run()
+    return u.left
 
 
 def symbol_name(block, s):
@@ -453,7 +673,7 @@ def symbol_of(obj):
     part = "symbol {}".format(obj.get(SYMBOL))
     plan = obj.get(PLAN)
     return next(
-        (c for c in bpy.data.collections if c.get(PLAN) == plan and c.get(PART) == part), None
+        (c for c in source.local(bpy.data.collections) if c.get(PLAN) == plan and c.get(PART) == part), None
     )
 
 
@@ -482,8 +702,8 @@ def models_changed(symbol):
     if not plan:
         return
     collections = of_plan(bpy.data.collections, plan)
-    for obj in bpy.data.objects:
-        if obj.get(PLAN) == plan and is_copy(obj):
+    for obj in source.local(bpy.data.objects):
+        if obj.get(PLAN) == plan and is_copy(obj) and obj.type == "EMPTY":
             own = collections.get("symbol {}".format(obj.get(SYMBOL)))
             if own:
                 show_model(obj, own[0], collections)
@@ -496,41 +716,57 @@ def own_walls(obj):
         return []
 
 
-def keep_openings(obj, record):
-    """The walls' list of windows, each keeping the sill it was given."""
-    rows = obj.drift_walls_settings.windows
-    sills = {w.name: (w.own_sill, w.sill) for w in rows}
-    rows.clear()
-    with quietly():
-        add_windows(rows, record, sills)
-
-
-def add_windows(rows, record, sills):
-    for o in record["openings"]:
-        if o["kind"] != "window":
-            continue
-        row = rows.add()
-        row.name = o["id"]
-        row.mark = o.get("mark") or o["id"]
-        if o["id"] in sills:
-            row.own_sill, row.sill = sills[o["id"]]
-
-
-def raise_solid(obj, root):
-    """Make a walls object's solid afresh from its record, at the height it is to have. Its
-    materials stay."""
+def sills_of(root):
+    """The sills windows were given of their own, by opening: ``(whether it is used, sill)``."""
     try:
-        record = json.loads(obj.get(RECORD, ""))
+        return {o: (bool(own), float(sill)) for o, (own, sill) in json.loads(root[SILLS]).items()}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {}
+
+
+def keep_sill(root, window):
+    """A window was given a sill, or left to the plan's."""
+    sills = sills_of(root)
+    sills[window.name] = (window.own_sill, window.sill)
+    root[SILLS] = json.dumps(sills)
+
+
+def keep_windows(obj, record, root):
+    """The walls' list of windows, each with the sill it was given."""
+    rows = obj.drift_walls_settings.windows
+    rows.clear()
+    sills = sills_of(root)
+    with quietly():
+        for o in record["openings"]:
+            if o["kind"] != "window":
+                continue
+            row = rows.add()
+            row.name = o["id"]
+            row.mark = o.get("mark") or o["id"]
+            row.own_sill, row.sill = sills.get(
+                o["id"], (False, root.drift_plan_settings.sill_height)
+            )
+
+
+def raise_solid(obj, root, always=False):
+    """Make a walls object's solid from its record, at the height it is to have, if that isn't
+    what it has (or ``always``). Its materials stay."""
+    text = obj.get(RECORD, "")
+    try:
+        record = json.loads(text)
     except (TypeError, ValueError):
         return
     scale = obj.get(SCALE, 1.0) or 1.0
     own = obj.drift_walls_settings
     height = (own.height if own.own_height else root.drift_plan_settings.wall_height) * scale
-    sills = {w.name: w.sill for w in own.windows if w.own_sill}
+    usual = root.drift_plan_settings.sill_height
+    sills = {w.name: w.sill if w.own_sill else usual for w in own.windows}
+    shape = source.digest(text, height, sorted(sills.items()), scale)
+    if obj.data.get(SHAPE) == shape and not always:
+        return
 
     def levels(opening):
-        sill = sills.get(opening["id"], root.drift_plan_settings.sill_height)
-        return solids.levels(opening, height, sill * scale)
+        return solids.levels(opening, height, sills.get(opening["id"], usual) * scale)
 
     def tessellate(loops):
         return tessellate_polygon([[(x, y, 0.0) for x, y in loop] for loop in loops])
@@ -539,33 +775,68 @@ def raise_solid(obj, root):
     mesh = obj.data
     mesh.clear_geometry()
     mesh.from_pydata([tuple(v / scale for v in p) for p in vertices], [], faces)
+    # (Walls drawn over each other can give the same face twice.)
+    mesh.validate()
     mesh.update()
+    mesh[SHAPE] = shape
 
 
 def raise_all(root):
     """The plan's walls again, after a change to its heights."""
     if _quiet:
         return
-    for obj in bpy.data.objects:
-        if is_walls(obj) and obj.get(PLAN) == root.get(PLAN) and not source.edited(obj):
+    for obj in of_plan(bpy.data.objects, root.get(PLAN)).get("walls", []):
+        if not is_walls(obj):
+            continue
+        if source.edited(obj):
+            # Once that is done.
+            _again.add(root[PLAN])
+        else:
             raise_solid(obj, root)
 
 
 def gone(root):
-    """What is hidden because it isn't in the drawing any more."""
-    return [
-        o
-        for o in bpy.data.objects
-        if o.get(PLAN) == root[PLAN] and o != root and o.get(MISSING)
+    """What isn't in the drawing any more: the objects that are hidden for it, and the
+    collections nothing needs."""
+    plan = root[PLAN]
+    objects = [
+        o for part, objs in of_plan(bpy.data.objects, plan).items() for o in objs
+        if part != "root" and o.get(MISSING)
     ]
+    used = {
+        o.instance_collection
+        for o in bpy.data.objects
+        if o.instance_collection is not None and o not in objects
+    }
+    collections = []
+    for part, found in of_plan(bpy.data.collections, plan).items():
+        for c in found:
+            if not c.get(MISSING) or c in used or c.children:
+                continue
+            if part.startswith("symbol "):
+                # (With nothing of the user's in it.)
+                if c.drift_model is None and all(
+                    str(o.get(PART, "")).startswith("drawn ") for o in c.objects
+                ):
+                    collections.append(c)
+            elif all(o in objects for o in c.objects):
+                collections.append(c)
+    return objects + collections
 
 
 def clear_gone(root):
     """Delete what :func:`gone` finds. Returns how many."""
     found = gone(root)
-    for obj in found:
-        data = obj.data
-        bpy.data.objects.remove(obj)
-        if data is not None and data.users == 0:
-            bpy.data.meshes.remove(data)
+    objects = [x for x in found if isinstance(x, bpy.types.Object)]
+    collections = [x for x in found if isinstance(x, bpy.types.Collection)]
+    symbols = [o for c in collections for o in c.objects if o not in objects]
+    for obj in objects:
+        for child in obj.children:
+            # What the user hung on it stays where it is.
+            where = child.matrix_world.copy()
+            child.parent = None
+            child.matrix_world = where
+    data = {o.data for o in objects + symbols if o.data is not None}
+    bpy.data.batch_remove(objects + symbols + collections)
+    bpy.data.batch_remove([d for d in data if d.users == 0])
     return len(found)

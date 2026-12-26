@@ -27,7 +27,8 @@
 //!   lines and walls' own faces are left out; what an opening draws (a door's leaf and swing)
 //!   is in.
 //! - **Blocks** are those with copies, each drawn as its copies show it: a `set` is the block
-//!   as drawn (`"0"`), a type, or one copy's own values (no name; `base` is what they change).
+//!   as drawn (`"0"`), a type, or one copy's own values (no name; `base` is what they change,
+//!   which is in too where it is a type).
 //!   A copy is mirrored across its block's y axis, scaled, turned (degrees, counter-clockwise)
 //!   and moved, in that order.
 //! - **Walls** joined to each other are one entry. Its `regions` are the walls' outline with
@@ -97,7 +98,7 @@ pub struct LinkCurves {
 pub struct LinkBlock {
     pub id: String,
     pub name: String,
-    /// How its copies show it: each way that one does.
+    /// How its copies show it: each way that one does, and the types their own values change.
     pub sets: Vec<LinkSet>,
 }
 
@@ -292,7 +293,12 @@ fn blocks(doc: &Document) -> Vec<LinkBlock> {
     let mut shown: BTreeMap<BlockId, BTreeSet<u32>> = BTreeMap::new();
     for (_, i) in doc.instances() {
         let set = shown_set(doc, i.block, i.set);
-        shown.entry(i.block).or_default().insert(set);
+        let sets = shown.entry(i.block).or_default();
+        sets.insert(set);
+        // (And the type that own values change, whose name and model they go by.)
+        if let Some(of) = doc.block(i.block).and_then(|b| b.type_of(set)) {
+            sets.insert(of);
+        }
     }
     shown
         .into_iter()
@@ -744,6 +750,13 @@ mod tests {
                 ("2", None, Some("1")),
             ]
         );
+        // A type is there for a copy that changes it, with no copy of its own.
+        let mut doc = plan();
+        let queen = doc.instances().find(|(_, i)| i.set == 1).unwrap().0;
+        doc.remove_instance(queen);
+        let sets = &link_file(&doc, "Plan.drift").blocks[0].sets;
+        assert_eq!(sets.len(), 3);
+        assert_eq!(sets[1].name.as_deref(), Some("Queen"));
         let c = &file.copies[2];
         assert_eq!((c.at, c.angle, c.mirror), ([4.8, 3.5], 180.0, true));
         assert_eq!(c.set, "0");

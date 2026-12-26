@@ -13,6 +13,7 @@ from bpy.props import (
     PointerProperty,
     StringProperty,
 )
+from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
 from . import convert, curves, plan, source
@@ -47,10 +48,41 @@ def counted(n, what):
     return "{} {}{}".format(n, what, "" if n == 1 else "s")
 
 
-def reload_and_report(objects, scene, always=False):
+def in_object_mode():
+    """Whether anything new can be made without mixing it into the undo steps of a mesh (or
+    anything else) that is being edited."""
+    layers = [w.view_layer for w in bpy.context.window_manager.windows]
+    for layer in layers or [bpy.context.view_layer]:
+        active = layer.objects.active
+        if active is not None and active.mode != "OBJECT":
+            return False
+    return True
+
+
+def moving():
+    """Whether something is being moved, turned or scaled just now: what is under it is best
+    left alone until that is done."""
+    return any(
+        op.bl_idname.startswith("TRANSFORM_OT")
+        for w in bpy.context.window_manager.windows
+        for op in getattr(w, "modal_operators", ())
+    )
+
+
+def push_undo():
+    """An undo step for what an update made: see ``plan``."""
+    windows = bpy.context.window_manager.windows
+    if windows:
+        with bpy.context.temp_override(window=windows[0]):
+            bpy.ops.ed.undo_push(message="Follow Drift")
+    else:
+        bpy.ops.ed.undo_push(message="Follow Drift")
+
+
+def reload_and_report(objects, scene, always=False, make=True):
     """Reload the profiles and plans among ``objects`` (or all there are), and say so."""
     updated, missing, errors = curves.reload(objects, scene, always)
-    plans = plan.reload(plan.roots(objects), scene, always)
+    plans = plan.reload(plan.roots(objects), scene, always, make)
     parts = []
     if updated:
         parts.append("Updated {}".format(counted(len(updated), "profile")))
@@ -80,8 +112,11 @@ def plan_changed(self, _context):
 def walls_changed(self, _context):
     obj = self.id_data
     root = plan.root_of(obj)
-    if not plan._quiet and root is not None and plan.is_walls(obj) and not source.edited(obj):
-        plan.raise_solid(obj, root)
+    if plan._quiet or root is None or not plan.is_walls(obj):
+        return
+    if isinstance(self, DRIFT_PG_window):
+        plan.keep_sill(root, self)
+    plan.raise_all(root)
 
 
 def model_changed(self, _context):
@@ -162,7 +197,7 @@ class DRIFT_OT_import_profiles(bpy.types.Operator, ImportHelper):
         try:
             if convert.is_link(self.filepath):
                 root = plan.import_plan(context, self.filepath)
-                follow(context)
+                follow(context, root)
                 select(context, [root])
                 set_status("Imported {}".format(root.name))
                 self.report({"INFO"}, "Imported {}, which follows Drift".format(root.name))
@@ -220,17 +255,24 @@ class DRIFT_OT_choose_profiles(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def follow(context):
-    """Something new follows Drift: turn Auto-reload on."""
-    context.scene.drift_auto_reload = True
+def follow(context, obj):
+    """Something new follows Drift: turn Auto-reload on in its scene."""
+    source.scene_of(obj, context.scene).drift_auto_reload = True
 
 
 def select(context, objs):
     for o in context.view_layer.objects:
         o.select_set(False)
+    selected = []
     for o in objs:
-        o.select_set(True)
-    context.view_layer.objects.active = objs[0]
+        try:
+            o.select_set(True)
+            selected.append(o)
+        except RuntimeError:
+            # In another scene, or a collection left out of the view.
+            pass
+    if selected:
+        context.view_layer.objects.active = selected[0]
 
 
 def import_profiles(context, path, chosen):
@@ -247,7 +289,7 @@ def import_profiles(context, path, chosen):
         if p["id"] in chosen
     ]
     if objs:
-        follow(context)
+        follow(context, objs[0])
         select(context, objs)
         set_status("Imported {} from {}".format(len(objs), os.path.basename(path)))
     return objs
@@ -448,6 +490,8 @@ class DRIFT_PT_profiles(bpy.types.Panel):
             elif plan.is_copy(obj):
                 self.draw_copy(layout.box(), obj)
             self.draw_plan(layout.box(), plan.root_of(obj))
+        elif obj is not None and obj.library is None and plan.PLAN in obj:
+            layout.box().label(text="Import the drawing again to follow it", icon="INFO")
 
     def draw_file(self, box, obj):
         row = box.row(align=True)
@@ -503,17 +547,47 @@ def auto_reload():
     try:
         scene = bpy.context.scene
         # (Changing the scene under a render can crash it: that waits.)
-        rendering = bpy.app.is_job_running("RENDER")
-        if scene is not None and scene.drift_auto_reload and not rendering:
-            stale = curves.changed() + plan.changed()
+        if scene is not None and not bpy.app.is_job_running("RENDER") and not moving():
+            make = in_object_mode()
+            stale = source.followed(curves.changed(), scene) + plan.changed(scene, make)
             looked = time.monotonic()
             if stale:
-                reload_and_report(stale, scene)
+                made = plan.made
+                try:
+                    reload_and_report(stale, scene, make=make)
+                finally:
+                    if plan.made != made:
+                        push_undo()
     except Exception as e:  # A timer that raises is dropped: keep going.
         print("Drift auto-reload:", e)
     ended = time.monotonic()
     looked = looked or ended
     return max(POLL, LOOKING * (looked - began), LOADING * (ended - looked))
+
+
+@persistent
+def on_undo(*_):
+    curves.after_undo()
+    plan.after_undo()
+
+
+@persistent
+def on_load(*_):
+    plan.forget()
+
+
+@persistent
+def on_save(*_):
+    # Which of two is the duplicate is only sure while the .blend stays open.
+    plan.disown_duplicates()
+
+
+HANDLERS = (
+    ("undo_post", on_undo),
+    ("redo_post", on_undo),
+    ("load_post", on_load),
+    ("save_pre", on_save),
+)
 
 
 def menu_import(self, context):
@@ -560,6 +634,8 @@ def register():
         update=model_changed,
     )
     source.register()
+    for name, handler in HANDLERS:
+        getattr(bpy.app.handlers, name).append(handler)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
     if not bpy.app.timers.is_registered(auto_reload):
         bpy.app.timers.register(auto_reload, first_interval=POLL, persistent=True)
@@ -569,7 +645,10 @@ def unregister():
     if bpy.app.timers.is_registered(auto_reload):
         bpy.app.timers.unregister(auto_reload)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
+    for name, handler in HANDLERS:
+        getattr(bpy.app.handlers, name).remove(handler)
     source.unregister()
+    plan.forget()
     del bpy.types.Collection.drift_model
     del bpy.types.Object.drift_walls_settings
     del bpy.types.Object.drift_plan_settings

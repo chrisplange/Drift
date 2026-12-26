@@ -186,12 +186,12 @@ def raise_walls(group, height, levels_of, tessellate):
         polygons = loops
         if len(loops) > 1:
             every = [i for r in loops for i in r]
-            polygons = []
-            for t in tessellate([[plan.at[i] for i in r] for r in loops]):
-                corners = [every[k] for k in t]
-                if area([plan.at[i] for i in corners]) < 0.0:
-                    corners.reverse()
-                polygons.append(corners)
+            cut = tessellate([[plan.at[i] for i in r] for r in loops])
+            polygons = [[every[k] for k in t] for t in cut]
+            # All one way round, but either. (Not each on its own: slivers have no area to
+            # tell by.)
+            if sum(area([plan.at[i] for i in p]) for p in polygons) < 0.0:
+                polygons = [p[::-1] for p in polygons]
         flat(polygons, height, True)
         flat(polygons, 0.0, False)
     for outline, walls, shown, low, high in gaps:

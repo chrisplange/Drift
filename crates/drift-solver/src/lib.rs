@@ -2191,6 +2191,11 @@ struct ComponentOutcome {
     /// (by their place among them) are radii the free geometry can change, met or not. `run`
     /// solves the part again with these as rows. Empty otherwise.
     free_radii: Vec<usize>,
+    /// Where `unkept`: every radius the free geometry could change where the second stage
+    /// began, by its place among the kept shapes, whether or not it still can where the solve
+    /// ended. What `run`'s second solve must leave met: it judges which radii are free with
+    /// its new rows in place, and one of these could read there as the rows' to decide.
+    free_at_first: Vec<usize>,
     /// The length bar it was solved to: the component's, or tighter where the solve made the
     /// part smaller.
     bar: f64,
@@ -2355,6 +2360,7 @@ fn newton(
             wandered: 0,
             unkept: false,
             free_radii: Vec::new(),
+            free_at_first: Vec::new(),
             bar: bar.get().length,
         };
     }
@@ -2611,6 +2617,10 @@ fn newton(
                         .filter(|&k| free[k] && still.get(k).copied().unwrap_or(false))
                         .collect()
                 }
+                _ => Vec::new(),
+            },
+            free_at_first: match free_radius.borrow().as_ref() {
+                Some(free) if unkept => (0..free.len()).filter(|&k| free[k]).collect(),
                 _ => Vec::new(),
             },
             bar: bar.get().length.max(bar.get().floor),
@@ -3597,7 +3607,16 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 // (Both solves' iterations count, kept or not: they are the work a frame
                 // whose solves don't finish is cut off by, `Editor::drag`'s `UNFINISHED_WORK`.)
                 let iterations = outcome.iterations + again.iterations;
-                if again.converged && !again.unkept {
+                // (Every radius that was free in the first solve is met, too: see
+                // `ComponentOutcome::free_at_first`.)
+                let all_met = outcome.free_at_first.iter().all(|&k| {
+                    let shape = &sys.keep[shapes[k]];
+                    let value = |p: usize| values[sys.group_of[p]];
+                    shape
+                        .offset(value)
+                        .is_none_or(|(_, off)| off.abs() <= met_within(shape, value, again.bar))
+                });
+                if again.converged && !again.unkept && all_met {
                     // (Its rows stay in the system, on purpose: the landing passes solve
                     // the part again, and hold the radii as it did. Nothing else reads them:
                     // a drag's solve asks for no analysis, and the next solve builds its own

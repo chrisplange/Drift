@@ -732,3 +732,21 @@ fn an_angle_about_a_point_goes_when_a_wall_takes_the_point() {
     ed.commit("Wall");
     assert_eq!(ed.doc.constraint(id), Some(&angle));
 }
+
+/// In a saved option too, and it is said.
+#[test]
+fn an_options_angle_on_a_walls_point_goes_on_opening() {
+    let mut doc = Document::default();
+    let [at, a, b] = [v(0.0, 0.0), v(100.0, 0.0), v(0.0, 80.0)].map(|p| doc.add_point(p));
+    let mut held = doc.sketch_copy();
+    wall(&mut held, at, a);
+    let degrees = 90.0;
+    let angle = Constraint::PointAngle { at, a, b, degrees };
+    held.add_constraint(angle).unwrap();
+    let option = doc.add_variant(drift_core::Variant::sketch("Other", &held));
+    let ed = Editor::new(doc);
+    let sketch = ed.doc.variant(option).unwrap().sketch.clone().unwrap();
+    assert!(sketch.constraints().all(|(_, c)| !c.is_angle()));
+    let said = ed.out.info.unwrap();
+    assert!(said.contains(crate::sandbox::ANGLES_GONE), "{said}");
+}

@@ -291,7 +291,7 @@ pub struct Metadata {
 /// line (see `point_angles`): each by the corner and the side point. (Two drawings are no different
 /// for them.)
 #[derive(Clone, Debug, Default)]
-pub struct ArmIds(std::sync::Arc<BTreeMap<[EntityId; 2], EntityId>>);
+pub struct ArmIds(std::sync::Arc<point_angles::Ids>);
 
 impl PartialEq for ArmIds {
     fn eq(&self, _: &Self) -> bool {
@@ -423,7 +423,7 @@ impl From<Style> for LineKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum EntityRecord {
     Point {
@@ -1684,14 +1684,8 @@ fn write(doc: &Document, meta: &Metadata) -> String {
 }
 
 /// `file`, with `doc`'s angles about a point as builds before them know angles.
-fn with_arms<'a>(
-    doc: &Document,
-    meta: &Metadata,
-    as_read: &AsRead,
-    mut file: FileOut<'a>,
-) -> FileOut<'a> {
+fn with_arms<'a>(doc: &Document, meta: &Metadata, mut file: FileOut<'a>) -> FileOut<'a> {
     let Some(mut arms) = point_angles::Arms::of(doc, &meta.arms.0) else {
-        as_read.arms.put_back(&mut file);
         return file;
     };
     for table in [&mut file.constraints, &mut file.measurements] {
@@ -1715,7 +1709,6 @@ fn with_arms<'a>(
         sheet.name_angles(&mut arms);
     }
     file.entities.extend(arms.records());
-    as_read.arms.put_back(&mut file);
     file
 }
 
@@ -1727,8 +1720,6 @@ fn file_out<'a>(doc: &'a Document, meta: &'a Metadata) -> FileOut<'a> {
 /// What was repaired on reading, as the file had it.
 #[derive(Default)]
 struct AsRead {
-    /// Arms of angles about a point that were none's, and what the angles had with them.
-    arms: point_angles::Taken,
     /// The sheets whose own annotations were (v45).
     sheets: Vec<(drift_core::SheetId, drift_core::Sheet)>,
     layers: lost_layers::LostLayers,
@@ -2055,7 +2046,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .collect(),
         figures: figure_records(doc),
     };
-    with_arms(doc, meta, as_read, file)
+    with_arms(doc, meta, file)
 }
 
 /// The drawing's [`SHAREABLE`] sections as [`file_out_as_read`] writes them.
@@ -2318,11 +2309,10 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     read_measurements(&mut doc, &mut said, file.measurements)?;
     read_options(&mut doc, &mut said, file.options, &sections)?;
     // (No line drawn from here on is given one's id.)
-    let ids: Vec<String> = arms.ids.values().map(EntityId::to_string).collect();
+    let ids: Vec<String> = arms.values().map(EntityId::to_string).collect();
     doc.reserve_ids(ids.iter().map(String::as_str));
-    file.meta.arms = ArmIds(std::sync::Arc::new(arms.ids.clone()));
+    file.meta.arms = ArmIds(std::sync::Arc::new(arms));
     let as_read = AsRead {
-        arms,
         sheets,
         layers,
         views,

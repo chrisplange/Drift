@@ -30,6 +30,8 @@ pub struct Cut {
     pub relations: usize,
     /// Driving dimensions made reference dimensions.
     pub dimensions: usize,
+    /// Angles about a point removed ([`Editor::drop_made_angles`]).
+    pub angles: usize,
 }
 
 impl Cut {
@@ -44,6 +46,9 @@ impl Cut {
             1 => Some(format!("1 {one}")),
             n => Some(format!("{n} {many}")),
         };
+        if self.points + self.relations + self.dimensions == 0 {
+            return ANGLES_GONE.to_owned();
+        }
         let parts: Vec<String> = [
             count(self.points, "shared point split", "shared points split"),
             count(self.relations, "relation removed", "relations removed"),
@@ -159,17 +164,19 @@ impl Editor {
         if sheets.is_empty() && own.is_empty() && measured.is_empty() {
             return 0;
         }
-        let owners = self.wall_owners();
-        let made = |c: &Constraint| c.entities().any(|e| owners.build(e) || owners.generated(e));
+        let made = |c: &Constraint| c.entities().any(|e| self.is_build(e) || self.is_made(e));
+        let own: Vec<_> = own.into_iter().filter(|(_, c)| made(c)).collect();
+        let measured: Vec<_> = measured.into_iter().filter(|(_, c)| made(c)).collect();
+        let sheets: Vec<_> = sheets.into_iter().filter(|(.., c)| made(c)).collect();
         let mut gone = 0;
-        for (id, _) in own.into_iter().filter(|(_, c)| made(c)) {
+        for (id, _) in own {
             gone += usize::from(self.doc.constraint_was_before_transaction(id));
             self.doc.remove_constraint(id);
         }
-        for (id, _) in measured.into_iter().filter(|(_, c)| made(c)) {
+        for (id, _) in measured {
             self.doc.remove_measurement(id);
         }
-        for (sheet, id, _) in sheets.into_iter().filter(|(.., c)| made(c)) {
+        for (sheet, id, _) in sheets {
             gone += 1;
             self.doc.remove_sheet_annotation(sheet, id);
         }
@@ -188,9 +195,10 @@ impl Editor {
             let mut held = Editor::bare(sketch.sketch_copy(), self.prefs.clone());
             held.doc.begin();
             let cut = held.cut_ties();
-            held.drop_made_angles();
+            let gone = held.drop_made_angles();
+            all.angles += gone;
             held.doc.commit("Load");
-            if cut.is_empty() {
+            if cut.is_empty() && gone == 0 {
                 continue;
             }
             all.points += cut.points;

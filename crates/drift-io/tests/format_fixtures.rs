@@ -1051,7 +1051,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .constraints()
             .filter(|(id, _)| doc.expression(*id).is_some())
             .count();
-        assert_eq!(exprs, 2, "{}", at("dimension expressions"));
+        // (From 54.14 one on an angle about a point.)
+        let want = 2 + usize::from((version, addition) >= (54, 14));
+        assert_eq!(exprs, want, "{}", at("dimension expressions"));
         // The hatch kept its pattern and the solid its colour.
         assert!(
             doc.fills()

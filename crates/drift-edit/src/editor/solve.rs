@@ -295,7 +295,12 @@ impl Editor {
                     let c = self.doc.constraint(c);
                     matches!(c, Some(Constraint::Distance { a, b, .. }) if same(*a, *b))
                 });
-                if line || sized || out.iter().any(|([x, y], ..)| same(*x, *y)) {
+                // (An arc's radius from its centre to an end is kept, or let go, as the arc's.)
+                let radius = self.doc.users_of(p).any(|u| {
+                    let kind = self.doc.get(u).map(|e| e.kind);
+                    matches!(kind, Some(EntityKind::Arc { center, .. }) if center == at)
+                });
+                if line || sized || radius || out.iter().any(|([x, y], ..)| same(*x, *y)) {
                     continue;
                 }
                 if let (Ok(c), Ok(q)) = (self.doc.point(at), self.doc.point(p)) {
@@ -346,6 +351,7 @@ impl Editor {
             }
             return true;
         }
+        let locked = self.doc.locked_entities();
         for p in self.joined([side]) {
             moves.push((p, to));
             for user in self.doc.users_of(p) {
@@ -359,6 +365,10 @@ impl Editor {
                     }
                 }
             }
+        }
+        // (What is on a locked layer stays, as a solve has it.)
+        if (moves.iter()).any(|(p, _)| locked.contains(p) || self.doc.is_constant(*p)) {
+            return false;
         }
         for (p, to) in moves {
             let _ = self.doc.set_point(p, to);
@@ -387,6 +397,23 @@ impl Editor {
                     continue;
                 }
                 let c = self.doc.constraint(c)?;
+                // What only sizes it alike, or points it as something else points, doesn't put
+                // that on it: the solve sees to it. Pointed as something that can't turn, it can't.
+                if let Constraint::Parallel { a, b }
+                | Constraint::Perpendicular { a, b }
+                | Constraint::Angle { a, b, .. } = *c
+                {
+                    if self.points_one_way(if a == e { b } else { a }) {
+                        return None;
+                    }
+                    continue;
+                }
+                if matches!(
+                    c,
+                    Constraint::Equal { .. } | Constraint::EqualDistance { .. }
+                ) {
+                    continue;
+                }
                 if matches!(
                     c,
                     Constraint::Horizontal { .. }
@@ -409,12 +436,38 @@ impl Editor {
         Some(seen)
     }
 
+    /// Whether a line is held to its direction: level or plumb, or by where both its ends are.
+    fn points_one_way(&self, line: EntityId) -> bool {
+        let locked = self.doc.locked_entities();
+        let held = |p: EntityId| {
+            let fix = |c| {
+                let fix = matches!(self.doc.constraint(c), Some(Constraint::Fix { .. }));
+                fix && !self.doc.is_driven(c)
+            };
+            locked.contains(&p) || self.doc.is_constant(p) || self.doc.constraints_on(p).any(fix)
+        };
+        let level = self.doc.constraints_on(line).any(|c| {
+            let c = self.doc.constraint(c);
+            matches!(
+                c,
+                Some(Constraint::Horizontal { .. } | Constraint::Vertical { .. })
+            )
+        });
+        level || (self.doc.get(line)).is_some_and(|e| e.kind.points().all(held))
+    }
+
     /// Whether the first side of the angle `id` is the one to turn: the second can't, held where
-    /// it is.
+    /// it is or to its direction.
     pub(super) fn turns_first(&self, id: ConstraintId) -> bool {
         let Some(Constraint::PointAngle { a, b, .. }) = self.doc.constraint(id).copied() else {
             return false;
         };
+        // The one that can go round with all that is on it, where only one can.
+        match [false, true].map(|first| self.on_the_side(id, first).is_some()) {
+            [true, _] => return false,
+            [false, true] => return true,
+            [false, false] => {}
+        }
         let locked = self.doc.locked_entities();
         let held = |p: EntityId| {
             let pinned = |c: ConstraintId| {

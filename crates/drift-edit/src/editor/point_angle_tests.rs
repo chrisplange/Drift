@@ -276,3 +276,218 @@ fn a_typed_point_angle_takes_what_is_on_the_side_along() {
         );
     }
 }
+
+/// The angle by a variable, which every value goes through.
+fn swung(ed: &mut Editor, id: ConstraintId, from: &str) -> drift_core::VariableId {
+    let swing = ed.add_variable("swing", from, drift_core::Kind::Angle);
+    ed.set_dimension_text(id, "swing").unwrap();
+    swing.unwrap()
+}
+
+/// A line elsewhere as long as a side, or parallel to it, isn't on it: it doesn't go round the
+/// corner with it.
+#[test]
+fn a_line_only_equal_to_a_side_stays_where_it_is() {
+    for parallel in [false, true] {
+        let (mut ed, [c, _, b], id) = hinge(270.0, true);
+        ed.doc.begin();
+        let [p, q] = [v(200.0, 0.0), v(200.0, -30.0)].map(|p| ed.doc.add_point(p));
+        let far = ed.doc.add_line(p, q).unwrap();
+        let side = ed.doc.users_of(b).next().unwrap();
+        let tie = if parallel {
+            Constraint::Parallel { a: side, b: far }
+        } else {
+            Constraint::Equal { a: side, b: far }
+        };
+        ed.doc.add_constraint(tie).unwrap();
+        ed.commit("Far");
+        let middle = |ed: &Editor| (at(ed, p) + at(ed, q)) / 2.0;
+        let was = [p, q].map(|p| at(&ed, p));
+        ed.set_dimension_text(id, "330").unwrap();
+        reads(&ed, id, 330.0);
+        if !parallel {
+            assert_eq!([p, q].map(|p| at(&ed, p)), was);
+        }
+        assert!(
+            middle(&ed).distance((was[0] + was[1]) / 2.0) < 40.0,
+            "{}",
+            middle(&ed)
+        );
+        assert!((at(&ed, b).distance(at(&ed, c)) - 30.0).abs() < 0.3);
+    }
+}
+
+/// With the second side level, the first goes round: nothing is stretched or turned over.
+#[test]
+fn a_side_held_level_stays_and_the_other_turns() {
+    for by_formula in [false, true] {
+        for to in ["20", "340", "180", "95"] {
+            let (mut ed, [c, a, b], id) = hinge(270.0, true);
+            // (The second side level: the figure a quarter turn round.)
+            ed.doc.begin();
+            for (p, to) in [(a, v(100.0, 90.0)), (b, v(130.0, 50.0))] {
+                ed.doc.set_point(p, to).unwrap();
+            }
+            let side = ed.doc.users_of(b).next().unwrap();
+            ed.doc
+                .add_constraint(Constraint::Horizontal { line: side })
+                .unwrap();
+            ed.commit("Level");
+            let was = [c, b].map(|p| at(&ed, p));
+            if by_formula {
+                let swing = swung(&mut ed, id, "270");
+                ed.set_variable(swing, to).unwrap();
+            } else {
+                ed.set_dimension_text(id, to).unwrap();
+            }
+            reads(&ed, id, to.parse().unwrap());
+            for (p, was) in [c, b].into_iter().zip(was) {
+                assert!(at(&ed, p).distance(was) < 1e-6, "{to}: {}", at(&ed, p));
+            }
+            assert!((at(&ed, a).distance(at(&ed, c)) - 40.0).abs() < 1e-6);
+        }
+    }
+}
+
+/// The second side braced by bars to fixed points, and an angle beside it that can only turn by
+/// its first side for another reason: one variable drives both, typed, slid and added with a value.
+#[test]
+fn a_braced_side_stays_and_the_other_turns() {
+    let brace = |ed: &mut Editor, b: EntityId| {
+        ed.doc.begin();
+        for foot in [v(100.0, -100.0), v(260.0, 30.0)] {
+            let foot = ed.doc.add_point(foot);
+            let to = at(ed, foot);
+            ed.doc
+                .add_constraint(Constraint::Fix {
+                    point: foot,
+                    at: to,
+                })
+                .unwrap();
+            let value = at(ed, b).distance(to);
+            let bar = Constraint::Distance {
+                a: b,
+                b: foot,
+                value,
+            };
+            ed.doc.add_constraint(bar).unwrap();
+        }
+        ed.commit("Brace");
+    };
+    let (mut ed, [c, _, b], id) = hinge(30.0, false);
+    fix(&mut ed, c);
+    brace(&mut ed, b);
+    ed.doc.begin();
+    let [p, q] = [v(170.0, 50.0), v(100.0, 50.0)].map(|p| ed.doc.add_point(p));
+    ed.doc
+        .add_constraint(Constraint::Fix {
+            point: q,
+            at: v(100.0, 50.0),
+        })
+        .unwrap();
+    let held = ed
+        .doc
+        .add_point(v(100.0, 50.0) + DVec2::from_angle(30f64.to_radians()) * 20.0);
+    let to = at(&ed, held);
+    ed.doc
+        .add_constraint(Constraint::Fix {
+            point: held,
+            at: to,
+        })
+        .unwrap();
+    let second = Constraint::PointAngle {
+        at: q,
+        a: p,
+        b: held,
+        degrees: 30.0,
+    };
+    let second = ed.doc.add_constraint(second).unwrap();
+    ed.commit("Second");
+    let swing = swung(&mut ed, id, "30");
+    ed.set_dimension_text(second, "swing").unwrap();
+    let was = at(&ed, b);
+    ed.set_variable(swing, "210").unwrap();
+    for id in [id, second] {
+        reads(&ed, id, 210.0);
+    }
+    assert!(at(&ed, b).distance(was) < 1e-6);
+    assert!(ed.scrub_variable(swing, 40.0) && ed.scrub_variable(swing, 230.0));
+    ed.end_scrub();
+    reads(&ed, id, 230.0);
+    reads(&ed, second, 230.0);
+    // One added with a value other than it is drawn at.
+    let (mut ed, [c, a, b], id) = hinge(30.0, false);
+    ed.remove_constraint(id);
+    fix(&mut ed, c);
+    brace(&mut ed, b);
+    let angle = Constraint::PointAngle {
+        at: c,
+        a,
+        b,
+        degrees: 210.0,
+    };
+    let id = ed.add_constraints("Angle", &[angle]).unwrap()[0];
+    reads(&ed, id, 210.0);
+    assert!(at(&ed, b).distance(was) < 1e-6);
+}
+
+/// Nothing on a locked layer goes round, whatever a file says the value is by now.
+#[test]
+fn a_point_angle_on_a_locked_layer_moves_nothing() {
+    let (mut ed, points, id) = hinge(270.0, true);
+    ed.doc.set_expression(id, Some("20".into()));
+    let layer = ed.doc.current_layer();
+    let mut look = ed.doc.layer(layer).unwrap().clone();
+    look.locked = true;
+    ed.doc.set_layer(layer, look);
+    let was = points.map(|p| at(&ed, p));
+    let opened = Editor::new(ed.doc.clone());
+    assert_eq!(points.map(|p| at(&opened, p)), was);
+}
+
+/// An arc's end dragged resizes the arc, its centre free, with the angle its ends are apart held
+/// just as without it.
+#[test]
+fn an_arcs_end_drags_as_it_does_without_the_angle() {
+    let drag = |angle: bool| {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let [c, a, b] = [v(0.0, 0.0), v(10.0, 0.0), v(0.0, 10.0)].map(|p| ed.doc.add_point(p));
+        ed.doc.add_arc(c, a, b).unwrap();
+        if angle {
+            let degrees = 90.0;
+            let angle = Constraint::PointAngle {
+                at: c,
+                a,
+                b,
+                degrees,
+            };
+            ed.doc.add_constraint(angle).unwrap();
+        }
+        ed.commit("Arc");
+        ed.doc.begin();
+        drag_to(&mut ed, a, v(20.0, 0.0));
+        assert!(ed.commit("Drag"));
+        (at(&ed, a), at(&ed, a).distance(at(&ed, c)))
+    };
+    let (to, radius) = drag(true);
+    assert!(to.distance(v(20.0, 0.0)) < 1e-6);
+    assert!(
+        radius > 12.0 && drag(false).1 > 12.0,
+        "{radius}, not kept at 10"
+    );
+}
+
+#[test]
+fn a_reference_angle_of_none_reads_0() {
+    for k in 0..200 {
+        let mut doc = drift_core::Document::new();
+        let corner = v(1000.0 + f64::from(k), 6789.0);
+        let way = DVec2::from_angle(f64::from(k).to_radians());
+        let [at, a, b] = [0.0, 40.0, 60.0].map(|out| doc.add_point(corner + way * out));
+        let degrees = 0.0;
+        let angle = Constraint::PointAngle { at, a, b, degrees };
+        let reads = drift_solver::measure(&doc, &angle).unwrap();
+        assert!(reads < 1e-6, "{k}: {reads}");
+    }
+}

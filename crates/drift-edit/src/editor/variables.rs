@@ -56,20 +56,7 @@ impl Editor {
         label: &str,
         degenerate_before: &[EntityId],
     ) -> Result<(), EditError> {
-        let start = self.points_and_circles();
-        self.turned_angles.clear();
-        let mut result = self.settle_parameters(degenerate_before);
-        // An angle about a point can turn by its other side, where the first couldn't.
-        let angles = std::mem::take(&mut self.turned_angles);
-        if matches!(result, Err(EditError::Conflict | EditError::Degenerate)) && !angles.is_empty()
-        {
-            self.restore_geometry(&start);
-            for id in angles {
-                self.turn_side(id, !self.turns_first(id), true);
-            }
-            result = self.settle_parameters(degenerate_before);
-        }
-        match result {
+        match self.settle_parameters(degenerate_before) {
             Ok(()) => {
                 // (What is drawn on a linked view's guides may be solved only now.)
                 if !self.commit(label) && self.doc.has_links() {
@@ -87,16 +74,33 @@ impl Editor {
 
     /// Apply parameters and solve, and say what is wrong with where that left the drawing.
     fn settle_parameters(&mut self, degenerate_before: &[EntityId]) -> Result<(), EditError> {
-        self.apply_parameters().and_then(|()| {
-            let report = self.solve_commit();
-            if self.new_conflicts(&report) {
-                Err(EditError::Conflict)
-            } else if self.new_degeneracy(degenerate_before) {
-                Err(EditError::Degenerate)
-            } else {
-                Ok(())
-            }
-        })
+        let start = self.points_and_circles();
+        self.turned_angles.clear();
+        self.apply_parameters()?;
+        let result = self.solve_parameters(degenerate_before);
+        // An angle about a point turned by its second side can turn by its first, where that
+        // couldn't be.
+        let angles = std::mem::take(&mut self.turned_angles);
+        if result.is_ok() || angles.is_empty() {
+            return result;
+        }
+        self.restore_geometry(&start);
+        for id in angles {
+            self.turn_side(id, true, true);
+        }
+        self.solve_parameters(degenerate_before)
+    }
+
+    /// Solve with the parameters applied, and say what is wrong with where that left the drawing.
+    fn solve_parameters(&mut self, degenerate_before: &[EntityId]) -> Result<(), EditError> {
+        let report = self.solve_commit();
+        if self.new_conflicts(&report) {
+            Err(EditError::Conflict)
+        } else if self.new_degeneracy(degenerate_before) {
+            Err(EditError::Degenerate)
+        } else {
+            Ok(())
+        }
     }
 
     /// Why the commit just refused was undone, from what it said, for an edit that says so
@@ -217,10 +221,7 @@ impl Editor {
         let literal = scrub_text(self.doc.units(), var.kind, value);
         let solved = self.scrub_afresh(None);
         let _ = self.doc.set_variable_expr(id, &literal);
-        let ok = self.apply_parameters().is_ok() && {
-            let report = self.solve_commit();
-            !self.new_conflicts(&report) && !self.new_degeneracy(&degenerate_before)
-        };
+        let ok = self.settle_parameters(&degenerate_before).is_ok();
         if !ok {
             self.scrub_afresh(solved);
             let _ = self.doc.set_variable_expr(id, &previous);

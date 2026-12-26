@@ -339,7 +339,7 @@ pub(crate) fn point_sector(doc: &Document, [at, a, b]: [EntityId; 3]) -> Option<
     let (from, to) = (way(a)?, way(b)?);
     let sweep = from.perp_dot(to).atan2(from.dot(to));
     // (None at all, a hair short as it is solved, is not once round.)
-    let turned = sweep < -1e-8;
+    let turned = sweep <= -drift_solver::NO_TURN;
     let sweep = if turned {
         sweep + std::f64::consts::TAU
     } else {

@@ -222,43 +222,43 @@ fn count(v: &Value, of: &mut BTreeMap<String, usize>) {
     }
 }
 
-/// What [`take_arms`] took out of a file.
-#[derive(Default)]
-pub(crate) struct Taken {
-    /// The arms' ids, each by its angle's corner and side point.
-    pub ids: BTreeMap<[EntityId; 2], EntityId>,
-    /// Those of no angle: an older build deleted it.
-    of_none: Vec<EntityRecord>,
-    /// Those that are lines of the drawing's now.
-    lines: BTreeSet<String>,
-    /// The angles that said they were by points, and what they said they read.
-    angles: BTreeMap<String, Option<f64>>,
-}
+/// The arms' ids in a file, each by its angle's corner and side point.
+pub(crate) type Ids = BTreeMap<[EntityId; 2], EntityId>;
 
-impl Taken {
-    /// Into what this build writes for the file as it was read, what it had of these and is not
-    /// written for the drawing: a change of this build's, not something a newer one's file has.
-    pub(crate) fn put_back(&self, file: &mut crate::FileOut) {
-        file.entities.extend(self.of_none.iter().cloned());
-        for e in &mut file.entities {
-            if let EntityRecord::Line { id, arm, .. } = e {
-                *arm |= self.lines.contains(id);
+/// `file` without what this build writes angles about a point with, in it or in a sketch in it: to
+/// see whether a file has anything else that this build doesn't write for it. An arm an older build
+/// left with no angle, or a mark on what is no such angle now, is nothing a newer one wrote.
+pub(crate) fn unmarked(file: &str) -> Option<String> {
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Array(all) => {
+                all.retain(|r| r.get("arm") != Some(&Value::Bool(true)));
+                all.iter_mut().for_each(strip);
             }
-        }
-        for r in file.constraints.iter_mut().chain(&mut file.measurements) {
-            if let Some(reads) = self.angles.get(&r.id) {
-                (r.by_points, r.reads) = (true, *reads);
+            Value::Object(r) => {
+                if r.get("type").is_some_and(|t| t == "angle") {
+                    r.remove("by_points");
+                    r.remove("reads");
+                }
+                r.values_mut().for_each(strip);
             }
+            _ => {}
         }
     }
+    if !(file.contains("\"arm\"") || file.contains("\"by_points\"")) {
+        return None;
+    }
+    let mut v = serde_json::from_str(file).ok()?;
+    strip(&mut v);
+    serde_json::to_string(&v).ok()
 }
 
 /// Take the arms out of `file` (as it was read), and name the angles between them by their points.
 /// One whose lines no longer meet at a corner is the angle between them.
-pub(crate) fn take_arms(file: &mut Value) -> Taken {
-    let mut taken = Taken::default();
+pub(crate) fn take_arms(file: &mut Value) -> Ids {
+    let mut ids = Ids::new();
     let Some(rows) = file.get("entities").and_then(Value::as_array) else {
-        return taken;
+        return ids;
     };
     let mut lines: BTreeMap<String, [String; 2]> = BTreeMap::new();
     let mut points: BTreeMap<String, DVec2> = BTreeMap::new();
@@ -279,7 +279,22 @@ pub(crate) fn take_arms(file: &mut Value) -> Taken {
             points.insert(id.to_owned(), DVec2::new(x, y));
         }
     }
-    count(file, &mut arms);
+    // (But not in the sketch of an option or a block, whose ids are its own.)
+    if let Some(tables) = file.as_object() {
+        for (key, table) in tables {
+            let rows = table
+                .as_array()
+                .filter(|_| key == "options" || key == "blocks");
+            let Some(rows) = rows else {
+                count(table, &mut arms);
+                continue;
+            };
+            for row in rows.iter().filter_map(Value::as_object) {
+                let own = row.iter().filter(|(key, _)| *key != "sketch");
+                own.for_each(|(_, v)| count(v, &mut arms));
+            }
+        }
+    }
     // (An arm is named by itself, and by each angle it is of: by anything more, it is a line.)
     let mut named: BTreeMap<String, usize> = arms.keys().map(|id| (id.clone(), 1)).collect();
     records(file, &mut |r| {
@@ -287,9 +302,6 @@ pub(crate) fn take_arms(file: &mut Value) -> Taken {
             return;
         }
         let reads = r.remove("reads").and_then(|v| v.as_f64());
-        if let Some(id) = text(r, "id") {
-            taken.angles.insert(id.to_owned(), reads);
-        }
         let ends = |key| lines.get(text(r, key)?);
         let (Some(la), Some(lb)) = (ends("a"), ends("b")) else {
             return;
@@ -304,9 +316,9 @@ pub(crate) fn take_arms(file: &mut Value) -> Taken {
             let Some(id) = text(r, key) else { continue };
             if let Some(n) = named.get_mut(id) {
                 *n += 1;
-                let ids = [at.as_str(), p, id].map(|s| crate::parse_id(s).ok());
-                if let [Some(at), Some(p), Some(id)] = ids {
-                    taken.ids.insert([at, p], id);
+                let parsed = [at.as_str(), p, id].map(|s| crate::parse_id(s).ok());
+                if let [Some(at), Some(p), Some(id)] = parsed {
+                    ids.insert([at, p], id);
                 }
             }
         }
@@ -326,7 +338,7 @@ pub(crate) fn take_arms(file: &mut Value) -> Taken {
         r.insert("b".into(), b.into());
     });
     let Some(rows) = file.get_mut("entities").and_then(Value::as_array_mut) else {
-        return taken;
+        return ids;
     };
     rows.retain_mut(|r| {
         let id = r.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -334,16 +346,12 @@ pub(crate) fn take_arms(file: &mut Value) -> Taken {
             return true;
         };
         let only = named.get(id).is_some_and(|n| times <= n);
-        if !only {
-            taken.lines.insert(id.to_owned());
-            r.as_object_mut().map(|r| r.remove("arm"));
-        } else if *times < 2 {
-            let r = serde_json::from_value(r.clone());
-            taken.of_none.extend(r.ok());
+        if !only && let Some(r) = r.as_object_mut() {
+            r.remove("arm");
         }
         !only
     });
-    taken
+    ids
 }
 
 /// The angle about a point that `degrees` between its lines is: that or half a turn more, whichever

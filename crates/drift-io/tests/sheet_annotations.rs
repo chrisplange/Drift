@@ -4411,3 +4411,43 @@ fn an_angle_on_a_walls_point_or_a_copys_is_not_written() {
     let (back, _) = load(&saved).unwrap();
     assert_eq!(back.constraint(id), None);
 }
+
+/// A sheet's dimension, or an option's sketch, that 2.0.7 made something else of has no mark that a
+/// newer build's would.
+#[test]
+fn what_an_older_build_left_of_a_point_angle_is_not_carried() {
+    let (mut doc, [at, a, b], _) = about_a_point(60.0);
+    let sketch = doc.sketch_copy();
+    doc.add_variant(drift_core::Variant::sketch("Other", &sketch));
+    let mut file = json(&save(&doc, &Metadata::default()));
+    let end = serde_json::json!({ "type": "point", "id": "e90", "at": [100.0, 55.0] });
+    // In the option: one arm cut off the corner, so an angle between two lines there.
+    let held = &mut file["options"][0]["sketch"]["entities"];
+    held.as_array_mut().unwrap().push(end);
+    let line = held
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["type"] == "line");
+    line.unwrap()["a"] = "e90".into();
+    let (back, meta, notes) = load_with_notes(&file.to_string()).unwrap();
+    assert!(notes.is_empty() && !meta.carried.any(), "{notes:?}");
+    let own = back.constraints().next().unwrap().1;
+    let want = Constraint::PointAngle {
+        at,
+        a,
+        b,
+        degrees: 60.0,
+    };
+    assert_eq!(
+        (own, back.iter().count()),
+        (&want, 3),
+        "the drawing's own is as it was"
+    );
+    let again = save(&back, &meta);
+    let held = json(&again)["options"][0]["sketch"].to_string();
+    assert!(
+        !held.contains("by_points") && !held.contains("arm"),
+        "{held}"
+    );
+}

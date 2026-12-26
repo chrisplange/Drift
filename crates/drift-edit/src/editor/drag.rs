@@ -2691,10 +2691,6 @@ impl Editor {
             frame.kept_wandered = frame.kept_wandered.max(report.wandered);
             return true;
         }
-        eprintln!(
-            "DBG unfinished {unfinished} flipped {flipped:?} turned {:?} {report:?} swung {swung:?}",
-            orientation.turned(&self.doc)
-        );
         // (A step of no length has no halves: each is the same solve from the same place, to
         // fail the same way. The settle's solve is one, `settle_by_the_pointer`, its dragged
         // points put by `Geometry::asked`; halved, one that failed ran 7 times.)

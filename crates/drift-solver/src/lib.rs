@@ -1910,6 +1910,9 @@ pub fn concentric_pair(doc: &Document, a: EntityId, b: EntityId) -> bool {
     a != b && ca.distance(cb) <= near && (ra - rb).abs() > near
 }
 
+/// How far back (radians) an angle about a point is still read as none, not as once round.
+pub const NO_TURN: f64 = 1e-8;
+
 /// The current value of a dimension in the document's geometry (mm, or degrees: in [0, 180)
 /// between lines, in [0, 360) about a point).
 pub fn measure(doc: &Document, constraint: &Constraint) -> Option<f64> {
@@ -1944,8 +1947,14 @@ pub fn measure(doc: &Document, constraint: &Constraint) -> Option<f64> {
             let at = point(at)?;
             let (d1, d2) = (point(a)? - at, point(b)? - at);
             let apart = d1.length() > 0.0 && d2.length() > 0.0;
-            let degrees = d1.perp_dot(d2).atan2(d1.dot(d2)).to_degrees();
-            apart.then(|| drift_core::constraint::full_turn(degrees))
+            let turn = d1.perp_dot(d2).atan2(d1.dot(d2));
+            // (A hair short of none at all, as it is solved, is none: not once round.)
+            let turn = if turn < 0.0 && turn > -NO_TURN {
+                0.0
+            } else {
+                turn
+            };
+            apart.then(|| drift_core::constraint::full_turn(turn.to_degrees()))
         }
         _ => None,
     }

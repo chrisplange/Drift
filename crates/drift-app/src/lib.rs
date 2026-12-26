@@ -355,9 +355,8 @@ struct Drawing {
     /// its big caches since (see [`Drawing::rest`]).
     behind_since: Option<f64>,
     rested: bool,
-    /// While a Blender profile block is open for editing: the document revision last written
-    /// to the profiles file beside the drawing, and when.
-    live_profiles: Option<(u64, f64)>,
+    /// The files for Blender beside the drawing, kept up to date as it changes.
+    blender: app::blender_link::LiveFiles,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -1670,7 +1669,7 @@ impl eframe::App for DriftApp {
             self.open_queued();
         }
         self.handle_file_events(now);
-        if let Some(wait) = self.live_profiles(now) {
+        if let Some(wait) = self.live_blender(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         self.keep_note_font(now);

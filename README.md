@@ -82,7 +82,7 @@ list of what Drift does is [FEATURES.md](FEATURES.md).
 - Drift script builds rooms, walls, openings, grids, arrays, relations and dimensions in one
   undo step.
 - The AI link (Labs) lets an assistant work in the open Drift window.
-- A Blender add-on imports Drift profiles.
+- A Blender add-on follows Drift live: profiles to sweep or lathe, and whole plans with their walls in 3D.
 
 See **Help → Keyboard shortcuts** in the app for every key.
 

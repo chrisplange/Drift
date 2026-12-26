@@ -4,9 +4,6 @@ use crate::*;
 use drift_edit::prefs::rules_pref;
 use drift_edit::temp_dims::{OpeningEnds, WallEnds};
 
-/// The live link to Blender writes the profiles file at most this often (seconds).
-pub(crate) const LIVE_PROFILES_S: f64 = 0.1;
-
 /// How many switches the View menu has (see `view_flags`).
 pub(crate) const VIEW_FLAGS: usize = 12;
 
@@ -1035,12 +1032,9 @@ impl DriftApp {
     }
 
     /// The Blender profiles file's text, or `None` when no block is marked as a profile.
-    pub(crate) fn profiles_text(&self) -> Option<String> {
-        let blocks = self.drawing.editor.blocks_as_drawn();
-        drift_io::profiles::write(
-            blocks.iter().map(|(id, b)| (*id, b)),
-            &self.drawing.file.name,
-        )
+    pub(crate) fn profiles_text(&mut self) -> Option<String> {
+        let doc = self.drawing.editor.doc_as_saved();
+        drift_io::profiles::write(doc.blocks(), &self.drawing.file.name)
     }
 
     /// File → Export → Blender profiles: the profiles file, wherever it's wanted.
@@ -1062,63 +1056,6 @@ impl DriftApp {
                 );
             }
         }
-    }
-
-    /// After saving the drawing at `path`: write its Blender profiles beside it, or delete
-    /// the ones left from before when no block is a profile now. What to add to "Saved …".
-    #[cfg(not(target_arch = "wasm32"))]
-    fn update_profiles_beside(editor: &Editor, path: &std::path::Path) -> Result<String, String> {
-        use drift_io::profiles::{Updated, update_beside};
-        let blocks = editor.blocks_as_drawn();
-        match update_beside(path, blocks.iter().map(|(id, b)| (*id, b))) {
-            Ok(Updated::Written(n)) => Ok(format!(
-                " and {n} Blender profile{}",
-                if n == 1 { "" } else { "s" }
-            )),
-            Ok(Updated::Removed) => Ok(" (no Blender profiles now: their file is removed)".into()),
-            Ok(Updated::Nothing) => Ok(String::new()),
-            Err(e) => Err(format!(
-                ", but the Blender profiles could not be written: {e}"
-            )),
-        }
-    }
-
-    /// The live link to Blender: while a block marked as a Blender profile is open for
-    /// editing, rewrite the profiles file beside the drawing as the block changes, at most
-    /// every [`LIVE_PROFILES_S`], so Blender's Auto-reload follows the edit before it's
-    /// saved. Returns how long to wait before a change still to be written can go out.
-    pub(crate) fn live_profiles(&mut self, now: f64) -> Option<f64> {
-        let editing = self.drawing.editor.block_edit.filter(|e| {
-            self.drawing
-                .editor
-                .doc
-                .block(e.block)
-                .is_some_and(|b| b.profile)
-        });
-        let (Some(_), Some(path)) = (
-            editing,
-            self.drawing
-                .file
-                .path
-                .as_deref()
-                .filter(|p| is_sketch_file(p)),
-        ) else {
-            self.drawing.live_profiles = None;
-            return None;
-        };
-        let revision = self.drawing.editor.doc.revision();
-        match self.drawing.live_profiles {
-            Some((written, _)) if written == revision => return None,
-            Some((_, at)) if now - at < LIVE_PROFILES_S => {
-                return Some(LIVE_PROFILES_S - (now - at));
-            }
-            _ => {}
-        }
-        // A failed write is tried again on the next change, and saving reports it.
-        let blocks = self.drawing.editor.blocks_as_drawn();
-        let _ = drift_io::profiles::update_beside(path, blocks.iter().map(|(id, b)| (*id, b)));
-        self.drawing.live_profiles = Some((revision, now));
-        None
     }
 
     /// Open the file picker for `what`: the file chosen comes back to be used for that.
@@ -1278,7 +1215,7 @@ impl DriftApp {
                     };
                     #[cfg(not(target_arch = "wasm32"))]
                     let profiles = match path.as_deref().filter(|p| is_sketch_file(p)) {
-                        Some(p) => Self::update_profiles_beside(&drawing.editor, p),
+                        Some(p) => drawing.save_for_blender(p),
                         None => Ok(String::new()),
                     };
                     #[cfg(target_arch = "wasm32")]

@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Drift's profiles file, read and turned into Bézier spline points. No bpy here, so it can be
-tested on its own.
+"""Drift's profiles and link files, read and turned into Bézier spline points. No bpy here, so it
+can be tested on its own.
 
-The file is written by Drift beside a drawing (``Trim.drift`` → ``Trim.drift-profiles.json``)
+The profiles file is written by Drift beside a drawing (``Trim.drift`` → ``Trim.drift-profiles.json``)
 when it is saved: one profile per block marked as a Blender profile, in the block's own
 coordinates with its base point at the origin, in metres, y up. Each profile has loops of
 cubic Bézier knots (``co``, ``left`` and ``right`` handles); closed loops come back to their
-first knot.
+first knot. A parametric block's types (4 in, 5 in…) come with it, each with its own loops.
+
+The link file (``Plan.drift`` → ``Plan.drift-link.json``) has the whole drawing, while it is
+linked to Blender: see ``crates/drift-io/src/blender_link.rs`` in Drift for what is in it.
 """
 
 import json
@@ -18,6 +21,11 @@ EXTENSION = ".drift-profiles.json"
 #: "*.drift-profiles.json" would match nothing: this is the end of the name that fits.
 FILTER_GLOB = "*profiles.json"
 
+LINK_FORMAT = "drift-link"
+LINK_VERSION = 1
+LINK_EXTENSION = ".drift-link.json"
+LINK_FILTER_GLOB = "*ift-link.json"
+
 #: The planes a profile can be laid in: XY to sweep along a curve (a bevel object), XZ to
 #: lathe round Z (a Screw modifier), with the profile's x as the radius.
 ORIENTATIONS = ("XY", "XZ")
@@ -27,33 +35,76 @@ class ProfileError(ValueError):
     """A file that isn't a Drift profiles file this add-on can read."""
 
 
-def parse(text):
-    """The profiles file's contents, checked."""
+def load(text):
+    """The file's contents, whichever of the two it is."""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as e:
-        raise ProfileError("not a Drift profiles file: {}".format(e)) from None
-    if not isinstance(data, dict) or data.get("format") != FORMAT:
-        raise ProfileError("not a Drift profiles file")
+        raise ProfileError("not a Drift profiles or link file: {}".format(e)) from None
+    if not isinstance(data, dict) or data.get("format") not in (FORMAT, LINK_FORMAT):
+        raise ProfileError("not a Drift profiles or link file")
+    return data
+
+
+def check(data, newest):
+    """The version and units: refused if this add-on doesn't know them."""
     version = data.get("version")
     if not isinstance(version, int) or version < 1:
-        raise ProfileError("not a Drift profiles file (no version)")
-    if version > VERSION:
+        raise ProfileError("not a Drift file for Blender (no version)")
+    if version > newest:
         raise ProfileError(
-            "this profiles file is version {}: update the Drift profiles add-on".format(version)
+            "this file is version {}: update the Drift profiles add-on".format(version)
         )
     if data.get("units") != "m":
         raise ProfileError("unknown units {!r}".format(data.get("units")))
+
+
+def check_loops(loops, what):
+    if not isinstance(loops, list):
+        raise ProfileError("{} has no loops".format(what))
+    for loop in loops:
+        knots = loop.get("knots") if isinstance(loop, dict) else None
+        if not isinstance(knots, list) or not knots:
+            raise ProfileError("{} has a loop with no knots".format(what))
+
+
+def parse(text):
+    """The profiles file's contents, checked."""
+    data = load(text)
+    if data["format"] != FORMAT:
+        raise ProfileError("not a Drift profiles file")
+    check(data, VERSION)
     profiles = data.get("profiles")
     if not isinstance(profiles, list):
         raise ProfileError("the file has no profiles")
     for p in profiles:
         if not isinstance(p.get("id"), str) or not isinstance(p.get("loops"), list):
             raise ProfileError("a profile without an id or loops")
-        for loop in p["loops"]:
-            knots = loop.get("knots")
-            if not isinstance(knots, list) or not knots:
-                raise ProfileError("profile {} has a loop with no knots".format(p["id"]))
+        check_loops(p["loops"], "profile {}".format(p["id"]))
+        for t in p.get("types", []):
+            check_loops(t.get("loops"), "a type of profile {}".format(p["id"]))
+    return data
+
+
+def parse_link(text):
+    """The link file's contents, checked."""
+    data = load(text)
+    if data["format"] != LINK_FORMAT:
+        raise ProfileError("not a Drift link file")
+    check(data, LINK_VERSION)
+    for key in ("layers", "curves", "blocks", "copies", "walls"):
+        if not isinstance(data.get(key), list):
+            raise ProfileError("the file has no {}".format(key))
+    for c in data["curves"]:
+        check_loops(c.get("loops"), "layer {}".format(c.get("layer")))
+    for b in data["blocks"]:
+        for s in b.get("sets", []):
+            check_loops(s.get("loops"), "block {}".format(b.get("id")))
+    for w in data["walls"]:
+        for region in w.get("regions", []):
+            check_loops([region.get("outer")] + region.get("holes", []), "a wall")
+        for o in w.get("openings", []):
+            check_loops(o.get("sides"), "opening {}".format(o.get("id")))
     return data
 
 
@@ -63,11 +114,34 @@ def read(path):
         return parse(f.read())
 
 
+def read_link(path):
+    """Read and check the link file at ``path``."""
+    with open(path, "r", encoding="utf-8") as f:
+        return parse_link(f.read())
+
+
+def is_link(path):
+    """Whether the file at ``path`` is a link file (else it is a profiles file)."""
+    with open(path, "r", encoding="utf-8") as f:
+        return load(f.read())["format"] == LINK_FORMAT
+
+
 def find(data, profile_id):
     """The profile with this id, or None (its block was deleted or unmarked in Drift)."""
     for p in data["profiles"]:
         if p["id"] == profile_id:
             return p
+    return None
+
+
+def type_loops(profile, type_id=""):
+    """The loops of one of a profile's types, or its own for none (``""``). None for a type
+    that has gone."""
+    if not type_id:
+        return profile["loops"]
+    for t in profile.get("types", []):
+        if t["id"] == type_id:
+            return t["loops"]
     return None
 
 
@@ -85,8 +159,13 @@ def place(point, orientation, unit_scale=1.0):
 
 
 def splines(profile, orientation="XY", unit_scale=1.0):
-    """A profile's loops as Bézier splines: dicts of ``cyclic`` and ``points``, each point a
-    dict of ``co``, ``left`` and ``right`` in Blender units.
+    """A profile's loops as Bézier splines: see ``loop_splines``."""
+    return loop_splines(profile["loops"], orientation, unit_scale)
+
+
+def loop_splines(loops, orientation="XY", unit_scale=1.0):
+    """Loops as Bézier splines: dicts of ``cyclic`` and ``points``, each point a dict of
+    ``co``, ``left`` and ``right`` in Blender units.
 
     ``unit_scale`` is the scene's unit scale (metres per Blender unit).
     """
@@ -95,7 +174,7 @@ def splines(profile, orientation="XY", unit_scale=1.0):
     if unit_scale <= 0.0:
         unit_scale = 1.0
     out = []
-    for loop in profile["loops"]:
+    for loop in loops:
         out.append(
             {
                 "cyclic": bool(loop["closed"]),

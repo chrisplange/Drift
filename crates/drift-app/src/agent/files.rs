@@ -170,14 +170,18 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
         .map_err(|e| format!("{}: {e}", shown(&path)))?;
     s.meta.carried = saved.carried;
     s.version = Version::new(file_time(&path), saved.text.as_bytes());
-    // The Blender profiles beside it, as saving in the app writes them.
-    let blocks = s.editor.blocks_as_drawn();
-    let profiles =
-        match drift_io::profiles::update_beside(&path, blocks.iter().map(|(id, b)| (*id, b))) {
-            Ok(drift_io::profiles::Updated::Written(n)) => json!(n),
-            Ok(_) => json!(0),
-            Err(e) => json!(format!("not written: {e}")),
-        };
+    // The files for Blender beside it, as saving in the app writes them.
+    let doc = s.editor.doc_as_saved();
+    let profiles = match drift_io::profiles::update_beside(&path, doc.blocks()) {
+        Ok(drift_io::profiles::Updated::Written(n)) => json!(n),
+        Ok(_) => json!(0),
+        Err(e) => json!(format!("not written: {e}")),
+    };
+    let linked = match drift_io::blender_link::update_beside(&path, &doc) {
+        Ok(linked) => json!(linked),
+        Err(e) => json!(format!("not written: {e}")),
+    };
+    drop(doc);
     s.path = Some(path.clone());
     let meta = s.meta.clone();
     if let Some(live) = &mut s.live {
@@ -188,7 +192,7 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
             revision: s.editor.doc.revision(),
         });
     }
-    Ok(json!({ "saved": shown(&path), "blender_profiles": profiles }))
+    Ok(json!({ "saved": shown(&path), "blender_profiles": profiles, "blender_link": linked }))
 }
 
 /// A scale argument: a number (model mm per paper mm) or "1:50".

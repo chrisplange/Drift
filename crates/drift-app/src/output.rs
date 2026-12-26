@@ -17,6 +17,9 @@ use drift_draft::page::{
 use drift_render::Camera;
 use eframe::egui::{self, Color32, Pos2};
 
+#[cfg(feature = "dwg")]
+mod cad_sheets;
+
 use crate::annotations::{self, AnnotationColors, AnnotationState, PT_PER_MM, Recorded, Recorder};
 use crate::notes;
 use crate::overlay::ScreenMap;
@@ -85,6 +88,9 @@ struct Space<'a> {
     opening_marks: bool,
     /// How far the view is turned on the page.
     turn: drift_core::QuarterTurn,
+    /// What is on layers of its own, for sheets' views to draw themselves (DWG and DXF R2018).
+    #[cfg(feature = "dwg")]
+    apart: Option<&'a cad_sheets::Apart>,
 }
 
 /// The layers a view has look otherwise than they do, as they look in it.
@@ -233,6 +239,22 @@ impl Space<'_> {
         self.out.all(doc, entities)
     }
 
+    /// The name of the layer something on `id` is written on: `name`, or one beside it if it is
+    /// `of` what views draw themselves.
+    #[cfg_attr(not(feature = "dwg"), allow(unused_variables))]
+    fn layer_name<'b>(
+        &'b self,
+        id: LayerId,
+        name: &'b str,
+        of: impl Fn(&Scope) -> bool,
+    ) -> &'b str {
+        #[cfg(feature = "dwg")]
+        if let Some(own) = self.apart.and_then(|a| a.layer(id, of)) {
+            return own;
+        }
+        name
+    }
+
     /// How the view has something look, by `of` what it is.
     fn thing(&self, of: impl Fn(&ThingLooks) -> Option<&LayerLook>) -> Option<&LayerLook> {
         self.thing_looks.and_then(of)
@@ -310,7 +332,8 @@ fn curve(ed: &Editor, s: &Space, fill_edges: &BTreeSet<EntityId>, id: EntityId, 
     if let Some(prim) = shape_prim(s, &shape) {
         let pen = s.on_layer(e.layer, pen_for(e.style, e.appearance, layer));
         let pen = restyled(s.thing(|l| l.entities.get(&id)), pen);
-        d.items.push(item(&layer.name, pen, prim, s.clip));
+        let on = s.layer_name(e.layer, &layer.name, |o| o.entities.contains(&id));
+        d.items.push(item(on, pen, prim, s.clip));
     }
 }
 
@@ -352,6 +375,7 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
         let pen = s.on_layer(t.layer, pen_for(LineKind::Solid, t.appearance, layer));
         let pen = restyled(s.thing(|l| l.texts.get(&id)), pen);
         let paragraph = drift_draft::outline::sketch_paragraph(t);
+        let on = s.layer_name(t.layer, &layer.name, |o| o.texts.contains(&id));
         for (line, start) in paragraph.lines() {
             let line = line.trim_end().to_owned();
             if line.is_empty() {
@@ -366,7 +390,7 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
                 style: paragraph.style,
                 font: Some(t.font.clone()),
             };
-            d.items.push(item(&layer.name, pen, prim, s.clip));
+            d.items.push(item(on, pen, prim, s.clip));
         }
     }
 }
@@ -429,7 +453,7 @@ fn copies(
                 });
             }
             d.items.push(item(
-                &layer.name,
+                s.layer_name(copy.layer, &layer.name, |o| o.instances.contains(&id)),
                 pen_for(LineKind::Solid, Default::default(), layer),
                 Prim::Insert {
                     block: name,
@@ -891,6 +915,7 @@ fn own_fill(
             &|e| faces.get(&e).copied(),
         )
     });
+    let from = d.items.len();
     match left.flatten() {
         Some(parts) => {
             for part in &parts {
@@ -898,6 +923,12 @@ fn own_fill(
             }
         }
         None => fill(ed, patterns, s, (f, look), region, d),
+    }
+    for it in &mut d.items[from..] {
+        let on = s.layer_name(f.layer, &it.layer, |o| o.fills.contains(&id));
+        if on != it.layer {
+            it.layer = on.to_owned();
+        }
     }
 }
 
@@ -1567,6 +1598,8 @@ fn paper_space(out: &LeftOut, k: f64) -> Space<'_> {
         texts: true,
         opening_marks: false,
         turn: drift_core::QuarterTurn::None,
+        #[cfg(feature = "dwg")]
+        apart: None,
     }
 }
 
@@ -1835,14 +1868,19 @@ fn view(
     s: &Space,
     d: &mut Drawing,
 ) {
+    linework(ed, patterns, s, d);
+    centre_lines(ed, s, d);
+    annotations(ed, painter, s, d);
+}
+
+/// The drawing itself, without its annotations.
+fn linework(ed: &mut Editor, patterns: &PatternLibrary, s: &Space, d: &mut Drawing) {
     if ed.doc.rules().stacked_fills {
         stacked(ed, patterns, s, d);
     } else {
         fills(ed, patterns, s, d);
         geometry(ed, patterns, s, d);
     }
-    centre_lines(ed, s, d);
-    annotations(ed, painter, s, d);
 }
 
 /// A sheet as printed, with its `views` (from `Document::placed_views`): each view of the
@@ -1870,6 +1908,22 @@ pub(crate) fn uncropped_sheet(
     views: &[PlacedView],
     number: (usize, usize),
 ) -> Drawing {
+    let with = (patterns, painter);
+    sheet_with(ed, with, sheet, views, number, &mut |ed, s, _, d| {
+        view(ed, patterns, painter, s, d);
+    })
+}
+
+/// A sheet with whatever `draw` draws of each view: through the space, the view's place among
+/// them, onto the page so far (what is under it, and the view's own paper).
+fn sheet_with(
+    ed: &mut Editor,
+    (patterns, painter): (&PatternLibrary, &egui::Painter),
+    sheet: &Sheet,
+    views: &[PlacedView],
+    number: (usize, usize),
+    draw: &mut dyn FnMut(&mut Editor, &Space, usize, &mut Drawing),
+) -> Drawing {
     let mut d = Drawing::new(sheet.size());
     d.sheet = Some(drift_draft::page::PageName {
         label: match sheet.fields.number.trim() {
@@ -1884,7 +1938,7 @@ pub(crate) fn uncropped_sheet(
     // The drawing's own font, for everything measured and written from here on.
     d.font = ed.drawing_font();
     drift_draft::font::set_drawing_font(d.font.clone());
-    for v in views {
+    for (i, v) in views.iter().enumerate() {
         let frame = v.frame.bounds();
         let first = d.items.len();
         if !(drift_draft::sheet::fills_drawing_area(sheet, frame) || v.clear && !v.is_round()) {
@@ -1934,13 +1988,15 @@ pub(crate) fn uncropped_sheet(
             texts: v.texts,
             opening_marks: v.opening_marks,
             turn: v.turn,
+            #[cfg(feature = "dwg")]
+            apart: None,
         };
         let cut = cut_grids(&ed.doc, &space);
         let space = Space {
             grids: Some(&cut),
             ..space
         };
-        view(ed, patterns, painter, &space, &mut d);
+        draw(ed, &space, i, &mut d);
         if v.is_round() {
             d.push(
                 drift_draft::sheet::FRAME_LAYER,
@@ -2000,16 +2056,25 @@ pub fn model_drawing(
     patterns: &PatternLibrary,
     painter: &egui::Painter,
 ) -> Drawing {
-    full_size(ed, patterns, painter, false)
+    full_size(
+        ed,
+        patterns,
+        painter,
+        false,
+        #[cfg(feature = "dwg")]
+        None,
+    )
 }
 
 /// Model space at full size, as [`model_drawing`]; for `cad` (DWG and DXF R2018) with fills
-/// and hatches kept as areas and blocks' fills in their blocks.
+/// and hatches kept as areas and blocks' fills in their blocks, and what is `apart` for sheets'
+/// views on layers of its own.
 fn full_size(
     ed: &mut Editor,
     patterns: &PatternLibrary,
     painter: &egui::Painter,
     cad: bool,
+    #[cfg(feature = "dwg")] apart: Option<&cad_sheets::Apart>,
 ) -> Drawing {
     let n = ed.doc.draft_style().scale;
     let mut d = Drawing::new(DVec2::ZERO);
@@ -2038,8 +2103,21 @@ fn full_size(
         texts: true,
         opening_marks: false,
         turn: drift_core::QuarterTurn::None,
+        #[cfg(feature = "dwg")]
+        apart,
     };
-    view(ed, patterns, painter, &space, &mut d);
+    linework(ed, patterns, &space, &mut d);
+    #[cfg(feature = "dwg")]
+    let from = d.items.len();
+    centre_lines(ed, &space, &mut d);
+    annotations(ed, painter, &space, &mut d);
+    #[cfg(feature = "dwg")]
+    if let Some(apart) = apart {
+        apart.declare(ed, &mut d);
+        for it in &mut d.items[from..] {
+            it.layer.clone_from(&apart.annotations);
+        }
+    }
     let b = d.bounds();
     if !b.is_empty() {
         d.size = b.max - b.min;
@@ -2132,6 +2210,22 @@ pub fn cad_file_noting(
     }
 }
 
+/// The model as [`cad_file_noting`] has it, and with it `sheets` as layouts whose viewports look at
+/// it (DWG and DXF R2018; DXF R12 has no layouts).
+#[cfg(feature = "dwg")]
+pub fn cad_sheets_noting(
+    ed: &mut Editor,
+    patterns: &PatternLibrary,
+    painter: &egui::Painter,
+    format: CadFormat,
+    sheets: &[drift_core::SheetId],
+) -> Result<(Vec<u8>, Option<String>), String> {
+    if format == CadFormat::DxfR12 || sheets.is_empty() {
+        return cad_file_noting(ed, patterns, painter, format);
+    }
+    cad_sheets::write(ed, patterns, painter, format, sheets)
+}
+
 /// What to say of `n` dimensions that CAD has nothing to hold.
 #[cfg(feature = "dwg")]
 fn drawn_note(n: usize) -> Option<String> {
@@ -2148,7 +2242,7 @@ fn drawn_note(n: usize) -> Option<String> {
 /// but with fills and hatches kept as areas and blocks' fills in their blocks.
 #[cfg(feature = "dwg")]
 pub fn cad_drawing(ed: &mut Editor, patterns: &PatternLibrary, painter: &egui::Painter) -> Drawing {
-    full_size(ed, patterns, painter, true)
+    full_size(ed, patterns, painter, true, None)
 }
 
 /// The margin (mm) round a model export's page.
@@ -2205,6 +2299,8 @@ fn model_page_for(
         texts: true,
         opening_marks: false,
         turn: drift_core::QuarterTurn::None,
+        #[cfg(feature = "dwg")]
+        apart: None,
     };
     view(ed, patterns, painter, &space, &mut d);
     // Only the layers drawn on, in their order, each a group of its own.
@@ -2254,6 +2350,8 @@ pub fn view_drawing(
         texts: true,
         opening_marks: false,
         turn: drift_core::QuarterTurn::None,
+        #[cfg(feature = "dwg")]
+        apart: None,
     };
     view(ed, patterns, painter, &space, &mut d);
     d

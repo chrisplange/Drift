@@ -1094,7 +1094,7 @@ impl DriftApp {
 
     /// The export dialog, if it is open, ticks sheet `id` as In exports is about to be.
     pub(crate) fn tick_as_exported(&mut self, id: SheetId, exported: bool) {
-        if self.drawing.output_dialog.is_some()
+        if (self.drawing.output_dialog.is_some() || self.cad_dialog)
             && self.drawing.editor.doc.sheet(id).map(|s| s.exported) != Some(exported)
         {
             if exported {
@@ -1667,10 +1667,54 @@ impl DriftApp {
     /// Export DWG / DXF: first the dialog choosing the format.
     pub(crate) fn export_dxf(&mut self) {
         self.cad_dialog = true;
+        self.refill_output_dialog();
+        self.fill_file_names();
     }
 
-    fn write_cad(&mut self, painter: &egui::Painter, format: crate::output::CadFormat) {
-        match self.cad_bytes_noting(painter, format) {
+    /// Whether a DWG or DXF in the dialog's format has the sheets as layouts: where there are any,
+    /// and the format has layouts.
+    pub(crate) fn cad_layouts(&self) -> bool {
+        let some = self.drawing.editor.doc.sheets().next().is_some();
+        let has = cfg!(feature = "dwg") && self.cad_format != crate::output::CadFormat::DxfR12;
+        self.cad_sheets && some && has
+    }
+
+    /// The sheets the dialog was left with, for layouts (none where there are to be none); the
+    /// choice is kept.
+    pub(crate) fn sheets_for_cad(&mut self) -> Vec<SheetId> {
+        if !self.cad_layouts() {
+            return Vec::new();
+        }
+        self.keep_output_choice();
+        self.chosen_sheets()
+    }
+
+    /// [`Self::cad_bytes_noting`] with `sheets` as layouts.
+    #[cfg_attr(not(feature = "dwg"), allow(unused_variables))]
+    pub(crate) fn cad_bytes_with(
+        &mut self,
+        painter: &egui::Painter,
+        format: crate::output::CadFormat,
+        sheets: &[SheetId],
+    ) -> Result<(Vec<u8>, Option<String>), String> {
+        #[cfg(feature = "dwg")]
+        if !sheets.is_empty() {
+            self.sync_patterns();
+            let patterns = &self.hatch_patterns;
+            return crate::output::as_finished(&mut self.drawing.editor, |ed| {
+                crate::output::cad_sheets_noting(ed, patterns, painter, format, sheets)
+            });
+        }
+        self.cad_bytes_noting(painter, format)
+    }
+
+    fn write_cad(
+        &mut self,
+        painter: &egui::Painter,
+        format: crate::output::CadFormat,
+        sheets: &[SheetId],
+    ) {
+        match self.cad_bytes_with(painter, format, sheets) {
             Ok((bytes, note)) => {
                 let name = format!("{}.{}", self.file_stem(), format.extension());
                 let kind = match format {
@@ -1701,9 +1745,11 @@ impl DriftApp {
                     close = true;
                 }
                 ui.label(
-                    egui::RichText::new(
-                        "The model at full size, in the drawing's units, with its layers.",
-                    )
+                    egui::RichText::new(if self.cad_layouts() {
+                        "The model at full size, and the sheets as layouts."
+                    } else {
+                        "The model at full size, in the drawing's units, with its layers."
+                    })
                     .weak(),
                 );
                 ui.add_space(6.0);
@@ -1717,8 +1763,30 @@ impl DriftApp {
                         ui.label(egui::RichText::new(format.hint()).small().weak());
                     });
                 }
+                let mut chosen = 1;
+                if cfg!(feature = "dwg") && self.drawing.editor.doc.sheets().next().is_some() {
+                    ui.add_space(6.0);
+                    let has = self.cad_format != CadFormat::DxfR12;
+                    ui.add_enabled_ui(has, |ui| {
+                        theme::checkbox(ui, &mut self.cad_sheets, "Sheets as layouts")
+                            .on_hover_text(
+                                "Each sheet is a layout tab, its views viewports at their scale",
+                            )
+                            .on_disabled_hover_text("R12 has no layouts");
+                    });
+                    if self.drawing.editor.doc.sheets().nth(1).is_none() {
+                        // (The one there is, whatever In exports says: the tick is on.)
+                        self.drawing.pdf_left_out.clear();
+                        self.drawing.output_once = true;
+                    } else if self.cad_layouts() {
+                        chosen = self.sheet_ticks(ui, 180.0);
+                    }
+                }
                 theme::dialog_buttons(ui, |ui| {
-                    if ui.add(theme::primary_button("Export…", dark)).clicked() {
+                    if ui
+                        .add_enabled(chosen > 0, theme::primary_button("Export…", dark))
+                        .clicked()
+                    {
                         go = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -1729,7 +1797,8 @@ impl DriftApp {
         if go {
             self.cad_dialog = false;
             let painter = ctx.layer_painter(egui::LayerId::background());
-            self.write_cad(&painter, self.cad_format);
+            let sheets = self.sheets_for_cad();
+            self.write_cad(&painter, self.cad_format, &sheets);
         } else if close {
             self.cad_dialog = false;
         }
@@ -1884,14 +1953,6 @@ impl DriftApp {
             Output::Svg => "Export SVG",
             Output::Print => "Print",
         };
-        let sheets: Vec<(SheetId, String)> = self
-            .drawing
-            .editor
-            .doc
-            .sheets()
-            .map(|(id, s)| (id, crate::app::sheet_editor::sheet_label(s)))
-            .collect();
-        let current = self.current_sheet();
         let dark = ctx.global_style().visuals.dark_mode;
         let (mut close, mut go) = (false, false);
         theme::dialog(ctx, title)
@@ -1901,53 +1962,7 @@ impl DriftApp {
                 if theme::dialog_title(ui, title, true) {
                     close = true;
                 }
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Sheets").strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(c) = current
-                            && ui.link("This sheet").clicked()
-                        {
-                            self.drawing.pdf_left_out = sheets
-                                .iter()
-                                .map(|(id, _)| *id)
-                                .filter(|id| *id != c)
-                                .collect();
-                            self.drawing.output_once = true;
-                        }
-                        if ui.link("All").clicked() {
-                            self.drawing.pdf_left_out.clear();
-                            self.drawing.output_once = false;
-                        }
-                    });
-                });
-                egui::ScrollArea::vertical()
-                    .max_height(280.0)
-                    .show(ui, |ui| {
-                        for (id, label) in &sheets {
-                            let mut on = !self.drawing.pdf_left_out.contains(id);
-                            if crate::theme::checkbox(ui, &mut on, label).changed() {
-                                if on {
-                                    self.drawing.pdf_left_out.remove(id);
-                                } else {
-                                    self.drawing.pdf_left_out.insert(*id);
-                                }
-                                self.drawing.output_once = false;
-                            }
-                        }
-                    });
-                let chosen = sheets
-                    .iter()
-                    .filter(|(id, _)| !self.drawing.pdf_left_out.contains(id))
-                    .count();
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{chosen} of {} sheets. Each keeps its number in the set.",
-                        sheets.len()
-                    ))
-                    .small()
-                    .weak(),
-                );
+                let chosen = self.sheet_ticks(ui, 280.0);
                 if kind == Output::Pdf {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -1989,6 +2004,59 @@ impl DriftApp {
         } else if close {
             self.drawing.output_dialog = None;
         }
+    }
+
+    /// An export dialog's list of the sheets, a tick each, `height` of it at most. How many are
+    /// ticked.
+    fn sheet_ticks(&mut self, ui: &mut egui::Ui, height: f32) -> usize {
+        let doc = &self.drawing.editor.doc;
+        let label = |s| crate::app::sheet_editor::sheet_label(s);
+        let sheets: Vec<_> = doc.sheets().map(|(id, s)| (id, label(s))).collect();
+        let current = self.current_sheet();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Sheets").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(c) = current
+                    && ui.link("This sheet").clicked()
+                {
+                    let others = sheets.iter().map(|(id, _)| *id).filter(|id| *id != c);
+                    self.drawing.pdf_left_out = others.collect();
+                    self.drawing.output_once = true;
+                }
+                if ui.link("All").clicked() {
+                    self.drawing.pdf_left_out.clear();
+                    self.drawing.output_once = false;
+                }
+            });
+        });
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .show(ui, |ui| {
+                for (id, label) in &sheets {
+                    let mut on = !self.drawing.pdf_left_out.contains(id);
+                    if crate::theme::checkbox(ui, &mut on, label).changed() {
+                        if on {
+                            self.drawing.pdf_left_out.remove(id);
+                        } else {
+                            self.drawing.pdf_left_out.insert(*id);
+                        }
+                        self.drawing.output_once = false;
+                    }
+                }
+            });
+        let left_out = &self.drawing.pdf_left_out;
+        let chosen = sheets.iter().filter(|(id, _)| !left_out.contains(id));
+        let chosen = chosen.count();
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "{chosen} of {} sheets. Each keeps its number in the set.",
+                sheets.len()
+            ))
+            .small()
+            .weak(),
+        );
+        chosen
     }
 
     /// The output dialog's row for what the files are called, and the first of them.

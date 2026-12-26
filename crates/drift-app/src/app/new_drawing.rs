@@ -358,7 +358,7 @@ impl crate::DriftApp {
         }
         self.follow_stepped_sheets(&was);
         // (Its ticks are by the sheets' ids, which a step may have moved them between.)
-        if self.drawing.output_dialog.is_some() {
+        if self.drawing.output_dialog.is_some() || self.cad_dialog {
             self.refill_output_dialog();
             self.follow_file_names(&names);
         }

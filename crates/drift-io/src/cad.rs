@@ -18,6 +18,10 @@
 pub mod dims;
 pub mod layouts;
 
+/// What the files are written with, for tests that read them again.
+#[doc(hidden)]
+pub use acadrust;
+
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 

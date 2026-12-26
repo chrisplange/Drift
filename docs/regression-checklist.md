@@ -109,6 +109,10 @@ touches them:
   the test drawing's DWG and DXF there to check; `--test cad_styles` with the same variable
   writes a block placed on a red and on a blue dashed layer (DWG, DXF 2018 and R12): each copy
   should show its own layer's colour, weight and line type.
+- **Sheets as layouts in AutoCAD** (or DWG TrueView), DWG and DXF: a tab per sheet and no blank one,
+  the paper's outline fits the sheet, each view is at its place and reads its scale in Properties,
+  AUDIT finds nothing, and a layout plotted to PDF matches Drift's PDF of the sheet. Look at
+  dashes, a black and white sheet, a layer look, a round detail and overlapping views.
 - **The installed build.** The installer, the update notice, and opening a `.drift` file by
   double-clicking it.
 - **Windows file opening.** In the installed Drift, double-click a `.drift` file with Drift

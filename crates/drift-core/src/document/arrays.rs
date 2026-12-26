@@ -53,21 +53,17 @@ impl Document {
         }
         self.check_array(&a)?;
         self.touch_key(Key::Array(id));
-        let rows = [false, true].map(|across| a.layout.has_row(across));
+        let layout = a.layout.clone();
         self.arrays.insert(id, a);
         // (The dimension of a direction it has no more goes.)
-        self.drop_array_dims(id, |across| !rows[usize::from(across)]);
+        self.drop_array_dims(id, |of| !layout.has(of));
         Ok(())
     }
 
-    /// Remove the dimensions of array `id`'s rows that `which` says, by whether they are of
-    /// its second direction.
-    fn drop_array_dims(&mut self, id: ArrayId, which: impl Fn(bool) -> bool) {
+    /// Remove the dimensions of array `id` that `which` says, by what they show.
+    fn drop_array_dims(&mut self, id: ArrayId, which: impl Fn(crate::PropertyRef) -> bool) {
         let gone: Vec<crate::PropertyDimId> = (self.property_dims.iter())
-            .filter(|(_, d)| {
-                matches!(d.target, crate::PropertyRef::ArrayRow { array, across }
-                    if array == id && which(across))
-            })
+            .filter(|(_, d)| d.target.array() == Some(id) && which(d.target))
             .map(|(q, _)| *q)
             .collect();
         for q in gone {

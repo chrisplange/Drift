@@ -194,3 +194,133 @@ fn a_backwards_row_stays_backwards() {
     ed.set_array_row(id, false, "3").unwrap();
     assert_eq!(spacing(&ed, id), 3.0);
 }
+
+fn around(count: f64, angle: f64) -> ArrayLayout {
+    ArrayLayout::Circular {
+        center: [(-20.0).into(), 5.0.into()],
+        count: count.into(),
+        angle: angle.into(),
+    }
+}
+
+fn sweep(ed: &Editor, id: ArrayId) -> crate::array_dims::Sweep {
+    let q = ed.array_dimension(id, false).expect("a dimension");
+    crate::array_dims::ring_dimension(&ed.doc, ed.doc.property_dim(q).unwrap()).unwrap()
+}
+
+/// How many places a ring has, and the degrees it is over.
+fn turn(ed: &Editor, id: ArrayId) -> (f64, f64) {
+    match &ed.doc.array(id).unwrap().layout {
+        ArrayLayout::Circular { count, angle, .. } => (count.value, angle.value),
+        ArrayLayout::Linear { .. } => panic!("a row"),
+    }
+}
+
+/// Part of the way round, a ring's dimension is its whole angle.
+#[test]
+fn a_rings_angle_is_dimensioned() {
+    let mut ed = Editor::default();
+    let w = ed.add_variable("A", "60", Kind::Angle).unwrap();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, around(4.0, 90.0));
+    assert!(ed.array_has_dimension(id, false) && !ed.array_has_dimension(id, true));
+    one_step(&mut ed, |ed| {
+        assert!(ed.show_array_dimension(id, false, true))
+    });
+    let s = sweep(&ed, id);
+    // From the base point (5, 5), due right of the center, and off the source.
+    assert_eq!(
+        (s.center, s.from, s.sweep, s.value),
+        (v(-20.0, 5.0), 0.0, 90.0, 90.0)
+    );
+    assert_eq!(s.start, Some(30.0));
+    assert!(s.label.distance(s.center) > 30.0);
+    one_step(&mut ed, |ed| ed.set_array_row(id, false, "120°").unwrap());
+    assert_eq!(turn(&ed, id), (4.0, 120.0));
+    one_step(&mut ed, |ed| ed.set_array_row(id, false, "A * 2").unwrap());
+    assert_eq!(
+        ed.array_row_amount(id, false).unwrap().expr.as_deref(),
+        Some("A * 2")
+    );
+    one_step(&mut ed, |ed| ed.set_variable(w, "30").unwrap());
+    assert_eq!(sweep(&ed, id).value, 60.0);
+    // Clockwise it reads as wide as it is, and stays clockwise.
+    set_layout(&mut ed, id, around(4.0, -90.0));
+    assert_eq!((sweep(&ed, id).value, sweep(&ed, id).sweep), (90.0, -90.0));
+    assert_eq!(ed.array_row_amount(id, false).unwrap().value, 90.0);
+    ed.set_array_row(id, false, "45").unwrap();
+    assert_eq!(turn(&ed, id), (4.0, -45.0));
+    let before = ed.doc.clone();
+    for bad in ["0", "nonsense", "4 mm"] {
+        assert!(ed.set_array_row(id, false, bad).is_err(), "{bad}");
+    }
+    assert!(ed.doc == before);
+}
+
+/// Round the full circle it is the angle from each copy to the next, which sets the count.
+#[test]
+fn a_full_ring_is_dimensioned_from_copy_to_copy() {
+    let mut ed = Editor::default();
+    ed.add_variable("A", "60", Kind::Angle).unwrap();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, around(6.0, 360.0));
+    ed.show_array_dimension(id, false, true);
+    assert_eq!(sweep(&ed, id).value, 60.0);
+    one_step(&mut ed, |ed| ed.set_array_row(id, false, "45").unwrap());
+    assert_eq!((turn(&ed, id), sweep(&ed, id).value), ((8.0, 360.0), 45.0));
+    let before = ed.doc.clone();
+    for bad in ["50", "0", "360", "A"] {
+        assert!(ed.set_array_row(id, false, bad).is_err(), "{bad}");
+    }
+    ed.set_array_row(id, false, "45").unwrap();
+    assert!(ed.doc == before);
+    // Just as good in thirds of a degree.
+    ed.set_array_row(id, false, "360/7").unwrap();
+    assert_eq!(turn(&ed, id).0, 7.0);
+}
+
+/// A ring's dimension moves round and in and out, keeps to its array, and is saved; a row has
+/// none, nor a ring of one.
+#[test]
+fn a_rings_dimension_is_moved_and_kept() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, around(4.0, 120.0));
+    ed.show_array_dimension(id, false, true);
+    let q = ed.array_dimension(id, false).unwrap();
+    let c = v(-20.0, 5.0);
+    for (degrees, out, start) in [
+        (30.0, 50.0, Some(30.0)),
+        (100.0, 26.0, None),
+        (60.0, 10.0, Some(25.0)),
+    ] {
+        let to = c + drift_core::DVec2::from_angle(f64::to_radians(degrees)) * out;
+        one_step(&mut ed, |ed| {
+            ed.doc.begin();
+            ed.place_array_dimension(q, to);
+            ed.commit("Move dimension");
+        });
+        let s = sweep(&ed, id);
+        assert!(near(&[s.label], &[to]), "{} {to}", s.label);
+        match (s.start, start) {
+            (Some(a), Some(b)) => assert!((a - b).abs() < 1e-6, "{a} {b}"),
+            (a, b) => assert_eq!(a, b),
+        }
+    }
+    // Past an end, it is at that end.
+    for (degrees, along) in [(130.0, 1.0), (-10.0, 0.0)] {
+        ed.doc.begin();
+        let way = drift_core::DVec2::from_angle(f64::to_radians(degrees));
+        ed.place_array_dimension(q, c + way * 40.0);
+        ed.commit("Move dimension");
+        assert_eq!(ed.doc.property_dim(q).unwrap().along, along);
+    }
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let (doc, _) = drift_io::load(&text).unwrap();
+    assert!(doc == ed.doc);
+    one_step(&mut ed, |ed| set_layout(ed, id, row(4.0, 30.0)));
+    assert_eq!(ed.doc.property_dims().count(), 0);
+    ed.undo();
+    set_layout(&mut ed, id, around(1.0, 120.0));
+    assert!(!ed.array_has_dimension(id, false));
+}

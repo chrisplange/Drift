@@ -112,6 +112,9 @@ struct RowDimRecord {
     /// Of the second direction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     across: bool,
+    /// Of a ring's angle (54.17).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    angle: bool,
     along: f64,
     out: f64,
 }
@@ -192,14 +195,13 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
             })
         },
         dims: (doc.property_dims())
-            .filter_map(|(q, d)| match d.target {
-                PropertyRef::ArrayRow { array, across } if array == id => Some(RowDimRecord {
-                    id: q.to_string(),
-                    across,
-                    along: d.along,
-                    out: d.out,
-                }),
-                _ => None,
+            .filter(|(_, d)| d.target.array() == Some(id))
+            .map(|(q, d)| RowDimRecord {
+                id: q.to_string(),
+                across: matches!(d.target, PropertyRef::ArrayRow { across: true, .. }),
+                angle: matches!(d.target, PropertyRef::ArrayAngle(_)),
+                along: d.along,
+                out: d.out,
             })
             .collect(),
         skip: a.skip.clone(),
@@ -444,7 +446,7 @@ pub(crate) fn insert_all(
             skip: r.skip,
             made,
         };
-        let rows = [false, true].map(|across| array.layout.has_row(across));
+        let layout = array.layout.clone();
         doc.insert_array(id, array).map_err(LoadError::Document)?;
         for d in &r.dims {
             let q = PropertyDimId(parse_prefixed(&d.id, 'q')?);
@@ -454,15 +456,20 @@ pub(crate) fn insert_all(
             if !(d.along.is_finite() && d.out.is_finite()) {
                 return Err(LoadError::NonFinite(d.id.clone()));
             }
-            // (One of a direction the array hasn't got.)
-            if !rows[usize::from(d.across)] {
+            let target = if d.angle {
+                PropertyRef::ArrayAngle(id)
+            } else {
+                PropertyRef::ArrayRow {
+                    array: id,
+                    across: d.across,
+                }
+            };
+            // (One of what the array hasn't got.)
+            if !layout.has(target) {
                 continue;
             }
             let dim = PropertyDim {
-                target: PropertyRef::ArrayRow {
-                    array: id,
-                    across: d.across,
-                },
+                target,
                 seg: 0,
                 along: d.along,
                 out: d.out,

@@ -526,6 +526,10 @@ Tick **Dimension the spacing** in the **Inspector** to show it on the drawing, b
 Double-click the dimension to type another value or an expression, and drag it where you want it.
 For a row set by its length it shows the length, and a grid has one for each direction.
 
+A circular array has **Dimension the angle**, which shows the whole angle it covers. Round the full
+circle it is **Dimension the angle between copies**: type 45° for eight copies. An angle that doesn't
+come round evenly is refused.
+
 To move, turn or scale the whole array, pick the original with the copies. Moving the original
 alone moves a row with it, but a circular array keeps its center, and an end tied to a point stays there. Copies can't be edited or
 related on their own: click **Detach** to make them all ordinary geometry.

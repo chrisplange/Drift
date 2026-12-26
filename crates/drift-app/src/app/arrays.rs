@@ -819,10 +819,15 @@ impl DriftApp {
     fn dimension_rows(&mut self, ui: &mut egui::Ui, id: ArrayId) {
         let ed = &mut self.drawing.editor;
         for across in [false, true] {
-            if !(ed.doc.array(id)).is_some_and(|a| a.layout.has_row(across)) {
+            if !ed.array_has_dimension(id, across) {
                 continue;
             }
+            let ring = (ed.doc.array(id)).filter(|a| !a.layout.has_row(false));
             let what = match (across, ed.array_row_is_length(id, across)) {
+                _ if ring.is_some_and(|a| a.layout.is_full_circle()) => {
+                    "Dimension the angle between copies"
+                }
+                _ if ring.is_some() => "Dimension the angle",
                 (false, false) => "Dimension the spacing",
                 (false, true) => "Dimension the length",
                 (true, false) => "Dimension the rows' spacing",

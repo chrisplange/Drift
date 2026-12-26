@@ -1329,7 +1329,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
     // Laid out first, so dimensions on one line are drawn as one chain (#781).
     let mut dims: Vec<annotations::DimLayout> = Vec::new();
     // The ends of those of offsets' distances, which are of no constraint.
-    let mut gaps: BTreeMap<usize, [DVec2; 2]> = BTreeMap::new();
+    let mut gaps: BTreeMap<usize, crate::cad_dims::Own> = BTreeMap::new();
     for (id, c) in doc.constraints() {
         // In a view of the drawing's on a sheet, by the rule the drawing has for it (as label
         // offsets from older files are read by); elsewhere (a model export, or the page a
@@ -1381,23 +1381,31 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             }
             let layout = annotations::layout_gap(painter, doc, &gap, &space);
             if layout.is_some() {
-                gaps.insert(dims.len(), [gap.from, gap.to]);
+                gaps.insert(dims.len(), crate::cad_dims::Own::Gap([gap.from, gap.to]));
             }
             layout
-        } else if let Some(gap) = drift_edit::array_dims::row_dimension(doc, q) {
+        } else if let Some(a) = q.target.array().and_then(|a| doc.array(a)) {
             // (Left out with its source, block copies and all.)
-            let hidden = (q.target.array().and_then(|a| doc.array(a))).is_some_and(|a| {
-                (a.source.is_empty() || s.leaves_out(doc, &a.source))
-                    && a.blocks.iter().all(|i| s.out.copy(*i))
-            });
-            if hidden {
+            if (a.source.is_empty() || s.leaves_out(doc, &a.source))
+                && a.blocks.iter().all(|i| s.out.copy(*i))
+            {
                 continue;
             }
-            let layout = annotations::layout_gap(painter, doc, &gap, &space);
-            if layout.is_some() {
-                gaps.insert(dims.len(), [gap.from, gap.to]);
+            if let Some(gap) = drift_edit::array_dims::row_dimension(doc, q) {
+                let layout = annotations::layout_gap(painter, doc, &gap, &space);
+                if layout.is_some() {
+                    gaps.insert(dims.len(), crate::cad_dims::Own::Gap([gap.from, gap.to]));
+                }
+                layout
+            } else if let Some(sweep) = drift_edit::array_dims::ring_dimension(doc, q) {
+                let layout = annotations::layout_sweep(painter, doc, &sweep, &space);
+                if layout.is_some() {
+                    gaps.insert(dims.len(), crate::cad_dims::Own::Sweep(sweep));
+                }
+                layout
+            } else {
+                None
             }
-            layout
         } else {
             None
         };
@@ -3158,6 +3166,39 @@ mod tests {
         let (with, one) = out(&mut ed);
         assert!(with > without + 3, "{without} {with}");
         assert_eq!((none, one), (0, 1));
+    }
+
+    /// A ring's angle is an angle to CAD, or lines when it is half a turn or more.
+    #[test]
+    fn a_rings_angle_is_printed_and_exported() {
+        for (degrees, count) in [(90.0, 1), (-60.0, 1), (270.0, 0)] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let a = ed.doc.add_point(DVec2::new(20.0, 0.0));
+            let b = ed.doc.add_point(DVec2::new(30.0, 0.0));
+            let line = ed.doc.add_line(a, b).unwrap();
+            ed.commit("Line");
+            let layout = drift_core::ArrayLayout::Circular {
+                center: [0.0.into(), 0.0.into()],
+                count: 4.0.into(),
+                angle: degrees.into(),
+            };
+            let draft = ed.array_draft(&[line], &[], layout, Default::default());
+            let id = ed.make_array(draft).unwrap();
+            let items = |ed: &mut Editor| {
+                let page = model_page(ed, &PatternLibrary::default(), &painter(), None, true);
+                page.items.len()
+            };
+            let without = items(&mut ed);
+            assert!(ed.show_array_dimension(id, false, true));
+            assert!(items(&mut ed) > without + 3);
+            let cad = cad_drawing(&mut ed, &PatternLibrary::default(), &painter());
+            assert_eq!(cad.dims.list.len(), count, "{degrees}");
+            for d in &cad.dims.list {
+                let value = d.what.value().unwrap().to_degrees();
+                assert!((value - f64::abs(degrees)).abs() < 1e-6, "{value}");
+            }
+        }
     }
 
     /// A view that hides an array, of curves or of block copies, leaves out its dimension.

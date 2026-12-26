@@ -225,7 +225,7 @@ pub const EXTENSION: &str = "drift";
 /// table); 54.12 how far a view is turned on a sheet (`turn` in a sheet's `viewports`);
 /// 54.13 title block masters (`sheet_masters`) and the one a sheet follows (`master` in its `set`);
 /// 54.14 an array's second direction (`across`); 54.15 its rows' dimensions (`dims`);
-/// 54.16 the points it is tied to (`ties`).
+/// 54.16 the points it is tied to (`ties`); 54.17 a ring's angle among its `dims`.
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

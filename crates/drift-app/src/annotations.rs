@@ -872,6 +872,16 @@ impl AnnoSpace {
         layout_gap(painter, doc, gap, self).map(|l| self.dim_to_screen(l))
     }
 
+    /// Lay out a ring's angle (see [`layout_sweep`]) and take it to the screen.
+    pub fn layout_sweep(
+        &self,
+        painter: &egui::Painter,
+        doc: &Document,
+        sweep: &drift_edit::array_dims::Sweep,
+    ) -> Option<DimLayout> {
+        layout_sweep(painter, doc, sweep, self).map(|l| self.dim_to_screen(l))
+    }
+
     /// Lay out every annotation (see [`crate::notes::layout_annotations`]), taken to the
     /// screen.
     pub fn layout_annotations(
@@ -2725,6 +2735,64 @@ pub fn layout_gap(
         shape,
         text_pos,
         measured,
+        map,
+        style,
+        None,
+        space.world_per_paper,
+    ))
+}
+
+/// The angle of a circular array (#874) drawn as an angular dimension about its center. Like
+/// [`layout_gap`]'s, the layout's constraint is a stand-in holding the value.
+pub fn layout_sweep(
+    painter: &egui::Painter,
+    doc: &Document,
+    sweep: &drift_edit::array_dims::Sweep,
+    space: &AnnoSpace,
+) -> Option<DimLayout> {
+    let map = &space.map;
+    let style = space.style(&dimension_style(doc, None));
+    let c = Constraint::Angle {
+        a: EntityId(0),
+        b: EntityId(0),
+        degrees: sweep.value,
+    };
+    let center = map.to_screen(sweep.center);
+    let label = map.to_screen(sweep.label);
+    let radius = (label - center).length().max(12.0);
+    let way = |degrees: f64| map.way(DVec2::from_angle(degrees.to_radians()));
+    // Screen angles are y-down, so world counter-clockwise is negative.
+    let from = way(sweep.from);
+    let reach = |end: usize| -> Option<[Pos2; 2]> {
+        let near = sweep.start.filter(|_| style.extensions.shows(end))?;
+        let out = way(sweep.from + if end == 0 { 0.0 } else { sweep.sweep });
+        let near = (map.to_screen(sweep.center + DVec2::X * near) - center).length();
+        let (gap, past): (f32, f32) = if near < radius {
+            (style.gap, 5.0)
+        } else {
+            (-style.gap, -5.0)
+        };
+        let start = match style.ext_length {
+            fixed if fixed > 0.0 => radius - fixed.min((radius - near).abs()) * past.signum(),
+            _ => near + gap,
+        };
+        Some([center + out * start, center + out * (radius + past)])
+    };
+    let shape = DimShape::Angular {
+        extensions: [reach(0), reach(1)],
+        center,
+        radius,
+        start: from.y.atan2(from.x),
+        sweep: -(sweep.sweep.clamp(-360.0, 360.0).to_radians() as f32),
+    };
+    Some(finish_layout(
+        painter,
+        doc,
+        None,
+        &c,
+        shape,
+        label,
+        None,
         map,
         style,
         None,

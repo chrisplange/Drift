@@ -682,6 +682,11 @@ impl DriftApp {
             .block(first.block)
             .map_or("?".to_owned(), |b| b.name.clone());
         let one_block = picked.iter().all(|(_, i)| i.block == first.block);
+        let follows = doc
+            .block(first.block)
+            .and_then(|b| b.link.clone())
+            .filter(|_| one_block);
+        let linked = follows.is_some();
         let heading = if picked.len() == 1 {
             name.clone()
         } else {
@@ -700,126 +705,140 @@ impl DriftApp {
             .get(&first.block)
             .copied()
             .unwrap_or(0);
-        theme::section(ui, "Block copy");
-        // What is typed stays as typed while the field has the keyboard: the block takes it
-        // trimmed (and not at all while it is empty or another block's name), so the field
-        // rebuilt from the block's name dropped a space typed at the end (#336).
-        let kept = egui::Id::new(("block_copy_name_typed", first.block));
-        let mut typed = ui
-            .data(|d| d.get_temp::<String>(kept))
-            .unwrap_or_else(|| name.clone());
-        theme::row(ui, "Name", |ui| {
-            let field = crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut typed).desired_width(ui.available_width()),
-            )
-            .on_hover_text("The block's name: every copy shares it");
-            if field.has_focus() {
-                ui.data_mut(|d| d.insert_temp(kept, typed.clone()));
-            } else {
-                ui.data_mut(|d| d.remove::<String>(kept));
-            }
-            if field.changed() {
-                self.rename_block_typed(first.block, &typed);
-            }
-        });
-        let mut replace = None;
-        theme::row(ui, "Definition", |ui| {
-            egui::ComboBox::from_id_salt("instance_block")
-                .icon(crate::theme::combo_icon)
-                .selected_text(format!(
-                    "{name} · {copies} {}",
-                    if copies == 1 { "copy" } else { "copies" }
-                ))
-                .width(ui.available_width())
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for (id, n) in &blocks {
-                        if ui.selectable_label(*id == first.block, n).clicked() {
-                            replace = Some(*id);
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("A block is a thing you reuse: pick another to put in its place");
-        });
-        if let Some(b) = replace {
-            self.drawing.editor.replace_block(b);
-        }
-        // A block that follows a file is changed there: what it follows, and how they stand.
-        let follows = self
-            .drawing
-            .editor
-            .doc
-            .block(first.block)
-            .and_then(|b| b.link.clone())
-            .filter(|_| one_block);
-        let linked = follows.is_some();
-        if let Some(link) = &follows {
-            let state = self.drawing.links.state(first.block, link);
-            let dark = ui.visuals().dark_mode;
-            let mut open = false;
-            theme::row(ui, "Follows", |ui| {
-                use crate::app::linked_files::LinkState;
-                let color = match state {
-                    LinkState::UpToDate => theme::ok_color(dark),
-                    LinkState::Changed => theme::amber(dark),
-                    LinkState::Missing => theme::error_color(dark),
-                    _ => ui.visuals().weak_text_color(),
-                };
-                theme::pill(ui, state.label(), color);
-                open = ui
-                    .add(egui::Button::new(link.file_name()).truncate())
-                    .on_hover_text(format!(
-                        "{}\nThe block is drawn from this file, and again when it is saved \
-                         again. Click for Linked files\u{2026}: update, relink, open or unlink",
-                        link.path
-                    ))
-                    .clicked();
+        if theme::fold_header(ui, "inspector_block_copy", "Block copy", true) {
+            // What is typed stays as typed while the field has the keyboard: the block takes it
+            // trimmed (and not at all while it is empty or another block's name), so the field
+            // rebuilt from the block's name dropped a space typed at the end (#336).
+            let kept = egui::Id::new(("block_copy_name_typed", first.block));
+            let mut typed = ui
+                .data(|d| d.get_temp::<String>(kept))
+                .unwrap_or_else(|| name.clone());
+            theme::row(ui, "Name", |ui| {
+                let field = crate::theme::field(
+                    ui,
+                    egui::TextEdit::singleline(&mut typed).desired_width(ui.available_width()),
+                )
+                .on_hover_text("The block's name: every copy shares it");
+                if field.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(kept, typed.clone()));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(kept));
+                }
+                if field.changed() {
+                    self.rename_block_typed(first.block, &typed);
+                }
             });
-            if open {
-                let ctx = ui.ctx().clone();
-                self.run_command(&ctx, crate::commands::Command::LinkedFiles);
+            let mut replace = None;
+            theme::row(ui, "Definition", |ui| {
+                egui::ComboBox::from_id_salt("instance_block")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(format!(
+                        "{name} · {copies} {}",
+                        if copies == 1 { "copy" } else { "copies" }
+                    ))
+                    .width(ui.available_width())
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for (id, n) in &blocks {
+                            if ui.selectable_label(*id == first.block, n).clicked() {
+                                replace = Some(*id);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "A block is a thing you reuse: pick another to put in its place",
+                    );
+            });
+            if let Some(b) = replace {
+                self.drawing.editor.replace_block(b);
+            }
+            // A block that follows a file is changed there: what it follows, and how they
+            // stand.
+            if let Some(link) = &follows {
+                let state = self.drawing.links.state(first.block, link);
+                let dark = ui.visuals().dark_mode;
+                let mut open = false;
+                theme::row(ui, "Follows", |ui| {
+                    use crate::app::linked_files::LinkState;
+                    let color = match state {
+                        LinkState::UpToDate => theme::ok_color(dark),
+                        LinkState::Changed => theme::amber(dark),
+                        LinkState::Missing => theme::error_color(dark),
+                        _ => ui.visuals().weak_text_color(),
+                    };
+                    theme::pill(ui, state.label(), color);
+                    open = ui
+                        .add(egui::Button::new(link.file_name()).truncate())
+                        .on_hover_text(format!(
+                            "{}\nThe block is drawn from this file, and again when it is \
+                             saved again. Click for Linked files\u{2026}: update, relink, \
+                             open or unlink",
+                            link.path
+                        ))
+                        .clicked();
+                });
+                if open {
+                    let ctx = ui.ctx().clone();
+                    self.run_command(&ctx, crate::commands::Command::LinkedFiles);
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if picked.len() == 1
+                    && !linked
+                    && ui
+                        .button("Edit in place")
+                        .on_hover_text(
+                            "Change the block in place: every copy updates (or double-click it)",
+                        )
+                        .clicked()
+                {
+                    self.drawing.editor.edit_block(first_id);
+                }
+                if ui
+                    .button("Explode")
+                    .on_hover_text("Turn the copy back into ordinary geometry")
+                    .clicked()
+                {
+                    self.drawing.editor.explode_selected();
+                }
+                if ui
+                    .button("Explode to group")
+                    .on_hover_text(
+                        "Turn the copy into a group named after the block, with its fills",
+                    )
+                    .clicked()
+                {
+                    self.drawing.editor.explode_to_groups();
+                }
+                if copies > picked.len()
+                    && ui
+                        .button("Make unique")
+                        .on_hover_text(
+                            "Give what is picked a block of its own, so editing it leaves the \
+                         other copies alone",
+                        )
+                        .clicked()
+                {
+                    self.drawing.editor.make_unique();
+                }
+            });
+            // (The block's own, as its name is.)
+            let mut is_profile = self
+                .drawing
+                .editor
+                .doc
+                .block(first.block)
+                .is_some_and(|b| b.profile);
+            if crate::theme::checkbox(ui, &mut is_profile, "Blender profile")
+                .on_hover_text(PROFILE_HINT)
+                .changed()
+            {
+                self.drawing
+                    .editor
+                    .set_block_profile(first.block, is_profile);
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            if picked.len() == 1
-                && !linked
-                && ui
-                    .button("Edit in place")
-                    .on_hover_text(
-                        "Change the block in place: every copy updates (or double-click it)",
-                    )
-                    .clicked()
-            {
-                self.drawing.editor.edit_block(first_id);
-            }
-            if ui
-                .button("Explode")
-                .on_hover_text("Turn the copy back into ordinary geometry")
-                .clicked()
-            {
-                self.drawing.editor.explode_selected();
-            }
-            if ui
-                .button("Explode to group")
-                .on_hover_text("Turn the copy into a group named after the block, with its fills")
-                .clicked()
-            {
-                self.drawing.editor.explode_to_groups();
-            }
-            if copies > picked.len()
-                && ui
-                    .button("Make unique")
-                    .on_hover_text(
-                        "Give what is picked a block of its own, so editing it leaves the \
-                         other copies alone",
-                    )
-                    .clicked()
-            {
-                self.drawing.editor.make_unique();
-            }
-        });
         if self.drawing.editor.selected_instances.is_empty() {
             return true;
         }
@@ -830,23 +849,8 @@ impl DriftApp {
             .doc
             .block(first.block)
             .is_some_and(|b| b.is_parametric());
-        let mut is_profile = self
-            .drawing
-            .editor
-            .doc
-            .block(first.block)
-            .is_some_and(|b| b.profile);
-        if crate::theme::checkbox(ui, &mut is_profile, "Blender profile")
-            .on_hover_text(PROFILE_HINT)
-            .changed()
-        {
-            self.drawing
-                .editor
-                .set_block_profile(first.block, is_profile);
-        }
         let mut edited = first;
-        if picked.len() == 1 {
-            theme::section(ui, "Placement");
+        if picked.len() == 1 && theme::fold_header(ui, "inspector_placement", "Placement", true) {
             let unit = units.length.mm_per_unit();
             let length_row = |ui: &mut egui::Ui, label: &str, v: &mut f64| {
                 theme::row(ui, label, |ui| {
@@ -942,12 +946,7 @@ impl DriftApp {
         ui.add_space(12.0);
         let mut delete_block = false;
         ui.horizontal_wrapped(|ui| {
-            if theme::danger_button(ui, "Delete")
-                .on_hover_text("Delete what is picked; the block stays for placing again")
-                .clicked()
-            {
-                self.drawing.editor.delete_selection();
-            }
+            // (Delete, for what is picked, is the bar's bin and the Delete key.)
             delete_block = theme::danger_button(ui, "Delete block…")
                 .on_hover_text(format!(
                     "Delete the block and {}",
@@ -1144,8 +1143,9 @@ impl DriftApp {
         let values = self.drawing.editor.copy_values();
         if values.is_empty() {
             // (Tables that differ in their end chairs are copies of different blocks.)
-            if self.drawing.editor.end_chairs().is_some() {
-                theme::section(ui, "Values");
+            if self.drawing.editor.end_chairs().is_some()
+                && theme::fold_header(ui, "inspector_values", "Values", true)
+            {
                 self.end_chairs_row(ui);
             }
             return;
@@ -1162,7 +1162,9 @@ impl DriftApp {
             (None, true) => "Values · custom".to_owned(),
             (None, false) => "Values".to_owned(),
         };
-        theme::section(ui, &heading);
+        if !theme::fold_header(ui, "inspector_values", &heading, true) {
+            return;
+        }
         let now = ui.input(|i| i.time);
         // The Type row: the copies' type, and the way into the type picker.
         if let Some(caption) = self.type_caption() {

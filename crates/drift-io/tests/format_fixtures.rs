@@ -378,9 +378,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
-        // (54.15) A block that follows a file.
+        // (54.17) A block that follows a file.
         let follows: Vec<_> = doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
-        if (version, addition) >= (54, 15) {
+        if (version, addition) >= (54, 17) {
             assert_eq!(follows, [fixture_link()], "{}", at("the linked block"));
         } else {
             assert_eq!(follows, [], "{}", at("no linked blocks"));
@@ -536,8 +536,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let parametric = usize::from(version >= 48);
         // (From 49.2 a counter with a stool tucked under its top.)
         let tucked = usize::from((version, addition) >= (49, 2));
-        // (From 54.15 a bench that follows a file.)
-        let following = usize::from((version, addition) >= (54, 15));
+        // (From 54.17 a bench that follows a file.)
+        let following = usize::from((version, addition) >= (54, 17));
         assert_eq!(
             doc.blocks().count(),
             BLOCKS + parametric + tucked + following,
@@ -1114,7 +1114,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         assert_eq!(
             doc.property_dims().count(),
-            usize::from(has_walls) + usize::from(has_offsets),
+            usize::from(has_walls)
+                + usize::from(has_offsets)
+                + 2 * usize::from((version, addition) >= (54, 15)),
             "{}",
             at("property dimensions")
         );
@@ -1212,6 +1214,23 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             false => vec![],
         };
         assert_eq!(made, want, "{}", at("arrays"));
+        // (From 54.15 its rows' dimensions.)
+        let of_rows: Vec<_> = (doc.property_dims())
+            .filter(|(_, d)| d.target.array().is_some())
+            .map(|(_, d)| *d)
+            .collect();
+        let want = match doc.arrays().next() {
+            Some((id, _)) if (version, addition) >= (54, 15) => row_dimensions(id).to_vec(),
+            _ => vec![],
+        };
+        assert_eq!(of_rows, want, "{}", at("the rows' dimensions"));
+        // (From 54.16 the ring goes round a point.)
+        let tied = doc
+            .arrays()
+            .filter(|(_, a)| a.ties.center.is_some())
+            .count();
+        let want = usize::from((version, addition) >= (54, 16));
+        assert_eq!(tied, want, "{}", at("the ring's center"));
         let again = drift_geom::arrays::regenerate(&mut doc.clone());
         assert_eq!(again, Default::default(), "{}", at("arrays made again"));
         if version >= 39 {
@@ -1310,7 +1329,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
-/// The file the fixture's bench follows (54.15).
+/// The file the fixture's bench follows (54.17).
 fn fixture_link() -> drift_core::BlockLink {
     drift_core::BlockLink {
         path: "C:\\Work\\House\\blocks\\bench.drift".into(),
@@ -1983,7 +2002,7 @@ fn fixture_drawing() -> Document {
         doc.add_instance(drift_core::Instance::new(chair, DVec2::from(at)))
             .unwrap();
     }
-    // (54.15) A block that follows a file.
+    // (54.17) A block that follows a file.
     doc.add_block(drift_core::Block {
         name: "Bench".into(),
         items: vec![drift_core::BlockItem {
@@ -2405,6 +2424,16 @@ fn fixture_drawing() -> Document {
     doc
 }
 
+/// The dimensions of the first array's two rows (54.15).
+fn row_dimensions(array: drift_core::ArrayId) -> [drift_core::PropertyDim; 2] {
+    [(false, -60.0), (true, 75.5)].map(|(across, out)| drift_core::PropertyDim {
+        target: drift_core::PropertyRef::ArrayRow { array, across },
+        seg: 0,
+        along: 0.4,
+        out,
+    })
+}
+
 /// A second direction for the first array (54.14): two rows over a length, at an angle from
 /// an expression, a place of the second left empty.
 fn add_grid(doc: &mut Document) {
@@ -2424,6 +2453,21 @@ fn add_grid(doc: &mut Document) {
     }
     a.skip.insert(drift_core::arrays::place_at(1, 1));
     doc.set_array(id, a).unwrap();
+    for dim in row_dimensions(id) {
+        doc.add_property_dim(dim).unwrap();
+    }
+    // (54.16) The ring's center is the center of the row's circle.
+    let center = (doc.array(id).unwrap().source.iter())
+        .find_map(|c| match doc.get(*c)?.kind {
+            drift_core::EntityKind::Circle { center, .. } => Some(center),
+            _ => None,
+        })
+        .unwrap();
+    let (ring, mut a) = (doc.arrays().nth(1))
+        .map(|(id, a)| (id, a.clone()))
+        .unwrap();
+    a.ties.center = Some(center);
+    doc.set_array(ring, a).unwrap();
     drift_geom::arrays::regenerate(doc);
 }
 
@@ -2629,6 +2673,7 @@ fn add_arrays(doc: &mut Document) {
         blocks,
         layout,
         base,
+        ties: Default::default(),
         skip: Default::default(),
         made: ArrayMade::default(),
     };

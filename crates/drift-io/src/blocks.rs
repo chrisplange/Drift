@@ -91,7 +91,7 @@ pub(crate) struct BlockRecord {
     /// What a parametric block's values may be (an addition at 50: fixture v50.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     limits: Vec<LimitRecord>,
-    /// The file the block follows (an addition at 54: fixture v54.15).
+    /// The file the block follows (an addition at 54: fixture v54.17).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<LinkRecord>,
 }

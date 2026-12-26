@@ -9,8 +9,8 @@
 use std::rc::Rc;
 
 use drift_core::{
-    Across, Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayLayout, EntityId, InstanceId,
-    Sizing, SketchItem, Steps, TextId,
+    Across, Amount, AnnotationId, Array, ArrayBase, ArrayId, ArrayLayout, ArrayTie, ArrayTies,
+    EntityId, InstanceId, Sizing, SketchItem, Steps, TextId,
 };
 use drift_edit::arrays::{CanvasSet, OnCanvas, RowBy};
 
@@ -641,16 +641,17 @@ impl DriftApp {
             self.set_tool(ToolKind::Select);
         }
         match self.array_layout(&self.arrays.fields, None) {
-            Ok(layout) => self.make_array(layout, now),
+            Ok(layout) => self.make_array(layout, ArrayTies::default(), now),
             Err(e) => self.set_status(format!("Array: {e}"), true, now),
         }
     }
 
-    fn make_array(&mut self, layout: ArrayLayout, now: f64) {
+    fn make_array(&mut self, layout: ArrayLayout, ties: ArrayTies, now: f64) {
         let (ids, instances, riders) = self.array_picks();
         let base = self.arrays.base;
         let ed = &mut self.drawing.editor;
-        let draft = ed.array_draft(&ids, &instances, layout, base);
+        let mut draft = ed.array_draft(&ids, &instances, layout, base);
+        draft.ties = ties;
         let plain = ed.no_live_array(&ids, &instances, &riders);
         let made = ed.array_steps(&draft).and_then(|steps| {
             if steps.total() < 2 {
@@ -789,6 +790,54 @@ impl DriftApp {
         true
     }
 
+    /// The points array `id` is tied to, each to let go of.
+    fn tie_rows(&mut self, ui: &mut egui::Ui, id: ArrayId) {
+        let ed = &mut self.drawing.editor;
+        let Some(mut ties) = ed.doc.array(id).map(|a| a.ties) else {
+            return;
+        };
+        for (tie, _) in (ties.each_mut().into_iter()).filter(|(_, to)| to.is_some()) {
+            let (says, button) = match tie {
+                ArrayTie::Center => ("Center tied to a point", "Untie center"),
+                ArrayTie::End => ("End tied to a point", "Untie end"),
+                ArrayTie::Across => ("Rows' end tied to a point", "Untie rows"),
+            };
+            ui.horizontal(|ui| {
+                ui.label(says);
+                if ui
+                    .button(button)
+                    .on_hover_text("The array stays as it is, and no longer follows the point")
+                    .clicked()
+                {
+                    ed.untie_array(id, tie);
+                }
+            });
+        }
+    }
+
+    /// Whether what each of array `id`'s rows is sized by shows as a dimension.
+    fn dimension_rows(&mut self, ui: &mut egui::Ui, id: ArrayId) {
+        let ed = &mut self.drawing.editor;
+        for across in [false, true] {
+            if !(ed.doc.array(id)).is_some_and(|a| a.layout.has_row(across)) {
+                continue;
+            }
+            let what = match (across, ed.array_row_is_length(id, across)) {
+                (false, false) => "Dimension the spacing",
+                (false, true) => "Dimension the length",
+                (true, false) => "Dimension the rows' spacing",
+                (true, true) => "Dimension the rows' length",
+            };
+            let mut shown = ed.array_dimension(id, across).is_some();
+            if theme::checkbox(ui, &mut shown, what)
+                .on_hover_text("On the drawing: double-click it to change it, drag it to move it")
+                .changed()
+            {
+                ed.show_array_dimension(id, across, shown);
+            }
+        }
+    }
+
     /// The places of array `id` left empty, and Put back.
     fn empty_places_row(&mut self, ui: &mut egui::Ui, id: ArrayId) {
         let ed = &mut self.drawing.editor;
@@ -857,6 +906,8 @@ impl DriftApp {
             };
             self.arrays.editing.insert(id, typing);
         }
+        self.tie_rows(ui, id);
+        self.dimension_rows(ui, id);
         self.empty_places_row(ui, id);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -1004,7 +1055,7 @@ impl DriftApp {
         };
         self.arrays.fields = self.fields_of(&on.array).0;
         self.arrays.base = on.array.base;
-        self.make_array(on.array.layout, now);
+        self.make_array(on.array.layout, on.array.ties, now);
     }
 
     // ----- A new array --------------------------------------------------------------------

@@ -230,7 +230,7 @@ impl DriftApp {
         true
     }
 
-    /// Give up a note, a mark or a part of one being dragged: it goes back, and the step its
+    /// Give up a note, a mark, a dimension or a part of one being dragged: it goes back, and the step its
     /// drag holds open with it (an undo or another sheet inside that step would end up in it).
     /// True if there was one.
     pub(crate) fn cancel_note_drag(&mut self) -> bool {
@@ -239,10 +239,15 @@ impl DriftApp {
             d.note_drag.take().is_some(),
             d.mark_drag.take().is_some(),
             d.leader_grip.take().is_some(),
+            d.label_drag.take().is_some(),
+            d.ext_drag.take().is_some(),
+            d.array_dim_drag.take().is_some(),
         ];
         if !held.contains(&true) {
             return false;
         }
+        d.dim_guide = None;
+        d.row_drag = Vec::new();
         d.editor.doc.rollback();
         d.editor.sync();
         true

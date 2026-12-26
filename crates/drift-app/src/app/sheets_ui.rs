@@ -5362,201 +5362,205 @@ impl DriftApp {
             // the model canvas is the view's too, though it never prints.
             let model_view = self.drawing.editor.doc.view(original.id).cloned();
             let mut crop_visible = model_view.as_ref().is_some_and(|v| v.crop_visible);
-            theme::section(ui, "View");
-            ui.label(
-                egui::RichText::new("Shared by every sheet it’s on")
-                    .size(theme::size::CAPTION)
-                    .color(ui.visuals().weak_text_color()),
-            );
-            typing |= view_name_row(ui, &mut view.name);
-            typing |= self.detail_label_row(ui, &mut view);
-            if !original.own {
-                typing |= self.view_crop_rows(ui, sheet, original, &mut view);
-            }
-            self.view_template_row(ui, &[original.id]);
-            // (What its template sets is greyed.)
-            let set = self.drawing.editor.doc.template_of(original.id).cloned();
-            let set = set.unwrap_or_default();
-            let by = |set: bool, name: &'_ str| set.then(|| name.to_owned());
-            let by = |on: bool| by(on, &set.name);
-            let (dimensions, notes) = (by(set.dimensions.is_some()), by(set.notes.is_some()));
-            // What the view draws, in two even columns.
-            theme::row(ui, "Shows", |ui| {
-                let two = two_columns(ui, "Opening marks", "Notes");
-                egui::Grid::new("view_show")
-                    .num_columns(2)
-                    .spacing([16.0, 4.0])
-                    .show(ui, |ui| {
-                        // (With a scale of its own, a placement has its own of these two.)
-                        if !original.own {
-                            let by = [dimensions.as_deref(), notes.as_deref()];
-                            annotation_switches(ui, &mut view, by, two);
-                        }
-                        let by_name = by(set.construction.is_some());
-                        let on = &mut view.construction;
-                        set_tick(ui, on, "Construction", CONSTRUCTION_TIP, by_name.as_deref());
-                        next_cell(ui, two);
-                        let by_name = by(set.fills.is_some());
-                        let tip = "Fills and hatches, in this view";
-                        set_tick(ui, &mut view.fills, "Fills", tip, by_name.as_deref());
-                        ui.end_row();
-                        // (The longest first, where there is room for it.)
-                        let by_name = by(set.opening_marks.is_some());
-                        let tip = "Each door's, window's and opening's mark, beside it";
-                        let on = &mut view.opening_marks;
-                        set_tick(ui, on, "Opening marks", tip, by_name.as_deref());
-                        next_cell(ui, two);
-                        let by_name = by(set.texts.is_some());
-                        let tip = "The model's text (the Text tool's), in this view";
-                        set_tick(ui, &mut view.texts, "Text", tip, by_name.as_deref());
-                        ui.end_row();
-                    });
-            });
-            let by_name = by(set.hidden_layers.is_some());
-            self.view_layers_row(ui, &mut view.hidden_layers, by_name.as_deref());
-            let by_name = by(set.layer_looks.is_some());
-            let of = LookOf::View(original.id);
-            self.layer_look_rows(ui, of, &mut view.layer_looks, by_name.as_deref());
-            self.thing_rows(ui, &mut view);
-            theme::row(ui, "Model canvas", |ui| {
-                ui.add_enabled(
-                    model_view.is_some(),
-                    crate::theme::Checkbox::new(&mut crop_visible, "Show crop"),
-                )
-                .on_hover_text("Its crop and name on the model canvas (they never print)");
-            });
-            self.referenced_by(ui, original.id);
-            if let Some(v) = model_view
-                && crop_visible != v.crop_visible
-            {
-                self.update_view(original.id, drift_core::View { crop_visible, ..v }, false);
-            }
-            // How this sheet shows it.
-            theme::section(ui, "On this sheet");
-            self.placed_view_row(ui, sheet, original, swap);
-            theme::row(ui, "Crop", |ui| {
-                crate::theme::checkbox(ui, &mut view.own, "Own crop and scale").on_hover_text(
-                    "Frame the view differently on this sheet, leaving its other sheets as \
-                     they are. Off, it goes back to the view's",
+            if theme::fold_header(ui, "inspector_view", "View", true) {
+                ui.label(
+                    egui::RichText::new("Shared by every sheet it’s on")
+                        .size(theme::size::CAPTION)
+                        .color(ui.visuals().weak_text_color()),
                 );
-            });
-            if original.own {
-                typing |= self.view_crop_rows(ui, sheet, original, &mut view);
+                typing |= view_name_row(ui, &mut view.name);
+                typing |= self.detail_label_row(ui, &mut view);
+                if !original.own {
+                    typing |= self.view_crop_rows(ui, sheet, original, &mut view);
+                }
+                self.view_template_row(ui, &[original.id]);
+                // (What its template sets is greyed.)
+                let set = self.drawing.editor.doc.template_of(original.id).cloned();
+                let set = set.unwrap_or_default();
+                let by = |set: bool, name: &'_ str| set.then(|| name.to_owned());
+                let by = |on: bool| by(on, &set.name);
+                let (dimensions, notes) = (by(set.dimensions.is_some()), by(set.notes.is_some()));
+                // What the view draws, in two even columns.
                 theme::row(ui, "Shows", |ui| {
-                    let two = two_columns(ui, "Dimensions", "Notes");
-                    egui::Grid::new("own_view_show")
+                    let two = two_columns(ui, "Opening marks", "Notes");
+                    egui::Grid::new("view_show")
                         .num_columns(2)
                         .spacing([16.0, 4.0])
-                        .show(ui, |ui| annotation_switches(ui, &mut view, [None; 2], two));
-                });
-            }
-            self.view_number_row(ui, sheet, picked, &mut view);
-            theme::row(ui, "Prints", |ui| {
-                let two = two_columns(ui, "Halftone", "See-through");
-                egui::Grid::new("placed_view_show")
-                    .num_columns(2)
-                    .spacing([16.0, 4.0])
-                    .show(ui, |ui| {
-                        crate::theme::checkbox(ui, &mut view.title, "Title")
-                            .on_hover_text("Its name and scale, written under it");
-                        next_cell(ui, two);
-                        crate::theme::checkbox(ui, &mut view.border, "Border")
-                            .on_hover_text("Print the frame's outline");
-                        ui.end_row();
-                        crate::theme::checkbox(ui, &mut view.halftone, "Halftone")
-                            .on_hover_text("All of it at half strength, on this sheet");
-                        next_cell(ui, two);
-                        // (Paper is what a round detail's corners are hidden by, and a view
-                        // that fills the sheet has none.)
-                        let round = view.is_round();
-                        let fills =
-                            drift_draft::sheet::fills_drawing_area(sheet, view.frame.bounds());
-                        let mut clear = view.clear && !round;
-                        let r = ui.add_enabled(
-                            !round && !fills,
-                            crate::theme::Checkbox::new(&mut clear, "See-through"),
-                        );
-                        if r.changed() {
-                            view.clear = clear;
-                        }
-                        r.on_hover_text(
-                            "What is under it on the sheet shows through it. White-outs and \
-                             paper fills in it still hide what is under them",
-                        )
-                        .on_disabled_hover_text(if round {
-                            "Not for a round detail"
-                        } else {
-                            "It fills the sheet, and hides nothing"
+                        .show(ui, |ui| {
+                            // (With a scale of its own, a placement has its own of these two.)
+                            if !original.own {
+                                let by = [dimensions.as_deref(), notes.as_deref()];
+                                annotation_switches(ui, &mut view, by, two);
+                            }
+                            let by_name = by(set.construction.is_some());
+                            let on = &mut view.construction;
+                            set_tick(ui, on, "Construction", CONSTRUCTION_TIP, by_name.as_deref());
+                            next_cell(ui, two);
+                            let by_name = by(set.fills.is_some());
+                            let tip = "Fills and hatches, in this view";
+                            set_tick(ui, &mut view.fills, "Fills", tip, by_name.as_deref());
+                            ui.end_row();
+                            // (The longest first, where there is room for it.)
+                            let by_name = by(set.opening_marks.is_some());
+                            let tip = "Each door's, window's and opening's mark, beside it";
+                            let on = &mut view.opening_marks;
+                            set_tick(ui, on, "Opening marks", tip, by_name.as_deref());
+                            next_cell(ui, two);
+                            let by_name = by(set.texts.is_some());
+                            let tip = "The model's text (the Text tool's), in this view";
+                            set_tick(ui, &mut view.texts, "Text", tip, by_name.as_deref());
+                            ui.end_row();
                         });
-                        ui.end_row();
-                    });
-            });
-            theme::row(ui, "Plot style", |ui| {
-                let name = |c: Option<drift_core::SheetColours>| {
-                    c.map_or("As sheet", |c| theme::us(c.label()))
-                };
-                egui::ComboBox::from_id_salt("view_plot_style")
-                    .icon(crate::theme::combo_icon)
-                    .selected_text(name(view.colours))
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        let all = drift_core::SheetColours::ALL.map(Some);
-                        for c in std::iter::once(None).chain(all) {
-                            ui.selectable_value(&mut view.colours, c, name(c));
-                        }
-                    });
-            });
-            if view.title {
-                typing |= crate::app::title_ui::caption_rows(ui, &mut view);
+                });
+                let by_name = by(set.hidden_layers.is_some());
+                self.view_layers_row(ui, &mut view.hidden_layers, by_name.as_deref());
+                let by_name = by(set.layer_looks.is_some());
+                let of = LookOf::View(original.id);
+                self.layer_look_rows(ui, of, &mut view.layer_looks, by_name.as_deref());
+                self.thing_rows(ui, &mut view);
+                theme::row(ui, "Model canvas", |ui| {
+                    ui.add_enabled(
+                        model_view.is_some(),
+                        crate::theme::Checkbox::new(&mut crop_visible, "Show crop"),
+                    )
+                    .on_hover_text("Its crop and name on the model canvas (they never print)");
+                });
+                self.referenced_by(ui, original.id);
+                if let Some(v) = model_view
+                    && crop_visible != v.crop_visible
+                {
+                    self.update_view(original.id, drift_core::View { crop_visible, ..v }, false);
+                }
             }
-            theme::row(ui, "Angle", |ui| {
-                let size = ui.spacing().interact_size.y;
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (by, tip, glyph) in TURNS {
-                        let draw = |p: &egui::Painter, r, c| crate::icons::glyph(p, r, glyph, c);
-                        if crate::icons::button(ui, size, false, tip, draw)
-                            .on_hover_text(format!("{tip}. {TURN_TIP}"))
-                            .clicked()
-                        {
-                            let on = self.current_sheet();
-                            self.drawing.view.turn_views = on.map(|id| (id, by));
+            // How this sheet shows it.
+            if theme::fold_header(ui, "inspector_view_on_sheet", "On this sheet", true) {
+                self.placed_view_row(ui, sheet, original, swap);
+                theme::row(ui, "Crop", |ui| {
+                    crate::theme::checkbox(ui, &mut view.own, "Own crop and scale").on_hover_text(
+                        "Frame the view differently on this sheet, leaving its other sheets as \
+                     they are. Off, it goes back to the view's",
+                    );
+                });
+                if original.own {
+                    typing |= self.view_crop_rows(ui, sheet, original, &mut view);
+                    theme::row(ui, "Shows", |ui| {
+                        let two = two_columns(ui, "Dimensions", "Notes");
+                        egui::Grid::new("own_view_show")
+                            .num_columns(2)
+                            .spacing([16.0, 4.0])
+                            .show(ui, |ui| annotation_switches(ui, &mut view, [None; 2], two));
+                    });
+                }
+                self.view_number_row(ui, sheet, picked, &mut view);
+                theme::row(ui, "Prints", |ui| {
+                    let two = two_columns(ui, "Halftone", "See-through");
+                    egui::Grid::new("placed_view_show")
+                        .num_columns(2)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            crate::theme::checkbox(ui, &mut view.title, "Title")
+                                .on_hover_text("Its name and scale, written under it");
+                            next_cell(ui, two);
+                            crate::theme::checkbox(ui, &mut view.border, "Border")
+                                .on_hover_text("Print the frame's outline");
+                            ui.end_row();
+                            crate::theme::checkbox(ui, &mut view.halftone, "Halftone")
+                                .on_hover_text("All of it at half strength, on this sheet");
+                            next_cell(ui, two);
+                            // (Paper is what a round detail's corners are hidden by, and a view
+                            // that fills the sheet has none.)
+                            let round = view.is_round();
+                            let fills =
+                                drift_draft::sheet::fills_drawing_area(sheet, view.frame.bounds());
+                            let mut clear = view.clear && !round;
+                            let r = ui.add_enabled(
+                                !round && !fills,
+                                crate::theme::Checkbox::new(&mut clear, "See-through"),
+                            );
+                            if r.changed() {
+                                view.clear = clear;
+                            }
+                            r.on_hover_text(
+                                "What is under it on the sheet shows through it. White-outs and \
+                             paper fills in it still hide what is under them",
+                            )
+                            .on_disabled_hover_text(if round {
+                                "Not for a round detail"
+                            } else {
+                                "It fills the sheet, and hides nothing"
+                            });
+                            ui.end_row();
+                        });
+                });
+                theme::row(ui, "Plot style", |ui| {
+                    let name = |c: Option<drift_core::SheetColours>| {
+                        c.map_or("As sheet", |c| theme::us(c.label()))
+                    };
+                    egui::ComboBox::from_id_salt("view_plot_style")
+                        .icon(crate::theme::combo_icon)
+                        .selected_text(name(view.colours))
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            let all = drift_core::SheetColours::ALL.map(Some);
+                            for c in std::iter::once(None).chain(all) {
+                                ui.selectable_value(&mut view.colours, c, name(c));
+                            }
+                        });
+                });
+                if view.title {
+                    typing |= crate::app::title_ui::caption_rows(ui, &mut view);
+                }
+                theme::row(ui, "Angle", |ui| {
+                    let size = ui.spacing().interact_size.y;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for (by, tip, glyph) in TURNS {
+                            let draw =
+                                |p: &egui::Painter, r, c| crate::icons::glyph(p, r, glyph, c);
+                            if crate::icons::button(ui, size, false, tip, draw)
+                                .on_hover_text(format!("{tip}. {TURN_TIP}"))
+                                .clicked()
+                            {
+                                let on = self.current_sheet();
+                                self.drawing.view.turn_views = on.map(|id| (id, by));
+                            }
                         }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(format!("{}°", view.turn.degrees()))
-                            .on_hover_text("How far it is turned on this sheet, counterclockwise");
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(format!("{}°", view.turn.degrees())).on_hover_text(
+                                "How far it is turned on this sheet, counterclockwise",
+                            );
+                        });
                     });
                 });
-            });
-            // Where it is, typed: the middle of its frame, from the drawing area's lower left.
-            let origin = drift_draft::sheet::drawing_area(sheet).min;
-            let imperial = self.imperial();
-            let tip = "The middle of its frame, from the lower left corner of the sheet's \
+                // Where it is, typed: the middle of its frame, from the drawing area's lower left.
+                let origin = drift_draft::sheet::drawing_area(sheet).min;
+                let imperial = self.imperial();
+                let tip = "The middle of its frame, from the lower left corner of the sheet's \
                        drawing area";
-            // It stays inside the drawing area, as a dragged view does (one put outside the
-            // border on purpose, on the paper).
-            let within = typed_limits(sheet, original.frame);
-            for (label, k) in [("X", 0), ("Y", 1)] {
-                theme::row(ui, label, |ui| {
-                    let (width, at) = (ui.available_width(), &mut view.frame.at[k]);
-                    if paper_place(ui, width, at, origin[k], imperial, tip) {
-                        // (Its size may have been typed this frame too: by the size it has.)
-                        let half = view.frame.size[k] * 0.5;
-                        let (lo, hi) = (within.min[k] + half, within.max[k] - half);
-                        *at = if lo <= hi {
-                            at.clamp(lo, hi)
-                        } else {
-                            (lo + hi) * 0.5
-                        };
-                        typing = true;
+                // It stays inside the drawing area, as a dragged view does (one put outside the
+                // border on purpose, on the paper).
+                let within = typed_limits(sheet, original.frame);
+                for (label, k) in [("X", 0), ("Y", 1)] {
+                    theme::row(ui, label, |ui| {
+                        let (width, at) = (ui.available_width(), &mut view.frame.at[k]);
+                        if paper_place(ui, width, at, origin[k], imperial, tip) {
+                            // (Its size may have been typed this frame too: by the size it has.)
+                            let half = view.frame.size[k] * 0.5;
+                            let (lo, hi) = (within.min[k] + half, within.max[k] - half);
+                            *at = if lo <= hi {
+                                at.clamp(lo, hi)
+                            } else {
+                                (lo + hi) * 0.5
+                            };
+                            typing = true;
+                        }
+                    });
+                }
+                if views.len() > 1 {
+                    let mut all = views.clone();
+                    all[picked] = view.clone();
+                    if self.align_row(ui, &mut all, picked) {
+                        view = all[picked].clone();
                     }
-                });
-            }
-            if views.len() > 1 {
-                let mut all = views.clone();
-                all[picked] = view.clone();
-                if self.align_row(ui, &mut all, picked) {
-                    view = all[picked].clone();
                 }
             }
             if view != *original {

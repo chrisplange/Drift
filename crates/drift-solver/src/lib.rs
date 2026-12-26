@@ -677,7 +677,8 @@ fn rows_holding(
             let res = sys.rows[r]
                 .equation
                 .eval(&|p| values[sys.group_of[p]], &mut grad);
-            holds[r] = res.abs() <= margin * row_tolerance(sys, r, frame.bar, values);
+            holds[r] = res.abs() <= margin * row_tolerance(sys, r, frame.bar, values)
+                && faces(sys, r, values);
         }
         frame.leave(values);
     };
@@ -1457,7 +1458,8 @@ pub fn anything_to_solve(doc: &Document) -> bool {
     })
 }
 
-/// Entities whose geometry has collapsed: zero-length lines, zero-radius circles and arcs.
+/// Entities whose geometry has collapsed: zero-length lines, zero-radius circles and arcs, and
+/// the side points of angles about a point that are on it (which then have no angle).
 /// Constraints can be satisfied by collapsing geometry (e.g. horizontal + vertical on one
 /// line), which a sketcher should refuse.
 pub fn degenerate_entities(doc: &Document) -> Vec<EntityId> {
@@ -1521,6 +1523,16 @@ pub fn degenerate_entities(doc: &Document) -> Vec<EntityId> {
             },
         })
         .map(|(id, _)| id)
+        .chain(doc.constraints().filter_map(|(cid, c)| {
+            let Constraint::PointAngle { at, a, b, .. } = *c else {
+                return None;
+            };
+            let c = point(at).filter(|_| !doc.is_driven(cid))?;
+            let on = |p: &EntityId| {
+                point(*p).is_some_and(|p| tiny(p.distance(c), c.abs().max_element()))
+            };
+            [a, b].into_iter().find(on)
+        }))
         .collect()
 }
 
@@ -1882,7 +1894,8 @@ pub fn concentric_pair(doc: &Document, a: EntityId, b: EntityId) -> bool {
     a != b && ca.distance(cb) <= near && (ra - rb).abs() > near
 }
 
-/// The current value of a dimension in the document's geometry (mm, or degrees in [0, 180)).
+/// The current value of a dimension in the document's geometry (mm, or degrees: in [0, 180)
+/// between lines, in [0, 360) about a point).
 pub fn measure(doc: &Document, constraint: &Constraint) -> Option<f64> {
     let point = |id| doc.ref_point(id);
     let line = |id| match doc.get(id)?.kind {
@@ -1910,6 +1923,13 @@ pub fn measure(doc: &Document, constraint: &Constraint) -> Option<f64> {
             let (d1, d2) = (line(a)?, line(b)?);
             let degrees = d1.perp_dot(d2).atan2(d1.dot(d2)).to_degrees();
             Some(degrees.rem_euclid(180.0))
+        }
+        Constraint::PointAngle { at, a, b, .. } => {
+            let at = point(at)?;
+            let (d1, d2) = (point(a)? - at, point(b)? - at);
+            let apart = d1.length() > 0.0 && d2.length() > 0.0;
+            let degrees = d1.perp_dot(d2).atan2(d1.dot(d2)).to_degrees();
+            apart.then(|| drift_core::constraint::full_turn(degrees))
         }
         _ => None,
     }
@@ -2034,6 +2054,12 @@ fn row_tolerance(sys: &System, r: usize, bar: Bar, values: &[f64]) -> f64 {
         ref eq if eq.is_angular() => bar.angle,
         _ => bar.length,
     }
+}
+
+/// Whether row `r` is met as it was meant, where its residual is within its tolerance (see
+/// [`Equation::faces`]).
+fn faces(sys: &System, r: usize, values: &[f64]) -> bool {
+    sys.rows[r].equation.faces(&|p| values[sys.group_of[p]])
 }
 
 /// Evaluate rows at `values` (group values), returning residuals and sparse Jacobian rows over
@@ -2312,11 +2338,13 @@ fn newton(
         .iter()
         .map(|m| *m <= system::CARRIED_MOBILITY)
         .collect();
-    let converged = |res: &[f64], values: &[f64]| {
+    let within = |res: &[f64], values: &[f64]| {
         res.iter()
             .zip(&comp.rows)
             .all(|(f, r)| f.abs() <= row_tolerance(sys, *r, bar.get(), values))
     };
+    let all_face = |values: &[f64]| comp.rows.iter().all(|r| faces(sys, *r, values));
+    let converged = |res: &[f64], values: &[f64]| within(res, values) && all_face(values);
     // Where the rows hold, they hold to the bar of the part as the solve leaves it too, as an
     // analysis of what it writes reads it: a solve that moves the geometry can make the part
     // smaller than the solve found it, and a row met to the bar it began with would then be
@@ -2642,6 +2670,11 @@ fn newton(
             return finish(Stop::NoStep, iteration, false, wandered, false);
         }
         let rows_hold = rows_hold_as_left(&res, values);
+        // Every row met, and an angle about a point the opposite way round: no step leads from
+        // here (its sine is as good as it gets), so it is a conflict, said at once.
+        if !rows_hold && within(&res, values) && !all_face(values) {
+            return finish(Stop::Conflict, iteration, false, wandered, false);
+        }
         // The shapes kept: arcs' radii, lines' lengths and directions, each as how far off
         // it is and the gradient of that over its columns.
         let value = |p: usize| values[sys.group_of[p]];
@@ -2968,7 +3001,9 @@ fn newton(
                 .enumerate()
                 .map(|(c, g)| trial[*g] - values[*g] - x[c])
                 .collect();
-            let landed = landed.filter(|_| moved(&back) <= CORRECTION_SHARE * moved(&x));
+            // (Nor onto the rows with an angle about a point turned right round.)
+            let landed =
+                landed.filter(|_| moved(&back) <= CORRECTION_SHARE * moved(&x) && all_face(&trial));
             // The region's outer bound holds for the preferences' steps together, not only each
             // one: each is no wider than the drawing, but many of them could walk a point a
             // shape barely feels as far as the shape keeps gaining (a direction met by sliding an
@@ -3444,7 +3479,9 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
         let res = sys.rows[r]
             .equation
             .eval(&|p| values[sys.group_of[p]], &mut grad);
-        if res.abs() <= ANALYSIS_MARGIN * row_tolerance(sys, r, frame.bar, &values) {
+        if res.abs() <= ANALYSIS_MARGIN * row_tolerance(sys, r, frame.bar, &values)
+            && faces(sys, r, &values)
+        {
             // Satisfied, but everything it involves is pinned: it adds nothing.
             report.dependent_equations += 1;
         } else {
@@ -3641,9 +3678,9 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             outcome.converged
         } else {
             let (res, _) = evaluate(sys, &comp.rows, &values, &HashMap::new());
-            res.iter()
-                .zip(&comp.rows)
-                .all(|(f, r)| f.abs() <= margin * row_tolerance(sys, *r, bar, &values))
+            res.iter().zip(&comp.rows).all(|(f, r)| {
+                f.abs() <= margin * row_tolerance(sys, *r, bar, &values) && faces(sys, *r, &values)
+            })
         };
         if !converged {
             failed_components += 1;
@@ -3657,7 +3694,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                     let res = sys.rows[r]
                         .equation
                         .eval(&|p| at[sys.group_of[p]], &mut Vec::new());
-                    res.abs() <= margin * row_tolerance(sys, r, bar, at)
+                    res.abs() <= margin * row_tolerance(sys, r, bar, at) && faces(sys, r, at)
                 },
                 &mut report.exposed,
                 &mut report.broken,

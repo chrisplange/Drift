@@ -287,6 +287,7 @@ impl DimensionTool {
     ) -> Option<RowDim> {
         if let Some((sheet, port)) = on {
             let on = crate::sheet_annotations::OnSheet {
+                keynote: None,
                 sheet,
                 viewport: Some(port),
                 paper: DVec2::ZERO,

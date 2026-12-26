@@ -505,6 +505,10 @@ pub struct Editor {
         std::rc::Rc<crate::rooms::RoomShapes>,
     )>,
     pub(crate) rooms_were: Option<crate::rooms::RoomsWere>,
+    /// The rows of legends ([`Self::legend_rows`]) as they were found last, and how many times
+    /// they were looked for.
+    pub(crate) legends_kept: Vec<crate::legends::Kept>,
+    pub legend_walks: usize,
     /// What views leave out ([`Self::left_out`]), at a revision of the document.
     pub(crate) left_out_cache: std::cell::RefCell<crate::view_things::LeftOutCache>,
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,

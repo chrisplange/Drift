@@ -535,6 +535,9 @@ struct Drawing {
     type_picker: Option<app::type_picker::TypePicker>,
     /// The types table of a parametric block, while its window is open.
     types_table: Option<app::types_table::TypesTable>,
+    /// The Keynotes window and the picker of one, while they are open.
+    keynotes_window: Option<app::keynotes_ui::KeynotesWindow>,
+    keynote_picker: Option<app::keynotes_ui::KeynotePicker>,
     /// The report of the last import, until it is closed.
     import_report: Option<app::sheets_ui::ImportSummary>,
     /// The temporary dimensions showing on a picked curve.
@@ -678,6 +681,8 @@ struct CanvasView {
     /// A placed view's title being dragged.
     title_drag: Option<app::title_ui::TitleDrag>,
     table_part: Option<sheet_tables::TablePart>,
+    /// The keynote the Note tool puts on the sheet, chosen in the picker.
+    keynote_tool: Option<drift_core::KeynoteId>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
     /// see [`drift_edit::sheet_annotations::SheetPort`]).
@@ -696,8 +701,8 @@ struct CanvasView {
     /// written instead: the one being typed in place, while its `{fields}` would read
     /// otherwise filled.
     sheet_note_written: Option<drift_core::SheetAnnotationId>,
-    /// The areas the notes of the sheet shown write, as its page was last drawn.
-    tag_areas: std::rc::Rc<drift_edit::tags::TagAreas>,
+    /// What the tables and notes of the sheet shown read, as its page was last drawn.
+    facts: std::rc::Rc<drift_edit::legends::SheetFacts>,
     /// The sheet note the Note tool placed last. While the last undo step is still the one
     /// that placed it, taking it back (it was left empty) is folded into that step.
     sheet_note_placed: Option<drift_core::SheetAnnotationId>,
@@ -814,12 +819,13 @@ impl Default for CanvasView {
             table_edge: None,
             title_drag: None,
             table_part: None,
+            keynote_tool: None,
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,
             sheet_note_caret: None,
             sheet_note_written: None,
-            tag_areas: Default::default(),
+            facts: Default::default(),
             sheet_note_placed: None,
             last_click: None,
             paired_double: false,

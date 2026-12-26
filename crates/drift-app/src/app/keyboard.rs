@@ -38,7 +38,13 @@ impl DriftApp {
             return;
         }
         // The type picker has the keys while it is open (arrows, Enter, Esc).
-        if self.type_picker_open() {
+        if self.type_picker_open() || self.keynote_picker_open() {
+            return;
+        }
+        // Esc closes the Keynotes window, and rows pasted while it is open are its own.
+        if self.keynotes_open()
+            && (ctx.input(|i| i.key_pressed(Key::Escape)) || self.keynotes_take_paste(ctx))
+        {
             return;
         }
         // Esc in the types table steps back in it or closes it, and nothing else; rows

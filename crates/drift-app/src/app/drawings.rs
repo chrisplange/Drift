@@ -104,6 +104,7 @@ impl DriftApp {
         self.snap_pie = None;
         let drawing = &mut self.drawing;
         drawing.typing = None;
+        drawing.view.keynote_tool = None;
         drawing.guide_sources.clear();
         drawing.editor.highlight.clear();
         drawing.editor.pick_cycle.reset();

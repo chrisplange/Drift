@@ -1114,6 +1114,7 @@ fn a_note_s_own_text_is_told_from_a_dimension_picked_with_it() {
         let dim = p.dimension();
         let note = SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "Oak".into(),
             at: V(60.0, 60.0),
             leaders: Vec::new(),

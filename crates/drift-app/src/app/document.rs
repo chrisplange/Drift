@@ -76,6 +76,8 @@ pub(crate) enum Picking {
     TitleBlock,
     /// A drawing to place as a block, or for a block it holds (Insert block from file…).
     Block,
+    /// Keynotes for the drawing's list (Keynotes → Import…).
+    Keynotes,
 }
 
 /// What a folder picker was opened for.
@@ -99,6 +101,7 @@ impl Picking {
             Picking::Patterns => crate::PAT_FILE,
             Picking::TitleBlock => crate::app::sheets_ui::TITLE_BLOCK_FILE,
             Picking::Block => crate::app::block_files_ui::BLOCK_FILE,
+            Picking::Keynotes => crate::app::keynotes_ui::KEYNOTES_FILE,
         }
     }
 }
@@ -1136,6 +1139,7 @@ impl DriftApp {
                 .import_patterns(&String::from_utf8_lossy(&contents))
                 .map(|n| format!("Imported {n} hatch pattern(s) from {name}")),
             Picking::TitleBlock => self.load_title_block(&String::from_utf8_lossy(&contents)),
+            Picking::Keynotes => self.import_keynotes(name, &contents),
             Picking::Block => {
                 // (It says what it did itself: it may ask which block first.)
                 match self.use_block_file(name, &contents, now) {
@@ -1502,6 +1506,7 @@ impl DriftApp {
         // As any tool does a detail being called out, or a line being drawn on the paper.
         self.drawing.view.detail_draft = None;
         self.drawing.view.paper_draw = None;
+        self.drawing.view.keynote_tool = None;
         self.drawing.picking_from = None;
         self.drawing.editor.repick_room = None;
         // On a sheet the Note, Dimension and Measure tools work on the paper (#432, #694).

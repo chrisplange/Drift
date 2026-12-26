@@ -39,6 +39,15 @@ pub struct SheetCopies {
 }
 
 impl SheetCopies {
+    /// What the legends among them list, and whose.
+    pub fn legends(&self) -> Vec<(drift_core::TableSource, drift_core::Shows)> {
+        let all = self.items.iter().filter_map(|a| match a {
+            SheetAnnotation::Table(t) if t.source.is_legend() => Some((t.source, t.shows)),
+            _ => None,
+        });
+        all.collect()
+    }
+
     /// Whether some of the annotations draw a block `doc` no longer has.
     pub fn lost_block(&self, doc: &drift_core::Document) -> bool {
         let mut blocks = self.items.iter().filter_map(SheetAnnotation::block);

@@ -489,6 +489,7 @@ mod tests {
         let mut note = |text: &str, style: NoteStyle, look: StyleOverride| {
             let a = SheetAnnotation::Note {
                 reads: None,
+                keynote: None,
                 text: text.into(),
                 at: V(50.0, 50.0),
                 leaders: Vec::new(),

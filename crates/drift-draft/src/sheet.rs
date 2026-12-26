@@ -134,6 +134,8 @@ pub enum SheetField {
     TableCell(SheetAnnotationId, usize, usize),
     TableHeading(SheetAnnotationId, usize),
     TableTitle(SheetAnnotationId),
+    /// What a legend says in a row, by its place there.
+    LegendText(SheetAnnotationId, usize),
 }
 
 /// Where a field is on the paper (mm).

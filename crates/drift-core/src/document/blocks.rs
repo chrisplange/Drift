@@ -37,9 +37,20 @@ impl Document {
     /// Change a block's definition: every copy updates.
     pub fn set_block(&mut self, id: BlockId, block: Block) {
         if self.blocks.get(&id).is_some_and(|b| *b != block) {
+            // (A type that goes takes what legends say of it along: the next one made can have its
+            // number.)
+            let types = |b: &Block| -> BTreeSet<u32> { b.types().iter().map(|t| t.0).collect() };
+            let had = self.blocks.get(&id).map(types).unwrap_or_default();
+            let gone: BTreeSet<u32> = had.difference(&types(&block)).copied().collect();
             self.touch_key(Key::Block(id));
             self.blocks.insert(id, block);
             self.follow_block(id);
+            if !gone.is_empty() {
+                self.forget_in_legends(|k| {
+                    use crate::LegendKey::Block;
+                    matches!(k, Block { block, of: Some(t) } if *block == id && gone.contains(t))
+                });
+            }
         }
     }
 

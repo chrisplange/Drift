@@ -299,7 +299,7 @@ impl Owner {
 
 /// Who owns which entity, for the walls and offsets of a document (see
 /// [`Document::wall_owners`](crate::Document::wall_owners)).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Owners {
     pub of: HashMap<EntityId, Owner>,
     /// The paths and fills walls made (their outlines and poché).

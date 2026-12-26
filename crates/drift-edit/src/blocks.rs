@@ -1261,14 +1261,8 @@ impl Editor {
         })
     }
 
-    /// The curves of a block being edited in place, as they are now, in block coordinates.
-    fn edited_items(&self, edit: &BlockEdit) -> Option<Vec<BlockItem>> {
-        let curves = self.edited_curves(edit, &BTreeSet::new())?;
-        Some(curves.into_iter().map(|(_, item)| item).collect())
-    }
-
-    /// [`edited_items`](Self::edited_items), each with the entity it is, those `under` the
-    /// block's fills marked so.
+    /// The curves of a block being edited in place, as they are now, in block coordinates,
+    /// each with the entity it is, those `under` the block's fills marked so.
     fn edited_curves(
         &self,
         edit: &BlockEdit,
@@ -1293,23 +1287,6 @@ impl Editor {
                 })
                 .collect(),
         )
-    }
-
-    /// The drawing's blocks, with a block being edited in place as it is now: what the
-    /// Blender profiles file is written from.
-    pub fn blocks_as_drawn(&self) -> Vec<(BlockId, Block)> {
-        self.doc
-            .blocks()
-            .map(|(id, b)| {
-                let mut b = b.clone();
-                if let Some(edit) = self.block_edit.filter(|e| e.block == id)
-                    && let Some(items) = self.edited_items(&edit)
-                {
-                    b.items = items;
-                }
-                (id, b)
-            })
-            .collect()
     }
 
     /// What finishing a block edit writes, worked out from the drawing as it is now (see

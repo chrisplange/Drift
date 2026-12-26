@@ -516,6 +516,10 @@ pub struct Editor {
     pub legend_walks: usize,
     /// What views leave out ([`Self::left_out`]), at a revision of the document.
     pub(crate) left_out_cache: std::cell::RefCell<crate::view_things::LeftOutCache>,
+    /// Arrays that couldn't be made when the file was opened: an edit isn't refused for them.
+    pub(crate) arrays_unmade: BTreeSet<drift_core::ArrayId>,
+    /// Why the last follow of the arrays left one unmade that could be before.
+    pub(crate) array_refused: Option<String>,
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,
     /// The parts of every wall and opening, by document revision (see
     /// [`Editor::build_at`]).
@@ -560,9 +564,22 @@ impl Editor {
         // (Before the solve, which mustn't move what an older build tied to a wall.)
         let cut = editor.cut_ties();
         let in_options = editor.cut_ties_in_options();
+        let value = |ed: &Self, id| ed.doc.constraint(id).and_then(Constraint::value);
+        let angles: Vec<(ConstraintId, Option<f64>)> = (editor.doc.constraints())
+            .filter(|(id, c)| c.is_angle() && editor.doc.expression(*id).is_some())
+            .map(|(id, c)| (id, c.value()))
+            .collect();
+        editor.turned_angles.clear();
         if editor.apply_parameters().is_ok() {
             editor.solve_commit();
         }
+        let turned = std::mem::take(&mut editor.turned_angles);
+        let turned = (angles.iter())
+            .filter(|(id, was)| {
+                let now = value(&editor, *id).zip(*was);
+                turned.contains(id) && now.is_some_and(|(now, was)| (now - was).abs() > 1e-6)
+            })
+            .count();
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
@@ -579,6 +596,16 @@ impl Editor {
         if !in_options.is_empty() {
             notices.push(format!("In saved options: {}", in_options.notice()));
         }
+        // (Its file has it at another value: an older build's formula was worth more or less than
+        // half a turn, and it took it for the other angle there.)
+        if turned > 0 {
+            let angles = if turned == 1 {
+                "An angle by three points was"
+            } else {
+                "Angles by three points were"
+            };
+            notices.push(format!("{angles} turned to what the formula says"));
+        }
         if angles_gone > 0 {
             notices.push(crate::sandbox::ANGLES_GONE.to_owned());
         }
@@ -591,6 +618,16 @@ impl Editor {
             notices.push(format!(
                 "Arrays were repaired: {arrays_repaired} copies edited outside the array were \
                  rebuilt"
+            ));
+        }
+        if !editor.arrays_unmade.is_empty() {
+            let which: Vec<String> = (editor.arrays_unmade.iter())
+                .map(ToString::to_string)
+                .collect();
+            notices.push(format!(
+                "Array {} can't be made as it is set: its copies are left as they were. Pick \
+                 its source to change it",
+                which.join(", ")
             ));
         }
         if offsets_repaired > 0 {

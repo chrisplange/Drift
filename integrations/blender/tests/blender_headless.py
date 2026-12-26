@@ -2,9 +2,11 @@
 
     blender --background --factory-startup --python-exit-code 1 --python integrations/blender/tests/blender_headless.py
 
-Imports the fixture, sweeps a rail with one profile and lathes the other, rewrites the file as
+Any Python with the ``bpy`` module (``pip install bpy``) runs it too. Imports the profiles
+fixture, sweeps a rail with one profile and lathes the other, rewrites the file as
 Drift would on saving, and checks that Auto-reload changes the curves in place: the sweep's
-bevel object, the Screw modifier and the transforms survive, and the swept shape follows.
+bevel object, the Screw modifier and the transforms survive, and the swept shape follows. Then
+the same for a whole plan: its walls, block copies and curves.
 """
 
 import json
@@ -20,9 +22,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
 import drift_profiles  # noqa: E402
-from drift_profiles import curves, ui  # noqa: E402
+from drift_profiles import convert, curves, plan, source, ui  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "Trim.drift-profiles.json")
+PLAN = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
 
 
 def extent(obj):
@@ -95,8 +98,8 @@ def run():
         assert abs(max(swept[1], swept[2]) - 0.04) < 1e-3, swept
         assert abs(lathed[0] - 0.2) < 1e-3, lathed
 
-        # Nothing changed: Auto-reload leaves them be.
-        ctx.scene.drift_auto_reload = True
+        # Importing turned Auto-reload on. Nothing changed: it leaves them be.
+        assert ctx.scene.drift_auto_reload
         assert curves.changed() == [], curves.changed()
 
         # Drift saves: the moulding twice the size, the vase renamed.
@@ -146,8 +149,746 @@ def run():
         drift_profiles.unregister()
 
 
-try:
+def near(a, b, by=1e-5):
+    return all(abs(x - y) < by for x, y in zip(a, b))
+
+
+def shape(obj):
+    if obj.type == "MESH":
+        return [tuple(v.co) for v in obj.data.vertices]
+    return [tuple(p.co) for s in obj.data.splines for p in s.bezier_points]
+
+
+def profiles():
+    """Types, one-click sweep and lathe, files that move or can't be read."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "Trim.drift-profiles.json")
+    shutil.copy(FIXTURE, path)
+    ctx = bpy.context
+
+    def with_types(data):
+        crown = data["profiles"][0]
+        wide = json.loads(json.dumps(crown))
+        scaled(wide, 2.0)
+        crown["types"] = [{"id": "4", "name": "Wide", "loops": wide["loops"]}]
+
+    rewrite(path, with_types)
+    crown, vase = ui.import_profiles(ctx, path, {"b2": "XY", "b3": "XY"})
+
+    # Only what changed in Drift is loaded again: the vase keeps a change made to it here.
+    vase.data.splines[0].bezier_points[0].co.x = 9.0
+    rewrite(path, lambda data: scaled(data["profiles"][0], 0.5))
+    updated, _, _ = curves.reload([crown, vase], ctx.scene)
+    assert updated == [crown], updated
+    assert vase.data.splines[0].bezier_points[0].co.x == 9.0
+    rewrite(path, lambda data: scaled(data["profiles"][0], 2.0))
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert vase.data.splines[0].bezier_points[0].co.x == 0.0, "Reload All puts it back"
+
+    # A type: shown, kept over a reload, and missing when it goes.
+    assert curves.types_of(crown) == [("4", "Wide")]
+    ui.select(ctx, [crown])
+    assert bpy.ops.drift.set_type(type_id="4") == {"FINISHED"}
+    assert abs(max(p[0] for p in shape(crown)) - 0.08) < 1e-6
+    assert curves.type_name(crown) == "Wide"
+    assert {"Crown · b2", "Wide", "Sweep", "Lathe"} <= set(panel(crown)), panel(crown)
+    rewrite(path, lambda data: data["profiles"][0]["types"][0].update(name="Big"))
+    ui.auto_reload()
+    assert curves.type_name(crown) == "Big"
+    assert abs(max(p[0] for p in shape(crown)) - 0.08) < 1e-6
+    # A linked duplicate goes its own way when it is given another.
+    twin = crown.copy()
+    ctx.collection.objects.link(twin)
+    ui.select(ctx, [twin])
+    assert bpy.ops.drift.set_type(type_id="") == {"FINISHED"}
+    assert abs(max(p[0] for p in shape(twin)) - 0.04) < 1e-6
+    assert abs(max(p[0] for p in shape(crown)) - 0.08) < 1e-6
+    rewrite(path, lambda data: data["profiles"][0].pop("types"))
+    ui.auto_reload()
+    assert crown[curves.MISSING] and not twin[curves.MISSING]
+    assert abs(max(p[0] for p in shape(crown)) - 0.08) < 1e-6, "kept as it was"
+
+    # Sweep: along the other curve picked, or a new one.
+    rail = bpy.data.objects.new("Run", bpy.data.curves.new("Run", "CURVE"))
+    rail.data.splines.new("POLY").points.add(1)
+    rail.data.splines[0].points[1].co = (3.0, 0.0, 0.0, 1.0)
+    ctx.collection.objects.link(rail)
+    ui.select(ctx, [twin, rail])
+    assert bpy.ops.drift.sweep() == {"FINISHED"}
+    assert rail.data.bevel_object == twin
+    assert near(sorted(extent(rail)), (0.03, 0.04, 3.0), 1e-3), extent(rail)
+    ui.select(ctx, [twin])
+    assert bpy.ops.drift.sweep() == {"FINISHED"}
+    assert abs(max(extent(ctx.active_object)) - 1.0) < 1e-3
+    # Lathe: stood up from lying flat, then turned.
+    ui.select(ctx, [vase])
+    assert bpy.ops.drift.lathe() == {"FINISHED"}
+    assert bpy.ops.drift.lathe() == {"FINISHED"}
+    assert len(vase.modifiers) == 1
+    assert near(extent(vase), (0.2, 0.2, 0.12), 1e-3), extent(vase)
+
+    # A file that isn't Drift's is read once, not over and over.
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("not json")
+    os.utime(path, ns=(1, 1))
+    assert curves.changed()
+    _, _, errors = curves.reload(None, ctx.scene)
+    assert errors and not curves.changed(), errors
+
+    # The drawing and the .blend moved together: found again from the .blend.
+    shutil.copy(FIXTURE, path)
+    blend = os.path.join(tmp, "Scene.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
+    moved = tempfile.mkdtemp()
+    shutil.move(blend, moved)
+    shutil.move(path, moved)
+    bpy.ops.wm.open_mainfile(filepath=os.path.join(moved, "Scene.blend"))
+    twin = bpy.data.objects["Crown.001"]
+    assert source.path_of(twin) == os.path.join(moved, "Trim.drift-profiles.json")
+    # The drawing moved on its own: relinked by hand, with everything else that followed it.
+    other = os.path.join(tmp, "Other.drift-profiles.json")
+    shutil.move(source.path_of(twin), other)
+    ui.select(bpy.context, [twin])
+    assert bpy.ops.drift.relink(filepath=other) == {"FINISHED"}
+    assert {source.path_of(o) for o in curves.profile_objects()} == {other}
+    shutil.rmtree(tmp)
+    shutil.rmtree(moved)
+
+
+class Layout:
+    """A panel's layout without a window: what is asked of it must be there."""
+
+    def __init__(self, shown):
+        self.shown = shown
+
+    def box(self):
+        return Layout(self.shown)
+
+    def row(self, align=False):
+        return Layout(self.shown)
+
+    def label(self, text="", icon="NONE"):
+        self.shown.append(text)
+
+    def prop(self, data, name, text=""):
+        assert name in data.bl_rna.properties, name
+        self.shown.append(text or data.bl_rna.properties[name].name)
+
+    def operator(self, idname, text="", icon="NONE", translate=True):
+        module, name = idname.split(".")
+        assert name in dir(getattr(bpy.ops, module)), idname
+        self.shown.append(text)
+        return Layout(self.shown)
+
+    def menu(self, idname, text="", translate=True):
+        assert hasattr(bpy.types, idname), idname
+        self.shown.append(text)
+
+
+def panel(obj):
+    """What the Drift tab says with ``obj`` active."""
+    ui.select(bpy.context, [obj])
+    cls = ui.DRIFT_PT_profiles
+
+    class Panel:
+        layout = Layout([])
+
+    for name in ("draw", "draw_file", "draw_profile", "draw_plan", "draw_walls", "draw_own", "draw_copy"):
+        setattr(Panel, name, getattr(cls, name))
+    Panel().draw(bpy.context)
+    return Panel.layout.shown
+
+
+def volume(obj):
+    """The volume of a mesh object, which must be closed."""
+    import bmesh
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    assert all(e.is_manifold and e.is_contiguous for e in bm.edges), "not closed"
+    v = bm.calc_volume(signed=True)
+    bm.free()
+    return v
+
+
+def drawing():
+    """A whole plan: imported, changed in Drift, and changed here."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    ctx = bpy.context
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "Plan.drift-link.json")
+    shutil.copy(PLAN, path)
+    assert bpy.ops.import_curve.drift_profiles(filepath=path) == {"FINISHED"}
+    root = ctx.active_object
+    assert root.name == "Plan" and ctx.scene.drift_auto_reload
+
+    def parts(name):
+        found = plan.of_plan(bpy.data.objects, root[plan.PLAN])
+        return found.get(name, [])
+
+    def part(name):
+        (obj,) = parts(name)
+        return obj
+
+    def walls(*ids):
+        return next(o for o in parts("walls") if plan.own_walls(o) == list(ids))
+
+    def scene_objects():
+        return {o.name for o in ctx.view_layer.objects}
+
+    def follow(change):
+        rewrite(path, change)
+        assert plan.changed(ctx.scene) == [root]
+        ui.auto_reload()
+        assert plan.changed(ctx.scene) == []
+
+    # The walls: closed solids, 2.4 m tall, the door 2.1 m and the window from 0.9 to 2.1.
+    house, bow = walls("w1", "w2"), walls("w3")
+    inside = (18.0 * 0.2 + 3.8 * 0.1) * 2.4 - (0.9 * 0.2 + 0.8 * 0.1) * 2.1 - 1.2 * 0.2 * 1.2
+    assert abs(volume(house) - inside) < 1e-4, (volume(house), inside)
+    assert volume(bow) > 0.0
+    assert near(extent(house), (5.2, 4.2, 2.4)), extent(house)
+    # Layers are collections; the blocks' own aren't in the view, but their copies show.
+    assert [c.name for c in bpy.data.collections["Plan"].children] == [
+        "Layer 1",
+        "Furniture",
+        "Plan blocks",
+    ]
+    assert "Bed symbol" in bpy.data.objects and "Bed symbol" not in scene_objects()
+    bed = part("copy i13")
+    assert bed.instance_collection.name == "Bed · Queen", bed.instance_collection
+    ctx.view_layer.update()
+    dg = ctx.evaluated_depsgraph_get()
+    shown = [
+        (i.parent.original.name, i.object.original.name, i.matrix_world.copy())
+        for i in dg.object_instances
+        if i.is_instance
+    ]
+    assert len(shown) == 3, shown
+    # The mirrored copy, turned half round: from (4.8, 3.5), its x still to the right and its
+    # y down.
+    flipped = part("copy i15")
+    m = next(m for parent, _, m in shown if parent == flipped.name)
+    from mathutils import Vector
+
+    assert near(m @ Vector((1.0, 0.0, 0.0)), (5.8, 3.5, 0.0)), m
+    assert near(m @ Vector((0.0, 1.0, 0.0)), (4.8, 2.5, 0.0)), m
+    # A copy with values of its own is named as Drift names it.
+    assert part("copy i14").instance_collection.name == "Bed · Queen · changed"
+    rug = part("lines l1")
+    assert near(extent(rug), (1.2, 1.2, 0.0), 1e-3)
+    assert len(rug.data.edges) == len(rug.data.vertices) == 48, "a closed ring"
+
+    # Heights: the plan's, a run's own, and a window's own sill.
+    root.drift_plan_settings.wall_height = 3.0
+    assert abs(extent(house)[2] - 3.0) < 1e-6 and abs(extent(bow)[2] - 3.0) < 1e-6
+    bow.drift_walls_settings.own_height = True
+    bow.drift_walls_settings.height = 1.0
+    assert abs(extent(bow)[2] - 1.0) < 1e-6
+    window = house.drift_walls_settings.windows[0]
+    assert window.mark == "W01", window.mark
+    was = volume(house)
+    window.own_sill = True
+    window.sill = 2.4
+    # (0.6 m of it is left under the top of the wall.)
+    assert abs(volume(house) - was - 1.2 * 0.2 * 0.6) < 1e-4
+    root.drift_plan_settings.wall_height = 2.4
+    window = house.drift_walls_settings.windows[0]
+    window.sill = 0.9
+
+    # Changed here: a material, a bed raised, a renamed bed, and a model for the queen beds.
+    paint = bpy.data.materials.new("Paint")
+    house.data.materials.append(paint)
+    bed.location.z = 0.5
+    flipped.name = "Guest bed"
+    model = bpy.data.collections.new("Bed model")
+    cube = bpy.data.objects.new("Cube", bpy.data.meshes.new("Cube"))
+    model.objects.link(cube)
+    plan.symbol_of(bed).drift_model = model
+    assert bed.instance_collection == model
+    assert part("copy i14").instance_collection == model, "a queen with values of its own"
+    assert flipped.instance_collection.name == "Bed", "not a queen"
+
+    # Drift moves a bed and the door, renames a layer, and deletes the rug.
+    house_data, curves_before = house.data, shape(part("lines l0"))
+
+    def edit(data):
+        data["copies"][0]["at"] = [0.4, 1.5]
+        data["layers"][1]["name"] = "Furnishings"
+        data["curves"].pop()
+        door = data["walls"][0]["openings"][0]
+        door["height"] = 2.2
+
+    follow(edit)
+    assert near(bed.location, (0.4, 1.5, 0.5)), bed.location
+    assert "Furnishings" in bpy.data.collections and "Furniture" not in bpy.data.collections
+    rug = part("lines l1")
+    assert rug.hide_viewport and rug[source.MISSING] and plan.gone(root) == [rug]
+    assert {"Walls", "Height", "W01 Sill", "Delete 1 Gone from Drift"} <= set(panel(house))
+    assert {"Bed · Queen", "Model", "Wall Height", "Window Sill"} <= set(panel(bed))
+    assert house.data == house_data and house.data.materials[0] == paint
+    assert abs(volume(house) - (inside - 0.9 * 0.2 * 0.1)) < 1e-4
+    assert house.drift_walls_settings.windows[0].own_sill
+    assert abs(extent(bow)[2] - 1.0) < 1e-6
+    assert shape(part("lines l0")) == curves_before
+    assert flipped.name == "Guest bed" and bed.instance_collection == model
+
+    # Undone in Drift: the rug is back, the same object.
+    with open(PLAN, encoding="utf-8") as f:
+        first = json.load(f)
+    follow(lambda data: data.update(first))
+    assert part("lines l1") == rug and not rug.hide_viewport and not plan.gone(root)
+
+    # Moved in Blender, a copy stays there until Drift moves it.
+    bed.location.x = 7.0
+    follow(lambda data: data["copies"][1].update(angle=45.0))
+    assert abs(bed.location.x - 7.0) < 1e-6
+    assert abs(part("copy i14").rotation_euler.z - 0.7853982) < 1e-6
+
+    # The walls joined up into one run, then parted again: each object goes on.
+    def join(data):
+        a, b = data["walls"]
+        a["walls"] += b["walls"]
+        a["regions"] += b["regions"]
+        a["openings"] += b["openings"]
+        data["walls"] = [a]
+
+    follow(join)
+    assert plan.own_walls(house) == ["w1", "w2", "w3"] and bow.hide_viewport
+    assert len(house.drift_walls_settings.windows) == 2
+    follow(lambda data: data.update(walls=first["walls"]))
+    assert plan.own_walls(house) == ["w1", "w2"] and not bow.hide_viewport
+    assert walls("w3") == bow and len(parts("walls")) == 2
+
+    # A run of walls with nothing cut out of it has a hole in its outline.
+    def whole(data):
+        def loop(points):
+            n = len(points)
+            knots = []
+            for i, p in enumerate(points):
+                back, on = points[i - 1], points[(i + 1) % n]
+                knots.append(
+                    {
+                        "co": p,
+                        "left": [(2 * a + b) / 3 for a, b in zip(p, back)],
+                        "right": [(2 * a + b) / 3 for a, b in zip(p, on)],
+                    }
+                )
+            return {"closed": True, "knots": knots}
+
+        outer = loop([[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]])
+        one = loop([[0.2, 0.2], [0.2, 3.8], [2.0, 3.8], [2.0, 0.2]])
+        two = loop([[2.2, 0.2], [2.2, 3.8], [4.8, 3.8], [4.8, 0.2]])
+        data["walls"][0].update(regions=[{"outer": outer, "holes": [one, two]}], openings=[])
+
+    follow(whole)
+    solid = (5.0 * 4.0 - 1.8 * 3.6 - 2.6 * 3.6) * 2.4
+    assert abs(volume(house) - solid) < 1e-4, (volume(house), solid)
+
+    # Open for editing: it waits, and loads once that is done.
+    ctx.view_layer.objects.active = house
+    bpy.ops.object.mode_set(mode="EDIT")
+    rewrite(path, lambda data: data.update(walls=first["walls"]))
+    assert plan.changed(ctx.scene) == []
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert plan.changed(ctx.scene) == [root]
+    ui.auto_reload()
+    assert abs(volume(house) - inside) < 1e-4
+
+    # Imported again: the same plan, not another.
+    count = len(bpy.data.objects)
+    assert bpy.ops.import_curve.drift_profiles(filepath=path) == {"FINISHED"}
+    assert len(bpy.data.objects) == count and plan.roots() == [root]
+    # What is gone can be cleared out.
+    follow(lambda data: data["copies"].pop())
+    ui.select(ctx, [house])
+    assert bpy.ops.drift.clear_gone() == {"FINISHED"}
+    assert len(bpy.data.objects) == count - 1 and not plan.gone(root)
+    # The link stopped in Drift: all of it stays.
+    os.remove(path)
+    ui.auto_reload()
+    assert root[source.MISSING] and not house.hide_viewport
+
+    # In a scene in millimetres.
+    ctx.scene.unit_settings.scale_length = 0.001
+    small = plan.import_plan(ctx, PLAN)
+    mm = next(
+        o for o in bpy.data.objects if plan.is_walls(o) and o[plan.PLAN] == small[plan.PLAN]
+    )
+    assert near(extent(mm), (5200.0, 4200.0, 2400.0), 1.0), extent(mm)
+    try:
+        convert.read(PLAN)
+        raise AssertionError("a link file read as profiles")
+    except convert.ProfileError:
+        pass
+    shutil.rmtree(tmp)
+
+
+class Following:
+    """A plan just imported into an empty .blend, and its file."""
+
+    def __init__(self, data=None):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "Plan.drift-link.json")
+        shutil.copy(PLAN, self.path)
+        if data is not None:
+            rewrite(self.path, lambda d: d.update(data))
+        with open(self.path, encoding="utf-8") as f:
+            self.first = json.load(f)
+        self.root = plan.import_plan(bpy.context, self.path)
+        ui.follow(bpy.context, self.root)
+        bpy.ops.ed.undo_push(message="Import")
+
+    def drift(self, change):
+        """Drift changes the drawing, and the timer runs."""
+        rewrite(self.path, change)
+        ui.auto_reload()
+
+    def back(self):
+        self.drift(lambda d: d.update(self.first))
+
+    def parts(self, name):
+        root = next(iter(plan.roots()))
+        return plan.of_plan(bpy.data.objects, root[plan.PLAN]).get(name, [])
+
+    def part(self, name):
+        (obj,) = self.parts(name)
+        return obj
+
+    def walls(self, *ids):
+        (obj,) = [o for o in self.parts("walls") if plan.own_walls(o) == list(ids)]
+        return obj
+
+
+def undo():
+    """Blender's undo and redo across updates that came from Drift."""
+    f = Following()
+    for z in range(3):
+        f.root.location.z = z
+        bpy.ops.ed.undo_push(message="Root")
+    f.part("copy i13").location.z = 1.0
+    bpy.ops.ed.undo_push(message="Bed")
+
+    # Drift adds a copy, a layer and a wall apart. Undoing that crashed Blender without a
+    # step of its own.
+    def add(data):
+        data["copies"].append(dict(data["copies"][0], id="i99", layer="l9"))
+        data["layers"].append({"id": "l9", "name": "New", "visible": True})
+        data["walls"].append(dict(data["walls"][1], walls=["w9"]))
+        data["walls"][-1]["openings"] = []
+
+    f.drift(add)
+    assert f.part("copy i99") and f.walls("w9")
+    bpy.ops.ed.undo()
+    ctx = bpy.context
+    ctx.view_layer.update()
+    assert not f.parts("copy i99") and f.part("copy i13").location.z == 1.0
+    # It stays undone, so the user's own step can be undone next.
+    for _ in range(3):
+        ui.auto_reload()
+    assert not f.parts("copy i99")
+    bpy.ops.ed.undo()
+    ctx.view_layer.update()
+    assert f.part("copy i13").location.z == 0.0
+    ui.auto_reload()
+    bpy.ops.ed.redo()
+    bpy.ops.ed.redo()
+    ui.auto_reload()
+    ctx.view_layer.update()
+    assert f.part("copy i99") and f.part("copy i13").location.z == 1.0
+    bpy.ops.ed.undo()
+    # Until Drift next changes something.
+    f.drift(lambda data: data["copies"][0].update(angle=5.0))
+    assert f.part("copy i99")
+
+    # A change that makes nothing has no step: undone over, it is put right.
+    house = f.walls("w1", "w2")
+    paint = bpy.data.materials.new("Paint")
+    house.data.materials.append(paint)
+    bpy.ops.ed.undo_push(message="Material")
+    before = volume(house)
+    f.drift(lambda data: data["walls"][0]["openings"][0].update(height=1.0))
+    house = f.walls("w1", "w2")
+    after = volume(house)
+    assert after > before + 0.1
+    bpy.ops.ed.undo()
+    ui.auto_reload()
+    assert abs(volume(f.walls("w1", "w2")) - after) < 1e-6
+    # While a mesh of the user's is being edited, nothing is made until that is done.
+    own = bpy.data.objects.new("Own", bpy.data.meshes.new("Own"))
+    ctx.scene.collection.objects.link(own)
+    ctx.view_layer.objects.active = own
+    bpy.ops.object.mode_set(mode="EDIT")
+
+    def more(data):
+        data["copies"].append(dict(data["copies"][0], id="i100"))
+        data["copies"][0]["at"] = [3.0, 3.0]
+
+    f.drift(more)
+    assert abs(f.part("copy i13").location.x - 3.0) < 1e-6 and not f.parts("copy i100")
+    assert not plan.changed(ctx.scene, make=False), "not over and over"
+    bpy.ops.object.mode_set(mode="OBJECT")
+    ui.auto_reload()
+    assert f.part("copy i100")
+    # Undone all the way.
+    for _ in range(12):
+        if not bpy.ops.ed.undo.poll():
+            break
+        try:
+            bpy.ops.ed.undo()
+        except RuntimeError:
+            break
+        ui.auto_reload()
+        bpy.context.view_layer.update()
+    shutil.rmtree(f.dir)
+
+
+def owned():
+    """What is the user's stays theirs."""
+    f = Following()
+    ctx = bpy.context
+    # A bed duplicated here, moved and renamed: Drift's changes to the first leave it be.
+    bed = f.part("copy i13")
+    twin = bed.copy()
+    ctx.scene.collection.objects.link(twin)
+    twin.name, twin.location = "A spare bed", (20.0, 20.0, 0.0)
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.0]))
+    assert f.part("copy i13") == bed and near(bed.location, (1.0, 1.0, 0.0))
+    assert near(twin.location, (20.0, 20.0, 0.0)) and plan.PLAN not in twin
+    # (With another one, saved before Drift changes anything.)
+    other = bed.copy()
+    ctx.scene.collection.objects.link(other)
+    other.name = "A bed"
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(f.dir, "Scene.blend"))
+    assert plan.PLAN not in other and plan.PLAN in bed
+    # Something hung on a bed that is deleted in Drift and cleared out stays where it was.
+    lamp = bpy.data.objects.new("Lamp", None)
+    ctx.scene.collection.objects.link(lamp)
+    lamp.parent, lamp.location = bed, (0.0, 0.0, 1.0)
+    ctx.view_layer.update()
+    bed.hide_render = True
+    f.drift(lambda data: data["copies"].pop(0))
+    assert bed.hide_viewport and not twin.hide_viewport
+    f.back()
+    assert not bed.hide_viewport and bed.hide_render, "hidden from renders here"
+    f.drift(lambda data: data["copies"].pop(0))
+    ctx.view_layer.update()
+    where = lamp.matrix_world.translation.copy()
+    ui.select(ctx, [f.root])
+    assert bpy.ops.drift.clear_gone() == {"FINISHED"}
+    ctx.view_layer.update()
+    assert near(lamp.matrix_world.translation, where) and "A spare bed" in bpy.data.objects
+    assert twin.instance_collection is not None, "still in use"
+    f.back()
+    assert f.part("copy i13"), "back again, as a new one"
+
+    # Deleted here, a part stays deleted, until Reload All.
+    bpy.data.objects.remove(f.part("lines l1"))
+    bpy.data.objects.remove(f.walls("w3"))
+    f.drift(lambda data: data["copies"][0].update(at=[2.0, 1.0]))
+    assert not f.parts("lines l1") and len(f.parts("walls")) == 1
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert f.part("lines l1") and f.walls("w3")
+
+    # Lines converted to a curve are the user's; everything else goes on.
+    lines = f.part("lines l0")
+    ui.select(ctx, [lines])
+    assert bpy.ops.object.convert(target="CURVE") == {"FINISHED"}
+
+    def longer(data):
+        data["curves"][0]["loops"][0]["knots"][1]["co"] = [4.0, -0.5]
+        data["copies"][0]["at"] = [2.5, 1.0]
+
+    f.drift(longer)
+    assert not f.parts("lines l0") and plan.PLAN not in lines and lines.type == "CURVE"
+    assert near(f.part("copy i13").location, (2.5, 1.0, 0.0))
+    assert plan.changed(ctx.scene) == []
+
+    # The root deleted: importing again takes up what is there.
+    beds = f.part("copy i13")
+    bpy.data.objects.remove(f.root)
+    assert "Import the drawing again to follow it" in panel(beds)
+    assert bpy.ops.import_curve.drift_profiles(filepath=f.path) == {"FINISHED"}
+    (root,) = plan.roots()
+    assert beds.parent == root and f.part("copy i13") == beds
+    # Its collection left out of the view: imported all the same.
+    ctx.view_layer.layer_collection.children["Plan"].exclude = True
+    assert bpy.ops.import_curve.drift_profiles(filepath=f.path) == {"FINISHED"}
+    ctx.view_layer.layer_collection.children["Plan"].exclude = False
+
+    # A whole plan duplicated: the second is the user's.
+    copies = {o: o.copy() for o in list(bpy.data.objects) if plan.PLAN in o}
+    for o, c in copies.items():
+        ctx.scene.collection.objects.link(c)
+        c.parent = copies.get(o.parent)
+    assert len(plan.roots()) == 2
+    f.drift(lambda data: data["copies"][0].update(at=[0.0, 0.0]))
+    assert plan.roots() == [root] and not any(plan.PLAN in c for c in copies.values())
+
+    # A copy's own values, changed over and over, leave nothing behind.
+    count = len(bpy.data.collections)
+    for n in range(5, 15):
+
+        def value(data, n=str(n)):
+            data["blocks"][0]["sets"][2]["id"] = data["copies"][1]["set"] = n
+
+        f.drift(value)
+    assert len(bpy.data.collections) == count
+    shutil.rmtree(f.dir)
+
+
+def kept():
+    """Heights and sills through walls coming, going, joining and changing scale."""
+    f = Following()
+    ctx = bpy.context
+    window = lambda ids, k=0: f.walls(*ids).drift_walls_settings.windows[k]  # noqa: E731
+    for ids in (("w1", "w2"), ("w3",)):
+        window(ids).own_sill = True
+        window(ids).sill = 0.3
+    first = [volume(f.walls("w1", "w2")), volume(f.walls("w3"))]
+    f.drift(lambda data: data["walls"][0]["openings"].pop())
+    assert not f.walls("w1", "w2").drift_walls_settings.windows
+    f.back()
+    assert window(("w1", "w2")).own_sill and abs(window(("w1", "w2")).sill - 0.3) < 1e-6
+
+    def join(data):
+        a, b = data["walls"]
+        for key in ("walls", "regions", "openings"):
+            a[key] += b[key]
+        data["walls"] = [a]
+
+    f.drift(join)
+    joined = f.walls("w1", "w2", "w3")
+    assert [round(w.sill, 6) for w in joined.drift_walls_settings.windows] == [0.3, 0.3]
+    assert abs(volume(joined) - sum(first)) < 1e-4
+    f.back()
+    assert abs(volume(f.walls("w3")) - first[1]) < 1e-4
+
+    # One that Drift can't make just now stays as it was, and goes when it is deleted.
+    f.drift(lambda data: data.update(held=["w3"]) or data["walls"].pop())
+    assert not f.walls("w3").hide_viewport
+    f.drift(lambda data: data.pop("held"))
+    assert f.walls("w3").hide_viewport
+    f.back()
+
+    # Another scene, in millimetres, in front: the plan stays as it is and still follows.
+    other = bpy.data.scenes.new("Other")
+    other.unit_settings.scale_length = 0.001
+    with ctx.temp_override(scene=other):
+        rewrite(f.path, lambda data: data["copies"][0].update(at=[1.0, 2.0]))
+        assert plan.changed(other) == [f.root]
+        ui.reload_and_report([f.root], other)
+    assert near(f.part("copy i13").location, (1.0, 2.0, 0.0))
+    assert near(extent(f.walls("w1", "w2")), (5.2, 4.2, 2.4))
+    # Its own scene's scale changed: all of it is, heights and sills too.
+    ctx.scene.unit_settings.scale_length = 0.01
+    f.back()
+    house = f.walls("w1", "w2")
+    assert near(extent(house), (520.0, 420.0, 240.0), 1e-2), extent(house)
+    assert abs(window(("w1", "w2")).sill - 30.0) < 1e-4
+    ctx.scene.unit_settings.scale_length = 1.0
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 2.0]))
+    assert abs(volume(house) - first[0]) < 1e-3
+
+    # Open for editing, a plan isn't touched, whichever way it is asked for.
+    ctx.view_layer.objects.active = house
+    bpy.ops.object.mode_set(mode="EDIT")
+    rewrite(f.path, lambda data: data["walls"][0]["openings"].pop(0))
+    assert plan.changed(ctx.scene) == []
+    _, _, errors = ui.reload_and_report(None, ctx.scene, always=True)
+    assert "open for editing" in errors[0], errors
+    f.root.drift_plan_settings.wall_height = 3.0
+    bpy.ops.object.mode_set(mode="OBJECT")
+    ui.auto_reload()
+    assert abs(extent(house)[2] - 3.0) < 1e-6
+    assert abs(volume(house) - first[0]) > 0.1, "the door is filled in"
+    # The height alone, changed while it was open.
+    bpy.ops.object.mode_set(mode="EDIT")
+    f.root.drift_plan_settings.wall_height = 2.5
+    bpy.ops.object.mode_set(mode="OBJECT")
+    ui.auto_reload()
+    assert abs(extent(house)[2] - 2.5) < 1e-6
+    shutil.rmtree(f.dir)
+
+
+def faults():
+    """One bad file is said once, and nothing else stops following."""
+    f = Following()
+    ctx = bpy.context
+    trim = os.path.join(f.dir, "Trim.drift-profiles.json")
+    shutil.copy(FIXTURE, trim)
+    crown, _ = ui.import_profiles(ctx, trim, {"b2": "XY", "b3": "XZ"})
+    with open(trim, "wb") as out:
+        out.write(b"\xff\xfe\x00 not text")
+    os.utime(trim, ns=(1, 1))
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 3.0]))
+    assert near(f.part("copy i13").location, (1.0, 3.0, 0.0)), "the plan follows all the same"
+    assert "Trim.drift-profiles.json" in ctx.window_manager.drift_status
+    assert not curves.changed() and shape(crown)
+
+    breaks = (
+        lambda d: d["layers"][0].pop("id"),
+        lambda d: d["copies"][0].pop("at"),
+        lambda d: d["copies"][0].update(at=[1.0, None]),
+        lambda d: d["curves"][0]["loops"][0].pop("closed"),
+        lambda d: d["curves"].append("nonsense"),
+        lambda d: d["walls"][0]["openings"][0].update(sides=[]),
+        lambda d: d["walls"][0].update(regions=None),
+        lambda d: d["blocks"][0]["sets"][0]["loops"][0]["knots"].append({"co": [0.0, 0.0]}),
+        lambda d: d.update(copies={}),
+    )
+    for change in breaks:
+        f.back()
+        assert ctx.window_manager.drift_status.startswith("Updated"), ctx.window_manager.drift_status
+        f.drift(change)
+        assert "Plan.drift-link.json:" in ctx.window_manager.drift_status
+        assert plan.changed(ctx.scene) == [], "said once"
+        assert volume(f.walls("w1", "w2")) > 0.0
+    # A fault of the add-on's own, too.
+    f.back()
+    real = plan.Update.walls
+    plan.Update.walls = lambda self: 1 / 0
+    try:
+        f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.0]))
+    finally:
+        plan.Update.walls = real
+    assert "could not be updated" in ctx.window_manager.drift_status
+    assert plan.changed(ctx.scene) == []
+    f.back()
+
+    # A plan linked from another .blend can't be changed here, and nothing tries to.
+    blend = os.path.join(f.dir, "Library.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    with bpy.data.libraries.load(blend, link=True) as (there, here):
+        here.collections = ["Plan"]
+    ctx.scene.collection.children.link(bpy.data.collections["Plan"])
+    ctx.scene.drift_auto_reload = True
+    count = len(bpy.data.objects)
+    rewrite(f.path, lambda data: data["copies"].pop())
+    ui.auto_reload()
+    assert plan.roots() == [] and len(bpy.data.objects) == count
+    shutil.rmtree(f.dir)
+
+
+def everything():
     run()
+    drift_profiles.register()
+    try:
+        profiles()
+        drawing()
+        undo()
+        owned()
+        kept()
+        faults()
+    finally:
+        drift_profiles.unregister()
+
+
+try:
+    everything()
 except Exception:
     traceback.print_exc()
     sys.exit(1)

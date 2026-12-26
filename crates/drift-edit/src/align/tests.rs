@@ -562,6 +562,7 @@ fn a_grouped_array_aligns_whole() {
             spacing: 50.0.into(),
         },
         clear: false,
+        across: None,
     };
     let round = ArrayLayout::Circular {
         center: [5.0.into(), 60.0.into()],

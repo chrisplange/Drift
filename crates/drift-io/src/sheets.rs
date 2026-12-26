@@ -854,7 +854,7 @@ struct MeasureRecord {
     point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     curve: Option<String>,
-    /// As a dimension of the model's has it (54.14).
+    /// As a dimension of the model's has it (54.15).
     #[serde(default, skip_serializing_if = "is_false")]
     by_points: bool,
 }

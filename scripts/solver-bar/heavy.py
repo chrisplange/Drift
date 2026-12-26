@@ -47,6 +47,7 @@ PROPERTIES = [
     "drag_is_deterministic_heavy",
     "face_dimensions_hold_through_drags_heavy",
     "hinges::a_point_angle_holds_through_drags_heavy",
+    "hinges::a_side_is_never_shut_heavy",
 ]
 
 

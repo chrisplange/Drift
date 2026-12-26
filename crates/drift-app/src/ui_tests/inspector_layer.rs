@@ -139,6 +139,9 @@ fn several_curves_on_two_layers_show_mixed() {
     ed.move_selection_to_layer(other);
     ed.selection = sides.iter().copied().collect();
     h.run();
+    // (Appearance is folded until asked for.)
+    h.get_by_label("Appearance").click();
+    h.run();
     // Several curves have no Geometry rows: Appearance follows, its kind switch first.
     let row = layer_row_above(&h, "Color");
     let switch = h

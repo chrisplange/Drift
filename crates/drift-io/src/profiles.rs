@@ -31,8 +31,15 @@
 //! own. Construction and centre lines and points are left out. Profiles are in block id
 //! order and loops in the order of their curves, so the file changes only where the
 //! drawing did.
+//!
+//! A parametric block's types (its named sets of values) follow its own loops, each with
+//! loops of its own: `"types": [{"id": "1", "name": "4 in", "loops": […]}]`. A profile
+//! without types has no `types`, and readers from before them pass over it, so the version
+//! is still 1.
 
-use drift_core::{Block, BlockId, DVec2, LineKind};
+use std::collections::HashMap;
+
+use drift_core::{Block, BlockId, BlockItem, DVec2, LineKind, Shape};
 use serde::{Deserialize, Serialize};
 
 /// The file's format tag.
@@ -64,6 +71,18 @@ pub struct Profile {
     /// The block's id (`b3`), which stays the same when the block is renamed.
     pub id: String,
     pub loops: Vec<Loop>,
+    /// A parametric block's types, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<ProfileType>,
+}
+
+/// A profile drawn with the values of one of its block's types.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileType {
+    /// The type's id in its block, which stays the same when the type is renamed.
+    pub id: String,
+    pub name: String,
+    pub loops: Vec<Loop>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,7 +111,16 @@ pub fn profiles<'a>(
         .map(|(id, b)| Profile {
             name: b.name.clone(),
             id: id.to_string(),
-            loops: loops(b),
+            loops: item_loops(&b.items),
+            types: b
+                .types()
+                .into_iter()
+                .map(|(set, t)| ProfileType {
+                    id: set.to_string(),
+                    name: t.name.clone(),
+                    loops: item_loops(&t.items),
+                })
+                .collect(),
         })
         .collect();
     (!profiles.is_empty()).then(|| ProfileFile {
@@ -126,25 +154,22 @@ pub fn to_json(file: &ProfileFile) -> String {
         out.push_str("    {\n");
         out.push_str(&format!("      \"name\": {},\n", s(&p.name)));
         out.push_str(&format!("      \"id\": {},\n", s(&p.id)));
-        out.push_str("      \"loops\": [");
-        for (j, l) in p.loops.iter().enumerate() {
-            out.push_str(if j == 0 { "\n" } else { ",\n" });
-            out.push_str(&format!(
-                "        {{\"closed\": {}, \"knots\": [\n",
-                l.closed
-            ));
-            for (k, knot) in l.knots.iter().enumerate() {
-                out.push_str("          ");
-                out.push_str(&crate::layout::record_text(knot));
-                out.push_str(if k + 1 < l.knots.len() { ",\n" } else { "\n" });
+        out.push_str("      \"loops\": ");
+        loops_json(&mut out, &p.loops, "      ");
+        if !p.types.is_empty() {
+            out.push_str(",\n      \"types\": [");
+            for (j, t) in p.types.iter().enumerate() {
+                out.push_str(if j == 0 { "\n" } else { ",\n" });
+                out.push_str("        {\n");
+                out.push_str(&format!("          \"id\": {},\n", s(&t.id)));
+                out.push_str(&format!("          \"name\": {},\n", s(&t.name)));
+                out.push_str("          \"loops\": ");
+                loops_json(&mut out, &t.loops, "          ");
+                out.push_str("\n        }");
             }
-            out.push_str("        ]}");
+            out.push_str("\n      ]");
         }
-        out.push_str(if p.loops.is_empty() {
-            "]\n"
-        } else {
-            "\n      ]\n"
-        });
+        out.push('\n');
         out.push_str("    }");
     }
     out.push_str(if file.profiles.is_empty() {
@@ -154,6 +179,30 @@ pub fn to_json(file: &ProfileFile) -> String {
     });
     out.push_str("}\n");
     out
+}
+
+/// A list of loops as text, one knot to a line, inside something indented by `pad`.
+fn loops_json(out: &mut String, loops: &[Loop], pad: &str) {
+    out.push('[');
+    for (j, l) in loops.iter().enumerate() {
+        out.push_str(if j == 0 { "\n" } else { ",\n" });
+        out.push_str(&format!(
+            "{pad}  {{\"closed\": {}, \"knots\": [\n",
+            l.closed
+        ));
+        for (k, knot) in l.knots.iter().enumerate() {
+            out.push_str(pad);
+            out.push_str("    ");
+            out.push_str(&crate::layout::record_text(knot));
+            out.push_str(if k + 1 < l.knots.len() { ",\n" } else { "\n" });
+        }
+        out.push_str(&format!("{pad}  ]}}"));
+    }
+    if !loops.is_empty() {
+        out.push('\n');
+        out.push_str(pad);
+    }
+    out.push(']');
 }
 
 /// Read a profiles file (of this version or older).
@@ -188,33 +237,53 @@ pub enum Updated {
 }
 
 /// Write the profiles file beside the drawing at `drawing`, or delete a stale one when no
-/// block is a profile. The file is written whole to a temporary name and then renamed over
-/// the old one, so a reader never sees half of it. (Native only: the web has no paths.)
+/// block is a profile. (Native only: the web has no paths.)
 pub fn update_beside<'a>(
     drawing: &std::path::Path,
     blocks: impl IntoIterator<Item = (BlockId, &'a Block)>,
 ) -> std::io::Result<Updated> {
     let path = path_beside(drawing);
-    let source = drawing
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let Some(file) = profiles(blocks, &source) else {
+    let Some(file) = profiles(blocks, &source_name(drawing)) else {
         return match std::fs::remove_file(&path) {
             Ok(()) => Ok(Updated::Removed),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Updated::Nothing),
             Err(e) => Err(e),
         };
     };
-    let mut temp = path.clone().into_os_string();
-    temp.push(".tmp");
+    replace(&path, &to_json(&file))?;
+    Ok(Updated::Written(file.profiles.len()))
+}
+
+/// What a file beside the drawing at `drawing` names it by: its file name.
+pub(crate) fn source_name(drawing: &std::path::Path) -> String {
+    drawing
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Make the file at `path` hold `text`: written whole to a temporary name and then renamed
+/// over the old one, so a reader never sees half of it. A file that holds it already is left
+/// alone, so Blender has nothing to read again. Returns whether it was written.
+pub(crate) fn replace(path: &std::path::Path, text: &str) -> std::io::Result<bool> {
+    if std::fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
+        return Ok(false);
+    }
+    // (A name of its own: another window or an assistant may be writing the same file.)
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut temp = path.to_path_buf().into_os_string();
+    temp.push(format!(".{}-{n}.tmp", std::process::id()));
     let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, to_json(&file))?;
+    if let Err(e) = std::fs::write(&temp, text) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
     // A reader holding the old file open can block the rename on Windows for a moment.
     let mut tries = 0;
     loop {
-        match std::fs::rename(&temp, &path) {
-            Ok(()) => return Ok(Updated::Written(file.profiles.len())),
+        match std::fs::rename(&temp, path) {
+            Ok(()) => return Ok(true),
             Err(_) if tries < 5 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -228,31 +297,98 @@ pub fn update_beside<'a>(
 }
 
 /// A run of joined curves as cubic Béziers in drawing order, in mm.
-type Chain = Vec<[DVec2; 4]>;
+pub(crate) type Chain = Vec<[DVec2; 4]>;
 
-/// A block's solid curves joined into loops.
-fn loops(block: &Block) -> Vec<Loop> {
+/// The solid curves of a block (or of one of its types) joined into loops.
+pub(crate) fn item_loops(items: &[BlockItem]) -> Vec<Loop> {
+    join(
+        items
+            .iter()
+            .filter(|i| i.style == LineKind::Solid && !i.hidden)
+            .map(|i| i.shape),
+    )
+}
+
+/// A curve as cubic Béziers, as finely as these files hold it.
+pub(crate) fn cubics(shape: &Shape) -> Chain {
+    shape.cubics(MAX_STEP)
+}
+
+/// The ends of open curves by where they are, to find what meets a point without looking at
+/// every curve (a whole drawing has many thousands).
+struct Ends {
+    /// Each cell's curves, in order.
+    cells: HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl Ends {
+    /// (Wider than the joining distance, so what meets a point is in its cell or one beside.)
+    const CELL: f64 = JOIN_MM * 16.0;
+
+    fn cell(p: DVec2) -> (i64, i64) {
+        (
+            (p.x / Self::CELL).floor() as i64,
+            (p.y / Self::CELL).floor() as i64,
+        )
+    }
+
+    fn new(chains: &[(usize, Chain)]) -> Self {
+        let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (k, (_, c)) in chains.iter().enumerate() {
+            let (a, b) = (Self::cell(start(c)), Self::cell(end(c)));
+            cells.entry(a).or_default().push(k);
+            if a != b {
+                cells.entry(b).or_default().push(k);
+            }
+        }
+        Self { cells }
+    }
+
+    /// The first unused curve with an end at `at`.
+    fn take(&self, at: DVec2, chains: &[(usize, Chain)], used: &mut [bool]) -> Option<usize> {
+        let (x, y) = Self::cell(at);
+        let k = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (x.saturating_add(dx), y.saturating_add(dy))))
+            .filter_map(|cell| self.cells.get(&cell))
+            .flatten()
+            .copied()
+            .filter(|&k| !used[k] && (near(start(&chains[k].1), at) || near(end(&chains[k].1), at)))
+            .min()?;
+        used[k] = true;
+        Some(k)
+    }
+}
+
+fn near(a: DVec2, b: DVec2) -> bool {
+    a.distance(b) <= JOIN_MM
+}
+
+fn start(c: &Chain) -> DVec2 {
+    c[0][0]
+}
+
+fn end(c: &Chain) -> DVec2 {
+    c[c.len() - 1][3]
+}
+
+/// Curves joined end to end into loops, whichever way round each was drawn, the loops in the
+/// order of their first curves. Points are left out.
+pub(crate) fn join(shapes: impl IntoIterator<Item = Shape>) -> Vec<Loop> {
     // Each loop with the index of its first curve, to keep them in drawing order.
     let mut loops: Vec<(usize, Loop)> = Vec::new();
     let mut open: Vec<(usize, Chain)> = Vec::new();
-    for (i, item) in block.items.iter().enumerate() {
-        if item.style != LineKind::Solid || item.hidden {
-            continue;
-        }
-        let cubics = item.shape.cubics(MAX_STEP);
+    for (i, shape) in shapes.into_iter().enumerate() {
+        let cubics = cubics(&shape);
         if cubics.is_empty() {
             continue;
         }
-        if item.shape.is_closed() {
+        if shape.is_closed() {
             loops.push((i, close(cubics)));
         } else {
             open.push((i, cubics));
         }
     }
-    // Join the open curves end to end, whichever way round each was drawn.
-    let near = |a: DVec2, b: DVec2| a.distance(b) <= JOIN_MM;
-    let start = |c: &Chain| c[0][0];
-    let end = |c: &Chain| c[c.len() - 1][3];
+    let ends = Ends::new(&open);
     let mut used = vec![false; open.len()];
     for first in 0..open.len() {
         if used[first] {
@@ -261,20 +397,13 @@ fn loops(block: &Block) -> Vec<Loop> {
         used[first] = true;
         let mut chain = open[first].1.clone();
         let mut closed = false;
-        // The next unused curve with an end at `at`.
-        let take = |at: DVec2, used: &mut Vec<bool>| {
-            let k = (0..open.len()).find(|&k| {
-                !used[k] && (near(start(&open[k].1), at) || near(end(&open[k].1), at))
-            })?;
-            used[k] = true;
-            Some(&open[k].1)
-        };
         // On from its end…
         while !closed {
             let at = end(&chain);
-            let Some(next) = take(at, &mut used) else {
+            let Some(k) = ends.take(at, &open, &mut used) else {
                 break;
             };
+            let next = &open[k].1;
             if near(start(next), at) {
                 chain.extend(next.iter().copied());
             } else {
@@ -282,20 +411,27 @@ fn loops(block: &Block) -> Vec<Loop> {
             }
             closed = near(end(&chain), start(&chain));
         }
-        // …and back from its start.
-        while !closed {
-            let at = start(&chain);
-            let Some(before) = take(at, &mut used) else {
-                break;
-            };
-            let mut before = if near(end(before), at) {
-                before.clone()
-            } else {
-                reversed(before)
-            };
-            before.extend(chain);
-            chain = before;
-            closed = near(end(&chain), start(&chain));
+        // …and back from its start (run backwards, so each piece goes on the end).
+        if !closed {
+            let mut back = reversed(&chain);
+            let had = back.len();
+            while !closed {
+                let at = end(&back);
+                let Some(k) = ends.take(at, &open, &mut used) else {
+                    break;
+                };
+                let before = &open[k].1;
+                // (One with both ends here runs as it was drawn, as going on would have it.)
+                if near(end(before), at) {
+                    back.extend(reversed(before));
+                } else {
+                    back.extend(before.iter().copied());
+                }
+                closed = near(end(&back), start(&back));
+            }
+            if back.len() > had {
+                chain = reversed(&back);
+            }
         }
         let l = if closed {
             close(chain)
@@ -309,7 +445,7 @@ fn loops(block: &Block) -> Vec<Loop> {
 }
 
 /// A chain run the other way.
-fn reversed(chain: &Chain) -> Chain {
+pub(crate) fn reversed(chain: &Chain) -> Chain {
     chain
         .iter()
         .rev()
@@ -318,13 +454,13 @@ fn reversed(chain: &Chain) -> Chain {
 }
 
 /// Metres from mm, to the nanometre.
-fn m(p: DVec2) -> [f64; 2] {
+pub(crate) fn m(p: DVec2) -> [f64; 2] {
     // Adding 0.0 turns −0 into 0.
     [p.x, p.y].map(|v| (v * 1e6).round() / 1e9 + 0.0)
 }
 
 /// A chain that ends where it starts, as a closed loop: a knot where each Bézier starts.
-fn close(mut chain: Chain) -> Loop {
+pub(crate) fn close(mut chain: Chain) -> Loop {
     let n = chain.len();
     chain[n - 1][3] = chain[0][0];
     let knots = (0..n)
@@ -341,7 +477,7 @@ fn close(mut chain: Chain) -> Loop {
 }
 
 /// An open chain as a loop: a knot at each end and where each Bézier meets the next.
-fn knots_open(chain: &Chain) -> Loop {
+pub(crate) fn knots_open(chain: &Chain) -> Loop {
     let n = chain.len();
     let mut knots: Vec<Knot> = (0..n)
         .map(|i| {
@@ -572,6 +708,59 @@ mod tests {
     }
 
     #[test]
+    fn a_parametric_blocks_types_follow_it() {
+        let mut crown = moulding();
+        let plain = profiles([(BlockId(2), &crown)], "Trim.drift").unwrap();
+        assert!(!to_json(&plain).contains("types"), "none, so not a word");
+        let wide = vec![line(v(0.0, 0.0), v(80.0, 0.0))];
+        for (id, name, order) in [(4, "Wide \"W\"", 1), (7, "Small", 0), (9, "", 0)] {
+            crown.sets.insert(
+                id,
+                drift_core::ValueSet {
+                    name: name.into(),
+                    order,
+                    items: wide.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        let file = profiles([(BlockId(2), &crown)], "Trim.drift").unwrap();
+        let p = &file.profiles[0];
+        assert_eq!(p.loops, plain.profiles[0].loops);
+        // In the types' order, without a copy's own values.
+        let types: Vec<(&str, &str)> = p
+            .types
+            .iter()
+            .map(|t| (t.id.as_str(), t.name.as_str()))
+            .collect();
+        assert_eq!(types, [("7", "Small"), ("4", "Wide \"W\"")]);
+        assert_eq!(p.types[1].loops[0].knots[1].co, [0.08, 0.0]);
+        assert_eq!(parse(&to_json(&file)).unwrap(), file);
+    }
+
+    #[test]
+    fn a_chain_picked_up_in_the_middle_runs_through_from_end_to_end() {
+        // The first curve drawn is the middle one of five, each the other way round.
+        let at = |k: i32| v(f64::from(k) * 10.0, f64::from(k % 2) * 5.0);
+        let part = |k: i32| {
+            if k % 2 == 0 {
+                line(at(k), at(k + 1))
+            } else {
+                line(at(k + 1), at(k))
+            }
+        };
+        let b = profile("Zigzag", [2, 0, 4, 1, 3].map(part).to_vec());
+        let file = profiles([(BlockId(1), &b)], "x.drift").unwrap();
+        assert_eq!(file.profiles[0].loops.len(), 1);
+        let xs: Vec<f64> = file.profiles[0].loops[0]
+            .knots
+            .iter()
+            .map(|k| k.co[0])
+            .collect();
+        assert_eq!(xs, [0.0, 0.01, 0.02, 0.03, 0.04, 0.05]);
+    }
+
+    #[test]
     fn coordinates_are_metres_from_the_base_point() {
         // A block's own coordinates already have its base point at the origin.
         let square = profile(
@@ -648,6 +837,18 @@ mod tests {
             update_beside(&drawing, [(BlockId(2), &a)]).unwrap(),
             Updated::Nothing
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_says_the_same_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("drift-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.json");
+        assert!(replace(&path, "one").unwrap());
+        assert!(!replace(&path, "one").unwrap());
+        assert!(replace(&path, "two").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

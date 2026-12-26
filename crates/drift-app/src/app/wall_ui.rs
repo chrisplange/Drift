@@ -94,9 +94,6 @@ impl DriftApp {
         };
         let doc = &self.drawing.editor.doc;
         let units = doc.units();
-        let layer = doc
-            .layer(first.layer)
-            .map_or(String::new(), |l| format!("On layer {}", l.name));
         let name = match walls.len() {
             1 => format!("Wall {}", walls[0]),
             n => format!("{n} walls"),
@@ -110,9 +107,10 @@ impl DriftApp {
             .map(|(k, _)| k);
         let detail = match (walls.len(), picked.next(), picked.next()) {
             (1, Some(k), None) if run.len() > 1 => {
-                format!("Segment {k} of {} · {layer}", run.len())
+                format!("Segment {k} of {}", run.len())
             }
-            _ => layer,
+            // (Its layer is the row under the title.)
+            _ => String::new(),
         };
         app::panels::title(ui, Some(ToolKind::Wall), &name, &detail);
         self.inspector_layer_row(ui);

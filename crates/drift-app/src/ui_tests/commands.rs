@@ -105,7 +105,14 @@ fn every_menu_item_comes_from_the_registry() {
         ] {
             // (A submenu's name ends in its arrow: "Export ⏵".)
             let named = |l: String| l.trim_end_matches('⏵').trim() == sub;
-            if let Some(node) = h.query_by(|n| n.label().is_some_and(named)) {
+            // (The Inspector has an Appearance section too: the menu's is the one with the
+            // arrow.)
+            let arrowed = |l: String| l.contains('⏵') && named(l);
+            let node = h
+                .query_all_by(|n| n.label().is_some_and(arrowed))
+                .next()
+                .or_else(|| h.query_all_by(|n| n.label().is_some_and(named)).next());
+            if let Some(node) = node {
                 node.hover();
                 h.run();
                 h.run();

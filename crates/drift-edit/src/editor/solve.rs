@@ -255,7 +255,7 @@ impl Editor {
                 _ => {}
             }
         }
-        kept.spans = self.kept_spans(&self.point_angles(None), LENGTH_YIELD);
+        kept.spans = self.kept_spans(&self.point_angles(None), LENGTH_YIELD, false);
         kept
     }
 
@@ -275,13 +275,25 @@ impl Editor {
             .collect()
     }
 
+    /// Whether a distance between points `p` and `q` drives.
+    pub(super) fn sized_apart(&self, p: EntityId, q: EntityId) -> bool {
+        self.doc.constraints_on(p).any(|c| {
+            let sizes = match self.doc.constraint(c) {
+                Some(Constraint::Distance { a, b, .. }) => (*a, *b) == (p, q) || (*b, *a) == (p, q),
+                _ => false,
+            };
+            sizes && !self.doc.is_driven(c)
+        })
+    }
+
     /// The sides of `angles` as far as they reach now, each to be kept so at `rank`: a side point
     /// is swung about the corner, not slid in or out. A side that is a line is kept as the line
-    /// it is, and one a distance sizes is the distance's.
+    /// it is (those alone with `along_lines`), and one a distance sizes is the distance's.
     pub(super) fn kept_spans(
         &self,
         angles: &[[EntityId; 3]],
         rank: f64,
+        along_lines: bool,
     ) -> Vec<([EntityId; 2], f64, f64)> {
         let mut out: Vec<([EntityId; 2], f64, f64)> = Vec::new();
         for &[at, a, b] in angles {
@@ -291,16 +303,17 @@ impl Editor {
                     let kind = self.doc.get(u).map(|e| e.kind);
                     matches!(kind, Some(EntityKind::Line { a, b }) if same(a, b))
                 });
-                let sized = self.doc.constraints_on(p).any(|c| {
-                    let c = self.doc.constraint(c);
-                    matches!(c, Some(Constraint::Distance { a, b, .. }) if same(*a, *b))
-                });
+                let sized = self.sized_apart(at, p);
                 // (An arc's radius from its centre to an end is kept, or let go, as the arc's.)
                 let radius = self.doc.users_of(p).any(|u| {
                     let kind = self.doc.get(u).map(|e| e.kind);
                     matches!(kind, Some(EntityKind::Arc { center, .. }) if center == at)
                 });
-                if line || sized || radius || out.iter().any(|([x, y], ..)| same(*x, *y)) {
+                if line != along_lines
+                    || sized
+                    || radius
+                    || out.iter().any(|([x, y], ..)| same(*x, *y))
+                {
                     continue;
                 }
                 if let (Ok(c), Ok(q)) = (self.doc.point(at), self.doc.point(p)) {
@@ -936,6 +949,15 @@ impl Editor {
         if self.follow_arrays() {
             self.refresh_driven();
         }
+        // (An array that can't be made of what its source has become, as a value typed for it
+        // that it can't be made by, is refused: its copies would be left behind.)
+        if let Some(why) = self.array_refused.take() {
+            self.doc.rollback();
+            let why = why.trim_end_matches(". It stays as it was");
+            self.out.notice = Some(format!("{label} undone. {why}"));
+            self.sync();
+            return false;
+        }
         // (After all that makes geometry.)
         if self.drop_made_angles() > 0 && !self.out.has_message() {
             self.out.inform(crate::sandbox::ANGLES_GONE.to_owned());
@@ -1425,6 +1447,13 @@ impl Editor {
         for tx in aside.into_iter().rev() {
             self.doc.begin();
             self.doc.replay(&tx);
+            // (Its arrays' copies take the fills the followed ones have now.)
+            let arrays = self
+                .doc
+                .arrays_touched_in_transaction()
+                .into_iter()
+                .collect();
+            drift_geom::arrays::regenerate_some(&mut self.doc, &arrays);
             let tx = self.doc.commit(tx.label.clone());
             self.history.put_back(tx);
         }

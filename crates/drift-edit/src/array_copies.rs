@@ -249,7 +249,7 @@ impl Editor {
             return Vec::new();
         };
         (a.skip.iter())
-            .filter(|k| (1..steps.count).contains(*k))
+            .filter(|k| steps.has(**k))
             .map(|k| (*k, steps.point(*k, base)))
             .collect()
     }

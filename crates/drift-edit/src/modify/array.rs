@@ -270,14 +270,15 @@ impl Editor {
         steps: &Steps,
     ) -> Result<Arrayed, EditError> {
         let s = *steps;
+        let places: Vec<u32> = s.places().collect();
         let linear = matches!(s.step, Step::Move(_));
         self.array(
             ids,
             instances,
             riders,
-            s.count.saturating_sub(1) as usize,
-            |k, p| s.point(k as u32, p),
-            |k| s.placement(k as u32).angle,
+            places.len(),
+            |k, p| s.point(places[k - 1], p),
+            |k| s.placement(places[k - 1]).angle,
             linear,
             if linear {
                 "Linear array"
@@ -316,7 +317,7 @@ impl Editor {
         let preview =
             |s: Shape| drift_core::SketchItem::new(s).with_emphasis(drift_core::Emphasis::Preview);
         let mut out = Vec::new();
-        for k in (1..steps.count).filter(|k| !skip.contains(k)) {
+        for k in steps.places().filter(|k| !skip.contains(k)) {
             let place = steps.placement(k);
             out.extend(shapes.iter().map(|s| preview(place.shape(s))));
             out.extend(
@@ -378,10 +379,7 @@ impl ArrayRequest {
                 degrees: self.step_degrees(),
             },
         };
-        Some(Steps {
-            count: u32::try_from(self.copies() + 1).ok()?,
-            step,
-        })
+        Some(Steps::row(u32::try_from(self.copies() + 1).ok()?, step))
     }
 
     /// The copies made, besides the original.

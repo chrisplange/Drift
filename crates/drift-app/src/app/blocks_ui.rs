@@ -8,7 +8,7 @@ use crate::*;
 /// What the Blender profile checkbox does.
 const PROFILE_HINT: &str = "Saving writes the block's curves, from its base point, to a \
     profiles file beside the drawing, for the Drift Profiles add-on to sweep or lathe in \
-    Blender. Blender updates each time you save";
+    Blender. After that Blender follows each change";
 
 /// A block's curves fitted into `rect`.
 fn paint_block(

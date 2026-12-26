@@ -81,7 +81,7 @@ pub fn why_held(
     // (Never unknowns of the solver: nothing to ask its relations about. Only when all of it
     // is: a curve of one's own drawn from a wall's corner shares that corner, pinned, and its
     // own end answers for it.)
-    let generated = doc.generated_entities();
+    let generated = doc.generated();
     if points.iter().all(|p| generated.contains(p)) {
         return Hold::Generated;
     }

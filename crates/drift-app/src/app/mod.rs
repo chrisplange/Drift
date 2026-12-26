@@ -3,6 +3,7 @@
 mod align_ui;
 mod arrange_ui;
 pub(crate) mod arrays;
+pub(crate) mod blender_link;
 pub(crate) mod block_files_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod block_folders;

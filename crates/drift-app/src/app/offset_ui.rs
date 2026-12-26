@@ -32,18 +32,11 @@ impl DriftApp {
         let doc = &self.drawing.editor.doc;
         let units = doc.units();
         let source = first.source.iter().filter(|c| doc.contains(**c)).count();
-        let layer = first
-            .made
-            .curves
-            .values()
-            .next()
-            .map(|c| doc.layer_of(*c))
-            .map_or(String::new(), |l| format!("On layer {}", l.name));
         let name = match offsets.len() {
             1 => format!("Offset {}", offsets[0]),
             n => format!("{n} offsets"),
         };
-        app::panels::title(ui, Some(ToolKind::Offset), &name, &layer);
+        app::panels::title(ui, Some(ToolKind::Offset), &name, "");
         self.inspector_layer_row(ui);
         let doc = &self.drawing.editor.doc;
         theme::section(ui, "Offset");

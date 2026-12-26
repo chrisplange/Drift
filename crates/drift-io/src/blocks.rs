@@ -91,6 +91,53 @@ pub(crate) struct BlockRecord {
     /// What a parametric block's values may be (an addition at 50: fixture v50.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     limits: Vec<LimitRecord>,
+    /// The file the block follows (an addition at 54: fixture v54.15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<LinkRecord>,
+}
+
+/// The file a block follows. The block's own curves are in the drawing all the same, as the
+/// file had them when it was last read.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct LinkRecord {
+    /// The file in full.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    path: String,
+    /// The file from the drawing's folder, with `/` between folders.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    relative: String,
+    /// Which of the file's blocks (none: the whole drawing, or its only block).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    block: String,
+    /// A sum of the file as the block has it: sixteen hex digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sum: Option<String>,
+}
+
+fn link_record(link: &drift_core::BlockLink) -> LinkRecord {
+    LinkRecord {
+        path: link.path.clone(),
+        relative: link.relative.clone(),
+        block: link.block.clone(),
+        sum: link.sum.map(|s| format!("{s:016x}")),
+    }
+}
+
+/// A link as read. One that names no file is passed over, and a sum that isn't one is
+/// unknown, so the file is read again (rule 3: an older build may have left them so).
+fn parse_link(r: LinkRecord) -> Option<drift_core::BlockLink> {
+    if r.path.trim().is_empty() && r.relative.trim().is_empty() {
+        return None;
+    }
+    Some(drift_core::BlockLink {
+        path: r.path,
+        relative: r.relative,
+        block: r.block,
+        sum: r
+            .sum
+            .filter(|s| s.len() == 16)
+            .and_then(|s| u64::from_str_radix(&s, 16).ok()),
+    })
 }
 
 /// What one of a parametric block's variables may be, in its stored unit (mm, degrees,
@@ -329,6 +376,7 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                 step: l.step,
             })
             .collect(),
+        link: b.link.as_ref().map(link_record),
     }
 }
 
@@ -511,6 +559,7 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
             sets,
             curve_ids,
             limits,
+            link: r.link.and_then(parse_link),
         },
         notes,
     ))

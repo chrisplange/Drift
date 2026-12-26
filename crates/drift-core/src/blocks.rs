@@ -238,6 +238,50 @@ pub struct Block {
     /// What each of its sketch's variables may be (#607 slice 3): none for one that may be
     /// anything. Only a block with a sketch has any.
     pub limits: BTreeMap<VariableId, ValueLimits>,
+    /// The file the block follows (a linked file, as an XREF is): what it is drawn from, and
+    /// drawn again from when the file changes. The block holds the file's curves as it last
+    /// read them, so the drawing needs nothing but itself to open.
+    pub link: Option<BlockLink>,
+}
+
+/// The file a block follows, and which of its versions the block holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockLink {
+    /// The file in full, where it was last found.
+    pub path: String,
+    /// The same from the folder of the drawing as it was last saved, with `/` between
+    /// folders ("" where there is no such way: a drawing never saved, another disk). Looked
+    /// for first, so a project moved or copied whole keeps its own files.
+    pub relative: String,
+    /// Which of the file's blocks, by name ("": the whole drawing, or the only block a
+    /// block's own file holds).
+    pub block: String,
+    /// A sum of the file as the block has it ([`BlockLink::sum_of`]). None before it is
+    /// known: the file is then read again.
+    pub sum: Option<u64>,
+}
+
+impl BlockLink {
+    /// A sum of a file's contents that is the same wherever and whenever it is worked out
+    /// (FNV-1a, 64 bits), so it can be kept in the drawing.
+    pub fn sum_of(contents: &[u8]) -> u64 {
+        let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in contents {
+            sum ^= u64::from(*byte);
+            sum = sum.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        sum
+    }
+
+    /// The file's name, without its folders.
+    pub fn file_name(&self) -> &str {
+        let path = if self.path.is_empty() {
+            &self.relative
+        } else {
+            &self.path
+        };
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    }
 }
 
 impl Block {

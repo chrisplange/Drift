@@ -59,7 +59,7 @@ pub use arrays::{
     Steps,
 };
 pub use blocks::{
-    Block, BlockId, BlockItem, Instance, InstanceId, OutOfLimits, Placement, ShownWhen,
+    Block, BlockId, BlockItem, BlockLink, Instance, InstanceId, OutOfLimits, Placement, ShownWhen,
     ValueLimits, ValueSet,
 };
 pub use bounds::{Bounds, FAR_MM};

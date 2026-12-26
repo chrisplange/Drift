@@ -1,0 +1,184 @@
+//! Blocks that follow files.
+
+use super::*;
+use drift_core::BlockLink;
+
+fn link(path: &str, contents: &str) -> BlockLink {
+    BlockLink {
+        path: path.into(),
+        relative: String::new(),
+        block: String::new(),
+        sum: Some(BlockLink::sum_of(contents.as_bytes())),
+    }
+}
+
+/// A drawing with nothing in it, and the table's file to link.
+fn host_and_file() -> (Editor, BlockFile) {
+    let (there, block) = table();
+    let doc = block_drawing(&there.doc, block, AS_DRAWN).unwrap();
+    (editor(true), through_a_file(&doc, "table"))
+}
+
+/// The table's file with the table `by` deep.
+fn deeper_file(by: f64) -> BlockFile {
+    let (there, block) = table();
+    let doc = block_drawing(&there.doc, block, AS_DRAWN).unwrap();
+    let mut there = Editor::new(doc);
+    let copy = there.doc.instances().next().unwrap().0;
+    there.edit_block(copy);
+    let depth = there
+        .doc
+        .constraints()
+        .find(|(_, c)| c.value().is_some_and(|v| (v - 400.0).abs() < 1e-6))
+        .unwrap()
+        .0;
+    there.type_dimension_text(depth, &by.to_string()).unwrap();
+    there.finish_block_edit();
+    through_a_file(&there.doc, "table")
+}
+
+#[test]
+fn a_linked_block_is_the_files_and_says_so() {
+    let (mut ed, file) = host_and_file();
+    let steps = ed.history.recorded();
+    let (id, set) = ed
+        .link_file_block(&file.blocks[0], link("/work/table.drift", "one"))
+        .unwrap();
+    assert_eq!(ed.history.recorded(), steps + 1);
+    let copy = placed(&mut ed, id, set);
+    assert!(near(size(&ed, copy), v(600.0, 400.0)));
+    let linked = ed.linked_blocks();
+    assert_eq!(linked.len(), 1);
+    assert_eq!((linked[0].id, linked[0].copies), (id, 1));
+    assert_eq!(linked[0].link.file_name(), "table.drift");
+
+    // Linked again, it is the same block; inserted plainly, another that follows nothing.
+    let again = ed
+        .link_file_block(&file.blocks[0], link("/work/table.drift", "one"))
+        .unwrap();
+    assert_eq!(again.0, id);
+    let (plain, _) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    assert_ne!(plain, id);
+    assert!(ed.doc.block(plain).unwrap().link.is_none());
+    assert_eq!(ed.linked_blocks().len(), 1);
+
+    // It goes through the drawing's own file.
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let (read, _) = drift_io::load(&text).unwrap();
+    assert_eq!(read.block(id).unwrap().link, ed.doc.block(id).unwrap().link);
+}
+
+#[test]
+fn a_linked_block_is_drawn_again_from_its_file() {
+    let (mut ed, file) = host_and_file();
+    let (id, set) = ed
+        .link_file_block(&file.blocks[0], link("/work/table.drift", "one"))
+        .unwrap();
+    let copy = placed(&mut ed, id, set);
+    let turned = Instance {
+        angle: 30.0,
+        ..*ed.doc.instance(copy).unwrap()
+    };
+    ed.doc.begin();
+    ed.doc.set_instance(copy, turned).unwrap();
+    ed.commit("Turn");
+    let was = drift_io::save(&ed.doc, &Default::default());
+
+    // The same file again: nothing to draw, though it is another version by its sum.
+    let same = ed
+        .plan_link_update(id, &file, link("/work/table.drift", "one again"))
+        .unwrap();
+    assert!(!same.redraws(&ed.doc));
+
+    let newer = deeper_file(500.0);
+    let plan = ed
+        .plan_link_update(id, &newer, link("/work/table.drift", "two"))
+        .unwrap();
+    assert!(plan.lost.is_empty(), "{:?}", plan.lost);
+    assert!(plan.redraws(&ed.doc));
+    let steps = ed.history.recorded();
+    assert!(ed.update_linked_block(&plan).unwrap());
+    assert_eq!(ed.history.recorded(), steps + 1);
+    assert_eq!(*ed.doc.instance(copy).unwrap(), turned, "where it was");
+    let b = ed.doc.block(id).unwrap();
+    assert!(near(b.bounds().size(), v(600.0, 500.0)));
+    assert_eq!(b.link, Some(link("/work/table.drift", "two")));
+    assert_eq!(b.name, "Table");
+
+    ed.undo();
+    assert_eq!(drift_io::save(&ed.doc, &Default::default()), was);
+}
+
+#[test]
+fn a_linked_block_is_changed_in_its_file_not_here() {
+    let (mut ed, file) = host_and_file();
+    let (id, set) = ed
+        .link_file_block(&file.blocks[0], link("/work/table.drift", "one"))
+        .unwrap();
+    let copy = placed(&mut ed, id, set);
+    let was = drift_io::save(&ed.doc, &Default::default());
+
+    ed.edit_block(copy);
+    assert!(ed.block_edit.is_none());
+    let why = ed.out.notice.take().unwrap();
+    assert!(why.contains("table.drift") && why.contains("unlink"), "{why}");
+    assert!(ed.set_base_point(copy, v(10.0, 10.0)).is_err());
+    assert!(ed.add_type(id, "Deep", &Default::default()).is_err());
+    assert_eq!(drift_io::save(&ed.doc, &Default::default()), was);
+
+    // A copy made unique is a block of its own, to change here.
+    ed.selected_instances = [copy].into();
+    let own = ed.make_unique().unwrap();
+    assert!(ed.doc.block(own).unwrap().link.is_none());
+    ed.undo();
+
+    // Saved to a file of its own, it follows nothing there.
+    let saved = block_drawing(&ed.doc, id, AS_DRAWN).unwrap();
+    assert!(saved.blocks().all(|(_, b)| b.link.is_none()));
+
+    // Unlinked, it is a block like any other, with what it had.
+    assert!(ed.set_block_link(id, None));
+    assert!(ed.linked_blocks().is_empty());
+    ed.edit_block(copy);
+    assert!(ed.block_edit.is_some());
+    ed.finish_block_edit();
+    ed.undo();
+}
+
+#[test]
+fn a_link_follows_the_whole_drawing_or_a_block_by_name() {
+    let (there, _) = table();
+    // (The table's own drawing: a rectangle's lines, made a block, with a copy of it.)
+    let file = through_a_file(&there.doc, "plan");
+    assert!(file.whole);
+    assert_eq!(file.link_name(0), "");
+    assert_eq!(file.link_name(1), "Table");
+    let whole = link("/work/plan.drift", "one");
+    assert_eq!(file.linked(&whole), Ok(0));
+    let named = BlockLink {
+        block: "table".into(),
+        ..whole.clone()
+    };
+    assert_eq!(file.linked(&named), Ok(1));
+    let gone = BlockLink {
+        block: "Chair".into(),
+        ..whole
+    };
+    assert!(file.linked(&gone).unwrap_err().contains("Chair"));
+}
+
+#[test]
+fn a_link_is_read_as_an_older_build_may_have_left_it() {
+    let (mut ed, file) = host_and_file();
+    let (id, _) = ed
+        .link_file_block(&file.blocks[0], link("/work/table.drift", "one"))
+        .unwrap();
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let sum = format!("{:016x}", BlockLink::sum_of(b"one"));
+    assert!(text.contains(&sum), "the sum is written as hex");
+    // A sum that isn't one is unknown; a link to no file is none.
+    let (read, _) = drift_io::load(&text.replace(&sum, "what")).unwrap();
+    assert_eq!(read.block(id).unwrap().link.as_ref().unwrap().sum, None);
+    let (read, _) = drift_io::load(&text.replace("/work/table.drift", " ")).unwrap();
+    assert_eq!(read.block(id).unwrap().link, None);
+}

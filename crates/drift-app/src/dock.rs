@@ -114,10 +114,27 @@ pub struct Layout {
     /// Where each panel's floating window last stood (its top left, in points): floated
     /// again, it goes back there if that is free.
     pub spots: HashMap<Panel, (f32, f32)>,
+    /// The panel each dock keeps above its tabs, in sight whichever tab is in front (the
+    /// Inspector over the lists, by default). It is one of the dock's panels; a dock too
+    /// short for two shows it as a tab like the rest.
+    pub top: [Option<Panel>; 2],
+    /// The tab in front under each dock's kept panel (`active` is the front of them all,
+    /// the kept one included, for when the dock shows only tabs).
+    pub low: [Option<Panel>; 2],
+    /// The kept panel's share of its dock's height.
+    pub share: [f32; 2],
+    /// Whether each dock is showing its kept panel over its tabs just now (it has the
+    /// height): set as the docks are drawn, not saved.
+    pub stacked: [bool; 2],
 }
 
+/// The kept panel's share of its dock's height until its divider is dragged.
+pub const TOP_SHARE: f32 = 0.52;
+
 impl Default for Layout {
-    /// Everything in the right dock, the inspector in front.
+    /// Everything in the right dock: the inspector kept above the other panels' tabs, the
+    /// layers in front of those (and the inspector in front of them all where the dock
+    /// shows only tabs).
     fn default() -> Self {
         Self {
             docks: [Vec::new(), Panel::ALL.to_vec()],
@@ -129,6 +146,10 @@ impl Default for Layout {
             weights: HashMap::new(),
             folded: HashSet::new(),
             spots: HashMap::new(),
+            top: [None, Some(Panel::Inspector)],
+            low: [None, Some(Panel::Layers)],
+            share: [TOP_SHARE; 2],
+            stacked: [false, false],
         }
     }
 }
@@ -150,12 +171,92 @@ impl Layout {
         &self.docks[side.index()]
     }
 
-    /// Whether the panel can be seen: in front in an open dock, or floating.
+    /// The panel a dock keeps above its tabs: one of its panels, with another to tab under
+    /// it.
+    pub fn kept(&self, side: Side) -> Option<Panel> {
+        let i = side.index();
+        self.top[i].filter(|p| self.docks[i].len() > 1 && self.docks[i].contains(p))
+    }
+
+    /// The tabs under a dock's kept panel: its panels but that one.
+    pub fn tabs_under(&self, side: Side) -> Vec<Panel> {
+        let kept = self.kept(side);
+        let all = self.docks[side.index()].iter().copied();
+        all.filter(|p| Some(*p) != kept).collect()
+    }
+
+    /// The tab in front under a dock's kept panel.
+    pub fn front_under(&self, side: Side) -> Option<Panel> {
+        let i = side.index();
+        let tabs = self.tabs_under(side);
+        [self.active[i], self.low[i]]
+            .into_iter()
+            .flatten()
+            .find(|p| tabs.contains(p))
+            .or(tabs.first().copied())
+    }
+
+    /// The tab in front of a dock that shows only tabs.
+    pub fn front(&self, side: Side) -> Option<Panel> {
+        let i = side.index();
+        self.active[i]
+            .filter(|p| self.docks[i].contains(p))
+            .or(self.docks[i].first().copied())
+    }
+
+    /// Bring a docked panel to the front of its dock's tabs.
+    pub fn bring_front(&mut self, p: Panel) {
+        let Place::Dock(side) = self.place(p) else {
+            return;
+        };
+        let i = side.index();
+        // (Over its tabs, the kept panel is in sight already: the tab in front stays.)
+        if !(self.stacked[i] && self.kept(side) == Some(p)) {
+            self.active[i] = Some(p);
+        }
+        if self.kept(side) != Some(p) {
+            self.low[i] = Some(p);
+        }
+    }
+
+    /// Keep a docked panel above its dock's tabs (in place of the one kept there), or let
+    /// it go back among them.
+    pub fn keep_above(&mut self, p: Panel, keep: bool) {
+        let Place::Dock(side) = self.place(p) else {
+            return;
+        };
+        let i = side.index();
+        if keep {
+            self.top[i] = Some(p);
+            self.settle_kept();
+        } else if self.top[i] == Some(p) {
+            self.top[i] = None;
+        }
+    }
+
+    /// The tab remembered as in front under a kept panel is one of the dock's. (A kept
+    /// panel that has left its dock is kept again when it comes back, unless another has
+    /// been kept there since.)
+    fn settle_kept(&mut self) {
+        for i in 0..2 {
+            if !self.low[i].is_some_and(|p| self.docks[i].contains(&p)) {
+                self.low[i] = None;
+            }
+        }
+    }
+
+    /// Whether the panel can be seen: in front in an open dock (or kept above its tabs, or
+    /// in front of those), or floating.
     pub fn is_shown(&self, p: Panel) -> bool {
         match self.place(p) {
             Place::Dock(side) => {
                 let i = side.index();
-                self.active[i] == Some(p) && !self.collapsed[i]
+                let front = if self.stacked[i] && self.kept(side).is_some() {
+                    self.kept(side) == Some(p) || self.front_under(side) == Some(p)
+                } else {
+                    self.active[i] == Some(p)
+                };
+                front && !self.collapsed[i]
             }
             Place::Float => true,
             Place::Hidden => false,
@@ -178,6 +279,7 @@ impl Layout {
             stack.retain(|q| *q != p);
         }
         self.floating.retain(|s| !s.is_empty());
+        self.settle_kept();
     }
 
     /// The floating stack a panel is in.
@@ -246,6 +348,7 @@ impl Layout {
             Place::Float => self.floating.push(vec![p]),
             Place::Hidden => {}
         }
+        self.settle_kept();
     }
 
     /// The dock a floating panel came from (the right one if it never was docked).
@@ -263,9 +366,8 @@ impl Layout {
     pub fn show(&mut self, p: Panel) {
         match self.place(p) {
             Place::Dock(side) => {
-                let i = side.index();
-                self.active[i] = Some(p);
-                self.collapsed[i] = false;
+                self.bring_front(p);
+                self.collapsed[side.index()] = false;
             }
             Place::Float => {}
             Place::Hidden => {
@@ -311,6 +413,17 @@ impl Layout {
                 u8::from(self.collapsed[1])
             ),
         ];
+        out.push(format!(
+            "dock_top={},{}",
+            active(self.top[0]),
+            active(self.top[1])
+        ));
+        out.push(format!(
+            "dock_low={},{}",
+            active(self.low[0]),
+            active(self.low[1])
+        ));
+        out.push(format!("dock_share={},{}", self.share[0], self.share[1]));
         let mut last: Vec<String> = self
             .last
             .iter()
@@ -398,6 +511,14 @@ impl Layout {
             weights: HashMap::new(),
             folded: HashSet::new(),
             spots: HashMap::new(),
+            top: [None, None],
+            low: [None, None],
+            share: [TOP_SHARE; 2],
+            stacked: self.stacked,
+        };
+        let pair = |v: &str| -> [Option<Panel>; 2] {
+            let mut parts = v.split(',').map(Panel::parse);
+            [parts.next().flatten(), parts.next().flatten()]
         };
         let panels = |v: &str| -> Vec<Panel> { v.split(',').filter_map(Panel::parse).collect() };
         for (key, value) in pairs {
@@ -415,6 +536,17 @@ impl Layout {
                 // Before stacks: each floating panel on its own.
                 "dock_float" if !pairs.iter().any(|(k, _)| *k == "dock_stacks") => {
                     layout.floating = panels(value).into_iter().map(|p| vec![p]).collect();
+                }
+                "dock_top" => layout.top = pair(value),
+                "dock_low" => layout.low = pair(value),
+                "dock_share" => {
+                    for (i, part) in value.split(',').take(2).enumerate() {
+                        if let Ok(share) = part.parse::<f32>()
+                            && share.is_finite()
+                        {
+                            layout.share[i] = share.clamp(0.1, 0.9);
+                        }
+                    }
                 }
                 "dock_front_left" => layout.active[0] = Panel::parse(value),
                 "dock_front_right" => layout.active[1] = Panel::parse(value),
@@ -505,6 +637,20 @@ impl Layout {
             }
         }
         layout.folded = folded;
+        // Saved before a dock kept a panel above its tabs, and as it came: the inspector
+        // is kept there, as it comes now. (A layout the user arranged is left as arranged.)
+        let before = !pairs.iter().any(|(k, _)| *k == "dock_top");
+        if before
+            && layout.docks[0].is_empty()
+            && layout.docks[1] == Panel::ALL
+            && layout.floating.is_empty()
+        {
+            layout.top[1] = Some(Panel::Inspector);
+            layout.low[1] = layout.active[1]
+                .filter(|p| *p != Panel::Inspector)
+                .or(Some(Panel::Layers));
+        }
+        layout.settle_kept();
         *self = layout;
     }
 }
@@ -644,5 +790,88 @@ mod tests {
         let mut d = Layout::default();
         d.apply(&[("grid", "1")]);
         assert_eq!(d, Layout::default());
+    }
+
+    #[test]
+    fn a_dock_keeps_a_panel_over_its_tabs_where_it_has_the_height() {
+        let mut l = Layout::default();
+        assert_eq!(l.kept(Side::Right), Some(Panel::Inspector));
+        assert_eq!(l.front_under(Side::Right), Some(Panel::Layers));
+        // A short dock shows only tabs: the inspector in front, as it was.
+        assert!(l.is_shown(Panel::Inspector) && !l.is_shown(Panel::Layers));
+        l.show(Panel::Sheets);
+        assert!(l.is_shown(Panel::Sheets) && !l.is_shown(Panel::Inspector));
+        // A tall one shows the kept panel and the tab in front under it.
+        l.stacked[1] = true;
+        assert!(l.is_shown(Panel::Inspector) && l.is_shown(Panel::Sheets));
+        assert!(!l.is_shown(Panel::Layers));
+        l.show(Panel::Blocks);
+        assert!(l.is_shown(Panel::Inspector) && l.is_shown(Panel::Blocks));
+        // Asked for, the kept panel leaves the tab in front where it is.
+        l.show(Panel::Inspector);
+        assert_eq!(l.front_under(Side::Right), Some(Panel::Blocks));
+        assert_eq!(
+            l.tabs_under(Side::Right),
+            [
+                Panel::Parameters,
+                Panel::Layers,
+                Panel::Sheets,
+                Panel::Blocks
+            ]
+        );
+        // Another is kept in its place; none is, and the dock is tabs again.
+        l.keep_above(Panel::Layers, true);
+        assert_eq!(l.kept(Side::Right), Some(Panel::Layers));
+        assert!(l.tabs_under(Side::Right).contains(&Panel::Inspector));
+        l.keep_above(Panel::Layers, false);
+        assert_eq!(l.kept(Side::Right), None);
+        // The kept panel hidden and shown again is kept again; alone in a dock it isn't.
+        let mut l = Layout::default();
+        l.stacked[1] = true;
+        l.toggle(Panel::Inspector);
+        assert_eq!(l.kept(Side::Right), None);
+        l.show(Panel::Inspector);
+        assert_eq!(l.kept(Side::Right), Some(Panel::Inspector));
+        for p in [
+            Panel::Parameters,
+            Panel::Layers,
+            Panel::Sheets,
+            Panel::Blocks,
+        ] {
+            l.move_to(p, Place::Dock(Side::Left), None);
+        }
+        assert_eq!(l.kept(Side::Right), None);
+        assert!(l.is_shown(Panel::Inspector));
+    }
+
+    #[test]
+    fn the_kept_panel_is_saved_and_an_untouched_old_layout_gets_one() {
+        let mut l = Layout::default();
+        l.keep_above(Panel::Sheets, true);
+        l.show(Panel::Blocks);
+        l.share[1] = 0.4;
+        let prefs = l.prefs();
+        let pairs: Vec<(&str, &str)> = prefs.iter().filter_map(|s| s.split_once('=')).collect();
+        let mut back = Layout::default();
+        back.apply(&pairs);
+        assert_eq!(back, l);
+        assert_eq!(back.kept(Side::Right), Some(Panel::Sheets));
+        // Saved before docks kept a panel, as it came: the inspector is kept, the tab that
+        // was in front stays in front under it.
+        let mut old = Layout::default();
+        old.apply(&[
+            ("dock_left", ""),
+            ("dock_right", "inspector,parameters,layers,sheets,blocks"),
+            ("dock_front_right", "sheets"),
+        ]);
+        assert_eq!(old.kept(Side::Right), Some(Panel::Inspector));
+        assert_eq!(old.front_under(Side::Right), Some(Panel::Sheets));
+        // One the user had arranged is left as arranged.
+        let mut own = Layout::default();
+        own.apply(&[
+            ("dock_left", "layers"),
+            ("dock_right", "inspector,parameters,sheets,blocks"),
+        ]);
+        assert_eq!(own.kept(Side::Right), None);
     }
 }

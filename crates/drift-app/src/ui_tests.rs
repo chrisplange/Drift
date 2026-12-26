@@ -33,6 +33,8 @@ mod commands;
 mod detail_views;
 /// Distribute, from the quick bar, the menus, the palette and its window (#757).
 mod distribute;
+/// A dock keeps a panel over its tabs.
+mod dock_stack;
 /// Screenshots for the user guide.
 mod docs;
 /// A view on a sheet entered, to work on the model in its frame.

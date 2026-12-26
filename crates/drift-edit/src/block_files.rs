@@ -45,6 +45,9 @@ pub struct BlockFile {
     pub whole: bool,
     /// What a block made from the whole drawing leaves out, in words ("2 texts").
     pub left_out: Vec<String>,
+    /// The files the drawing's own blocks follow: a drawing that follows this one in turn
+    /// can't be followed by it.
+    pub links: Vec<drift_core::BlockLink>,
 }
 
 /// The fills of a block, as drawn and in each of its sets.
@@ -307,6 +310,8 @@ fn keep_looks(ed: &mut Editor) {
 impl BlockFile {
     /// The blocks of a drawing read from a file called `name` (without its extension).
     pub fn of_drawing(doc: &Document, name: &str) -> Result<BlockFile, String> {
+        let links: Vec<drift_core::BlockLink> =
+            doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
         let of = |id: BlockId, set: u32| {
             let b = doc.block(id)?;
             Some(FileBlock {
@@ -321,6 +326,7 @@ impl BlockFile {
                 blocks: of(id, set).into_iter().collect(),
                 whole: false,
                 left_out: Vec::new(),
+                links,
             });
         }
         let held = doc.blocks().filter_map(|(id, b)| {
@@ -332,6 +338,7 @@ impl BlockFile {
                 blocks: std::iter::once(whole).chain(held).collect(),
                 whole: true,
                 left_out,
+                links,
             }),
             Err(e) => {
                 let blocks: Vec<FileBlock> = held.collect();
@@ -342,6 +349,7 @@ impl BlockFile {
                     blocks,
                     whole: false,
                     left_out: Vec::new(),
+                    links,
                 })
             }
         }

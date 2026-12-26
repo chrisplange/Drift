@@ -572,11 +572,12 @@ impl DriftApp {
         let name = drift_platform::file_name(path);
         let units = self.drawing.editor.doc.units();
         let done = read_file(path, units).and_then(|file| match what {
-            Asked::Place(ty) => self.insert_from(&file, 0, ty.as_deref(), now),
+            Asked::Place(ty) => self.insert_from(&file, 0, ty.as_deref(), None, now),
             _ => {
                 self.insert_block = Some(super::block_files_ui::InsertBlock {
                     name: name.clone(),
                     file,
+                    link: None,
                 });
                 Ok(())
             }

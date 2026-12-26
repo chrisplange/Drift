@@ -84,6 +84,10 @@ pub(crate) enum Picking {
     BlockVersion { of: u64, id: drift_core::BlockId },
     /// Keynotes for the drawing's list (Keynotes → Import…).
     Keynotes,
+    /// A drawing to place as a block that follows it (Link a file…).
+    Linked,
+    /// The file a linked block of drawing `of` follows from now on (Relink…).
+    Relink { of: u64, id: drift_core::BlockId },
 }
 
 /// What a folder picker was opened for.
@@ -106,7 +110,10 @@ impl Picking {
             Picking::Font => crate::FONT_FILE,
             Picking::Patterns => crate::PAT_FILE,
             Picking::TitleBlock => crate::app::sheets_ui::TITLE_BLOCK_FILE,
-            Picking::Block | Picking::BlockVersion { .. } => crate::app::block_files_ui::BLOCK_FILE,
+            Picking::Block
+            | Picking::BlockVersion { .. }
+            | Picking::Linked
+            | Picking::Relink { .. } => crate::app::block_files_ui::BLOCK_FILE,
             Picking::Underlay { cad: true, .. } => crate::app::underlays_ui::CAD_FILE,
             Picking::Underlay { cad: false, .. } => crate::app::underlays_ui::PAGE_FILE,
             Picking::Keynotes => crate::app::keynotes_ui::KEYNOTES_FILE,
@@ -976,7 +983,10 @@ impl DriftApp {
         let mut meta = self.drawing.file.meta.clone();
         meta.generator = Some(format!("Drift {}", drift_platform::VERSION));
         // (Mid block edit, as if it had finished: the edit goes on here, #322.)
-        drift_io::save_checked(&self.drawing.editor.doc_as_saved(), &meta)
+        let doc = self.drawing.editor.doc_as_saved().into_owned();
+        // (Each linked file where it now is, and from the folder the drawing is saved in.)
+        let doc = self.with_link_paths(std::borrow::Cow::Owned(doc));
+        drift_io::save_checked(&doc, &meta)
     }
 
     pub(crate) fn save(&mut self) {
@@ -1077,9 +1087,18 @@ impl DriftApp {
     }
 
     /// Use a file chosen in a picker opened for `what`.
-    fn use_picked(&mut self, what: Picking, name: &str, contents: Vec<u8>, now: f64) {
+    fn use_picked(
+        &mut self,
+        what: Picking,
+        name: &str,
+        path: Option<&std::path::Path>,
+        contents: Vec<u8>,
+        now: f64,
+    ) {
         // (An id means something only in the drawing it was picked in.)
-        if let Picking::Underlay { of, .. } | Picking::BlockVersion { of, .. } = what
+        if let Picking::Underlay { of, .. }
+        | Picking::BlockVersion { of, .. }
+        | Picking::Relink { of, .. } = what
             && of != self.drawing.id
         {
             let said = format!("{name} wasn't used: another drawing is in front now");
@@ -1113,6 +1132,14 @@ impl DriftApp {
                     Err(e) => Err(e),
                 }
             }
+            Picking::Linked => match self.use_linked_file(name, path, &contents, now) {
+                Ok(()) => return,
+                Err(e) => Err(e),
+            },
+            Picking::Relink { id, .. } => match self.relink(id, path, now) {
+                Ok(()) => return,
+                Err(e) => Err(e),
+            },
         };
         match done {
             Ok(said) => self.set_status(said, false, now),
@@ -1133,7 +1160,7 @@ impl DriftApp {
                     // Chosen in a picker opened for something: used for that.
                     if let Some(what) = self.picking.take() {
                         self.import_as = None;
-                        self.use_picked(what, &name, contents, now);
+                        self.use_picked(what, &name, path.as_deref(), contents, now);
                         continue;
                     }
                     // A drawing to import (a PDF by its content, not its name) asks how it
@@ -1152,11 +1179,11 @@ impl DriftApp {
                     }
                     // Dropped fonts and hatch patterns go into the open sketch, by their name.
                     if lower.ends_with(".ttf") || lower.ends_with(".otf") {
-                        self.use_picked(Picking::Font, &name, contents, now);
+                        self.use_picked(Picking::Font, &name, None, contents, now);
                         continue;
                     }
                     if lower.ends_with(".pat") {
-                        self.use_picked(Picking::Patterns, &name, contents, now);
+                        self.use_picked(Picking::Patterns, &name, None, contents, now);
                         continue;
                     }
                     // A drawing that is open already comes to the front as it is.
@@ -1221,6 +1248,7 @@ impl DriftApp {
                     #[cfg(target_arch = "wasm32")]
                     let profiles: Result<String, String> = Ok(String::new());
                     drawing.file.name = name.clone();
+                    let was_at = drawing.file.path.clone();
                     if path.is_some() {
                         drawing.file.path = path;
                     }
@@ -1249,6 +1277,17 @@ impl DriftApp {
                         && revision == now_at
                     {
                         self.request(action);
+                    } else if id == self.drawing.id
+                        && written == now_at
+                        && self.links_said_from(was_at.as_deref())
+                    {
+                        // Saved in another folder: its linked files are said from the old
+                        // one in what was written, so it is written once more.
+                        let confirmed = Confirmed {
+                            lossy: true,
+                            changed: true,
+                        };
+                        self.write_file(false, confirmed);
                     }
                 }
                 FileEvent::Exported { name } => {

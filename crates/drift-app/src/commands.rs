@@ -150,6 +150,10 @@ pub(crate) enum Command {
     ReplaceBlock,
     /// A block from a file, to place (#775).
     InsertBlock,
+    /// A drawing, or a block of one, placed as a block that follows its file (an XREF).
+    LinkFile,
+    /// The blocks that follow files, and how they stand.
+    LinkedFiles,
     /// The built-in block library written to a folder (#775).
     ExportLibrary,
     /// Walls along the picked curves.
@@ -1242,7 +1246,7 @@ fn table() -> Vec<Spec> {
             "Bring in a DWG, DXF, SVG, PDF or Illustrator drawing: as curves, fills and text to \
              edit, or as an underlay to trace over",
         )
-        .aliases(&["IMPORT", "XREF", "ATTACH"])
+        .aliases(&["IMPORT", "ATTACH"])
         .words("underlay trace dwg dxf svg pdf illustrator ai drawing"),
         Spec::new(
             "file.export_pdf",
@@ -1818,6 +1822,26 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),
+        Spec::new(
+            "file.link_file",
+            C::File,
+            K::LinkFile,
+            "Link a file…",
+            "Place a Drift, DWG or DXF drawing, or a block it holds, as a block that follows \
+             the file: saved again, its copies here change with it",
+        )
+        .aliases(&["XATTACH", "XA"])
+        .words("xref external reference linked attach follow update dwg dxf block")
+        .when(When::Desktop),
+        Spec::new(
+            "file.linked_files",
+            C::File,
+            K::LinkedFiles,
+            "Linked files…",
+            "The blocks that follow files: update, relink, open or unlink each",
+        )
+        .aliases(&["XREF", "XR", "EXTERNALREFERENCES", "ER"])
+        .words("xref external reference manager links relink reload bind detach missing"),
         Spec::new(
             "file.export_library",
             C::File,

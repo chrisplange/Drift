@@ -14,7 +14,7 @@ use drift_io::Metadata;
 use std::path::{Path, PathBuf};
 
 /// A folder of this test's own, empty.
-fn folder(test: &str) -> PathBuf {
+pub(super) fn folder(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("drift-block-files-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -23,7 +23,7 @@ fn folder(test: &str) -> PathBuf {
 
 /// A drawing with the parametric block `trestle` (600 × 400, `W` its width, a type "Wide"
 /// of 900), its first copy and one more.
-fn trestle() -> Document {
+pub(super) fn trestle() -> Document {
     let mut s = Session::new();
     let script = "let W = 600 mm\n\
         line ta from 0,0 to 600,0\nline tb from 600,0 to 600,400\n\
@@ -38,7 +38,7 @@ fn trestle() -> Document {
 }
 
 /// `trestle`'s block as a file in `format`, showing the block as drawn.
-fn trestle_file(format: BlockFormat) -> Vec<u8> {
+pub(super) fn trestle_file(format: BlockFormat) -> Vec<u8> {
     let doc = trestle();
     let id = doc.block_named("trestle").unwrap();
     let ctx = egui::Context::default();
@@ -49,14 +49,14 @@ fn trestle_file(format: BlockFormat) -> Vec<u8> {
     block_bytes(&doc, id, drift_core::blocks::AS_DRAWN, format, &painter).unwrap()
 }
 
-fn write(path: PathBuf, contents: &[u8]) -> PathBuf {
+pub(super) fn write(path: PathBuf, contents: &[u8]) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, contents).unwrap();
     path
 }
 
 /// The sizes of the drawing's copies.
-fn copies(h: &Harness<'_, DriftApp>) -> Vec<(i64, i64)> {
+pub(super) fn copies(h: &Harness<'_, DriftApp>) -> Vec<(i64, i64)> {
     let ed = &h.state().drawing.editor;
     ed.doc
         .instances()
@@ -69,7 +69,7 @@ fn copies(h: &Harness<'_, DriftApp>) -> Vec<(i64, i64)> {
 }
 
 /// Click on the canvas with the block being placed, and put the tool down.
-fn place(h: &mut Harness<'static, DriftApp>, at: DVec2) {
+pub(super) fn place(h: &mut Harness<'static, DriftApp>, at: DVec2) {
     assert_eq!(h.state().tool.kind(), ToolKind::Block);
     click_world(h, at);
     h.run();

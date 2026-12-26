@@ -21,6 +21,8 @@ mod audit_sheets;
 /// Back to sheet, after Zoom to view on a sheet.
 mod back_to_sheet;
 mod block_files;
+/// Linked files: blocks that follow the file they were read from.
+mod linked_files;
 /// Chain dimensions: entities clicked in a row (#700).
 mod chain_dims;
 /// The colour picker's eyedropper on the canvas, and the picker at large sizes.

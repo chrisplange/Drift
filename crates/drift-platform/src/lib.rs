@@ -19,6 +19,7 @@ pub mod fonts;
 pub mod log_file;
 pub mod memory;
 mod touchpad;
+pub mod relative;
 pub mod version;
 pub use touchpad::no_touchpad;
 

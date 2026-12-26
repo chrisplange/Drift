@@ -357,6 +357,8 @@ struct Drawing {
     rested: bool,
     /// The files for Blender beside the drawing, kept up to date as it changes.
     blender: app::blender_link::LiveFiles,
+    /// The files its blocks follow, as seen since it was opened here.
+    links: app::linked_files::Links,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -1084,6 +1086,10 @@ pub struct DriftApp {
     insert_block: Option<app::block_files_ui::InsertBlock>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
+    /// File → Linked files… is open.
+    show_linked_files: bool,
+    /// An update of a linked block that loses something, waiting to be told to go ahead.
+    link_review: Option<app::linked_files::LinkReview>,
     /// The library folders the Blocks tab lists (#775).
     #[cfg(not(target_arch = "wasm32"))]
     block_folders: app::block_folders::BlockFolders,
@@ -1323,6 +1329,8 @@ impl DriftApp {
             block_format: Default::default(),
             insert_block: None,
             replace_block: None,
+            show_linked_files: false,
+            link_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             block_folders: Default::default(),
             maximize: false,
@@ -1610,6 +1618,8 @@ impl eframe::App for DriftApp {
         hand_off::tick(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_in_blender(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_linked_files(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

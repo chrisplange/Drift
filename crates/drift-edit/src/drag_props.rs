@@ -2336,8 +2336,7 @@ fn a_move_that_lands_off_takes_the_line_its_midpoint_is_held_on_along() {
         let (went, end, pushed) = move_once(&sketch, t, &[3, 4, 5], MIDPOINT_MOVE, false, |_| ());
         // (Carried by one solve of the whole move. In steps (#362) the line follows by
         // itself, nothing pushed: either way it ends moved whole, as below. The carry itself
-        // is tested by `a_move_that_gives_up_a_length_for_two_held_radii_goes` and the
-        // `f_free_move_refused_*` pins, which fail with it switched off.)
+        // is tested by the `f_free_move_refused_*` pins, which fail with it switched off.)
         let _ = pushed;
         assert!(went, "at scale {}", t.scale);
         // The dragged points (the arc's, both lines') and the carried line's ends.

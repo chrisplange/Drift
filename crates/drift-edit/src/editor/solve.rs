@@ -20,6 +20,8 @@ const NAMED_YIELD: f64 = 1e-3;
 pub(crate) struct KeptShapes {
     pub lengths: HashMap<EntityId, f64>,
     pub length_ranks: HashMap<EntityId, f64>,
+    /// The sides of angles about a point (see [`Editor::kept_spans`]).
+    pub spans: Vec<([EntityId; 2], f64, f64)>,
     /// As before the audit's PR 6 (see [`drift_solver::SolveOptions::shapes_as_before`]).
     pub as_before: bool,
     pub directions: HashMap<EntityId, DVec2>,
@@ -143,6 +145,7 @@ impl Editor {
             lowering: self.lowering(),
             lengths: kept.lengths,
             length_ranks: kept.length_ranks,
+            spans: kept.spans,
             shapes_as_before: kept.as_before,
             directions: kept.directions,
             radii: kept.radii,
@@ -252,7 +255,237 @@ impl Editor {
                 _ => {}
             }
         }
+        kept.spans = self.kept_spans(&self.point_angles(None), LENGTH_YIELD);
         kept
+    }
+
+    /// The driving angles about a point (`scope`: those there alone): the corner and the two side
+    /// points of each.
+    pub(super) fn point_angles(&self, scope: Option<&HashSet<EntityId>>) -> Vec<[EntityId; 3]> {
+        self.doc
+            .constraints()
+            .filter_map(|(id, c)| match *c {
+                Constraint::PointAngle { at, a, b, .. }
+                    if scope.is_none_or(|s| s.contains(&at)) && !self.doc.is_driven(id) =>
+                {
+                    Some([at, a, b])
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a distance between points `p` and `q` drives.
+    pub(super) fn sized_apart(&self, p: EntityId, q: EntityId) -> bool {
+        self.doc.constraints_on(p).any(|c| {
+            let sizes = match self.doc.constraint(c) {
+                Some(Constraint::Distance { a, b, .. }) => (*a, *b) == (p, q) || (*b, *a) == (p, q),
+                _ => false,
+            };
+            sizes && !self.doc.is_driven(c)
+        })
+    }
+
+    /// The sides of `angles` as far as they reach now, each to be kept so at `rank`: a side point
+    /// is swung about the corner, not slid in or out. A side that is a line is kept as the line
+    /// it is, and one a distance sizes is the distance's.
+    pub(super) fn kept_spans(
+        &self,
+        angles: &[[EntityId; 3]],
+        rank: f64,
+    ) -> Vec<([EntityId; 2], f64, f64)> {
+        let mut out: Vec<([EntityId; 2], f64, f64)> = Vec::new();
+        for &[at, a, b] in angles {
+            for p in [a, b] {
+                let same = |x: EntityId, y: EntityId| (x, y) == (at, p) || (x, y) == (p, at);
+                let line = self.doc.users_of(p).any(|u| {
+                    let kind = self.doc.get(u).map(|e| e.kind);
+                    matches!(kind, Some(EntityKind::Line { a, b }) if same(a, b))
+                });
+                let sized = self.sized_apart(at, p);
+                // (An arc's radius from its centre to an end is kept, or let go, as the arc's.)
+                let radius = self.doc.users_of(p).any(|u| {
+                    let kind = self.doc.get(u).map(|e| e.kind);
+                    matches!(kind, Some(EntityKind::Arc { center, .. }) if center == at)
+                });
+                if line || sized || radius || out.iter().any(|([x, y], ..)| same(*x, *y)) {
+                    continue;
+                }
+                if let (Ok(c), Ok(q)) = (self.doc.point(at), self.doc.point(p)) {
+                    out.push(([at, p], c.distance(q), rank));
+                }
+            }
+        }
+        out
+    }
+
+    /// Turn a side of the angle about a point `id` to the angle's value, rigidly about the
+    /// corner: the second, or the `first`. Whether it did. The equation is met on either side of
+    /// the corner, and a solve goes to the nearer, which past a quarter turn is the wrong one: so
+    /// this comes before the solve, which then puts right what is joined to it. What hangs from
+    /// the side goes with it; with `carry`, all that is on it does, turned as it is, where that
+    /// can be ([`on_the_side`](Self::on_the_side)).
+    pub(super) fn turn_side(&mut self, id: ConstraintId, first: bool, carry: bool) -> bool {
+        let Some(c @ Constraint::PointAngle { at, a, b, degrees }) =
+            self.doc.constraint(id).copied()
+        else {
+            return false;
+        };
+        let (Some(now), Ok(corner)) = (drift_solver::measure(&self.doc, &c), self.doc.point(at))
+        else {
+            return false;
+        };
+        let mut by = (degrees - now).rem_euclid(360.0);
+        if by > 180.0 {
+            by -= 360.0;
+        }
+        let (side, by) = if first { (a, -by) } else { (b, by) };
+        let Ok(from) = self.doc.point(side) else {
+            return false;
+        };
+        let turn = DVec2::from_angle(by.to_radians());
+        let round = |p: DVec2| corner + turn.rotate(p - corner);
+        let to = round(from);
+        let mut moves = Vec::new();
+        // All that is on the side goes round with it, in one piece.
+        if let Some(on) = carry.then(|| self.on_the_side(id, first)).flatten() {
+            for p in on {
+                if let Ok(at) = self.doc.point(p) {
+                    moves.push((p, round(at)));
+                }
+            }
+            for (p, to) in moves {
+                let _ = self.doc.set_point(p, to);
+            }
+            return true;
+        }
+        let locked = self.doc.locked_entities();
+        for p in self.joined([side]) {
+            moves.push((p, to));
+            for user in self.doc.users_of(p) {
+                if let Some(EntityKind::Line { a, b }) = self.doc.get(user).map(|e| e.kind) {
+                    let other = if a == p { b } else { a };
+                    if other != at
+                        && self.hangs(other)
+                        && let Ok(o) = self.doc.point(other)
+                    {
+                        moves.push((other, o + (to - from)));
+                    }
+                }
+            }
+        }
+        // (What is on a locked layer stays, as a solve has it.)
+        if (moves.iter()).any(|(p, _)| locked.contains(p) || self.doc.is_constant(*p)) {
+            return false;
+        }
+        for (p, to) in moves {
+            let _ = self.doc.set_point(p, to);
+        }
+        true
+    }
+
+    /// The points that curves and driving relations tie to a side of the angle about a point `id`,
+    /// its own among them, not going by the corner: `None` where they can't go round it in one
+    /// piece. The other side is among them, or they are held where they are or to a direction.
+    fn on_the_side(&self, id: ConstraintId, first: bool) -> Option<HashSet<EntityId>> {
+        let Constraint::PointAngle { at, a, b, .. } = *self.doc.constraint(id)? else {
+            return None;
+        };
+        let (side, other) = if first { (a, b) } else { (b, a) };
+        let locked = self.doc.locked_entities();
+        let (mut seen, mut todo) = (HashSet::from([side]), vec![side]);
+        while let Some(e) = todo.pop() {
+            if e == other || locked.contains(&e) || self.doc.is_constant(e) {
+                return None;
+            }
+            let mut tied: Vec<EntityId> = self.doc.users_of(e).collect();
+            tied.extend(self.doc.get(e)?.kind.points());
+            for c in self.doc.constraints_on(e) {
+                if c == id || self.doc.is_driven(c) {
+                    continue;
+                }
+                let c = self.doc.constraint(c)?;
+                // What only sizes it alike, or points it as something else points, doesn't put
+                // that on it: the solve sees to it. Pointed as something that can't turn, it can't.
+                if let Constraint::Parallel { a, b }
+                | Constraint::Perpendicular { a, b }
+                | Constraint::Angle { a, b, .. } = *c
+                {
+                    if self.points_one_way(if a == e { b } else { a }) {
+                        return None;
+                    }
+                    continue;
+                }
+                if matches!(
+                    c,
+                    Constraint::Equal { .. } | Constraint::EqualDistance { .. }
+                ) {
+                    continue;
+                }
+                if matches!(
+                    c,
+                    Constraint::Horizontal { .. }
+                        | Constraint::Vertical { .. }
+                        | Constraint::HorizontalPoints { .. }
+                        | Constraint::VerticalPoints { .. }
+                        | Constraint::HorizontalDistance { .. }
+                        | Constraint::VerticalDistance { .. }
+                        | Constraint::Fix { .. }
+                        | Constraint::FixX { .. }
+                        | Constraint::FixY { .. }
+                ) {
+                    return None;
+                }
+                tied.extend(c.entities());
+            }
+            todo.extend(tied.into_iter().filter(|t| *t != at && seen.insert(*t)));
+        }
+        seen.retain(|e| self.doc.get(*e).is_some_and(|e| e.kind.is_point()));
+        Some(seen)
+    }
+
+    /// Whether a line is held to its direction: level or plumb, or by where both its ends are.
+    fn points_one_way(&self, line: EntityId) -> bool {
+        let locked = self.doc.locked_entities();
+        let held = |p: EntityId| {
+            let fix = |c| {
+                let fix = matches!(self.doc.constraint(c), Some(Constraint::Fix { .. }));
+                fix && !self.doc.is_driven(c)
+            };
+            locked.contains(&p) || self.doc.is_constant(p) || self.doc.constraints_on(p).any(fix)
+        };
+        let level = self.doc.constraints_on(line).any(|c| {
+            let c = self.doc.constraint(c);
+            matches!(
+                c,
+                Some(Constraint::Horizontal { .. } | Constraint::Vertical { .. })
+            )
+        });
+        level || (self.doc.get(line)).is_some_and(|e| e.kind.points().all(held))
+    }
+
+    /// Whether the first side of the angle `id` is the one to turn: the second can't, held where
+    /// it is or to its direction.
+    pub(super) fn turns_first(&self, id: ConstraintId) -> bool {
+        let Some(Constraint::PointAngle { a, b, .. }) = self.doc.constraint(id).copied() else {
+            return false;
+        };
+        // The one that can go round with all that is on it, where only one can.
+        match [false, true].map(|first| self.on_the_side(id, first).is_some()) {
+            [true, _] => return false,
+            [false, true] => return true,
+            [false, false] => {}
+        }
+        let locked = self.doc.locked_entities();
+        let held = |p: EntityId| {
+            let pinned = |c: ConstraintId| {
+                let fix = self.doc.constraint(c).is_some_and(Constraint::is_point_fix);
+                fix && !self.doc.is_driven(c)
+            };
+            let all = self.joined([p]);
+            (all.iter()).any(|p| locked.contains(p) || self.doc.constraints_on(*p).any(pinned))
+        };
+        held(b) && !held(a)
     }
 
     /// [`kept_shapes`](Self::kept_shapes), but the lines in `turning` turn rather than
@@ -476,7 +709,7 @@ impl Editor {
 
     /// Where every point is and every circle's radius, to put back
     /// ([`restore_geometry`](Self::restore_geometry)).
-    pub(super) fn points_and_circles(&self) -> Geometry {
+    pub(crate) fn points_and_circles(&self) -> Geometry {
         let mut out = Geometry::default();
         for (id, e) in self.doc.iter() {
             match e.kind {
@@ -719,6 +952,10 @@ impl Editor {
             self.out.notice = Some(format!("{label} undone. {why}"));
             self.sync();
             return false;
+        }
+        // (After all that makes geometry.)
+        if self.drop_made_angles() > 0 && !self.out.has_message() {
+            self.out.inform(crate::sandbox::ANGLES_GONE.to_owned());
         }
         self.follow_paths();
         self.settle_array_paths();

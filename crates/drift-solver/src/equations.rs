@@ -156,6 +156,9 @@ pub enum Equation {
         l2: [usize; 4],
         sin_phi: f64,
         cos_phi: f64,
+        /// The lines point somewhere, so that θ + 180° is another angle: one the sine is met at
+        /// all the same (see [`Equation::faces`]).
+        directed: bool,
     },
 }
 
@@ -166,7 +169,40 @@ impl Equation {
             l2,
             sin_phi: phi_radians.sin(),
             cos_phi: phi_radians.cos(),
+            directed: false,
         }
+    }
+
+    /// [`Equation::angle`] of three points: about `at`, from the way to `a` to the way to `b`.
+    pub fn point_angle(at: [usize; 2], a: [usize; 2], b: [usize; 2], phi_radians: f64) -> Self {
+        let from = |p: [usize; 2]| [at[0], at[1], p[0], p[1]];
+        Equation::Angle {
+            l1: from(a),
+            l2: from(b),
+            sin_phi: phi_radians.sin(),
+            cos_phi: phi_radians.cos(),
+            directed: true,
+        }
+    }
+
+    /// Whether what the equation is met at is what it asks for: for a directed angle, that it is
+    /// nearer φ than the way opposite. Every other equation asks for nothing more than it says.
+    pub fn faces(&self, val: &impl Fn(usize) -> f64) -> bool {
+        let Equation::Angle {
+            l1,
+            l2,
+            sin_phi,
+            cos_phi,
+            directed: true,
+        } = self
+        else {
+            return true;
+        };
+        let way = |l: &[usize; 4]| (val(l[2]) - val(l[0]), val(l[3]) - val(l[1]));
+        let (d1, d2) = (way(l1), way(l2));
+        let (cross, dot) = (d1.0 * d2.1 - d1.1 * d2.0, d1.0 * d2.0 + d1.1 * d2.1);
+        // (cos(θ − φ), times the lines' lengths.)
+        dot * cos_phi + cross * sin_phi > 0.0
     }
 
     /// The length (mm) the equation asks for, if it asks for one (a dimension's value): what
@@ -505,6 +541,7 @@ impl Equation {
                 l2,
                 sin_phi: s,
                 cos_phi: c,
+                ..
             } => {
                 let d1 = (val(l1[2]) - val(l1[0]), val(l1[3]) - val(l1[1]));
                 let d2 = (val(l2[2]) - val(l2[0]), val(l2[3]) - val(l2[1]));
@@ -635,6 +672,10 @@ mod tests {
             Equation::angle(line1, line2, -2.3),
             // Lines sharing a point.
             Equation::angle([0, 1, 2, 3], [2, 3, 4, 5], 1.1),
+            // Three points, about the first.
+            Equation::point_angle([0, 1], [2, 3], [4, 5], 0.7),
+            Equation::point_angle([0, 1], [2, 3], [4, 5], 3.0),
+            Equation::point_angle([0, 1], [2, 3], [4, 5], 4.5),
             Equation::Difference {
                 a: 0,
                 b: 2,

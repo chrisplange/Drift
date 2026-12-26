@@ -236,7 +236,7 @@ impl DriftApp {
         if !c.is_dimension() {
             return false;
         }
-        let angle = matches!(c, drift_core::Constraint::Angle { .. });
+        let angle = c.is_angle();
         let label = annotations::dimension_label(&self.drawing.editor.doc, Some(id), &c);
         let shown = match &label.stack {
             Some((u, l)) => format!("{} {u} / {l}{}", label.before, label.after),
@@ -1446,7 +1446,7 @@ impl DriftApp {
             use drift_core::{Annotation, Constraint, SlopeFormat, SpotKind};
             match r {
                 AnnotationRef::Dimension(id) => {
-                    let angle = matches!(doc.constraint(*id), Some(Constraint::Angle { .. }));
+                    let angle = doc.constraint(*id).is_some_and(Constraint::is_angle);
                     (!angle, angle)
                 }
                 AnnotationRef::Annotation(id) => match doc.annotation(*id) {

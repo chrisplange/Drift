@@ -49,6 +49,8 @@ mod items;
 mod kept_shapes_tests;
 mod layers;
 mod links;
+#[cfg(test)]
+mod point_angle_tests;
 pub use links::broken_why;
 #[cfg(test)]
 mod links_tests;
@@ -97,7 +99,7 @@ pub use scope::EditScope;
 /// Where some geometry is, to put it back after a drag step that went wrong
 /// ([`Editor::drag`]), and what the drag keeps.
 #[derive(Clone, Default)]
-struct Geometry {
+pub(crate) struct Geometry {
     points: Vec<(EntityId, DVec2)>,
     circles: Vec<(EntityId, f64)>,
     /// Arcs' radii.
@@ -186,6 +188,8 @@ struct Scrub {
 #[derive(Default)]
 pub struct Editor {
     pub doc: Document,
+    /// The angles about a point whose values the variables changed in the edit being made.
+    turned_angles: Vec<ConstraintId>,
     /// The tool preferences this drawing is edited with (the app copies them in when it
     /// opens a drawing).
     pub prefs: EditPrefs,
@@ -533,6 +537,7 @@ impl Editor {
     pub(crate) fn bare(doc: Document, prefs: EditPrefs) -> Self {
         let mut editor = Self {
             doc,
+            turned_angles: Vec::new(),
             prefs,
             ..Default::default()
         };
@@ -558,12 +563,26 @@ impl Editor {
         // (Before the solve, which mustn't move what an older build tied to a wall.)
         let cut = editor.cut_ties();
         let in_options = editor.cut_ties_in_options();
+        let value = |ed: &Self, id| ed.doc.constraint(id).and_then(Constraint::value);
+        let angles: Vec<(ConstraintId, Option<f64>)> = (editor.doc.constraints())
+            .filter(|(id, c)| c.is_angle() && editor.doc.expression(*id).is_some())
+            .map(|(id, c)| (id, c.value()))
+            .collect();
+        editor.turned_angles.clear();
         if editor.apply_parameters().is_ok() {
             editor.solve_commit();
         }
+        let turned = std::mem::take(&mut editor.turned_angles);
+        let turned = (angles.iter())
+            .filter(|(id, was)| {
+                let now = value(&editor, *id).zip(*was);
+                turned.contains(id) && now.is_some_and(|(now, was)| (now - was).abs() > 1e-6)
+            })
+            .count();
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
+        let angles_gone = editor.drop_made_angles();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
@@ -575,6 +594,19 @@ impl Editor {
         }
         if !in_options.is_empty() {
             notices.push(format!("In saved options: {}", in_options.notice()));
+        }
+        // (Its file has it at another value: an older build's formula was worth more or less than
+        // half a turn, and it took it for the other angle there.)
+        if turned > 0 {
+            let angles = if turned == 1 {
+                "An angle by three points was"
+            } else {
+                "Angles by three points were"
+            };
+            notices.push(format!("{angles} turned to what the formula says"));
+        }
+        if angles_gone > 0 {
+            notices.push(crate::sandbox::ANGLES_GONE.to_owned());
         }
         if repaired > 0 {
             notices.push(format!(

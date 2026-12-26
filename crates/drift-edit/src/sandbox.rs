@@ -16,6 +16,10 @@ use crate::editor::Editor;
 /// Why a relation between a wall and sketch geometry can't drive.
 pub const SANDBOX: &str = "Walls and openings relate only to other walls and openings";
 
+/// Said when an edit removed angles about a point ([`Editor::drop_made_angles`]).
+pub const ANGLES_GONE: &str = "An angle by three points was removed: walls, offsets and arrays \
+                               can't have one";
+
 /// What [`Editor::cut_ties`] cut.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cut {
@@ -26,6 +30,8 @@ pub struct Cut {
     pub relations: usize,
     /// Driving dimensions made reference dimensions.
     pub dimensions: usize,
+    /// Angles about a point removed ([`Editor::drop_made_angles`]).
+    pub angles: usize,
 }
 
 impl Cut {
@@ -40,6 +46,9 @@ impl Cut {
             1 => Some(format!("1 {one}")),
             n => Some(format!("{n} {many}")),
         };
+        if self.points + self.relations + self.dimensions == 0 {
+            return ANGLES_GONE.to_owned();
+        }
         let parts: Vec<String> = [
             count(self.points, "shared point split", "shared points split"),
             count(self.relations, "relation removed", "relations removed"),
@@ -105,6 +114,8 @@ impl Editor {
         let ties: Vec<(drift_core::ConstraintId, bool)> = self
             .doc
             .constraints()
+            // (An angle about a point goes altogether: see `drop_made_angles`.)
+            .filter(|(_, c)| !matches!(c, Constraint::PointAngle { .. }))
             .filter(|(id, c)| !self.doc.is_driven(*id) && crosses(&owners, c))
             .map(|(id, c)| (id, c.is_dimension()))
             .collect();
@@ -124,6 +135,54 @@ impl Editor {
         cut
     }
 
+    /// Remove the angles about a point that name one something makes, or a wall's: a corner made a
+    /// wall's end since, an offset's or an array's. The file can't have them (see
+    /// `drift_io`'s `point_angles`). How many, of those from before the edit and on sheets.
+    pub(crate) fn drop_made_angles(&mut self) -> usize {
+        let is = |c: &Constraint| matches!(c, Constraint::PointAngle { .. });
+        let on_sheet = |a: &drift_core::SheetAnnotation| {
+            let drift_core::SheetAnnotation::Dimension { measure, .. } = a else {
+                return None;
+            };
+            Some(*measure).filter(is)
+        };
+        let doc = &self.doc;
+        let sheets: Vec<_> = (doc.sheets())
+            .flat_map(|(s, sheet)| sheet.annotations.iter().map(move |(id, a)| (s, *id, a)))
+            .filter_map(|(s, id, a)| Some((s, id, on_sheet(a)?)))
+            .collect();
+        let own: Vec<_> = doc
+            .constraints()
+            .filter(|(_, c)| is(c))
+            .map(|(id, c)| (id, *c))
+            .collect();
+        let measured: Vec<_> = doc
+            .measurements()
+            .filter(|(_, c)| is(c))
+            .map(|(id, c)| (id, *c))
+            .collect();
+        if sheets.is_empty() && own.is_empty() && measured.is_empty() {
+            return 0;
+        }
+        let made = |c: &Constraint| c.entities().any(|e| self.is_build(e) || self.is_made(e));
+        let own: Vec<_> = own.into_iter().filter(|(_, c)| made(c)).collect();
+        let measured: Vec<_> = measured.into_iter().filter(|(_, c)| made(c)).collect();
+        let sheets: Vec<_> = sheets.into_iter().filter(|(.., c)| made(c)).collect();
+        let mut gone = 0;
+        for (id, _) in own {
+            gone += usize::from(self.doc.constraint_was_before_transaction(id));
+            self.doc.remove_constraint(id);
+        }
+        for (id, _) in measured {
+            self.doc.remove_measurement(id);
+        }
+        for (sheet, id, _) in sheets {
+            gone += 1;
+            self.doc.remove_sheet_annotation(sheet, id);
+        }
+        gone
+    }
+
     /// [`cut_ties`](Self::cut_ties) in the sketches whole-sketch options hold, inside the open
     /// transaction (opening a drawing: later ones are saved from a sketch already cut).
     pub(crate) fn cut_ties_in_options(&mut self) -> Cut {
@@ -136,8 +195,10 @@ impl Editor {
             let mut held = Editor::bare(sketch.sketch_copy(), self.prefs.clone());
             held.doc.begin();
             let cut = held.cut_ties();
+            let gone = held.drop_made_angles();
+            all.angles += gone;
             held.doc.commit("Load");
-            if cut.is_empty() {
+            if cut.is_empty() && gone == 0 {
                 continue;
             }
             all.points += cut.points;

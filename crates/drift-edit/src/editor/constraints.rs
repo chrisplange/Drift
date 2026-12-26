@@ -82,6 +82,9 @@ const ALONG_THE_SLIDE: f64 = 1e-4;
 /// properties' slack).
 const SLIDE_SLACK: f64 = 1e-8;
 
+/// Why a value typed into an angle about a point is refused.
+const ANGLE_RANGE: &str = "An angle by three points is from 0° to 360°";
+
 impl Editor {
     /// Add constraints as one undoable step. Refused if they conflict with the existing ones
     /// or add nothing new.
@@ -392,15 +395,19 @@ impl Editor {
             return Err(EditError::Invalid(links::TIES_PLAN.into()));
         }
         let keep = self.kept_entity(keep, &named, before);
-        let start = self.points_and_circles();
-        let solve = |ed: &mut Self| {
+        let drawn = self.points_and_circles();
+        let turned: Vec<ConstraintId> = (ids.iter().copied())
+            .filter(|id| self.turn_new_angle(*id))
+            .collect();
+        let mut start = self.points_and_circles();
+        let solve_from = |ed: &mut Self, start: &Geometry| {
             let mut error = ed.solve_new_relations(
                 ids,
                 &named,
                 keep,
                 before,
                 degenerate_before,
-                &start,
+                start,
                 Shapes::Kept,
             );
             // A curve shrunk to a sliver counts as collapsed here: a line's direction is kept
@@ -409,7 +416,7 @@ impl Editor {
             // collapsed, and too small to see or pick. (Solved as before then, a sliver is
             // only ever left where that solve leaves one, so the bar can be generous: a
             // thousandth of the curve.)
-            if error.is_none() && ed.left_a_sliver(&start) {
+            if error.is_none() && ed.left_a_sliver(start) {
                 error = Some(EditError::Degenerate);
             }
             // The shapes are preferences: where keeping them leaves the relations refused
@@ -420,20 +427,34 @@ impl Editor {
             // refuses a relation, nor adds one by leaving a sliver where it was solved as
             // before.
             if error.is_some() {
-                ed.restore_geometry(&start);
+                ed.restore_geometry(start);
                 error = ed.solve_new_relations(
                     ids,
                     &named,
                     keep,
                     before,
                     degenerate_before,
-                    &start,
+                    start,
                     Shapes::AsBefore,
                 );
+                // (An angle about a point can't be met by shutting one of its sides, though.)
+                if error.is_none() && ed.shut_a_side(start) {
+                    error = Some(EditError::Degenerate);
+                }
             }
             error
         };
-        let mut error = solve(self);
+        let mut error = solve_from(self, &start);
+        // (An angle about a point turned by its second side can turn by its first.)
+        if error.is_some() && !turned.is_empty() {
+            self.restore_geometry(&drawn);
+            for id in turned {
+                self.turn_side(id, true, true);
+            }
+            start = self.points_and_circles();
+            error = solve_from(self, &start);
+        }
+        let solve = |ed: &mut Self| solve_from(ed, &start);
         // A size typed into the inspector grows no round, as when it is typed again later.
         if typed && error.is_none() {
             error = self.hold_held_rounds(&start, &start, &named, None, solve);
@@ -449,8 +470,41 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether an edit from `start` all but shut a side of an angle about a point: with next to no
+    /// length it can point any way. That is under a hundredth of what it was, and of what it is
+    /// joined to now (all of it asked to be small is not shut). Not one a distance sizes: that
+    /// long is what it was asked to be.
+    pub(crate) fn shut_a_side(&self, start: &Geometry) -> bool {
+        let angles = self.point_angles(None);
+        if angles.is_empty() {
+            return false;
+        }
+        let was: HashMap<EntityId, DVec2> = start.points.iter().copied().collect();
+        angles.iter().any(|&[at, a, b]| {
+            [a, b].into_iter().any(|p| {
+                let (Some(c0), Some(p0)) = (was.get(&at), was.get(&p)) else {
+                    return false;
+                };
+                let (Ok(c), Ok(now)) = (self.doc.point(at), self.doc.point(p)) else {
+                    return false;
+                };
+                let long = c.distance(now);
+                if long >= 1e-2 * c0.distance(*p0) || self.sized_apart(at, p) {
+                    return false;
+                }
+                let joined = drift_solver::connected_with(&self.doc, [at], None);
+                let reach = (joined.into_iter())
+                    .filter_map(|e| self.doc.point(e).ok())
+                    .map(|q| c.distance(q))
+                    .fold(0.0, f64::max);
+                long < 1e-2 * reach || long < 1e-5 * c0.distance(*p0)
+            })
+        })
+    }
+
     /// Whether a line or an arc's or circle's radius is now under a thousandth of what it was
-    /// in `start` (and not already nothing there): left a sliver.
+    /// in `start` (and not already nothing there): left a sliver. A side of an angle about a
+    /// point too ([`shut_a_side`](Self::shut_a_side)).
     fn left_a_sliver(&self, start: &Geometry) -> bool {
         let was: HashMap<EntityId, DVec2> = start.points.iter().copied().collect();
         let radius_was: HashMap<EntityId, f64> = start.circles.iter().copied().collect();
@@ -471,7 +525,7 @@ impl Editor {
                 radius_was.get(&id).is_some_and(|&r0| shrunk(r0, radius))
             }
             _ => false,
-        })
+        }) || self.shut_a_side(start)
     }
 
     /// Solve new constraints `ids` (naming `named`) keeping `shapes`, and the active element
@@ -907,6 +961,7 @@ impl Editor {
                 carried,
                 lengths: kept.lengths,
                 length_ranks: kept.length_ranks,
+                spans: kept.spans,
                 shapes_as_before: kept.as_before,
                 directions: kept.directions,
                 radii: kept.radii,
@@ -1256,6 +1311,12 @@ impl Editor {
             });
         }
         if evaluated.references.is_empty() {
+            // (A formula's value goes round instead: it never stops what it names being set.)
+            if matches!(c, Constraint::PointAngle { .. })
+                && !(0.0..=360.0).contains(&evaluated.value)
+            {
+                return Err(EditError::Invalid(ANGLE_RANGE.into()));
+            }
             self.doc.begin();
             self.doc.set_expression(id, None);
             let tx = self.doc.commit("Unlink");
@@ -1907,6 +1968,52 @@ impl Editor {
         degenerate_before: &[EntityId],
     ) -> (SolveReport, bool) {
         let start = self.points_and_circles();
+        if let Some(Constraint::PointAngle { at, a, b, .. }) = self.doc.constraint(id).copied() {
+            // A side is turned first, the one not kept, and what is joined to it then follows;
+            // or, where that can't be, the other.
+            let first = self.turns_first(id) || keep == Some(b);
+            let turned_by = |ed: &mut Self, first: bool| {
+                ed.restore_geometry(&start);
+                ed.turn_side(id, first, true);
+                let turned = ed.points_and_circles();
+                ed.solve_typed_size_keeping(
+                    id,
+                    named,
+                    // (The side not turned stays where it is, where it can.)
+                    keep.or(Some(if first { b } else { a })),
+                    degenerate_before,
+                    &turned,
+                    Shapes::Kept,
+                )
+            };
+            // (Not where a side came out longer or shorter: a direction it is held to can be met
+            // so, pointing the other way round.)
+            let sides = |ed: &Self, g: Option<&Geometry>| {
+                let place = |p: EntityId| match g {
+                    Some(g) => g.points.iter().find(|(q, _)| *q == p).map(|(_, at)| *at),
+                    None => ed.doc.point(p).ok(),
+                };
+                [a, b].map(|p| Some(place(p)?.distance(place(at)?)))
+            };
+            let mut lands = [false; 2];
+            for (lands, first) in lands.iter_mut().zip([first, !first]) {
+                let report = turned_by(self, first);
+                *lands = !self.new_conflicts(&report)
+                    && !self.new_degeneracy(degenerate_before)
+                    && !self.left_a_sliver(&start);
+                let kept = sides(self, Some(&start)).into_iter().zip(sides(self, None));
+                let kept = kept.into_iter().all(|(was, now)| {
+                    (was.zip(now)).is_some_and(|(was, now)| (was - now).abs() <= 0.01 * was)
+                });
+                if *lands && kept {
+                    return (report, false);
+                }
+            }
+            // Neither: the one that lands at all.
+            let report = turned_by(self, if lands[0] { first } else { !first });
+            let shut = self.shut_a_side(&start);
+            return (report, shut);
+        }
         let mut report =
             self.solve_typed_size_keeping(id, named, keep, degenerate_before, &start, Shapes::Kept);
         if self.left_a_sliver(&start) {
@@ -1929,6 +2036,19 @@ impl Editor {
             return (turned, flung);
         }
         (report, false)
+    }
+
+    /// Turn a side of a new angle about a point, added with another value than it has as drawn:
+    /// whether it was.
+    fn turn_new_angle(&mut self, id: ConstraintId) -> bool {
+        let Some(c @ Constraint::PointAngle { degrees, .. }) = self.doc.constraint(id).copied()
+        else {
+            return false;
+        };
+        let off = drift_solver::measure(&self.doc, &c).map_or(0.0, |now| (now - degrees).abs());
+        !self.doc.is_driven(id)
+            && off.min(360.0 - off) > 1e-9
+            && self.turn_side(id, self.turns_first(id), true)
     }
 
     /// The lines among `named` whose lengths a solve of a size naming them keeps: an

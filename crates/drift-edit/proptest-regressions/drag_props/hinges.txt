@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d7551bcde2df8343623c235daf1a2c5a868427e1bd01b2b14461170d5fca3af4 # shrinks to fan = Fan { arms: [(5.0, 5.0, false), (44.31558681186121, 5.0, true)], fixed: false }, plan = Plan { ops: [Step { from: 0, angle: 0, len: 0 }], extras: [false, false, false, false, true, false, true, false, true, false, false, true, false, false, true, true, false, false, true, false, false, true, false, true, true, false, true, false, true, false, true, false, false, true, true, false, true, false, false, false, true, true, false, false, true, false, false, true], fix: Some(32), length: Some(31) }, taken = ([48, 185, 224], (173.91797496749595, 30.403603744838282)), pick = Curves(3403069926572588953), offset = DVec2(-14.806551171998287, 14.487553948018581), steps = 3

@@ -60,6 +60,13 @@ impl Kept {
         if original == baseline || !unknown_strings(original, &baseline, &mut named) {
             return None;
         }
+        let unmarked = crate::point_angles::unmarked;
+        if let Some(plain) = unmarked(original) {
+            let base = unmarked(&baseline);
+            if !has_extra(&plain, base.as_deref().unwrap_or(&baseline)) {
+                return None;
+            }
+        }
         let records = named.iter().filter(|s| holds(s)).cloned().collect();
         Some(Self {
             original: original.to_owned(),

@@ -14,6 +14,8 @@ pub(super) enum DimBase {
     PointLine(EntityId, EntityId),
     /// Two concentric circles or arcs: the gap between them.
     RadialGap(EntityId, EntityId),
+    /// The angle about a point, up to a whole turn (#805): the corner and a point on each side.
+    PointAngle([EntityId; 3]),
 }
 
 /// What a row of dimensions goes from and to: a point (or a line's midpoint), or a line
@@ -101,6 +103,12 @@ pub struct DimensionTool {
     found: bool,
     /// Whether the tool was last used in Wall mode.
     walls: bool,
+    /// Angle mode: the points taken, the corner and then the first side's.
+    pub(super) about: Vec<EntityId>,
+    /// Whether the tool was last used in Angle mode.
+    angles: bool,
+    /// Where the pointer was last, for its guides.
+    pointer: Option<DVec2>,
 }
 
 /// Lines within this of parallel are dimensioned by the distance between them: lines drawn
@@ -244,6 +252,7 @@ impl DimensionTool {
                 value: 0.0,
             },
             DimBase::RadialGap(a, b) => Constraint::RadialGap { a, b, value: 0.0 },
+            DimBase::PointAngle(points) => crate::point_angles::angle_with(ed, points, at)?,
         };
         let value = drift_solver::measure(&ed.doc, &c)?;
         Some(c.with_value(value))
@@ -690,6 +699,7 @@ impl DimensionTool {
         self.second = None;
         self.wall.clear();
         self.found = false;
+        self.about.clear();
         ed.highlight.clear();
         ed.selected_midpoints.clear();
     }
@@ -949,6 +959,65 @@ impl DimensionTool {
         })
     }
 
+    /// The point a click in Angle mode takes: one there, or the nearer end of a line there; or
+    /// why it can't be had, `None` where nothing is.
+    fn angle_point(&self, ed: &mut Editor, p: &Pointer) -> Option<Result<EntityId, String>> {
+        let t = pick_target_or_copy(ed, p)?;
+        let on = match t {
+            Target::Entity(id) | Target::Midpoint(id) => id,
+        };
+        let instead = |(why, instead): (String, &str)| format!("{why}: {instead}");
+        if let Some(why) = ed.no_angle_at(on) {
+            return Some(Err(instead(why)));
+        }
+        if matches!(t, Target::Midpoint(_)) {
+            return Some(Err("Pick a point: a line's middle isn't one".into()));
+        }
+        let Some(point) = Self::run_point(ed, t, p.raw) else {
+            return Some(Err("Pick a point: an end, a centre or a drawn point".into()));
+        };
+        if let Some(why) = ed.no_angle_at(point) {
+            return Some(Err(instead(why)));
+        }
+        if self
+            .about
+            .first()
+            .is_some_and(|c| ed.at_the_corner(*c, point))
+        {
+            return Some(Err(crate::point_angles::AT_CORNER.into()));
+        }
+        Some(Ok(point))
+    }
+
+    /// A click in Angle mode: the next point, or with all three, where the angle goes.
+    fn click_angle(&mut self, ed: &mut Editor, p: &Pointer) {
+        // (A row or picks from another mode are let go.)
+        self.end_run(ed, self.step);
+        self.continuous = false;
+        if !matches!(self.base, None | Some(DimBase::PointAngle(_))) || self.first.is_some() {
+            self.reset(ed);
+        }
+        if let Some(base) = self.base {
+            self.place(ed, base, p.raw, true);
+            return;
+        }
+        // (One deleted since, by an undo say.)
+        if self.about.iter().any(|p| ed.doc.get(*p).is_none()) {
+            self.reset(ed);
+        }
+        match self.angle_point(ed, p) {
+            None => {}
+            Some(Err(why)) => ed.out.notice = Some(why),
+            Some(Ok(point)) => {
+                Self::show_pick(ed, Target::Entity(point), self.about.is_empty());
+                self.about.push(point);
+                if let [at, a, b] = self.about[..] {
+                    self.base = Some(DimBase::PointAngle([at, a, b]));
+                }
+            }
+        }
+    }
+
     /// Show what has been picked: entities highlighted, midpoints marked.
     pub(super) fn show_pick(ed: &mut Editor, t: Target, first: bool) {
         if first {
@@ -972,7 +1041,10 @@ impl Tool for DimensionTool {
     }
 
     fn is_busy(&self) -> bool {
-        self.first.is_some() || self.base.is_some() || !self.wall.is_empty()
+        self.first.is_some()
+            || self.base.is_some()
+            || !self.wall.is_empty()
+            || !self.about.is_empty()
     }
 
     fn holds_viewport(&self) -> bool {
@@ -1002,6 +1074,15 @@ impl Tool for DimensionTool {
             return "Click a wall to dimension it through every opening · Shift+click more \
                     in line to dimension them together"
                 .into();
+        }
+        if self.angles {
+            return match self.about.len() {
+                0 => "Click the angle's corner point",
+                1 => "Click a point on the first side",
+                2 => "Click a point on the second side",
+                _ => "Click inside or outside the angle to place it",
+            }
+            .into();
         }
         if let Some(run) = &self.run
             && self.first.is_none()
@@ -1054,6 +1135,15 @@ impl Tool for DimensionTool {
                     }
                     return;
                 }
+                self.angles = ed.prefs.dim_mode == crate::editor::DimMode::Angle;
+                self.pointer = Some(p.raw);
+                if self.angles {
+                    self.hover_link = None;
+                    if self.base.is_none() {
+                        ed.hovered = self.angle_point(ed, &p).and_then(Result::ok);
+                    }
+                    return;
+                }
                 let picked = pick_target_or_copy(ed, &p);
                 match picked {
                     Some(Target::Entity(id)) => ed.hovered = Some(id),
@@ -1097,6 +1187,14 @@ impl Tool for DimensionTool {
                     return;
                 }
                 if !self.wall.is_empty() {
+                    self.reset(ed);
+                }
+                self.angles = ed.prefs.dim_mode == crate::editor::DimMode::Angle;
+                if self.angles {
+                    self.click_angle(ed, &p);
+                    return;
+                }
+                if !self.about.is_empty() {
                     self.reset(ed);
                 }
                 let picked = pick_target_or_copy(ed, &p);
@@ -1190,6 +1288,21 @@ impl Tool for DimensionTool {
 
     fn wants_snap(&self) -> bool {
         false
+    }
+
+    /// Angle mode: from the corner through each point taken, and to the pointer.
+    fn editor_preview(&self, ed: &Editor) -> Vec<SketchItem> {
+        if self.base.is_some() {
+            return Vec::new();
+        }
+        let Some(corner) = self.about.first().and_then(|p| ed.doc.point(*p).ok()) else {
+            return Vec::new();
+        };
+        let taken = self.about[1..].iter().filter_map(|p| ed.doc.point(*p).ok());
+        (taken.chain(self.pointer))
+            .filter(|to| *to != corner)
+            .map(|to| preview(Shape::Line { a: corner, b: to }))
+            .collect()
     }
 
     fn key(&mut self, key: ToolKey, _pointer: Option<&Pointer>, _ed: &mut Editor) -> bool {

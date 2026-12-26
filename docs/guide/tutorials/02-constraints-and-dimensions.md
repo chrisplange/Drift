@@ -80,6 +80,9 @@ The Dimension tool works out the kind of dimension from what you click:
 
 A point can also be a line's midpoint: click near the middle of the line.
 
+For an angle with no lines to click, or one past 180°, see
+[An angle by three points](#an-angle-by-three-points).
+
 After you click the geometry, you can click other geometry to change the dimension before
 you place it.
 
@@ -257,6 +260,24 @@ An empty click, Enter or Esc ends the row. B switches between chain and baseline
 go. Dimensions in a row that would over-define the sketch become driven automatically.
 
 ![A chain of three dimensions along four walls, with the overall (60) as a reference](../images/chain-dimensions.png)
+
+## An angle by three points
+
+Set the Dimension tool's mode to **Angle (3 points)** in the top bar.
+
+1. Click the corner. A click on a line takes its nearer end.
+2. Click a point on the first side, then one on the second.
+3. Click inside the angle to place it, or outside for the rest of the turn.
+4. Type a value from 0° to 360°, and press Enter.
+
+The second side turns about the corner, with what is joined to it, and keeps its distance. If
+it can't move, the first side turns. Drag either side and the other swings round with it.
+
+To show the rest of the turn later, right-click the dimension and choose **Dimension the other
+angle**. Nothing moves. (It is off while a formula sets the value.)
+
+This angle can't use points of walls, offsets, arrays or block copies. Use **Single** there,
+and click two lines.
 
 ## Keeping dimensions tidy
 

@@ -141,7 +141,7 @@ With no key (use the Modify menu or the command palette): **Linear array**, **Ci
 | N | **Note** | Text, with a leader if you start on geometry |
 | Ctrl+D | **Measure** | Distance, angle and area between picks, shown and copied: nothing is added |
 
-With no key (use the Annotate menu or the command palette): **Level or spot**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Tag all rooms**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
+With no key (use the Annotate menu or the command palette): **Angle by three points**, **Level or spot**, **Section mark**, **Elevation mark**, **Grid line**, **Center mark**, **View**, **Grid system**, **Align picked dimensions**, **Space picked dimensions evenly**, **Select the dimension's chain**, **Add a point to the dimension chain**, **Remove a point from the dimension chain**, **Revision cloud**, **Tag all doors**, **Tag all windows**, **Tag all openings**, **Tag all blocks**, **Tag all walls**, **Tag all fills**, **Tag all rooms**, **Dimension the other angle**, **Mark the dimension chain equal (EQ)**, **Hide picked dimensions and notes on the canvas**, **Leave picked dimensions and notes off sheets**.
 
 ## Arrange
 
@@ -203,6 +203,7 @@ With no key (use the Annotate menu or the command palette): **Level or spot**, *
 | Chain mode: click entities in a row | Each click dimensions from the one before, all on one line; Esc, Enter or right-click ends; Ctrl+Z takes back the last |
 | Along wall mode: click a wall, then beside it | A row of dimensions along that side of the wall, through every jamb |
 | Along wall mode: Shift+click more walls in line | Dimension them together, in rows: every jamb, the walls, the overall |
+| Angle (3 points) mode: click the corner, then a point on each side | The angle about the corner, up to 360°; click inside it to place it, or outside for the other way round |
 | Shift+click (after a horizontal or vertical dimension) | Chain dimensions along the row; B switches to baseline |
 | Double-click a dimension | Edit its value |
 | Drag a dimension | Move its label |

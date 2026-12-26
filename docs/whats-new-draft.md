@@ -49,6 +49,7 @@ update together. Keep a copy of anything you may need in an older version.
   and seconds.
 - **Ten arrowheads** everywhere, a different one at each end if you like, and new note frames.
 - **Along wall** dimensions several walls at once, in rows of openings, wall faces and overall.
+- **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 - **Annotations stay readable at any zoom** on the model. This replaces **Annotations at print
   size**; **Zoom to print size** shows them as they print.
 

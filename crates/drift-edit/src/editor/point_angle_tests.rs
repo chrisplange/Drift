@@ -503,3 +503,68 @@ fn a_typed_point_angle_is_from_0_to_360() {
     ed.set_dimension_text(id, "360").unwrap();
     reads(&ed, id, 0.0);
 }
+
+/// The rest of the turn: nothing moves, the label goes to the other side with it, and what differs
+/// from end to end or up to down stays with its end and its way.
+#[test]
+fn the_other_angle_moves_nothing() {
+    use drift_core::{AnnotationRef, ArrowStyle, DimNote, ExtensionLines, Tolerance};
+    for driven in [false, true] {
+        let (mut ed, points, id) = hinge(60.0, true);
+        ed.doc.begin();
+        ed.doc.set_placement(id, v(12.0, 7.0)).unwrap();
+        let tolerance = Tolerance::Deviation {
+            upper: 2.0,
+            lower: 1.0,
+        };
+        let note = DimNote {
+            tolerance,
+            prefix: "~".into(),
+            ..Default::default()
+        };
+        ed.doc.set_dim_note(id, Some(note.clone()));
+        let of = AnnotationRef::Dimension(id);
+        let look = drift_core::StyleOverride {
+            arrow: Some(ArrowStyle::Tick),
+            arrow_far: Some(ArrowStyle::Open),
+            extensions: Some(ExtensionLines::Start),
+            ..Default::default()
+        };
+        ed.doc.set_style_override(of, look);
+        ed.doc.set_driven(id, driven).unwrap();
+        ed.commit("Set up");
+        let was = (points.map(|p| at(&ed, p)), *ed.doc.constraint(id).unwrap());
+        let steps = ed.history.undo_depth();
+        assert!(ed.has_other_angle(id));
+        ed.other_angle(id).unwrap();
+        assert_eq!(ed.history.undo_depth(), steps + 1);
+        assert_eq!(points.map(|p| at(&ed, p)), was.0);
+        reads(&ed, id, 300.0);
+        assert_eq!(ed.doc.is_driven(id), driven);
+        assert_eq!(ed.doc.placement(id), Some(v(-12.0, -7.0)));
+        let swapped = Tolerance::Deviation {
+            upper: 1.0,
+            lower: 2.0,
+        };
+        let now = ed.doc.dim_note(id).unwrap();
+        assert_eq!((&now.tolerance, now.prefix.as_str()), (&swapped, "~"));
+        let now = ed.doc.style_override(of);
+        assert_eq!(now.arrow, Some(ArrowStyle::Open));
+        assert_eq!(now.arrow_far, Some(ArrowStyle::Tick));
+        assert_eq!(now.extensions, Some(ExtensionLines::End));
+        // And back again.
+        ed.other_angle(id).unwrap();
+        assert_eq!(ed.doc.constraint(id), Some(&was.1));
+        assert_eq!(ed.doc.style_override(of), look);
+        assert_eq!(ed.doc.dim_note(id), Some(&note));
+    }
+    // One a formula sets, or with its sides one way, has none.
+    let (mut ed, _, id) = hinge(60.0, false);
+    ed.set_dimension_text(id, "30 * 2").unwrap();
+    assert!(ed.has_other_angle(id), "a sum is a value");
+    swung(&mut ed, id, "60");
+    assert!(!ed.has_other_angle(id) && ed.other_angle(id).is_err());
+    let (mut ed, _, id) = hinge(0.0, false);
+    assert!(ed.other_angle(id).is_err());
+    reads(&ed, id, 0.0);
+}

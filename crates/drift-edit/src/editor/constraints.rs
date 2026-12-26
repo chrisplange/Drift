@@ -83,7 +83,7 @@ const ALONG_THE_SLIDE: f64 = 1e-4;
 const SLIDE_SLACK: f64 = 1e-8;
 
 /// Why a value typed into an angle about a point is refused.
-const ANGLE_RANGE: &str = "An angle by three points is from 0° to 360°";
+pub const ANGLE_RANGE: &str = "An angle by three points is from 0° to 360°";
 
 impl Editor {
     /// Add constraints as one undoable step. Refused if they conflict with the existing ones
@@ -1105,6 +1105,9 @@ impl Editor {
         constraint: Constraint,
         placement: Option<DVec2>,
     ) -> Result<ConstraintId, EditError> {
+        if let Some(why) = self.no_point_angle(&constraint) {
+            return Err(EditError::Invalid(why));
+        }
         // On a block copy's geometry: it measures.
         if self.doc.on_block_copy(&constraint) {
             return self.add_driven_dimension(constraint, placement);
@@ -1156,6 +1159,9 @@ impl Editor {
         constraint: Constraint,
         placement: Option<DVec2>,
     ) -> Result<ConstraintId, EditError> {
+        if let Some(why) = self.no_point_angle(&constraint) {
+            return Err(EditError::Invalid(why));
+        }
         let constraint = drift_solver::measure(&self.doc, &constraint)
             .map(|v| constraint.with_value(v))
             .unwrap_or(constraint);

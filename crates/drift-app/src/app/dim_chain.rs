@@ -165,6 +165,12 @@ impl EqDone {
     }
 }
 
+/// The angle by three points picked.
+enum PickedAngle {
+    Model(ConstraintId),
+    Sheet(SheetId, SheetAnnotationId),
+}
+
 impl DriftApp {
     /// The dimension picked on the sheet shown: the one the Inspector shows.
     pub(crate) fn picked_sheet_dimension(&self) -> Option<(SheetId, SheetAnnotationId)> {
@@ -608,6 +614,51 @@ impl DriftApp {
         }
     }
 
+    /// The one angle by three points picked: the model's, or on a sheet the sheet's own.
+    fn picked_point_angle(&self) -> Option<PickedAngle> {
+        let is = |c: &Constraint| matches!(c, Constraint::PointAngle { .. });
+        let doc = &self.drawing.editor.doc;
+        if let Some((sheet, ids)) = self.picked_sheet_dimensions() {
+            let [id] = ids[..] else { return None };
+            let Some(SheetAnnotation::Dimension { measure, .. }) = doc.sheet_annotation(sheet, id)
+            else {
+                return None;
+            };
+            return is(measure).then_some(PickedAngle::Sheet(sheet, id));
+        }
+        let [id] = self.picked_dimensions()[..] else {
+            return None;
+        };
+        (doc.constraint(id).is_some_and(is)).then_some(PickedAngle::Model(id))
+    }
+
+    /// Whether an angle by three points is picked whose other angle can be had.
+    pub(crate) fn other_angle_picked(&self) -> bool {
+        match self.picked_point_angle() {
+            Some(PickedAngle::Model(id)) => self.drawing.editor.has_other_angle(id),
+            Some(PickedAngle::Sheet(..)) => true,
+            None => false,
+        }
+    }
+
+    pub(crate) fn dimension_other_angle(&mut self, now: f64) {
+        let done = match self.picked_point_angle() {
+            Some(PickedAngle::Model(id)) => self.drawing.editor.other_angle(id),
+            Some(PickedAngle::Sheet(sheet, id)) => self.drawing.editor.other_sheet_angle(sheet, id),
+            None => return,
+        };
+        if let Err(e) = done {
+            self.set_status(format!("Not changed: {e}"), true, now);
+        }
+    }
+
+    /// Its item in a right-click menu, for an angle by three points alone.
+    pub(crate) fn other_angle_item(&mut self, ui: &mut egui::Ui) {
+        if self.picked_point_angle().is_some() {
+            self.command_items(ui, &[Some(crate::commands::Command::OtherAngle)]);
+        }
+    }
+
     /// The right-click menu of a sheet's picked dimension: its chain, and lining up.
     pub(crate) fn sheet_dimension_menu(&mut self, ui: &mut egui::Ui) {
         use crate::commands::Command;
@@ -620,6 +671,7 @@ impl DriftApp {
                 Some(Command::ChainEq),
             ],
         );
+        self.other_angle_item(ui);
         if self.can_align_dimensions().0 {
             ui.separator();
             self.command_items(

@@ -11,7 +11,9 @@ use drift_core::{
 use drift_draft::dims::{Dimension, Measures, TextPlace};
 use drift_edit::labels::{center_of, dimension_anchor, line_points};
 
-use crate::annotations::{AnnoSpace, DimLayout, DimShape, dimension_style, measured_ends};
+use crate::annotations::{
+    AnnoSpace, DimLayout, DimShape, dimension_style, measured_ends, point_sector,
+};
 use crate::notes::{NoteLayout, ordinate_value};
 
 /// A label this near (points) to where CAD puts it is there.
@@ -69,18 +71,27 @@ pub(crate) fn dimension(
             sweep,
             ..
         } => {
-            let Constraint::Angle { a, b, .. } = *c else {
-                return None;
-            };
             let out = eframe::egui::Vec2::angled(start + sweep * 0.5) * *radius;
             let middle = *center + out;
             // (From the vertex itself, the same way and as far.)
-            let arc = dimension_anchor(doc, c)? + (world(middle) - world(*center));
+            let vertex = dimension_anchor(doc, c)?;
+            let far = world(middle) - world(*center);
             let line = |l| line_points(doc, l).map(|(p, q)| [p, q]);
-            let what = Measures::Angle {
-                a: line(a)?,
-                b: line(b)?,
-                arc,
+            let what = match *c {
+                Constraint::Angle { a, b, .. } => Measures::Angle {
+                    a: line(a)?,
+                    b: line(b)?,
+                    arc: vertex + far,
+                },
+                // (Not by the drawn arc's own way: on a turn of 0 a hair off it is round the
+                // other side.)
+                Constraint::PointAngle { at, a, b, .. } => Measures::PointAngle {
+                    at: vertex,
+                    a: doc.point(a).ok()?,
+                    b: doc.point(b).ok()?,
+                    arc: vertex + point_sector(doc, [at, a, b])?.bisector() * far.length(),
+                },
+                _ => return None,
             };
             (what, Some(middle))
         }
@@ -96,7 +107,7 @@ pub(crate) fn dimension(
     // The value as CAD measures it, whether or not its constraint has it to the last place.
     let value = what.value()?;
     let exact = match what {
-        Measures::Angle { .. } => style.is_exact_angle(&units, value.to_degrees()),
+        _ if what.is_angle() => style.is_exact_angle(&units, value.to_degrees()),
         _ => style.is_exact(&units, value),
     };
     let note = id
@@ -594,5 +605,51 @@ mod tests {
             }),
         );
         assert_eq!(cad(doc).dims.list[2].sign, "");
+    }
+
+    /// An angle about a point goes out as one, past half a turn and at none too, and reads back as
+    /// it was drawn. (R12 has every dimension as lines and text.)
+    #[test]
+    fn a_point_angle_goes_out_as_a_dimension() {
+        for degrees in [0.0, 60.0, 180.0, 210.0, 212.345_678_f64] {
+            let mut doc = Document::new();
+            let corner = DVec2::new(120.0, -40.0);
+            let way = |d: f64, out: f64| corner + DVec2::from_angle(d.to_radians()) * out;
+            let [at, a, b] =
+                [corner, way(20.0, 30.0), way(20.0 + degrees, 70.0)].map(|p| doc.add_point(p));
+            let c = Constraint::PointAngle { at, a, b, degrees };
+            let id = doc.add_constraint(c).unwrap();
+            let out = (way(20.0 + degrees / 2.0, 50.0) - corner) / doc.draft_style().scale;
+            doc.set_placement(id, out).unwrap();
+            let with = cad(doc.clone());
+            assert_eq!((with.dims.list.len(), with.dims.drawn), (1, 0), "{degrees}");
+            let dim = &with.dims.list[0];
+            assert!(matches!(dim.what, Measures::PointAngle { .. }));
+            let value = dim.what.value().unwrap().to_degrees();
+            assert!((value - degrees).abs() < 1e-9, "{value} for {degrees}");
+            let rounded = degrees.fract() != 0.0;
+            assert_eq!(dim.sign, if rounded { "~" } else { "" }, "{degrees}");
+            assert_eq!(dim.place, TextPlace::Middle);
+            let mut without = with.clone();
+            without.dims = Default::default();
+            for write in [drift_io::cad::write_dxf, drift_io::cad::write_dwg] {
+                let units = DxfUnits::MM;
+                let (now, before) = (
+                    read(&write(&with, units).unwrap()),
+                    read(&write(&without, units).unwrap()),
+                );
+                assert_eq!((now.dimensions, before.dimensions), (1, 0));
+                assert_eq!(now.entities, before.entities);
+                assert_eq!(now.texts, before.texts);
+            }
+            let r12 = String::from_utf8(file(&doc, CadFormat::DxfR12)).unwrap();
+            assert!(!r12.contains("DIMENSION") && r12.contains("TEXT"));
+            let mut ed = Editor::new(doc);
+            for format in [CadFormat::Dwg, CadFormat::Dxf, CadFormat::DxfR12] {
+                let patterns = PatternLibrary::default();
+                let noted = cad_file_noting(&mut ed, &patterns, &painter(), format);
+                assert_eq!(noted.unwrap().1, None);
+            }
+        }
     }
 }

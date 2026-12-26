@@ -76,6 +76,14 @@ pub enum Measures {
         b: [DVec2; 2],
         arc: DVec2,
     },
+    /// The angle about `at` from the way to `a` counterclockwise to the way to `b`, up to a whole
+    /// turn; `arc` is on its arc.
+    PointAngle {
+        at: DVec2,
+        a: DVec2,
+        b: DVec2,
+        arc: DVec2,
+    },
     /// How far `point` is from `origin` in x (or, not `x`, in y), written at `end`.
     Ordinate {
         origin: DVec2,
@@ -86,6 +94,10 @@ pub enum Measures {
 }
 
 impl Measures {
+    pub fn is_angle(&self) -> bool {
+        matches!(self, Measures::Angle { .. } | Measures::PointAngle { .. })
+    }
+
     fn scale(&mut self, f: f64) {
         match self {
             Measures::Linear { from, to, line, .. } => {
@@ -101,6 +113,11 @@ impl Measures {
             Measures::Angle { a, b, arc } => {
                 a.iter_mut().chain(b).chain([arc]).for_each(|p| *p *= f);
             }
+            Measures::PointAngle { at, a, b, arc } => {
+                for p in [at, a, b, arc] {
+                    *p *= f;
+                }
+            }
             Measures::Ordinate {
                 origin, point, end, ..
             } => {
@@ -112,10 +129,13 @@ impl Measures {
     }
 
     /// The length measured, or the angle (radians), as CAD works it out from the points.
-    /// `None` when they measure nothing CAD can: two points in one place, parallel lines.
+    /// `None` when they measure nothing CAD can: two points in one place, parallel lines. (An
+    /// angle about a point is one at 0 and 180° too.)
     pub fn value(&self) -> Option<f64> {
         /// Shorter than this (drawing units) is no length.
         const NOTHING: f64 = 1e-9;
+        /// As far back as this (radians) is no turn, not once round (as Drift reads it).
+        const NO_TURN: f64 = 1e-8;
         let v = match *self {
             Measures::Linear { from, to, turn, .. } => match turn {
                 Some(t) => (to - from).dot(DVec2::from_angle(t)).abs(),
@@ -138,6 +158,26 @@ impl Measures {
                 // the four angles it is in.
                 let (s, t) = (to.perp_dot(w) / cross, u.perp_dot(to) / cross);
                 (u * s.signum()).angle_to(w * t.signum()).abs()
+            }
+            Measures::PointAngle { at, a, b, arc } => {
+                let way = |p: DVec2| (p - at).try_normalize();
+                let (from, to, on) = (way(a)?, way(b)?, way(arc)?);
+                let turn = |to: DVec2| {
+                    let t = from.perp_dot(to).atan2(from.dot(to));
+                    if t <= -NO_TURN {
+                        t + std::f64::consts::TAU
+                    } else {
+                        t.max(0.0)
+                    }
+                };
+                // (The other way round, were the arc there.)
+                let sweep = turn(to);
+                let there = turn(on) <= sweep + NO_TURN;
+                return Some(if there {
+                    sweep
+                } else {
+                    std::f64::consts::TAU - sweep
+                });
             }
             // (An origin measured from itself is 0, which CAD holds.)
             Measures::Ordinate {
@@ -212,5 +252,34 @@ mod tests {
         let mut half = linear(None);
         half.scale(0.5);
         assert_eq!(half.value(), Some(25.0));
+    }
+
+    #[test]
+    fn an_angle_about_a_point_is_up_to_a_whole_turn() {
+        let at = DVec2::new(120.0, -40.0);
+        let way = |degrees: f64, out: f64| at + DVec2::from_angle(degrees.to_radians()) * out;
+        let about = |degrees: f64, arc: f64| Measures::PointAngle {
+            at,
+            a: way(20.0, 30.0),
+            b: way(20.0 + degrees, 70.0),
+            arc: way(20.0 + arc, 50.0),
+        };
+        let read = |m: Measures| m.value().unwrap().to_degrees();
+        for degrees in [0.0, 60.0, 180.0, 210.0, 355.0] {
+            let mut m = about(degrees, degrees / 2.0);
+            assert!((read(m) - degrees).abs() < 1e-9, "{degrees}: {}", read(m));
+            m.scale(1.0 / 25.4);
+            assert!((read(m) - degrees).abs() < 1e-9);
+        }
+        // A hair back is none, not once round; and the arc on the other side is the rest.
+        assert!(read(about(-1e-11, 0.0)).abs() < 1e-9);
+        assert!((read(about(60.0, 200.0)) - 300.0).abs() < 1e-9);
+        let shut = Measures::PointAngle {
+            at,
+            a: at,
+            b: way(60.0, 10.0),
+            arc: way(30.0, 5.0),
+        };
+        assert_eq!(shut.value(), None);
     }
 }

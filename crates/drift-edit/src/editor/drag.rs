@@ -330,9 +330,11 @@ struct DragPart {
     smooth: Vec<(EntityId, EntityId, EntityId)>,
     /// Its angles about a point (see [`DragFrame::hinges`]).
     hinges: Vec<[EntityId; 3]>,
-    /// The sides with a dragged point whose other side can't go round with them, each as
+    /// The sides of those the drag changes without one just going round with the other, each as
     /// the corner, its point and the other side's, and the least it is left ([`SIDE_LEAST`]).
     least: Vec<([EntityId; 3], f64)>,
+    /// The points of those angles made Coincident with a dragged one: they go with it.
+    along: Vec<EntityId>,
     /// Its relations as the solver reads them, its stored constraints, and the lines its
     /// lowered relations measure from: found once, not looked for among the whole
     /// drawing's at each of its solves (see [`DragFrame::relations`]).
@@ -427,6 +429,7 @@ struct DragFrame<'a> {
     /// The driving angles about a point in the scope: the corner and its two side points.
     hinges: &'a [[EntityId; 3]],
     least: &'a [([EntityId; 3], f64)],
+    along: &'a [EntityId],
     /// The relations of the scope as the solver reads them (lowered), the stored constraints
     /// on it (for its orientation), and the lines its lowered relations measure from: those
     /// of the drawing that relate something in the scope, so that a drag of many small parts
@@ -694,6 +697,7 @@ impl Editor {
                 smooth: &part.smooth,
                 hinges: &part.hinges,
                 least: &part.least,
+                along: &part.along,
                 relations: &part.relations,
                 constraints: &part.constraints,
                 lowered_lines: &part.lowered_lines,
@@ -1042,6 +1046,7 @@ impl Editor {
                 smooth: Vec::new(),
                 hinges: Vec::new(),
                 least: Vec::new(),
+                along: Vec::new(),
                 relations: Rc::new(Vec::new()),
                 constraints: Vec::new(),
                 lowered_lines: Vec::new(),
@@ -1143,23 +1148,39 @@ impl Editor {
         }
         for part in out.iter_mut().filter(|p| !p.hinges.is_empty()) {
             let dragged = |p: &EntityId| part.dragged_set.contains(&Param::X(*p));
-            let moved: std::collections::BTreeSet<EntityId> =
-                (part.start.points.iter().map(|(p, _)| *p))
-                    .filter(dragged)
-                    .collect();
-            // (One that takes its other side along leaves the corner be.)
-            for &[at, a, b] in part.hinges.iter().filter(|h| !moved.contains(&h[0])) {
+            let points = part.start.points.iter().map(|(p, _)| *p);
+            let moved = self.joined(points.filter(dragged));
+            part.along = (moved.iter().copied())
+                .filter(|p| !dragged(p) && part.scope.contains(p))
+                .filter(|p| part.hinges.iter().any(|h| h.contains(p)))
+                .collect();
+            part.along.sort_unstable();
+            for &[at, a, b] in &part.hinges {
+                let on = [at, a, b].map(|p| moved.contains(&p));
+                // (One side taken with the other going round leaves the corner be; the whole of it
+                // taken, or none, changes nothing.)
+                let round = match on {
+                    [false, true, false] => {
+                        !self.keeps_direction(at, a) && self.goes_round(at, a, b, &moved)
+                    }
+                    [false, false, true] => {
+                        !self.keeps_direction(at, b) && self.goes_round(at, b, a, &moved)
+                    }
+                    _ => on.iter().all(|m| *m == on[0]),
+                };
+                if round {
+                    continue;
+                }
                 for (p, other) in [(a, b), (b, a)] {
-                    let alone = moved.contains(&p) && !moved.contains(&other);
                     // (One a distance sizes is as long as that says, and an arc's radius its arc's.)
                     let radius = self.doc.users_of(p).any(|u| {
                         let kind = self.doc.get(u).map(|e| e.kind);
                         matches!(kind, Some(EntityKind::Arc { center, .. }) if center == at)
                     });
-                    if alone
+                    let both = moved.contains(&at) && moved.contains(&p);
+                    if !both
                         && !radius
                         && !self.sized_apart(at, p)
-                        && (self.keeps_direction(at, p) || !self.goes_round(at, other, &moved))
                         && let (Ok(c), Ok(q)) = (self.doc.point(at), self.doc.point(p))
                     {
                         part.least
@@ -1345,14 +1366,13 @@ impl Editor {
                     .map(|&p| [at, p]),
             );
         }
-        let taken: std::collections::BTreeSet<EntityId> = moved.iter().copied().collect();
         let mut changed = !sides.is_empty();
         while changed {
             changed = false;
             for &[at, a, b] in &part.hinges {
                 let on = [a, b].map(|p| sides.contains(&[at, p]));
-                let other = if on[0] { b } else { a };
-                if on[0] != on[1] && self.goes_round(at, other, &taken) {
+                let (p, other) = if on[0] { (a, b) } else { (b, a) };
+                if on[0] != on[1] && self.goes_round(at, p, other, &moved) {
                     sides.insert([at, other]);
                     changed = true;
                 }
@@ -2624,20 +2644,27 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        // A corner that is going ahead of the side point dragged at it already (see below) starts
-        // from as far ahead: a long step would put the point past it, and the solve elsewhere.
-        let ahead: Vec<EntityId> = (frame.least.iter())
-            .filter(|&&([at, p, _], least)| {
-                let (Ok(c), Ok(p)) = (self.doc.point(at), self.doc.point(p)) else {
-                    return false;
+        // A corner that is going ahead of the side point dragged at it already (see below), or a
+        // side point ahead of its corner, starts from as far ahead: a long step would put the one
+        // past the other, and the solve elsewhere.
+        let goes =
+            |p: EntityId| frame.dragged_set.contains(&Param::X(p)) || frame.along.contains(&p);
+        let mut ahead: Vec<EntityId> = (frame.least.iter())
+            .filter_map(|&([at, p, _], least)| {
+                let (first, then) = match (goes(at), goes(p)) {
+                    (false, true) => (p, at),
+                    (true, false) => (at, p),
+                    _ => return None,
                 };
-                c.distance(p) < 1.5 * least && delta.dot(c - p) > 0.0
+                let way = self.doc.point(then).ok()? - self.doc.point(first).ok()?;
+                (way.length() < 1.5 * least && delta.dot(way) > 0.0).then_some(then)
             })
-            .map(|([at, ..], _)| *at)
             .collect();
+        ahead.sort_unstable();
+        ahead.dedup();
         self.doc
             .translate_within(ids.iter().copied(), delta, frame.scope);
-        for at in ahead {
+        for at in ahead.into_iter().chain(frame.along.iter().copied()) {
             if let Ok(c) = self.doc.point(at) {
                 let _ = self.doc.set_point(at, c + delta);
             }
@@ -2714,6 +2741,9 @@ impl Editor {
         // point. (It is just that long where this sets in: the two agree there.)
         if let Some(from) = from {
             let failed = self.unfinished(&report);
+            if failed {
+                self.restore_geometry(&from);
+            }
             let least: Vec<([EntityId; 2], f64, f64)> = (frame.least.iter())
                 .filter_map(|&([at, p, other], least)| {
                     let place = |p| self.doc.point(p).ok();
@@ -2721,13 +2751,13 @@ impl Editor {
                     // (Close to the other side's point there isn't room for it: half as far as
                     // that there always is, whatever the angle.)
                     let least = least.min(0.5 * q.distance(other));
-                    (failed || c.distance(q) < least).then_some(([at, p], least, 1.0))
+                    // (Where no way was found, one with the side as long as it is now is tried.)
+                    let long = c.distance(q);
+                    let keep = if failed { least.max(long) } else { least };
+                    (failed || long < least).then_some(([at, p], keep, 1.0))
                 })
                 .collect();
             if !least.is_empty() {
-                if failed {
-                    self.restore_geometry(&from);
-                }
                 options.spans.extend(least);
                 options.hold_spans = true;
                 frame.solves_left = frame.solves_left.saturating_sub(1);
@@ -2893,30 +2923,47 @@ impl Editor {
         on_line || self.doc.constraints_on(p).any(held)
     }
 
-    /// Whether the side point `p` of an angle about `at` can go round it by itself, `moved` being
-    /// dragged: nothing but angles there and how far it is from there is on it, and lines, to the
-    /// corner, to what is dragged, and one more.
+    /// Whether the side point `p` of an angle about `at` can go round it with the side of `from`,
+    /// `moved` being dragged: nothing but angles there and how far it is from there is on it, and
+    /// lines, to the corner, to what is dragged, and one more; it isn't held to a direction; and so
+    /// with every side that angles there tie to it.
     fn goes_round(
         &self,
         at: EntityId,
+        from: EntityId,
         p: EntityId,
-        moved: &std::collections::BTreeSet<EntityId>,
+        moved: &HashSet<EntityId>,
     ) -> bool {
-        let mut more = 0;
-        let lines = (self.doc.users_of(p)).all(|u| match self.doc.get(u).map(|e| e.kind) {
-            Some(EntityKind::Line { a, b }) => {
-                let far = if a == p { b } else { a };
-                more += usize::from(far != at && !moved.contains(&far));
-                more < 2
-            }
-            _ => false,
-        });
-        lines
-            && (self.doc.constraints_on(p)).all(|c| match self.doc.constraint(c) {
-                Some(Constraint::PointAngle { at: c, .. }) => *c == at,
-                Some(Constraint::Distance { a, b, .. }) => *a == at || *b == at,
+        let (mut seen, mut todo) = (HashSet::from([from, p]), vec![p]);
+        while let Some(p) = todo.pop() {
+            let mut more = 0;
+            let lines = (self.doc.users_of(p)).all(|u| match self.doc.get(u).map(|e| e.kind) {
+                Some(EntityKind::Line { a, b }) => {
+                    let far = if a == p { b } else { a };
+                    more += usize::from(far != at && !moved.contains(&far));
+                    more < 2
+                }
                 _ => false,
-            })
+            });
+            if !lines || self.keeps_direction(at, p) {
+                return false;
+            }
+            for id in self
+                .doc
+                .constraints_on(p)
+                .filter(|id| !self.doc.is_driven(*id))
+            {
+                match self.doc.constraint(id) {
+                    Some(Constraint::PointAngle { at: c, a, b, .. }) if *c == at => {
+                        let on = [*a, *b].into_iter();
+                        todo.extend(on.filter(|q| !moved.contains(q) && seen.insert(*q)));
+                    }
+                    Some(Constraint::Distance { a, b, .. }) if *a == at || *b == at => {}
+                    _ => return false,
+                }
+            }
+        }
+        true
     }
 
     /// After `ids` moved: swing the other side of each angle about a point round with the one
@@ -2929,7 +2976,7 @@ impl Editor {
         if hinges.is_empty() {
             return swung;
         }
-        let moved = self.doc.defining_points(ids.iter().copied());
+        let moved = self.joined(self.doc.defining_points(ids.iter().copied()));
         let mut corners: Vec<EntityId> = hinges.iter().map(|h| h[0]).collect();
         corners.sort_unstable();
         corners.dedup();
@@ -2959,7 +3006,7 @@ impl Editor {
                     })
                     .collect();
                 for (id, other, first) in angles {
-                    if !round.contains(&other) && self.goes_round(at, other, &moved) {
+                    if !round.contains(&other) && self.goes_round(at, p, other, &moved) {
                         self.turn_side(id, first, false);
                         round.push(other);
                         swung.push(other);

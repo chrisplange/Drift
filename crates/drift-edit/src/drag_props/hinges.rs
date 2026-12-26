@@ -97,6 +97,12 @@ enum On {
     Fixed,
     Third,
     Bar,
+    /// A second angle ties it to a third side, which is fixed.
+    Chain,
+    /// The line along it is parallel to a fixed one.
+    Pointed,
+    /// It is fixed, and what is dragged is a point made Coincident with the side's.
+    Merged,
 }
 
 /// A side taken where the other can't just go round with it (review of #932): whatever goes meets
@@ -120,8 +126,14 @@ fn held_side(
     let place = |ed: &Editor, p| ed.doc.point(p).unwrap();
     if lines {
         ed.doc.add_line(at, a).unwrap();
-        ed.doc.add_line(at, b).unwrap();
+        if !matches!(on, On::Pointed) {
+            ed.doc.add_line(at, b).unwrap();
+        }
     }
+    let grip = match on {
+        On::Merged => ed.doc.add_point(place(&ed, a)),
+        _ => a,
+    };
     let hold = |ed: &mut Editor, point| {
         let at = place(ed, point);
         ed.doc
@@ -130,6 +142,34 @@ fn held_side(
     };
     match on {
         On::Fixed => hold(&mut ed, b),
+        On::Merged => {
+            hold(&mut ed, b);
+            let merged = Constraint::Coincident { a: grip, b: a };
+            ed.doc.add_constraint(merged).unwrap();
+        }
+        On::Chain => {
+            let way = DVec2::from_angle((degrees + 70.0).to_radians());
+            let far = ed.doc.add_point(corner + way * 25.0);
+            hold(&mut ed, far);
+            let angle = Constraint::PointAngle {
+                at,
+                a: b,
+                b: far,
+                degrees: 70.0,
+            };
+            ed.doc.add_constraint(angle).unwrap();
+        }
+        On::Pointed => {
+            let way = ends[1] * 20.0;
+            let [p, q] = [DVec2::ZERO, way].map(|d| ed.doc.add_point(DVec2::new(300.0, 0.0) + d));
+            for p in [p, q] {
+                hold(&mut ed, p);
+            }
+            let far = ed.doc.add_line(p, q).unwrap();
+            let side = ed.doc.add_line(at, b).unwrap();
+            let same = Constraint::Parallel { a: side, b: far };
+            ed.doc.add_constraint(same).unwrap();
+        }
         On::Third => {
             ed.doc.add_line(a, b).unwrap();
         }
@@ -149,7 +189,7 @@ fn held_side(
     let angle = Constraint::PointAngle { at, a, b, degrees };
     ed.doc.add_constraint(angle).unwrap();
     prop_assert!(ed.commit("Hinge"));
-    let taken = if drag_corner { at } else { a };
+    let taken = if drag_corner { at } else { grip };
     let from = place(&ed, taken);
     let mut jump: f64 = 0.0;
     let target = corner + DVec2::from_angle(to.0.to_radians()) * to.1;
@@ -160,7 +200,11 @@ fn held_side(
         let by = next - place(&ed, taken);
         let was = [at, a, b].map(|p| place(&ed, p));
         refused += u32::from(!ed.drag(&[taken], by, &Param::point(taken)));
-        for (p, was) in [at, a, b].into_iter().zip(was).filter(|(p, _)| *p != taken) {
+        for (p, was) in [at, a, b]
+            .into_iter()
+            .zip(was)
+            .filter(|(p, _)| *p != taken && (*p != a || drag_corner))
+        {
             jump = jump.max(place(&ed, p).distance(was) / by.length().max(1e-9));
         }
         prop_assert!(
@@ -187,7 +231,14 @@ fn held_side(
 }
 
 fn on() -> impl Strategy<Value = On> {
-    prop_oneof![Just(On::Fixed), Just(On::Third), Just(On::Bar)]
+    prop_oneof![
+        Just(On::Fixed),
+        Just(On::Third),
+        Just(On::Bar),
+        Just(On::Chain),
+        Just(On::Pointed),
+        Just(On::Merged),
+    ]
 }
 
 property!(a_side_is_never_shut, a_side_is_never_shut_heavy,

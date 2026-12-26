@@ -112,8 +112,7 @@ impl DriftApp {
             // (Its layer is the row under the title.)
             _ => String::new(),
         };
-        app::panels::title(ui, Some(ToolKind::Wall), &name, &detail);
-        self.inspector_layer_row(ui);
+        self.inspector_head(ui, Some(ToolKind::Wall), &name, &detail);
         let doc = &self.drawing.editor.doc;
         if theme::fold_header(ui, "inspector_wall", "Wall", true) {
             // Thickness: a value or an expression of variables.

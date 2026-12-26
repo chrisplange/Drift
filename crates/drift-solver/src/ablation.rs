@@ -40,6 +40,9 @@ pub enum Switch {
     /// A drag solve that leaves a kept radius off that its free geometry could change is
     /// unfinished (`unkept`).
     UnkeptRadiusUnfinished,
+    /// A drag's part left with a kept radius off is solved again with its free radii as rows
+    /// (`run`).
+    HeldRadiiAsRows,
     /// The landing passes (`land`).
     LandingPasses,
     /// A row that holds with next to no gradient left is left out of the step
@@ -154,7 +157,7 @@ pub enum Switch {
 
 impl Switch {
     /// Every switch, in the ledger's order.
-    pub const ALL: [Switch; 64] = [
+    pub const ALL: [Switch; 65] = [
         Switch::KeepShapeWeight,
         Switch::KeepShapeTimes10,
         Switch::KeepShapeOver10,
@@ -167,6 +170,7 @@ impl Switch {
         Switch::PreferenceNearerStop,
         Switch::RadiiHoldStationary,
         Switch::UnkeptRadiusUnfinished,
+        Switch::HeldRadiiAsRows,
         Switch::LandingPasses,
         Switch::NegligibleRows,
         Switch::RowScaling,
@@ -236,6 +240,7 @@ impl Switch {
             Switch::PreferenceNearerStop => "preference-nearer-stop",
             Switch::RadiiHoldStationary => "radii-hold-stationary",
             Switch::UnkeptRadiusUnfinished => "unkept-radius-unfinished",
+            Switch::HeldRadiiAsRows => "held-radii-as-rows",
             Switch::LandingPasses => "landing-passes",
             Switch::NegligibleRows => "negligible-rows",
             Switch::RowScaling => "row-scaling",

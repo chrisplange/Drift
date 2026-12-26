@@ -6,7 +6,7 @@ use drift_core::{
     Bounds, DVec2, Document, Fill, FillKind, Hatch, Layer, LayerId, LayerLook, LineKind, LineType,
     QuarterTurn, Rgb, Sheet, SheetColours, SheetId, TitleBlock, View, ViewThing, Viewport,
 };
-use drift_draft::page::{Drawing, Pen, Prim, on_paper};
+use drift_draft::page::{Drawing, Pen, Prim};
 use drift_edit::editor::Editor;
 use drift_edit::fills::PatternLibrary;
 use drift_io::cad::acadrust::entities::{BoundaryEdge, Hatch as CadHatch, Viewport as Port};
@@ -130,7 +130,7 @@ impl Reader<'_> {
             .layers
             .get(layer)
             .unwrap_or_else(|| panic!("no layer {layer}"));
-        if port.is_some_and(|p| p.frozen_layers.contains(&of.handle)) {
+        if !of.is_plottable || port.is_some_and(|p| p.frozen_layers.contains(&of.handle)) {
             return;
         }
         let color = match (c.color, copy) {
@@ -269,10 +269,8 @@ impl Reader<'_> {
         };
         let rings: Vec<Vec<DVec2>> = h.paths.iter().map(ring).collect();
         if h.is_solid {
-            let opacity = match h.common.transparency {
-                Transparency::Explicit(t) => 1.0 - f64::from(t) / 255.0,
-                _ => 1.0,
-            };
+            // (What lies under one that let it through would show, and a plot would print it solid.)
+            assert!(!matches!(h.common.transparency, Transparency::Explicit(_)));
             let rings = rings
                 .into_iter()
                 .map(|r| r.into_iter().map(|p| map.at(p)).collect());
@@ -281,7 +279,7 @@ impl Reader<'_> {
                 triangles: Vec::new(),
                 mask: false,
             };
-            let pen = Pen::new(0.0).with_color(on_paper(color, opacity));
+            let pen = Pen::new(0.0).with_color(color);
             self.out.push("0", pen, fill);
             return;
         }
@@ -326,7 +324,7 @@ impl Reader<'_> {
 
     fn port(&mut self, p: &Port) {
         let k = p.height / p.view_height;
-        let turn = DVec2::from_angle(-p.twist_angle);
+        let turn = DVec2::from_angle(p.twist_angle);
         let map = Map {
             x: turn * k,
             y: turn.perp() * k,
@@ -742,6 +740,152 @@ fn the_sample_of_every_kind_of_thing_plots_as_it_prints() {
     let text = include_str!("../../../drift-io/tests/fixtures/v54.12.drift");
     let (doc, _) = drift_io::load(text).unwrap();
     compare("sample", doc);
+}
+
+/// A copy is one thing in the file, its fills over what its layer has before it.
+#[test]
+fn copies_plot_as_they_print() {
+    let (mut doc, id) = room();
+    let item = |shape| drift_core::BlockItem {
+        shape,
+        style: LineKind::Solid,
+        appearance: Default::default(),
+        under: false,
+        hidden: false,
+    };
+    let c = [v(0.0, 0.0), v(800.0, 0.0), v(800.0, 600.0), v(0.0, 600.0)];
+    let edges = (0..4).map(|k| {
+        item(drift_core::Shape::Line {
+            a: c[k],
+            b: c[(k + 1) % 4],
+        })
+    });
+    let edges: Vec<_> = edges.collect();
+    // A top of paper, a solid in no color of its own, and a tint.
+    let mut tint = Fill::new(Vec::new(), v(400.0, 300.0), FillKind::Solid);
+    tint.opacity = 0.4;
+    let mut solid = tint.clone();
+    solid.opacity = 1.0;
+    let paper = Fill::new(Vec::new(), v(400.0, 300.0), FillKind::Paper);
+    let walls = on_layer(&doc, "Walls");
+    // (One without a color.)
+    let plain = doc.add_layer(Layer::new("Plain"));
+    for (k, (fill, layer)) in [
+        (paper, plain),
+        (solid.clone(), plain),
+        (solid, walls),
+        (tint.clone(), plain),
+        (tint, walls),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let block = doc.add_block(drift_core::Block {
+            name: format!("Table {k}"),
+            items: edges.clone(),
+            fills: vec![fill],
+            ..Default::default()
+        });
+        let at = v(400.0 + 1000.0 * k as f64, 2900.0);
+        let copy = doc
+            .add_instance(drift_core::Instance::new(block, at))
+            .unwrap();
+        let mut copy_of = *doc.instance(copy).unwrap();
+        copy_of.layer = layer;
+        doc.set_instance(copy, copy_of).unwrap();
+    }
+    // A line over them, on the layer of some.
+    let (a, b) = (
+        doc.add_point(v(300.0, 3100.0)),
+        doc.add_point(v(5500.0, 3300.0)),
+    );
+    let line = doc.add_line(a, b).unwrap();
+    doc.set_entity_layer(line, plain).unwrap();
+    compare("copies", doc.clone());
+    // On a hairline layer that a view has look heavier, a copy has its own weight in the file.
+    let mut heavier = doc;
+    let mut l = heavier.layer(plain).unwrap().clone();
+    l.weight = drift_core::LineWeight(0);
+    heavier.set_layer(plain, l);
+    change(&mut heavier, 0, |v| {
+        let look = LayerLook {
+            weight: Some(drift_core::LineWeight(50)),
+            ..Default::default()
+        };
+        v.layer_looks.insert(plain, look);
+    });
+    let written = file(&mut Editor::new(heavier), &[id]);
+    assert!(written.layers.get("Plain (by view)").is_some());
+    let copies = (written.entities()).filter(|e| matches!(e, EntityType::Insert(_)));
+    let on: Vec<&str> = copies.map(|e| e.common().layer.as_str()).collect();
+    assert!(on.len() == 5 && !on.contains(&"Plain"), "{on:?}");
+}
+
+/// Paper over the end of a grid line that is cut at its bubble, and nowhere else.
+#[test]
+fn grid_lines_plot_as_they_print_shown_or_hidden() {
+    let (mut doc, id) = room();
+    let grid = doc.add_layer(Layer::new("Grid"));
+    let mut lines = Vec::new();
+    for x in [100.0, 2500.0, 4000.0] {
+        let (a, b) = (doc.add_point(v(x, -3000.0)), doc.add_point(v(x, 9000.0)));
+        let line = doc.add_line(a, b).unwrap();
+        doc.set_entity_layer(line, grid).unwrap();
+        doc.add_annotation(drift_core::Annotation::Grid {
+            line,
+            name: format!("{x}"),
+            heads: [true, true],
+            shift: [0.0; 2],
+        })
+        .unwrap();
+        lines.push(line);
+    }
+    compare("grid", doc.clone());
+    let patches = |doc: &Document| {
+        let written = file(&mut Editor::new(doc.clone()), &[id]);
+        written
+            .entities()
+            .filter(|e| matches!(e, EntityType::Wipeout(_)))
+            .count()
+    };
+    let shown = patches(&doc);
+    let mut one = doc.clone();
+    for k in [0, 1] {
+        change(&mut one, k, |v| {
+            _ = v.hidden_things.insert(ViewThing::Curve(lines[1]))
+        });
+    }
+    compare("grid_one_hidden", one);
+    for k in [0, 1] {
+        change(&mut doc, k, |v| _ = v.hidden_layers.insert(grid));
+    }
+    compare("grid_hidden", doc.clone());
+    assert!(patches(&doc) < shown, "none for lines that don't show");
+}
+
+/// What a round detail's paper has outside the circle is covered, whatever comes after it.
+#[test]
+fn a_round_detail_before_a_see_through_view_plots_as_it_prints() {
+    let (mut doc, id) = room();
+    let plan = doc.views().next().unwrap().0;
+    let crop = Bounds::from_center_half_size(v(4000.0, 1300.0), v(1000.0, 1000.0));
+    let mut round = View::new("A", crop, 20.0);
+    round.detail = Some(drift_core::Detail::new(plan, "A"));
+    // (Lines the detail draws itself, into its corners.)
+    round.hidden_layers.insert(on_layer(&doc, "Walls"));
+    let round = doc.add_view(round);
+    let clear = doc.views().nth(1).unwrap().0;
+    let mut s = doc.sheet(id).unwrap().clone();
+    s.viewports = vec![
+        Viewport::new(round, v(110.0, 200.0)),
+        Viewport {
+            clear: true,
+            ..Viewport::new(clear, v(300.0, 200.0))
+        },
+    ];
+    doc.set_sheet(id, s);
+    assert!(doc.placed_views(doc.sheet(id).unwrap())[0].is_round());
+    compare("round", doc);
 }
 
 #[test]

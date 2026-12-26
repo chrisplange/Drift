@@ -150,10 +150,22 @@ fn a_turned_view_comes_back_as_it_was() {
     let page = page();
     for turn in QuarterTurn::ALL {
         let views = vec![LayoutView { turn, ..view() }];
-        for (back, _) in both(&model(), &[one("Turned", &page, views)], DxfUnits::MM) {
+        for (back, file) in both(&model(), &[one("Turned", &page, views)], DxfUnits::MM) {
             let w = &back.layouts[0].views[0];
             assert!(near(w.center, v(5000.0, 2500.0)), "{turn:?}: {w:?}");
             assert_eq!(w.turn, turn);
+            // As CAD has it: what is seen is turned counterclockwise by the twist, and the middle
+            // is where the model's comes to then.
+            let port = ports(&file, tabs(&file)[0])[0];
+            assert!((port.twist_angle.to_degrees() - turn.degrees()).abs() < 1e-6);
+            let middle = DVec2::new(port.view_center.x, port.view_center.y);
+            let want = match turn {
+                QuarterTurn::None => v(5000.0, 2500.0),
+                QuarterTurn::Left => v(-2500.0, 5000.0),
+                QuarterTurn::Half => v(-5000.0, -2500.0),
+                QuarterTurn::Right => v(2500.0, -5000.0),
+            };
+            assert!(near(middle, want), "{turn:?}: {middle}");
             let mut doc = Document::new();
             add_to_document(&mut doc, &back);
             let (_, sheet) = doc.sheets().next().unwrap();
@@ -347,6 +359,11 @@ fn dashes_are_as_long_on_every_layout_and_a_model_alone_is_as_it_was() {
         assert_eq!(doc.drawing_variable("CANNOSCALE"), Some("1:50"));
         let has = |o: &ObjectType| matches!(o, ObjectType::Scale(s) if s.name == "1:50" && s.drawing_units == 50.0);
         assert!(doc.objects.values().any(has));
+        let one = |o: &&ObjectType| matches!(o, ObjectType::Scale(s) if s.name == "1:50");
+        assert_eq!(doc.objects.values().filter(one).count(), 1, "each once");
+        assert!(
+            (doc.objects.values()).any(|o| matches!(o, ObjectType::Scale(s) if s.name == "1:1"))
+        );
     }
     let none = write_layouts(&model(), &[], DxfUnits::MM, false).unwrap();
     assert!(none == write_dxf(&model(), DxfUnits::MM).unwrap());

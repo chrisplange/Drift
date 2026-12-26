@@ -16,6 +16,15 @@ use drift_draft::page::{Drawing, LayerInfo};
 use super::{CadWriter, Look, cad_layer, cad_name, numbered, v2, v3, weight};
 use crate::dxf::DxfUnits;
 
+/// The scales a drawing has to choose from, besides its own: 1 to these.
+const USUAL: [f64; 11] = [
+    1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 500.0, 1000.0,
+];
+
+fn scale_name(n: f64) -> String {
+    format!("1:{}", (n * 1e6).round() / 1e6)
+}
+
 /// The layer viewports are on, which doesn't print.
 const VIEWPORTS: &str = "VIEWPORTS";
 
@@ -160,7 +169,8 @@ impl CadWriter {
             return Ok(());
         }
         let unit = paper_unit(units);
-        self.line_type_scales(units, unit);
+        let scales = layouts.iter().flat_map(|l| &l.views).map(|v| v.scale);
+        self.line_type_scales(units, unit, scales);
         // Every layer before any viewport, each with a handle, which freezing one goes by.
         for l in layouts {
             self.add_layers(l.page);
@@ -198,30 +208,32 @@ impl CadWriter {
     }
 
     /// Dashes as long on every layout as on paper, and on the Model tab as they were.
-    fn line_type_scales(&mut self, units: DxfUnits, unit: f64) {
+    fn line_type_scales(&mut self, units: DxfUnits, unit: f64, scales: impl Iterator<Item = f64>) {
         let n = self.doc.header.linetype_scale * units.mm_per_unit;
         self.doc.header.linetype_scale = 1.0 / unit;
         self.doc.header.paper_space_linetype_scaling = true;
-        let name = format!("1:{}", (n * 1e6).round() / 1e6);
+        // The list a program offers is the drawing's: the usual ones, and those in use.
+        let mut all: Vec<f64> = USUAL.to_vec();
+        for more in std::iter::once(n).chain(scales) {
+            let there = all.iter().any(|a| drift_core::sheets::same_scale(*a, more));
+            if !there && more.is_finite() && more > 0.0 {
+                all.push(more);
+            }
+        }
+        all.sort_by(f64::total_cmp);
         let list = self.doc.ensure_subdictionary("ACAD_SCALELIST");
-        let held = match self.doc.objects.get(&list) {
-            Some(ObjectType::Dictionary(d)) => d.entries.clone(),
-            _ => Vec::new(),
-        };
-        let there = held.iter().any(|(_, h)| {
-            matches!(self.doc.objects.get(h), Some(ObjectType::Scale(s)) if s.name == name)
-        });
-        if !there {
+        for (k, n) in all.into_iter().enumerate() {
             let handle = self.doc.allocate_handle();
-            let mut scale = Scale::new(&name, 1.0, n * unit / units.mm_per_unit);
+            let mut scale = Scale::new(&scale_name(n), 1.0, n * unit / units.mm_per_unit);
             (scale.handle, scale.owner_handle) = (handle, list);
+            scale.is_unit_scale = n == 1.0;
             self.doc.objects.insert(handle, ObjectType::Scale(scale));
             if let Some(ObjectType::Dictionary(d)) = self.doc.objects.get_mut(&list) {
-                d.add_entry(format!("DRIFT{}", held.len()), handle);
+                d.add_entry(format!("A{k}"), handle);
             }
         }
         self.doc.set_drawing_variable("MSLTSCALE", "1");
-        self.doc.set_drawing_variable("CANNOSCALE", &name);
+        self.doc.set_drawing_variable("CANNOSCALE", &scale_name(n));
     }
 
     /// A name for a layer of the writer's own that no layer of the drawing has, whatever its case.
@@ -322,7 +334,8 @@ impl CadWriter {
         v.center = v3(center);
         (v.width, v.height, v.view_height) = (size.x, size.y, height);
         v.view_center = v3(view.turn.apply(view.center) / mm);
-        v.twist_angle = -view.turn.radians();
+        // (A program turns what is seen counterclockwise by its twist, and tells its middle after.)
+        v.twist_angle = view.turn.radians();
         v.status = ViewportStatusFlags {
             locked: true,
             ..ViewportStatusFlags::default_on()

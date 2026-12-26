@@ -2653,12 +2653,13 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
                 continue;
             }
             let size = DVec2::new(w, h) * unit;
-            // Its middle is told from its target, as it is seen: turned by its twist.
+            // Its middle is told from its target, as it is seen: turned counterclockwise by its
+            // twist.
             let twist = raw.f(51).unwrap_or(0.0);
             let seen = raw.p(12).unwrap_or(DVec2::ZERO);
             let target = raw.p(17).unwrap_or(DVec2::ZERO);
-            let center = target + DVec2::from_angle(twist.to_radians()).rotate(seen);
-            let turn = (-twist).rem_euclid(360.0);
+            let center = target + DVec2::from_angle(-twist.to_radians()).rotate(seen);
+            let turn = twist.rem_euclid(360.0);
             let turn = drift_core::QuarterTurn::from_degrees(turn.round() % 360.0)
                 .filter(|t| (t.degrees() - turn).abs() < 1e-6);
             views.push(DxfViewport {

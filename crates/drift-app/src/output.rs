@@ -1090,6 +1090,13 @@ fn cad_fill(
     d: &mut Drawing,
 ) {
     let mut area = |pen: Pen, pattern, opacity| {
+        // (A viewport shows what is under a fill that lets it through, and plots it as strong as
+        // it is: with sheets, it is the tint they print.)
+        #[cfg(feature = "dwg")]
+        let (pen, opacity) = match s.apart {
+            Some(_) if opacity < 1.0 => (pen.with_color(on_paper(pen.color, opacity)), 1.0),
+            _ => (pen, opacity),
+        };
         let prim = Prim::Hatch(Box::new(HatchPrim {
             region: region.clone(),
             pattern,
@@ -1915,14 +1922,14 @@ pub(crate) fn uncropped_sheet(
 }
 
 /// A sheet with whatever `draw` draws of each view: through the space, the view's place among
-/// them, onto the page so far (what is under it, and the view's own paper).
+/// them and whether its own paper is under it already, onto the page so far.
 fn sheet_with(
     ed: &mut Editor,
     (patterns, painter): (&PatternLibrary, &egui::Painter),
     sheet: &Sheet,
     views: &[PlacedView],
     number: (usize, usize),
-    draw: &mut dyn FnMut(&mut Editor, &Space, usize, &mut Drawing),
+    draw: &mut dyn FnMut(&mut Editor, &Space, (usize, bool), &mut Drawing),
 ) -> Drawing {
     let mut d = Drawing::new(sheet.size());
     d.sheet = Some(drift_draft::page::PageName {
@@ -1941,7 +1948,9 @@ fn sheet_with(
     for (i, v) in views.iter().enumerate() {
         let frame = v.frame.bounds();
         let first = d.items.len();
-        if !(drift_draft::sheet::fills_drawing_area(sheet, frame) || v.clear && !v.is_round()) {
+        let papered =
+            !(drift_draft::sheet::fills_drawing_area(sheet, frame) || v.clear && !v.is_round());
+        if papered {
             // A framed view is a piece of paper of its own: it covers what is under it (unless
             // it is see-through).
             let c = [
@@ -1996,7 +2005,7 @@ fn sheet_with(
             grids: Some(&cut),
             ..space
         };
-        draw(ed, &space, i, &mut d);
+        draw(ed, &space, (i, papered), &mut d);
         if v.is_round() {
             d.push(
                 drift_draft::sheet::FRAME_LAYER,

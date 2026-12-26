@@ -1001,6 +1001,9 @@ sheet's paper size and with its title block. The ticks are kept with the drawing
   view, a hatch sized on paper in a view at another scale, or a solid fill on a black and white
   sheet. In the model, such things and what overlaps them are on a layer beside their own, called
   **Walls (by view)** for the layer Walls.
+- **A fill that isn't fully opaque** goes out as the pale, solid color it prints in, in the model too,
+  since most programs plot transparent fills at full strength. Without the sheets it keeps its
+  transparency.
 - **In an imperial drawing** the layouts are in inches, so 1/4" = 1'-0" reads as that.
 - **Dashes** are as long on every layout as on paper. A program that doesn't know AutoCAD's
   MSLTSCALE shows them very small in the model, as solid lines.

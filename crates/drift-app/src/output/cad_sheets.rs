@@ -207,6 +207,27 @@ fn drawing_order(ed: &mut Editor) -> Vec<Drawn> {
     all
 }
 
+/// Copies that hide, in the file, what prints over them: a copy is one thing there, drawn at the
+/// top of its layer, fills and all.
+fn buries(order: &[Drawn]) -> BTreeSet<InstanceId> {
+    let mut last = BTreeMap::new();
+    for (k, d) in order.iter().enumerate() {
+        if let Thing::Copy(id) = d.thing {
+            last.insert(id, k);
+        }
+    }
+    let over = |(k, d): (usize, &Drawn)| {
+        let Thing::Copy(id) = d.thing else {
+            return None;
+        };
+        let to = *last.get(&id).filter(|_| d.covers)?;
+        let mut between = order.get(k + 1..to)?.iter();
+        let hides = |o: &Drawn| o.thing != d.thing && o.bounds.intersects(&d.bounds);
+        between.any(hides).then_some(id)
+    };
+    order.iter().enumerate().filter_map(over).collect()
+}
+
 /// Add to `apart` what must go with it onto the paper, which is all over the viewport: what is
 /// drawn over any of it, and hides it or would be hidden.
 fn close(order: &[Drawn], apart: &mut BTreeSet<Thing>) {
@@ -325,7 +346,16 @@ impl<'a> Prints<'a> {
         match &f.kind {
             FillKind::Paper => true,
             FillKind::Solid => {
-                let pen = |c: Option<Rgb>| Pen::new(0.0).with_color(c.unwrap_or(DEFAULT_FILL));
+                // (The tint it prints, as it is written.)
+                let tint = |c| {
+                    if f.opacity < 1.0 {
+                        on_paper(c, f.opacity)
+                    } else {
+                        c
+                    }
+                };
+                let pen =
+                    |c: Option<Rgb>| Pen::new(0.0).with_color(tint(c.unwrap_or(DEFAULT_FILL)));
                 self.shows(on, pen(file), pen(want), Of::Area)
             }
             FillKind::Hatch(h) => {
@@ -357,6 +387,9 @@ impl<'a> Prints<'a> {
                 || as_layer
                 || own(pen_for(i.style, i.appearance, layer).color, false)
         });
+        // (A copy on a hairline layer has a weight of its own in the file.)
+        let pen = |l: &Layer| pen_for(LineKind::Solid, drift_core::Appearance::default(), l);
+        let lines = lines && self.shows((id, layer), pen(layer), pen(look), Of::Line);
         let mut fills = fills.iter().filter(|f| !f.hidden);
         lines
             && fills.all(|f| {
@@ -371,7 +404,9 @@ impl<'a> Prints<'a> {
                     }
                 };
                 match f.color {
-                    Some(c) => own(c, solid),
+                    Some(c) => own(if solid { on_paper(c, f.opacity) } else { c }, solid),
+                    // (By block it is as strong as its lines are.)
+                    None if solid && f.opacity < 1.0 => false,
                     // By block, where the layer's fills are as its lines; else as they are.
                     None if layer.fill_color.is_none() => {
                         let c = look.fill_colour();
@@ -399,7 +434,7 @@ enum Of {
 /// What of the model a viewport can't show as `v` prints it.
 fn differs(
     ed: &Editor,
-    order: &[Drawn],
+    (order, buries): (&[Drawn], &BTreeSet<InstanceId>),
     v: &PlacedView,
     sheet: SheetColours,
     n: f64,
@@ -478,7 +513,8 @@ fn differs(
                     || looks.copies.contains_key(&id)
                     || seen && v.construction && items.iter().any(built)
                     || seen && fills.any(|f| !v.fills || on_paper(f))
-                    || !plain && !prints.shows_copy(c)
+                    || seen && buries.contains(&id)
+                    || !prints.shows_copy(c)
             }
         }
     };
@@ -507,9 +543,20 @@ fn less_text_backgrounds(items: &mut Vec<Item>, from: usize) {
 }
 
 /// Paper over what of a grid line is past the bubble it ends at in the view, which comes in to its
-/// crop: the viewport shows the whole line.
-fn grid_ends(ed: &Editor, s: &Space, d: &mut Drawing) {
-    for (id, cut) in s.grids.into_iter().flatten() {
+/// crop: the viewport shows the whole line (but for one it doesn't show, or that is `apart`).
+fn grid_ends(ed: &Editor, s: &Space, apart: Option<&Scope>, d: &mut Drawing) {
+    let shown = |id: &EntityId| {
+        let Some(e) = ed.doc.get(*id) else {
+            return false;
+        };
+        let layer = ed.doc.layer_of(*id);
+        s.draws(e.layer, layer)
+            && !s.out.hides(*id)
+            && e.style != LineKind::Construction
+            && super::stroked(e.appearance, layer)
+            && apart.is_none_or(|a| !a.entities.contains(id))
+    };
+    for (id, cut) in s.grids.into_iter().flatten().filter(|(id, _)| shown(id)) {
         let (Some(drift_core::Shape::Line { a, b }), drift_core::Shape::Line { a: c, b: e }) =
             (ed.doc.shape(*id), *cut)
         else {
@@ -550,6 +597,7 @@ pub(super) fn write(
         .collect();
     let n = ed.doc.draft_style().scale;
     let order = drawing_order(ed);
+    let buries = buries(&order);
 
     // What each view shows its own way; and all of it, which every such view draws itself.
     let mut things = BTreeSet::new();
@@ -557,7 +605,7 @@ pub(super) fn write(
         .iter()
         .map(|(_, sheet, views)| {
             let of = |v: &PlacedView| {
-                let its = differs(ed, &order, v, sheet.colours, n);
+                let its = differs(ed, (&order, &buries), v, sheet.colours, n);
                 let any = !its.is_empty();
                 things.extend(its);
                 any
@@ -580,14 +628,13 @@ pub(super) fn write(
             sheet,
             views,
             (*k, count),
-            &mut |ed, s, i, d| {
+            &mut |ed, s, (i, papered), d| {
                 // (The paper under it is nothing to see, but over a view before it.)
                 let frame = views[i].frame.bounds();
                 let over = views[..i]
                     .iter()
                     .any(|v| v.frame.bounds().intersects(&frame));
-                let is_paper = |i: &Item| matches!(i.prim, Prim::Fill { mask: true, .. });
-                if !over && d.items.len() > done && d.items.last().is_some_and(is_paper) {
+                if papered && !over {
                     d.items.pop();
                 }
                 under.push(d.items.len());
@@ -600,7 +647,7 @@ pub(super) fn write(
                     };
                     linework(ed, patterns, &s, &mut paper);
                 }
-                grid_ends(ed, s, &mut paper);
+                grid_ends(ed, s, own[i].then_some(&apart.scope), &mut paper);
                 centre_lines(ed, s, &mut paper);
                 annotations(ed, painter, s, &mut paper);
                 less_text_backgrounds(&mut paper.items, 0);

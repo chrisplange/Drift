@@ -307,6 +307,9 @@ impl DriftApp {
             .iter()
             .map(|(k, v)| format!("{k}={}", u8::from(*v)))
             .collect();
+        if let Some(key) = self.model_unit.and_then(app::model_ui::unit_key) {
+            prefs.push(format!("modelunit={key}"));
+        }
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
@@ -476,6 +479,7 @@ impl DriftApp {
                 }
                 "ai" => self.ai_link = on,
                 "models" => self.model_views = on,
+                "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]
                 "upchk" => self.updates.auto_check = on,

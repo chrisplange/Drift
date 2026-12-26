@@ -24,6 +24,8 @@ pub(crate) struct PendingModel {
     pub name: String,
     mesh: Mesh,
     pub options: Options,
+    /// Whether Blender wrote the file.
+    blender: bool,
     pub new_drawing: bool,
     /// Put the views on a new sheet, at one scale.
     pub sheet: bool,
@@ -176,11 +178,46 @@ const MANY_CURVES: usize = 20_000;
 /// Over this many, the preview shows the lines without making the page.
 const TOO_MANY_TO_PREVIEW: usize = 5_000;
 
+/// A unit's name in the preferences.
+pub(crate) fn unit_key(unit_mm: f64) -> Option<&'static str> {
+    UNITS.iter().find(|(.., mm)| *mm == unit_mm).map(|u| u.0)
+}
+
+/// The unit [`unit_key`] named.
+pub(crate) fn unit_of_key(key: &str) -> Option<f64> {
+    UNITS.iter().find(|(name, ..)| *name == key).map(|u| u.2)
+}
+
+/// Whether a file is an OBJ that Blender wrote, which says so at its top. Blender's unit is the
+/// meter unless the modeller took its numbers for something else.
+fn from_blender(name: &str, bytes: &[u8]) -> bool {
+    name.to_ascii_lowercase().ends_with(".obj") && bytes.starts_with(b"# Blender")
+}
+
+/// The unit the dialog starts with, for a model `longest` units of its file across: the one
+/// `last` used if that gives a likely size, else meters for one from Blender that isn't too
+/// big for that, else millimeters.
+fn starting_unit(longest: f64, blender: bool, last: Option<f64>) -> f64 {
+    // (Under 100 mm, a file from Blender is more likely still in meters.)
+    let least = if blender { 100.0 } else { 3.0 };
+    match last {
+        Some(unit) if (least..=100.0 * METRE).contains(&(longest * unit)) => unit,
+        _ if blender && longest <= 100.0 => METRE,
+        _ => 1.0,
+    }
+}
+
 /// The units a model is more likely in than the one chosen, the likeliest first, by its longest
 /// side as that has it: a part under 3 mm is likely in meters (as Blender writes them) or
 /// inches, and one over 100 m in millimeters. In an `imperial` drawing inches are likelier, and
-/// asked after for parts of up to a foot of them. Empty when the size is a likely one.
-fn likelier_units(longest_mm: f64, unit_mm: f64, imperial: bool) -> Vec<(&'static str, f64)> {
+/// asked after for parts of up to a foot of them. One from Blender that is over 10 m in meters
+/// may be a part drawn in millimeters. Empty when the size is a likely one.
+fn likelier_units(
+    longest_mm: f64,
+    unit_mm: f64,
+    imperial: bool,
+    blender: bool,
+) -> Vec<(&'static str, f64)> {
     let in_file = longest_mm / unit_mm;
     let small = if imperial { 12.0 } else { 3.0 };
     let to: &[f64] = if unit_mm < INCH && longest_mm > 0.0 && longest_mm < small {
@@ -189,7 +226,9 @@ fn likelier_units(longest_mm: f64, unit_mm: f64, imperial: bool) -> Vec<(&'stati
         } else {
             &[METRE, INCH]
         }
-    } else if unit_mm > 1.0 && longest_mm > 100.0 * METRE {
+    } else if (unit_mm > 1.0 && longest_mm > 100.0 * METRE)
+        || (blender && unit_mm == METRE && longest_mm > 10.0 * METRE)
+    {
         &[1.0]
     } else {
         &[]
@@ -359,10 +398,14 @@ impl DriftApp {
             Ok((mesh, faces, solid)) => {
                 let mut options = Options::new(name);
                 options.angle = self.new_drawing.projection;
+                let blender = from_blender(name, bytes);
+                let (lo, hi) = mesh.bounds();
+                options.unit_mm = starting_unit((hi - lo).max_element(), blender, self.model_unit);
                 self.pending_model = Some(PendingModel {
                     name: name.to_owned(),
                     mesh,
                     options,
+                    blender,
                     new_drawing: as_ == Some(ImportAs::NewDrawing),
                     sheet: true,
                     drawn: None,
@@ -630,6 +673,7 @@ impl DriftApp {
         self.drawing.editor.doc.begin();
         let sheet = pending.sheet.then(|| self.push_sheet());
         let added = place(&mut self.drawing.editor.doc, &set, sheet, at, bare);
+        self.model_unit = Some(pending.options.unit_mm);
         if !self.drawing.editor.commit_import("Import 3D model views") {
             // (Taken back, with a notice of its own.)
             return;
@@ -674,7 +718,7 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
     let amber = theme::amber(ui.visuals().dark_mode);
     let imperial = !units.length.is_metric();
     let longest = size.max_element();
-    let likelier = likelier_units(longest, pending.options.unit_mm, imperial);
+    let likelier = likelier_units(longest, pending.options.unit_mm, imperial, pending.blender);
     if likelier.is_empty() {
         let [w, d, h] = size.to_array().map(|v| units.format_length(v));
         let unit = if imperial {
@@ -1188,7 +1232,7 @@ mod tests {
     #[test]
     fn an_unlikely_size_asks_after_the_likelier_units() {
         let to = |longest: f64, unit: f64, imperial: bool| -> Vec<&str> {
-            likelier_units(longest, unit, imperial)
+            likelier_units(longest, unit, imperial, false)
                 .iter()
                 .map(|(name, _)| *name)
                 .collect()
@@ -1215,6 +1259,40 @@ mod tests {
         ] {
             assert!(to(longest, unit, false).is_empty(), "{longest} {unit}");
         }
+    }
+
+    #[test]
+    fn a_model_from_blender_starts_in_meters_unless_it_is_too_big() {
+        // (The longest side in the file's units, from Blender or not, the unit last used.)
+        for (longest, blender, last, unit) in [
+            // A house, and a chair.
+            (8.6, true, None, METRE),
+            (0.5, true, None, METRE),
+            // A part drawn with millimeter numbers.
+            (120.0, true, None, 1.0),
+            // A file that doesn't say where it is from.
+            (8.6, false, None, 1.0),
+            // The unit last used, where the size it gives is a likely one.
+            (8.6, false, Some(METRE), METRE),
+            (8.6, true, Some(1.0), METRE),
+            (120.0, true, Some(1.0), 1.0),
+            (120.0, true, Some(METRE), 1.0),
+            (30.0, true, Some(INCH), INCH),
+        ] {
+            assert_eq!(
+                starting_unit(longest, blender, last),
+                unit,
+                "{longest} {blender} {last:?}"
+            );
+        }
+        assert!(from_blender("house.OBJ", b"# Blender 5.3.1\n"));
+        assert!(!from_blender("house.obj", b"v 0 0 0\n"));
+        assert!(!from_blender("house.stl", b"# Blender"));
+        // A small part drawn with millimeter numbers reads as large in meters: asked.
+        let asked = likelier_units(20_000.0, METRE, false, true);
+        assert_eq!(asked.first().map(|u| u.0), Some("millimeters"));
+        assert!(likelier_units(8_600.0, METRE, false, true).is_empty());
+        assert!(likelier_units(20_000.0, METRE, false, false).is_empty());
     }
 
     #[test]

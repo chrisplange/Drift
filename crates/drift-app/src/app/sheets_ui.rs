@@ -2327,6 +2327,21 @@ impl DriftApp {
 
     pub(crate) fn sheets_panel(&mut self, ui: &mut egui::Ui) {
         self.view_drag_label(ui.ctx());
+        // New sheet and Add view stay put over the lists, however long those are.
+        ui.horizontal(|ui| {
+            ui.set_min_height(theme::ROW_HEIGHT + 4.0);
+            if ui.button("New sheet").clicked() {
+                self.new_sheet();
+            }
+            if let Some(id) = self.current_sheet()
+                && ui
+                    .button("Add view")
+                    .on_hover_text("Drag out a view in the model, for this sheet")
+                    .clicked()
+            {
+                self.start_add_view(id);
+            }
+        });
         let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         let output = theme::pane_scroll(ui, area, |ui| self.sheets_contents(ui));
         self.panel_scrolled(ui, crate::dock::Panel::Sheets, &output);
@@ -2349,7 +2364,6 @@ impl DriftApp {
                 )
             })
             .collect();
-        let current = self.current_sheet();
         // (Inside a view, its sheet is the one shown.)
         let shown_tab = self.shown_tab();
         // Rows drag to reorder (a bar shows where one would go); right-click for more.
@@ -2540,12 +2554,8 @@ impl DriftApp {
             self.placed_view_rows(ui, *id, shown, &placed, &mut acts);
         }
         self.apply_sheet_list(ui, acts);
-        ui.add_space(4.0);
-        if ui.button("New sheet").clicked() {
-            self.new_sheet();
-        }
         // (Export and Print are in the File menu, as in other drawing apps.)
-        self.model_views_section(ui, current);
+        self.model_views_section(ui);
     }
 
     /// The rows of the views on sheet `id`, nested under its row (`shown`: it is the sheet on
@@ -5153,7 +5163,7 @@ impl DriftApp {
     /// narrowed by the filter. Click picks one (its crop shows its grips on the canvas),
     /// Shift/Ctrl-click picks several, double-click zooms to one, and dragging the picked
     /// ones onto a sheet (its row or the paper) places them there.
-    fn model_views_section(&mut self, ui: &mut egui::Ui, current: Option<SheetId>) {
+    fn model_views_section(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Views");
         let doc = &self.drawing.editor.doc;
         let total = doc.views().count();
@@ -5292,12 +5302,6 @@ impl DriftApp {
             }
             Some((id, false, a)) => self.run_view_action(id, None, a),
             None => {}
-        }
-        if let Some(id) = current {
-            ui.add_space(4.0);
-            if ui.button("Add view").clicked() {
-                self.start_add_view(id);
-            }
         }
         // (Several picked: they are placed together; each one's settings are its own.)
         if several {

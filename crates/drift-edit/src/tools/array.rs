@@ -84,12 +84,12 @@ impl ArrayTool {
             });
             let own = own.map(|d| d.to_angle().to_degrees());
             let to = Self::target(p, self.from, own, on.set == CanvasSet::Center);
-            on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
             self.to = Some(to);
             // (Ctrl only places it there. A length typed is that long, wherever the pointer is.)
             let ties = p.relations && !p.command && self.typed.is_none();
             let at = p.snapped_point().filter(|_| ties);
             self.tie = ed.array_tie(on.set, at);
+            on.array = ed.array_set_to(&on.array, on.set, to, self.typed, self.tie);
             self.readout = readout(ed, &on, p);
             if self.tie.is_some() {
                 self.readout.push_str(" · tied to the point");
@@ -115,10 +115,7 @@ impl ArrayTool {
         };
         self.as_it_is(&mut on, ed);
         if let Some(to) = self.to {
-            on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
-            if let Some(p) = self.tie {
-                ed.tie_array(&mut on.array, on.set, p);
-            }
+            on.array = ed.array_set_to(&on.array, on.set, to, self.typed, self.tie);
         }
         if let Err(e) = ed.array_steps(&on.array) {
             ed.out.notice = Some(format!("Array: {e}"));

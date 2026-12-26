@@ -15,6 +15,8 @@ struct Row<'a> {
     /// What it is sized by, and whether that is its whole length.
     amount: &'a Amount,
     whole: bool,
+    /// Its spacing is below 0: the row goes backwards. (A clear gap below 0 is an overlap.)
+    backwards: bool,
     /// The way it goes, and from where to where the dimension is, through the base point.
     along: DVec2,
     from: DVec2,
@@ -65,6 +67,7 @@ fn row<'a>(doc: &Document, a: &'a Array, second: bool) -> Option<Row<'a>> {
     Some(Row {
         amount,
         whole,
+        backwards: !whole && !clear && amount.value < 0.0,
         along,
         from,
         to,
@@ -100,7 +103,11 @@ pub fn row_dimension(doc: &Document, d: &PropertyDim) -> Option<Gap> {
     Some(Gap {
         from: r.from + side,
         to: r.to + side,
-        value: r.amount.value.abs(),
+        value: if r.backwards {
+            -r.amount.value
+        } else {
+            r.amount.value
+        },
         label: r.from + (r.to - r.from) * d.along + left * d.out,
     })
 }
@@ -181,7 +188,13 @@ impl Editor {
     /// expression, or the value.
     pub fn array_row_amount(&self, array: ArrayId, across: bool) -> Option<Amount> {
         let a = self.doc.array(array)?;
-        Some(row(&self.doc, a, across)?.amount.clone())
+        let r = row(&self.doc, a, across)?;
+        let mut amount = r.amount.clone();
+        // (Backwards, it reads as long as it is.)
+        if r.backwards && amount.expr.is_none() {
+            amount.value = -amount.value;
+        }
+        Some(amount)
     }
 
     /// Whether an array's row is sized by its whole length, not a spacing.
@@ -196,7 +209,15 @@ impl Editor {
         across: bool,
         text: &str,
     ) -> Result<(), EditError> {
-        let to = self.array_amount(text, Kind::Length)?;
+        let mut to = self.array_amount(text, Kind::Length)?;
+        // (A plain spacing backwards is shown as it is long, and stays backwards.)
+        let backwards = (self.doc.array(array))
+            .and_then(|a| row(&self.doc, a, across))
+            .is_some_and(|r| r.backwards && r.amount.expr.is_none());
+        if backwards {
+            to.value = -to.value;
+            to.expr = to.expr.map(|e| format!("-({e})"));
+        }
         self.edit_array(array, "Array", |a| {
             let ArrayLayout::Linear {
                 sizing, across: x, ..

@@ -1385,11 +1385,12 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             }
             layout
         } else if let Some(gap) = drift_edit::array_dims::row_dimension(doc, q) {
-            let source = (q.target.array())
-                .and_then(|a| doc.array(a))
-                .map(|a| a.source.clone())
-                .unwrap_or_default();
-            if s.leaves_out(doc, &source) {
+            // (Left out with its source, block copies and all.)
+            let hidden = (q.target.array().and_then(|a| doc.array(a))).is_some_and(|a| {
+                (a.source.is_empty() || s.leaves_out(doc, &a.source))
+                    && a.blocks.iter().all(|i| s.out.copy(*i))
+            });
+            if hidden {
                 continue;
             }
             let layout = annotations::layout_gap(painter, doc, &gap, &space);
@@ -3157,6 +3158,61 @@ mod tests {
         let (with, one) = out(&mut ed);
         assert!(with > without + 3, "{without} {with}");
         assert_eq!((none, one), (0, 1));
+    }
+
+    /// A view that hides an array, of curves or of block copies, leaves out its dimension.
+    #[test]
+    fn an_arrays_dimension_is_hidden_with_it() {
+        use drift_core::ViewThing;
+        for blocks in [false, true] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let [a, b, c, d] =
+                [0.0, 20.0, -20.0, -30.0].map(|y| ed.doc.add_point(DVec2::new(0.0, y)));
+            let line = ed.doc.add_line(a, b).unwrap();
+            ed.doc.add_line(c, d).unwrap();
+            ed.commit("Lines");
+            let layout = drift_core::ArrayLayout::Linear {
+                direction: 0.0.into(),
+                sizing: drift_core::Sizing::Spacing {
+                    count: 3.0.into(),
+                    spacing: 37.0.into(),
+                },
+                clear: false,
+                across: None,
+            };
+            let draft = if blocks {
+                ed.selection = [line].into();
+                let copy = ed.make_block("D").unwrap();
+                ed.array_draft(&[], &[copy], layout, Default::default())
+            } else {
+                ed.array_draft(&[line], &[], layout, Default::default())
+            };
+            let id = ed.make_array(draft).unwrap();
+            assert!(ed.show_array_dimension(id, false, true));
+            let a = ed.doc.array(id).unwrap();
+            let curves = a.source.iter().chain(a.made.curves.values());
+            let copies = a.blocks.iter().chain(a.made.blocks.values());
+            let things: Vec<ViewThing> = curves
+                .map(|e| ViewThing::Curve(*e))
+                .chain(copies.map(|i| ViewThing::Copy(*i)))
+                .collect();
+            let crop = Bounds {
+                min: DVec2::new(-20.0, -40.0),
+                max: DVec2::new(100.0, 40.0),
+            };
+            let (d, f) = side_by_side(ed.doc.clone(), crop, &|v: &mut View| {
+                v.hidden_things = things.iter().copied().collect();
+            });
+            let shown = f.map(|f| {
+                let of = |i: &&Item| {
+                    i.clip == Some(f)
+                        && matches!(&i.prim, Prim::Text { text, .. } if text.contains("37"))
+                };
+                d.items.iter().filter(of).count()
+            });
+            assert_eq!(shown, [0, 1], "blocks: {blocks}");
+        }
     }
 
     fn paper_patches(items: &[Item]) -> Vec<usize> {

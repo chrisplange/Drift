@@ -11,7 +11,7 @@ use crate::arrays_tests::{
     square, starts, up_to_date, v,
 };
 use crate::editor::{Editor, Pointer};
-use crate::tools::Input;
+use crate::tools::{Input, ToolKey, ToolKind};
 
 /// The pointer snapped to the point `p`.
 fn at_point(ed: &Editor, p: EntityId) -> Pointer {
@@ -304,4 +304,148 @@ fn it_follows_a_slider_and_is_saved() {
         doc.get(circle).unwrap().kind,
         EntityKind::Circle { .. }
     ));
+}
+
+fn both_ways() -> ArrayLayout {
+    let by = |count: f64, length: f64| Sizing::Length {
+        count: count.into(),
+        length: length.into(),
+    };
+    ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: by(4.0, 60.0),
+        clear: false,
+        across: Some(Across {
+            angle: 90.0.into(),
+            sizing: by(3.0, 40.0),
+            clear: false,
+        }),
+    }
+}
+
+/// The tied point dropped on another and joined to it, the array follows the one left; and so
+/// does a base point.
+#[test]
+fn it_goes_on_with_the_point_its_own_is_joined_to() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let (p, q) = (point(&mut ed, v(95.0, 5.0)), point(&mut ed, v(120.0, 30.0)));
+    let id = array(&mut ed, &ids, row(4.0, 20.0));
+    drop_on(&mut ed, id, CanvasSet::Length, p);
+    one_step(&mut ed, |ed| {
+        ed.selection = [p].into();
+        ed.selected_instances.clear();
+        let mut tool = ToolKind::Select.create();
+        let joining = |ed: &Editor, p| {
+            let mut to = at_point(ed, p);
+            to.merge = true;
+            to
+        };
+        let from = joining(ed, p);
+        tool.handle(Input::Hover(from), ed);
+        tool.handle(Input::DragStart(from, Default::default()), ed);
+        let to = joining(ed, q);
+        tool.handle(Input::Drag(to), ed);
+        tool.handle(Input::DragEnd(to, Default::default()), ed);
+    });
+    let left = if ed.doc.contains(p) { p } else { q };
+    assert!(!(ed.doc.contains(p) && ed.doc.contains(q)), "joined");
+    assert_eq!(ties(&ed, id).end, Some(left));
+    one_step(&mut ed, |ed| move_point(ed, left, &[v(10.0, 0.0)]));
+    assert!(near(&[end(&ed, id, false)], &[v(130.0, 30.0)]));
+
+    let EntityKind::Line { a: corner, .. } = ed.doc.get(ids[0]).unwrap().kind else {
+        panic!()
+    };
+    let other = point(&mut ed, v(0.0, 0.0));
+    ed.edit_array(id, "Array", |a| {
+        a.base = drift_core::ArrayBase::Point(corner)
+    })
+    .unwrap();
+    one_step(&mut ed, |ed| {
+        ed.doc.begin();
+        ed.doc.merge_points(corner, other).unwrap();
+        ed.commit("Join");
+    });
+    let a = ed.doc.array(id).unwrap();
+    assert_eq!(a.base, drift_core::ArrayBase::Point(other));
+    assert!(up_to_date(&ed));
+}
+
+/// A grid's directions tied in either order, and one tied again, leave the other tied; and it
+/// shows on the canvas as it will be.
+#[test]
+fn tying_one_direction_keeps_the_other() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let [p, q, r] = [v(95.0, 25.0), v(5.0, 45.0), v(95.0, 60.0)].map(|at| point(&mut ed, at));
+    let id = array(&mut ed, &ids, both_ways());
+    one_step(&mut ed, |ed| drop_on(ed, id, CanvasSet::AcrossLength, q));
+    for to in [p, r] {
+        one_step(&mut ed, |ed| drop_on(ed, id, CanvasSet::Length, to));
+        assert_eq!(
+            (ties(&ed, id).end, ties(&ed, id).across),
+            (Some(to), Some(q))
+        );
+        let ends = [end(&ed, id, false), end(&ed, id, true)];
+        assert!(near(&ends, &[ed.doc.point(to).unwrap(), v(5.0, 45.0)]));
+    }
+    // Turned by its first direction, put nowhere in particular: the rows stay.
+    let mut tool = on_canvas(&mut ed, id, CanvasSet::Length, true);
+    let mut at = pointer(v(45.0, 40.0));
+    at.alt = true;
+    tool.handle(Input::Drag(at), &mut ed);
+    let shown = ed.array_on_canvas.as_ref().unwrap().array.clone();
+    let shown = ed.array_steps(&shown).unwrap();
+    tool.handle(Input::DragEnd(at, Default::default()), &mut ed);
+    let a = ed.doc.array(id).unwrap();
+    assert_eq!(ed.array_steps(a).unwrap(), shown);
+    assert_eq!((a.ties.end, a.ties.across), (None, Some(q)));
+    assert!(near(&[end(&ed, id, true)], &[v(5.0, 45.0)]));
+}
+
+#[test]
+fn another_base_point_keeps_the_tie() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let p = point(&mut ed, v(95.0, 5.0));
+    let id = array(&mut ed, &ids, row(4.0, 20.0));
+    drop_on(&mut ed, id, CanvasSet::Length, p);
+    one_step(&mut ed, |ed| {
+        let mut tool = on_canvas(ed, id, CanvasSet::Length, false);
+        let corner = pointer(v(0.0, 0.0));
+        tool.handle(Input::Hover(corner), ed);
+        assert!(tool.key(ToolKey::B, Some(&corner), ed));
+        tool.handle(Input::Click(corner, Default::default()), ed);
+        let to = at_point(ed, p);
+        tool.handle(Input::Hover(to), ed);
+        tool.handle(Input::Click(to, Default::default()), ed);
+    });
+    assert_eq!(ties(&ed, id).end, Some(p));
+    assert!(near(&[starts(&ed, id)[2]], &[v(95.0, 5.0)]));
+}
+
+/// A block arrayed and tied, then edited to another size: the last copy is on the point.
+#[test]
+fn a_block_edited_leaves_its_row_on_the_point() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.selection = ids.into_iter().collect();
+    let desk = ed.make_block("Desk").unwrap();
+    let p = point(&mut ed, v(95.0, 5.0));
+    let draft = ed.array_draft(&[], &[desk], row(4.0, 30.0), Default::default());
+    let id = ed.make_array(draft).unwrap();
+    drop_on(&mut ed, id, CanvasSet::Length, p);
+    ed.edit_block(desk);
+    let corner = (ed.doc.iter())
+        .find(|(i, e)| {
+            let at = |i| ed.doc.point(i).unwrap();
+            *i != p && e.kind.is_point() && at(*i).distance(v(10.0, 10.0)) < 1e-6
+        })
+        .unwrap()
+        .0;
+    assert!(ed.move_point_to(corner, v(30.0, 10.0)));
+    ed.finish_block_edit();
+    assert!(up_to_date(&ed));
+    assert!(near(&[end(&ed, id, false)], &[v(95.0, 5.0)]));
 }

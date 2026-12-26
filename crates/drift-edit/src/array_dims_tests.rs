@@ -171,3 +171,26 @@ fn it_is_there_without_the_copies() {
     ed.update_layer(layer, l);
     assert!(dimension(&ed, id, false).is_none());
 }
+
+/// A row that goes backwards reads as long as its spacing is, and typed into stays backwards;
+/// an overlap says it is one.
+#[test]
+fn a_backwards_row_stays_backwards() {
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    let id = array(&mut ed, &ids, row(4.0, -30.0));
+    ed.show_array_dimension(id, false, true);
+    assert_eq!(dimension(&ed, id, false).unwrap().1.value, 30.0);
+    assert_eq!(ed.array_row_amount(id, false).unwrap().value, 30.0);
+    one_step(&mut ed, |ed| ed.set_array_row(id, false, "40").unwrap());
+    assert_eq!(spacing(&ed, id), -40.0);
+    ed.add_variable("W", "25", Kind::Length).unwrap();
+    ed.set_array_row(id, false, "W * 2").unwrap();
+    assert_eq!(spacing(&ed, id), -50.0);
+    assert_eq!(dimension(&ed, id, false).unwrap().1.value, 50.0);
+
+    set_layout(&mut ed, id, grid(by(4.0, -4.0), true, by(2.0, 20.0)));
+    assert_eq!(dimension(&ed, id, false).unwrap().1.value, -4.0);
+    ed.set_array_row(id, false, "3").unwrap();
+    assert_eq!(spacing(&ed, id), 3.0);
+}

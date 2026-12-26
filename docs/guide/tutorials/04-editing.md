@@ -520,7 +520,7 @@ each change is one step to undo. Picking the original shows them too.
 A picked array has handles: a ring at the first copy's base point (drag it for the spacing), a
 square at the last's (drag it for the length), or a cross at a circular array's center. A grid
 has the same two for its second direction, at the first copy of the second and last rows. Dragging
-one of the first direction's round turns the whole grid.
+one of the first direction's round turns the whole grid (but rows tied to a point stay on it).
 
 Tick **Dimension the spacing** in the **Inspector** to show it on the drawing, beside the row.
 Double-click the dimension to type another value or an expression, and drag it where you want it.

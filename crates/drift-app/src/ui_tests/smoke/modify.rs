@@ -1070,3 +1070,79 @@ fn smoke_an_arrays_end_is_tied_to_a_point() {
     assert_eq!(ed.doc.array(id).unwrap().ties, Default::default());
     assert!(end(&h).distance(at) < 1e-6);
 }
+
+/// An array's dimension, or an ordinary one's label, given up in mid-drag goes back: by Esc,
+/// or by an undo, which then undoes the step before as ever.
+#[test]
+fn smoke_a_dimension_dragged_is_given_up() {
+    for (array, esc) in [(true, true), (true, false), (false, true), (false, false)] {
+        let Some(mut h) = harness() else { return };
+        h.state_mut().grid_snap = false;
+        view(&mut h, DVec2::new(-30.0, -40.0), DVec2::new(150.0, 70.0));
+        let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+        let ed = &mut h.state_mut().drawing.editor;
+        let from = if array {
+            let layout = drift_core::ArrayLayout::Linear {
+                direction: 0.0.into(),
+                sizing: drift_core::Sizing::Spacing {
+                    count: 4.0.into(),
+                    spacing: 30.0.into(),
+                },
+                clear: false,
+                across: None,
+            };
+            let draft = ed.array_draft(&sides, &[], layout, Default::default());
+            let id = ed.make_array(draft).unwrap();
+            ed.show_array_dimension(id, false, true);
+            let q = ed.array_dimension(id, false).unwrap();
+            let d = ed.doc.property_dim(q).unwrap();
+            drift_edit::array_dims::row_dimension(&ed.doc, d)
+                .unwrap()
+                .label
+        } else {
+            ed.doc.begin();
+            let a = ed.doc.add_point(DVec2::new(20.0, 40.0));
+            let b = ed.doc.add_point(DVec2::new(70.0, 40.0));
+            ed.doc.add_line(a, b).unwrap();
+            let long = drift_core::Constraint::Distance { a, b, value: 50.0 };
+            let c = ed.doc.add_constraint(long).unwrap();
+            ed.doc.set_placement(c, DVec2::new(0.0, 10.0)).unwrap();
+            ed.commit("Dimension");
+            DVec2::new(45.0, 50.0)
+        };
+        ed.selection.clear();
+        h.run();
+        h.run();
+        let before = h.state().drawing.editor.doc.clone();
+        let depth = h.state().drawing.editor.history.undo_depth();
+        let (a, b) = (screen(&h, from), screen(&h, from + DVec2::new(4.0, -12.0)));
+        h.hover_at(a);
+        h.run_steps(2);
+        button(&h, a, true);
+        h.run_steps(2);
+        for k in 1..=4 {
+            h.hover_at(a + (b - a) * (k as f32 / 4.0));
+            h.run_steps(2);
+        }
+        let d = &h.state().drawing;
+        assert!(d.array_dim_drag.is_some() || d.label_drag.is_some());
+        assert!(d.editor.doc != before, "it is on its way");
+        if esc {
+            h.key_press(Key::Escape);
+        } else {
+            h.key_press_modifiers(EguiModifiers::COMMAND, Key::Z);
+        }
+        h.run_steps(2);
+        h.hover_at(b + egui::vec2(20.0, 0.0));
+        h.run_steps(2);
+        button(&h, b + egui::vec2(20.0, 0.0), false);
+        h.run_steps(8);
+        if !esc {
+            assert_eq!(h.state().drawing.editor.history.undo_depth(), depth - 1);
+            h.state_mut().redo();
+        }
+        let ed = &h.state().drawing.editor;
+        assert!(ed.doc == before, "array: {array}, esc: {esc}");
+        assert_eq!(ed.history.undo_depth(), depth);
+    }
+}

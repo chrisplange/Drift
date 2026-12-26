@@ -114,8 +114,11 @@ right-click there takes all of it. A corner, or the middle of a line, is still p
 For the one curve, press Tab and click, or double-click it. Dragging a side then moves the whole
 shape: to stretch the shape by a side, or to re-size a fillet by its arc, take that one curve
 first, then drag it. A line's [temporary dimensions](05-temporary-dimensions.md) show when it is
-picked on its own, so take the one curve for those too. Walls, offsets, arrays and closed groups
-pick as they always do.
+picked on its own, so take the one curve for those too. Take it before you add a relation as well:
+with the switch on **Keep**, a relation goes on every line of a chain you picked, so Parallel would
+flatten a rectangle. **Once** turns the shape whole instead (see
+[Keep or Once](02-constraints-and-dimensions.md#keep-or-once)). Walls, offsets, arrays and closed
+groups pick as they always do.
 
 With nothing under the pointer, Tab widens the current selection to whole chains.
 

@@ -552,6 +552,78 @@ fn a_run_carries_on_and_keeps_its_lengths() {
     refused(&mut ed, "Horizontal", None, &picks, why);
 }
 
+/// Lines that aren't joined but are related, as the solver would stretch one of them: they
+/// all get there as long as they were.
+#[test]
+fn related_lines_that_are_not_joined_keep_their_lengths() {
+    let lengths = |ed: &Editor, lines: &[EntityId]| -> Vec<f64> {
+        lines.iter().map(|id| long(ed, *id)).collect()
+    };
+    let check = |ed: &mut Editor, label: &str, stays: Option<EntityId>, lines: &[EntityId]| {
+        let (before, was) = (ed.doc.clone(), lengths(ed, lines));
+        let picks: Vec<OncePick> = lines.iter().map(|id| alone(*id)).collect();
+        let done = ed.relate_once_with(label, stays.map(alone).as_ref(), &picks);
+        assert_eq!(done, Ok(Aligned::Moved), "{label}");
+        for ((id, was), now) in lines.iter().zip(&was).zip(lengths(ed, lines)) {
+            let off = off_by(ed, label, stays, *id, None);
+            assert!(off <= 1.0, "{label}: {off} bars off");
+            assert!((now - was).abs() < 1e-7, "{label}: {now} long, was {was}");
+        }
+        let kept = |ed: &Editor| ed.doc.constraints().count();
+        assert_eq!(kept(ed), before.constraints().count(), "{label}");
+        assert!(ed.undo());
+        assert_eq!(ed.doc, before, "{label}");
+    };
+    for turn in [0.1, 0.17, 0.4, 0.5, 0.7] {
+        for o in [DVec2::ZERO, FAR] {
+            let u = DVec2::from_angle(turn);
+            // Two parallel lines, made level, and parallel to a third.
+            let mut ed = Editor::default();
+            let a = line(&mut ed, o, o + u * 40.0);
+            let b = line(&mut ed, o + v(70.0, 20.0), o + v(70.0, 20.0) + u * 40.0);
+            relate(&mut ed, Constraint::Parallel { a, b });
+            check(&mut ed, "Horizontal", None, &[a, b]);
+            check(&mut ed, "Vertical", None, &[a, b]);
+            let c = line(&mut ed, o + v(0.0, 90.0), o + v(30.0, 90.0));
+            for label in ["Parallel", "Collinear"] {
+                check(&mut ed, label, Some(c), &[a, b]);
+            }
+            // Two L shapes, leg parallel to leg.
+            let mut ed = Editor::default();
+            let mut legs = Vec::new();
+            for at in [o, o + v(90.0, 30.0)] {
+                let corner = at + u * 40.0;
+                legs.extend(ell(&mut ed, at, corner, corner + u.perp() * 40.0));
+            }
+            for k in 0..2 {
+                let (a, b) = (legs[k], legs[k + 2]);
+                relate(&mut ed, Constraint::Parallel { a, b });
+            }
+            check(&mut ed, "Horizontal", None, &legs);
+            check(&mut ed, "Vertical", None, &legs);
+        }
+    }
+    // Two sides of a shape held square turn it with them.
+    let mut ed = Editor::default();
+    let u = DVec2::from_angle(0.3);
+    let corners = [v(0.0, 0.0), v(40.0, 0.0), v(40.0, 20.0), v(0.0, 20.0)];
+    let sides = ring(&mut ed, &corners.map(|p| u.rotate(p)), false);
+    for k in 0..3 {
+        let (a, b) = (sides[k], sides[k + 1]);
+        relate(&mut ed, Constraint::Perpendicular { a, b });
+    }
+    check(&mut ed, "Horizontal", None, &[sides[0], sides[2]]);
+    // Where the lengths can't be kept, nothing changes.
+    let mut ed = Editor::default();
+    let plumb = line(&mut ed, v(0.0, 0.0), v(0.0, 30.0));
+    let slanted = line(&mut ed, v(50.0, 10.0), v(70.0, 50.0));
+    let (a, b) = (ends(&ed, plumb)[0], ends(&ed, slanted)[0]);
+    relate(&mut ed, Constraint::VerticalDistance { a, b, value: 10.0 });
+    let why = "they can't all get there: try one at a time";
+    let picks = [alone(plumb), alone(slanted)];
+    refused(&mut ed, "Vertical", None, &picks, why);
+}
+
 /// A shape picked whole with a line that runs on from it: both turn, the shape keeping its size
 /// and what holds it square, and the line its length, still joined.
 #[test]
@@ -2543,16 +2615,12 @@ fn random_case(seed: u64, label: &str, tied: bool, far: bool, tally: &mut Tally)
                 if !moves || sized {
                     continue;
                 }
-                // Whole shapes keep their shape; one alone its size, where it is the only one, or
-                // all are made level and nothing ties one to another.
-                let only = picks.len() - usize::from(!both) == 1;
-                if pick.whole || only || both && !tied {
-                    // (Each point to four bars, so two of them to eight.)
-                    let bar = 9.0 * bar(&ed, &pick.moves.iter().copied().collect::<Vec<_>>());
-                    let now = spans(&ed, &pick.moves);
-                    for (a, b) in now.iter().zip(&spans_were[k]) {
-                        assert!((a - b).abs() <= bar, "{what}: {id:?} {a} was {b}");
-                    }
+                // Whole shapes keep their shape, and a line alone its length, whatever ties one
+                // to another. (Each point to four bars, so two of them to eight.)
+                let bar_ = 9.0 * bar(&ed, &pick.moves.iter().copied().collect::<Vec<_>>());
+                let now = spans(&ed, &pick.moves);
+                for (a, b) in now.iter().zip(&spans_were[k]) {
+                    assert!((a - b).abs() <= bar_, "{what}: {id:?} {a} was {b}");
                 }
                 for (c, r) in curves.iter().zip(&sizes) {
                     if let Some(r) = r
@@ -2633,6 +2701,9 @@ fn what_went_wrong_at_random_once() {
     for seed in [118, 130, 182, 386] {
         random_case(seed, "Equal", false, false, &mut Tally::default());
     }
+    // And lines alone that another pick stretched.
+    random_case(1384, "Horizontal", true, false, &mut Tally::default());
+    random_case(2565, "Collinear", false, false, &mut Tally::default());
 }
 
 /// `cargo test --release -p drift-edit at_random_deep -- --ignored`: a minute or two.

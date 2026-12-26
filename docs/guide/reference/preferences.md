@@ -64,7 +64,7 @@ Off, it opens the menu, as a right-click does. Shift+B sets it to what is picked
 
 | Setting | What it does |
 |---|---|
-| **Click picks** | **Single curve** (as it starts): a click takes the curve under the pointer. **Whole chain**: it takes that curve and all it is joined to end to end, and so do the highlight, a drag and a right-click; Tab or a double-click takes the one curve (to stretch a shape by a side, or for its temporary dimensions). Walls pick by segment either way. See [Chains with Tab](../tutorials/04-editing.md#chains-with-tab). |
+| **Click picks** | **Single curve** (as it starts): a click takes the curve under the pointer. **Whole chain**: it takes that curve and all it is joined to end to end, and so do the highlight, a drag and a right-click; Tab or a double-click takes the one curve (to stretch a shape by a side, to add a relation to that side only, or for its temporary dimensions). Walls pick by segment either way. See [Chains with Tab](../tutorials/04-editing.md#chains-with-tab). |
 | **Show temporary dimensions on the picked geometry** | Revit-style temporary dimensions when one line, circle, arc, wall or opening is picked. See [Temporary dimensions](../tutorials/05-temporary-dimensions.md). |
 | **Temporary dimensions measure walls from** | **Faces** (the clear distance, as they start) or **Centerlines**; and openings from **Their middle** (as they start) or **Their jambs**. A click on the square at an end steps that one. |
 

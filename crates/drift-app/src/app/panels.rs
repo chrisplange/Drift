@@ -55,10 +55,8 @@ pub(crate) struct OnceOffered {
 
 impl OnceOffered {
     fn find(ed: &Editor) -> Self {
-        Self {
-            labels: ed.once_options(),
-            picked: ed.once_picked(),
-        }
+        let (labels, picked) = ed.once_offered();
+        Self { labels, picked }
     }
 }
 

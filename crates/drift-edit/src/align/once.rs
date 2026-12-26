@@ -5,6 +5,7 @@
 //! A move or a turn is worked out first and then made as [`Editor::align`] makes its own; a
 //! size is solved for as a typed one is.
 
+use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -237,6 +238,9 @@ struct Link {
     on: Option<(usize, EntityId, EntityId)>,
 }
 
+/// Jobs that are joined, or one.
+type Run = Vec<Link>;
+
 /// The picks, sorted out for one relation.
 struct Picks {
     stays: Vec<Stay>,
@@ -407,9 +411,46 @@ impl Editor {
             return Err(why.as_str().into());
         }
         let picks = self.once_picks(how, stays, others)?;
+        let joined = self.coincidences();
+        let (runs, plain) = self.runs(how, &picks, &joined);
+        // All at once: relations between the picks hold if they go together, and one doesn't
+        // pull the next out of shape. Where they don't, one by one: one may turn the next with
+        // it, as a side turns its rectangle.
+        if plain > 1 {
+            let rest = runs[plain..].chunks(1);
+            let steps: Vec<&[Run]> = [&runs[..plain]].into_iter().chain(rest).collect();
+            if let Ok(done) = self.relate_in(label, how, &picks, &joined, &steps) {
+                return Ok(done);
+            }
+        }
+        let steps: Vec<&[Run]> = runs.chunks(1).collect();
+        let stopped = self.relate_in(label, how, &picks, &joined, &steps);
+        stopped.map_err(|stop| match stop {
+            Stop::Refused(refusal) => refusal,
+            Stop::Held { ids, points, why } => {
+                let held_by = self.held_back_by(&ids, &points);
+                let named = || format!("held by {}", self.holder(&held_by));
+                Refusal {
+                    why: why.map_or_else(named, str::to_owned),
+                    held_by,
+                }
+            }
+        })
+    }
+
+    /// Make it in a transaction of its own, taking `steps` in turn: where it stops, all is as
+    /// it was, and nothing is said.
+    fn relate_in(
+        &mut self,
+        label: &str,
+        how: How,
+        picks: &Picks,
+        joined: &Joined,
+        steps: &[&[Run]],
+    ) -> Result<Aligned, Stop> {
         let said = (self.out.info.clone(), self.out.notice.clone());
         self.doc.begin();
-        let stop = match self.relate_all(how, &picks) {
+        let stop = match self.relate_all(how, picks, joined, steps) {
             Ok(Aligned::Already) => {
                 self.doc.rollback();
                 return Ok(Aligned::Already);
@@ -430,17 +471,7 @@ impl Editor {
             }
         };
         (self.out.info, self.out.notice) = said;
-        Err(match stop {
-            Stop::Refused(refusal) => refusal,
-            Stop::Held { ids, points, why } => {
-                let held_by = self.held_back_by(&ids, &points);
-                let named = || format!("held by {}", self.holder(&held_by));
-                Refusal {
-                    why: why.map_or_else(named, str::to_owned),
-                    held_by,
-                }
-            }
-        })
+        Err(stop)
     }
 
     // ----- Reading the picks --------------------------------------------------------------
@@ -508,15 +539,22 @@ impl Editor {
 
     /// Whether `curves` are lines alone, joined with no way round: each of them can be made
     /// level, or upright. (One shape with a way round can only turn whole.)
-    pub(crate) fn lines_in_a_run(&self, curves: &BTreeSet<EntityId>) -> bool {
-        let joined = self.coincidences();
-        let mut corners = BTreeSet::new();
-        for id in curves {
-            let Some(EntityKind::Line { a, b }) = self.doc.get(*id).map(|e| e.kind) else {
-                return false;
-            };
-            corners.extend([joined.top(a), joined.top(b)]);
-        }
+    /// `joined`: from [`coincidences`](Self::coincidences), which goes through every relation:
+    /// found once for all that are asked about, and only if some are lines alone.
+    pub(crate) fn lines_in_a_run(
+        &self,
+        curves: &BTreeSet<EntityId>,
+        joined: &OnceCell<Joined>,
+    ) -> bool {
+        let ends = |id: &EntityId| match self.doc.get(*id)?.kind {
+            EntityKind::Line { a, b } => Some([a, b]),
+            _ => None,
+        };
+        let Some(ends) = curves.iter().map(ends).collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        let joined = joined.get_or_init(|| self.coincidences());
+        let corners: BTreeSet<EntityId> = ends.iter().flatten().map(|p| joined.top(*p)).collect();
         corners.len() > curves.len()
     }
 
@@ -699,9 +737,15 @@ impl Editor {
 
     // ----- Making it ----------------------------------------------------------------------
 
-    /// Bring every job to what stays, in the open transaction.
-    fn relate_all(&mut self, how: How, picks: &Picks) -> Result<Aligned, Stop> {
-        let joined = self.coincidences();
+    /// Bring every job to what stays, in the open transaction: `steps` in turn, the runs of
+    /// each at once.
+    fn relate_all(
+        &mut self,
+        how: How,
+        picks: &Picks,
+        joined: &Joined,
+        steps: &[&[Run]],
+    ) -> Result<Aligned, Stop> {
         let axis = picks.axis();
         for job in &picks.jobs {
             let wanted = how.relation(picks.reference(), job, axis);
@@ -714,24 +758,20 @@ impl Editor {
             .iter()
             .map(|j| self.places(j.thing.ids.iter().copied()))
             .collect();
-        self.not_too_many(how, picks, &joined, &stays)?;
+        self.not_too_many(how, picks, joined, &stays)?;
         let degenerate = drift_solver::degenerate_entities(&self.doc);
         let many = picks.jobs.len() > 1;
         let mut placed: Vec<Places> = Vec::new();
-        for run in self.runs(how, picks, &joined) {
+        for step in steps {
             // (One before may have pulled it there.)
-            let met = |link: &Link| {
-                let job = &picks.jobs[link.job];
-                self.is_met(&how.relation(picks.reference(), job, axis))
-            };
-            if run.iter().all(met) {
+            if step.iter().all(|run| self.run_met(how, picks, run)) {
                 continue;
             }
-            let job = &picks.jobs[run[0].job];
-            if run.len() == 1 {
-                placed.push(self.bring(how, picks, job, &joined, &stays, &degenerate)?);
+            let job = &picks.jobs[step[0][0].job];
+            if step.len() == 1 && step[0].len() == 1 {
+                placed.push(self.bring(how, picks, job, joined, &stays, &degenerate)?);
             } else {
-                placed.extend(self.straighten(how, &picks.jobs, &run, &joined)?);
+                placed.extend(self.bring_together(how, picks, step, joined)?);
             }
             self.still(&stays).ok_or_else(|| job.stuck(STAY_MOVES))?;
         }
@@ -1106,18 +1146,25 @@ impl Editor {
 
     /// The jobs in the order they are gone through, each on its own. But those made level or
     /// upright that are joined go together, from one that is pinned or there already, or else
-    /// the first: turned one at a time, each would pull the next off or stretch it. (Not walls,
-    /// nor groups with block copies.)
-    fn runs(&self, how: How, picks: &Picks, joined: &Joined) -> Vec<Vec<Link>> {
+    /// the first: turned one at a time, each would pull the next off or stretch it. And how
+    /// many of the runs, first in the list, can be brought all at once. (Not walls, nor groups
+    /// with block copies, nor what is sized; and points have no shape to lose.)
+    fn runs(&self, how: How, picks: &Picks, joined: &Joined) -> (Vec<Run>, usize) {
         let jobs = &picks.jobs;
         let first = |job: usize| Link { job, on: None };
+        let plain = |j: &Job| j.thing.wall.is_none() && j.thing.instances.is_empty();
         let mut left: Vec<usize> = (0..jobs.len()).collect();
+        left.sort_by_key(|k| !plain(&jobs[*k]));
         if !matches!(how, How::Level(_)) || picks.reference().is_some() {
-            return left.into_iter().map(|k| vec![first(k)]).collect();
+            let sized = matches!(how, How::Equal | How::Coradial);
+            let together = |j: &&Job| plain(j) && !sized && j.kind != Kind::Point;
+            let count = jobs.iter().filter(together).count();
+            return (left.into_iter().map(|k| vec![first(k)]).collect(), count);
         }
         left.sort_by_cached_key(|k| {
             let there = self.is_met(&how.relation(None, &jobs[*k], None));
-            (Reverse(self.fixed_points(&jobs[*k]).len()), !there)
+            let fixed = self.fixed_points(&jobs[*k]).len();
+            (!plain(&jobs[*k]), Reverse(fixed), !there)
         });
         let ends = |job: &Job| {
             let ends = self.doc.get(job.by).and_then(|e| e.kind.ends());
@@ -1127,9 +1174,8 @@ impl Editor {
         let corners: Vec<HashMap<EntityId, EntityId>> = jobs
             .iter()
             .map(|j| {
-                let plain = j.thing.wall.is_none() && j.thing.instances.is_empty();
                 let points = j.points.iter().copied().chain(ends(j));
-                let points = points.filter(|_| plain);
+                let points = points.filter(|_| plain(j));
                 points.map(|p| (joined.top(p), p)).collect()
             })
             .collect();
@@ -1155,7 +1201,14 @@ impl Editor {
             }
             out.push(run);
         }
-        out
+        let count = out.iter().filter(|run| plain(&jobs[run[0].job])).count();
+        (out, count)
+    }
+
+    fn run_met(&self, how: How, picks: &Picks, run: &Run) -> bool {
+        run.iter().all(|link| {
+            self.is_met(&how.relation(picks.reference(), &picks.jobs[link.job], picks.axis()))
+        })
     }
 
     /// Which way along the axis the line of each of a run's jobs is to point, and whether it
@@ -1163,7 +1216,7 @@ impl Editor {
     /// they carried on from each other: it folds back only where they did, and both leant
     /// clearly along the axis. (The one that is there already, or else leans the most, goes
     /// the nearer way whatever the rest do.)
-    fn ways(&self, how: How, jobs: &[Job], run: &[Link]) -> Result<Vec<(DVec2, bool)>, Stop> {
+    fn ways(&self, how: How, jobs: &[Job], run: &Run) -> Result<Vec<(DVec2, bool)>, Stop> {
         /// The sine of how far from square to the axis a line's way is clear (15°).
         const CLEAR: f64 = 0.26;
         let axis = if how == How::Level(true) {
@@ -1217,64 +1270,61 @@ impl Editor {
         Ok((0..run.len()).map(way).collect())
     }
 
-    /// Make a run of joined lines (or shapes, by a line of each) level or upright, all at
-    /// once: worked out from the first on, each as long as it is, what comes after a line
-    /// going along with its end.
-    fn straighten(
+    /// Bring several at once: where each goes is worked out from how things were, and all are
+    /// held there in one solve. Those there already stay. In a run of joined lines (or shapes,
+    /// by a line of each) to be made level or upright, each is as long as it is, and what
+    /// comes after a line goes along with its end.
+    fn bring_together(
         &mut self,
         how: How,
-        jobs: &[Job],
-        run: &[Link],
+        picks: &Picks,
+        runs: &[Run],
         joined: &Joined,
     ) -> Result<Vec<Places>, Stop> {
-        let ids: Vec<EntityId> = run
-            .iter()
+        let jobs = &picks.jobs;
+        let links = || runs.iter().flatten();
+        let ids: Vec<EntityId> = links()
             .flat_map(|link| jobs[link.job].thing.ids.iter().copied())
             .collect();
-        let bar = self.places(ids.iter().copied()).bar;
         let scope = self.drag_scope(&ids);
         let locked = self.doc.held_entities_in(&scope);
         let mut paths: Vec<Path> = Vec::new();
         let mut placed: Vec<Places> = Vec::new();
         let mut at: HashMap<EntityId, DVec2> = HashMap::new();
-        for (link, (way, turns)) in run.iter().zip(self.ways(how, jobs, run)?) {
-            let job = &jobs[link.job];
-            let turn = if turns {
-                turn_to(self.along(job.by)?.1, way)
-            } else {
-                DVec2::X
-            };
-            let path = match link.on {
-                None => Path::about(self.pivot(job)?, turn),
-                Some((other, mine, _)) => {
-                    let from = self.doc.point(mine).map_err(|e| misfit(&e))?;
-                    let to = paths[other].lands(from);
-                    Path { from, to, turn }
+        for run in runs {
+            let of_run = self.run_paths(how, picks, run, joined)?;
+            let ids = run
+                .iter()
+                .flat_map(|link| jobs[link.job].thing.ids.iter().copied());
+            let bar = self.places(ids).bar;
+            for (link, path) in run.iter().zip(&of_run) {
+                let job = &jobs[link.job];
+                if path.turns() {
+                    self.may_turn(job, path)?;
                 }
-            };
-            if path.turns() {
-                self.may_turn(job, &path)?;
+                let mut there = self.places(job.thing.ids.iter().copied());
+                for (p, place) in &mut there.points {
+                    let to = path.lands(*place);
+                    if to != *place && locked.contains(p) {
+                        return Err("it is joined to something on a locked layer".into());
+                    }
+                    // (Round a loop of them, they don't all meet again.)
+                    *place = *at.entry(joined.top(*p)).or_insert(to);
+                    if place.distance(to) > bar {
+                        return Err(NOT_ALL.into());
+                    }
+                }
+                placed.push(there);
             }
-            let mut there = self.places(job.thing.ids.iter().copied());
-            for (p, place) in &mut there.points {
-                let to = path.lands(*place);
-                if to != *place && locked.contains(p) {
-                    return Err("it is joined to something on a locked layer".into());
-                }
-                // (Round a loop of them, they don't all meet again.)
-                *place = *at.entry(joined.top(*p)).or_insert(to);
-                if place.distance(to) > bar {
-                    return Err(NOT_ALL.into());
-                }
-            }
-            paths.push(path);
-            placed.push(there);
+            paths.extend(of_run);
         }
         // What the level and plumb relations of each that turns are, off while it does.
         let last = |ed: &Self| ed.doc.constraints().map(|(id, _)| id).max();
         let before = last(self);
         let mut turned = Vec::new();
-        for (link, path) in run.iter().zip(&paths).filter(|(_, path)| path.turns()) {
+        // (A turn Rotate would round off takes none off.)
+        let turns = |path: &Path| path.turns() && exact_rotor(path.degrees()) != DVec2::X;
+        for (link, path) in links().zip(&paths).filter(|(_, path)| turns(path)) {
             let job = &jobs[link.job];
             let dims = self.level_dimensions(&job.thing.ids, &job.points);
             let level = self.level_relations(job);
@@ -1287,11 +1337,11 @@ impl Editor {
         let all = Places {
             points: placed.iter().flat_map(|p| p.points.clone()).collect(),
             radii: placed.iter().flat_map(|p| p.radii.clone()).collect(),
-            bar,
+            bar: 0.0,
         };
         self.close_in(&all, &scope);
         self.carry_hatches();
-        for (link, there) in run.iter().zip(&placed) {
+        for (link, there) in links().zip(&placed) {
             if !self.at_places(there) {
                 return Err(jobs[link.job].held());
             }
@@ -1301,6 +1351,47 @@ impl Editor {
             self.put_back_turned(&level, dims, last, degrees);
         }
         Ok(placed)
+    }
+
+    /// Where each of a run goes, as things are now.
+    fn run_paths(
+        &self,
+        how: How,
+        picks: &Picks,
+        run: &Run,
+        joined: &Joined,
+    ) -> Result<Vec<Path>, Stop> {
+        let jobs = &picks.jobs;
+        let still = Path::shift(DVec2::ZERO);
+        if self.run_met(how, picks, run) {
+            return Ok(vec![still; run.len()]);
+        }
+        if !matches!(how, How::Level(_)) {
+            let paths = run.iter().map(|link| {
+                Ok(self
+                    .path(how, picks, &jobs[link.job], joined)?
+                    .unwrap_or(still))
+            });
+            return paths.collect();
+        }
+        let mut paths: Vec<Path> = Vec::new();
+        for (link, (way, turns)) in run.iter().zip(self.ways(how, jobs, run)?) {
+            let job = &jobs[link.job];
+            let turn = if turns {
+                turn_to(self.along(job.by)?.1, way)
+            } else {
+                DVec2::X
+            };
+            paths.push(match link.on {
+                None => Path::about(self.pivot(job)?, turn),
+                Some((other, mine, _)) => {
+                    let from = self.doc.point(mine).map_err(|e| misfit(&e))?;
+                    let to = paths[other].lands(from);
+                    Path { from, to, turn }
+                }
+            });
+        }
+        Ok(paths)
     }
 
     // ----- Moving -------------------------------------------------------------------------
@@ -1997,8 +2088,8 @@ impl Editor {
         Err(first.held())
     }
 
-    /// Whether `job`'s circles are as big as they `were`, and a whole shape has the shape it
-    /// had, wherever it is now.
+    /// Whether `job`'s circles are as big as they `were`, and a curve or a whole shape has the
+    /// shape it had, wherever it is now.
     fn keeps_shape(&self, how: How, job: &Job, was: &Places) -> bool {
         if matches!(how, How::Equal | How::Coradial) {
             return true;
@@ -2011,8 +2102,8 @@ impl Editor {
         let (Some((_, a0)), Some((_, a1))) = (was.points.first(), now.points.first()) else {
             return true;
         };
-        if !job.whole || was.points.len() != now.points.len() {
-            return !job.whole;
+        if was.points.len() != now.points.len() {
+            return false;
         }
         // Seen from its first point, along the one furthest from it.
         let far = (0..was.points.len())

@@ -15,11 +15,13 @@ use super::*;
 /// edited, and the pick filter. (Not its revision: a move leaves chains as they are.)
 type ChainKey = (u64, Option<GroupId>, Option<GroupId>, PickFilter);
 
-/// The chains found so far, one shared by all its curves (None: that curve has none).
+/// The chains found so far, one shared by all its curves (None: that curve has none), and the
+/// group of every grouped entity, once it is asked for.
 #[derive(Default)]
 pub(crate) struct ChainCache {
     key: Option<ChainKey>,
     of: HashMap<EntityId, Option<Rc<BTreeSet<EntityId>>>>,
+    groups: Option<Rc<HashMap<EntityId, GroupId>>>,
 }
 
 impl Editor {
@@ -34,26 +36,11 @@ impl Editor {
             return None;
         }
         self.doc.get(id)?.kind.ends()?;
-        let key = (
-            self.doc.make_up(),
-            self.open_group,
-            self.edit_group(),
-            self.prefs.pick_filter,
-        );
-        {
-            let mut cache = self.chain_cache.borrow_mut();
-            if cache.key != Some(key) {
-                *cache = ChainCache {
-                    key: Some(key),
-                    of: HashMap::new(),
-                };
-            }
-            if let Some(found) = cache.of.get(&id) {
-                return found.clone();
-            }
+        if let Some(found) = self.chains_now().of.get(&id) {
+            return found.clone();
         }
         let (chain, shared_by) = self.find_whole_chain(id);
-        let mut cache = self.chain_cache.borrow_mut();
+        let mut cache = self.chains_now();
         for c in shared_by {
             cache.of.insert(c, chain.clone());
         }
@@ -61,12 +48,41 @@ impl Editor {
         chain
     }
 
+    /// What was found so far for the drawing as it is.
+    fn chains_now(&self) -> std::cell::RefMut<'_, ChainCache> {
+        let key = (
+            self.doc.make_up(),
+            self.open_group,
+            self.edit_group(),
+            self.prefs.pick_filter,
+        );
+        let mut cache = self.chain_cache.borrow_mut();
+        if cache.key != Some(key) {
+            *cache = ChainCache {
+                key: Some(key),
+                ..Default::default()
+            };
+        }
+        cache
+    }
+
+    /// Whether `id` is in a closed group, looked up in a map of them all: it is made once, not
+    /// for each of hundreds of picks.
+    pub(super) fn in_closed_group(&self) -> impl Fn(&EntityId) -> bool + use<> {
+        let groups = self
+            .chains_now()
+            .groups
+            .get_or_insert_with(|| Rc::new(self.doc.group_index()))
+            .clone();
+        let open = self.open_group;
+        move |id| groups.get(id).is_some_and(|g| open != Some(*g))
+    }
+
     /// [`whole_chain`](Self::whole_chain), and the curves it is the chain of (only `id`, to
     /// have none: another may, where `id` is outside the group being edited).
     fn find_whole_chain(&self, id: EntityId) -> (Option<Rc<BTreeSet<EntityId>>>, Vec<EntityId>) {
         let own_way = |id: EntityId| self.is_made(id) || self.build_at(id).is_some();
-        let groups = self.doc.group_index();
-        let closed = |id: &EntityId| groups.get(id).is_some_and(|g| self.open_group != Some(*g));
+        let closed = self.in_closed_group();
         if own_way(id) || closed(&id) {
             return (None, Vec::new());
         }
@@ -78,7 +94,11 @@ impl Editor {
         };
         chain.retain(|c| self.in_pick_scope(*c) && !own_way(*c));
         let single: Vec<EntityId> = chain.iter().copied().filter(|c| !closed(c)).collect();
-        let mut set = self.pick_sets(chain);
+        let mut set = if single.len() < chain.len() {
+            self.pick_sets(chain)
+        } else {
+            chain
+        };
         set.retain(|c| self.can_stay_picked(*c));
         if set.len() < 2 || !set.contains(&id) {
             return (None, Vec::new());

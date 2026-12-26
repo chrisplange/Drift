@@ -3,6 +3,7 @@
 //!
 //! [`Editor::active`] is kept apart from this: it is what a relation that is added goes by.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use super::options::SelectionKinds;
@@ -75,6 +76,7 @@ pub struct OncePicked {
 }
 
 /// One thing picked: a curve or a point, or a whole shape.
+#[derive(Clone)]
 struct Thing {
     go_by: GoBy,
     set: BTreeSet<EntityId>,
@@ -102,6 +104,13 @@ impl Thing {
             moves: self.set,
         }
     }
+}
+
+/// What is picked, thing by thing, and the clicks behind it.
+#[derive(Clone)]
+struct Found<'a> {
+    things: Vec<Thing>,
+    clicks: Vec<&'a Click>,
 }
 
 /// What a relation made once is between: the one that stays, and the others in the order
@@ -257,7 +266,7 @@ impl Editor {
                 things.push(self.thing((*c.set).clone(), false, clicks));
             }
         }
-        let groups = self.doc.group_index();
+        let in_closed = self.in_closed_group();
         for id in picked {
             if things.len() > MOST + 1 {
                 break;
@@ -279,7 +288,7 @@ impl Editor {
                 }
             }
             // A group, a wall, or what is made as one.
-            let closed = groups.get(id).is_some_and(|g| self.open_group != Some(*g));
+            let closed = in_closed(id);
             let mut set = match self.build_at(*id) {
                 Some(BuildHit::Wall { wall, .. }) if !closed => {
                     self.wall_curves(wall).into_iter().collect()
@@ -322,14 +331,19 @@ impl Editor {
         }
     }
 
+    /// What is picked, those not clicked first, as they are in the drawing.
+    fn found_once(&self) -> Found<'_> {
+        let clicks = self.clicks_now();
+        let mut things = self.things_once(&clicks);
+        things.sort_by_key(|t| t.click);
+        Found { things, clicks }
+    }
+
     /// What is picked, for a relation made once. The one clicked last stays. Joined curves
     /// that are all picked are one shape, unless they are to be related to each other, or
     /// (`level`) lines each made level or upright: then each is on its own.
-    fn picked_once(&self, level: bool) -> Once {
-        let clicks = self.clicks_now();
-        let mut things = self.things_once(&clicks);
-        // (Not clicked: first, as they are in the drawing.)
-        things.sort_by_key(|t| t.click);
+    fn picked_once(&self, found: Found, level: bool) -> Once {
+        let Found { mut things, clicks } = found;
         let last = clicks.last().is_some_and(|c| c.on != On::Several);
         let last = last.then(|| clicks.len() - 1);
         if level {
@@ -383,11 +397,14 @@ impl Editor {
             stays: None,
             others: Vec::new(),
         };
-        let groups = self.doc.group_index();
-        let closed = |id: &EntityId| groups.get(id).is_some_and(|g| self.open_group != Some(*g));
+        let closed = self.in_closed_group();
+        let joined = OnceCell::new();
         for thing in things {
             let stays = thing.click.is_some() && thing.click == last;
-            if thing.loose && !thing.set.iter().any(closed) && self.lines_in_a_run(&thing.set) {
+            if thing.loose
+                && !thing.set.iter().any(&closed)
+                && self.lines_in_a_run(&thing.set, &joined)
+            {
                 let lines = thing.set.iter().take(MOST + 1);
                 once.others.extend(lines.map(|id| alone(*id)));
             } else if stays {
@@ -399,10 +416,27 @@ impl Editor {
         once
     }
 
+    /// What can be made once with what is picked, and what it is between:
+    /// [`once_options`](Self::once_options) and [`once_picked`](Self::once_picked), for a
+    /// little more than either.
+    pub fn once_offered(&self) -> (Vec<&'static str>, OncePicked) {
+        let found = self.found_once();
+        let level = self.picked_once(found.clone(), true);
+        let once = self.picked_once(found, false);
+        (
+            self.options_once(&once, &level),
+            self.about_once(&once, &level),
+        )
+    }
+
     /// The relations that can be made once with what is picked, as their buttons call them:
     /// those that would be offered to add between the same things, a whole shape standing for
     /// the edge clicked. (Not Fix: it moves nothing.)
     pub fn once_options(&self) -> Vec<&'static str> {
+        self.once_offered().0
+    }
+
+    fn options_once(&self, once: &Once, level: &Once) -> Vec<&'static str> {
         // (A shape with no edge clicked may stand for a line of it, or for a round.)
         let labels = |once: &Once| {
             let mut out: Vec<&'static str> = Vec::new();
@@ -415,9 +449,9 @@ impl Editor {
             }
             out
         };
-        let mut out = labels(&self.picked_once(false));
+        let mut out = labels(once);
         // (These relate a line to nothing else.)
-        let level = labels(&self.picked_once(true)).into_iter();
+        let level = labels(level).into_iter();
         let level: Vec<&str> = level.filter(|l| levels(l) && !out.contains(l)).collect();
         out.splice(0..0, level);
         out
@@ -452,7 +486,7 @@ impl Editor {
     /// stays and the others go to it, in one undo step, and no relation is left. (See
     /// [`relate_once_with`](Self::relate_once_with).)
     pub fn relate_once(&mut self, label: &str) -> Result<Aligned, Refusal> {
-        let mut once = self.picked_once(levels(label));
+        let mut once = self.picked_once(self.found_once(), levels(label));
         // (It is a point that stays: the later of the two, whenever the line was clicked.)
         if label == "Symmetric" && !self.clicked_point() {
             once.others.extend(once.stays.take());
@@ -462,8 +496,11 @@ impl Editor {
 
     /// What a relation made once is between, for what is said of it.
     pub fn once_picked(&self) -> OncePicked {
-        let (once, level) = (self.picked_once(false), self.picked_once(true));
-        let kinds = self.kinds_once(&once, true);
+        self.once_offered().1
+    }
+
+    fn about_once(&self, once: &Once, level: &Once) -> OncePicked {
+        let kinds = self.kinds_once(once, true);
         let several = once.all().nth(1).is_some();
         OncePicked {
             stays: once.stays.is_some(),

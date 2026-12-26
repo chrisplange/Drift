@@ -199,6 +199,34 @@ fn the_edge_clicked_on_each_chain_is_the_one_used() {
     }
 }
 
+/// Of a rectangle picked whole and a line: a relation kept goes on every side, and flattens
+/// it, as the guide says; made once, it turns the rectangle whole.
+#[test]
+fn keep_relates_every_side_of_a_chain_and_once_turns_it_whole() {
+    let (mut ed, mut sel) = editor(true);
+    let r = rect(&mut ed, v(0.0, 0.0), 0.0);
+    let l = lines(&mut ed, &[v(60.0, 0.0), v(80.0, 30.0)], false)[0];
+    let (side, last) = (on(&ed, r[0]), on(&ed, l));
+    click(&mut ed, &mut sel, side, PLAIN);
+    click(&mut ed, &mut sel, last, SHIFT);
+    let was = state(&ed);
+    let kept = ed.relation_options();
+    // (Perpendicular is of two lines.)
+    assert!(!kept.iter().any(|o| o.label == "Perpendicular"));
+    assert!(ed.once_options().contains(&"Perpendicular"));
+    let parallel_to = kept.iter().find(|o| o.label == "Parallel").unwrap();
+    ed.add_picked_constraints("Parallel", &parallel_to.constraints)
+        .unwrap();
+    assert_eq!(ed.doc.constraints().count(), 4);
+    assert!(r.iter().all(|side| parallel(&ed, *side, l)));
+    assert!(ed.undo());
+    ed.sync();
+    assert_eq!(state(&ed), was);
+    assert_eq!(ed.relate_once("Parallel"), Ok(Aligned::Moved));
+    assert!(parallel(&ed, r[0], l) && square(&ed, r[0], r[1]));
+    assert_eq!(ed.doc.constraints().count(), 0);
+}
+
 #[test]
 fn clicking_a_chain_again_changes_its_edge() {
     for chains in [true, false] {

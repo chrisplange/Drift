@@ -990,7 +990,7 @@ fn dimension_key(c: &Constraint) -> Option<DimKey> {
 
 /// Lines joined up, however many steps apart.
 #[derive(Default)]
-struct Joined(HashMap<EntityId, EntityId>);
+pub(crate) struct Joined(HashMap<EntityId, EntityId>);
 
 impl Joined {
     fn top(&self, mut id: EntityId) -> EntityId {

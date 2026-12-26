@@ -378,6 +378,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.18) A block's text.
+        let in_blocks: Vec<_> = doc.blocks().flat_map(|(_, b)| b.texts.clone()).collect();
+        if (version, addition) >= (54, 18) {
+            assert_eq!(in_blocks, [fixture_block_text()], "{}", at("block text"));
+        } else {
+            assert_eq!(in_blocks, [], "{}", at("no block text"));
+        }
         // (54.17) A block that follows a file.
         let follows: Vec<_> = doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
         if (version, addition) >= (54, 17) {
@@ -1329,6 +1336,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
+/// The text of the fixture's bench (54.18).
+fn fixture_block_text() -> drift_core::SketchText {
+    drift_core::SketchText {
+        angle: 90.0,
+        align: drift_core::TextAlign::Center,
+        appearance: drift_core::Appearance {
+            color: Some(drift_core::Rgb([200, 40, 40])),
+            ..Default::default()
+        },
+        ..drift_core::SketchText::new("Bench", DVec2::new(600.0, 150.0), 80.0)
+    }
+}
+
 /// The file the fixture's bench follows (54.17).
 fn fixture_link() -> drift_core::BlockLink {
     drift_core::BlockLink {
@@ -2015,6 +2035,8 @@ fn fixture_drawing() -> Document {
             under: false,
             hidden: false,
         }],
+        // (54.18) With text of its own.
+        texts: vec![fixture_block_text()],
         link: Some(fixture_link()),
         ..Default::default()
     });

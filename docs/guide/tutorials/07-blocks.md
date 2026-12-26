@@ -253,8 +253,9 @@ reference, or XREF.
   The file is looked for from the drawing's own folder first, so a project folder you move,
   copy or send keeps to its own files.
 
-A linked file comes in as a block does: a whole drawing leaves out its text, dimensions and
-notes, and its layers aren't shown or hidden one by one. A drawing can't follow itself, or a
+A linked file comes in as a block does: a whole drawing keeps its curves, fills and text, and
+leaves out its dimensions and notes; its layers aren't shown or hidden one by one. If the
+linked drawing links files of its own, a change to one of those shows here too. A drawing can't follow itself, or a
 drawing that follows it.
 
 ### Replace a block with a newer version

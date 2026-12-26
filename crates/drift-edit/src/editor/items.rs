@@ -437,6 +437,27 @@ impl Editor {
                 item: sketch,
             });
         }
+        // Its block's text, as texts of the drawing are drawn: their letters' outlines.
+        for (text, shapes) in self.instance_text_outlines(id) {
+            let color = if look.status_colors {
+                None
+            } else {
+                text.appearance
+                    .color
+                    .or(layer.color)
+                    .and_then(|c| contrast(c.0, look.dark))
+            };
+            out.extend(shapes.into_iter().map(|shape| {
+                TaggedItem {
+                    entity: None,
+                    under: None,
+                    layer: i.layer,
+                    item: SketchItem::new(shape)
+                        .with_look(color, 0, drift_core::LineType::Continuous)
+                        .with_emphasis(emphasis),
+                }
+            }));
+        }
         out
     }
 }

@@ -91,6 +91,10 @@ pub(crate) struct BlockRecord {
     /// What a parametric block's values may be (an addition at 50: fixture v50.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     limits: Vec<LimitRecord>,
+    /// The block's text, in block coordinates (an addition at 54: fixture v54.18). Each is
+    /// written as a text of the drawing is, its id its place among them (`t1`, `t2`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    texts: Vec<crate::texts::TextRecord>,
     /// The file the block follows (an addition at 54: fixture v54.17).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<LinkRecord>,
@@ -394,6 +398,19 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                 step: l.step,
             })
             .collect(),
+        texts: b
+            .texts
+            .iter()
+            .enumerate()
+            .map(|(k, t)| {
+                // (A block's text has no layer of its own.)
+                let t = drift_core::SketchText {
+                    layer: drift_core::LayerId::DEFAULT,
+                    ..t.clone()
+                };
+                crate::texts::text_record(drift_core::TextId(k as u32 + 1), &t)
+            })
+            .collect(),
         link: None,
     };
     if let Some(link) = &b.link {
@@ -488,6 +505,12 @@ pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<Str
         let drawn = drawn_sum(&r);
         parse_link(link, drawn)
     });
+    // (One that can't be read is passed over: rule 3.)
+    let texts: Vec<drift_core::SketchText> = std::mem::take(&mut r.texts)
+        .into_iter()
+        .filter_map(|t| crate::texts::parse_text(t).ok())
+        .map(|(_, t)| t)
+        .collect();
     let parse_fills = |fills: Vec<crate::drafting::FillRecord>| {
         fills
             .into_iter()
@@ -585,6 +608,7 @@ pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<Str
             sets,
             curve_ids,
             limits,
+            texts,
             link,
         },
         notes,

@@ -207,11 +207,14 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
             .instances()
             .filter(|(_, i)| hidden.contains(&i.layer))
             .count();
+    let texts_hidden = doc
+        .texts()
+        .filter(|(_, t)| hidden.contains(&t.layer))
+        .count();
     let left_out: Vec<String> = [
-        count(doc.texts().count(), "text"),
         count(doc.annotations().count(), "note"),
         count(doc.underlays().count(), "underlay"),
-        count(on_hidden, "object").map(|n| format!("{n} on hidden layers")),
+        count(on_hidden + texts_hidden, "object").map(|n| format!("{n} on hidden layers")),
     ]
     .into_iter()
     .flatten()
@@ -240,6 +243,24 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
         ed.selection.clear();
         ed.explode_selected();
     }
+    // Its texts go in as the block's own, those of its copies with them (exploded, a
+    // copy's text is the drawing's). Each keeps the colour its layer gave it: a copy is on
+    // one layer.
+    let texts: Vec<drift_core::SketchText> = ed
+        .doc
+        .texts()
+        .filter(|(_, t)| !hidden.contains(&t.layer))
+        .map(|(_, t)| {
+            let color = t
+                .appearance
+                .color
+                .or_else(|| ed.doc.layer(t.layer).and_then(|l| l.color));
+            let mut t = t.clone();
+            t.appearance.color = color;
+            t.layer = LayerId::DEFAULT;
+            t
+        })
+        .collect();
     ed.select_all();
     ed.settle_areas();
     keep_looks(&mut ed);
@@ -248,11 +269,17 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
     while ed.doc.block_named(&unique).is_some() {
         unique.push('\'');
     }
-    ed.make_block_at(&unique, Some(DVec2::ZERO))
-        .map_err(|_| "it shows nothing a block can be made of".to_owned())?;
-    let id = ed.doc.block_named(&unique).ok_or("no block was made")?;
-    let mut block = ed.doc.block(id).cloned().ok_or("no block was made")?;
+    let mut block = match ed.make_block_at(&unique, Some(DVec2::ZERO)) {
+        Ok(_) => {
+            let id = ed.doc.block_named(&unique).ok_or("no block was made")?;
+            ed.doc.block(id).cloned().ok_or("no block was made")?
+        }
+        // (A drawing of text alone is a block of text alone.)
+        Err(_) if !texts.is_empty() => Block::default(),
+        Err(_) => return Err("it shows nothing a block can be made of".to_owned()),
+    };
     block.name = name.to_owned();
+    block.texts = texts;
     let patterns = patterns_used(&block, ed.doc.custom_patterns());
     let made = FileBlock {
         block,
@@ -502,6 +529,7 @@ fn same_block(has: &Block, b: &Block) -> bool {
         _ => false,
     };
     drawn
+        && has.texts == b.texts
         && has.limits == b.limits
         && has.fills.len() == b.fills.len()
         && has.fills.iter().zip(&b.fills).all(|(x, y)| same_fill(x, y))

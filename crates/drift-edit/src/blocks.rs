@@ -90,6 +90,9 @@ pub(crate) fn shift_block(block: &mut Block, by: DVec2) {
         *fill = shift.apply_fill(fill);
         fill.layer = layer;
     }
+    for text in &mut block.texts {
+        text.at += by;
+    }
     crate::parametric::shift_parametric(block, by);
 }
 
@@ -175,6 +178,14 @@ impl Editor {
                     let s = item.shape.bounds();
                     b.include(s.min);
                     b.include(s.max);
+                }
+                // (Its text is part of what it shows: a copy of text alone is picked by it.)
+                for (_, shapes) in self.instance_text_outlines(i) {
+                    for s in shapes {
+                        let s = s.bounds();
+                        b.include(s.min);
+                        b.include(s.max);
+                    }
                 }
                 // (A copy whose values hide all of it keeps the box of what it hides, so
                 // it can still be picked and its values changed.)
@@ -772,7 +783,14 @@ impl Editor {
         });
         let curves = curves.map(|e| drift_core::ViewThing::Curve(*e));
         let fills = fills.into_iter().map(drift_core::ViewThing::Fill);
-        let pieces: Vec<_> = curves.chain(fills).collect();
+        let mut pieces: Vec<_> = curves.chain(fills).collect();
+        // Its text becomes text of the drawing, where the copy showed it.
+        for text in self.doc.instance_texts(id) {
+            let made = self.doc.add_text(text.clone());
+            // (Added, a text goes on the current layer: this one is on the copy's.)
+            self.doc.set_text(made, text);
+            pieces.push(drift_core::ViewThing::Text(made));
+        }
         self.doc
             .carry_thing(drift_core::ViewThing::Copy(id), &pieces);
         self.doc.remove_instance(id);

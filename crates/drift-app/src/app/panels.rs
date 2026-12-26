@@ -1387,7 +1387,17 @@ impl DriftApp {
             }
             Ok(done) => {
                 let units = self.drawing.editor.doc.units();
-                let text = summary(&done.plan, |mm| units.format_length(mm));
+                // With its unit; a move too small for the drawing's decimals in millimetres,
+                // to its first figure ("0.0003 mm"), not as nothing.
+                let length = |mm: f64| {
+                    if mm > 0.0 && units.format_length(mm) == units.format_length(0.0) {
+                        let places = (-mm.log10().floor()).clamp(0.0, 12.0) as usize;
+                        format!("{mm:.places$} mm")
+                    } else {
+                        units.format_readout(mm)
+                    }
+                };
+                let text = summary(&done.plan, length);
                 self.drawing.simplified_from = Some(crate::SimplifiedFrom {
                     depth: self.drawing.editor.history.undo_depth(),
                     before: done.before,

@@ -633,3 +633,89 @@ fn a_third_shape_ending_where_two_were_joined_stays_its_own() {
     assert_eq!(figure(lines[0]), figure(lines[1]));
     assert_ne!(figure(lines[0]), figure(lines[2]));
 }
+
+#[test]
+fn in_an_open_group_nothing_outside_it_is_moved_or_rewired() {
+    let (mut inside, mut outside) = (Vec::new(), EntityId(0));
+    let mut ed = drawn(|doc| {
+        // Two of the group's lines whose ends miss by a hair; a line outside the group
+        // ends at the first one's end too.
+        let (a, p) = (doc.add_point(v(-10.0, 0.0)), doc.add_point(v(0.0, 0.0)));
+        inside.push(doc.add_line(a, p).unwrap());
+        let far = doc.add_point(v(0.0, 30.0));
+        outside = doc.add_line(p, far).unwrap();
+        let (q, c) = (doc.add_point(v(0.0004, 0.0)), doc.add_point(v(10.0, 5.0)));
+        inside.push(doc.add_line(q, c).unwrap());
+        // And outside it, a circle in segments, which stays as it is.
+        segmented_circle(doc, v(100.0, 0.0), 10.0, 32);
+    });
+    ed.doc.begin();
+    let group = ed
+        .doc
+        .add_group(drift_core::Group {
+            name: "Group".into(),
+            members: inside.iter().copied().collect(),
+        })
+        .unwrap();
+    assert!(ed.commit("Group"));
+    ed.open_group = Some(group);
+    let was = (ed.doc.get(outside).unwrap().kind, ed.doc.shape(outside));
+    let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+    // The group's second line came to the shared point; the line outside is on the same
+    // points, in the same place, and the circle is still 32 lines.
+    assert_eq!(done.plan.welds.len(), 1);
+    assert_eq!(done.plan.made(Pass::Arcs), 0);
+    assert_eq!(
+        (ed.doc.get(outside).unwrap().kind, ed.doc.shape(outside)),
+        was
+    );
+    assert_eq!(curves(&ed).len(), 3 + 32);
+    assert_eq!(
+        ed.doc.shape(inside[1]),
+        Some(Shape::Line {
+            a: v(0.0, 0.0),
+            b: v(10.0, 5.0)
+        })
+    );
+}
+
+#[test]
+fn an_end_that_cannot_all_be_brought_over_stays_whole() {
+    // Two lines end at one point, a hair from another line's end. One of the two is so
+    // short that its other end is at that very place: brought over, it would have no
+    // length. So neither is: the point stays, with both lines on it, and nothing is said
+    // to have changed there.
+    let (mut long, mut short) = (EntityId(0), EntityId(0));
+    let mut ed = drawn(|doc| {
+        let (into, far) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(-20.0, 0.0)));
+        doc.add_line(into, far).unwrap();
+        let q = doc.add_point(v(0.0, 0.0));
+        let p = doc.add_point(v(0.0004, 0.0));
+        short = doc.add_line(q, p).unwrap();
+        let far = doc.add_point(v(20.0, 9.0));
+        long = doc.add_line(p, far).unwrap();
+    });
+    let was = state(&ed);
+    let kinds = (
+        ed.doc.get(long).unwrap().kind,
+        ed.doc.get(short).unwrap().kind,
+    );
+    // (With only ends brought together: otherwise the short line goes, as one with no
+    // length or as a piece of the long one.)
+    let options = Options::none(TOL).with(Pass::Gaps, true);
+    let done = ed.simplify(None, &options).unwrap();
+    // (The short line's other end, at the same place as the first line's, became it.)
+    assert_eq!(done.plan.removed(Pass::Gaps), 1);
+    assert_eq!(ed.doc.get(long).unwrap().kind, kinds.0);
+    assert_eq!(
+        ed.doc.shape(long),
+        Some(Shape::Line {
+            a: v(0.0004, 0.0),
+            b: v(20.0, 9.0)
+        })
+    );
+    assert!(ed.doc.get(short).is_some());
+    assert_eq!(done.before.len(), 1, "only the short line changed");
+    assert!(ed.undo());
+    assert_eq!(state(&ed), was);
+}

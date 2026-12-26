@@ -495,6 +495,9 @@ pub struct Drawing {
     pub line_type_scale: f64,
     /// Blocks that `Insert` items refer to.
     pub blocks: Vec<BlockDef>,
+    /// Which of its items are dimensions, for formats with dimensions of their own (DWG and
+    /// DXF R2018): only drawings made for them say.
+    pub dims: crate::dims::Dims,
     /// The font its text is set in (`None`: the standard look, Liberation Sans in the app).
     pub font: Option<std::rc::Rc<crate::font::DrawingFont>>,
     /// The sheet it is, for formats that say so of a page (PDF).
@@ -630,6 +633,7 @@ impl Drawing {
         let mut d = self.clone();
         d.size *= f;
         d.line_type_scale *= f;
+        d.dims.scale(f);
         let items = d
             .items
             .iter_mut()
@@ -732,6 +736,8 @@ impl Drawing {
         }
         let mut d = Drawing {
             items: Vec::new(),
+            // (Which are of its items as they were.)
+            dims: Default::default(),
             blocks: Vec::new(),
             layers: self.layers.clone(),
             font: self.font.clone(),

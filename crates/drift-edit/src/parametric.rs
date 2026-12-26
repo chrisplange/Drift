@@ -496,7 +496,7 @@ pub(crate) fn shift_parametric(block: &mut Block, by: DVec2) {
 
 /// Typed `text` as a value of `variable` of a block's sketch: the variable, and the text to
 /// keep (with its unit).
-fn value_text(
+pub(crate) fn value_text(
     sketch: &Document,
     variable: VariableId,
     text: &str,
@@ -818,7 +818,7 @@ impl Editor {
     /// drawn) for none, one a copy already shows, or one made now (drawn from the sketch).
     /// Never a type other than `base`: values that happen to be another type's don't make
     /// the copy one of that type.
-    fn set_for(
+    pub(crate) fn set_for(
         &self,
         block: &mut Block,
         sketch: &Document,

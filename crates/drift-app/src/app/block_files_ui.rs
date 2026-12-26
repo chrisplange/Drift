@@ -1,8 +1,8 @@
-//! Blocks to and from files (#775): Save block as…, Insert block from file…, and the
-//! built-in library written to a folder. What is in the files is `drift_edit::block_files`.
+//! Blocks to and from files (#775): Save block as…, Insert block from file…, Replace block
+//! from file… (#872), and the built-in library written to a folder. What is in the files is `drift_edit::block_files`.
 
 use drift_core::BlockId;
-use drift_edit::block_files::{self, BlockFile};
+use drift_edit::block_files::{self, BlockFile, BlockReplacement, Placing};
 
 use super::blocks_ui::{Tile, tile_rows};
 use crate::output::CadFormat;
@@ -127,6 +127,73 @@ fn drift_text(doc: &Document) -> String {
     drift_io::save(doc, &meta)
 }
 
+/// A block's copies and symbols on sheets, in words: "3 copies and 1 symbol on a sheet"; one
+/// of either alone, "copy".
+fn shown_as(copies: usize, symbols: usize) -> String {
+    let count = |n: usize, one: &str, more: &str| match n {
+        0 => None,
+        1 if copies + symbols == 1 => Some(one.to_owned()),
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {more}")),
+    };
+    let copies = count(copies, "copy", "copies");
+    let symbols = count(symbols, "symbol on a sheet", "symbols on sheets");
+    let all: Vec<String> = copies.into_iter().chain(symbols).collect();
+    all.join(" and ")
+}
+
+/// "Its 3 copies stay where they are".
+fn in_place(copies: usize, symbols: usize) -> String {
+    let shown = shown_as(copies, symbols);
+    match copies + symbols {
+        0 => "It has no copies".into(),
+        1 => format!("Its {shown} stays where it is"),
+        _ => format!("Its {shown} stay where they are"),
+    }
+}
+
+/// What to say of the copies of a block whose new version may be drawn somewhere else.
+fn placed_as_is(copies: usize, symbols: usize) -> String {
+    let follow = if copies + symbols == 1 {
+        "follows"
+    } else {
+        "follow"
+    };
+    format!("its {} {follow}", shown_as(copies, symbols))
+}
+
+/// Ask where a block's new version goes, with how much of it lies on the old one either way.
+fn placing_choice(
+    ui: &mut egui::Ui,
+    choice: block_files::PlacingChoice,
+    placing: &mut Option<Placing>,
+) {
+    ui.label(
+        "The base point may have been moved, and Drift can't tell for sure where the old \
+         version lies in the new one. Put it:",
+    );
+    ui.add_space(4.0);
+    let mut chosen = choice.placing;
+    for (to, label, n) in [
+        (
+            Placing::ByBasePoint,
+            "At the file's base point",
+            choice.by_base_point,
+        ),
+        (Placing::ByShape, "On the old shape", choice.by_shape),
+    ] {
+        theme::radio_value(ui, &mut chosen, to, label);
+        ui.indent(label, |ui| {
+            let of = choice.curves;
+            let said = format!("{n} of its {of} curves lie where the old version has one");
+            ui.label(egui::RichText::new(said).small().weak());
+        });
+    }
+    if chosen != choice.placing {
+        *placing = Some(chosen);
+    }
+}
+
 /// The blocks of a file called `name`, a bug in reading it being an error like any other.
 pub(crate) fn read_blocks(
     name: &str,
@@ -136,7 +203,221 @@ pub(crate) fn read_blocks(
     crate::app::import_ui::reading(|| BlockFile::read(name, contents, units))
 }
 
+/// The Replace block from file… dialog: which of the file's blocks takes the place of the
+/// drawing's, and what is lost by it.
+pub(crate) struct ReplaceBlock {
+    id: BlockId,
+    /// The file's name.
+    name: String,
+    file: BlockFile,
+    /// Which of its blocks.
+    which: usize,
+    /// Where it goes, once chosen.
+    placing: Option<Placing>,
+    plan: Result<BlockReplacement, String>,
+    /// What the plan was worked out on: the drawing, its revision, and whether a block was
+    /// open for editing.
+    of: (u64, u64, bool),
+}
+
 impl DriftApp {
+    /// Replace block from file…, for the picked copies' block.
+    pub(crate) fn start_replace_picked_block(&mut self, now: f64) {
+        let picked = self.drawing.editor.picked_instances();
+        let Some((_, first)) = picked.first() else {
+            return;
+        };
+        if picked.iter().any(|(_, i)| i.block != first.block) {
+            self.set_status("Pick copies of one block to replace it".into(), true, now);
+            return;
+        }
+        self.start_replace_block(first.block);
+    }
+
+    /// Pick a file with a newer version of `id`.
+    pub(crate) fn start_replace_block(&mut self, id: BlockId) {
+        let of = self.drawing.id;
+        self.pick_file(crate::app::document::Picking::BlockVersion { of, id });
+    }
+
+    /// A file picked for a newer version of block `id`: it takes the block's place at once
+    /// when it holds one block and nothing is lost by it, and asks otherwise.
+    pub(crate) fn read_block_version(
+        &mut self,
+        id: BlockId,
+        name: &str,
+        contents: &[u8],
+        now: f64,
+    ) -> Result<(), String> {
+        let doc = &self.drawing.editor.doc;
+        let file = read_blocks(name, contents, doc.units())?;
+        let which = file.version_of(doc.block(id).ok_or("that block is gone")?);
+        let mut ask = ReplaceBlock {
+            id,
+            name: name.to_owned(),
+            file,
+            which,
+            placing: None,
+            plan: Err(String::new()),
+            of: self.plan_state(),
+        };
+        ask.plan = self.plan_block_version(&ask);
+        if ask.file.blocks.len() == 1 {
+            let plan = ask.plan.clone()?;
+            if plan.lost.is_empty() && plan.choice.is_none() {
+                return self.replace_block_with(&plan, name, now);
+            }
+        }
+        self.replace_block = Some(ask);
+        Ok(())
+    }
+
+    fn plan_state(&self) -> (u64, u64, bool) {
+        let ed = &self.drawing.editor;
+        (self.drawing.id, ed.doc.revision(), ed.block_edit.is_some())
+    }
+
+    fn plan_block_version(&self, ask: &ReplaceBlock) -> Result<BlockReplacement, String> {
+        let block = ask.file.blocks.get(ask.which);
+        let block = block.ok_or("it has no such block")?;
+        crate::app::import_ui::reading(|| {
+            let ed = &self.drawing.editor;
+            ed.plan_block_replacement(ask.id, block, ask.placing)
+        })
+    }
+
+    fn replace_block_with(
+        &mut self,
+        plan: &BlockReplacement,
+        file: &str,
+        now: f64,
+    ) -> Result<(), String> {
+        let changed = self.drawing.editor.replace_block_from_file(plan)?;
+        let doc = &self.drawing.editor.doc;
+        let name = doc.block(plan.id).map_or("", |b| b.name.as_str());
+        let said = if changed {
+            format!(
+                "\u{201c}{name}\u{201d} is now as in {file}: {}",
+                if plan.choice.is_some() {
+                    placed_as_is(plan.copies, plan.symbols)
+                } else {
+                    in_place(plan.copies, plan.symbols)
+                }
+            )
+        } else {
+            format!("\u{201c}{name}\u{201d} is already as in {file}")
+        };
+        self.set_status(said, false, now);
+        Ok(())
+    }
+
+    /// What replacing a block comes to, before it is done.
+    pub(crate) fn replace_block_window(&mut self, ctx: &egui::Context) {
+        let Some(mut ask) = self.replace_block.take() else {
+            return;
+        };
+        let Some(block) = self.drawing.editor.doc.block(ask.id) else {
+            // (Undone, or another drawing's.)
+            return;
+        };
+        let title = format!("Replace {}", block.name);
+        // (Something else was changed meanwhile.)
+        let now = self.plan_state();
+        if ask.of.0 != now.0 {
+            // (Another drawing is in front: its blocks are others.)
+            return;
+        }
+        if ask.of != now {
+            ask.plan = self.plan_block_version(&ask);
+            ask.of = now;
+        }
+        let dark = ctx.global_style().visuals.dark_mode;
+        let (mut close, mut go, mut which) = (false, false, ask.which);
+        let mut placing = ask.placing;
+        theme::dialog(ctx, "Replace block")
+            .id(egui::Id::new("replace_block"))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                close = theme::dialog_title(ui, &title, true);
+                let file = &ask.file;
+                let of = |k: usize| match file.blocks.get(k) {
+                    _ if file.whole && k == 0 => "Whole drawing",
+                    Some(b) => b.block.name.as_str(),
+                    None => "",
+                };
+                if file.blocks.len() > 1 {
+                    ui.label(format!("With, from {}:", ask.name));
+                    egui::ComboBox::from_id_salt("replace_block_with")
+                        .icon(theme::combo_icon)
+                        .width(ui.available_width())
+                        .truncate()
+                        .selected_text(of(which))
+                        .show_ui(ui, |ui| {
+                            for k in 0..file.blocks.len() {
+                                ui.selectable_value(&mut which, k, of(k));
+                            }
+                        });
+                } else {
+                    ui.label(format!("With {}.", ask.name));
+                }
+                ui.add_space(6.0);
+                match &ask.plan {
+                    Ok(plan) => {
+                        if let Some(choice) = plan.choice {
+                            placing_choice(ui, choice, &mut placing);
+                        } else {
+                            ui.label(format!("{}.", in_place(plan.copies, plan.symbols)));
+                        }
+                        if plan.lost.is_empty() {
+                            ui.label("Nothing is lost.");
+                        } else {
+                            ui.add_space(4.0);
+                            ui.label("This is lost:");
+                            for what in &plan.lost {
+                                ui.label(format!("• {what}"));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        ui.colored_label(ui.visuals().error_fg_color, format!("It can't: {e}"));
+                    }
+                }
+                if file.whole && which == 0 && !file.left_out.is_empty() {
+                    ui.add_space(4.0);
+                    theme::hint(
+                        ui,
+                        &format!("The whole drawing leaves out {}.", file.left_out.join(", ")),
+                    );
+                }
+                theme::dialog_buttons(ui, |ui| {
+                    let settled = which == ask.which && placing == ask.placing;
+                    ui.add_enabled_ui(ask.plan.is_ok() && settled, |ui| {
+                        if ui.add(theme::primary_button("Replace", dark)).clicked() {
+                            go = true;
+                        }
+                    });
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if go && let Ok(plan) = &ask.plan {
+            let now = ctx.input(|i| i.time);
+            if let Err(e) = self.replace_block_with(plan, &ask.name, now) {
+                self.set_status(format!("Could not use {}: {e}", ask.name), true, now);
+            }
+        } else if !close {
+            if which != ask.which || placing != ask.placing {
+                // (Where one block goes says nothing of another.)
+                ask.placing = placing.filter(|_| which == ask.which);
+                ask.which = which;
+                ask.plan = self.plan_block_version(&ask);
+                ctx.request_repaint();
+            }
+            self.replace_block = Some(ask);
+        }
+    }
+
     /// Save block as…, for the picked copy: its block, showing what that copy does.
     pub(crate) fn start_save_picked_block(&mut self) {
         if let Some(&(_, copy)) = self.drawing.editor.picked_instances().first() {
@@ -396,5 +677,39 @@ impl DriftApp {
         }
         self.set_status(said, false, now);
         self.block_folders.rescan();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_and_symbols_are_said_to_stay() {
+        for (copies, symbols, said) in [
+            (0, 0, "It has no copies"),
+            (1, 0, "Its copy stays where it is"),
+            (3, 0, "Its 3 copies stay where they are"),
+            (0, 1, "Its symbol on a sheet stays where it is"),
+            (0, 2, "Its 2 symbols on sheets stay where they are"),
+            (
+                1,
+                1,
+                "Its 1 copy and 1 symbol on a sheet stay where they are",
+            ),
+            (
+                3,
+                2,
+                "Its 3 copies and 2 symbols on sheets stay where they are",
+            ),
+        ] {
+            assert_eq!(in_place(copies, symbols), said);
+        }
+        assert_eq!(placed_as_is(1, 0), "its copy follows");
+        assert_eq!(placed_as_is(0, 1), "its symbol on a sheet follows");
+        assert_eq!(
+            placed_as_is(2, 1),
+            "its 2 copies and 1 symbol on a sheet follow"
+        );
     }
 }

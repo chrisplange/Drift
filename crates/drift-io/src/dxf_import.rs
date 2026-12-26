@@ -182,6 +182,8 @@ pub struct DxfImport {
     /// Illustrator), so ends join within the drawing's size × [`tolerance::IMPORT_JOIN`],
     /// however large; a CAD drawing's join is capped at [`tolerance::IMPORT_JOIN_CAD_MM`].
     pub sheet_rounded: bool,
+    /// The file says its unit (`$INSUNITS`); one that doesn't was read in the default given.
+    pub says_unit: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2697,6 +2699,7 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
         notes,
         fill_edges_construction: false,
         sheet_rounded: false,
+        says_unit: insunits.is_some_and(|code| unit_scale(code).is_some()),
     })
 }
 

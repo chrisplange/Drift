@@ -427,6 +427,7 @@ impl DriftApp {
         let mut edit_types = None;
         let mut select = None;
         let mut save = None;
+        let mut replace = None;
         let mut delete = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -492,6 +493,9 @@ impl DriftApp {
                             if ui.button("Save block as…").clicked() {
                                 save = Some((*id, first));
                             }
+                            if ui.button("Replace from file…").clicked() {
+                                replace = Some(*id);
+                            }
                             ui.separator();
                             let what = if *copies == 0 && symbols > 0 {
                                 "Delete block…".to_owned()
@@ -520,6 +524,9 @@ impl DriftApp {
         }
         if let Some((id, set)) = save {
             self.start_save_block(id, set);
+        }
+        if let Some(id) = replace {
+            self.start_replace_block(id);
         }
         if let Some(id) = delete {
             self.request_delete_block(id, now);
@@ -680,6 +687,7 @@ impl DriftApp {
         let name = doc
             .block(first.block)
             .map_or("?".to_owned(), |b| b.name.clone());
+        let one_block = picked.iter().all(|(_, i)| i.block == first.block);
         let heading = if picked.len() == 1 {
             name.clone()
         } else {
@@ -885,6 +893,17 @@ impl DriftApp {
                 .clicked()
             {
                 self.start_save_block(first.block, first.set);
+            }
+            if one_block
+                && ui
+                    .button("Replace from file…")
+                    .on_hover_text(
+                        "Put a newer version of the block, from a file, in its place: every \
+                         copy follows, where it is",
+                    )
+                    .clicked()
+            {
+                self.start_replace_block(first.block);
             }
         });
         ui.add_space(12.0);

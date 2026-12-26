@@ -18,6 +18,7 @@ mod anno_crowding;
 mod anno_scale_tests;
 mod annotations;
 mod app;
+mod cad_dims;
 mod canvas;
 mod colour;
 mod commands;
@@ -992,6 +993,8 @@ pub struct DriftApp {
     png_sketch_style: agent::sketch::SketchStyle,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
+    /// What to say of the export being written, once it is.
+    export_note: Option<String>,
     cad_format: output::CadFormat,
     /// Export PDF and Print with no sheets ask how to place the drawing (#245): the prompt,
     /// while open.
@@ -1068,6 +1071,8 @@ pub struct DriftApp {
     block_format: app::block_files_ui::BlockFormat,
     /// A file whose block to place is being chosen.
     insert_block: Option<app::block_files_ui::InsertBlock>,
+    /// The Replace block from file… dialog.
+    replace_block: Option<app::block_files_ui::ReplaceBlock>,
     /// The library folders the Blocks tab lists (#775).
     #[cfg(not(target_arch = "wasm32"))]
     block_folders: app::block_folders::BlockFolders,
@@ -1268,6 +1273,7 @@ impl DriftApp {
             png_by_hand: false,
             png_sketch_style: Default::default(),
             cad_dialog: false,
+            export_note: None,
             cad_format: Default::default(),
             pdf_place_dialog: None,
             show_view_crops: true,
@@ -1303,6 +1309,7 @@ impl DriftApp {
             save_block: None,
             block_format: Default::default(),
             insert_block: None,
+            replace_block: None,
             #[cfg(not(target_arch = "wasm32"))]
             block_folders: Default::default(),
             maximize: false,

@@ -93,6 +93,7 @@ fn picking_a_master_for_a_sheet_swaps_its_title_block() {
     assert_eq!((now.master, now.title_block), (Some(id), TitleBlock::Iso));
     assert_eq!(depth(&h), steps + 1);
     assert!(menu(&h, "Style").accesskit_node().is_disabled());
+    save_png("drift_ui_sheet_master_row.png", &mut h);
     // The rest of the window goes on, and leaves the link alone.
     super::sheet_setup::focus_row(&mut h, "Company");
     h.event(egui::Event::Text("Ours".into()));
@@ -290,6 +291,7 @@ fn guides_typed_in_a_list_are_one_undo_step() {
     };
     assert_eq!(guides(&h), [12.5, 30.0, 210.0]);
     assert_eq!(depth(&h), steps + 1);
+    save_png("drift_ui_sheet_masters_list.png", &mut h);
     typed(&mut h, "210, x");
     assert_eq!(guides(&h), [12.5, 30.0, 210.0]);
     assert_eq!(depth(&h), steps + 1);

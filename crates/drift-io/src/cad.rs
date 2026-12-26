@@ -9,11 +9,14 @@
 //! weights; items say only what differs from their layer. Dimensions are DIMENSION entities
 //! (see [`dims`]); notes come as the lines, fills and text they are drawn with.
 //!
+//! Sheets go with it as layouts whose viewports look at that one model (see [`layouts`]).
+//!
 //! [`CadWriter`] adds one kind of thing at a time (layers, line types, text styles, blocks,
 //! entities), so other objects (walls, later) can add their own entities to the same
 //! document before it is written.
 
 pub mod dims;
+pub mod layouts;
 
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -124,6 +127,8 @@ pub struct CadWriter {
     styles: Vec<((Option<TextFont>, bool), String)>,
     /// How many dimensions there are so far.
     dimensions: usize,
+    /// Where what is drawn is on layers as such, and not in a block: the model and the layouts.
+    spaces: Vec<Handle>,
 }
 
 impl CadWriter {
@@ -135,8 +140,10 @@ impl CadWriter {
         h.linear_unit_format = units.lunits as i16;
         h.linear_unit_precision = units.luprec as i16;
         h.measurement = units.measurement as i16;
+        let spaces = vec![doc.header.model_space_block_handle];
         let mut w = CadWriter {
             doc,
+            spaces,
             layers: LayerTable::new(cad_name, numbered),
             block_names: BTreeMap::new(),
             styles: Vec::new(),
@@ -353,7 +360,7 @@ impl CadWriter {
         );
         // On layer 0 in a block, everything is said: what an item takes from its copy is "by
         // block", the rest its own ("by layer" there would be layer 0's look for the copy's).
-        let in_block = owner != self.doc.header.model_space_block_handle;
+        let in_block = !self.spaces.contains(&owner);
         let look = self.layers.looks.get(&layer).copied();
         let look = look.filter(|_| !in_block || layer != "0");
         let by_block = item.pen.by_block;

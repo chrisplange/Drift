@@ -1410,7 +1410,7 @@ pub fn solve_reasons_with(
         }
     }
     // (A wall's arc faces are generated, not solved.)
-    let generated = doc.generated_entities();
+    let generated = doc.generated();
     out.extend(
         scope
             .iter()
@@ -1448,7 +1448,7 @@ pub fn anything_to_solve(doc: &Document) -> bool {
     if doc.layers().any(|(_, l)| l.locked) && !doc.locked_entities().is_empty() {
         return true;
     }
-    let generated = doc.generated_entities();
+    let generated = doc.generated();
     doc.iter().any(|(id, e)| {
         matches!(
             e.kind,

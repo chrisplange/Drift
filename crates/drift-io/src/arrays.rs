@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
-    Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, DVec2, Document, FillId, InstanceId,
-    PathId, Sizing,
+    Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, DVec2, Document, FillId,
+    InstanceId, PathId, Sizing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,9 @@ pub(crate) struct ArrayRecord {
     /// The spacing is the gap between copies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     clear: bool,
+    /// Of a `linear` one, a second direction (54.14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    across: Option<AcrossRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     center: Option<[AmountRecord; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +74,20 @@ pub(crate) struct ArrayRecord {
     paths: BTreeMap<String, String>,
 }
 
+/// A grid's second direction: its angle from the first, and two of count, spacing and length.
+#[derive(Debug, Serialize, Deserialize)]
+struct AcrossRecord {
+    angle: AmountRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<AmountRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spacing: Option<AmountRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<AmountRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    clear: bool,
+}
+
 /// How an error names an array and what it made.
 const ARRAYS: Maker = Maker {
     many: "arrays",
@@ -88,6 +105,15 @@ fn amount(a: &Amount) -> Option<AmountRecord> {
             expr: e.clone(),
         },
     })
+}
+
+/// A row's count, spacing and length: the two it is sized by.
+fn sizing_record(s: &Sizing) -> [Option<AmountRecord>; 3] {
+    match s {
+        Sizing::Spacing { count, spacing } => [amount(count), amount(spacing), None],
+        Sizing::Length { count, length } => [amount(count), None, amount(length)],
+        Sizing::Fill { most, length } => [None, amount(most), amount(length)],
+    }
 }
 
 /// What was made, by key, less what is gone.
@@ -122,6 +148,7 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
         length: None,
         direction: None,
         clear: false,
+        across: None,
         center: None,
         angle: None,
         base_point: None,
@@ -143,21 +170,22 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
             direction,
             sizing,
             clear,
+            across,
         } => {
             r.layout = "linear".into();
             r.direction = amount(direction);
             r.clear = *clear;
-            match sizing {
-                Sizing::Spacing { count, spacing } => {
-                    (r.count, r.spacing) = (amount(count), amount(spacing));
-                }
-                Sizing::Length { count, length } => {
-                    (r.count, r.length) = (amount(count), amount(length));
-                }
-                Sizing::Fill { most, length } => {
-                    (r.spacing, r.length) = (amount(most), amount(length));
-                }
-            }
+            [r.count, r.spacing, r.length] = sizing_record(sizing);
+            r.across = across.as_ref().and_then(|x| {
+                let [count, spacing, length] = sizing_record(&x.sizing);
+                Some(AcrossRecord {
+                    angle: amount(&x.angle)?,
+                    count,
+                    spacing,
+                    length,
+                    clear: x.clear,
+                })
+            });
         }
         ArrayLayout::Circular {
             center: [x, y],
@@ -192,6 +220,21 @@ fn parse_key(key: &str) -> Result<(u32, &str), LoadError> {
         .ok_or_else(|| LoadError::BadId(key.into()))
 }
 
+/// What a row is sized by, or the field that is missing.
+fn read_sizing(
+    count: Option<Amount>,
+    spacing: Option<Amount>,
+    length: Option<Amount>,
+) -> Result<Sizing, &'static str> {
+    match (count, spacing, length) {
+        (Some(count), Some(spacing), _) => Ok(Sizing::Spacing { count, spacing }),
+        (Some(count), None, Some(length)) => Ok(Sizing::Length { count, length }),
+        (None, Some(most), Some(length)) => Ok(Sizing::Fill { most, length }),
+        (None, _, _) => Err("count"),
+        (_, None, None) => Err("spacing"),
+    }
+}
+
 fn read_layout(r: &mut ArrayRecord) -> Result<ArrayLayout, LoadError> {
     let missing = |id: &str, field| LoadError::MissingField {
         id: id.into(),
@@ -207,17 +250,25 @@ fn read_layout(r: &mut ArrayRecord) -> Result<ArrayLayout, LoadError> {
     .map(|a| a.take().map(read_amount));
     match r.layout.as_str() {
         "linear" => {
-            let sizing = match (count, spacing, length) {
-                (Some(count), Some(spacing), _) => Sizing::Spacing { count, spacing },
-                (Some(count), None, Some(length)) => Sizing::Length { count, length },
-                (None, Some(most), Some(length)) => Sizing::Fill { most, length },
-                (None, _, _) => return Err(missing(&r.id, "count")),
-                (_, None, None) => return Err(missing(&r.id, "spacing")),
+            let sizing = read_sizing(count, spacing, length).map_err(|f| missing(&r.id, f))?;
+            let across = match r.across.take() {
+                None => None,
+                Some(x) => {
+                    let [count, spacing, length] =
+                        [x.count, x.spacing, x.length].map(|a| a.map(read_amount));
+                    Some(Across {
+                        angle: read_amount(x.angle),
+                        sizing: read_sizing(count, spacing, length)
+                            .map_err(|f| missing(&r.id, f))?,
+                        clear: x.clear,
+                    })
+                }
             };
             Ok(ArrayLayout::Linear {
                 direction: direction.unwrap_or_default(),
                 sizing,
                 clear: r.clear,
+                across,
             })
         }
         "circular" => {

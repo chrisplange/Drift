@@ -880,3 +880,33 @@ fn resetting_the_look_does_not_blank_the_sheet() {
     h.run_steps(3);
     assert_eq!(dark(&mut h), before);
 }
+
+#[test]
+fn a_house_from_blender_comes_in_in_meters_and_the_unit_is_kept() {
+    let Some(mut h) = harness() else { return };
+    // A box 8.6 long, 5.2 high and 6.6 deep, as Blender writes an OBJ: Y up, in meters.
+    let mut obj = String::from("# Blender 5.3.1\n# www.blender.org\n");
+    for (x, y, z) in [(0.0, 0.0), (8.6, 0.0), (8.6, 5.2), (0.0, 5.2)]
+        .into_iter()
+        .flat_map(|(x, y)| [(x, y, 0.0), (x, y, 6.6)])
+    {
+        obj.push_str(&format!("v {x} {y} {z}\n"));
+    }
+    obj.push_str("f 1 3 4 2\nf 3 5 6 4\nf 5 7 8 6\nf 7 1 2 8\nf 2 4 6 8\nf 1 7 5 3\n");
+    h.state_mut()
+        .begin_model("house.obj", obj.as_bytes(), None, 0.0);
+    h.run();
+    let pending = h.state().pending_model.as_ref().unwrap();
+    assert_eq!(pending.options.unit_mm, 1000.0);
+    assert!(h.query_by_label_contains("Is the file in").is_none());
+    h.get_by_label("Draw views").click();
+    h.run_steps(3);
+    assert!(h.state().pending_model.is_none());
+    let kept = h.state().view_prefs();
+    assert!(kept.contains("modelunit=m"));
+    let Some(mut next) = plain_harness() else {
+        return;
+    };
+    next.state_mut().apply_view_prefs(&kept);
+    assert_eq!(next.state().model_unit, Some(1000.0));
+}

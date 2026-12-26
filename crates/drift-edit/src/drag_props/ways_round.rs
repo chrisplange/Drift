@@ -6,7 +6,9 @@
 //!
 //! - **Pins** (ignored, `known failure: #344`): drags main ends with the dragged point off the
 //!   pointer, by 25 to 30 mm. A pinned line swung with its partner free, and the bar sketch
-//!   dragged up and across, both in 20 steps (found in review of PR #923).
+//!   dragged up and across, both in 20 steps (found in review of PR #923). And a pointer the
+//!   relations can't reach: the point should end as near it as they allow, and main ends it
+//!   25 mm further off.
 //! - **Landing guards** (the issue's sketches, a leg past its corner, a free line past its
 //!   start, pairs the solve turns): the dragged point ends on the pointer. Until 2026-12-26
 //!   these were ignored pins asking for the way round to be kept, and four of them for the
@@ -170,6 +172,34 @@ fn the_bar_dragged_up_and_across_lands() {
     };
     let built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
     lands(built, 4, v(35.13, 10.37), 20, false);
+}
+
+/// Pin: a pointer the relations can't reach (owner, 2026-12-26, on the issue: the dragged point
+/// ends as near the pointer as the relations allow). A line from a fixed start, parallel to a
+/// fixed line, dragged by its end to 5 mm off its own line: the end should stop on the line
+/// level with the pointer, at (-1, 0). Main ends it at (-26, 0), in 1 step and in 20.
+#[test]
+#[ignore = "known failure: #344"]
+fn a_point_that_cant_reach_the_pointer_ends_as_near_as_it_can() {
+    let v = DVec2::new;
+    let sketch = Sketch {
+        points: vec![v(0.0, -10.0), v(20.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
+        curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
+        rels: vec![Rel::Fix(0), Rel::Fix(1), Rel::Parallel(0, 1), Rel::Fix(2)],
+    };
+    for steps in [1, 20] {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        let id = built.points[3];
+        let run = drag(&mut built, &[id], v(-11.0, 5.0), steps).unwrap();
+        let end = run.end[3];
+        assert!(
+            run.committed && close(end, v(-1.0, 0.0), 10.0),
+            "{steps} steps: the end is at {end}, {:.1} mm from the nearest place to the \
+             pointer, (-1, 0) (committed: {})",
+            end.distance(v(-1.0, 0.0)),
+            run.committed,
+        );
+    }
 }
 
 /// A fixed line and a free line parallel to it, its length kept, dragged by its end 30 to the

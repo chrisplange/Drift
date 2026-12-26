@@ -121,7 +121,10 @@ fn a_linked_block_is_changed_in_its_file_not_here() {
     ed.edit_block(copy);
     assert!(ed.block_edit.is_none());
     let why = ed.out.notice.take().unwrap();
-    assert!(why.contains("table.drift") && why.contains("unlink"), "{why}");
+    assert!(
+        why.contains("table.drift") && why.contains("unlink"),
+        "{why}"
+    );
     assert!(ed.set_base_point(copy, v(10.0, 10.0)).is_err());
     assert!(ed.add_type(id, "Deep", &Default::default()).is_err());
     assert_eq!(drift_io::save(&ed.doc, &Default::default()), was);

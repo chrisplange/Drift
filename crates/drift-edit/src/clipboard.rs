@@ -426,7 +426,15 @@ pub fn copy_into(
                         .blocks()
                         .find(|(_, b)| b.name == source.name)
                         .map(|(id, _)| id);
-                    let to = existing.unwrap_or_else(|| dst.add_block(source.clone()));
+                    let to = existing.unwrap_or_else(|| {
+                        let mut block = source.clone();
+                        // (A file it follows is said in full there: its place from the
+                        // drawing's folder is from another drawing's.)
+                        if let Some(link) = &mut block.link {
+                            link.relative.clear();
+                        }
+                        dst.add_block(block)
+                    });
                     blocks.insert(i.block, to);
                     to
                 }),

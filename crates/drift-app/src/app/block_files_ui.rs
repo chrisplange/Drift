@@ -574,10 +574,7 @@ impl DriftApp {
             String::new()
         };
         let follows = match link {
-            Some(from) => format!(
-                ", which follows {}",
-                drift_platform::file_name(&from.path)
-            ),
+            Some(from) => format!(", which follows {}", drift_platform::file_name(&from.path)),
             None => String::new(),
         };
         self.set_status(

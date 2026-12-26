@@ -297,8 +297,10 @@ fn update_link(s: &mut Session, a: &Value) -> Res {
         .plan_link_update(id, &file, link)
         .map_err(|e| format!("{path}: {e}"))?;
     if !plan.redraws(&ed.doc) {
-        return Ok(json!({ "block": id.to_string(), "updated": false, "from": path,
-            "note": "the block is already as the file has it" }));
+        return Ok(
+            json!({ "block": id.to_string(), "updated": false, "from": path,
+            "note": "the block is already as the file has it" }),
+        );
     }
     if !plan.lost.is_empty() && !args::opt_bool(a, "force")?.unwrap_or(false) {
         return Err(format!(

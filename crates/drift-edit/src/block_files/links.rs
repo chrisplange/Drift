@@ -68,7 +68,7 @@ impl Editor {
                 })
             })
             .collect();
-        out.sort_by(|a, b| (a.name.to_lowercase(), a.id).cmp(&(b.name.to_lowercase(), b.id)));
+        out.sort_by_key(|b| (b.name.to_lowercase(), b.id));
         out
     }
 

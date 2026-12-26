@@ -87,6 +87,8 @@ enum Dropped {
     Import(ImportAs),
     /// Place it as a block, or a block it holds.
     Block,
+    /// The same, as a block that follows the file (a linked file).
+    Linked,
 }
 
 /// A file waiting for the import dialog.
@@ -774,6 +776,13 @@ impl DriftApp {
                         "Insert as a block",
                         "Place it in this drawing as one block, or pick a block it holds",
                     ),
+                    (
+                        Dropped::Linked,
+                        as_block,
+                        "Link as a block",
+                        "The same, as a block that follows the file: saved again, its copies \
+                         here change with it",
+                    ),
                 ];
                 for (what, offered, label, hint) in options {
                     if offered
@@ -810,6 +819,10 @@ impl DriftApp {
             Some(Dropped::Open) => self.open_file(path),
             Some(Dropped::Block) => {
                 self.picking = Some(crate::app::document::Picking::Block);
+                self.files.open_path(&path);
+            }
+            Some(Dropped::Linked) => {
+                self.picking = Some(crate::app::document::Picking::Linked);
                 self.files.open_path(&path);
             }
             None => {}

@@ -176,7 +176,15 @@ fn an_update_that_loses_something_asks_first() {
     let dir = folder("link-loses");
     let file = write(dir.join("trestle.drift"), &trestle_file(BlockFormat::Drift));
     let id = link(&mut h, &file);
-    assert!(h.state().drawing.editor.doc.block(id).unwrap().is_parametric());
+    assert!(
+        h.state()
+            .drawing
+            .editor
+            .doc
+            .block(id)
+            .unwrap()
+            .is_parametric()
+    );
 
     // A plain drawing in its place: the relations and the type would go.
     save_again(&file, &plan(500.0, 300.0), 60);
@@ -220,7 +228,10 @@ fn an_unlinked_block_is_the_drawings_own() {
     h.get_by_label("Unlink").click();
     h.run_steps(3);
     assert!(h.state().drawing.editor.linked_blocks().is_empty());
-    assert!(h.query_by_label("Pick copies").is_none(), "the list is empty");
+    assert!(
+        h.query_by_label("Pick copies").is_none(),
+        "the list is empty"
+    );
     assert_eq!(copies(&h), [(600, 400)]);
     // One step back, it follows the file again.
     h.state_mut().drawing.editor.undo();
@@ -261,10 +272,32 @@ fn a_drawing_moved_with_its_linked_file_finds_it() {
     assert_eq!(link_of(&saved).relative, "blocks/plan.drift");
     assert!(!h.state().is_dirty(), "saving is all it took");
 
+    // Saved as another file in another folder, the link is said from there: the file is
+    // written once more, by itself.
+    let elsewhere = old.join("issued").join("rev-b").join("house.drift");
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    h.state_mut().save_as();
+    h.state().files.deliver(drift_platform::FileEvent::Saved {
+        name: "house.drift".into(),
+        path: Some(elsewhere.clone()),
+    });
+    h.run_steps(5);
+    let text = std::fs::read_to_string(&elsewhere).unwrap();
+    let (saved, _) = drift_io::load(&text).unwrap();
+    assert_eq!(link_of(&saved).relative, "../../blocks/plan.drift");
+    assert!(!h.state().is_dirty());
+    // (The first drawing's file is as it was.)
+    let (first, _) = drift_io::load(&std::fs::read_to_string(&host).unwrap()).unwrap();
+    assert_eq!(link_of(&first).relative, "blocks/plan.drift");
+
     // The folder renamed, and the file saved again there.
     let new = dir.join("new");
     std::fs::rename(&old, &new).unwrap();
-    save_again(&new.join("blocks").join("plan.drift"), &plan(800.0, 400.0), 60);
+    save_again(
+        &new.join("blocks").join("plan.drift"),
+        &plan(800.0, 400.0),
+        60,
+    );
     let ctx = h.ctx.clone();
     h.state_mut().run_command(&ctx, Command::New);
     h.run();

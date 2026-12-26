@@ -13,6 +13,10 @@
 //! files. A file is looked for where it was from the drawing's own folder first, so a project
 //! moved or copied whole keeps to its own files, then by its full path.
 
+// (In the browser no file is followed: what looks at them and updates from them is here all
+// the same, unused, so that the two builds differ only in what starts it.)
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -98,6 +102,9 @@ struct Ask {
     sum: Option<u64>,
 }
 
+/// A file as read: its sum, with its contents if they are others than were last seen.
+type Contents = (u64, Option<Vec<u8>>);
+
 /// What looking at a linked file found.
 #[derive(Debug)]
 struct News {
@@ -105,9 +112,8 @@ struct News {
     /// Where it is (none: nowhere it was looked for).
     found: Option<PathBuf>,
     time: Option<u64>,
-    /// Read, as it was changed since last seen: its sum, with its contents if they are
-    /// others than were seen. An error if it couldn't be read.
-    read: Option<Result<(u64, Option<Vec<u8>>), String>>,
+    /// Read, as it was changed since last seen. An error if it couldn't be read.
+    read: Option<Result<Contents, String>>,
 }
 
 /// Look at each file asked about. (Off the interface's thread: a disk may take its time.)
@@ -362,7 +368,12 @@ impl DriftApp {
         let Some(host) = self.drawing.file.path.as_deref() else {
             return Ok(());
         };
-        if follows(host, host, &[link_at(&BlockLink::default(), path, None, None)], 0) {
+        if follows(
+            host,
+            host,
+            &[link_at(&BlockLink::default(), path, None, None)],
+            0,
+        ) {
             return Err("a drawing can't follow itself".into());
         }
         if follows(host, path, &file.links, 6) {
@@ -534,10 +545,7 @@ impl DriftApp {
                 Ok(Updated::Loses(lost)) => {
                     self.link_problem(
                         id,
-                        format!(
-                            "{file} has changed. Updating loses: {}",
-                            lost.join("; ")
-                        ),
+                        format!("{file} has changed. Updating loses: {}", lost.join("; ")),
                     );
                     held.push(file);
                 }
@@ -558,10 +566,7 @@ impl DriftApp {
         } else if !drawn.is_empty() {
             self.status_next = Some(match drawn.as_slice() {
                 [one] => format!("{one} was saved again: its copies here are updated"),
-                many => format!(
-                    "{} linked blocks are updated from their files",
-                    many.len()
-                ),
+                many => format!("{} linked blocks are updated from their files", many.len()),
             });
         }
     }
@@ -860,10 +865,7 @@ impl DriftApp {
         let now = ctx.input(|i| i.time);
         let dark = ctx.global_style().visuals.dark_mode;
         let linked = self.drawing.editor.linked_blocks();
-        let review = self
-            .link_review
-            .clone()
-            .filter(|r| r.of == self.drawing.id);
+        let review = self.link_review.clone().filter(|r| r.of == self.drawing.id);
         enum Act {
             Update(BlockId, bool),
             UpdateAll,

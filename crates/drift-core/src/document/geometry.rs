@@ -1063,6 +1063,7 @@ impl Document {
         }
         self.retie_sheets(from, into);
         self.relink(from, into);
+        self.retie_arrays(from, into);
         self.touch(from);
         self.entities.remove(&from);
         self.normalize_arcs_using(&BTreeSet::from([into]));

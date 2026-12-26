@@ -55,8 +55,8 @@ pub mod walls;
 
 pub use affine::Affine2;
 pub use arrays::{
-    Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, MOST_PLACES, Sizing, Step,
-    Steps,
+    Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTie, ArrayTies,
+    MOST_PLACES, Sizing, Step, Steps,
 };
 pub use blocks::{
     Block, BlockId, BlockItem, Instance, InstanceId, OutOfLimits, Placement, ShownWhen,

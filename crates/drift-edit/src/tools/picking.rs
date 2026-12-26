@@ -148,6 +148,24 @@ pub(super) fn pick_target_seen(
     geometry_at(ed, p, rule, filter.midpoints())
 }
 
+/// A point in the same place as the point `at` that `accept` takes, picked as
+/// [`pick_target_with`] picks.
+pub(super) fn point_there(
+    ed: &Editor,
+    at: EntityId,
+    accept: impl Fn(EntityId) -> bool,
+) -> Option<EntityId> {
+    let at = ed.doc.point(at).ok()?;
+    let hidden = ed.hidden_handles();
+    let rule = Rule {
+        locked: false,
+        ..Rule::select(PickFilter::ALL, &hidden, false)
+    };
+    let near = drift_core::tolerance::same(at.abs().max_element());
+    let is_point = |id| ed.doc.get(id).is_some_and(|e| e.kind.is_point());
+    entity_at(ed, at, near, rule, |id| is_point(id) && accept(id))
+}
+
 /// [`pick_target_with`], anything; or the geometry of a block copy, where that is the better
 /// pick (a point before a middle before a curve, then the nearer; the sketch's own where
 /// they are as near). For the Dimension tool (#485).

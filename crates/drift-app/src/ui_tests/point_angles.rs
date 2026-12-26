@@ -195,4 +195,11 @@ fn a_point_angle_on_a_sheet_measures_and_has_no_value_to_type() {
     };
     let reads = drift_solver::measure(doc, measure).unwrap();
     assert!((reads - 90.0).abs() < 1e-6, "{reads}");
+    // Not one locked in place: its label would go to the other side.
+    let was = doc.sheet_annotation(p.sheet, id).cloned();
+    h.state_mut().lock_on_sheet(true);
+    h.state_mut().run_command(&ctx, Command::OtherAngle);
+    h.run();
+    let doc = &h.state().drawing.editor.doc;
+    assert_eq!(doc.sheet_annotation(p.sheet, id).cloned(), was);
 }

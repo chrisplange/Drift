@@ -1,6 +1,6 @@
 //! Smart Dimension: the dimension type follows the picks and the label position.
 
-use super::picking::{Target, pick_target_or_copy};
+use super::picking::{Target, pick_target_or_copy, point_there};
 use super::*;
 
 /// What a dimension measures, before its exact type is chosen by where the label goes.
@@ -967,9 +967,14 @@ impl DimensionTool {
             Target::Entity(id) | Target::Midpoint(id) => id,
         };
         let instead = |(why, instead): (String, &str)| format!("{why}: {instead}");
-        if let Some(why) = ed.no_angle_at(on) {
+        // (A line drawn from a wall's corner has an end of its own there, which can be had.)
+        let there = point_there(ed, on, |p| ed.no_angle_at(p).is_none());
+        if let Some(why) = ed.no_angle_at(on)
+            && there.is_none()
+        {
             return Some(Err(instead(why)));
         }
+        let t = there.map_or(t, Target::Entity);
         if matches!(t, Target::Midpoint(_)) {
             return Some(Err("Pick a point: a line's middle isn't one".into()));
         }
@@ -1126,6 +1131,16 @@ impl Tool for DimensionTool {
                 ed.hovered_midpoint = None;
                 self.prune(ed);
                 self.step = p.tolerance * BASELINE_STEP;
+                // (The mode changed with picks in hand: they are none of the new one's.)
+                let angles = ed.prefs.dim_mode == crate::editor::DimMode::Angle;
+                let others = self.first.is_some()
+                    || !matches!(self.base, None | Some(DimBase::PointAngle(_)));
+                if angles && others {
+                    self.end_run(ed, self.step);
+                    self.reset(ed);
+                } else if !angles && !self.about.is_empty() {
+                    self.reset(ed);
+                }
                 self.enter_wall_mode(ed);
                 if self.walls {
                     self.hover_link = None;

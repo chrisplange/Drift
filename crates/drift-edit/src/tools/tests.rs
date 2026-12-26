@@ -10876,10 +10876,17 @@ fn angle_mode_takes_a_lines_nearer_end_and_says_what_it_cannot_take() {
     assert!(!dim.cancel(&mut ed));
     click(&mut ed, &mut dim, v(0.0, 0.0));
     ed.prefs.dim_mode = crate::editor::DimMode::Single;
+    hover(&mut ed, &mut dim, v(60.0, 60.0));
+    assert!(
+        !dim.is_busy() && dim.editor_preview(&ed).is_empty(),
+        "as it is seen, not clicked"
+    );
     click(&mut ed, &mut dim, v(40.0, 0.0));
     assert!(dim.about.is_empty() && dim.first.is_some());
     // And the other way.
     ed.prefs.dim_mode = crate::editor::DimMode::Angle;
+    hover(&mut ed, &mut dim, v(60.0, 60.0));
+    assert!(!dim.is_busy() && dim.base.is_none());
     click(&mut ed, &mut dim, v(40.0, 0.0));
     assert!(dim.first.is_none() && dim.about == [a]);
 }
@@ -10937,6 +10944,15 @@ fn angle_mode_refuses_points_something_makes() {
         assert!(said.contains(whose), "{said}");
         assert_eq!(dim.about, [at]);
     }
+    // A line drawn from the wall's end has a point of its own there: that one can be had.
+    ed.doc.begin();
+    let own = ed.doc.add_point(v(200.0, 0.0));
+    let up = ed.doc.add_point(v(200.0, 90.0));
+    ed.doc.add_line(own, up).unwrap();
+    ed.commit("Line");
+    click(&mut ed, &mut dim, v(200.0, 0.0));
+    assert_eq!(dim.about, [at, own], "{:?}", ed.out.notice);
+    dim.cancel(&mut ed);
     // Nor however else one is added: refused, not made and dropped.
     let points = [at, p, q];
     let [at, a, b] = points;

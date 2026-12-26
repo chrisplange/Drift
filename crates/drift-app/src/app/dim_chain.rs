@@ -642,7 +642,14 @@ impl DriftApp {
     }
 
     pub(crate) fn dimension_other_angle(&mut self, now: f64) {
-        let done = match self.picked_point_angle() {
+        let picked = self.picked_point_angle();
+        // (Its label goes to the other side: one locked in place stays as it is.)
+        if let Some(PickedAngle::Sheet(sheet, id)) = &picked
+            && self.say_locked(*sheet, &[*id].into())
+        {
+            return;
+        }
+        let done = match picked {
             Some(PickedAngle::Model(id)) => self.drawing.editor.other_angle(id),
             Some(PickedAngle::Sheet(sheet, id)) => self.drawing.editor.other_sheet_angle(sheet, id),
             None => return,

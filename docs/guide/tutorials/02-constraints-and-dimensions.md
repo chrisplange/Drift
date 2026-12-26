@@ -265,7 +265,7 @@ go. Dimensions in a row that would over-define the sketch become driven automati
 
 Set the Dimension tool's mode to **Angle (3 points)** in the top bar.
 
-1. Click the corner. A click on a line takes its nearer end.
+1. Click the corner. A click on a line takes its nearer end (not near its middle).
 2. Click a point on the first side, then one on the second.
 3. Click inside the angle to place it, or outside for the rest of the turn.
 4. Type a value from 0° to 360°, and press Enter.

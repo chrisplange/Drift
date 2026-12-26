@@ -1,20 +1,22 @@
-//! #344: a drag should keep each Parallel, Perpendicular and Angle pair the way round it
-//! started, and never fling geometry doing it.
+//! #344: a drag that asks a Parallel, Perpendicular or Angle pair to turn. The goal (owner,
+//! 2026-12-26, on the issue): **the dragged point lands on the pointer, and a pair may come
+//! out the other way round**. The angle between the two infinite lines holds; a segment may
+//! shrink through zero length and point the other way, as SolidWorks has it. A drag is not
+//! stopped, and its point not left behind, to keep a pair the way round it started.
 //!
-//! - **Pins** (ignored, `known failure: #344`): what #344's fix must do. The angle equation is
-//!   undirected (its residual the sine of the angle error, zero both ways round), so a big step
-//!   that turns a line past square to its partner heads for the other root.
-//! - **Guards** (run normally, pass on main): drags and typed moves main gets right that a fix
-//!   must not break. Two attempts are parked on branch `claude/pair-way-round-344`. The first
-//!   (directed angle rows in every solve, `d30c126`) broke all seven, and refused the commit
-//!   in `drift-solver`'s `a_commit_may_turn_a_pair_round`. The second (directed rows in drags
-//!   only, with a stop rule, `0802570`) kept typed moves and nudges as main has them but broke
-//!   the five drag guards: lines flung or stretched, a linkage jumping, a sliver refused.
-//!   Keeping a way round needs the drag to follow its path from the start (the solver audit's
-//!   PR 5), not one step at a time.
+//! - **Landing guards** (the issue's sketches, a leg past its corner, a free line past its
+//!   start, pairs the solve turns): the dragged point ends on the pointer. Until 2026-12-26
+//!   these were ignored pins asking for the way round to be kept, and four of them for the
+//!   drag to stop; all pass on main to the new goal.
+//! - **Guards** from the parked attempts (branch `claude/pair-way-round-344`): drags and typed
+//!   moves main gets right. The first attempt (directed angle rows in every solve, `d30c126`)
+//!   broke all seven, and refused the commit in `drift-solver`'s
+//!   `a_commit_may_turn_a_pair_round`. The second (directed rows in drags only, with a stop
+//!   rule, `0802570`) kept typed moves and nudges as main has them but broke the five drag
+//!   guards: lines flung or stretched, a linkage jumping, a sliver refused.
 //!
 //! ```text
-//! cargo test --release -p drift-edit --lib drag_props::ways_round -- --include-ignored
+//! cargo test --release -p drift-edit --lib drag_props::ways_round
 //! ```
 
 use super::*;
@@ -30,24 +32,13 @@ fn turn_between(sketch: &Sketch, points: &[DVec2], a: usize, b: usize) -> f64 {
 }
 
 /// Drags point `point` of `built` by `offset` in `steps` steps, and checks that the drag
-/// committed with the point on its target, and that lines 0 and 1 are still the way round they
-/// started: the signed angle between them changed by under 90°.
-fn keeps_its_way_round(mut built: Built, point: usize, offset: DVec2, steps: u32) {
-    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+/// committed with the point on its target. Lines 0 and 1 may end either way round, but the
+/// angle between them as infinite lines is the one they started with, and line 1 keeps its
+/// length where `kept_length`.
+fn lands(mut built: Built, point: usize, offset: DVec2, steps: u32, kept_length: bool) -> Run {
+    use std::f64::consts::{FRAC_PI_2, PI};
     let id = built.points[point];
     let run = drag(&mut built, &[id], offset, steps).unwrap();
-    let before = turn_between(&built.sketch, &run.start, 0, 1);
-    let after = turn_between(&built.sketch, &run.end, 0, 1);
-    let change = (after - before + PI).rem_euclid(TAU) - PI;
-    assert!(
-        change.abs() < FRAC_PI_2,
-        "the pair turned round: {:.1}° to {:.1}° (committed: {}; points {:?} to {:?})",
-        before.to_degrees(),
-        after.to_degrees(),
-        run.committed,
-        run.start,
-        run.end,
-    );
     let want = run.start[point] + offset;
     assert!(
         run.committed && close(run.end[point], want, want.length()),
@@ -55,6 +46,29 @@ fn keeps_its_way_round(mut built: Built, point: usize, offset: DVec2, steps: u32
         run.end[point],
         run.committed,
     );
+    let before = turn_between(&built.sketch, &run.start, 0, 1);
+    let after = turn_between(&built.sketch, &run.end, 0, 1);
+    // (Either way round: the change is a whole number of half turns.)
+    let change = (after - before + FRAC_PI_2).rem_euclid(PI) - FRAC_PI_2;
+    assert!(
+        change.abs() < 1e-6,
+        "the angle between the lines changed: {:.3}° to {:.3}°",
+        before.to_degrees(),
+        after.to_degrees(),
+    );
+    if kept_length {
+        let length = |points: &[DVec2]| match built.sketch.curves[1] {
+            Curve::Line(p, q) => points[p].distance(points[q]),
+            Curve::Arc(..) => unreachable!("lines only"),
+        };
+        assert!(
+            (length(&run.end) - length(&run.start)).abs() < 1e-6,
+            "line 1's length went from {} to {}",
+            length(&run.start),
+            length(&run.end),
+        );
+    }
+    run
 }
 
 fn parallel_pair() -> Built {
@@ -108,57 +122,47 @@ fn angle_pair() -> Built {
 /// A fixed line and a free line parallel to it, its length kept, dragged by its end 30 to the
 /// left (past its start, 10 away).
 #[test]
-#[ignore = "known failure: #344"]
-fn parallel_344_pair_keeps_its_way_round_on_a_big_drag() {
-    keeps_its_way_round(parallel_pair(), 3, DVec2::new(-30.0, 5.0), 1);
+fn parallel_344_dragged_point_lands_on_a_big_drag() {
+    lands(parallel_pair(), 3, DVec2::new(-30.0, 5.0), 1, true);
 }
 
 /// As the Parallel case, square: a free line perpendicular to a fixed one, its length kept,
 /// dragged by its end 30 down (past its start, 10 below it).
 #[test]
-#[ignore = "known failure: #344"]
-fn perpendicular_344_pair_keeps_its_way_round_on_a_big_drag() {
-    keeps_its_way_round(perpendicular_pair(), 3, DVec2::new(5.0, -30.0), 1);
+fn perpendicular_344_dragged_point_lands_on_a_big_drag() {
+    lands(perpendicular_pair(), 3, DVec2::new(5.0, -30.0), 1, true);
 }
 
 /// As the Parallel case, at 45°: a free line at a 45° Angle to a fixed one, its length kept,
 /// dragged by its end 20 left and 20 down (past its start, 10 away).
 #[test]
-#[ignore = "known failure: #344"]
-fn angle_344_pair_keeps_its_way_round_on_a_big_drag() {
-    keeps_its_way_round(angle_pair(), 3, DVec2::new(-20.0, -20.0), 1);
+fn angle_344_dragged_point_lands_on_a_big_drag() {
+    lands(angle_pair(), 3, DVec2::new(-20.0, -20.0), 1, true);
 }
 
-/// The Parallel drag in 40 small steps: each frame solves from the drag's start, so the way
-/// round is the one the drag began with however the pointer got there.
+/// The Parallel drag in 40 small steps.
 #[test]
-#[ignore = "known failure: #344"]
-fn parallel_344_pair_keeps_its_way_round_in_many_steps() {
-    keeps_its_way_round(parallel_pair(), 3, DVec2::new(-30.0, 5.0), 40);
+fn parallel_344_dragged_point_lands_in_many_steps() {
+    lands(parallel_pair(), 3, DVec2::new(-30.0, 5.0), 40, true);
 }
 
 /// The Perpendicular drag in 40 small steps.
 #[test]
-#[ignore = "known failure: #344"]
-fn perpendicular_344_pair_keeps_its_way_round_in_many_steps() {
-    keeps_its_way_round(perpendicular_pair(), 3, DVec2::new(5.0, -30.0), 40);
+fn perpendicular_344_dragged_point_lands_in_many_steps() {
+    lands(perpendicular_pair(), 3, DVec2::new(5.0, -30.0), 40, true);
 }
 
 /// The Angle drag in 40 small steps.
 #[test]
-#[ignore = "known failure: #344"]
-fn angle_344_pair_keeps_its_way_round_in_many_steps() {
-    keeps_its_way_round(angle_pair(), 3, DVec2::new(-20.0, -20.0), 40);
+fn angle_344_dragged_point_lands_in_many_steps() {
+    lands(angle_pair(), 3, DVec2::new(-20.0, -20.0), 40, true);
 }
 
-/// Where only the other way round reaches the pointer, the drag should stop at the last shape
-/// that keeps the pair (the binding drag rule). A leg square to a fixed line, its foot fixed
-/// and its length free, dragged by its end down past the corner: main flips it through the
-/// corner and follows the pointer. It should stop at the corner, never past it and never off
-/// on the far side (a first attempt put the end at (10, 9.04) for a drag of 6 down).
+/// Where only the other way round reaches the pointer, the pair turns. A leg square to a fixed
+/// line, its foot fixed and its length free, dragged by its end down past the corner: the leg
+/// goes through zero length at the corner and out the other side, its end on the pointer.
 #[test]
-#[ignore = "known failure: #344"]
-fn a_leg_dragged_past_its_corner_stops_there() {
+fn a_leg_dragged_past_its_corner_follows_the_pointer() {
     let v = DVec2::new;
     let sketch = Sketch {
         points: vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 5.0)],
@@ -166,74 +170,49 @@ fn a_leg_dragged_past_its_corner_stops_there() {
         rels: vec![Rel::Fix(0), Rel::Fix(1), Rel::Perpendicular(0, 1)],
     };
     for steps in [1, 20] {
-        for dy in [-5.01, -6.0, -8.0, -10.0, -30.0] {
-            let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-            let id = built.points[2];
-            let run = drag(&mut built, &[id], v(0.0, dy), steps).unwrap();
-            let end = run.end[2];
-            assert!(run.committed, "{steps} steps, {dy}: not committed");
-            assert!(
-                close(end, v(10.0, end.y), 10.0) && (0.0..=5.0).contains(&end.y),
-                "{steps} steps, {dy}: the leg's end ended at {end}, not between the corner and \
-                 where it began"
-            );
-            if steps == 20 {
-                // (Within a frame's move of the corner: the drag stops at its last frame that
-                // keeps the pair.)
-                assert!(
-                    end.y <= dy.abs() / 20.0 + 1e-9,
-                    "{steps} steps, {dy}: stopped at {end}, short of the corner"
-                );
-            }
+        for dy in [-4.0, -5.01, -6.0, -8.0, -10.0, -30.0] {
+            let built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+            lands(built, 2, v(0.0, dy), steps, false);
         }
     }
-    // Short of the corner, the drag follows the pointer as before.
-    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let id = built.points[2];
-    let run = drag(&mut built, &[id], v(0.0, -4.0), 1).unwrap();
-    assert!(
-        close(run.end[2], v(10.0, 1.0), 10.0),
-        "ended at {}",
-        run.end[2]
-    );
 }
 
-/// A free line parallel to a fixed one, its length free, dragged by its end past its start.
-/// Keeping the pair the way round it began, nothing says where the start should go (a first
-/// attempt flung it tens of millimetres ahead of the pointer, a different place for each
-/// pointer position), so the drag should stop with the end at the start: never flung, never
-/// the other way round. With the start fixed, the same.
+/// A free line parallel to a fixed one, its length free, dragged by its end past its start:
+/// the end lands on the pointer, whichever way round the line comes out.
 #[test]
-#[ignore = "known failure: #344"]
-fn a_free_line_dragged_past_its_start_stops_there() {
+fn a_free_line_dragged_past_its_start_lands() {
     let v = DVec2::new;
-    for fixed_start in [false, true] {
-        let mut rels = vec![Rel::Fix(0), Rel::Fix(1), Rel::Parallel(0, 1)];
-        if fixed_start {
-            rels.push(Rel::Fix(2));
+    let sketch = Sketch {
+        points: vec![v(0.0, -10.0), v(20.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
+        curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
+        rels: vec![Rel::Fix(0), Rel::Fix(1), Rel::Parallel(0, 1)],
+    };
+    for steps in [1, 20] {
+        for dx in [-10.1, -11.0, -14.6, -20.0, -40.0] {
+            let built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+            lands(built, 3, v(dx, 0.5), steps, false);
         }
-        let sketch = Sketch {
-            points: vec![v(0.0, -10.0), v(20.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
-            curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
-            rels,
-        };
-        for steps in [1, 20] {
-            for dx in [-10.1, -11.0, -14.6, -20.0, -40.0] {
-                let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-                let id = built.points[3];
-                let run = drag(&mut built, &[id], v(dx, 0.5), steps).unwrap();
-                let (start, end) = (run.end[2], run.end[3]);
-                let what = format!("start fixed {fixed_start}, {steps} steps, {dx}");
-                assert!(run.committed, "{what}: not committed");
-                assert!(
-                    end.x > start.x,
-                    "{what}: the pair turned round: start {start}, end {end}"
-                );
-                assert!(
-                    start.distance(v(0.0, 0.0)) < 1.0 && end.x <= 10.0,
-                    "{what}: the line went off: start {start}, end {end}"
-                );
-            }
+    }
+}
+
+/// The same with the line's start fixed, and the pointer along the line (off it, nothing can
+/// reach): the line goes through zero length at its start and out the other way.
+#[test]
+fn a_line_from_a_fixed_start_dragged_past_it_lands() {
+    let v = DVec2::new;
+    let sketch = Sketch {
+        points: vec![v(0.0, -10.0), v(20.0, -10.0), v(0.0, 0.0), v(10.0, 0.0)],
+        curves: vec![Curve::Line(0, 1), Curve::Line(2, 3)],
+        rels: vec![Rel::Fix(0), Rel::Fix(1), Rel::Parallel(0, 1), Rel::Fix(2)],
+    };
+    for steps in [1, 20] {
+        for dx in [-10.1, -11.0, -14.6, -20.0, -40.0] {
+            let built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+            let run = lands(built, 3, v(dx, 0.0), steps, false);
+            assert!(
+                close(run.end[2], v(0.0, 0.0), 10.0),
+                "the fixed start moved"
+            );
         }
     }
 }
@@ -269,12 +248,10 @@ fn a_typed_move_may_turn_a_pair_round() {
 
 /// A pair the solve turns, rather than the dragged points: a free line Q→R parallel to a fixed
 /// one, its length free, its start Q pulled along by a horizontal bar of kept length from P,
-/// and P dragged right past R. Nothing dragged is on Q→R. Main turns the pair round; a first
-/// attempt flung R 19 to 29 mm ahead of Q, a different place for each pointer position. The
-/// drag should stop with Q short of R.
+/// and P dragged right past R. Nothing dragged is on Q→R. P lands on the pointer and the bar
+/// brings Q with it; Q→R may come out the other way round.
 #[test]
-#[ignore = "known failure: #344"]
-fn a_pair_the_solve_turns_stops_the_drag_too() {
+fn a_pair_the_solve_turns_lets_the_dragged_point_land() {
     let v = DVec2::new;
     let sketch = Sketch {
         points: vec![
@@ -295,25 +272,22 @@ fn a_pair_the_solve_turns_stops_the_drag_too() {
     };
     for steps in [1, 20] {
         for dx in [12.0, 20.0, 40.0] {
-            let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-            let id = built.points[4];
-            let run = drag(&mut built, &[id], v(dx, 0.5), steps).unwrap();
-            let (q, r) = (run.end[2], run.end[3]);
-            assert!(run.committed, "{steps} steps, {dx}: not committed");
+            let built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+            let run = lands(built, 4, v(dx, 0.5), steps, false);
+            let q = run.end[2];
             assert!(
-                r.x > q.x && r.x <= 11.0,
-                "{steps} steps, {dx}: Q at {q}, R at {r}"
+                close(q, v(dx, 0.5), dx),
+                "{steps} steps, {dx}: the bar left Q at {q}"
             );
         }
     }
 }
 
 /// The same with two pairs in one part: a free line T→S parallel to a fixed one, its length
-/// free, and a leg S→U of kept length square to the fixed line. Dragging U can take the leg
-/// along whole, while T→S would have to turn round or have T flung: the drag should stop.
+/// free, and a leg S→U of kept length square to the fixed line. Dragging U takes the leg along
+/// whole; U lands on the pointer, and T→S may come out the other way round.
 #[test]
-#[ignore = "known failure: #344"]
-fn a_second_pair_turned_by_the_solve_stops_the_drag() {
+fn a_second_pair_turned_by_the_solve_lets_the_dragged_point_land() {
     let v = DVec2::new;
     let sketch = Sketch {
         points: vec![
@@ -334,14 +308,12 @@ fn a_second_pair_turned_by_the_solve_stops_the_drag() {
     };
     for steps in [1, 20] {
         for off in [v(-15.0, -10.0), v(-30.0, -10.0), v(-15.0, 2.0)] {
-            let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-            let id = built.points[4];
-            let run = drag(&mut built, &[id], off, steps).unwrap();
-            let (t, s) = (run.end[2], run.end[3]);
-            assert!(run.committed, "{steps} steps, {off}: not committed");
+            let built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+            let run = lands(built, 4, off, steps, false);
+            let (s, u) = (run.end[3], run.end[4]);
             assert!(
-                s.x > t.x && t.x >= -1.0,
-                "{steps} steps, {off}: T at {t}, S at {s}"
+                (s.distance(u) - 5.0).abs() < 1e-6 && (s.x - u.x).abs() < 1e-6,
+                "{steps} steps, {off}: the leg S→U ended {s} to {u}"
             );
         }
     }
@@ -368,11 +340,10 @@ fn a_nudge_may_turn_a_pair_round() {
     assert!(close(end, v(10.0, -3.0), 10.0), "nudged to {end}");
 }
 
-/// The free line dragged past its start with the pointer 5 to the side, in 20 frames: where
-/// its other end ends should change a little when the pointer does. Main turns the pair round
-/// and moves the end by jumps; a first attempt jumped it 6 mm for 0.25 mm of pointer.
+/// Guard: the free line dragged past its start with the pointer 5 to the side, in 20 frames:
+/// where its other end ends changes a little when the pointer does. A first attempt at keeping
+/// the pair's way round jumped it 6 mm for 0.25 mm of pointer.
 #[test]
-#[ignore = "known failure: #344"]
 fn a_free_line_past_its_start_moves_continuously() {
     let v = DVec2::new;
     let sketch = Sketch {

@@ -31,6 +31,7 @@ mod groups_ui;
 pub(crate) mod guard;
 pub(crate) mod hatch_ui;
 pub(crate) mod import_ui;
+pub(crate) mod inspector;
 pub(crate) mod issue_set;
 mod keyboard;
 pub(crate) mod keymap_ui;

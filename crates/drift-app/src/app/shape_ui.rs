@@ -62,9 +62,9 @@ impl DriftApp {
             }
             n => (format!("{n} shapes"), String::new()),
         };
-        app::panels::title(ui, Some(ToolKind::Rectangle), &name, &detail);
-        // A shape picked whole takes its fill, a fill picked on its own goes alone (#266).
-        self.inspector_layer_row(ui);
+        // (The Layer row: a shape picked whole takes its fill, a fill picked on its own goes
+        // alone, #266.)
+        self.inspector_head(ui, Some(ToolKind::Rectangle), &name, &detail);
         self.group_inspector(ui);
         self.fill_notices(ui, first);
 
@@ -79,9 +79,7 @@ impl DriftApp {
         }
 
         self.shown_when_section(ui);
-        if theme::fold_header(ui, "inspector_arrange", "Arrange", true) {
-            self.arrange_icons(ui);
-        }
+        self.inspector_arrange(ui);
         if let ([_], Some(shape)) = (
             shapes.fills.as_slice(),
             self.drawing.editor.fill_shapes().get(&first).cloned(),
@@ -96,8 +94,7 @@ impl DriftApp {
                 ui.label(units.format_readout(r.perimeter));
             });
         }
-        ui.add_space(12.0);
-        if theme::danger_button(ui, "Delete").clicked() {
+        if app::inspector::delete(ui) {
             // The whole shape: its outline, and with it its fill.
             self.drawing
                 .editor

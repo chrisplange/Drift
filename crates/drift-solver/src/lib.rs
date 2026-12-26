@@ -732,6 +732,17 @@ const CORRECTION_SHARE: f64 = 1.0;
 /// `newton`).
 pub const FOLD_MET: f64 = 1e-9;
 
+/// How many times the iterations of a drag's solve that left a held radius off the solve that
+/// holds its radii as rows may take (see `run`), and the fewest it is allowed. Where the radii
+/// can be held, that solve is the easier of the two: over #377's random census it finished in
+/// 1 iteration at the median and 16 at the ninetieth percentile, in 0.6 of the first solve's
+/// at the median. One that needs more is creeping towards radii its rows can't hold, to the
+/// cap if let (1,309 of 5,961 did), and a drag that rightly stops paid for it on every step
+/// (`perf_drag_refused`'s radii line, 0.5 ms a frame to 1.3). Unbounded, 23 of the census's
+/// 331 stops went; bounded so, 22.
+const HELD_WORK: usize = 3;
+const HELD_WORK_LEAST: usize = 20;
+
 /// [`MIN_CHANGE`], [`KEEP_SHAPE`] and [`FOLD_MET`] as a solve reads them: themselves, but
 /// where the heuristic ledger's ablation has thrown their switch (test builds with the
 /// `ablate` feature only; see [`ablation`]).
@@ -2240,7 +2251,8 @@ enum Stop {
 /// `dragging` is a drag's solve (for the counts, and `fold`). `fold`: a drag's last resort
 /// (see [`SolveOptions::fold`]), where the rows' minimum change comes down as they close, so
 /// a double root of the rows is met rather than stalled a hair from it. `held`: the rows hold
-/// radii a first solve left off (see `run`), so a kept length or direction has given way to
+/// radii a first solve left off (see `run`), with the iterations it may take in place of
+/// [`MAX_ITERATIONS`]; a kept length or direction has given way to
 /// them and is far off; the second stage then isn't settled by how much nearer a step would
 /// bring the shapes, which with a shape that far off leaves the geometry a tenth of a micron
 /// or more from where the shapes are nearest, wherever round-off stopped it (the heavy
@@ -2259,7 +2271,7 @@ fn newton(
     dragging: bool,
     across: f64,
     fold: bool,
-    held: bool,
+    held: Option<usize>,
 ) -> ComponentOutcome {
     // (The bar only ever tightens within a solve: see where the rows first hold.)
     let bar = std::cell::Cell::new(bar);
@@ -2613,7 +2625,7 @@ fn newton(
     let stage2 = |_: usize, _: f64| {};
     let mut last_stationary = f64::NAN;
     let mut in_stage2 = false;
-    let cap = max_iterations();
+    let cap = held.unwrap_or_else(max_iterations);
     for iteration in 0..cap {
         if !res.iter().all(|f| f.is_finite()) || !jac.iter().flatten().all(|(_, g)| g.is_finite()) {
             return finish(Stop::NoStep, iteration, false, wandered, false);
@@ -2908,7 +2920,7 @@ fn newton(
             if promised <= bar.get().length * bar.get().length
                 || (!fold
                     && !ablation::off(Switch::PreferenceNearerStop)
-                    && !held
+                    && held.is_none()
                     && nearer <= bar.get().length)
             {
                 stage2(
@@ -3494,7 +3506,7 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 dragging,
                 across,
                 options.fold,
-                false,
+                None,
             );
             // A drag's kept radii are held, and its kept lengths and directions only
             // preferred, but the second stage weighs them alike: where the move leaves no way
@@ -3506,9 +3518,9 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
             // radii as rows: the lengths and directions then give way to them, and are kept
             // as nearly as the radii allow. Not where a radius left off has come to a fold of
             // the free geometry (`ComponentOutcome::free_radii` is empty then), and where the
-            // radii can't be held so (the rows conflict, or leave another radius off) the
-            // first solve's result stands: unfinished either way, and the drag stops there,
-            // by the binding rule, as before.
+            // radii can't be held so (the rows conflict, leave another radius off, or aren't
+            // met within the work allowed, `HELD_WORK`) the first solve's result stands:
+            // unfinished either way, and the drag stops there, by the binding rule, as before.
             if outcome.unkept
                 && !outcome.free_radii.is_empty()
                 && dragging
@@ -3541,6 +3553,10 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 for (&g, v) in comp.unknowns.iter().zip(&entry) {
                     values[g] = *v;
                 }
+                // (With the work the first solve took, [`HELD_WORK`] times over: see there.)
+                let allowed = (HELD_WORK * outcome.iterations)
+                    .max(HELD_WORK_LEAST)
+                    .min(max_iterations());
                 let again = newton(
                     sys,
                     &held,
@@ -3551,12 +3567,12 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                     dragging,
                     across,
                     options.fold,
-                    true,
+                    Some(allowed),
                 );
                 // (Both solves' iterations count, kept or not: they are the work a frame
                 // whose solves don't finish is cut off by, `Editor::drag`'s `UNFINISHED_WORK`.)
                 let iterations = outcome.iterations + again.iterations;
-                if again.converged && !again.unkept {
+                if again.converged && !again.unkept && again.iterations < allowed {
                     outcome = ComponentOutcome {
                         iterations,
                         wandered: again.wandered.max(outcome.wandered),

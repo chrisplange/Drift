@@ -8,7 +8,7 @@ use drift_edit::temp_dims::{OpeningEnds, WallEnds};
 pub(crate) const LIVE_PROFILES_S: f64 = 0.1;
 
 /// How many switches the View menu has (see `view_flags`).
-pub(crate) const VIEW_FLAGS: usize = 11;
+pub(crate) const VIEW_FLAGS: usize = 12;
 
 /// What an older file's rules are taken from, said once as it opens.
 pub(crate) const OLDER_RULES: &str =
@@ -278,6 +278,7 @@ impl DriftApp {
             ("merge", self.drawing.editor.prefs.auto_merge),
             ("ends", self.drawing.editor.prefs.always_endpoints),
             ("crops", self.show_view_crops),
+            ("sheetguides", self.show_sheet_guides),
             ("combs", self.show_combs),
             ("rscale", self.round_scale),
             ("hidden", self.show_hidden_annotations),
@@ -419,6 +420,7 @@ impl DriftApp {
                 "merge" => self.drawing.editor.prefs.auto_merge = on,
                 "ends" => self.drawing.editor.prefs.always_endpoints = on,
                 "crops" => self.show_view_crops = on,
+                "sheetguides" => self.show_sheet_guides = on,
                 "combs" => self.show_combs = on,
                 "rscale" => self.round_scale = on,
                 "hidden" => self.show_hidden_annotations = on,
@@ -1483,6 +1485,11 @@ impl DriftApp {
                 self.show_view_crops,
                 "View crops shown",
                 "View crops hidden",
+            ),
+            (
+                self.show_sheet_guides,
+                "Sheet guides shown",
+                "Sheet guides hidden",
             ),
             (
                 self.drawing.params.show_free,

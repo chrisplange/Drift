@@ -221,7 +221,8 @@ pub const EXTENSION: &str = "drift";
 /// `spacing`, `list`, `angle`, and `runs`, its parts set their own way); 54.10 keynotes
 /// (`keynotes`), the one a sheet note writes (`keynote`) and which a list of them has (`shows` in
 /// a table); 54.11 what legends say (`legend_words`), and how each is arranged (`legend` in a
-/// table); 54.12 how far a view is turned on a sheet (`turn` in a sheet's `viewports`).
+/// table); 54.12 how far a view is turned on a sheet (`turn` in a sheet's `viewports`);
+/// 54.13 title block masters (`sheet_masters`) and the one a sheet follows (`master` in its `set`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1164,6 +1165,9 @@ struct FileRecord {
     /// What its legends say (54.11).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     legend_words: Vec<legends::LegendWordsRecord>,
+    /// Its title block masters (54.13).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sheet_masters: Vec<sheets::SheetMasterRecord>,
     /// Imported hatch patterns, as `.pat` text.
     #[serde(default)]
     patterns: Option<String>,
@@ -1589,6 +1593,9 @@ struct FileOut<'a> {
     /// What its legends say (54.11).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     legend_words: Vec<legends::LegendWordsRecord>,
+    /// Its title block masters (54.13).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sheet_masters: Vec<sheets::SheetMasterRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     styles: Vec<drafting::StyleRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1834,6 +1841,9 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             Some(as_read) => as_read.clone(),
             None => legends::words_out(doc),
         },
+        sheet_masters: (doc.sheet_masters().iter())
+            .map(sheets::sheet_master_record)
+            .collect(),
         styles: doc
             .style_overrides()
             .map(|(r, s)| drafting::override_record(r, &s))
@@ -2159,6 +2169,13 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
             return Err(LoadError::DuplicateId(id.to_string()));
         }
         doc.insert_issue(id, issue);
+    }
+    for r in file.sheet_masters {
+        let (id, master) = sheets::parse_sheet_master(r)?;
+        if doc.sheet_master(id).is_some() {
+            return Err(LoadError::DuplicateId(id.to_string()));
+        }
+        doc.insert_sheet_master(id, master);
     }
     let mut sheets = read_sheets(&mut doc, &mut said, file.sheets)?;
     let marks = unpoint_marks(&mut doc, &mut views, &mut sheets)?;
@@ -2887,6 +2904,8 @@ fn read_sheets(
     let mut sheet_annotation_ids = std::collections::BTreeSet::new();
     let mut sheets_as_read = Vec::new();
     let sets = sheets::sets_of(&records);
+    // The sheets that let go of each title block master.
+    let mut unlinked: BTreeMap<drift_core::SheetMasterId, Vec<String>> = BTreeMap::new();
     for (r, set) in records.into_iter().zip(sets) {
         let id_text = r.id.clone();
         let moved = sheets::moved_leaders(&r);
@@ -2905,7 +2924,24 @@ fn read_sheets(
         let mut sheet = sheet;
         let before = sheet.clone();
         // (A reorder in a build that doesn't know them leaves these on other sheets.)
-        (sheet.set_group, sheet.custom) = set;
+        (sheet.set_group, sheet.custom, sheet.master) = (set.group, set.custom, set.master);
+        // One whose title block isn't its master's was given another by a build that doesn't know
+        // masters: that is its own now. (Before it is settled, which gives it the master's.)
+        if let Some(id) = sheet.master {
+            match doc.sheet_master(id) {
+                // (The same, and shared by them all.)
+                Some(m) if m.fits(&sheet) => m.give(&mut sheet),
+                Some(_) => {
+                    let label = match sheet.fields.number.trim() {
+                        "" => sheet.name.clone(),
+                        n => n.to_owned(),
+                    };
+                    unlinked.entry(id).or_default().push(label);
+                    sheet.master = None;
+                }
+                None => sheet.master = None,
+            }
+        }
         // A row from the drawing's list whose text isn't its entry's was changed by a build
         // that doesn't know the list: it is the sheet's own now, as it reads.
         for r in &mut sheet.revisions {
@@ -2920,6 +2956,7 @@ fn read_sheets(
         let repaired = doc.settle_sheet(&mut sheet)
             || sheet.revisions != before.revisions
             || hosted.annotations != before.annotations
+            || sheet.master != before.master
             || (&sheet.set_group, &sheet.custom) != (&before.set_group, &before.custom);
         if repaired {
             let changed = hosted
@@ -2976,6 +3013,18 @@ fn read_sheets(
         }
         doc.insert_sheet(id, sheet);
         old_views.push((id, old));
+    }
+    for (id, sheets) in unlinked {
+        let master = doc.sheet_master(id).map_or("", |m| m.name.as_str());
+        said.push(match sheets.as_slice() {
+            [one] => format!(
+                "Sheet {one}: its title block no longer matched master {master} and is its own now"
+            ),
+            all => format!(
+                "{} sheets' title blocks no longer matched master {master} and are their own now",
+                all.len()
+            ),
+        });
     }
     // Before v27 a sheet held its views itself: each becomes a model view of its own (never
     // merged, so every sheet prints as it did), named after its title or its sheet.
@@ -4304,6 +4353,121 @@ mod tests {
         assert!(meta.carried.0.is_none());
         let again = save(&back, &meta);
         assert_eq!(again.matches(&link).count(), 1);
+    }
+
+    /// Three sheets, the first two on a master with a template, the third on a plain one.
+    fn with_masters() -> (
+        Document,
+        [drift_core::SheetMasterId; 2],
+        [drift_core::SheetId; 3],
+    ) {
+        let mut doc = Document::new();
+        let template = drift_core::TitleBlockTemplate {
+            name: "Office block".into(),
+            border: None,
+            size: DVec2::new(180.0, 40.0),
+            stretch: false,
+            items: Vec::new(),
+            revisions: Default::default(),
+        };
+        let mut from = drift_core::Sheet::new("Plan");
+        from.set_template(Some(std::sync::Arc::new(template)));
+        let mut master = drift_core::SheetMaster::of("Studio", &from);
+        master.guides.x = vec![30.0, 210.0];
+        let studio = doc.add_sheet_master(master).unwrap();
+        from.set_title_block(drift_core::TitleBlock::Iso);
+        let plain = drift_core::SheetMaster::of("Plain", &from);
+        let plain = doc.add_sheet_master(plain).unwrap();
+        let on = [("A-101", studio), ("A-102", studio), ("A-103", plain)].map(|(n, master)| {
+            let mut s = drift_core::Sheet::new(n);
+            s.fields.number = n.into();
+            s.master = Some(master);
+            doc.add_sheet(s)
+        });
+        (doc, [studio, plain], on)
+    }
+
+    #[test]
+    fn a_master_round_trips() {
+        let (mut doc, [studio, plain], on) = with_masters();
+        let text = save(&doc, &Metadata::default());
+        let (back, meta, notes) = load_with_notes(&text).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(back == doc);
+        let shared = |s| back.sheet(s).unwrap().template.clone().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&shared(on[0]), &shared(on[1])));
+        assert_eq!(save(&back, &meta), text);
+        assert_eq!(text.matches(r#""guides_x""#).count(), 1);
+        // One with none names none.
+        assert!(!save(&Document::new(), &Metadata::default()).contains("sheet_masters"));
+        // Ids are ids, each once.
+        let bad = text.replacen(&format!(r#""master":"{studio}""#), r#""master":"e1""#, 1);
+        assert!(matches!(load(&bad), Err(LoadError::BadId(_))));
+        let list = text.find(r#""sheet_masters""#).unwrap();
+        let (before, after) = text.split_at(list);
+        let twice = after.replacen(
+            &format!(r#""id":"{plain}""#),
+            &format!(r#""id":"{studio}""#),
+            1,
+        );
+        let twice = format!("{before}{twice}");
+        assert!(matches!(load(&twice), Err(LoadError::DuplicateId(_))));
+        // Without its master a sheet stays as it looks, on none, for good.
+        let looks = on.map(|s| doc.sheet(s).unwrap().template.clone());
+        let gone = text.replacen(&format!(r#""id":"{studio}""#), r#""id":"h900""#, 1);
+        let (back, meta, _) = load_with_notes(&gone).unwrap();
+        assert_eq!(back.sheet(on[0]).unwrap().master, None);
+        assert_eq!(on.map(|s| back.sheet(s).unwrap().template.clone()), looks);
+        assert!(!save(&back, &meta).contains(&format!(r#""master":"{studio}""#)));
+        doc.remove_sheet_master(studio);
+        assert_eq!(doc.sheet(on[0]).unwrap().template, looks[0]);
+    }
+
+    #[test]
+    fn a_sheet_whose_copy_differs_is_unlinked() {
+        let (doc, [studio, _], on) = with_masters();
+        let text = save(&doc, &Metadata::default());
+        let link = format!(r#""master":"{studio}""#);
+        // (Changed on the sheets alone: an older build never writes the masters.)
+        let on_sheets = |from: &str, to: &str, n: usize| {
+            let at = text.find(r#""sheets": ["#).unwrap();
+            let (before, after) = text.split_at(at);
+            let changed = after.replacen(from, to, n);
+            assert_ne!(changed, after);
+            format!("{before}{changed}")
+        };
+        let one = on_sheets("Office block", "Changed there", 1);
+        let (back, meta, notes) = load_with_notes(&one).unwrap();
+        let sheet = |s| back.sheet(s).unwrap();
+        assert_eq!(sheet(on[0]).master, None);
+        assert_eq!(sheet(on[0]).template().unwrap().name, "Changed there");
+        assert_eq!(sheet(on[1]), doc.sheet(on[1]).unwrap());
+        assert_eq!(back.sheet_masters(), doc.sheet_masters());
+        assert_eq!(
+            notes,
+            ["Sheet A-101: its title block no longer matched master Studio and is its own now"]
+        );
+        assert!(meta.carried.0.is_none(), "nothing kept as a newer Drift's");
+        assert_eq!(save(&back, &meta).matches(&link).count(), 1);
+        let two = on_sheets("Office block", "Changed there", 2);
+        let (_, _, notes) = load_with_notes(&two).unwrap();
+        assert_eq!(
+            notes,
+            ["2 sheets' title blocks no longer matched master Studio and are their own now"]
+        );
+        // The built-in one alone changed.
+        let iso = format!(r#""title_block":"{}""#, drift_core::TitleBlock::Iso.key());
+        let asme = format!(
+            r#""title_block":"{}""#,
+            drift_core::TitleBlock::Modern.key()
+        );
+        let (back, _, notes) = load_with_notes(&on_sheets(&iso, &asme, 1)).unwrap();
+        let s = back.sheet(on[2]).unwrap();
+        assert_eq!(
+            (s.master, s.title_block),
+            (None, drift_core::TitleBlock::Modern)
+        );
+        assert_eq!(notes.len(), 1);
     }
 
     #[test]

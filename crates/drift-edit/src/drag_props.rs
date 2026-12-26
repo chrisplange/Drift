@@ -1943,12 +1943,15 @@ fn a_step_the_solve_does_not_finish_is_not_kept() {
     }
 }
 
-/// #281 J2 (f10, #282): moving a line whose neighbouring arc turns at every step size
-/// carries the arc along, and that carried step doesn't finish whole; in halves it does. It
-/// was refused unhalved ("a conflict is the same at any size"), though a rigid move meets
-/// every relation.
+/// #281 J2 (f10, #282), and #689: a move of lines beside two arcs it holds, which a rigid
+/// move would meet, goes and lands, with the arcs' radii held against the length of the line
+/// that hangs between them. Until #689 the solve weighed the two alike and left the radii off,
+/// so the move went only with the line holding the dragged midpoint carried along, and in
+/// halves; it goes without that carry now, so this test guards neither. The carry's guard is
+/// `seeds::f_free_move_refused_unconverged`. No drag is known to need a *carried* step
+/// halved: none of #377's random census does.
 #[test]
-fn a_carried_step_that_does_not_finish_whole_goes_in_halves() {
+fn a_move_beside_held_arcs_lands_with_or_without_the_carry() {
     let p = DVec2::new;
     let sketch = Sketch {
         points: vec![
@@ -1970,27 +1973,32 @@ fn a_carried_step_that_does_not_finish_whole_goes_in_halves() {
         rels: vec![Rel::Midpoint(4, 0)],
     };
     let offset = p(-17.99131491084439, 0.0);
-    // (A premise check, not a guard: without the line holding the dragged midpoint carried
-    // along, the move doesn't go, so this test still covers `carry_holding` carrying a part and
-    // landing. Drop it when the solver audit's PR 4 or PR 5 removes that carry.)
-    let mut without = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    without.ed.drag_no_carry = true;
-    let ids = [without.curves[2]];
-    let run = drag(&mut without, &ids, offset, 1).unwrap();
-    assert!(run.refused > 0, "the move went without the carry");
-    let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
-    let ids = [built.curves[2]];
-    let run = drag(&mut built, &ids, offset, 1).unwrap();
-    assert!(run.committed && run.refused == 0, "the move was refused");
-    for i in [4, 5] {
-        let want = run.start[i] + offset;
+    for no_carry in [true, false] {
+        let mut built = Built::new(&sketch, Similarity::IDENTITY).unwrap();
+        built.ed.drag_no_carry = no_carry;
+        let ids = [built.curves[2]];
+        let before = census::radii(&built);
+        let run = drag(&mut built, &ids, offset, 1).unwrap();
         assert!(
-            close(run.end[i], want, want.length()),
-            "point {i} at {}",
-            run.end[i]
+            run.committed && run.refused == 0,
+            "the move was refused (without the carry: {no_carry})"
         );
+        for i in [4, 5] {
+            let want = run.start[i] + offset;
+            assert!(
+                close(run.end[i], want, want.length()),
+                "point {i} at {} (without the carry: {no_carry})",
+                run.end[i]
+            );
+        }
+        for (was, now) in before.iter().zip(census::radii(&built)) {
+            assert!(
+                (now - was).abs() <= 1e-6 * was,
+                "a held radius went {was} to {now} (without the carry: {no_carry})"
+            );
+        }
+        assert_eq!(broken_structure(&built.ed), None);
     }
-    assert_eq!(broken_structure(&built.ed), None);
 }
 
 /// f3's sketch (#282), its arc's far end fixed, and its move: after the first small step,
@@ -2331,8 +2339,7 @@ fn a_move_that_lands_off_takes_the_line_its_midpoint_is_held_on_along() {
         let (went, end, pushed) = move_once(&sketch, t, &[3, 4, 5], MIDPOINT_MOVE, false, |_| ());
         // (Carried by one solve of the whole move. In steps (#362) the line follows by
         // itself, nothing pushed: either way it ends moved whole, as below. The carry itself
-        // is tested by `a_carried_step_that_does_not_finish_whole_goes_in_halves` and the
-        // `f_free_move_refused_*` pins, which fail with it switched off.)
+        // is tested by the `f_free_move_refused_*` pins, which fail with it switched off.)
         let _ = pushed;
         assert!(went, "at scale {}", t.scale);
         // The dragged points (the arc's, both lines') and the carried line's ends.

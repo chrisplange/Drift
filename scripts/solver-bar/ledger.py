@@ -56,8 +56,10 @@ def corpus_cell(r):
     if c["missing"]:
         cell += f"; {c['missing']} drags not finished"
     cell += f"; {c['moved']} end elsewhere"
-    solves = c["cost"]["solves"] / max(1, base["cost"]["solves"])
-    refused = c["cost"]["refused"] - base["cost"]["refused"]
+    # (A switch run after the corpus changed carries its own run's base cost.)
+    own = c.get("base_cost", base["cost"])
+    solves = c["cost"]["solves"] / max(1, own["solves"])
+    refused = c["cost"]["refused"] - own["refused"]
     cell += f"; solves ×{solves:.2f}"
     if refused:
         cell += f", frames refused {refused:+d}"
@@ -242,10 +244,11 @@ for n, _ in all_rows:
     c = result.get(n, {}).get("corpus")
     if not c:
         continue
-    x = c["cost"]["solves"] / base["cost"]["solves"]
+    own = c.get("base_cost", base["cost"])
+    x = c["cost"]["solves"] / own["solves"]
     if x > 1.1 or x < 0.9:
-        w(f"| `{n}` | ×{x:.2f} | {c['cost']['refused'] - base['cost']['refused']:+d} | "
-          f"{c['cost']['cap'] - base['cost']['cap']:+d} |")
+        w(f"| `{n}` | ×{x:.2f} | {c['cost']['refused'] - own['refused']:+d} | "
+          f"{c['cost']['cap'] - own['cap']:+d} |")
 w("")
 w("## Appendix: every test that fails, switch by switch")
 w("")

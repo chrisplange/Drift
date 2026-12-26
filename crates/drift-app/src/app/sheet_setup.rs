@@ -5,8 +5,9 @@
 //! As in Drawing settings, a change shows on the sheet as it is made: each is one undo step,
 //! and so is each visit to a text field.
 
-use drift_core::{Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId, TitleBlock};
+use drift_core::{Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId};
 
+use crate::app::sheet_masters_ui::{MasterChoice, master_row, style_row};
 use crate::app::sheets_ui::{next_revision, today};
 use crate::*;
 
@@ -100,7 +101,7 @@ impl DriftApp {
         let mut close = false;
         let mut typing = false;
         let mut typed = None;
-        let mut group = None;
+        let (mut group, mut master) = (None, None);
         let alike = self
             .drawing
             .editor
@@ -132,7 +133,7 @@ impl DriftApp {
                             let groups = self.drawing.editor.doc.sheet_groups();
                             typing |= sheet_section(ui, &mut sheet, &groups, &mut group, alike);
                             paper_section(ui, &mut sheet);
-                            typing |= self.title_block_section(ui, &mut sheet);
+                            typing |= self.title_block_section(ui, &mut sheet, &mut master);
                             let issues = self.drawing.editor.doc.issues();
                             let shown = self.drawing.editor.doc.revision_rows(&sheet);
                             typing |= revisions_section(ui, &mut sheet, issues, shown, &mut typed);
@@ -145,6 +146,10 @@ impl DriftApp {
             self.type_issue(issue, to);
         }
         self.update_sheet(id, sheet, None, typing);
+        // (After the sheet, whose copy here follows the one it did.)
+        if let Some(choice) = master {
+            self.choose_master(ctx, &[id], choice);
+        }
         // (Last: it can move the sheet among the others.)
         if let Some(choice) = group {
             self.choose_group(vec![id], choice);
@@ -154,35 +159,22 @@ impl DriftApp {
 
     /// The title block: which, its template, and the sheet's own text in it. (That text can
     /// be typed on the sheet too, where the title block has a place for it.)
-    fn title_block_section(&mut self, ui: &mut egui::Ui, sheet: &mut Sheet) -> bool {
+    fn title_block_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        sheet: &mut Sheet,
+        master: &mut Option<MasterChoice>,
+    ) -> bool {
         let mut typing = false;
         theme::section(ui, "Title block");
+        let masters = self.drawing.editor.doc.sheet_masters_shared();
+        *master = master_row(ui, Some(sheet.master), &masters, 1);
         // A template (#445) shows by its name; picking a built-in one lets it go.
-        let template = sheet.template().map(|t| t.name.clone());
-        let shown = match &template {
-            Some(name) if name.trim().is_empty() => "Template".to_owned(),
-            Some(name) => name.clone(),
-            None => sheet.title_block.label().to_owned(),
-        };
-        theme::row(ui, "Style", |ui| {
-            egui::ComboBox::from_id_salt("title_block")
-                .icon(crate::theme::combo_icon)
-                .selected_text(shown.clone())
-                .width(ui.available_width())
-                // (A template's name is the file's, of any length.)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    if template.is_some() {
-                        let _ = ui.selectable_label(true, &shown);
-                    }
-                    for t in TitleBlock::ALL {
-                        let on = template.is_none() && sheet.title_block == t;
-                        if ui.selectable_label(on, t.label()).clicked() && !on {
-                            sheet.set_title_block(t);
-                        }
-                    }
-                });
-        });
+        let by = self.master_words(sheet).map(|(name, _)| name);
+        let template = sheet.template().map(|t| t.name.as_str());
+        if let Some(t) = style_row(ui, sheet.title_block, template, by.as_deref()) {
+            sheet.set_title_block(t);
+        }
         self.title_block_template_row(ui, sheet);
         let custom = &self.drawing.editor.doc.project().custom;
         let unknown = sheet.template().map(|t| t.unknown_tokens(custom));

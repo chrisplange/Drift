@@ -11,7 +11,7 @@ use drift_core::sheets::TitleFields;
 use drift_core::title_template::edit::{FARTHEST, Grip, ItemKind, near, snap_shift};
 use drift_core::{
     Bounds, DVec2, PaperSize, Pin, Project, Revision, RevisionTable, Rgb, Sheet, SheetId,
-    TemplateBorder, TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock,
+    SheetMasterId, TemplateBorder, TemplateDraw, TemplateItem, TextAlign, TextLook, TitleBlock,
     TitleBlockTemplate,
 };
 use eframe::egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -54,8 +54,10 @@ struct Drag {
 
 /// The editor, while it is open.
 pub(crate) struct TitleBlockEditor {
-    /// The sheet it was opened for, which Apply changes.
+    /// The sheet it is shown on, which Apply changes.
     sheet: SheetId,
+    /// The master it is for instead, if it is: Apply changes that.
+    master: Option<SheetMasterId>,
     /// The template as it was opened, and the sheet's title block then.
     start: TitleBlockTemplate,
     was: (TitleBlock, Option<TitleBlockTemplate>),
@@ -115,6 +117,7 @@ impl TitleBlockEditor {
     fn new(id: SheetId, sheet: &Sheet, template: TitleBlockTemplate, logo: bool) -> Self {
         Self {
             sheet: id,
+            master: None,
             start: template.clone(),
             was: (sheet.title_block, sheet.template().cloned()),
             settled: template.clone(),
@@ -424,8 +427,30 @@ impl DriftApp {
     /// One that is open with changes stays, and comes forward: on another sheet, it asks what
     /// to do with them first.
     pub(crate) fn edit_title_block(&mut self, id: SheetId) {
+        let doc = &self.drawing.editor.doc;
+        let master = doc.sheet(id).and_then(|s| s.master);
+        self.open_title_block_editor(id, master);
+    }
+
+    /// The same for master `id`'s, shown on a sheet: the one on the canvas if it follows it, else
+    /// one that does.
+    pub(crate) fn edit_master_title_block(&mut self, id: SheetMasterId) {
+        if let Some(sheet) = self.sheet_for_master(id) {
+            self.open_title_block_editor(sheet, Some(id));
+        }
+    }
+
+    fn sheet_for_master(&self, id: SheetMasterId) -> Option<SheetId> {
+        let on = self.drawing.editor.doc.sheets_on_master(id);
+        let shown = self.current_sheet();
+        let own = shown.filter(|s| on.contains(s)).or(on.first().copied());
+        own.or(shown)
+    }
+
+    fn open_title_block_editor(&mut self, id: SheetId, master: Option<SheetMasterId>) {
         if let Some(e) = self.drawing.title_block_editor.as_mut() {
-            if e.sheet == id && e.changed() {
+            let same = e.master == master && (master.is_some() || e.sheet == id);
+            if same && e.changed() {
                 e.raise = true;
                 return;
             }
@@ -435,8 +460,13 @@ impl DriftApp {
             }
         }
         let doc = &self.drawing.editor.doc;
-        let Some(sheet) = doc.sheet(id) else { return };
-        let Some(mut t) = drift_draft::sheet::builtin_template(sheet, doc.project()) else {
+        let Some(mut sheet) = doc.sheet(id).cloned() else {
+            return;
+        };
+        if let Some(m) = master.and_then(|id| doc.sheet_master(id)) {
+            m.give(&mut sheet);
+        }
+        let Some(mut t) = drift_draft::sheet::builtin_template(&sheet, doc.project()) else {
             return;
         };
         if sheet.template().is_none() {
@@ -444,14 +474,29 @@ impl DriftApp {
             t.name = format!("{} copy", t.name);
         }
         let logo = !doc.logo().is_empty();
-        self.drawing.title_block_editor = Some(TitleBlockEditor::new(id, sheet, t, logo));
+        let mut e = TitleBlockEditor::new(id, &sheet, t, logo);
+        e.master = master;
+        self.drawing.title_block_editor = Some(e);
     }
 
     pub(crate) fn title_block_editor_window(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.drawing.title_block_editor.take() else {
             return;
         };
-        // The sheet went (undone, or deleted by the AI link): so does its editor.
+        // The master went, or the sheet (undone, or deleted by the AI link): so does its editor.
+        // (A master's goes on with another sheet to show it on.)
+        if let Some(id) = e.master {
+            let doc = &self.drawing.editor.doc;
+            if doc.sheet_master(id).is_none() {
+                return;
+            }
+            if doc.sheet(e.sheet).is_none() {
+                match self.sheet_for_master(id) {
+                    Some(sheet) => e.sheet = sheet,
+                    None => return,
+                }
+            }
+        }
         let Some(sheet) = self.drawing.editor.doc.sheet(e.sheet).cloned() else {
             return;
         };
@@ -487,7 +532,21 @@ impl DriftApp {
         theme::dialog(ctx, EDITOR).show(ctx, |ui| {
             ui.set_width((screen.x - 60.0).clamp(420.0, 940.0));
             close = theme::dialog_title(ui, EDITOR, true);
-            let label = crate::app::sheet_editor::sheet_label(&sheet);
+            let label = match e
+                .master
+                .and_then(|id| self.drawing.editor.doc.sheet_master(id))
+            {
+                Some(m) => {
+                    let on = self
+                        .drawing
+                        .editor
+                        .doc
+                        .sheets_on_master(e.master.unwrap_or_default());
+                    let sheets = if on.len() == 1 { "sheet" } else { "sheets" };
+                    format!("Master {} · {} {sheets}", m.name, on.len())
+                }
+                None => crate::app::sheet_editor::sheet_label(&sheet),
+            };
             ui.add(egui::Label::new(egui::RichText::new(label).small().weak()).truncate());
             self.preview_bar(ui, &mut e, &sheet);
             // What the preview doesn't need of the height goes to the settings.
@@ -529,7 +588,7 @@ impl DriftApp {
         match asked {
             Some(Asked::Cancel) => return,
             Some(Asked::Apply) => {
-                self.apply_title_block(e);
+                self.apply_title_block(e, ctx.input(|i| i.time));
                 return;
             }
             Some(Asked::Save) => self.save_title_block_file(&e.template),
@@ -543,7 +602,19 @@ impl DriftApp {
 
     /// Put the edited template on its sheet, and show it: one undo step (none, if the sheet
     /// has that title block already, or nothing was changed here or there).
-    fn apply_title_block(&mut self, e: TitleBlockEditor) {
+    fn apply_title_block(&mut self, e: TitleBlockEditor, time: f64) {
+        if let Some(id) = e.master {
+            let Some(mut m) = self.drawing.editor.doc.sheet_master(id).cloned() else {
+                return;
+            };
+            let same = (m.title_block, m.template.as_deref()) == (e.was.0, e.was.1.as_ref());
+            if m.template.as_deref() == Some(&e.template) || (same && !e.changed()) {
+                return;
+            }
+            m.set_template(Arc::new(e.template));
+            self.change_sheet_master(id, m, "Edit title block", time);
+            return;
+        }
         let view = &self.drawing.view;
         let in_sight = view.sheet_preview && view.entered_view.is_none();
         if !in_sight || self.current_sheet() != Some(e.sheet) {
@@ -558,10 +629,22 @@ impl DriftApp {
         if sheet.template() == Some(&e.template) || (same && !e.changed()) {
             return;
         }
+        // (One given a master since the editor was opened leaves it.)
+        let left = sheet
+            .master
+            .and_then(|id| Some(doc.sheet_master(id)?.name.clone()));
+        let label = crate::app::sheet_editor::sheet_label(&sheet);
         sheet.set_template(Some(Arc::new(e.template)));
         doc.begin();
         doc.set_sheet(e.sheet, sheet);
         self.drawing.editor.commit("Edit title block");
+        if let Some(name) = left {
+            self.set_status(
+                format!("{label} no longer follows master {name}"),
+                false,
+                time,
+            );
+        }
     }
 
     /// Over the preview: the paper it is shown on, whether with a logo, and how large.
@@ -1525,7 +1608,11 @@ fn foot(
         }
         if ui
             .add(theme::primary_button("Apply", dark))
-            .on_hover_text("Draw this sheet's title block with it")
+            .on_hover_text(if e.master.is_some() {
+                "Draw the title block of every sheet on this master with it"
+            } else {
+                "Draw this sheet's title block with it"
+            })
             .clicked()
         {
             asked = Some(Asked::Apply);

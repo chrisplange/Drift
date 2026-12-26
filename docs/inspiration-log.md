@@ -200,7 +200,7 @@ Entries that add to one of these: D-12, D-13 and D-15 (#594), D-05 (#597), O-34 
 | O-15 | Show a CAD import's size and unit, with a unit choice | ready | change to existing | small | gated | - |
 | O-16 | Report what a PDF import leaves out | ready | change to existing | several small | gated | - |
 | O-17 | Say when a font can't draw some characters | ready | change to existing | small | mixed | - |
-| O-18 | Start a new sheet on the last sheet's paper and title block | ready | change to existing | small | auto | - |
+| O-18 | Start a new sheet on the last sheet's paper and title block | done for sheets on a title block master (#805) | change to existing | small | auto | - |
 | O-19 | Say what Make block leaves out | ready | change to existing | small | auto | #607 |
 | O-20 | Keep vertically mirrored DXF blocks as block copies | ready | change to existing | small | gated | - |
 | O-21 | Test sheets for overlapping text and off-page content | ready | test or tooling | small | auto | - |

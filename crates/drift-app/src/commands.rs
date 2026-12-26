@@ -244,6 +244,8 @@ pub(crate) enum ViewFlag {
     Free,
     Combs,
     Crops,
+    /// The guide lines of sheets' title block masters.
+    SheetGuides,
     AutoRelations,
     AutoMerge,
     /// Walls' centrelines shown.
@@ -1199,7 +1201,7 @@ fn table() -> Vec<Spec> {
              revisions: saved with this drawing",
         )
         .aliases(&["UNITS", "UN", "ANNOSCALE", "CANNOSCALE"])
-        .words("revisions issue"),
+        .words("revisions issue master guides"),
         Spec::new(
             "file.collect_revisions",
             C::File,
@@ -1219,7 +1221,7 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Sheet)
         .aliases(&["PAGESETUP"])
-        .words("page paper size orientation landscape portrait plot style title block revision"),
+        .words("page paper size orientation landscape portrait plot style title block master guides revision"),
         Spec::new(
             "file.renumber_sheets",
             C::File,
@@ -2237,6 +2239,13 @@ fn table() -> Vec<Spec> {
             "Show or hide views' crops and names on the canvas",
         )
         .keys(const { &[shift_alt(Key::B)] }),
+        Spec::new(
+            "view.sheet_guides",
+            C::View,
+            K::Toggle(ViewFlag::SheetGuides),
+            "Sheet guides",
+            "Show or hide the guide lines of title block masters on sheets",
+        ),
         Spec::new(
             "view.wall_centrelines",
             C::View,

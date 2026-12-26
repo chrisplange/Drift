@@ -7,6 +7,7 @@ use drift_core::{PaperSize, Sheet, SheetColours, SheetId, TitleBlock, TitleBlock
 use eframe::egui;
 
 use crate::app::sheet_editor::{next_sheet_number, sheet_label};
+use crate::app::sheet_masters_ui::{MasterChoice, master_row};
 use crate::app::sheet_set_ui::{GroupChoice, group_rows};
 use crate::app::sheets_ui::today;
 use crate::{DriftApp, theme};
@@ -159,6 +160,8 @@ fn several_rows(
     project: &drift_core::Project,
     groups: &[String],
     group: &mut Option<GroupChoice>,
+    masters: &std::collections::BTreeMap<drift_core::SheetMasterId, drift_core::SheetMaster>,
+    master: &mut Option<MasterChoice>,
 ) -> Option<SheetEdit> {
     let mut edit: Option<SheetEdit> = None;
     let text = |f: &dyn Fn(&Sheet) -> &String| -> Vec<String> {
@@ -217,6 +220,8 @@ fn several_rows(
         edit = Some((Box::new(move |s| s.colours = c), false));
     }
     theme::section(ui, "Title block");
+    let theirs: Vec<_> = sheets.iter().map(|s| s.master).collect();
+    *master = master_row(ui, shared(&theirs), masters, sheets.len());
     // (A template they all have shows by its name; choosing a built-in one lets it go. Two of
     // one name can still be different ones.)
     type Style = Result<TitleBlock, TitleBlockTemplate>;
@@ -235,7 +240,12 @@ fn several_rows(
         };
         styles.insert(0, (Err(t), name));
     }
-    if let Some(Ok(t)) = mixed_menu(ui, "Style", &styles, &now) {
+    let own = theirs.iter().all(Option::is_none);
+    let style = ui.add_enabled_ui(own, |ui| mixed_menu(ui, "Style", &styles, &now));
+    if !own {
+        style.response.on_disabled_hover_text("Set by a master");
+    }
+    if let Some(Ok(t)) = style.inner {
         edit = Some((Box::new(move |s| s.set_title_block(t)), false));
     }
     let from_project = |v: &str| match v.trim() {
@@ -432,7 +442,8 @@ impl DriftApp {
         let sheets: Vec<&Sheet> = sheets.iter().collect();
         let (project, groups) = (doc.project().clone(), doc.sheet_groups());
         let (mut open, mut close) = (true, false);
-        let mut group = None;
+        let (mut group, mut master) = (None, None);
+        let masters = doc.sheet_masters_shared();
         let mut edit = None;
         theme::dialog(ctx, "Sheet setup")
             .open(&mut open)
@@ -450,12 +461,23 @@ impl DriftApp {
                     .show(ui, |ui| {
                         ui.push_id(("several_sheets", &ids), |ui| {
                             ui.set_max_width(ui.available_width() - 10.0);
-                            edit = several_rows(ui, &sheets, &project, &groups, &mut group);
+                            edit = several_rows(
+                                ui,
+                                &sheets,
+                                &project,
+                                &groups,
+                                &mut group,
+                                &masters,
+                                &mut master,
+                            );
                         });
                     });
             });
         if let Some((edit, typing)) = edit {
             self.update_sheets(&ids, &edit, typing);
+        }
+        if let Some(choice) = master {
+            self.choose_master(ctx, &ids, choice);
         }
         // (Last: it can move them among the others.)
         if let Some(choice) = group {

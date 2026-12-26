@@ -109,6 +109,28 @@ a copy, so any of the built-in styles is a fine place to start.
 **Apply** puts it on this sheet, in one undo step. **On every sheet**, back in Sheet setup, puts
 it on the others. **Save as…** writes it to a file for other drawings.
 
+### Share a title block between sheets
+
+A **title block master** is a title block that sheets share: change it once, and every sheet on it
+changes.
+
+1. In **Sheet setup → Title block**, open the **Master** menu, type a name under **New from this**
+   and click **Add master**. This sheet follows it now.
+2. On the other sheets, choose it from the same menu. Pick several in the Sheets panel to set them
+   up together. A new sheet follows the last sheet's master, on the same paper.
+3. **Edit…** and **Load…** on any of those sheets now change the master, and so all of them. The
+   number, names, dates and other text stay each sheet's own.
+
+Choose **None** to take a sheet off its master: it keeps its title block, as its own. **Edit
+masters…** goes to **File → Drawing settings → Title block masters**, which renames and deletes
+them. The first time you edit a built-in style it takes the border of the paper it is shown on, and
+keeps that on other sizes.
+
+A master can have **guides**: lines on the screen, never printed, that views, notes and drawn points
+snap to on every sheet that follows it. Right-click bare paper and choose **Add vertical guide** or
+**Add horizontal guide**, or type their places in Drawing settings. **View → Sheet guides** hides
+them.
+
 ### The project
 
 **File → Drawing settings → Project** holds what every sheet's title block shares: the

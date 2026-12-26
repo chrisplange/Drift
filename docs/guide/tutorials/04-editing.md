@@ -113,7 +113,9 @@ chain**. The chain lights up as you point at any curve of it, and a click, Shift
 right-click there takes all of it. A corner, or the middle of a line, is still picked on its own.
 For the one curve, press Tab and click, or double-click it. Dragging a side then moves the whole
 shape: to stretch the shape by a side, or to re-size a fillet by its arc, take that one curve
-first, then drag it. Walls, offsets, arrays and closed groups pick as they always do.
+first, then drag it. A line's [temporary dimensions](05-temporary-dimensions.md) show when it is
+picked on its own, so take the one curve for those too. Walls, offsets, arrays and closed groups
+pick as they always do.
 
 With nothing under the pointer, Tab widens the current selection to whole chains.
 

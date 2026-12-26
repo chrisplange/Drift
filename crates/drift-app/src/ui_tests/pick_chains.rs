@@ -171,6 +171,42 @@ fn a_double_click_or_tab_takes_the_one_side() {
     assert_eq!(picked(&h), [sides[1]].into());
 }
 
+/// What the status bar says of Tab at a side's middle and a corner is what a click there does.
+#[test]
+fn tab_at_a_sides_middle_takes_the_side() {
+    let Some(mut h) = harness() else { return };
+    let sides = rectangle(&mut h);
+    let middle = DVec2::new(0.0, -20.0);
+    let tab = |h: &mut Harness<'_, DriftApp>| {
+        h.key_press(Key::Tab);
+        h.run();
+        status(h)
+    };
+    h.hover_at(screen(&h, middle));
+    h.run();
+    assert_eq!(lit(&h), 0);
+    let one = "One curve: click to pick it · Tab again for its chain";
+    let chain = "A chain of 4: click to pick it · Tab again for the one curve";
+    assert_eq!(tab(&mut h), one);
+    assert_eq!(tab(&mut h), chain);
+    assert_eq!(lit(&h), 4);
+    assert_eq!(tab(&mut h), one);
+    click_world(&mut h, middle);
+    assert_eq!(picked(&h), [sides[0]].into());
+    assert!(h.state().drawing.editor.selected_midpoints.is_empty());
+    // At a corner, back to the chain lights nothing: the click there takes the corner.
+    h.hover_at(screen(&h, BOTTOM));
+    h.run();
+    assert_eq!(tab(&mut h), one);
+    h.hover_at(screen(&h, DVec2::new(40.0, -20.0)));
+    h.run();
+    assert_eq!(
+        tab(&mut h),
+        "Clicks pick the chain of 4 again: point at a curve of it"
+    );
+    assert_eq!(lit(&h), 0);
+}
+
 /// Dragged by a side: the whole rectangle, picked or not; after Tab, the one side, though the
 /// press is 5 pixels off it and the drag goes outward (6 pixels before egui calls it one), and
 /// though the whole rectangle is picked.

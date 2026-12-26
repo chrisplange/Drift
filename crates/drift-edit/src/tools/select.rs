@@ -2,7 +2,7 @@
 
 use super::local_axes::{self, Lock};
 use super::picking::{
-    Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, target_at,
+    Pick, Purpose, Step, Target, candidates_at, cycle_step, hover_next, tab_pick, target_at,
 };
 use super::*;
 use crate::array_copies::CopyPart;
@@ -1657,7 +1657,7 @@ impl SelectTool {
                 click(ed, &p, mods);
                 ed.note_piece(p.raw);
                 // (What Tab took alone is for one click or drag.)
-                ed.chain_single = None;
+                ed.forget_tab();
             }
             Input::DoubleClick(p) => double_click_input(ed, &p),
             Input::Finish => {}
@@ -1727,8 +1727,16 @@ impl SelectTool {
     /// The pointer moved with no move under way: what is under it is highlighted.
     fn hover(&mut self, p: &Pointer, ed: &mut Editor) {
         ed.pick_cycle.pointer_at(p.raw);
-        // On the spot of the last click: what the next click there picks.
+        // What Tab took; or on the spot of the last click, what the next click there picks.
+        let tabbed = match self.drag {
+            None => tab_pick(ed, p),
+            Some(_) => None,
+        };
+        if tabbed.is_none() && !ed.pointer_down {
+            ed.chain_again = None;
+        }
         let next = match self.drag {
+            None if tabbed.is_some() => Some(tabbed),
             None => hover_next(ed, p),
             Some(_) => None,
         };
@@ -1780,6 +1788,12 @@ impl SelectTool {
         if self.start_handle_drag(p, ed) {
             return;
         }
+        // What Tab took, as was lit.
+        let tabbed = if is_plain(mods) {
+            tab_pick(ed, p)
+        } else {
+            None
+        };
         // From the spot of a click again: what that click picked (the drag moves it,
         // not what a single click would take there).
         ed.pick_cycle.forget_if_changed(ed.doc.revision());
@@ -1788,7 +1802,9 @@ impl SelectTool {
             .cycled_at(p.raw)
             .and_then(|(k, spot)| candidates_at(ed, &p.at(spot)).get(k).copied())
             .filter(|t| t.midpoint().is_none());
-        let target = cycled.or_else(|| target_at(ed, p, Purpose::DragStart));
+        let target = tabbed
+            .or(cycled)
+            .or_else(|| target_at(ed, p, Purpose::DragStart));
         // Tab took the one curve: the drag has it alone, whatever of its chain is picked.
         if is_plain(mods)
             && let Some(id) = target.and_then(Pick::entity)
@@ -2345,7 +2361,7 @@ fn double_click_input(ed: &mut Editor, p: &Pointer) {
         ed.set_active(None);
         ed.set_picked_seg(None);
         click_pick(ed, p, Modifiers::default(), target);
-        first = target.and_then(Pick::entity);
+        first = target;
         if let Some((step, Some(len))) = ed.pick_cycle.position() {
             ed.out.inform(crate::pick_cycle::cycle_status(step, len));
         }
@@ -2769,16 +2785,21 @@ fn filtered_out_box(ed: &mut Editor, area: &SelectArea, crossing: bool) {
 
 /// What a click takes: with Shift or Ctrl what a single click picks; a plain click on the
 /// spot of the last one, the next of what is under the pointer there (see
-/// [`crate::pick_cycle`]).
+/// [`crate::pick_cycle`]). What Tab took, before any of it.
 fn click_target(ed: &mut Editor, p: &Pointer, mods: Modifiers) -> Option<Pick> {
+    let tabbed = tab_pick(ed, p);
     if mods.shift || mods.command {
         ed.pick_cycle.reset();
-        return target_at(ed, p, Purpose::Click);
+        return tabbed.or_else(|| target_at(ed, p, Purpose::Click));
     }
     if let Some(handed) = ed.pick_cycle.take_handed() {
-        return handed;
+        return tabbed.or(handed);
     }
-    match cycle_step(ed, p, 0) {
+    let step = cycle_step(ed, p, 0);
+    if tabbed.is_some() {
+        return tabbed;
+    }
+    match step {
         Step::Tool(pick) => pick,
         // (No annotations ahead of the tool's.)
         Step::Lead => None,
@@ -3088,8 +3109,8 @@ fn pick_one_of(ed: &mut Editor, id: EntityId, p: &Pointer) {
 }
 
 /// A double-click: into a group or block, or typing into text, or the one curve of a chain.
-/// (`first`: the curve its first click was on, where the second went on to the next thing.)
-fn double_click(ed: &mut Editor, p: &Pointer, first: Option<EntityId>) {
+/// (`first`: what its first click picked, where the second went on to the next thing.)
+fn double_click(ed: &mut Editor, p: &Pointer, first: Option<Pick>) {
     let target = target_at(ed, p, Purpose::DoubleClick);
     // A copy of an array: into the array, with that copy picked. (Once in, as anything is.)
     let part = match target {
@@ -3105,7 +3126,8 @@ fn double_click(ed: &mut Editor, p: &Pointer, first: Option<EntityId>) {
         ed.open_array_at(id, place);
         return;
     }
-    if let Some(id) = first.filter(|id| ed.chain_to_pick(*id).is_some()) {
+    let first_curve = first.and_then(|pick| pick.entity().or(pick.midpoint()));
+    if let Some(id) = first_curve.filter(|id| ed.chain_to_pick(*id).is_some()) {
         pick_one_of(ed, id, p);
         return;
     }
@@ -3134,7 +3156,15 @@ fn double_click(ed: &mut Editor, p: &Pointer, first: Option<EntityId>) {
             {
                 ed.open_group = Some(g);
                 ed.selection = [id].into();
-            } else {
+            } else if match first {
+                None => true,
+                // (The fill of the shape the curve is a side of.)
+                Some(Pick::Fill(f) | Pick::Wall(_, f)) => {
+                    ed.shape_outline(f).is_some_and(|o| o.contains(&id))
+                }
+                // (Something else was picked, though this curve is nearer: that stays.)
+                Some(pick) => pick.entity() == Some(id),
+            } {
                 pick_one_of(ed, id, p);
             }
         }

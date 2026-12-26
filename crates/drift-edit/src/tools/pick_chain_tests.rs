@@ -395,6 +395,147 @@ fn tab_at_a_middle_or_a_corner_swaps_too() {
     assert_eq!(ed.preview_chain(), None);
 }
 
+/// Two crossing rectangles, and where the first's bottom crosses the second's left, nearer
+/// the first.
+fn crossing(chains: bool) -> (Editor, SelectTool, [EntityId; 4], [EntityId; 4], DVec2) {
+    let (mut ed, sel, a) = one_rect(chains);
+    let b = rect(&mut ed, v(10.0, -6.0), 40.0, 20.0);
+    (ed, sel, a, b, v(10.4, 0.2))
+}
+
+/// With the second shape on the spot lit, Tab takes the second's side: for the hover, a click,
+/// a Shift+click, a double-click and a drag; and again, its chain.
+#[test]
+fn tab_where_shapes_cross_keeps_to_the_one_lit() {
+    let on_second = || {
+        let (mut ed, mut sel, a, b, at) = crossing(true);
+        click(&mut ed, &mut sel, at, PLAIN);
+        assert_eq!(ed.selection, set(&a));
+        hover(&mut ed, &mut sel, at);
+        assert_eq!(lit(&ed), set(&b));
+        assert_eq!(ed.preview_chain(), Some(0));
+        // (The pointer need not be still.)
+        for at in [at, at + v(0.1, 0.0), at] {
+            hover(&mut ed, &mut sel, at);
+            assert_eq!(ed.hovered, Some(b[3]));
+            assert!(ed.tab_took_one_curve() && ed.lit_chain().is_none());
+        }
+        (ed, sel, a, b, at)
+    };
+    let (mut ed, mut sel, _, b, at) = on_second();
+    click(&mut ed, &mut sel, at, PLAIN);
+    assert_eq!((&ed.selection, ed.active()), (&set(&[b[3]]), Some(b[3])));
+    let (mut ed, mut sel, a, b, at) = on_second();
+    click(&mut ed, &mut sel, at, SHIFT);
+    assert_eq!(ed.selection, set(&[&a[..], &[b[3]]].concat()));
+    let (mut ed, mut sel, _, b, at) = on_second();
+    double_click(&mut ed, &mut sel, at, PLAIN);
+    assert_eq!(ed.selection, set(&[b[3]]));
+    let (mut ed, mut sel, a, b, at) = on_second();
+    let was = a.map(|s| ends(&ed, s));
+    drag(&mut ed, &mut sel, at, v(-4.0, 0.0), PLAIN);
+    assert_eq!(ed.selection, set(&[b[3]]));
+    assert!(near(ends(&ed, b[3])[1], v(6.0, -6.0)), "stretched");
+    assert!(moved_by(&ed, &a, &was, DVec2::ZERO));
+    // Back up: the second's chain.
+    let (mut ed, mut sel, _, b, at) = on_second();
+    assert_eq!(ed.preview_chain(), Some(4));
+    hover(&mut ed, &mut sel, at);
+    assert_eq!(lit(&ed), set(&b));
+    click(&mut ed, &mut sel, at, PLAIN);
+    assert_eq!((&ed.selection, ed.active()), (&set(&b), Some(b[3])));
+}
+
+/// With no click there before: Tab's one curve stays under a pointer that moves on to where
+/// the other shape is nearer, till it is out of its reach.
+#[test]
+fn tabs_one_curve_stays_where_another_shape_is_nearer() {
+    let (mut ed, mut sel, a, b, nearer_a) = crossing(true);
+    hover(&mut ed, &mut sel, v(10.0, 0.6));
+    assert_eq!(lit(&ed), set(&b));
+    ed.preview_chain();
+    hover(&mut ed, &mut sel, nearer_a);
+    assert_eq!(ed.hovered, Some(b[3]));
+    click(&mut ed, &mut sel, nearer_a, PLAIN);
+    assert_eq!(ed.selection, set(&[b[3]]));
+    hover(&mut ed, &mut sel, v(10.0, 0.6));
+    ed.preview_chain();
+    hover(&mut ed, &mut sel, v(13.0, 0.0));
+    assert!(!ed.tab_took_one_curve());
+    assert_eq!(lit(&ed), set(&a));
+}
+
+/// A dimension on the spot comes first; the click past it takes Tab's one curve.
+#[test]
+fn the_click_past_a_dimension_after_tab_picks_the_one_curve() {
+    let (mut ed, mut sel, a, b, at) = crossing(true);
+    let p = Pointer::new(at, TOL);
+    for (skip, want) in [(0, a[0]), (1, b[3])] {
+        ed.pick_cycle.reset();
+        assert!(!click_past_annotation(&mut ed, &p), "the dimension first");
+        ed.pick_cycle.end_frame(true);
+        for _ in 0..skip {
+            assert!(click_past_annotation(&mut ed, &p));
+            sel.handle(Input::Click(p, PLAIN), &mut ed);
+            ed.pick_cycle.end_frame(true);
+        }
+        hover(&mut ed, &mut sel, at);
+        assert_eq!(ed.preview_chain(), Some(0));
+        hover(&mut ed, &mut sel, at);
+        assert!(ed.pick_cycle.hover_passes_annotation());
+        // The app's order: the annotation's click, the hover, then the tool's.
+        assert!(click_past_annotation(&mut ed, &p));
+        click(&mut ed, &mut sel, at, PLAIN);
+        ed.pick_cycle.end_frame(true);
+        assert_eq!(ed.selection, set(&[want]));
+    }
+}
+
+/// At a line's middle Tab takes the line, not its midpoint; and again, the chain.
+#[test]
+fn tab_at_a_middle_then_a_click_picks_the_line() {
+    let middle = v(20.0, 0.1);
+    let (mut ed, mut sel, sides) = one_rect(true);
+    for picked_first in [false, true] {
+        ed.pick_cycle.reset();
+        clear_picks(&mut ed);
+        if picked_first {
+            click(&mut ed, &mut sel, middle, PLAIN);
+            assert_eq!(ed.selected_midpoints, set(&sides[..1]));
+        } else {
+            hover(&mut ed, &mut sel, middle);
+            assert_eq!(ed.hovered_midpoint, Some(sides[0]));
+        }
+        assert_eq!(ed.preview_chain(), Some(0));
+        hover(&mut ed, &mut sel, middle);
+        assert_eq!((ed.hovered, ed.hovered_midpoint), (Some(sides[0]), None));
+        click(&mut ed, &mut sel, middle, PLAIN);
+        assert_eq!(ed.selection, set(&sides[..1]), "{picked_first}");
+        assert!(ed.selected_midpoints.is_empty());
+    }
+    // Back up, the chain is lit and picked.
+    ed.pick_cycle.reset();
+    clear_picks(&mut ed);
+    hover(&mut ed, &mut sel, middle);
+    assert_eq!(ed.preview_chain(), Some(0));
+    assert_eq!(ed.preview_chain(), Some(4));
+    assert_eq!(lit(&ed), set(&sides));
+    hover(&mut ed, &mut sel, middle);
+    assert_eq!(lit(&ed), set(&sides));
+    click(&mut ed, &mut sel, middle, PLAIN);
+    assert_eq!((&ed.selection, ed.active()), (&set(&sides), Some(sides[0])));
+    assert!(ed.selected_midpoints.is_empty());
+    // Off the middle, that is over: the middle picks on its own again.
+    ed.pick_cycle.reset();
+    hover(&mut ed, &mut sel, middle);
+    ed.preview_chain();
+    ed.preview_chain();
+    hover(&mut ed, &mut sel, BOTTOM);
+    hover(&mut ed, &mut sel, middle);
+    assert_eq!(ed.hovered_midpoint, Some(sides[0]));
+    assert!(ed.lit_chain().is_none());
+}
+
 /// Pressed just off the side and dragged outward, the pointer is out of its reach before the
 /// drag begins: it still takes the one side.
 #[test]
@@ -454,6 +595,47 @@ fn a_double_click_after_cycling_takes_the_one_it_was_on() {
     assert_eq!((&ed.selection, ed.active()), (&set(&[b[3]]), Some(b[3])));
     // (Which of the two was clicked is moot now.)
     assert_eq!(ed.out.info.take(), None);
+}
+
+/// Where the double-click's first click picked something with no chain, it stays picked, though
+/// a chain's side is nearer: as with single curves.
+#[test]
+fn a_double_click_after_cycling_to_a_lone_line_or_a_text_keeps_it() {
+    for chains in [false, true] {
+        let (mut ed, mut sel, sides) = one_rect(chains);
+        let lone = polyline(&mut ed, &[v(10.0, -10.0), v(10.0, 9.0)], false)[0];
+        let at = v(10.4, 0.2);
+        click(&mut ed, &mut sel, at, PLAIN);
+        assert!(ed.selection.contains(&sides[0]));
+        double_click(&mut ed, &mut sel, at, PLAIN);
+        assert_eq!((&ed.selection, ed.active()), (&set(&[lone]), Some(lone)));
+
+        let (mut ed, mut sel, _) = one_rect(chains);
+        ed.doc.begin();
+        let text = drift_core::SketchText::new("Words here", v(5.0, -2.0), 5.0);
+        let text = ed.doc.add_text(text);
+        ed.commit("Text");
+        click(&mut ed, &mut sel, v(8.0, 0.2), PLAIN);
+        assert!(ed.selected_texts.is_empty());
+        double_click(&mut ed, &mut sel, v(8.0, 0.2), PLAIN);
+        assert_eq!(ed.selected_texts, [text].into());
+        assert!(ed.selection.is_empty());
+    }
+}
+
+/// The same for another shape's fill.
+#[test]
+fn a_double_click_after_cycling_to_another_shapes_fill_keeps_it() {
+    let (mut ed, mut sel, _) = one_rect(true);
+    let big = rect(&mut ed, v(-50.0, -50.0), 200.0, 200.0);
+    let fill = ed.add_fill_at(v(-20.0, -20.0)).unwrap();
+    ed.selection.clear();
+    ed.selected_fills.clear();
+    let at = v(10.0, -0.3);
+    click(&mut ed, &mut sel, at, PLAIN);
+    double_click(&mut ed, &mut sel, at, PLAIN);
+    assert_eq!(ed.selected_fills, [fill].into());
+    assert_eq!(ed.selection, set(&big));
 }
 
 #[test]

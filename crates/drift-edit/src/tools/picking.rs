@@ -400,8 +400,10 @@ fn picks_of(ed: &Editor, pick: Pick) -> Picks {
     }
     // (Not from a line's midpoint, which picks as a point does.)
     if let Pick::Geometry(Target::Entity(_)) = pick
-        && let Some(chain) = ed.chain_to_pick(id)
+        && ed.prefs.pick_chains
+        && let Some(chain) = ed.whole_chain(id)
     {
+        // (Counted once with Tab down to one curve of it too: the click-again cycle stays.)
         return Picks::Chain(chain);
     }
     match ed.doc.group_of(id) {
@@ -491,6 +493,44 @@ pub(super) fn hover_next(ed: &mut Editor, p: &Pointer) -> Option<Option<Pick>> {
     let k = next.checked_sub(last.lead);
     ed.pick_cycle.set_hover_past(last.lead > 0 && k.is_some());
     Some(k.and_then(|k| picks.get(k).copied()))
+}
+
+/// The curve Tab has a click, a drag or the hover at `p` take, with Click picks on Whole chain
+/// (#924), where it isn't left to what is there: down to one curve, the curve of its chain
+/// there, by its middle too, and the one Tab took while it is in reach, though a curve of
+/// another shape is nearer; back up to the chain, only what differs from the usual (the curve
+/// Tab went back up from, by its middle or under another's). A point still picks as a point.
+pub(super) fn tab_pick(ed: &mut Editor, p: &Pointer) -> Option<Pick> {
+    let one = ed.chain_single.is_some();
+    let tabbed = ed.chain_single.or(ed.chain_again)?;
+    if !ed.prefs.pick_chains {
+        return None;
+    }
+    let chain = ed.whole_chain(tabbed)?;
+    // (This frame's click has stepped the cycle already: what the hover showed is behind it.)
+    let handing = ed.pick_cycle.is_handing();
+    let there = match hover_next(ed, p) {
+        // (An annotation's turn.)
+        Some(None) if !handing => return None,
+        Some(next) => next,
+        None => target_at(ed, p, Purpose::Hover),
+    };
+    if let Some(Pick::Geometry(target)) = there {
+        match target {
+            Target::Entity(id) if chain.contains(&id) => return there.filter(|_| one),
+            Target::Midpoint(line) if line == tabbed || (one && chain.contains(&line)) => {
+                return Some(Pick::Geometry(Target::Entity(line)));
+            }
+            Target::Entity(id) if !handing && ed.doc.get(id).is_some_and(|e| e.kind.is_point()) => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    let hidden = ed.hidden_handles();
+    let rule = Rule::select(ed.prefs.pick_filter, &hidden, true);
+    entity_at(ed, p.raw, p.tolerance, rule, |id| id == tabbed)
+        .map(|id| Pick::Geometry(Target::Entity(id)))
 }
 
 impl Pointer {

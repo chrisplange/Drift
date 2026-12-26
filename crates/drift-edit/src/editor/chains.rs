@@ -122,16 +122,18 @@ impl Editor {
 
     /// The pointer is over `hovered`: light the chain a click there picks (`still`: nothing
     /// is being dragged). Tab's one curve lasts while the pointer is on its chain (its
-    /// lines' middles and its corners too), or the button is down: a drag takes what was
-    /// lit when it was pressed.
+    /// lines' middles and its corners too), or the button is down (a drag takes what was
+    /// lit when it was pressed), or a click past an annotation is about to take it.
     pub(crate) fn light_chain(&mut self, still: bool) {
         self.chain_hover = None;
         if !self.prefs.pick_chains {
             self.chain_single = None;
+            self.chain_again = None;
             return;
         }
         if let Some(single) = self.chain_single
             && !self.pointer_down
+            && !self.pick_cycle.is_handing()
             && !self.on_chain_of(single)
         {
             self.chain_single = None;
@@ -179,7 +181,13 @@ impl Editor {
     /// Nothing lit, and nothing of Tab's: the tool is changed or the pointer is gone.
     pub fn forget_chain_hover(&mut self) {
         self.chain_hover = None;
+        self.forget_tab();
+    }
+
+    /// What Tab took is for one click or drag.
+    pub(crate) fn forget_tab(&mut self) {
         self.chain_single = None;
+        self.chain_again = None;
     }
 
     /// Tab over a curve with a whole chain, with Click picks on Whole chain: down to the one
@@ -189,18 +197,22 @@ impl Editor {
             return None;
         }
         // (At a line's middle too, and at a corner with the one curve taken already.)
-        let is_curve = |id: &EntityId| self.doc.get(*id).is_some_and(|e| !e.kind.is_point());
-        let h = self
+        let curve = self
             .hovered
-            .filter(is_curve)
-            .or(self.hovered_midpoint)
-            .or(self.chain_single)?;
+            .filter(|id| self.doc.get(*id).is_some_and(|e| !e.kind.is_point()));
+        let h = curve.or(self.hovered_midpoint).or(self.chain_single)?;
         let chain = self.whole_chain(h)?;
         self.chain_preview = None;
-        // (After a click near a corner, the next there would go on to the neighbour.)
-        self.pick_cycle.reset();
+        // (At a line's middle, the line: a click there takes it now, not its midpoint.)
+        if curve.is_none() && self.hovered_midpoint == Some(h) {
+            self.hovered = Some(h);
+            self.hovered_midpoint = None;
+        }
+        // (The click-again cycle goes on from where it was, so what is lit on the spot of the
+        // last click is still what the next one there picks.)
         let back = self.chain_single.is_some_and(|s| chain.contains(&s));
         self.chain_single = (!back).then_some(h);
+        self.chain_again = (back && self.hovered == Some(h)).then_some(h);
         let n = if back { chain.len() } else { 0 };
         self.chain_hover = (back && self.hovered == Some(h)).then_some((h, chain));
         Some(n)

@@ -333,6 +333,9 @@ pub struct Editor {
     chain_hover: Option<(EntityId, std::rc::Rc<BTreeSet<EntityId>>)>,
     /// The curve Tab took alone, out of the chain lit up.
     pub(crate) chain_single: Option<EntityId>,
+    /// The curve Tab went back up from to its chain, while a click there still takes that
+    /// chain and not what it otherwise would (the line's midpoint).
+    pub(crate) chain_again: Option<EntityId>,
     /// The primary button is down (kept up to date by the app): what Tab took alone stays so
     /// on the way to a drag.
     pub pointer_down: bool,

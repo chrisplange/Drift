@@ -28,7 +28,7 @@ pub(super) fn menu_item(h: &Harness<'_, DriftApp>, label: &str, at: Pos2) -> Opt
     // menu near the panel's edge opens to the left of the pointer.)
     h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(label)))
         .map(|n| n.rect())
-        .filter(|r| r.top() >= at.y - 4.0 && r.top() < at.y + 300.0)
+        .filter(|r| r.top() >= at.y - 4.0 && r.top() < at.y + 420.0)
         .map(|r| r.center())
         .next()
 }

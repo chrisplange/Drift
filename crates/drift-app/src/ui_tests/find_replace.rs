@@ -431,6 +431,7 @@ fn boxed(bold: bool) -> NoteStyle {
 fn styled(p: &mut Plan, text: &str, at: DVec2, style: NoteStyle) -> SheetAnnotationId {
     let note = SheetAnnotation::Note {
         reads: None,
+        keynote: None,
         text: text.into(),
         at,
         leaders: Vec::new(),
@@ -452,6 +453,7 @@ fn select_similar_picks_every_sheet_note_with_the_same_frame() {
         // The same frame on the other sheet: not this sheet's.
         let note = SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "ELSEWHERE".into(),
             at: V(60.0, 60.0),
             leaders: Vec::new(),
@@ -548,6 +550,7 @@ fn match_properties_copies_a_notes_style_to_another() {
         lead.leader.shoulder = false;
         let source = SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "SOURCE".into(),
             at: V(80.0, 60.0),
             leaders: vec![lead],
@@ -563,6 +566,7 @@ fn match_properties_copies_a_notes_style_to_another() {
         let source = p.ed.doc.add_sheet_annotation(p.sheet, source).unwrap();
         let first = SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "FIRST".into(),
             at: V(200.0, 60.0),
             leaders: vec![SheetLeader::on_paper(V(170.0, 40.0))],
@@ -600,6 +604,7 @@ fn match_properties_copies_a_notes_style_to_another() {
                 style,
                 look,
                 reads,
+                keynote,
             },
             SheetAnnotation::Note {
                 at: at_before,
@@ -608,7 +613,7 @@ fn match_properties_copies_a_notes_style_to_another() {
             },
         ) => {
             assert_eq!(text, "FIRST", "never the words");
-            assert_eq!(reads, None);
+            assert_eq!((reads, keynote), (None, None));
             assert_eq!(at, *at_before);
             assert_eq!(style.frame, NoteFrame::Box);
             assert!(style.bold);

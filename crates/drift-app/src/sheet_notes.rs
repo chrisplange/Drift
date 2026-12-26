@@ -274,6 +274,16 @@ pub const VIEW_TOKENS: [(&str, &str); 4] = [
     ("view_sheet", "The number of the sheet that view is on"),
 ];
 
+/// What a note names for its fields to read: a view, and one of the drawing's keynotes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Named {
+    pub view: Option<ViewRef>,
+    pub keynote: Option<drift_core::KeynoteId>,
+}
+
+/// What a note's keynote fields write with no keynote to read.
+const NO_KEYNOTE: &str = "?";
+
 /// What a field of a note reads.
 enum Field {
     /// This.
@@ -281,6 +291,8 @@ enum Field {
     /// Nothing here: a view's field in a note with no leader into a view, the sheet's place
     /// for a sheet that isn't the drawing's. Its stand-in is written, or it stays as written.
     Nothing,
+    /// What it is to read is missing: its stand-in is written, or this.
+    Missing(&'static str),
     /// Not a field: it stays as written.
     Unknown,
 }
@@ -333,7 +345,8 @@ fn fill_fields(
         let reads = match (field, or) {
             (Field::Reads(v), Some(or)) if v.trim().is_empty() => Some(or.to_owned()),
             (Field::Reads(v), _) => Some(v),
-            (Field::Nothing, Some(or)) => Some(or.to_owned()),
+            (Field::Nothing | Field::Missing(_), Some(or)) => Some(or.to_owned()),
+            (Field::Missing(said), None) => Some(said.to_owned()),
             (Field::Nothing | Field::Unknown, _) => None,
         };
         match reads {
@@ -465,6 +478,18 @@ impl<'a> SheetFields<'a> {
         out.clone()
     }
 
+    /// What a table on it is worked out from: the sheet, as it is here and as the drawing has it.
+    pub fn table_on<'b>(
+        &'b self,
+        area: &'b dyn Fn(TagHost) -> Option<f64>,
+    ) -> drift_core::TableOn<'b> {
+        drift_core::TableOn {
+            sheet: Some(self.sheet),
+            id: self.id.or_else(|| sheet_id_of(self.doc, self.sheet)),
+            area,
+        }
+    }
+
     pub fn doc(&self) -> &'a Document {
         self.doc
     }
@@ -515,17 +540,14 @@ impl<'a> SheetFields<'a> {
     /// - An empty field writes its stand-in (`{client|TBC}`), or nothing.
     /// - A view's field in a note with neither writes its stand-in
     ///   (`{view|-}`), or stays as written.
+    /// - `{keynote}` and `{keynote_text}` read the keynote the note `names`; with none, they write
+    ///   their stand-in, or a question mark.
     /// - Anything else in braces stays as written, and `{{number}}` is `{number}` as written.
     /// - A note that would read nothing at all (`{client}` alone, with no client yet) reads
     ///   as it is written, so it can be seen and picked.
     ///
     /// The note itself keeps `text`.
-    pub fn fill<'t>(
-        &self,
-        text: &'t str,
-        leaders: &[SheetLeader],
-        names: Option<ViewRef>,
-    ) -> Cow<'t, str> {
+    pub fn fill<'t>(&self, text: &'t str, leaders: &[SheetLeader], names: Named) -> Cow<'t, str> {
         self.fill_at(text, leaders, names, &mut |_, _| {})
     }
 
@@ -536,7 +558,7 @@ impl<'a> SheetFields<'a> {
         text: &'t str,
         style: &'t drift_core::NoteStyle,
         leaders: &[SheetLeader],
-        names: Option<ViewRef>,
+        names: Named,
     ) -> (Cow<'t, str>, Cow<'t, drift_core::NoteStyle>) {
         let mut put = Vec::new();
         let filled = self.fill_at(text, leaders, names, &mut |was, now| put.push((was, now)));
@@ -579,13 +601,13 @@ impl<'a> SheetFields<'a> {
         &self,
         text: &'t str,
         leaders: &[SheetLeader],
-        names: Option<ViewRef>,
+        names: Named,
         put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
     ) -> Cow<'t, str> {
         if !text.contains('{') {
             return Cow::Borrowed(text);
         }
-        let filled = self.filled(text, leaders, names, put);
+        let filled = self.filled(text, leaders, Some(names), put);
         if filled == text || (filled.trim().is_empty() && !text.trim().is_empty()) {
             Cow::Borrowed(text)
         } else {
@@ -607,7 +629,7 @@ impl<'a> SheetFields<'a> {
         &self,
         text: &str,
         leaders: &[SheetLeader],
-        names: Option<ViewRef>,
+        names: Option<Named>,
         put: &mut dyn FnMut(std::ops::Range<usize>, std::ops::Range<usize>),
     ) -> String {
         let (doc, sheet) = (self.doc, self.sheet);
@@ -616,7 +638,7 @@ impl<'a> SheetFields<'a> {
         let port = leaders.iter().find_map(|l| l.port);
         // The view's name, scale, number and sheet.
         let or_dash = |s: &str| if s.is_empty() { "–" } else { s }.to_owned();
-        let named = names.and_then(|r| {
+        let named = names.and_then(|n| n.view).and_then(|r| {
             let v = doc.view(r.view)?;
             let at = doc.placement_read(r.view, r.port);
             let port = at.and_then(|(s, k)| doc.sheet(s)?.viewports.get(k));
@@ -634,8 +656,15 @@ impl<'a> SheetFields<'a> {
             Some((v.title().to_owned(), v.scale, v.number.clone(), on))
         });
         let imperial = !doc.units().length.is_metric();
+        let keynote = names.and_then(|n| n.keynote).and_then(|k| doc.keynote(k));
         let value = |token: &str| {
             let read = match token {
+                "keynote" if keynote.is_some() => keynote.map(|k| k.key.clone()),
+                // (With its key beside it, one that has no text writes that once.)
+                "keynote_text" if keynote.is_some() => keynote.map(|k| {
+                    let key = drift_core::title_template::tokens(text).any(|t| t == "keynote");
+                    if key { &k.text } else { k.said() }.to_owned()
+                }),
                 "view" => view.as_ref().map(|v| v.0.clone()),
                 "view_scale" => view
                     .as_ref()
@@ -663,7 +692,15 @@ impl<'a> SheetFields<'a> {
                         &reads.scale,
                         (1, 1),
                     );
-                    return read.map_or(Field::Unknown, Field::Reads);
+                    // (A drawing's own field of a keynote's name, from before there were any,
+                    // goes on reading.)
+                    let note = names.is_some() && drift_core::keynotes::is_token(token);
+                    let other = if note {
+                        Field::Missing(NO_KEYNOTE)
+                    } else {
+                        Field::Unknown
+                    };
+                    return read.map_or(other, Field::Reads);
                 }
             };
             read.map_or(Field::Nothing, Field::Reads)
@@ -734,6 +771,7 @@ pub fn layout_sheet_annotation_as(
             leaders,
             style: note_style,
             reads,
+            keynote,
             ..
         } => {
             let space = paper_space(paper);
@@ -753,7 +791,15 @@ pub fn layout_sheet_annotation_as(
             let (text, note_style) = if written {
                 (Cow::Borrowed(text.as_str()), Cow::Borrowed(note_style))
             } else {
-                on.fill_note(text, note_style, leaders, *reads)
+                on.fill_note(
+                    text,
+                    note_style,
+                    leaders,
+                    Named {
+                        view: *reads,
+                        keynote: *keynote,
+                    },
+                )
             };
             let mut layout = notes::layout_note(
                 painter,
@@ -798,7 +844,7 @@ pub fn layout_sheet_annotation_as(
             style,
         }),
         SheetAnnotation::Table(t) => {
-            let b = crate::sheet_tables::boxes(doc, t).outer;
+            let b = crate::sheet_tables::boxes(on, t).outer;
             let shape = drift_core::PaperShape::rectangle(b.min, b.max);
             Some(SheetLayout {
                 id,
@@ -1043,6 +1089,7 @@ pub(crate) mod tests {
         pub fn note(&mut self) -> SheetAnnotationId {
             let note = SheetAnnotation::Note {
                 reads: None,
+                keynote: None,
                 text: "DOOR".into(),
                 at: V(300.0, 220.0),
                 leaders: vec![SheetLeader::through(
@@ -1223,10 +1270,10 @@ pub(crate) mod tests {
         // A field its door hasn't got stays as written, or writes its stand-in.
         let on = SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap());
         assert_eq!(
-            on.fill("{thickness} {area|-}", leaders, None),
+            on.fill("{thickness} {area|-}", leaders, Named::default()),
             "{thickness} -"
         );
-        assert_eq!(on.fill("{mark}", &[], None), "{mark}");
+        assert_eq!(on.fill("{mark}", &[], Named::default()), "{mark}");
     }
 
     #[test]
@@ -1310,7 +1357,7 @@ pub(crate) mod tests {
                 _ => Vec::new(),
             };
             SheetFields::of(&p.ed.doc, s)
-                .fill(text, &leaders, None)
+                .fill(text, &leaders, Named::default())
                 .into_owned()
         };
         // The sheet's fields as its title block reads them, and its place among the sheets.
@@ -1341,7 +1388,11 @@ pub(crate) mod tests {
         assert_eq!(read(&p, p.sheet, "{view|-}"), "Plan");
         assert_eq!(read(&p, p.sheet, "{x} {} {number"), "{x} {} {number");
         assert!(matches!(
-            SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap()).fill("DOOR", &[], None),
+            SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap()).fill(
+                "DOOR",
+                &[],
+                Named::default()
+            ),
             Cow::Borrowed("DOOR")
         ));
         // A doubled brace opens no field: the token as written, for a note about one.
@@ -1362,7 +1413,7 @@ pub(crate) mod tests {
         p.ed.doc.add_sheet_annotation(p.other, second).unwrap();
         let doc = &p.ed.doc;
         let (first, other) = (doc.sheet(p.sheet).unwrap(), doc.sheet(p.other).unwrap());
-        let place = |on: SheetFields| on.fill("{sheet}", &[], None).into_owned();
+        let place = |on: SheetFields| on.fill("{sheet}", &[], Named::default()).into_owned();
         assert_eq!(place(SheetFields::of(doc, first)), "1 / 2");
         assert_eq!(place(SheetFields::of(doc, other)), "2 / 2");
         // A copy with something changed is still that sheet: found by what it holds.
@@ -1389,7 +1440,7 @@ pub(crate) mod tests {
         assert_eq!(place(SheetFields::at(doc3, &held, third)), "3 / 3");
         assert_eq!(place(SheetFields::of(doc3, &held)), "{sheet}");
         assert_eq!(
-            SheetFields::of(doc3, &held).fill("{sheet|?} {sheets} {name}", &[], None),
+            SheetFields::of(doc3, &held).fill("{sheet|?} {sheets} {name}", &[], Named::default()),
             "? {sheets} held"
         );
         assert_eq!(place(SheetFields::of(&Document::new(), &blank)), "{sheet}");
@@ -1619,7 +1670,7 @@ pub(crate) mod tests {
         assert!(rect.width() > 30.0, "wide enough to pick: {rect:?}");
         let read = |p: &Plan, text: &str| {
             SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap())
-                .fill(text, &[], None)
+                .fill(text, &[], Named::default())
                 .into_owned()
         };
         assert_eq!(
@@ -1652,7 +1703,7 @@ pub(crate) mod tests {
             for [from, to] in parts {
                 style.set_part(RunKind::Bold, *from..*to, true);
             }
-            let (filled, style) = of.fill_note(text, &style, &[], None);
+            let (filled, style) = of.fill_note(text, &style, &[], Named::default());
             assert_eq!(filled, "FOR Acme and Sons, {x} ONLY");
             let spans = style.spans(&filled).into_iter().filter(|s| s.bold);
             let words: Vec<String> = spans.map(|s| filled[s.bytes].to_owned()).collect();
@@ -1964,6 +2015,7 @@ pub(crate) mod tests {
         p.dimension();
         let far = SheetAnnotation::Note {
             reads: None,
+            keynote: None,
             text: "FAR".into(),
             at: V(300.0, 220.0),
             leaders: vec![SheetLeader::through(p.port, Anchor::Free(V(1e300, -1e300)))],
@@ -2215,6 +2267,119 @@ pub(crate) mod tests {
         assert!(!layouts[0].hit(paper.to_screen(V(160.0, 200.0))));
     }
 
+    /// `a` with keynote `id`, saying `text`.
+    fn keynoted(text: &str, id: Option<drift_core::KeynoteId>, at: DVec2) -> SheetAnnotation {
+        let mut a = SheetAnnotation::note(text, at);
+        if let SheetAnnotation::Note { keynote, .. } = &mut a {
+            *keynote = id;
+        }
+        a
+    }
+
+    fn keynote(key: &str, text: &str) -> drift_core::Keynote {
+        drift_core::Keynote {
+            key: key.into(),
+            text: text.into(),
+            group: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_keynote_note_writes_its_key_and_follows_a_renamed_text() {
+        let mut p = plan();
+        let id = p.ed.new_keynote(&keynote("A3", "Gypsum board")).unwrap();
+        for (text, y) in [
+            ("{keynote}", 40.0),
+            ("{keynote_text}", 60.0),
+            ("{keynote} {keynote_text}", 80.0),
+            ("{keynote} TYP.", 100.0),
+        ] {
+            let a = keynoted(text, Some(id), V(60.0, y));
+            p.ed.doc.add_sheet_annotation(p.sheet, a).unwrap();
+        }
+        let page = p.page(p.sheet);
+        assert_eq!(
+            words(&page),
+            ["A3", "Gypsum board", "A3 Gypsum board", "A3 TYP."]
+        );
+        p.ed.change_keynote(id, &keynote("B12", "Plywood")).unwrap();
+        let page = p.page(p.sheet);
+        assert_eq!(words(&page), ["B12", "Plywood", "B12 Plywood", "B12 TYP."]);
+        // One with no text writes its key, once.
+        p.ed.change_keynote(id, &keynote("B12", "")).unwrap();
+        let page = p.page(p.sheet);
+        let page: Vec<String> = words(&page).iter().map(|w| w.trim().to_owned()).collect();
+        assert_eq!(page, ["B12", "B12", "B12", "B12 TYP."]);
+        // Deleted: a question mark, and undone it is back.
+        p.ed.delete_keynote(id);
+        assert_eq!(words(&p.page(p.sheet)), ["?", "?", "? ?", "? TYP."]);
+        p.ed.undo();
+        assert_eq!(words(&p.page(p.sheet))[3], "B12 TYP.");
+    }
+
+    #[test]
+    fn a_note_with_no_keynote_writes_its_stand_in_or_a_question_mark() {
+        let mut p = plan();
+        let read = |p: &Plan, text: &str| {
+            let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+            let on = SheetFields::at(&p.ed.doc, sheet, p.sheet);
+            let note = on.fill(text, &[], Named::default()).into_owned();
+            (note, on.fill_cell(text))
+        };
+        // In a table's cell it is no field.
+        assert_eq!(read(&p, "{keynote}"), ("?".into(), "{keynote}".into()));
+        assert_eq!(read(&p, "{keynote|-}").0, "-");
+        assert_eq!(read(&p, "{{keynote}}").0, "{keynote}");
+        // A drawing's own field of that name, from before there were keynotes, goes on reading.
+        let mut project = p.ed.doc.project().clone();
+        project.custom.push(drift_core::CustomField {
+            name: "keynote".into(),
+            value: "SEE SPEC".into(),
+        });
+        p.ed.doc.set_project(project);
+        let own = "SEE SPEC".to_owned();
+        assert_eq!(read(&p, "{keynote}"), (own.clone(), own));
+    }
+
+    #[test]
+    fn a_legend_keeps_its_row_while_its_note_is_typed_and_wraps_long_texts() {
+        use drift_core::{PaperTable, TableSource};
+        let mut p = plan();
+        let long = "Two layers of 5/8\" type X gypsum board, joints staggered, taped and \
+                    finished to level 4, to the underside of the deck above, both sides";
+        let id = p.ed.new_keynote(&keynote("A3", long)).unwrap();
+        let note = keynoted("{keynote}", Some(id), V(60.0, 40.0));
+        let note = p.ed.doc.add_sheet_annotation(p.sheet, note).unwrap();
+        let table = PaperTable::new(TableSource::Keynotes, V(20.0, 280.0));
+        let mut sheet = p.ed.doc.sheet(p.sheet).unwrap().clone();
+        let rows = |p: &Plan, sheet: &Sheet| {
+            let on = SheetFields::at(&p.ed.doc, sheet, p.sheet);
+            let texts = crate::sheet_tables::texts(&on, &table);
+            let boxes = crate::sheet_tables::boxes(&on, &table);
+            assert_eq!(texts.rows.len(), boxes.cells.len());
+            (texts.rows, boxes.cells[0][0].size().y)
+        };
+        let (now, tall) = rows(&p, &sheet);
+        let lines: Vec<&str> = now[0][1].split('\n').collect();
+        assert!(lines.len() > 1, "{lines:?}");
+        assert_eq!(lines.join(" "), long);
+        let height = p.ed.doc.draft_style().text_height;
+        let want = drift_draft::table::row_height(lines.len(), height);
+        assert!((tall - want).abs() < 1e-9);
+        // The page is drawn without a note being typed: the legend has it still.
+        sheet.annotations.remove(&note);
+        assert_eq!(rows(&p, &sheet).0, now);
+        // All of it is printed, none of it shrunk.
+        let a = SheetAnnotation::Table(table.clone());
+        p.ed.doc.add_sheet_annotation(p.sheet, a).unwrap();
+        let page = p.page(p.sheet);
+        let printed = texts(&page);
+        for line in &lines {
+            let found = printed.iter().find(|t| t.0 == *line);
+            assert!(found.is_some(), "{line} in {printed:?}");
+        }
+    }
+
     #[test]
     fn a_note_reads_the_view_it_names() {
         let mut p = plan();
@@ -2229,7 +2394,11 @@ pub(crate) mod tests {
         s.fields.number = "A-201".into();
         p.ed.doc.set_sheet(p.other, s);
         let all = "{view} {view_scale} {view_number}/{view_sheet}";
-        let read = |p: &Plan, names| {
+        let read = |p: &Plan, view| {
+            let names = Named {
+                view,
+                keynote: None,
+            };
             let leaders = [SheetLeader::through(p.port, drift_core::Anchor::Point(p.a))];
             SheetFields::of(&p.ed.doc, p.ed.doc.sheet(p.sheet).unwrap())
                 .fill(all, &leaders, names)

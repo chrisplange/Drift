@@ -48,6 +48,7 @@ pub mod fonts;
 pub mod frame_items;
 pub mod grids;
 pub mod guides;
+pub mod keynotes;
 pub mod labels;
 pub mod library;
 pub mod match_props;

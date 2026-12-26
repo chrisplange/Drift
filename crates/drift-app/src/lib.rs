@@ -535,6 +535,9 @@ struct Drawing {
     type_picker: Option<app::type_picker::TypePicker>,
     /// The types table of a parametric block, while its window is open.
     types_table: Option<app::types_table::TypesTable>,
+    /// The Keynotes window and the picker of one, while they are open.
+    keynotes_window: Option<app::keynotes_ui::KeynotesWindow>,
+    keynote_picker: Option<app::keynotes_ui::KeynotePicker>,
     /// The report of the last import, until it is closed.
     import_report: Option<app::sheets_ui::ImportSummary>,
     /// The temporary dimensions showing on a picked curve.
@@ -678,6 +681,8 @@ struct CanvasView {
     /// A placed view's title being dragged.
     title_drag: Option<app::title_ui::TitleDrag>,
     table_part: Option<sheet_tables::TablePart>,
+    /// The keynote the Note tool puts on the sheet, chosen in the picker.
+    keynote_tool: Option<drift_core::KeynoteId>,
     /// The viewport of the sheet shown that the Note or Dimension tool sees the model
     /// through, as it was when the tool last used it (checked against the sheet every frame:
     /// see [`drift_edit::sheet_annotations::SheetPort`]).
@@ -814,6 +819,7 @@ impl Default for CanvasView {
             table_edge: None,
             title_drag: None,
             table_part: None,
+            keynote_tool: None,
             sheet_tool_port: None,
             focus_sheet_note: false,
             sheet_note_typing: None,

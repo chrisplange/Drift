@@ -441,3 +441,34 @@ fn perf_scale(mut doc: Document) -> Document {
     }
     doc
 }
+
+/// A sheet's list of 1,000 keynotes, each of two or three lines: what working it out takes after
+/// an edit, and asking for it again as every frame does.
+#[test]
+#[ignore = "perf baseline: run with --release --ignored --nocapture"]
+fn perf_keynote_legend() {
+    use drift_core::{DVec2, PaperTable, Shows, TableSource};
+    let mut p = crate::sheet_notes::tests::plan();
+    let text = "Two layers of 5/8\" type X gypsum board, joints staggered, taped and finished to \
+                level 4, to the underside of the deck above";
+    let rows: Vec<_> = (0..990)
+        .map(|n| {
+            let group = format!("Division {}", n / 50);
+            (format!("A{n}"), text.to_owned(), Some(group))
+        })
+        .collect();
+    p.ed.doc.put_keynotes(&rows).unwrap();
+    let mut t = PaperTable::new(TableSource::Keynotes, DVec2::new(20.0, 280.0));
+    t.shows = Shows::All;
+    let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+    let on = crate::sheet_notes::SheetFields::at(&p.ed.doc, sheet, p.sheet);
+    let start = Instant::now();
+    let rows = crate::sheet_tables::boxes(&on, &t).cells.len();
+    let first = start.elapsed().as_secs_f64() * 1e3;
+    let start = Instant::now();
+    for _ in 0..100 {
+        assert_eq!(crate::sheet_tables::boxes(&on, &t).cells.len(), rows);
+    }
+    let again = start.elapsed().as_secs_f64() * 10.0;
+    println!("{rows} rows: {first:.1} ms after an edit, {again:.3} ms again");
+}

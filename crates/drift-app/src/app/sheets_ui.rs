@@ -3444,10 +3444,10 @@ impl DriftApp {
         let written = self.typed_sheet_note(id).filter(|n| {
             matches!(
                 sheet.annotations.get(n),
-                Some(drift_core::SheetAnnotation::Note { text, leaders, reads, .. })
+                Some(drift_core::SheetAnnotation::Note { text, leaders, reads, keynote, .. })
                     if crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, sheet, id)
                         .with_areas(areas.clone())
-                        .fill(text, leaders, *reads)
+                        .fill(text, leaders, crate::sheet_notes::Named { view: *reads, keynote: *keynote })
                         != text.as_str()
             )
         });
@@ -5762,6 +5762,7 @@ impl crate::Drawing {
                     was.is_some_and(|w| w.hidden_things != v.hidden_things)
                 });
                 let now: Vec<_> = now.map(|(id, v)| (id, v.hidden_things.clone())).collect();
+                view.doc.follow_keynotes(&self.editor.doc);
                 for (id, things) in now {
                     if let Some(mut v) = view.doc.view(id).cloned() {
                         v.hidden_things = things;

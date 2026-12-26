@@ -577,6 +577,7 @@ mod tests {
             sheet,
             SheetAnnotation::Note {
                 reads: None,
+                keynote: None,
                 text: "Wall".into(),
                 at: V(150.0, 220.0),
                 leaders: vec![SheetLeader {

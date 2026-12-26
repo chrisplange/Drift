@@ -55,6 +55,7 @@ pub enum Glyph {
     /// A north arrow: symbols on a sheet.
     Symbol,
     Table,
+    Keynote,
     Cloud,
     // Commands on the tool rail.
     /// Lasso: a loop of rope, its end hanging down.
@@ -839,6 +840,19 @@ pub fn glyph(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Color32) 
             p.line((10.0, 14.0), (5.5, 17.0));
             p.line((5.5, 17.0), (10.0, 2.5));
             p.line((10.0, 2.5), (10.0, 14.0));
+        }
+        Glyph::Keynote => {
+            let ring = [
+                (6.5, 3.0),
+                (13.5, 3.0),
+                (17.0, 7.5),
+                (13.5, 12.0),
+                (6.5, 12.0),
+                (3.0, 7.5),
+            ];
+            p.poly(&ring, true);
+            p.line((8.0, 12.0), (5.0, 17.0));
+            p.line((8.0, 7.5), (12.0, 7.5));
         }
         Glyph::Table => {
             p.poly(&[(3.0, 4.0), (17.0, 4.0), (17.0, 16.0), (3.0, 16.0)], true);

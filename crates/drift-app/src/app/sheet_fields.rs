@@ -449,7 +449,8 @@ impl DriftApp {
         if matches!(field, SheetField::TableTitle(_)) && t.title.trim().is_empty() {
             t.title = "-".into();
         }
-        crate::sheet_tables::spots(&self.drawing.editor.doc, id, &t)
+        let on = crate::sheet_notes::SheetFields::of(&self.drawing.editor.doc, sheet);
+        crate::sheet_tables::spots(&on, id, &t)
     }
 
     pub(crate) fn start_field(

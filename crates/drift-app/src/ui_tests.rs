@@ -58,6 +58,7 @@ mod inspector_layer;
 mod issue_set;
 /// Assignable keys and presets (#499).
 mod keymap;
+mod keynotes;
 /// A dimension's value dragged off its line (#780).
 mod label_off_line;
 /// The selection lasso: Alt+drag, Shift and Ctrl.

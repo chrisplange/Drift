@@ -232,6 +232,7 @@ mod tests {
 
     fn click(tool: &mut MeasureTool, ed: &mut Editor, model: DVec2, paper: DVec2, port: bool) {
         ed.on_sheet = Some(OnSheet {
+            keynote: None,
             sheet: SheetId(1),
             viewport: port.then_some(SheetPort {
                 index: 0,

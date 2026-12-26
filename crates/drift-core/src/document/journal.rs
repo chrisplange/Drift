@@ -38,6 +38,7 @@ pub(super) enum Key {
     NamedStyles,
     ViewTemplates,
     Room(crate::RoomId),
+    Keynote(crate::KeynoteId),
     Fonts,
     Sheet(SheetId),
     View(ViewId),
@@ -87,6 +88,7 @@ pub(super) enum Record {
     NamedStyles(Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>),
     ViewTemplates(Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>),
     Room(Box<crate::Room>),
+    Keynote(Box<crate::Keynote>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
     View(Box<View>),
@@ -161,6 +163,7 @@ impl Record {
             Record::Variable(v) => v.name.len() + v.expr.len(),
             Record::Expression(e) => e.len(),
             Record::Room(r) => r.name.len() + r.number.len(),
+            Record::Keynote(k) => k.key.len() + k.text.len() + k.group.len(),
             Record::ViewTemplates(all) => all
                 .values()
                 .map(|t| {
@@ -956,6 +959,10 @@ impl Document {
             Key::NamedStyles => Some(Record::NamedStyles(self.named_styles.clone())),
             Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
             Key::Room(id) => self.rooms.get(&id).cloned().map(Box::new).map(Record::Room),
+            Key::Keynote(id) => {
+                let k = self.keynotes.get(&id).cloned();
+                k.map(Box::new).map(Record::Keynote)
+            }
             Key::Fonts => Some(Record::Fonts(self.fonts.clone())),
             Key::Sheet(id) => self
                 .sheets
@@ -1214,6 +1221,12 @@ impl Document {
             (Key::Room(id), _) => {
                 self.rooms.remove(&id);
             }
+            (Key::Keynote(id), Some(Record::Keynote(k))) => {
+                self.keynotes.insert(id, *k);
+            }
+            (Key::Keynote(id), _) => {
+                self.keynotes.remove(&id);
+            }
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
             (Key::Text(id), Some(Record::Text(t))) => {
@@ -1363,6 +1376,7 @@ impl Document {
         keys.push(Key::NamedStyles);
         keys.push(Key::ViewTemplates);
         keys.extend(self.rooms.keys().map(|id| Key::Room(*id)));
+        keys.extend(self.keynotes.keys().map(|id| Key::Keynote(*id)));
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));

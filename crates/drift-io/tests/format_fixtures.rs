@@ -1215,6 +1215,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             _ => vec![],
         };
         assert_eq!(of_rows, want, "{}", at("the rows' dimensions"));
+        // (From 54.16 the ring goes round a point.)
+        let tied = doc
+            .arrays()
+            .filter(|(_, a)| a.ties.center.is_some())
+            .count();
+        let want = usize::from((version, addition) >= (54, 16));
+        assert_eq!(tied, want, "{}", at("the ring's center"));
         let again = drift_geom::arrays::regenerate(&mut doc.clone());
         assert_eq!(again, Default::default(), "{}", at("arrays made again"));
         if version >= 39 {
@@ -2414,6 +2421,18 @@ fn add_grid(doc: &mut Document) {
     for dim in row_dimensions(id) {
         doc.add_property_dim(dim).unwrap();
     }
+    // (54.16) The ring's center is the center of the row's circle.
+    let center = (doc.array(id).unwrap().source.iter())
+        .find_map(|c| match doc.get(*c)?.kind {
+            drift_core::EntityKind::Circle { center, .. } => Some(center),
+            _ => None,
+        })
+        .unwrap();
+    let (ring, mut a) = (doc.arrays().nth(1))
+        .map(|(id, a)| (id, a.clone()))
+        .unwrap();
+    a.ties.center = Some(center);
+    doc.set_array(ring, a).unwrap();
     drift_geom::arrays::regenerate(doc);
 }
 
@@ -2619,6 +2638,7 @@ fn add_arrays(doc: &mut Document) {
         blocks,
         layout,
         base,
+        ties: Default::default(),
         skip: Default::default(),
         made: ArrayMade::default(),
     };

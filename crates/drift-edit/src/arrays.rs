@@ -283,6 +283,7 @@ impl Editor {
             let source = sized
                 || records.contains(&id)
                 || a.source.iter().any(hit)
+                || a.ties.points().any(|p| touched.contains(&p))
                 || a.blocks.iter().any(|i| copies.contains(i))
                 || (!fills.is_empty()
                     && (a.made.fills.keys().any(|(_, f)| fills.contains(f))
@@ -307,6 +308,14 @@ impl Editor {
         }
         for &id in &which {
             self.adopt_pieces(id, &touched);
+        }
+        let loose = |id: &ArrayId| {
+            (self.doc.array(*id)).is_some_and(|a| a.ties.points().any(|p| !self.doc.contains(p)))
+        };
+        if which.iter().any(loose) {
+            (self.out.notice).get_or_insert_with(|| {
+                "The point an array was tied to is gone: the array stays as it was".into()
+            });
         }
         if drift_geom::arrays::regenerate_some(&mut self.doc, &own).rebuilt > 0 {
             self.out.notice.get_or_insert_with(|| FOLLOWS.into());
@@ -830,6 +839,7 @@ impl Editor {
             blocks: copies.to_vec(),
             layout,
             base,
+            ties: Default::default(),
             skip: BTreeSet::new(),
             made: ArrayMade::default(),
         }
@@ -837,7 +847,8 @@ impl Editor {
 
     /// Make an array that follows its source, as one undo step. Its copies are picked after,
     /// so its settings are at hand.
-    pub fn make_array(&mut self, a: Array) -> Result<ArrayId, EditError> {
+    pub fn make_array(&mut self, mut a: Array) -> Result<ArrayId, EditError> {
+        a.layout = drift_geom::arrays::tied_layout(&self.doc, &a);
         check(&self.doc, &a)?;
         let label = label(&a.layout);
         self.doc.begin();
@@ -877,8 +888,19 @@ impl Editor {
         let Some(mut a) = self.doc.array(id).cloned() else {
             return Ok(false);
         };
+        let was = a.clone();
         f(&mut a);
-        if self.doc.array(id) == Some(&a) {
+        // (Set another way than its point has it, what was tied is let go.)
+        let (mut before, mut after) = (was.layout.clone(), a.layout.clone());
+        let mut was_ties = was.ties;
+        for ((tie, to), (_, had)) in a.ties.each_mut().into_iter().zip(was_ties.each_mut()) {
+            if to == had && before.tied_mut(tie) != after.tied_mut(tie) {
+                *to = None;
+            }
+        }
+        a.ties = drift_geom::arrays::live_ties(&self.doc, &a);
+        a.layout = drift_geom::arrays::tied_layout(&self.doc, &a);
+        if a == was {
             return Ok(false);
         }
         check(&self.doc, &a)?;
@@ -1087,6 +1109,63 @@ impl Editor {
             }
         }
         layout
+    }
+
+    /// What a point the pointer is on would tie as an array is set out: a ring's center, or the
+    /// end of a row whose length is set. Not one something else makes (an array would chase
+    /// its own copies).
+    pub(crate) fn array_tie(&self, set: CanvasSet, at: Option<EntityId>) -> Option<EntityId> {
+        let ties = matches!(
+            set,
+            CanvasSet::Length | CanvasSet::AcrossLength | CanvasSet::Center
+        );
+        at.filter(|p| ties && !self.is_made(*p))
+    }
+
+    /// ArrayTie what `set` says of `a` to `point`. A row sized by its spacing is by its length then.
+    pub(crate) fn tie_array(&self, a: &mut Array, set: CanvasSet, point: EntityId) {
+        let across = set == CanvasSet::AcrossLength;
+        if let ArrayLayout::Linear {
+            sizing,
+            clear,
+            across: second,
+            ..
+        } = &mut a.layout
+        {
+            let (sizing, clear) = match second {
+                Some(x) if across => (&mut x.sizing, &mut x.clear),
+                _ => (sizing, clear),
+            };
+            if let Sizing::Spacing { count, .. } = sizing {
+                // (The length is the point's to set.)
+                (*sizing, *clear) = (
+                    Sizing::Length {
+                        count: count.clone(),
+                        length: 1.0.into(),
+                    },
+                    false,
+                );
+            }
+        }
+        match set {
+            CanvasSet::Center => a.ties.center = Some(point),
+            CanvasSet::Length => a.ties.end = Some(point),
+            CanvasSet::AcrossLength => a.ties.across = Some(point),
+            CanvasSet::Spacing | CanvasSet::AcrossSpacing => {}
+        }
+        a.layout = drift_geom::arrays::tied_layout(&self.doc, a);
+    }
+
+    /// Let go of a point an array is tied to: it stays as it is, set by plain numbers.
+    pub fn untie_array(&mut self, id: ArrayId, which: drift_core::ArrayTie) -> bool {
+        self.edit_array(id, "Untie array", |a| {
+            for (tie, to) in a.ties.each_mut() {
+                if tie == which {
+                    *to = None;
+                }
+            }
+        })
+        .unwrap_or(false)
     }
 
     /// The one array picked, by its copies or its source.

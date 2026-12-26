@@ -496,6 +496,21 @@ pointer is the spacing, and the copies follow as you move. Click to set it.
 - **B** picks another base point, such as a corner. The array keeps it.
 - For a circular array, click its center.
 
+### Tie it to a point
+
+Drop a circular array's center on a point of the drawing, such as a circle's center, and it stays
+on that point: move the point and the array follows. The last copy of a row does the same, so the
+row always ends exactly there; press **Tab** first, or drag the square handle. A grid has one for
+each direction.
+
+- A row tied by its end is set by its length. Its count, or the most its spacing may be, is still
+  yours.
+- Hold Ctrl to place it on the point without tying it. With **Auto relations** off, nothing is
+  tied.
+- The **Inspector** says what is tied, with a button to untie it. Typing another length, direction
+  or center unties it too.
+- Points on an array's copies can't be tied to.
+
 ### Change it afterwards
 
 The copies follow the original: edit it, round its corners, change its fill or its color, and
@@ -512,7 +527,7 @@ Double-click the dimension to type another value or an expression, and drag it w
 For a row set by its length it shows the length, and a grid has one for each direction.
 
 To move, turn or scale the whole array, pick the original with the copies. Moving the original
-alone moves a row with it, but a circular array keeps its center. Copies can't be edited or
+alone moves a row with it, but a circular array keeps its center, and an end tied to a point stays there. Copies can't be edited or
 related on their own: click **Detach** to make them all ordinary geometry.
 
 ### One copy by itself

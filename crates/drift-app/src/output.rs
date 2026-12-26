@@ -3127,6 +3127,38 @@ mod tests {
         }
     }
 
+    /// An array's spacing shown as a dimension is printed, and a dimension in CAD files.
+    #[test]
+    fn an_arrays_spacing_is_printed_and_exported() {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let a = ed.doc.add_point(DVec2::ZERO);
+        let b = ed.doc.add_point(DVec2::new(0.0, 20.0));
+        let line = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: drift_core::Sizing::Spacing {
+                count: 3.0.into(),
+                spacing: 37.0.into(),
+            },
+            clear: false,
+            across: None,
+        };
+        let draft = ed.array_draft(&[line], &[], layout, Default::default());
+        let id = ed.make_array(draft).unwrap();
+        let out = |ed: &mut Editor| {
+            let page = model_page(ed, &PatternLibrary::default(), &painter(), None, true);
+            let cad = cad_drawing(ed, &PatternLibrary::default(), &painter());
+            (page.items.len(), cad.dims.list.len())
+        };
+        let (without, none) = out(&mut ed);
+        assert!(ed.show_array_dimension(id, false, true));
+        let (with, one) = out(&mut ed);
+        assert!(with > without + 3, "{without} {with}");
+        assert_eq!((none, one), (0, 1));
+    }
+
     fn paper_patches(items: &[Item]) -> Vec<usize> {
         items
             .iter()

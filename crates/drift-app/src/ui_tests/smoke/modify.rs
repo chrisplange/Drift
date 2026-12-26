@@ -1006,3 +1006,67 @@ fn smoke_the_dimensions_of_properties_are_painted() {
         assert!(changed > 30, "{kind}: {changed} pixels at {at:?}");
     }
 }
+
+/// #874: a row's last handle dropped on a point ties the row's end to it; the point dragged,
+/// the row follows, until it is untied in the Inspector.
+#[test]
+fn smoke_an_arrays_end_is_tied_to_a_point() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-30.0, -40.0), DVec2::new(150.0, 70.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let (id, p) = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let p = ed.doc.add_point(DVec2::new(110.0, 35.0));
+        ed.commit("Point");
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: drift_core::Sizing::Spacing {
+                count: 4.0.into(),
+                spacing: 25.0.into(),
+            },
+            clear: false,
+            across: None,
+        };
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        (ed.make_array(draft).unwrap(), p)
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let end = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        let a = ed.doc.array(id).unwrap();
+        let steps = ed.array_steps(a).unwrap();
+        steps.point(steps.count - 1, ed.array_base(a).unwrap())
+    };
+    let from = end(&h);
+    let (a, b) = (screen(&h, from), screen(&h, DVec2::new(110.0, 35.0)));
+    drag_steps(&mut h, a, b, 6, None);
+    h.run();
+    h.run();
+    let ties = h.state().drawing.editor.doc.array(id).unwrap().ties;
+    assert_eq!(ties.end, Some(p), "{}", status(&h));
+    assert!(end(&h).distance(DVec2::new(110.0, 35.0)) < 1e-6);
+    save_png("drift_ui_array_tied.png", &mut h);
+    // The point dragged on the canvas.
+    h.state_mut().drawing.editor.selection = [p].into();
+    h.run();
+    let to = screen(&h, DVec2::new(125.0, -20.0));
+    drag_steps(&mut h, b, to, 6, None);
+    h.run();
+    let at = h.state().drawing.editor.doc.point(p).unwrap();
+    assert!(at.distance(DVec2::new(125.0, -20.0)) < 2.0, "{at}");
+    assert!(end(&h).distance(at) < 1e-6);
+    // Untied, it stays.
+    let set = h.state().drawing.editor.array_pick_set(id);
+    h.state_mut().drawing.editor.selection = set;
+    h.run();
+    h.run();
+    h.get_by_label("Untie end").click();
+    h.run();
+    let ed = &h.state().drawing.editor;
+    assert_eq!(ed.doc.array(id).unwrap().ties, Default::default());
+    assert!(end(&h).distance(at) < 1e-6);
+}

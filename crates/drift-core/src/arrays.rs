@@ -101,6 +101,40 @@ impl Default for ArrayBase {
     }
 }
 
+/// The points of the drawing an array is tied to, each setting what of its layout it stands
+/// for: the point moves, and the array with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ArrayTies {
+    /// A ring's center.
+    pub center: Option<EntityId>,
+    /// Where a row's last copy has its base point: the row's direction and length.
+    pub end: Option<EntityId>,
+    /// The same of a grid's second direction, by its last row.
+    pub across: Option<EntityId>,
+}
+
+impl ArrayTies {
+    pub fn points(&self) -> impl Iterator<Item = EntityId> + use<> {
+        [self.center, self.end, self.across].into_iter().flatten()
+    }
+
+    pub fn each_mut(&mut self) -> [(ArrayTie, &mut Option<EntityId>); 3] {
+        [
+            (ArrayTie::Center, &mut self.center),
+            (ArrayTie::End, &mut self.end),
+            (ArrayTie::Across, &mut self.across),
+        ]
+    }
+}
+
+/// Which part of an array is tied to a point (see [`ArrayTies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayTie {
+    Center,
+    End,
+    Across,
+}
+
 /// An array of curves and block copies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Array {
@@ -109,6 +143,7 @@ pub struct Array {
     pub blocks: Vec<InstanceId>,
     pub layout: ArrayLayout,
     pub base: ArrayBase,
+    pub ties: ArrayTies,
     /// The places left empty (1 is the first copy).
     pub skip: BTreeSet<u32>,
     /// What the array made, by key.
@@ -329,6 +364,35 @@ impl ArrayLayout {
             .into_iter()
             .map(|(a, _)| a.clone())
             .collect()
+    }
+
+    /// The numbers a point tied as `tie` sets: a center's two, or a row's angle and length.
+    /// None if there is no such thing in it (a row sized by its spacing has no end to tie).
+    pub fn tied_mut(&mut self, tie: ArrayTie) -> Option<[&mut Amount; 2]> {
+        fn row<'a>(angle: &'a mut Amount, sizing: &'a mut Sizing) -> Option<[&'a mut Amount; 2]> {
+            match sizing {
+                Sizing::Length { length, .. } | Sizing::Fill { length, .. } => {
+                    Some([angle, length])
+                }
+                Sizing::Spacing { .. } => None,
+            }
+        }
+        match (self, tie) {
+            (ArrayLayout::Circular { center: [x, y], .. }, ArrayTie::Center) => Some([x, y]),
+            (
+                ArrayLayout::Linear {
+                    direction, sizing, ..
+                },
+                ArrayTie::End,
+            ) => row(direction, sizing),
+            (
+                ArrayLayout::Linear {
+                    across: Some(x), ..
+                },
+                ArrayTie::Across,
+            ) => row(&mut x.angle, &mut x.sizing),
+            _ => None,
+        }
     }
 
     /// Whether it has a row in its first direction (a ring has none), or its second.

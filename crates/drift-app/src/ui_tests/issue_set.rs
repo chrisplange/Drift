@@ -267,6 +267,80 @@ fn the_choice_of_sheets_is_the_drawings_and_print_leaves_it() {
     assert_eq!(left_out(&h), [true, false, false]);
 }
 
+/// The DWG / DXF dialog's sheets are the same choice, for the formats that have layouts.
+#[cfg(feature = "dwg")]
+#[test]
+fn dwg_export_lists_the_sheets_and_keeps_the_ticks_in_one_undo_step() {
+    use crate::output::CadFormat;
+    let Some((mut h, ids)) = with_sheets(&THREE) else {
+        return;
+    };
+    let p = painter(&h);
+    let list = |h: &Harness<'_, DriftApp>| {
+        let role = egui::accesskit::Role::CheckBox;
+        h.query_all_by_role_and_label(role, "A-102  First floor")
+            .count()
+    };
+    h.state_mut().export_dxf();
+    h.run();
+    h.run();
+    h.get_by_label("The model at full size, and the sheets as layouts.");
+    assert_eq!(list(&h), 1);
+    // R12 has none: no list, nothing to choose, no step.
+    let steps = depth(&h);
+    h.get_by_label(CadFormat::DxfR12.label()).click();
+    h.run();
+    h.run();
+    assert_eq!(list(&h), 0);
+    let tick_of = |h: &Harness<'_, DriftApp>| {
+        let role = egui::accesskit::Role::CheckBox;
+        let n = h.get_by_role_and_label(role, "Sheets as layouts");
+        egui_kittest::kittest::NodeT::accesskit_node(&n).is_disabled()
+    };
+    assert!(tick_of(&h));
+    h.state_mut().drawing.pdf_left_out = ids.iter().copied().collect();
+    h.run();
+    assert!(h.state_mut().sheets_for_cad().is_empty());
+    assert_eq!((left_out(&h), depth(&h)), (vec![false; 3], steps));
+    // A DXF of two of them.
+    h.state_mut().cad_format = CadFormat::Dxf;
+    h.state_mut().export_dxf();
+    h.run();
+    h.run();
+    save_png("drift_ui_export_layouts.png", &mut h);
+    tick(&mut h, "A-102  First floor");
+    h.run();
+    let chosen = h.state_mut().sheets_for_cad();
+    assert_eq!(chosen, [ids[0], ids[2]]);
+    assert_eq!(
+        (left_out(&h), depth(&h)),
+        (vec![false, true, false], steps + 1)
+    );
+    let made = h.state_mut().cad_bytes_with(&p, CadFormat::Dxf, &chosen);
+    let text = String::from_utf8(made.unwrap().0).unwrap();
+    let back = drift_io::dxf::read(&text, 1.0).unwrap();
+    let read: Vec<&str> = back.layouts.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(read, ["A-101 Ground floor", "A-201 Sections"]);
+    // Undone with the dialog open, its ticks follow.
+    h.state_mut().export_dxf();
+    h.run();
+    h.state_mut().step_history(true);
+    h.run();
+    assert_eq!(h.state().chosen_sheets(), ids);
+    // None ticked: nothing to export; without the tick, the model alone.
+    h.state_mut().drawing.pdf_left_out = ids.iter().copied().collect();
+    h.run();
+    h.run();
+    let node = h.get_by_label("Export…");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&node).is_disabled());
+    h.get_by_label("Sheets as layouts").click();
+    h.run();
+    h.run();
+    h.get_by_label("The model at full size, in the drawing's units, with its layers.");
+    let node = h.get_by_label("Export…");
+    assert!(!egui_kittest::kittest::NodeT::accesskit_node(&node).is_disabled());
+}
+
 /// A sheet exported from its own menu is called as the set's are, and keeps its number in the
 /// set; a drawing without sheets makes a PDF that names none.
 #[test]

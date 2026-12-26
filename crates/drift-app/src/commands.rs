@@ -1265,12 +1265,13 @@ fn table() -> Vec<Spec> {
             C::File,
             K::ExportDxf,
             "Export DWG / DXF…",
-            "The model at full size, with its layers, blocks, fills and hatches: DWG or DXF \
-             for AutoCAD 2018 and later, or DXF R12 for laser cutters and older software",
+            "The model at full size with its layers, blocks, fills and hatches, and your sheets as \
+             layouts: DWG or DXF for AutoCAD 2018 and later, or DXF R12 (the model only) for \
+             laser cutters and older software",
         )
         .menu("DWG / DXF…")
         .aliases(&["DXFOUT", "DWGOUT", "EXPORT"])
-        .words("dwg dxf autocad cad r12 r2018"),
+        .words("dwg dxf autocad cad r12 r2018 layout viewport paper space sheets"),
         Spec::new(
             "file.export_model_svg",
             C::File,

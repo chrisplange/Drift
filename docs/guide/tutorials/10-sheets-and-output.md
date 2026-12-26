@@ -464,7 +464,8 @@ progress, then puts the tool down.
 
 What they make belongs to the sheet. It shows on that sheet only: not in the model, and not
 on another sheet that shows the same view. It prints with the sheet and is in its PDF and
-SVG. DWG and DXF export the model, so they don't have it.
+SVG. In DWG and DXF the layouts of the sheets have it; the
+model in them doesn't.
 
 A sheet dimension is a reference: it reports the size and never holds it, so it can't
 over-define the sketch and never moves anything on its own. When the model has a dimension
@@ -904,7 +905,7 @@ right-click it in the Sheets list or on its tab for **Export PDF…**,
 |---|---|
 | **PDF…** | The sheets you choose, one page each, at true scale and true line weights. With several sheets, a dialog lists them: tick the ones to export (**All**, or **This sheet**). Each keeps its number in the set (a reissued A-102 still reads 2 / 5). In one PDF, with a bookmark for each sheet, or **One per sheet**, in a folder you pick. Without any sheets, the drawing fitted to A3. Text stays selectable. |
 | **SVG…** | A sheet at true scale, in millimetres. With several sheets, the same dialog, and a file for each. |
-| **DWG / DXF…** | The model at full size (not the sheets), in the drawing's units, for CAD. A dialog asks which format: **DWG** or **DXF** for AutoCAD 2018 and later (the default), or **DXF R12** for laser cutters, CNC and older software. See [About DWG and DXF](#about-dwg-and-dxf). |
+| **DWG / DXF…** | The model at full size, in the drawing's units, with the sheets as layouts if you like, for CAD. A dialog asks which format: **DWG** or **DXF** for AutoCAD 2018 and later (the default), or **DXF R12** for laser cutters, CNC and older software. See [About DWG and DXF](#about-dwg-and-dxf). |
 | **Model as SVG…** | The model at 1 : 1 in millimetres, with no paper, title block or border: the page fits the drawing with 5 mm all round. A named group per layer, and outlines as single joined paths, ready for Illustrator, Affinity, Inkscape, laser software or Blender. |
 | **Model as PDF…** | The same, as a one-page PDF at true size. |
 | **Print…** (Ctrl+P) | Asks which sheets as **PDF…** does, writes the PDF and opens it in your system's PDF viewer, to print from there. |
@@ -945,15 +946,15 @@ PDF, SVG and print come out the same:
 | **Greyscale** | Every colour becomes its grey (by how light it is). Light fills stay light and dark ones dark. |
 | **Black & white** | Like a CAD monochrome plot style. Lines, text and hatch lines print black. Solid fills print as their grey, so a dark fill doesn't hide the lines on it. White stays white: the masks behind dimension text, and lettering knocked out of a dark box (the Modern title block's sheet number). |
 
-A new sheet starts in **Colour**. The choice is saved with the sheet. It doesn't change DWG
-or DXF, which are the model, not a sheet: they keep the layer and item colours.
+A new sheet starts in **Colour**. The choice is saved with the sheet. In a DWG or DXF
+it goes with the sheet's layout; the model there keeps the layer and item colours.
 
 What goes on paper:
 
 - Points, hidden layers and layers whose print flag is off are left out, and so are the
   layers a view leaves out (its **Layers**).
 - Construction geometry is left out, except in views whose **Show** has **Construction**
-  ticked. DWG and DXF never have it: they are the model, not a sheet.
+  ticked. The model in a DWG or DXF never has it; its layouts have, as they are the sheets.
 - Views' crops and names on the canvas are left out. Only the sheet's frames (with
   **Border**) and titles print.
 - Dimensions and notes are left out where a view's **Show** says so, where they're set off
@@ -1007,6 +1008,31 @@ DWG and DXF for AutoCAD 2018 keep the drawing as a drawing:
   same layer.
 - Everything is written in its stacking order, bottom first.
 
+#### Sheets as layouts
+
+With **Sheets as layouts** ticked, the file also has a layout tab for each sheet you tick, at the
+sheet's paper size and with its title block. The ticks are kept with the drawing, as for a PDF.
+
+- **Views are viewports** onto the one model, at their scale and locked. Zoom into one, or measure
+  through it, as with any other.
+- **A layer hidden in a view** is frozen in its viewport. Layer looks, halftone and the sheet's plot
+  style are set for the viewport, so the layers themselves keep their colors.
+- **On the paper** are the title block, view titles, tables, notes and dimensions, those of the
+  views included, as lines and text. The model keeps its own dimensions, which can be edited.
+- **What a viewport can't show** as it prints is drawn on the paper: a thing hidden or restyled in one
+  view, a hatch sized on paper in a view at another scale, or a solid fill on a black and white
+  sheet. In the model, such things and what overlaps them are on a layer beside their own, called
+  **Walls (by view)** for the layer Walls.
+- **A fill that isn't fully opaque** goes out as the pale, solid color it prints in, in the model too,
+  since most programs plot transparent fills at full strength. Without the sheets it keeps its
+  transparency.
+- **In an imperial drawing** the layouts are in inches, so 1/4" = 1'-0" reads as that.
+- **Dashes** are as long on every layout as on paper. A program that doesn't know AutoCAD's
+  MSLTSCALE shows them very small in the model, as solid lines.
+
+DXF R12 has no layouts: it has the model only. Reading a file back into Drift makes a sheet of each
+layout and a view of each viewport; what is on the paper itself, and what is frozen, isn't read.
+
 DXF R12 has no ellipses, splines or hatches:
 
 - Ellipses and pen curves go out as polylines that stay within 0.01 mm of the curve.
@@ -1033,7 +1059,7 @@ drawing's layouts come in as sheets, and each of their viewports as a view.
   and one view can be on several sheets. **Own crop and scale** frames it on one sheet alone.
 - **New sheet** makes an empty sheet with a title block; **Add a view of the whole drawing**
   lays the drawing out on it at a fitting scale.
-- PDF and SVG export the sheets you choose, as one PDF or a file for each; DWG and DXF the model at full size.
+- PDF and SVG export the sheets you choose, as one PDF or a file for each; DWG and DXF the model at full size, and the sheets as layouts.
 - **Model as SVG…** and **Model as PDF…** export the model, or the selection, at 1 : 1 with
   no sheet.
 - Each sheet prints in colour, greyscale or black & white, as its preview shows.

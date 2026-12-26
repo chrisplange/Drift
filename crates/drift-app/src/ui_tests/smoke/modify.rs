@@ -531,7 +531,7 @@ fn smoke_an_arrays_kind_changes_in_place() {
 #[test]
 fn smoke_two_arrays_of_one_source_are_typed_into_apart() {
     // (Tall enough to show both arrays' settings.)
-    let Some(mut h) = harness_sized(1280.0, 1600.0) else {
+    let Some(mut h) = harness_tabs_only(1280.0, 1600.0) else {
         return;
     };
     let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);

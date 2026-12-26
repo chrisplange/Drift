@@ -36,8 +36,7 @@ impl DriftApp {
             1 => format!("Offset {}", offsets[0]),
             n => format!("{n} offsets"),
         };
-        app::panels::title(ui, Some(ToolKind::Offset), &name, "");
-        self.inspector_layer_row(ui);
+        self.inspector_head(ui, Some(ToolKind::Offset), &name, "");
         let doc = &self.drawing.editor.doc;
         theme::section(ui, "Offset");
         // Distance: a value or an expression of variables.

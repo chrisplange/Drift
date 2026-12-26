@@ -266,7 +266,7 @@ Seeded 2026-11-09 from the command registry, importers/exporters, agent schema a
 - Command palette with CAD aliases (LINE, TRIM, HATCH…). `crates/drift-app/src/app/palette.rs`
 - Tool rail: Select (Lasso in its flyout) and Measure at the top, then Draw, Build, Transform (Move, Rotate, Scale, Mirror, Array), Modify (Offset, Trim, Fillet) and Annotate, each in the menus' order; a family shows its last used, and right-click or a hold opens the rest. Icons only, or rows with names (Show tool names at its foot). `crates/drift-app/src/app/rail.rs`, `crates/drift-app/src/commands.rs`
 - Assignable keyboard shortcuts with presets (Drift default, AutoCAD-style, Illustrator-style, your own): Preferences → Input. `crates/drift-app/src/keymap.rs`
-- Dockable panels: Inspector, Layers, Blocks, Sheets, Parameters; reset layout. `crates/drift-app/src/app/dock_ui.rs`
+- Dockable panels: Inspector, Layers, Blocks, Sheets, Parameters; a dock keeps one (the Inspector) above its tabs; reset layout. `crates/drift-app/src/app/dock_ui.rs`
 - Themes: light, dark, Midnight, Obsidian, follow system. `crates/drift-app/src/commands.rs`
 - Colour picker: preview, hex, HSL / RGB / OKLCH sliders with typed numbers, an eyedropper for anything in the window, and swatch groups (this drawing, recent, Tailwind, Material, Apple, RAL Classic, AutoCAD colour index, Drift's own palettes, the user's own groups kept in settings), always led by the unset swatch (Ink, By layer, Match stroke). `crates/drift-app/src/colour/picker.rs`
 - Preferences and drawing settings. `crates/drift-app/src/app/start_ui.rs`

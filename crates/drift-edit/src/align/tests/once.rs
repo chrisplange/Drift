@@ -624,6 +624,126 @@ fn related_lines_that_are_not_joined_keep_their_lengths() {
     refused(&mut ed, "Vertical", None, &picks, why);
 }
 
+/// A turned 40 x 20 rectangle at `o`, held square by relations.
+fn held_square(ed: &mut Editor, o: DVec2, turn: f64) -> Vec<EntityId> {
+    let u = DVec2::from_angle(turn);
+    let corners = [v(0.0, 0.0), v(40.0, 0.0), v(40.0, 20.0), v(0.0, 20.0)];
+    let sides = ring(ed, &corners.map(|p| o + u.rotate(p)), false);
+    for k in 0..3 {
+        let (a, b) = (sides[k], sides[k + 1]);
+        relate(ed, Constraint::Perpendicular { a, b });
+    }
+    sides
+}
+
+/// One side of each of several shapes that nothing ties together ends exactly as it does with
+/// that shape picked alone; and if one of them is refused, all are.
+#[test]
+fn a_side_of_each_of_several_shapes_goes_as_each_does_alone() {
+    let (mut moved, mut stopped) = (0, 0);
+    for label in ["Horizontal", "Vertical", "Parallel"] {
+        for turn in (5..=85).step_by(10) {
+            for side in [0, 1] {
+                let mut ed = Editor::default();
+                let stays = line(&mut ed, v(0.0, 300.0), v(30.0, 300.0));
+                let shapes: Vec<Vec<EntityId>> = (0..3)
+                    .map(|k| {
+                        let turn = f64::from(turn + 2 * k).to_radians();
+                        held_square(&mut ed, v(150.0 * f64::from(k), 0.0), turn)
+                    })
+                    .collect();
+                let stays = (label == "Parallel").then(|| alone(stays));
+                let picks: Vec<OncePick> = shapes.iter().map(|s| alone(s[side])).collect();
+                let what = format!("{label}, {turn}, side {side}");
+                let before = ed.doc.clone();
+                let each: Vec<Option<Vec<f64>>> = (picks.iter().zip(&shapes))
+                    .map(|(pick, sides)| {
+                        let pick = std::slice::from_ref(pick);
+                        ed.relate_once_with(label, stays.as_ref(), pick).ok()?;
+                        let lengths = sides.iter().map(|id| long(&ed, *id)).collect();
+                        assert!(ed.undo());
+                        Some(lengths)
+                    })
+                    .collect();
+                assert_eq!(ed.doc, before, "{what}");
+                let done = ed.relate_once_with(label, stays.as_ref(), &picks);
+                let Some(each) = each.into_iter().collect::<Option<Vec<_>>>() else {
+                    assert!(done.is_err(), "{what}");
+                    stopped += 1;
+                    continue;
+                };
+                assert_eq!(done, Ok(Aligned::Moved), "{what}");
+                for (sides, alone) in shapes.iter().zip(&each) {
+                    for (id, alone) in sides.iter().zip(alone) {
+                        let now = long(&ed, *id);
+                        assert!((now - alone).abs() < 1e-9, "{what}: {now}, not {alone}");
+                    }
+                }
+                moved += 1;
+            }
+        }
+    }
+    assert!(
+        moved > 30 && stopped > 0,
+        "{moved} moved, {stopped} refused"
+    );
+}
+
+/// Where the shapes are tied together, they go at once, and the sides that weren't picked are
+/// about as long as they were.
+#[test]
+fn a_side_of_each_of_several_related_shapes_does_not_stretch_the_rest() {
+    for label in ["Horizontal", "Vertical", "Parallel"] {
+        for turn in (5..=85).step_by(10) {
+            for (side, tie) in [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)] {
+                let mut ed = Editor::default();
+                let stays = line(&mut ed, v(0.0, 300.0), v(30.0, 300.0));
+                let turn = f64::from(turn).to_radians();
+                let one = held_square(&mut ed, v(0.0, 0.0), turn);
+                let two = held_square(&mut ed, v(150.0, 0.0), turn);
+                let (a, b) = (one[0], two[0]);
+                let tied = match tie {
+                    0 => Constraint::Parallel { a, b },
+                    1 => Constraint::Equal { a, b },
+                    _ => Constraint::HorizontalDistance {
+                        a: ends(&ed, a)[0],
+                        b: ends(&ed, b)[0],
+                        value: 150.0,
+                    },
+                };
+                relate(&mut ed, tied);
+                let stays = (label == "Parallel").then(|| alone(stays));
+                let picks = [alone(one[side]), alone(two[side])];
+                let done = ed.relate_once_with(label, stays.as_ref(), &picks);
+                let what = format!("{label}, {turn}, side {side}, tie {tie}");
+                assert_eq!(done, Ok(Aligned::Moved), "{what}");
+                for sides in [&one, &two] {
+                    let was = [40.0, 20.0];
+                    assert!((long(&ed, sides[side]) - was[side]).abs() < 1e-7, "{what}");
+                    let grown = long(&ed, sides[1 - side]) / was[1 - side];
+                    assert!((0.9..1.1).contains(&grown), "{what}: {grown} as long");
+                }
+            }
+        }
+    }
+    // Also a long row of them, which the solver takes to a coarser bar.
+    let mut ed = Editor::default();
+    let row: Vec<Vec<EntityId>> = (0..100)
+        .map(|k| held_square(&mut ed, v(150.0 * f64::from(k), 0.0), 0.7))
+        .collect();
+    for pair in row.windows(2) {
+        let (a, b) = (pair[0][0], pair[1][0]);
+        relate(&mut ed, Constraint::Parallel { a, b });
+    }
+    let picks: Vec<OncePick> = row.iter().map(|sides| alone(sides[0])).collect();
+    let done = ed.relate_once_with("Horizontal", None, &picks);
+    assert_eq!(done, Ok(Aligned::Moved));
+    for sides in &row {
+        assert!((long(&ed, sides[0]) - 40.0).abs() < 1e-7);
+        assert!((18.0..22.0).contains(&long(&ed, sides[1])));
+    }
+}
+
 /// A shape picked whole with a line that runs on from it: both turn, the shape keeping its size
 /// and what holds it square, and the line its length, still joined.
 #[test]

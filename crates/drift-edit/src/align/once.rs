@@ -8,6 +8,7 @@
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use drift_core::blocks::exact_rotor;
 use drift_core::{Constraint, ConstraintId, DVec2, Document, DocumentError, EntityId, EntityKind};
@@ -241,6 +242,19 @@ struct Link {
 /// Jobs that are joined, or one.
 type Run = Vec<Link>;
 
+/// Runs that relations or curves tie to one another, or one: nothing done to one group moves
+/// another.
+struct Group {
+    runs: Vec<Run>,
+    /// How many of them, the first ones, can be brought all at once.
+    at_once: usize,
+    /// All that moving them can move.
+    parts: Vec<Rc<HashSet<EntityId>>>,
+}
+
+/// The groups that stopped, and why.
+type Stopped = Vec<(usize, Stop)>;
+
 /// The picks, sorted out for one relation.
 struct Picks {
     stays: Vec<Stay>,
@@ -324,6 +338,7 @@ struct Places {
 
 /// Why it stopped: told as it is, or by what holds it, which is looked up once the drawing is
 /// back as it was.
+#[derive(Clone)]
 enum Stop {
     Refused(Refusal),
     Held {
@@ -412,20 +427,31 @@ impl Editor {
         }
         let picks = self.once_picks(how, stays, others)?;
         let joined = self.coincidences();
-        let (runs, plain) = self.runs(how, &picks, &joined);
-        // All at once: relations between the picks hold if they go together, and one doesn't
-        // pull the next out of shape. Where they don't, one by one: one may turn the next with
-        // it, as a side turns its rectangle.
-        if plain > 1 {
-            let rest = runs[plain..].chunks(1);
-            let steps: Vec<&[Run]> = [&runs[..plain]].into_iter().chain(rest).collect();
-            if let Ok(done) = self.relate_in(label, how, &picks, &joined, &steps) {
-                return Ok(done);
+        let fits = self.may_relate(how, &picks, &joined);
+        fits.map_err(|stop| self.refusal(stop))?;
+        let groups = self.groups(how, &picks, &joined);
+        // Those tied to one another go at once: each gets there from where it was, and none
+        // pulls the next out of shape. Where they can't, one by one: one may turn the next
+        // with it, as a side turns its rectangle.
+        let mut at_once: Vec<bool> = groups.iter().map(|g| g.at_once > 1).collect();
+        loop {
+            let stopped = match self.relate_in(label, how, &picks, &joined, &groups, &at_once) {
+                Ok(done) => return Ok(done),
+                Err(stopped) => stopped,
+            };
+            let mut again = false;
+            for (k, _) in &stopped {
+                again |= std::mem::take(&mut at_once[*k]);
+            }
+            if !again {
+                let first = stopped.into_iter().next().map(|(_, stop)| stop);
+                return Err(self.refusal(first.unwrap_or(NOT_ALL.into())));
             }
         }
-        let steps: Vec<&[Run]> = runs.chunks(1).collect();
-        let stopped = self.relate_in(label, how, &picks, &joined, &steps);
-        stopped.map_err(|stop| match stop {
+    }
+
+    fn refusal(&self, stop: Stop) -> Refusal {
+        match stop {
             Stop::Refused(refusal) => refusal,
             Stop::Held { ids, points, why } => {
                 let held_by = self.held_back_by(&ids, &points);
@@ -435,22 +461,23 @@ impl Editor {
                     held_by,
                 }
             }
-        })
+        }
     }
 
-    /// Make it in a transaction of its own, taking `steps` in turn: where it stops, all is as
-    /// it was, and nothing is said.
+    /// Make it in a transaction of its own: where it stops, all is as it was, and nothing is
+    /// said.
     fn relate_in(
         &mut self,
         label: &str,
         how: How,
         picks: &Picks,
         joined: &Joined,
-        steps: &[&[Run]],
-    ) -> Result<Aligned, Stop> {
+        groups: &[Group],
+        at_once: &[bool],
+    ) -> Result<Aligned, Stopped> {
         let said = (self.out.info.clone(), self.out.notice.clone());
         self.doc.begin();
-        let stop = match self.relate_all(how, picks, joined, steps) {
+        let stopped = match self.relate_all(how, picks, joined, groups, at_once) {
             Ok(Aligned::Already) => {
                 self.doc.rollback();
                 return Ok(Aligned::Already);
@@ -462,16 +489,17 @@ impl Editor {
                 }
                 let why = self.out.notice.take().unwrap_or_default();
                 let why = why.strip_prefix(&format!("{label} undone: "));
-                Stop::from(why.unwrap_or("held by its relations"))
+                let why = Stop::from(why.unwrap_or("held by its relations"));
+                stopped_at(groups, &[], &why)
             }
-            Err(stop) => {
+            Err(stopped) => {
                 self.doc.rollback();
                 self.sync();
-                stop
+                stopped
             }
         };
         (self.out.info, self.out.notice) = said;
-        Err(stop)
+        Err(stopped)
     }
 
     // ----- Reading the picks --------------------------------------------------------------
@@ -737,31 +765,104 @@ impl Editor {
 
     // ----- Making it ----------------------------------------------------------------------
 
-    /// Bring every job to what stays, in the open transaction: `steps` in turn, the runs of
-    /// each at once.
+    /// Whether the picks are ones it can be made with.
+    fn may_relate(&self, how: How, picks: &Picks, joined: &Joined) -> Result<(), Stop> {
+        for job in &picks.jobs {
+            let wanted = how.relation(picks.reference(), job, picks.axis());
+            self.doc.validate(&wanted).map_err(|e| misfit(&e))?;
+            self.apart(picks, job)?;
+        }
+        self.not_too_many(how, picks, joined)
+    }
+
+    /// Bring every job to what stays, in the open transaction, each group one by one or
+    /// `at_once`. Where some stop, which of the groups, each with its reason.
     fn relate_all(
         &mut self,
         how: How,
         picks: &Picks,
         joined: &Joined,
-        steps: &[&[Run]],
-    ) -> Result<Aligned, Stop> {
-        let axis = picks.axis();
-        for job in &picks.jobs {
-            let wanted = how.relation(picks.reference(), job, axis);
-            self.doc.validate(&wanted).map_err(|e| misfit(&e))?;
-            self.apart(picks, job)?;
-        }
-        let stays = self.places(picks.stays.iter().flat_map(|s| s.ids.iter().copied()));
-        let shapes: Vec<Places> = picks
-            .jobs
+        groups: &[Group],
+        at_once: &[bool],
+    ) -> Result<Aligned, Stopped> {
+        let jobs = &picks.jobs;
+        let stays = self.stays_at(picks);
+        let shapes: Vec<Places> = jobs
             .iter()
             .map(|j| self.places(j.thing.ids.iter().copied()))
             .collect();
-        self.not_too_many(how, picks, joined, &stays)?;
         let degenerate = drift_solver::degenerate_entities(&self.doc);
-        let many = picks.jobs.len() > 1;
-        let mut placed: Vec<Places> = Vec::new();
+        let mut placed: Vec<Vec<Places>> = Vec::new();
+        let mut stopped = Stopped::new();
+        for (k, group) in groups.iter().enumerate() {
+            let first = if at_once[k] { group.at_once } else { 0 };
+            let (first, rest) = group.runs.split_at(first);
+            let steps = (!first.is_empty()).then_some(first);
+            let steps: Vec<&[Run]> = steps.into_iter().chain(rest.chunks(1)).collect();
+            match self.bring_group(how, picks, &steps, joined, &stays, &degenerate) {
+                Ok(there) => placed.push(there),
+                // (The others are gone through all the same: it stands in the way of none.)
+                Err(stop) => {
+                    stopped.push((k, stop));
+                    self.put_places(&stays);
+                }
+            }
+        }
+        if !stopped.is_empty() {
+            return Err(stopped);
+        }
+        if placed.iter().all(Vec::is_empty) {
+            return Ok(Aligned::Already);
+        }
+        let settled = self.settle(&stays, &jobs[0]);
+        settled.map_err(|(ids, stop)| stopped_at(groups, &ids, &stop))?;
+        // One after may have pulled an earlier one off again.
+        for (k, (group, there)) in groups.iter().zip(&placed).enumerate() {
+            let links = || group.runs.iter().flatten();
+            let kept = |link: &&Link| {
+                let job = &jobs[link.job];
+                self.is_met(&how.relation(picks.reference(), job, picks.axis()))
+                    && self.keeps_shape(how, job, &shapes[link.job])
+            };
+            let off = if there.iter().all(|p| self.at_places(p)) {
+                links().find(|link| !kept(link))
+            } else {
+                links().next()
+            };
+            if let Some(link) = off {
+                let many = jobs.len() > 1;
+                let why = if many {
+                    NOT_ALL.into()
+                } else {
+                    jobs[link.job].held()
+                };
+                stopped.push((k, why));
+            }
+        }
+        if !stopped.is_empty() {
+            return Err(stopped);
+        }
+        let mut collapsed = drift_solver::degenerate_entities(&self.doc);
+        collapsed.retain(|id| !degenerate.contains(id));
+        if !collapsed.is_empty() {
+            let why = "it would leave a curve with no length".into();
+            return Err(stopped_at(groups, &collapsed, &why));
+        }
+        Ok(Aligned::Moved)
+    }
+
+    /// Bring one group's jobs: `steps` in turn, the runs of each at once. What it returns must
+    /// still be so at the end.
+    fn bring_group(
+        &mut self,
+        how: How,
+        picks: &Picks,
+        steps: &[&[Run]],
+        joined: &Joined,
+        stays: &Places,
+        degenerate: &[EntityId],
+    ) -> Result<Vec<Places>, Stop> {
+        let mut placed = Vec::new();
         for step in steps {
             // (One before may have pulled it there.)
             if step.iter().all(|run| self.run_met(how, picks, run)) {
@@ -769,35 +870,18 @@ impl Editor {
             }
             let job = &picks.jobs[step[0][0].job];
             if step.len() == 1 && step[0].len() == 1 {
-                placed.push(self.bring(how, picks, job, joined, &stays, &degenerate)?);
+                placed.push(self.bring(how, picks, job, joined, stays, degenerate)?);
             } else {
                 placed.extend(self.bring_together(how, picks, step, joined)?);
             }
-            self.still(&stays).ok_or_else(|| job.stuck(STAY_MOVES))?;
+            self.still(stays).ok_or_else(|| job.stuck(STAY_MOVES))?;
         }
-        if placed.is_empty() {
-            return Ok(Aligned::Already);
-        }
-        self.settle(&stays, &picks.jobs[0])?;
-        // One after may have pulled an earlier one off again.
-        let off = |job: &Job| {
-            if many { NOT_ALL.into() } else { job.held() }
-        };
-        let first = &picks.jobs[0];
-        if !placed.iter().all(|p| self.at_places(p)) {
-            return Err(off(first));
-        }
-        for (job, was) in picks.jobs.iter().zip(&shapes) {
-            let wanted = how.relation(picks.reference(), job, axis);
-            if !self.is_met(&wanted) || !self.keeps_shape(how, job, was) {
-                return Err(off(job));
-            }
-        }
-        let collapsed = drift_solver::degenerate_entities(&self.doc);
-        if collapsed.iter().any(|id| !degenerate.contains(id)) {
-            return Err("it would leave a curve with no length".into());
-        }
-        Ok(Aligned::Moved)
+        Ok(placed)
+    }
+
+    /// Where all that stays is.
+    fn stays_at(&self, picks: &Picks) -> Places {
+        self.places(picks.stays.iter().flat_map(|s| s.ids.iter().copied()))
     }
 
     /// Refused where what moves is, or is part of, what stays, or the other way round.
@@ -811,8 +895,7 @@ impl Editor {
         if one { Err(ONE_THING.into()) } else { Ok(()) }
     }
 
-    /// Move, turn or size one, and check that it got there. What it returns must still be so
-    /// at the end.
+    /// Move, turn or size one, and check that it got there.
     fn bring(
         &mut self,
         how: How,
@@ -1146,20 +1229,16 @@ impl Editor {
 
     /// The jobs in the order they are gone through, each on its own. But those made level or
     /// upright that are joined go together, from one that is pinned or there already, or else
-    /// the first: turned one at a time, each would pull the next off or stretch it. And how
-    /// many of the runs, first in the list, can be brought all at once. (Not walls, nor groups
-    /// with block copies, nor what is sized; and points have no shape to lose.)
-    fn runs(&self, how: How, picks: &Picks, joined: &Joined) -> (Vec<Run>, usize) {
+    /// the first: turned one at a time, each would pull the next off or stretch it. (Not walls,
+    /// nor groups with block copies: they come last.)
+    fn runs(&self, how: How, picks: &Picks, joined: &Joined) -> Vec<Run> {
         let jobs = &picks.jobs;
         let first = |job: usize| Link { job, on: None };
-        let plain = |j: &Job| j.thing.wall.is_none() && j.thing.instances.is_empty();
+        let plain = |j: &Job| j.is_plain();
         let mut left: Vec<usize> = (0..jobs.len()).collect();
         left.sort_by_key(|k| !plain(&jobs[*k]));
         if !matches!(how, How::Level(_)) || picks.reference().is_some() {
-            let sized = matches!(how, How::Equal | How::Coradial);
-            let together = |j: &&Job| plain(j) && !sized && j.kind != Kind::Point;
-            let count = jobs.iter().filter(together).count();
-            return (left.into_iter().map(|k| vec![first(k)]).collect(), count);
+            return left.into_iter().map(|k| vec![first(k)]).collect();
         }
         left.sort_by_cached_key(|k| {
             let there = self.is_met(&how.relation(None, &jobs[*k], None));
@@ -1201,8 +1280,59 @@ impl Editor {
             }
             out.push(run);
         }
-        let count = out.iter().filter(|run| plain(&jobs[run[0].job])).count();
-        (out, count)
+        out
+    }
+
+    /// The [`runs`](Self::runs), those that what moves with them ties to one another together.
+    fn groups(&self, how: How, picks: &Picks, joined: &Joined) -> Vec<Group> {
+        let jobs = &picks.jobs;
+        let ids = |run: &Run| -> Vec<EntityId> {
+            let things = run.iter().map(|link| &jobs[link.job].thing);
+            things.flat_map(|t| t.ids.iter().copied()).collect()
+        };
+        let runs = self.runs(how, picks, joined);
+        let all: Vec<EntityId> = runs.iter().flat_map(&ids).collect();
+        let (_, parts) = self.drag_scope_and_parts(&all);
+        let part_of: HashMap<EntityId, usize> = parts
+            .iter()
+            .enumerate()
+            .flat_map(|(k, part)| part.iter().map(move |id| (*id, k)))
+            .collect();
+        let mut found: Vec<(BTreeSet<usize>, Vec<usize>)> = Vec::new();
+        for (k, run) in runs.iter().enumerate() {
+            let reaches = ids(run).into_iter();
+            let mut reaches: BTreeSet<usize> =
+                reaches.filter_map(|id| part_of.get(&id).copied()).collect();
+            let mut of = vec![k];
+            // (A whole pick may be of parts apart, and tie two found before.)
+            found.retain_mut(|(parts, others)| {
+                let apart = parts.is_disjoint(&reaches);
+                if !apart {
+                    reaches.append(parts);
+                    of.append(others);
+                }
+                apart
+            });
+            of.sort_unstable();
+            found.push((reaches, of));
+        }
+        found.sort_by_key(|(_, of)| of[0]);
+        // (Not what is sized; and points have no shape to lose.)
+        let sized = matches!(how, How::Equal | How::Coradial);
+        let at_once = |run: &&Run| {
+            let job = &jobs[run[0].job];
+            job.is_plain() && !sized && job.kind != Kind::Point
+        };
+        let mut runs: Vec<Option<Run>> = runs.into_iter().map(Some).collect();
+        let mut group = |(reaches, of): (BTreeSet<usize>, Vec<usize>)| {
+            let runs: Vec<Run> = of.iter().filter_map(|k| runs[*k].take()).collect();
+            Group {
+                at_once: runs.iter().filter(at_once).count(),
+                runs,
+                parts: reaches.iter().map(|k| parts[*k].clone()).collect(),
+            }
+        };
+        found.into_iter().map(&mut group).collect()
     }
 
     fn run_met(&self, how: How, picks: &Picks, run: &Run) -> bool {
@@ -1271,9 +1401,9 @@ impl Editor {
     }
 
     /// Bring several at once: where each goes is worked out from how things were, and all are
-    /// held there in one solve. Those there already stay. In a run of joined lines (or shapes,
-    /// by a line of each) to be made level or upright, each is as long as it is, and what
-    /// comes after a line goes along with its end.
+    /// held there in one solve, after others on the way there. Those there already stay. In a
+    /// run of joined lines (or shapes, by a line of each) to be made level or upright, each is
+    /// as long as it is, and what comes after a line goes along with its end.
     fn bring_together(
         &mut self,
         how: How,
@@ -1289,6 +1419,7 @@ impl Editor {
         let scope = self.drag_scope(&ids);
         let locked = self.doc.held_entities_in(&scope);
         let mut paths: Vec<Path> = Vec::new();
+        let mut was: Vec<Vec<(EntityId, DVec2)>> = Vec::new();
         let mut placed: Vec<Places> = Vec::new();
         let mut at: HashMap<EntityId, DVec2> = HashMap::new();
         for run in runs {
@@ -1303,6 +1434,7 @@ impl Editor {
                     self.may_turn(job, path)?;
                 }
                 let mut there = self.places(job.thing.ids.iter().copied());
+                was.push(there.points.clone());
                 for (p, place) in &mut there.points {
                     let to = path.lands(*place);
                     if to != *place && locked.contains(p) {
@@ -1339,7 +1471,37 @@ impl Editor {
             radii: placed.iter().flat_map(|p| p.radii.clone()).collect(),
             bar: 0.0,
         };
+        // A bit of the turn at a time where something is to follow: in one go it could be
+        // left stretched to many times its size.
+        let moved: HashSet<EntityId> = all.points.iter().map(|(p, _)| *p).collect();
+        let follows = |id: &EntityId| self.kind_of(*id) == Kind::Point && !moved.contains(id);
+        let steps = if scope.iter().any(follows) {
+            /// Degrees.
+            const STEP: f64 = 5.0;
+            let most = paths.iter().map(|p| p.degrees().abs());
+            (most.fold(0.0, f64::max) / STEP).ceil() as usize
+        } else {
+            1
+        };
+        for step in 1..steps {
+            let part = part_way(runs, &paths, step as f64 / steps as f64);
+            let there = was.iter().zip(&part).flat_map(|(points, path)| {
+                let lands = |(p, at): &(EntityId, DVec2)| (*p, path.lands(*at));
+                points.iter().map(lands)
+            });
+            let there = Places {
+                points: there.collect(),
+                radii: all.radii.clone(),
+                bar: 0.0,
+            };
+            self.close_in(&there, &scope);
+        }
         self.close_in(&all, &scope);
+        // (The solve lands to a bar of all that is tied, coarser than a pick's own: one more
+        // from there closes the last hair.)
+        if !placed.iter().all(|there| self.at_places(there)) {
+            self.close_in(&all, &scope);
+        }
         self.carry_hatches();
         for (link, there) in links().zip(&placed) {
             if !self.at_places(there) {
@@ -1482,7 +1644,7 @@ impl Editor {
         job: &Job,
         mut to: Places,
         there: Option<Places>,
-        scope: &std::rc::Rc<HashSet<EntityId>>,
+        scope: &Rc<HashSet<EntityId>>,
         wanted: &Constraint,
         may_turn: Result<(), Stop>,
     ) -> Result<Places, Stop> {
@@ -1624,7 +1786,7 @@ impl Editor {
         &mut self,
         job: &Job,
         mut there: Places,
-        scope: &std::rc::Rc<HashSet<EntityId>>,
+        scope: &Rc<HashSet<EntityId>>,
     ) -> Result<Places, Stop> {
         there.bar = self.places(job.thing.ids.iter().copied()).bar;
         let close =
@@ -1644,7 +1806,7 @@ impl Editor {
 
     /// Put points and circles that are a hair off at their `places`, and solve what is joined
     /// to them, `scope`, with them held there.
-    fn close_in(&mut self, places: &Places, scope: &std::rc::Rc<HashSet<EntityId>>) {
+    fn close_in(&mut self, places: &Places, scope: &Rc<HashSet<EntityId>>) {
         self.put_places(places);
         if drift_solver::anything_to_solve(&self.doc) {
             let points = places.points.iter().flat_map(|(p, _)| Param::point(*p));
@@ -1658,13 +1820,7 @@ impl Editor {
     // ----- Sizing -------------------------------------------------------------------------
 
     /// Refused where more sizes are to be solved for than are done in a moment.
-    fn not_too_many(
-        &self,
-        how: How,
-        picks: &Picks,
-        joined: &Joined,
-        stays: &Places,
-    ) -> Result<(), Stop> {
+    fn not_too_many(&self, how: How, picks: &Picks, joined: &Joined) -> Result<(), Stop> {
         let (true, Some(stay)) = (matches!(how, How::Equal | How::Coradial), picks.reference())
         else {
             return Ok(());
@@ -1673,6 +1829,7 @@ impl Editor {
         if picks.jobs.len() <= most {
             return Ok(());
         }
+        let stays = &self.stays_at(picks);
         let solved = |job: &&Job| {
             let scope = self.drag_scope(&[job.by]);
             let c = self.size_of(stay, job, joined, &self.doc.held_entities_in(&scope));
@@ -2065,8 +2222,8 @@ impl Editor {
     }
 
     /// Solve and follow as the commit will, until that changes nothing at all: the commit then
-    /// takes no step after the last checks.
-    fn settle(&mut self, stays: &Places, first: &Job) -> Result<(), Stop> {
+    /// takes no step after the last checks. Where it can't, some of what stopped it, and why.
+    fn settle(&mut self, stays: &Places, first: &Job) -> Result<(), (Vec<EntityId>, Stop)> {
         // (A solve lands within its bar, not to the bit, so one after it may take a hair more.)
         const TRIES: usize = 8;
         for _ in 0..TRIES {
@@ -2074,7 +2231,11 @@ impl Editor {
             if drift_solver::anything_to_solve(&self.doc) {
                 let report = self.solve_commit();
                 if self.new_conflicts(&report) {
-                    return Err("held by its relations".into());
+                    let held = report.conflicts.iter();
+                    let held = held.filter_map(|id| self.doc.constraint(*id));
+                    let ids = held.flat_map(|c| c.entities().collect::<Vec<_>>());
+                    let ids = ids.chain(report.exposed.iter().copied()).collect();
+                    return Err((ids, "held by its relations".into()));
                 }
             }
             self.follow_walls_within();
@@ -2083,9 +2244,12 @@ impl Editor {
             if self.doc.iter().map(|(_, e)| e.kind).eq(was) {
                 return Ok(());
             }
-            self.still(stays).ok_or_else(|| first.stuck(STAY_MOVES))?;
+            if self.still(stays).is_none() {
+                let ids = stays.points.iter().map(|(p, _)| *p).collect();
+                return Err((ids, first.stuck(STAY_MOVES)));
+            }
         }
-        Err(first.held())
+        Err((Vec::new(), first.held()))
     }
 
     /// Whether `job`'s circles are as big as they `were`, and a curve or a whole shape has the
@@ -2222,6 +2386,11 @@ impl Editor {
 }
 
 impl Job {
+    /// Curves or a point, not a wall, nor a group with block copies.
+    fn is_plain(&self) -> bool {
+        self.thing.wall.is_none() && self.thing.instances.is_empty()
+    }
+
     /// Stopped by what holds it.
     fn held(&self) -> Stop {
         Stop::Held {
@@ -2239,6 +2408,35 @@ impl Job {
             why: Some(why),
         }
     }
+}
+
+/// Where each of `runs` is with `part` of its path behind it, those joined still joined.
+fn part_way(runs: &[Run], paths: &[Path], part: f64) -> Vec<Path> {
+    let mut out: Vec<Path> = Vec::new();
+    for run in runs {
+        let first = out.len();
+        for link in run {
+            let path = paths[out.len()];
+            let to = match link.on {
+                Some((other, ..)) => out[first + other].lands(path.from),
+                None => path.from + (path.to - path.from) * part,
+            };
+            let turn = DVec2::from_angle((path.degrees() * part).to_radians());
+            out.push(Path { to, turn, ..path });
+        }
+    }
+    out
+}
+
+/// The groups stopped by what is wrong with `ids`: those that can move one of them, or, with
+/// none of them known to, all.
+fn stopped_at(groups: &[Group], ids: &[EntityId], why: &Stop) -> Stopped {
+    let moves = |g: &Group| ids.iter().any(|id| g.parts.iter().any(|p| p.contains(id)));
+    let some = groups.iter().any(moves);
+    let all = groups.iter().enumerate();
+    all.filter(|(_, g)| !some || moves(g))
+        .map(|(k, _)| (k, why.clone()))
+        .collect()
 }
 
 /// Why two picks can't be related, in plain words.

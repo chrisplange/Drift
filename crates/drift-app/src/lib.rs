@@ -1101,6 +1101,8 @@ pub struct DriftApp {
     ai_link: bool,
     /// Import takes 3D models, to draw views of (a preference, off: experimental).
     model_views: bool,
+    /// The unit (in mm) of the last 3D model views were drawn from.
+    model_unit: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     link: app::link_ui::Link,
     /// The file last said to be waiting to open (see `open_waiting`).
@@ -1332,6 +1334,7 @@ impl DriftApp {
             updates: Default::default(),
             ai_link: false,
             model_views: false,
+            model_unit: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]

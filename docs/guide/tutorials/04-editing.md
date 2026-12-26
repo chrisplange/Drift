@@ -471,6 +471,10 @@ Pick geometry, then choose **Modify → Linear array…** or **Circular array…
 - **Circular:** a **Count**, an **Angle** and a center (**Center X**, **Center Y**). 360°
   spreads the copies evenly round the circle.
 
+Tick **Second direction** to repeat the whole row, for a grid. It has its own fields: how many
+**Rows**, how far apart, and the **Angle** to the first direction (90° for a square grid,
+anything else for a slanted one).
+
 The count includes the original. The copies show on the canvas as a preview, and follow every
 change to the fields as you type. Nothing is added to the drawing until you click **Apply** (or
 press Enter), and then the whole array is one step to undo. **Cancel** or Esc leaves the drawing
@@ -499,7 +503,9 @@ every copy changes. Pick any copy to pick the array. The **Inspector** shows its
 each change is one step to undo. Picking the original shows them too.
 
 A picked array has handles: a ring at the first copy's base point (drag it for the spacing), a
-square at the last's (drag it for the length), or a cross at a circular array's center.
+square at the last's (drag it for the length), or a cross at a circular array's center. A grid
+has the same two for its second direction, at the first copy of the second and last rows. Dragging
+one of the first direction's round turns the whole grid.
 
 To move, turn or scale the whole array, pick the original with the copies. Moving the original
 alone moves a row with it, but a circular array keeps its center. Copies can't be edited or

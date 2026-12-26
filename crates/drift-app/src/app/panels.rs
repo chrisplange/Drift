@@ -1169,7 +1169,14 @@ impl DriftApp {
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
                 ui.separator();
-                self.command_items(ui, &[Some(C::ExportProfiles), Some(C::ExportLibrary)]);
+                self.command_items(
+                    ui,
+                    &[
+                        Some(C::BlenderLink),
+                        Some(C::ExportProfiles),
+                        Some(C::ExportLibrary),
+                    ],
+                );
             });
             self.command_item(ui, C::Print);
         });

@@ -63,7 +63,7 @@ impl Editor {
         match result {
             Ok(()) => {
                 // (What is drawn on a linked view's guides may be solved only now.)
-                if !self.commit(label) && self.doc.has_links() {
+                if !self.commit(label) && (self.doc.has_links() || self.doc.has_arrays()) {
                     return Err(self.why_undone());
                 }
                 Ok(())
@@ -194,19 +194,24 @@ impl Editor {
         let literal = scrub_text(self.doc.units(), var.kind, value);
         let solved = self.scrub_afresh(None);
         let _ = self.doc.set_variable_expr(id, &literal);
-        let ok = self.apply_parameters().is_ok() && {
+        let mut ok = self.apply_parameters().is_ok() && {
             let report = self.solve_commit();
             !self.new_conflicts(&report) && !self.new_degeneracy(&degenerate_before)
         };
+        // (What follows moves with the slider, not when it is let go.)
+        if ok {
+            self.follow_offsets();
+            self.follow_arrays();
+            ok = self.array_refused.take().is_none();
+        }
         if !ok {
             self.scrub_afresh(solved);
             let _ = self.doc.set_variable_expr(id, &previous);
             let _ = self.apply_parameters();
             self.solve_commit();
+            self.follow_offsets();
+            self.follow_arrays();
         }
-        // (What follows moves with the slider, not when it is let go.)
-        self.follow_offsets();
-        self.follow_arrays();
         self.pick_as_scrub_began();
         self.index.update(&self.doc);
         self.evaluation = params::evaluate(&self.doc);

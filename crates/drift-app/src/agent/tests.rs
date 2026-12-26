@@ -2878,6 +2878,7 @@ fn an_array_scales_by_the_ids_given() {
             spacing: 40.0.into(),
         },
         clear: false,
+        across: None,
     };
     let draft = ed.array_draft(&[line], &[], layout, Default::default());
     let id = ed.make_array(draft).unwrap();

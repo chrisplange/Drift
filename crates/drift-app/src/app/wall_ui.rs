@@ -115,98 +115,88 @@ impl DriftApp {
         app::panels::title(ui, Some(ToolKind::Wall), &name, &detail);
         self.inspector_layer_row(ui);
         let doc = &self.drawing.editor.doc;
-        theme::section(ui, "Wall");
-        // Thickness: a value or an expression of variables.
-        let same = walls
-            .iter()
-            .filter_map(|w| doc.wall(*w))
-            .all(|w| w.thickness == first.thickness && w.thickness_expr == first.thickness_expr);
-        let current = if same {
-            first
-                .thickness_expr
-                .clone()
-                .unwrap_or_else(|| units.format_readout(first.thickness))
-        } else {
-            String::new()
-        };
-        let mut text = match &self.drawing.wall_thickness_text {
-            Some((for_walls, t)) if *for_walls == walls => t.clone(),
-            _ => current.clone(),
-        };
-        let mut commit = None;
-        theme::row(ui, "Thickness", |ui| {
-            let r = crate::theme::row_field(
-                ui,
-                egui::TextEdit::singleline(&mut text)
-                    .desired_width(
-                        ui.available_width() - theme::ROW_HEIGHT - ui.spacing().item_spacing.x,
-                    )
-                    .hint_text("various"),
-            );
-            if r.changed() {
-                self.drawing.wall_thickness_text = Some((walls.clone(), text.clone()));
-            }
-            if r.lost_focus() && text != current {
-                commit = Some(text.clone());
-            }
-            let presets = self.drawing.editor.wall_presets();
-            theme::menu_chevron(ui, "Thickness presets", |ui| {
-                for p in presets {
-                    let label = format!("{}  ({})", p.label, units.format_readout(p.mm));
-                    if ui.button(label).clicked() {
-                        commit = Some(units.format_readout(p.mm));
-                        ui.close();
-                    }
+        if theme::fold_header(ui, "inspector_wall", "Wall", true) {
+            // Thickness: a value or an expression of variables.
+            let same = walls.iter().filter_map(|w| doc.wall(*w)).all(|w| {
+                w.thickness == first.thickness && w.thickness_expr == first.thickness_expr
+            });
+            let current = if same {
+                first
+                    .thickness_expr
+                    .clone()
+                    .unwrap_or_else(|| units.format_readout(first.thickness))
+            } else {
+                String::new()
+            };
+            let mut text = match &self.drawing.wall_thickness_text {
+                Some((for_walls, t)) if *for_walls == walls => t.clone(),
+                _ => current.clone(),
+            };
+            let mut commit = None;
+            theme::row(ui, "Thickness", |ui| {
+                let r = crate::theme::row_field(
+                    ui,
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(
+                            ui.available_width() - theme::ROW_HEIGHT - ui.spacing().item_spacing.x,
+                        )
+                        .hint_text("various"),
+                );
+                if r.changed() {
+                    self.drawing.wall_thickness_text = Some((walls.clone(), text.clone()));
                 }
-            })
-            .on_hover_text("Wall thicknesses to pick from");
-        });
-        if let Some(t) = commit {
-            self.drawing.wall_thickness_text = None;
-            if let Err(e) = self.drawing.editor.set_wall_thickness(&walls, &t) {
-                self.drawing.editor.out.notice = Some(e.to_string());
+                if r.lost_focus() && text != current {
+                    commit = Some(text.clone());
+                }
+                let presets = self.drawing.editor.wall_presets();
+                theme::menu_chevron(ui, "Thickness presets", |ui| {
+                    for p in presets {
+                        let label = format!("{}  ({})", p.label, units.format_readout(p.mm));
+                        if ui.button(label).clicked() {
+                            commit = Some(units.format_readout(p.mm));
+                            ui.close();
+                        }
+                    }
+                })
+                .on_hover_text("Wall thicknesses to pick from");
+            });
+            if let Some(t) = commit {
+                self.drawing.wall_thickness_text = None;
+                if let Err(e) = self.drawing.editor.set_wall_thickness(&walls, &t) {
+                    self.drawing.editor.out.notice = Some(e.to_string());
+                }
             }
-        }
-        theme::wide_row(ui, "Justify", 180.0, |ui| {
-            if let Some(j) = theme::segmented(ui, first.justify, &JUSTIFY) {
-                self.drawing.editor.set_wall_justify(&walls, j);
-            }
-        });
-        // Fill: on or off, and its style.
-        let mut on = first.poche.is_some();
-        let mut style = first
-            .poche
-            .clone()
-            .unwrap_or_else(|| self.drawing.editor.prefs.wall_poche.style.clone());
-        let was = (on, style.clone());
-        theme::row(ui, "Fill", |ui| {
-            theme::checkbox(ui, &mut on, "");
+            theme::wide_row(ui, "Justify", 180.0, |ui| {
+                if let Some(j) = theme::segmented(ui, first.justify, &JUSTIFY) {
+                    self.drawing.editor.set_wall_justify(&walls, j);
+                }
+            });
+            // Fill: on or off, and its style.
+            let mut on = first.poche.is_some();
+            let mut style = first
+                .poche
+                .clone()
+                .unwrap_or_else(|| self.drawing.editor.prefs.wall_poche.style.clone());
+            let was = (on, style.clone());
+            theme::row(ui, "Fill", |ui| {
+                theme::checkbox(ui, &mut on, "");
+                if on {
+                    self.style_kind(ui, &mut style);
+                }
+            });
             if on {
-                self.style_kind(ui, &mut style);
+                let doc = &self.drawing.editor.doc;
+                let follows = crate::layers_ui::fill_by_layer_follows(
+                    doc,
+                    walls.iter().filter_map(|w| doc.wall(*w)).map(|w| w.layer),
+                );
+                self.style_row(ui, &mut style, crate::app::fill_ui::FillOn::Layer(follows));
             }
-        });
-        if on {
-            let doc = &self.drawing.editor.doc;
-            let follows = crate::layers_ui::fill_by_layer_follows(
-                doc,
-                walls.iter().filter_map(|w| doc.wall(*w)).map(|w| w.layer),
-            );
-            self.style_row(ui, &mut style, crate::app::fill_ui::FillOn::Layer(follows));
-        }
-        if (on, style.clone()) != was {
-            self.drawing
-                .editor
-                .set_wall_poche(&walls, on.then_some(style.clone()));
-        }
-        theme::section(ui, "Joins");
-        let mut cross = first.cross;
-        if theme::checkbox(ui, &mut cross, "Joins walls it crosses")
-            .on_hover_text("Crossing walls of the same fill and layer clean up as an X")
-            .changed()
-        {
-            self.drawing
-                .editor
-                .edit_walls(&walls, "Wall joins", |w| w.cross = cross);
+            if (on, style.clone()) != was {
+                self.drawing
+                    .editor
+                    .set_wall_poche(&walls, on.then_some(style.clone()));
+            }
         }
         let closed = self
             .drawing
@@ -214,36 +204,47 @@ impl DriftApp {
             .doc
             .path(first.centre)
             .is_some_and(|p| p.closed);
-        if walls.len() == 1 && !closed {
-            for (which, label) in [(0, "Joins at its start"), (1, "Joins at its end")] {
-                let mut join = first.ends[which].join;
-                if theme::checkbox(ui, &mut join, label)
-                    .on_hover_text("Off: this end stays capped and overlaps what it meets")
-                    .changed()
-                {
-                    self.drawing
-                        .editor
-                        .edit_walls(&walls, "Wall joins", |w| w.ends[which].join = join);
+        if theme::fold_header(ui, "inspector_wall_joins", "Joins", true) {
+            let mut cross = first.cross;
+            if theme::checkbox(ui, &mut cross, "Joins walls it crosses")
+                .on_hover_text("Crossing walls of the same fill and layer clean up as an X")
+                .changed()
+            {
+                self.drawing
+                    .editor
+                    .edit_walls(&walls, "Wall joins", |w| w.cross = cross);
+            }
+            if walls.len() == 1 && !closed {
+                for (which, label) in [(0, "Joins at its start"), (1, "Joins at its end")] {
+                    let mut join = first.ends[which].join;
+                    if theme::checkbox(ui, &mut join, label)
+                        .on_hover_text("Off: this end stays capped and overlaps what it meets")
+                        .changed()
+                    {
+                        self.drawing
+                            .editor
+                            .edit_walls(&walls, "Wall joins", |w| w.ends[which].join = join);
+                    }
                 }
             }
-        }
-        ui.horizontal_wrapped(|ui| {
-            if walls.len() == 2
-                && ui
-                    .button("Join")
-                    .on_hover_text("Join these two walls where they come nearest: an L, or a T")
+            ui.horizontal_wrapped(|ui| {
+                if walls.len() == 2
+                    && ui
+                        .button("Join")
+                        .on_hover_text("Join these two walls where they come nearest: an L, or a T")
+                        .clicked()
+                {
+                    self.drawing.editor.join_walls(&walls);
+                }
+                if ui
+                    .button("Unjoin")
+                    .on_hover_text("Stop joining where they meet: the ends are capped and overlap")
                     .clicked()
-            {
-                self.drawing.editor.join_walls(&walls);
-            }
-            if ui
-                .button("Unjoin")
-                .on_hover_text("Stop joining where they meet: the ends are capped and overlap")
-                .clicked()
-            {
-                self.drawing.editor.unjoin_walls(&walls);
-            }
-        });
+                {
+                    self.drawing.editor.unjoin_walls(&walls);
+                }
+            });
+        }
         if walls.len() == 1 {
             let w = walls[0];
             let segs = self
@@ -256,27 +257,28 @@ impl DriftApp {
                 })
                 .map(|(s, ..)| s)
                 .unwrap_or_default();
-            theme::section(ui, "Segments");
-            let mut split = None;
-            for (k, s) in segs.iter().enumerate() {
-                theme::row(ui, &format!("{}", k + 1), |ui| {
-                    let kind = match s {
-                        drift_geom::walls::Seg::Line { .. } => "",
-                        drift_geom::walls::Seg::Arc { .. } => " (arc)",
-                    };
-                    ui.label(format!("{}{kind}", units.format_readout(s.length())));
-                    if (k + 1 < segs.len() || closed)
-                        && ui
-                            .small_button("Split after")
-                            .on_hover_text("Two walls from here on")
-                            .clicked()
-                    {
-                        split = Some(k);
-                    }
-                });
-            }
-            if let Some(k) = split {
-                self.drawing.editor.split_wall(w, k);
+            if theme::fold_header(ui, "inspector_wall_segments", "Segments", true) {
+                let mut split = None;
+                for (k, s) in segs.iter().enumerate() {
+                    theme::row(ui, &format!("{}", k + 1), |ui| {
+                        let kind = match s {
+                            drift_geom::walls::Seg::Line { .. } => "",
+                            drift_geom::walls::Seg::Arc { .. } => " (arc)",
+                        };
+                        ui.label(format!("{}{kind}", units.format_readout(s.length())));
+                        if (k + 1 < segs.len() || closed)
+                            && ui
+                                .small_button("Split after")
+                                .on_hover_text("Two walls from here on")
+                                .clicked()
+                        {
+                            split = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = split {
+                    self.drawing.editor.split_wall(w, k);
+                }
             }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {

@@ -3581,6 +3581,10 @@ fn run(sys: &mut System, options: &SolveOptions, iterate: bool) -> (SolveReport,
                 // whose solves don't finish is cut off by, `Editor::drag`'s `UNFINISHED_WORK`.)
                 let iterations = outcome.iterations + again.iterations;
                 if again.converged && !again.unkept {
+                    // (Its rows stay in the system, on purpose: the landing passes solve
+                    // the part again, and hold the radii as it did. Nothing else reads them:
+                    // a drag's solve asks for no analysis, and the next solve builds its own
+                    // system.)
                     outcome = ComponentOutcome {
                         iterations,
                         wandered: again.wandered.max(outcome.wandered),

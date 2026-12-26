@@ -706,6 +706,14 @@ fn a_drag_goes_where_a_held_arcs_radius_is_kept() {
         let run = drag(&mut built, &ids, by, frames).unwrap();
         assert_eq!(run.refused, 0, "{name}: a frame was refused");
         assert!(run.committed, "{name}");
+        // (And goes somewhere: a point of it as far as the pointer went, or nearly.)
+        let far = run
+            .start
+            .iter()
+            .zip(&run.end)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0, f64::max);
+        assert!(far >= 0.9 * by.length(), "{name}: it moved {far}");
         let after = radii(&built);
         for &arc in &held {
             let (was, now) = (before[arc], after[arc]);

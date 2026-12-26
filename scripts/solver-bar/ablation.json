@@ -702,7 +702,12 @@
     "refused": 5212,
     "cap": 79065
    },
-   "shards_broke": []
+   "shards_broke": [],
+   "base_cost": {
+    "solves": 1656931,
+    "refused": 5212,
+    "cap": 79068
+   }
   },
   "tests": {
    "hung": [],

@@ -207,6 +207,16 @@ fn harness_sized(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
     Some(harness)
 }
 
+/// [`harness_sized`] with its docks showing tabs only: for a test that wants a tall dock's
+/// whole height for one panel. (A dock that tall otherwise keeps the Inspector over the
+/// other panels' tabs: see `dock_stack`.)
+fn harness_tabs_only(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
+    let mut harness = harness_sized(w, h)?;
+    harness.state_mut().layout.top = [None, None];
+    harness.run();
+    Some(harness)
+}
+
 /// A harness whose frames are 20 ms apart: several to what eases into place.
 fn easing_harness() -> Option<Harness<'static, DriftApp>> {
     if !crate::test_gpu::available() {
@@ -10298,7 +10308,7 @@ fn a_view_can_show_construction_geometry() {
 fn sheets_reorder_duplicate_and_choose_for_pdf() {
     // (Wide enough for every sheet's tab in any system's fonts: 1920 × 1080 is the smallest
     // window the bar is laid out for.)
-    let Some(mut h) = harness_sized(1920.0, 1080.0) else {
+    let Some(mut h) = harness_tabs_only(1920.0, 1080.0) else {
         return;
     };
     h.get_by_label("File").click();

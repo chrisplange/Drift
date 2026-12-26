@@ -5,10 +5,12 @@
 //! The files are made on a thread of their own, from a copy of the drawing (which shares
 //! everything until one of the two is changed), so a big drawing doesn't hold up a drag.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::app::document::is_sketch_file;
 use crate::*;
 
 /// The files are rewritten at most this often (seconds)…
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const LIVE_S: f64 = 0.1;
 /// …and in a big drawing less often: copying the drawing (on the window's thread) takes at most
 /// one part in `COPYING` of the time, and making the files (on their own) one in `WRITING`.

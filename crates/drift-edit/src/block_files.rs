@@ -306,18 +306,6 @@ fn keep_looks(ed: &mut Editor) {
     ed.commit("Keep looks");
 }
 
-/// The 3D model in a DWG drawing, if it can be read as one (see [`drift_io::model::cad`]).
-#[cfg(feature = "dwg")]
-fn dwg_model(bytes: &[u8]) -> Option<model::cad::CadModel> {
-    let (text, _) = drift_io::dwg_import::to_dxf(bytes).ok()?;
-    Some(model::cad::model(&text))
-}
-
-#[cfg(not(feature = "dwg"))]
-fn dwg_model(_bytes: &[u8]) -> Option<model::cad::CadModel> {
-    None
-}
-
 /// The views of a 3D model that come in as blocks, and what each is called after the
 /// model's name ("Chair (plan)").
 const MODEL_VIEWS: [(Side, &str); 3] = [
@@ -507,40 +495,100 @@ impl BlockFile {
     /// A DWG or DXF drawing's blocks (`flat`: what its curves give, or why they give none),
     /// and after them the plan, front and side of the 3D model it holds, if it holds one
     /// ([`drift_io::model::cad`]): faces and meshes have no drawing of their own, and their
-    /// edges seen from above (which is what `flat` has of them) are no plan. The notes say
-    /// what of the model couldn't be read.
+    /// edges seen from above (which is what `flat` has of them) are no plan. A drawing whose
+    /// faces are all in one plane holds none: those are flat areas, drawn as 3D faces. The
+    /// model is in the drawing's unit, or in `unit_mm` millimetres to one where the drawing
+    /// says none, as its curves are. The notes say what of the model was left out; if the
+    /// model can't be drawn, the drawing's own blocks still come in, and the notes say why.
     fn with_model(
         flat: Result<BlockFile, String>,
         file: &str,
         model: &model::cad::CadModel,
+        unit_mm: f64,
         units: Units,
     ) -> Result<BlockFile, String> {
+        let plural =
+            |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
+        let mut said: Vec<String> = Vec::new();
         let unread: usize = model.unread.values().sum();
-        let unread = (unread > 0).then(|| {
+        if unread > 0 {
             let kinds: Vec<&str> = model.unread.keys().map(String::as_str).collect();
-            format!(
+            said.push(format!(
                 "{unread} 3D {} ({}) can't be read: export {} as a mesh",
-                if unread == 1 { "solid" } else { "solids" },
+                plural(unread, "solid", "solids"),
                 kinds.join(", "),
-                if unread == 1 { "it" } else { "them" }
+                plural(unread, "it", "them")
+            ));
+        }
+        // (Thin against its own next size, not against its longest: something stray far
+        // off makes a model long, not flat.)
+        let (lo, hi) = model.mesh.bounds();
+        let mut size = (hi - lo).to_array();
+        size.sort_by(f64::total_cmp);
+        let is_3d =
+            !model.mesh.triangles.is_empty() && size[0] > size[1] * drift_core::tolerance::NEAR;
+        let views = is_3d.then(|| {
+            Self::of_model_in(
+                file,
+                &model.mesh,
+                Some(model.unit_mm.unwrap_or(unit_mm)),
+                units,
             )
         });
-        if model.mesh.triangles.is_empty() {
-            return flat.map(|mut f| {
-                f.notes.extend(unread);
-                f
-            });
+        let mut made = None;
+        match views {
+            Some(Ok(mut views)) => {
+                if model.hidden > 0 {
+                    said.push(format!(
+                        "{} 3D {} the drawing doesn't show (off or frozen layers) left out",
+                        model.hidden,
+                        plural(model.hidden, "object", "objects")
+                    ));
+                }
+                if model.partial {
+                    said.push(
+                        "the 3D model is too large to read whole: its views show part".into(),
+                    );
+                }
+                views.notes.append(&mut said);
+                made = Some(views);
+            }
+            Some(Err(why)) => said.push(format!("its 3D model can't be drawn: {why}")),
+            None => {}
         }
-        let mut views = Self::of_model_in(file, &model.mesh, model.unit_mm, units)?;
-        views.notes.extend(unread);
-        Ok(match flat {
-            Ok(mut flat) => {
+        match (flat, made) {
+            (Ok(mut flat), Some(mut views)) => {
                 flat.blocks.append(&mut views.blocks);
                 flat.notes.append(&mut views.notes);
-                flat
+                Ok(flat)
             }
-            Err(_) => views,
-        })
+            (Ok(mut flat), None) => {
+                flat.notes.append(&mut said);
+                Ok(flat)
+            }
+            (Err(_), Some(views)) => Ok(views),
+            (Err(why), None) if said.is_empty() => Err(why),
+            (Err(why), None) => Err(format!("{why} ({})", said.join("; "))),
+        }
+    }
+
+    /// The blocks of a DWG drawing called `file`, and the views of the 3D model it holds
+    /// ([`with_model`](Self::with_model)): the file is decoded once for both.
+    #[cfg(feature = "dwg")]
+    fn of_dwg(file: &str, bytes: &[u8], units: Units) -> Result<BlockFile, String> {
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let unit = units.length.mm_per_unit();
+        let (import, text) = drift_io::dwg_import::read_with_text(bytes, unit, 1.0)?;
+        let flat = Self::of_cad(&import, units, stem);
+        Self::with_model(flat, file, &model::cad::model(&text), unit, units)
+    }
+
+    /// A DWG drawing: not in builds without the `dwg` feature.
+    #[cfg(not(feature = "dwg"))]
+    fn of_dwg(file: &str, bytes: &[u8], units: Units) -> Result<BlockFile, String> {
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let unit = units.length.mm_per_unit();
+        Self::of_cad(&crate::underlays::read_dwg(bytes, unit)?, units, stem)
     }
 
     /// The blocks of the file called `file` (its name with its extension), which holds
@@ -561,16 +609,9 @@ impl BlockFile {
                 let text = drift_io::dxf::decode(bytes);
                 let flat =
                     drift_io::dxf::read(&text, unit).and_then(|i| Self::of_cad(&i, units, stem));
-                Self::with_model(flat, file, &model::cad::model(&text), units)
+                Self::with_model(flat, file, &model::cad::model(&text), unit, units)
             }
-            "dwg" => {
-                let flat = crate::underlays::read_dwg(bytes, unit)
-                    .and_then(|i| Self::of_cad(&i, units, stem));
-                match dwg_model(bytes) {
-                    Some(model) => Self::with_model(flat, file, &model, units),
-                    None => flat,
-                }
-            }
+            "dwg" => Self::of_dwg(file, bytes, units),
             _ if model::is_model(file) => Self::of_model(file, &Mesh::read(file, bytes)?, units),
             _ => Err(
                 "a block comes from a .drift, .dwg or .dxf file, or an .obj or .stl model".into(),

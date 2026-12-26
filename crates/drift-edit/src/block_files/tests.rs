@@ -584,8 +584,73 @@ fn a_dxf_of_3d_faces_has_its_plan_front_and_side_too() {
     let solid = format!("{line}0\n3DSOLID\n8\n0\n1\nacis\n");
     let said = BlockFile::read("Solid.dxf", dxf(&solid).as_bytes(), units(true)).unwrap();
     assert_eq!(said.blocks.len(), 1);
-    assert_eq!(
-        said.notes,
-        ["1 3D solid (3DSOLID) can't be read: export it as a mesh"]
+    let cant = "1 3D solid (3DSOLID) can't be read: export it as a mesh";
+    assert_eq!(said.notes, [cant]);
+    // Nothing but a solid: no block, and the reason says what the trouble is.
+    let only = BlockFile::read(
+        "Only.dxf",
+        dxf("0\n3DSOLID\n8\n0\n1\nacis\n").as_bytes(),
+        units(true),
     );
+    assert!(only.unwrap_err().ends_with(&format!("({cant})")));
+    // Faces all in one plane are flat areas, not a model: the drawing's own block only.
+    let flat_face = "0\n3DFACE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n50\n21\n0\n31\n0\n\
+                     12\n50\n22\n30\n32\n0\n13\n0\n23\n30\n33\n0\n";
+    let areas = BlockFile::read("Areas.dxf", dxf(flat_face).as_bytes(), units(true)).unwrap();
+    assert_eq!((areas.blocks.len(), areas.notes.len()), (1, 0));
+    // A face far off the rest: the model can't be drawn at that size, and the drawing's
+    // own block still comes in, with the reason.
+    let far = faces.replacen("10\n0\n", "10\n1e13\n", 1);
+    let kept = BlockFile::read(
+        "Far.dxf",
+        dxf(&format!("{line}{far}")).as_bytes(),
+        units(true),
+    );
+    let kept = kept.unwrap();
+    assert_eq!(kept.blocks.len(), 1);
+    assert!(
+        kept.notes[0].starts_with("its 3D model can't be drawn: "),
+        "{:?}",
+        kept.notes
+    );
+}
+
+/// A drawing that says no unit is in the drawing's own: its model's views are at the size its
+/// curves are.
+#[test]
+fn a_dxf_with_no_unit_has_its_model_at_its_curves_size() {
+    let mut faces = String::new();
+    let corner = |i: usize| {
+        let pick = |bit: usize, v: f64| if i & bit == 0 { 0.0 } else { v };
+        [pick(1, 36.0), pick(2, 24.0), pick(4, 30.0)]
+    };
+    for quad in [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ] {
+        faces.push_str("0\n3DFACE\n8\n0\n");
+        for (k, i) in quad.into_iter().enumerate() {
+            let [x, y, z] = corner(i);
+            faces.push_str(&format!(
+                "{}\n{x}\n{}\n{y}\n{}\n{z}\n",
+                10 + k,
+                20 + k,
+                30 + k
+            ));
+        }
+    }
+    let text = format!("0\nSECTION\n2\nENTITIES\n{faces}0\nENDSEC\n0\nEOF\n");
+    // In an imperial drawing: inches, for the flat block and for the views alike.
+    let file = BlockFile::read("Cabinet.dxf", text.as_bytes(), units(false)).unwrap();
+    let width = |i: usize| {
+        let b = file.blocks[i].block.bounds();
+        b.max.x - b.min.x
+    };
+    assert_eq!(file.blocks.len(), 4);
+    assert!((width(0) - 36.0 * 25.4).abs() < 1e-6, "{}", width(0));
+    assert!((width(1) - 36.0 * 25.4).abs() < 1e-6, "{}", width(1));
 }

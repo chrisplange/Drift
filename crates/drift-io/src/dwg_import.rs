@@ -116,6 +116,16 @@ pub fn read(bytes: &[u8], default_mm_per_unit: f64) -> Result<DxfImport, String>
 
 /// Read a DWG file as [`read`] does, drawn at 1 : `drawn_at`.
 pub fn read_at(bytes: &[u8], default_mm_per_unit: f64, drawn_at: f64) -> Result<DxfImport, String> {
+    read_with_text(bytes, default_mm_per_unit, drawn_at).map(|(import, _)| import)
+}
+
+/// [`read_at`], and the DXF text the file was read as: for what else reads it (the 3D faces
+/// it holds, [`crate::model::cad`]) without decoding the file again.
+pub fn read_with_text(
+    bytes: &[u8],
+    default_mm_per_unit: f64,
+    drawn_at: f64,
+) -> Result<(DxfImport, String), String> {
     let (text, partial) = to_dxf(bytes)?;
     let mut import = read_dxf(&text, default_mm_per_unit, drawn_at)?;
     if partial {
@@ -126,7 +136,7 @@ pub fn read_at(bytes: &[u8], default_mm_per_unit: f64, drawn_at: f64) -> Result<
                 .into(),
         );
     }
-    Ok(import)
+    Ok((import, text))
 }
 
 #[cfg(test)]

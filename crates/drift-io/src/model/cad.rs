@@ -23,7 +23,21 @@ pub struct CadModel {
     pub unit_mm: Option<f64>,
     /// What is 3D but couldn't be read, by kind, with how many.
     pub unread: BTreeMap<String, usize>,
+    /// How many 3D entities were left out because the drawing doesn't show them: on a
+    /// layer that is off or frozen, or invisible themselves.
+    pub hidden: usize,
+    /// The drawing holds more than is read ([`MAX_TRIANGLES`] faces, or blocks in blocks
+    /// past [`MAX_VISITS`] records): the model is only part of it.
+    pub partial: bool,
 }
+
+/// The most records looked at, blocks counted each time they are inserted: a file can say
+/// little and mean a great deal (blocks that insert blocks that insert blocks).
+pub const MAX_VISITS: usize = 4_000_000;
+
+/// The most copies one `INSERT` makes as an array of columns and rows (as the flat import's
+/// limit).
+const MAX_ARRAY: usize = 10_000;
 
 /// How deep blocks inside blocks are followed.
 const DEPTH: usize = 16;
@@ -114,7 +128,8 @@ impl Xf {
     }
 
     /// Where an `INSERT` puts its block's points, the block's base point being `base`.
-    fn of_insert(r: &Record, base: DVec3) -> Xf {
+    /// (`step`: how far along its own columns and rows this copy of an array is.)
+    fn of_insert(r: &Record, base: DVec3, step: DVec3) -> Xf {
         let scale = DVec3::new(
             r.f(41).unwrap_or(1.0),
             r.f(42).unwrap_or(1.0),
@@ -148,7 +163,12 @@ impl Xf {
             x: DVec3::new(cos, sin, 0.0) * scale.x,
             y: DVec3::new(-sin, cos, 0.0) * scale.y,
             z: DVec3::Z * scale.z,
-            t: at,
+            t: at
+                + DVec3::new(
+                    cos * step.x - sin * step.y,
+                    sin * step.x + cos * step.y,
+                    0.0,
+                ),
         };
         let from_base = Xf {
             t: -base,
@@ -159,11 +179,31 @@ impl Xf {
 }
 
 struct Reader<'a> {
-    /// Each block's base point and records, by name.
-    blocks: HashMap<&'a str, (DVec3, Vec<Record<'a>>)>,
+    /// Each block's base point and records, by its name in capitals (names are the same
+    /// whatever their case).
+    blocks: HashMap<String, (DVec3, Vec<Record<'a>>)>,
+    /// The blocks that hold something 3D, themselves or in a block they insert: the rest
+    /// (most of a drawing's) are never gone into.
+    solid: HashMap<String, bool>,
+    /// The layers that are off or frozen, in capitals.
+    off: std::collections::HashSet<String>,
     vertices: Vec<DVec3>,
     triangles: Vec<[u32; 3]>,
     unread: BTreeMap<String, usize>,
+    hidden: usize,
+    visits: usize,
+    /// The most of them (see [`MAX_VISITS`]).
+    budget: usize,
+    partial: bool,
+}
+
+/// Whether a record is 3D itself: a face, a mesh, or a solid that can't be read.
+fn is_3d(r: &Record) -> bool {
+    match r.kind {
+        "3DFACE" | "MESH" => true,
+        "POLYLINE" => r.int(70).unwrap_or(0) & (16 | 64) != 0,
+        kind => ACIS.contains(&kind),
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -285,7 +325,8 @@ impl<'a> Reader<'a> {
             let Ok(n) = usize::try_from(list[k]) else {
                 break;
             };
-            let Some(of) = list.get(k + 1..k + 1 + n) else {
+            // (A count the list can't hold, however it adds up: no more faces.)
+            let Some(of) = (k + 1).checked_add(n).and_then(|end| list.get(k + 1..end)) else {
                 break;
             };
             let corners: Vec<DVec3> = of
@@ -300,13 +341,69 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Which blocks hold something 3D, directly or through the blocks they insert.
+    fn find_solid(&mut self) {
+        let mut solid: HashMap<String, bool> = self
+            .blocks
+            .iter()
+            .map(|(name, (_, inside))| (name.clone(), inside.iter().any(is_3d)))
+            .collect();
+        // (A block is as deep as the blocks in it: once round for each level followed.)
+        for _ in 0..DEPTH {
+            let mut more = Vec::new();
+            for (name, (_, inside)) in &self.blocks {
+                if solid.get(name) == Some(&false)
+                    && inside.iter().any(|r| {
+                        r.kind == "INSERT"
+                            && r.s(2)
+                                .is_some_and(|n| solid.get(&n.to_ascii_uppercase()) == Some(&true))
+                    })
+                {
+                    more.push(name.clone());
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            for name in more {
+                solid.insert(name, true);
+            }
+        }
+        self.solid = solid;
+    }
+
+    /// Whether the drawing shows `r`: not invisible, and not on a layer that is off or
+    /// frozen.
+    fn shown(&self, r: &Record) -> bool {
+        r.int(60) != Some(1)
+            && !r
+                .s(8)
+                .is_some_and(|layer| self.off.contains(&layer.to_ascii_uppercase()))
+    }
+
     fn entities(&mut self, records: &[Record<'a>], xf: &Xf, depth: usize) {
         let mut i = 0;
         while i < records.len() {
+            if self.visits >= self.budget || self.triangles.len() >= MAX_TRIANGLES {
+                self.partial = true;
+                return;
+            }
+            self.visits += 1;
             let r = &records[i];
             i += 1;
             // (Paper space is a sheet, not the model.)
             if depth == 0 && r.int(67) == Some(1) {
+                continue;
+            }
+            let block = (r.kind == "INSERT")
+                .then(|| r.s(2).map(str::to_ascii_uppercase))
+                .flatten()
+                .filter(|name| self.solid.get(name) == Some(&true));
+            if !(is_3d(r) || block.is_some()) {
+                continue;
+            }
+            if !self.shown(r) {
+                self.hidden += 1;
                 continue;
             }
             match r.kind {
@@ -324,15 +421,33 @@ impl<'a> Reader<'a> {
                 }
                 "MESH" => self.mesh(xf, r),
                 "INSERT" if depth < DEPTH => {
-                    let Some(name) = r.s(2) else { continue };
+                    let Some(name) = block else { continue };
                     // (Taken out while it is read, so a block that holds itself ends.)
-                    let Some((base, inside)) = self.blocks.remove(name) else {
+                    let Some((base, inside)) = self.blocks.remove(&name) else {
                         continue;
                     };
-                    let placed = xf.then(&Xf::of_insert(r, base));
-                    self.entities(&inside, &placed, depth + 1);
+                    // An array of it: so many columns and rows, so far apart.
+                    let count = |code: i32| {
+                        usize::try_from(r.int(code).unwrap_or(1))
+                            .unwrap_or(1)
+                            .max(1)
+                    };
+                    let (mut cols, mut rows) = (count(70), count(71));
+                    if cols.saturating_mul(rows) > MAX_ARRAY {
+                        (cols, rows) = (1, 1);
+                        self.partial = true;
+                    }
+                    let (dx, dy) = (r.f(44).unwrap_or(0.0), r.f(45).unwrap_or(0.0));
+                    for row in 0..rows {
+                        for col in 0..cols {
+                            let step = DVec3::new(dx * col as f64, dy * row as f64, 0.0);
+                            let placed = xf.then(&Xf::of_insert(r, base, step));
+                            self.entities(&inside, &placed, depth + 1);
+                        }
+                    }
                     self.blocks.insert(name, (base, inside));
                 }
+                "INSERT" => self.partial = true,
                 kind if ACIS.contains(&kind) => {
                     *self.unread.entry(kind.to_owned()).or_default() += 1;
                 }
@@ -374,9 +489,33 @@ fn section(pairs: &[(i32, &str)], name: &str) -> Option<usize> {
         .map(|i| i + 2)
 }
 
+/// How large most of `points` are together: the longest side of the box round the middle nine
+/// tenths of them along each axis. A drawing often has something stray far from the rest;
+/// by the whole box's size, vertices of the model itself would then count as one place.
+fn bulk(points: &[DVec3]) -> f64 {
+    let span = |axis: usize| {
+        let mut along: Vec<f64> = points.iter().map(|p| p.to_array()[axis]).collect();
+        along.sort_by(f64::total_cmp);
+        let skip = along.len() / 20;
+        match (
+            along.get(skip),
+            along.get(along.len().saturating_sub(skip + 1)),
+        ) {
+            (Some(lo), Some(hi)) => hi - lo,
+            _ => 0.0,
+        }
+    };
+    (0..3).map(span).fold(0.0, f64::max)
+}
+
 /// The 3D faces of an ASCII DXF drawing, as a mesh in the drawing's units; none where it has
 /// none (a drawing of flat curves). What is 3D and can't be read is counted either way.
 pub fn model(text: &str) -> CadModel {
+    model_within(text, MAX_VISITS)
+}
+
+/// [`model`], looking at no more than `budget` records.
+fn model_within(text: &str, budget: usize) -> CadModel {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let pairs: Vec<(i32, &str)> = lines
@@ -395,10 +534,26 @@ pub fn model(text: &str) -> CadModel {
     });
     let mut reader = Reader {
         blocks: HashMap::new(),
+        solid: HashMap::new(),
+        off: std::collections::HashSet::new(),
         vertices: Vec::new(),
         triangles: Vec::new(),
         unread: BTreeMap::new(),
+        hidden: 0,
+        visits: 0,
+        budget,
+        partial: false,
     };
+    // The layers the drawing doesn't show: off (a colour below zero) or frozen.
+    if let Some(from) = section(&pairs, "TABLES") {
+        let (tables, _) = records(&pairs, from, "ENDSEC");
+        for layer in tables.iter().filter(|r| r.kind == "LAYER") {
+            let off = layer.int(62).is_some_and(|c| c < 0) || layer.int(70).unwrap_or(0) & 1 != 0;
+            if let (true, Some(name)) = (off, layer.s(2)) {
+                reader.off.insert(name.to_ascii_uppercase());
+            }
+        }
+    }
     if let Some(mut at) = section(&pairs, "BLOCKS") {
         while at < pairs.len() && pairs[at] != (0, "ENDSEC") {
             if pairs[at] != (0, "BLOCK") {
@@ -413,10 +568,13 @@ pub fn model(text: &str) -> CadModel {
             let head = inside.remove(0);
             if let Some(name) = head.s(2) {
                 let base = head.p(10).unwrap_or(DVec3::ZERO);
-                reader.blocks.insert(name, (base, inside));
+                reader
+                    .blocks
+                    .insert(name.to_ascii_uppercase(), (base, inside));
             }
         }
     }
+    reader.find_solid();
     if let Some(from) = section(&pairs, "ENTITIES") {
         let (entities, _) = records(&pairs, from, "ENDSEC");
         reader.entities(&entities, &Xf::SAME, 0);
@@ -429,10 +587,12 @@ pub fn model(text: &str) -> CadModel {
         mesh: if mesh.triangles.is_empty() {
             mesh
         } else {
-            mesh.welded()
+            mesh.welded_within(bulk(&mesh.vertices) * super::mesh::WELD)
         },
         unit_mm,
         unread: reader.unread,
+        hidden: reader.hidden,
+        partial: reader.partial,
     }
 }
 
@@ -547,6 +707,69 @@ mod tests {
         let own = "0\nBLOCK\n2\nSelf\n10\n0\n20\n0\n0\nINSERT\n2\nSelf\n10\n1\n20\n0\n0\nENDBLK\n";
         let m = model(&dxf("", own, "0\nINSERT\n2\nSelf\n10\n0\n20\n0\n"));
         assert!(m.mesh.triangles.is_empty());
+        // A block is found whatever the case of its name, and an array of it is every copy:
+        // three columns 100 apart and two rows 50 apart, turned a quarter (so the columns go
+        // up the page and the rows to the left).
+        let m = model(&dxf(
+            "",
+            &block,
+            &insert("", [100.0, 0.0, 0.0]).replace("Box", "BOX"),
+        ));
+        assert_eq!(m.mesh.triangles.len(), 12);
+        let array = insert("50\n90\n70\n3\n71\n2\n44\n100\n45\n50\n", [0.0, 0.0, 0.0]);
+        let m = model(&dxf("", &block, &array));
+        assert_eq!(m.mesh.triangles.len(), 6 * 12);
+        let (lo, hi) = m.mesh.bounds();
+        assert!(lo.distance(DVec3::new(-80.0, -10.0, 0.0)) < 1e-9, "{lo}");
+        assert!(hi.distance(DVec3::new(0.0, 230.0, 20.0)) < 1e-9, "{hi}");
+    }
+
+    #[test]
+    fn what_the_drawing_does_not_show_is_left_out_and_counted() {
+        let tables = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n\
+                      0\nLAYER\n2\nOff\n70\n0\n62\n-7\n0\nLAYER\n2\nFrozen\n70\n1\n62\n7\n\
+                      0\nLAYER\n2\nOn\n70\n0\n62\n7\n0\nENDTAB\n0\nENDSEC\n";
+        let on = |layer: &str, extra: &str| {
+            box_faces([10.0, 10.0, 10.0])
+                .replace("3DFACE\n8\n0\n", &format!("3DFACE\n8\n{layer}\n{extra}"))
+        };
+        let file = |entities: &str| format!("{tables}{}", dxf("", "", entities));
+        let m = model(&file(&(on("On", "") + &on("OFF", "") + &on("Frozen", ""))));
+        assert_eq!((m.mesh.triangles.len(), m.hidden), (12, 12));
+        let m = model(&file(&on("On", "60\n1\n")));
+        assert_eq!((m.mesh.triangles.len(), m.hidden), (0, 6));
+        assert!(!m.partial);
+    }
+
+    #[test]
+    fn blocks_in_blocks_without_end_are_not_gone_into() {
+        // Sixteen blocks, each inserting the next ten times, with nothing 3D in any: read
+        // at once, because none is gone into. (Followed, that is ten to the sixteenth.)
+        let mut blocks = String::new();
+        for k in 0..16 {
+            let _ = write!(blocks, "0\nBLOCK\n2\nB{k}\n10\n0\n20\n0\n");
+            for _ in 0..10 {
+                let _ = write!(blocks, "0\nINSERT\n2\nB{}\n10\n1\n20\n0\n", k + 1);
+            }
+            blocks.push_str("0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDBLK\n");
+        }
+        let m = model(&dxf("", &blocks, "0\nINSERT\n2\nB0\n10\n0\n20\n0\n"));
+        assert!(m.mesh.triangles.is_empty() && !m.partial);
+        // With a face at the bottom they are gone into, as far as the limits allow, and the
+        // model says it is only part.
+        let deep = blocks.replace(
+            "0\nBLOCK\n2\nB15\n10\n0\n20\n0\n",
+            &format!(
+                "0\nBLOCK\n2\nB15\n10\n0\n20\n0\n{}",
+                face([[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0]])
+            ),
+        );
+        let m = model_within(&dxf("", &deep, "0\nINSERT\n2\nB0\n10\n0\n20\n0\n"), 50_000);
+        assert!(m.partial);
+        assert!(m.mesh.triangles.len() <= MAX_TRIANGLES);
+        // A MESH that says a face has more corners than can be counted is no panic.
+        let mesh = "0\nMESH\n92\n1\n10\n0\n20\n0\n30\n0\n93\n2\n90\n9223372036854775807\n90\n0\n";
+        assert!(model(&dxf("", "", mesh)).mesh.triangles.is_empty());
     }
 
     #[test]

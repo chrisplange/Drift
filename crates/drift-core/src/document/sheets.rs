@@ -112,7 +112,7 @@ impl Document {
     /// measure, goes or lets go, and its rows from the drawing's list of revisions hold what
     /// the list says. Returns whether anything changed.
     pub fn settle_sheet(&self, sheet: &mut Sheet) -> bool {
-        let revisions = self.settle_revisions(sheet);
+        let revisions = self.settle_revisions(sheet) | self.follow_master(sheet);
         self.settle_looks(sheet);
         for p in &mut sheet.viewports {
             p.framing = p.framing.filter(crate::Framing::holds);

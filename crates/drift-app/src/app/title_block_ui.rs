@@ -40,25 +40,35 @@ impl DriftApp {
             .template
             .clone()
             .filter(|_| sheet.template().is_some());
-        let others_differ = template.as_ref().is_some_and(|t| {
-            self.drawing
-                .editor
-                .doc
-                .sheets()
-                .any(|(_, s)| s.template() != Some(&**t))
-        });
+        let master = self.master_words(sheet);
+        let others_differ = master.is_none()
+            && template.as_ref().is_some_and(|t| {
+                self.drawing
+                    .editor
+                    .doc
+                    .sheets()
+                    .any(|(_, s)| s.template() != Some(&**t))
+            });
         let (mut edit, mut load, mut save, mut every) = (false, false, false, false);
         theme::row(ui, "Template", |ui| {
-            edit = ui
-                .add_enabled(savable.is_some(), egui::Button::new("Edit…"))
-                .on_hover_text("Change this sheet's title block: its border, layout and fields")
-                .clicked();
+            edit =
+                ui.add_enabled(savable.is_some(), egui::Button::new("Edit…"))
+                    .on_hover_text(match &master {
+                        Some((name, on)) => format!("Change {name}'s title block{on}"),
+                        None => "Change this sheet's title block: its border, layout and fields"
+                            .to_owned(),
+                    })
+                    .clicked();
             load = ui
                 .button("Load…")
-                .on_hover_text(
-                    "Draw this sheet's title block from a template file (.drifttb). It is \
-                     kept in the drawing, and new sheets start with it.",
-                )
+                .on_hover_text(match &master {
+                    Some((name, on)) => {
+                        format!("Load a title block file (.drifttb) into {name}{on}")
+                    }
+                    None => "Draw this sheet's title block from a template file (.drifttb). It is \
+                             kept in the drawing, and new sheets start with it."
+                        .to_owned(),
+                })
                 .clicked();
             save = ui
                 .add_enabled(savable.is_some(), egui::Button::new("Save…"))
@@ -70,7 +80,10 @@ impl DriftApp {
             every = others_differ
                 && ui
                     .button("On every sheet")
-                    .on_hover_text("Draw every sheet's title block with this template")
+                    .on_hover_text(
+                        "Draw every sheet's title block with this template. Sheets on a master \
+                         with another leave it.",
+                    )
                     .clicked();
         });
         if let (true, Some(id)) = (edit, self.current_sheet()) {
@@ -129,13 +142,24 @@ impl DriftApp {
         let Some(mut sheet) = self.drawing.editor.doc.sheet(id).cloned() else {
             return Err("there is no sheet to put it on".into());
         };
-        sheet.set_template(Some(t.clone()));
+        // (On a sheet that follows a master, it is the master's.)
+        let words = self.master_words(&sheet);
+        let master = sheet.master.filter(|_| words.is_some());
+        if master.is_none() {
+            sheet.set_template(Some(t.clone()));
+        }
         let had_logo = logo
             .as_deref()
             .is_none_or(|svg| self.drawing.editor.doc.logo() == svg);
         let doc = &mut self.drawing.editor.doc;
         doc.begin();
-        doc.set_sheet(id, sheet);
+        if let Some(mut m) = master.and_then(|id| doc.sheet_master(id).cloned()) {
+            m.set_template(t.clone());
+            // (By the name it has: nothing to refuse.)
+            let _ = doc.set_sheet_master(master.unwrap_or_default(), m);
+        } else {
+            doc.set_sheet(id, sheet);
+        }
         if let Some(svg) = &logo {
             doc.set_logo(svg.clone());
         }
@@ -143,13 +167,17 @@ impl DriftApp {
         if let Some(svg) = &logo {
             self.new_drawing.choose_logo(svg, had_logo);
         }
-        self.new_drawing.title_block = Some(t);
+        if master.is_none() {
+            self.new_drawing.title_block = Some(t);
+        }
         let name = match name.trim() {
             "" => "The template".to_owned(),
             n => n.to_owned(),
         };
-        let mut said =
-            format!("{name} is now this sheet's title block, and new sheets start with it");
+        let mut said = match words {
+            Some((master, on)) => format!("{name} is now {master}'s title block{on}"),
+            None => format!("{name} is now this sheet's title block, and new sheets start with it"),
+        };
         if !unknown.is_empty() {
             let list: Vec<String> = unknown.iter().map(|u| format!("{{{u}}}")).collect();
             said.push_str(&format!(

@@ -152,6 +152,10 @@ Also in the menus:
 **File → Drawing settings…** (also in the command palette) holds what is saved in the open
 drawing rather than as a preference:
 
+- **Title block masters:** the title blocks sheets share, each with its **Style** or template and
+  its **Vertical** and **Horizontal guides** (places from the paper's left and bottom edges, with
+  commas between). See
+  [Share a title block between sheets](../tutorials/10-sheets-and-output.md#share-a-title-block-between-sheets).
 - **Project:** the **Name**, **Number**, **Client**, **Address** and **Company** every
   sheet's title block shares, its **Logo**, and the **Title block fields** (**Mechanical** or
   **Architectural**). See [The project](../tutorials/10-sheets-and-output.md#the-project).

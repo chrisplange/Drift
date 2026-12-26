@@ -70,7 +70,7 @@ Drift's sketcher is modelled on the SolidWorks sketch.
 | Sketch fillet / chamfer | F (F again for chamfer). Click a corner, or Shift+click several (or pick a shape first), then size on the canvas by moving the pointer, or type it: one size for all, one undo step. |
 | Convert entities, offset, mirror, patterns | Offset (O), Mirror (M), linear and circular arrays in the **Inspector**. |
 | Repair sketch | **Inspect → Check sketch…** |
-| Drawings | Sheets with views, title blocks (modern, ISO 7200, ASME Y14.1, border only, or blank paper) and ISO or ASME dimension styles. |
+| Drawings | Sheets with views, title blocks (modern, ISO 7200, ASME Y14.1, border only, or blank paper) and ISO or ASME dimension styles. A title block master is shared by sheets, with guides views snap to: Revit's title block family and guide grid, or ArchiCAD's Master Layout. |
 | Splines | The pen tool (P) draws Bézier curves the Illustrator way. |
 
 What's different: there's one sketch, no features or 3D. Drift adds Blender-style keys for

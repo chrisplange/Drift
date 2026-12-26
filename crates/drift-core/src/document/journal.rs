@@ -37,6 +37,7 @@ pub(super) enum Key {
     Issues,
     NamedStyles,
     ViewTemplates,
+    SheetMasters,
     Room(crate::RoomId),
     Keynote(crate::KeynoteId),
     LegendWords,
@@ -88,6 +89,7 @@ pub(super) enum Record {
     Issues(Shared<Vec<(crate::IssueId, crate::Issue)>>),
     NamedStyles(Shared<BTreeMap<crate::StyleId, crate::NamedStyle>>),
     ViewTemplates(Shared<BTreeMap<crate::ViewTemplateId, crate::ViewTemplate>>),
+    SheetMasters(Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>),
     Room(Box<crate::Room>),
     Keynote(Box<crate::Keynote>),
     LegendWords(Shared<Vec<(crate::LegendKey, String)>>),
@@ -167,6 +169,15 @@ impl Record {
             Record::Room(r) => r.name.len() + r.number.len(),
             Record::Keynote(k) => k.key.len() + k.text.len() + k.group.len(),
             Record::LegendWords(all) => all.iter().map(|(k, t)| size_of_val(k) + t.len()).sum(),
+            Record::SheetMasters(all) => all
+                .values()
+                .map(|m| {
+                    let items = m.template.as_ref().map_or(0, |t| t.items.len());
+                    m.name.len()
+                        + 8 * (m.guides.x.len() + m.guides.y.len())
+                        + items * size_of::<crate::title_template::TemplateItem>()
+                })
+                .sum(),
             Record::ViewTemplates(all) => all
                 .values()
                 .map(|t| {
@@ -962,6 +973,7 @@ impl Document {
             Key::LegendWords => Some(Record::LegendWords(self.legend_words.clone())),
             Key::NamedStyles => Some(Record::NamedStyles(self.named_styles.clone())),
             Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
+            Key::SheetMasters => Some(Record::SheetMasters(self.sheet_masters.clone())),
             Key::Room(id) => self.rooms.get(&id).cloned().map(Box::new).map(Record::Room),
             Key::Keynote(id) => {
                 let k = self.keynotes.get(&id).cloned();
@@ -1221,6 +1233,8 @@ impl Document {
             (Key::NamedStyles, _) => {}
             (Key::ViewTemplates, Some(Record::ViewTemplates(t))) => self.view_templates = t,
             (Key::ViewTemplates, _) => {}
+            (Key::SheetMasters, Some(Record::SheetMasters(m))) => self.sheet_masters = m,
+            (Key::SheetMasters, _) => {}
             (Key::Room(id), Some(Record::Room(r))) => {
                 self.rooms.insert(id, *r);
             }
@@ -1382,6 +1396,7 @@ impl Document {
         keys.push(Key::LegendWords);
         keys.push(Key::NamedStyles);
         keys.push(Key::ViewTemplates);
+        keys.push(Key::SheetMasters);
         keys.extend(self.rooms.keys().map(|id| Key::Room(*id)));
         keys.extend(self.keynotes.keys().map(|id| Key::Keynote(*id)));
         keys.push(Key::Fonts);

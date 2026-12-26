@@ -418,6 +418,8 @@ impl DriftApp {
         let mut number = 1;
         if pending.new_drawing {
             self.new_drawing.apply(&mut doc);
+            // (Of that drawing: this one's masters aren't there.)
+            sheet = self.fresh_sheet_in(&doc, "Sheet 1");
             sheet.fields.number = crate::app::sheet_editor::next_sheet_number(None);
             sheet.fields.title = stem;
         } else {

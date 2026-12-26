@@ -378,6 +378,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.13) A title block master the first sheet follows, with its guides.
+        let masters: Vec<_> = doc.sheet_masters().values().cloned().collect();
+        let first = doc.sheets().next();
+        let follows = first.and_then(|(_, s)| s.master);
+        if (version, addition) >= (54, 13) {
+            let (_, sheet) = first.unwrap();
+            assert_eq!(masters, [fixture_master(sheet)], "{}", at("the master"));
+            let id = *doc.sheet_masters().keys().next().unwrap();
+            assert_eq!(follows, Some(id), "{}", at("the sheet on it"));
+        } else {
+            assert_eq!((masters.len(), follows), (0, None), "{}", at("no masters"));
+        }
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -1674,6 +1686,14 @@ fn parametric_table() -> (drift_core::Block, u32) {
 /// A small room plan: walls drawn as one closed shape and filled, a column hatched, a door
 /// swing, furniture as a block, dimensions driven by variables, a note, a text, a sheet with a
 /// view, a traced PDF underlay with a picture, and one design option of each kind.
+/// A title block master with the title block of `sheet`.
+fn fixture_master(sheet: &drift_core::Sheet) -> drift_core::SheetMaster {
+    let mut master = drift_core::SheetMaster::of("Studio", sheet);
+    master.guides.x = vec![30.0, 210.0];
+    master.guides.y = vec![148.5];
+    master
+}
+
 fn fixture_drawing() -> Document {
     let mut doc = Document::new();
     // The fixtures' drawing has a layer 0, as every drawing did when they were first
@@ -2336,6 +2356,11 @@ fn fixture_drawing() -> Document {
     }
     let legend = drift_core::SheetAnnotation::Table(fixture_legend());
     doc.add_sheet_annotation(id, legend).unwrap();
+    // (54.13) The first sheet follows a master with its title block, and two ways of guides.
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    let master = doc.add_sheet_master(fixture_master(&sheet)).unwrap();
+    sheet.master = Some(master);
+    doc.set_sheet(id, sheet);
     doc
 }
 

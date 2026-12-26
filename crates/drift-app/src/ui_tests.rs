@@ -134,6 +134,7 @@ mod sheet_inspector;
 /// Lines drawn on a sheet's paper: drawn, printed, picked, moved, copied and deleted.
 mod sheet_lines;
 /// Filled areas of a sheet's paper, and Arrange among its things.
+mod sheet_masters;
 mod sheet_regions;
 /// The drawing's own sheet fields, and groups of sheets (#805).
 mod sheet_set;

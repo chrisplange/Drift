@@ -11794,6 +11794,12 @@ fn saved_preferences_read_back_unchanged() {
         .replace("pnglook=0;pngsketch=felt,wash,1,0.100,2.00;", "")
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
+        // (And the panel a dock keeps over its tabs since #425: a layout saved as it came
+        // gets the Inspector kept over the Layers.)
+        .replace(
+            "dock_top=,inspector;dock_low=,layers;dock_share=0.52,0.52;",
+            "",
+        )
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")

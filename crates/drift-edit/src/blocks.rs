@@ -79,6 +79,20 @@ fn shifted(by: DVec2) -> Instance {
     Instance::new(BlockId(0), by)
 }
 
+/// Move all a block holds by `by` in its own coordinates (its base point goes the other way).
+pub(crate) fn shift_block(block: &mut Block, by: DVec2) {
+    let shift = shifted(by);
+    for item in &mut block.items {
+        item.shape = shift.apply_shape(&item.shape);
+    }
+    for fill in &mut block.fills {
+        let layer = fill.layer;
+        *fill = shift.apply_fill(fill);
+        fill.layer = layer;
+    }
+    crate::parametric::shift_parametric(block, by);
+}
+
 /// What finishing a block edit writes: the block as it now stands, the fills it took in,
 /// and the temporary geometry to go. Worked out once from the editor and applied to the
 /// drawing (Finish) or to a copy of it (saving mid-edit), so the two are the same.
@@ -624,16 +638,7 @@ impl Editor {
         if q.length() <= drift_core::tolerance::same(world.abs().max_element()) {
             return Ok(());
         }
-        let shift = shifted(-q);
-        for item in &mut block.items {
-            item.shape = shift.apply_shape(&item.shape);
-        }
-        for fill in &mut block.fills {
-            let layer = fill.layer;
-            *fill = shift.apply_fill(fill);
-            fill.layer = layer;
-        }
-        crate::parametric::shift_parametric(&mut block, -q);
+        shift_block(&mut block, -q);
         let copies: Vec<(InstanceId, Instance)> = self
             .doc
             .instances()

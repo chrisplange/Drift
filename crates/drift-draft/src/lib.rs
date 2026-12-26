@@ -13,6 +13,7 @@
 
 pub mod cloud;
 pub mod crop;
+pub mod dims;
 pub mod font;
 pub mod hatch;
 pub mod logo;

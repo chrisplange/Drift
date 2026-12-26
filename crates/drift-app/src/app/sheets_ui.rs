@@ -1615,16 +1615,27 @@ impl DriftApp {
         String::from_utf8(bytes).unwrap_or_default()
     }
 
-    /// The model at full size as a CAD file (see [`crate::output::cad_file`]).
+    /// The model at full size as a CAD file (for tests).
+    #[cfg(test)]
     pub(crate) fn cad_bytes(
         &mut self,
         painter: &egui::Painter,
         format: crate::output::CadFormat,
     ) -> Result<Vec<u8>, String> {
+        self.cad_bytes_noting(painter, format).map(|(b, _)| b)
+    }
+
+    /// The model at full size as a CAD file, and what to say of it (see
+    /// [`crate::output::cad_file_noting`]).
+    pub(crate) fn cad_bytes_noting(
+        &mut self,
+        painter: &egui::Painter,
+        format: crate::output::CadFormat,
+    ) -> Result<(Vec<u8>, Option<String>), String> {
         self.sync_patterns();
         let patterns = &self.hatch_patterns;
         crate::output::as_finished(&mut self.drawing.editor, |ed| {
-            crate::output::cad_file(ed, patterns, painter, format)
+            crate::output::cad_file_noting(ed, patterns, painter, format)
         })
     }
 
@@ -1634,13 +1645,14 @@ impl DriftApp {
     }
 
     fn write_cad(&mut self, painter: &egui::Painter, format: crate::output::CadFormat) {
-        match self.cad_bytes(painter, format) {
-            Ok(bytes) => {
+        match self.cad_bytes_noting(painter, format) {
+            Ok((bytes, note)) => {
                 let name = format!("{}.{}", self.file_stem(), format.extension());
                 let kind = match format {
                     crate::output::CadFormat::Dwg => DWG_FILE,
                     _ => DXF_FILE,
                 };
+                self.export_note = note;
                 self.files.export(&name, kind, bytes);
             }
             Err(e) => self.status_next = Some(format!("Couldn't export: {e}")),

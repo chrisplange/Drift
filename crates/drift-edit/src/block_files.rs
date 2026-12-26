@@ -31,6 +31,8 @@ pub struct FileBlock {
     pub set: u32,
     /// The hatch patterns its fills use that aren't Drift's own.
     patterns: Vec<Pattern>,
+    /// Its curves' ids are those Drift has kept for them, not only their places in the file.
+    lasting_ids: bool,
 }
 
 /// What a file holds, as blocks.
@@ -251,6 +253,7 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
         block,
         set: AS_DRAWN,
         patterns,
+        lasting_ids: false,
     };
     Ok((made, left_out))
 }
@@ -308,6 +311,7 @@ impl BlockFile {
                 block: without_own_values(b, set),
                 set,
                 patterns: patterns_used(b, doc.custom_patterns()),
+                lasting_ids: true,
             })
         };
         if let Some((id, set)) = only_a_block(doc) {
@@ -352,6 +356,9 @@ impl BlockFile {
             return Err("it could not be drawn".into());
         }
         let mut file = Self::of_drawing(&ed.doc, name)?;
+        for b in &mut file.blocks {
+            b.lasting_ids = false;
+        }
         file.left_out.extend(
             report
                 .skipped
@@ -649,6 +656,9 @@ pub fn library_files(units: Units) -> Vec<LibraryFile> {
         })
         .collect()
 }
+
+mod replace;
+pub use replace::{BlockReplacement, Placing, PlacingChoice};
 
 #[cfg(test)]
 mod tests;

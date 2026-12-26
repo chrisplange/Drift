@@ -238,4 +238,52 @@ mod tests {
         // A DWG header with nothing after it.
         assert!(read(b"AC1032\0\0\0\0\0\0", 1.0).is_err());
     }
+
+    /// 3D faces in a DWG reach the model reader through the DXF text it is read as: a box
+    /// of six faces and a pyramid as a polyface mesh, in every version written.
+    #[test]
+    fn a_dwg_of_3d_faces_is_read_as_a_model() {
+        use acadrust::entities::{Face3D, PolyfaceFace, PolyfaceMesh};
+        let corner = |i: usize| {
+            let pick = |bit: usize, v: f64| if i & bit == 0 { 0.0 } else { v };
+            Vector3::new(pick(1, 60.0), pick(2, 40.0), pick(4, 90.0))
+        };
+        for version in [DxfVersion::AC1015, DxfVersion::AC1018, DxfVersion::AC1032] {
+            let mut doc = CadDocument::with_version(version);
+            for [a, b, c, d] in [
+                [0, 2, 3, 1],
+                [4, 5, 7, 6],
+                [0, 1, 5, 4],
+                [2, 6, 7, 3],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+            ] {
+                let face = Face3D::new(corner(a), corner(b), corner(c), corner(d));
+                doc.add_entity(EntityType::Face3D(face)).unwrap();
+            }
+            let mut pyramid = PolyfaceMesh::new();
+            for [x, y, z] in [
+                [100.0, 0.0, 0.0],
+                [110.0, 0.0, 0.0],
+                [110.0, 10.0, 0.0],
+                [100.0, 10.0, 0.0],
+                [105.0, 5.0, 8.0],
+            ] {
+                pyramid.add_vertex_xyz(x, y, z);
+            }
+            pyramid.add_face(PolyfaceFace::quad(1, 4, 3, 2));
+            for [a, b] in [[1, 2], [2, 3], [3, 4], [4, 1]] {
+                pyramid.add_face(PolyfaceFace::triangle(a, b, 5));
+            }
+            doc.add_entity(EntityType::PolyfaceMesh(pyramid)).unwrap();
+            let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+            let (text, partial) = to_dxf(&bytes).unwrap();
+            assert!(!partial, "{version:?}");
+            let model = crate::model::cad::model(&text);
+            assert_eq!(model.mesh.triangles.len(), 12 + 6, "{version:?}");
+            let (lo, hi) = model.mesh.bounds();
+            assert_eq!(lo, drift_core::DVec3::ZERO, "{version:?}");
+            assert_eq!(hi, drift_core::DVec3::new(110.0, 40.0, 90.0), "{version:?}");
+        }
+    }
 }

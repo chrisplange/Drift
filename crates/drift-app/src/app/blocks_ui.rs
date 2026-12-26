@@ -385,7 +385,10 @@ impl DriftApp {
         ui.horizontal(|ui| {
             if ui
                 .button("Insert from file…")
-                .on_hover_text("Place a Drift, DWG or DXF drawing as a block, or a block it holds")
+                .on_hover_text(
+                    "Place a Drift, DWG or DXF drawing as a block, or a block it holds; a 3D \
+                     model (OBJ, STL, or faces in a DWG or DXF) as its plan, front or side",
+                )
                 .clicked()
             {
                 self.pick_file(crate::app::document::Picking::Block);

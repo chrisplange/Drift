@@ -15,6 +15,7 @@ use drift_core::{
 };
 use drift_draft::pattern::Pattern;
 use drift_io::dxf::DxfImport;
+use drift_io::model::{self, Mesh, Side};
 
 use crate::editor::Editor;
 use crate::library::{self, Category};
@@ -45,6 +46,9 @@ pub struct BlockFile {
     pub whole: bool,
     /// What a block made from the whole drawing leaves out, in words ("2 texts").
     pub left_out: Vec<String>,
+    /// What else to know of how it was read, in words (a 3D model's size, and the unit it
+    /// was taken to be in).
+    pub notes: Vec<String>,
 }
 
 /// The fills of a block, as drawn and in each of its sets.
@@ -302,6 +306,51 @@ fn keep_looks(ed: &mut Editor) {
     ed.commit("Keep looks");
 }
 
+/// The 3D model in a DWG drawing, if it can be read as one (see [`drift_io::model::cad`]).
+#[cfg(feature = "dwg")]
+fn dwg_model(bytes: &[u8]) -> Option<model::cad::CadModel> {
+    let (text, _) = drift_io::dwg_import::to_dxf(bytes).ok()?;
+    Some(model::cad::model(&text))
+}
+
+#[cfg(not(feature = "dwg"))]
+fn dwg_model(_bytes: &[u8]) -> Option<model::cad::CadModel> {
+    None
+}
+
+/// The views of a 3D model that come in as blocks, and what each is called after the
+/// model's name ("Chair (plan)").
+const MODEL_VIEWS: [(Side, &str); 3] = [
+    (Side::Top, "plan"),
+    (Side::Front, "front"),
+    (Side::Right, "side"),
+];
+
+/// Millimetres to a unit of a 3D model's file whose longest side is `longest` of them, and
+/// the unit's name where it isn't millimetres: millimetres, unless the model would then be
+/// under 3 mm long (under half an inch in an `imperial` drawing), which nothing placed in a
+/// drawing is. Then metres, as Blender and SketchUp write them, or inches in an imperial
+/// drawing, whichever gives a size between 3 mm and 100 m; the other if only that does.
+/// (The same rule the model views dialog asks by; here nothing is asked, so the notes say.)
+pub fn model_unit(longest: f64, imperial: bool) -> (f64, Option<&'static str>) {
+    const INCH: f64 = 25.4;
+    const METRE: f64 = 1000.0;
+    let small = if imperial { INCH / 2.0 } else { 3.0 };
+    if !(longest > 0.0 && longest < small) {
+        return (1.0, None);
+    }
+    let likely = |mm: f64| (3.0..=100.0 * METRE).contains(&(longest * mm));
+    let tries = if imperial {
+        [(INCH, "inches"), (METRE, "metres")]
+    } else {
+        [(METRE, "metres"), (INCH, "inches")]
+    };
+    match tries.into_iter().find(|(mm, _)| likely(*mm)) {
+        Some((mm, name)) => (mm, Some(name)),
+        None => (1.0, None),
+    }
+}
+
 impl BlockFile {
     /// The blocks of a drawing read from a file called `name` (without its extension).
     pub fn of_drawing(doc: &Document, name: &str) -> Result<BlockFile, String> {
@@ -319,6 +368,7 @@ impl BlockFile {
                 blocks: of(id, set).into_iter().collect(),
                 whole: false,
                 left_out: Vec::new(),
+                notes: Vec::new(),
             });
         }
         let held = doc.blocks().filter_map(|(id, b)| {
@@ -330,6 +380,7 @@ impl BlockFile {
                 blocks: std::iter::once(whole).chain(held).collect(),
                 whole: true,
                 left_out,
+                notes: Vec::new(),
             }),
             Err(e) => {
                 let blocks: Vec<FileBlock> = held.collect();
@@ -340,6 +391,7 @@ impl BlockFile {
                     blocks,
                     whole: false,
                     left_out: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
         }
@@ -368,9 +420,134 @@ impl BlockFile {
         Ok(file)
     }
 
+    /// A 3D model as blocks: its plan (seen from above), its front and its side (from the
+    /// right), each drawn from the model as [`drift_io::model::views`] draws a view, without
+    /// hidden lines, and tidied by Simplify. A model has no drawing of its own, so these are
+    /// made for it; the one wanted is chosen as a block of any file with several is. The
+    /// plan's base point is its middle; the front's and the side's, the middle of what they
+    /// stand on.
+    ///
+    /// A model's file says no unit. It is taken to be in millimetres unless that makes it
+    /// smaller than anything drawn (see [`model_unit`]); the notes say its size, and the
+    /// unit where it isn't millimetres.
+    pub fn of_model(file: &str, mesh: &Mesh, units: Units) -> Result<BlockFile, String> {
+        Self::of_model_in(file, mesh, None, units)
+    }
+
+    /// [`of_model`](Self::of_model) of a model whose file says its unit: `unit_mm`
+    /// millimetres to one (none: it says none, as there).
+    pub fn of_model_in(
+        file: &str,
+        mesh: &Mesh,
+        unit_mm: Option<f64>,
+        units: Units,
+    ) -> Result<BlockFile, String> {
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let (lo, hi) = mesh.bounds();
+        let imperial = !units.length.is_metric();
+        let (unit_mm, unit_name) = match unit_mm {
+            Some(mm) => (mm, None),
+            None => model_unit((hi - lo).max_element(), imperial),
+        };
+        let mut blocks = Vec::new();
+        let mut size = None;
+        for (side, word) in MODEL_VIEWS {
+            let mut options = model::Options::new(file);
+            options.unit_mm = unit_mm;
+            options.sides = [side].into();
+            options.hidden = false;
+            let set = model::views(mesh, &options)?;
+            let Some(view) = set.views.first().filter(|v| !v.shapes.is_empty()) else {
+                continue;
+            };
+            let middle = view.bounds.center();
+            let base = match side {
+                Side::Top => middle,
+                _ => DVec2::new(middle.x, view.bounds.min.y),
+            };
+            let mut doc = Document::new();
+            doc.set_units(units);
+            let mut ed = Editor::new(doc);
+            ed.doc.begin();
+            model::add_to_document(&mut ed.doc, &set, -base, 1.0);
+            if !ed.commit_import("Import") {
+                continue;
+            }
+            // (What a mesh's facets leave in pieces is put together: best effort.)
+            let (curves, _) = ed.simplify_curves(None);
+            let tidy = drift_geom::simplify::Options::new(Editor::simplify_tolerance(&curves));
+            let _ = ed.simplify(None, &tidy);
+            if let Ok((block, _)) = whole_drawing(&ed.doc, &format!("{stem} ({word})")) {
+                blocks.push(block);
+                size = Some(set.size);
+            }
+        }
+        let Some(size) = size else {
+            return Err("it shows nothing a block can be made of".into());
+        };
+        let [w, d, h] = size.to_array().map(|v| units.format_length(v));
+        // (Imperial lengths carry their marks.)
+        let unit = if imperial {
+            String::new()
+        } else {
+            format!(" {}", units.length.symbol())
+        };
+        let mut notes = vec![format!("{w} × {d} × {h}{unit} (wide × deep × high)")];
+        if let Some(read_as) = unit_name {
+            notes.push(format!("read as {read_as}"));
+        }
+        Ok(BlockFile {
+            blocks,
+            whole: false,
+            left_out: Vec::new(),
+            notes,
+        })
+    }
+
+    /// A DWG or DXF drawing's blocks (`flat`: what its curves give, or why they give none),
+    /// and after them the plan, front and side of the 3D model it holds, if it holds one
+    /// ([`drift_io::model::cad`]): faces and meshes have no drawing of their own, and their
+    /// edges seen from above (which is what `flat` has of them) are no plan. The notes say
+    /// what of the model couldn't be read.
+    fn with_model(
+        flat: Result<BlockFile, String>,
+        file: &str,
+        model: &model::cad::CadModel,
+        units: Units,
+    ) -> Result<BlockFile, String> {
+        let unread: usize = model.unread.values().sum();
+        let unread = (unread > 0).then(|| {
+            let kinds: Vec<&str> = model.unread.keys().map(String::as_str).collect();
+            format!(
+                "{unread} 3D {} ({}) can't be read: export {} as a mesh",
+                if unread == 1 { "solid" } else { "solids" },
+                kinds.join(", "),
+                if unread == 1 { "it" } else { "them" }
+            )
+        });
+        if model.mesh.triangles.is_empty() {
+            return flat.map(|mut f| {
+                f.notes.extend(unread);
+                f
+            });
+        }
+        let mut views = Self::of_model_in(file, &model.mesh, model.unit_mm, units)?;
+        views.notes.extend(unread);
+        Ok(match flat {
+            Ok(mut flat) => {
+                flat.blocks.append(&mut views.blocks);
+                flat.notes.append(&mut views.notes);
+                flat
+            }
+            Err(_) => views,
+        })
+    }
+
     /// The blocks of the file called `file` (its name with its extension), which holds
-    /// `bytes`: a `.drift`, `.dwg` or `.dxf` drawing. A drawing that doesn't say its unit is
-    /// in `units`.
+    /// `bytes`: a `.drift`, `.dwg` or `.dxf` drawing, or an `.obj` or `.stl` 3D model (see
+    /// [`of_model`](Self::of_model)). A DWG or DXF drawing that holds a 3D model has its
+    /// plan, front and side after its own blocks. A drawing that doesn't say its unit is in
+    /// `units`.
     pub fn read(file: &str, bytes: &[u8], units: Units) -> Result<BlockFile, String> {
         let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
         let unit = units.length.mm_per_unit();
@@ -381,11 +558,23 @@ impl BlockFile {
                 Self::of_drawing(&doc, stem)
             }
             "dxf" => {
-                let import = drift_io::dxf::read(&drift_io::dxf::decode(bytes), unit)?;
-                Self::of_cad(&import, units, stem)
+                let text = drift_io::dxf::decode(bytes);
+                let flat =
+                    drift_io::dxf::read(&text, unit).and_then(|i| Self::of_cad(&i, units, stem));
+                Self::with_model(flat, file, &model::cad::model(&text), units)
             }
-            "dwg" => Self::of_cad(&crate::underlays::read_dwg(bytes, unit)?, units, stem),
-            _ => Err("a block comes from a .drift, .dwg or .dxf file".into()),
+            "dwg" => {
+                let flat = crate::underlays::read_dwg(bytes, unit)
+                    .and_then(|i| Self::of_cad(&i, units, stem));
+                match dwg_model(bytes) {
+                    Some(model) => Self::with_model(flat, file, &model, units),
+                    None => flat,
+                }
+            }
+            _ if model::is_model(file) => Self::of_model(file, &Mesh::read(file, bytes)?, units),
+            _ => Err(
+                "a block comes from a .drift, .dwg or .dxf file, or an .obj or .stl model".into(),
+            ),
         }
     }
 

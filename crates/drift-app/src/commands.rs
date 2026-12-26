@@ -1804,7 +1804,8 @@ fn table() -> Vec<Spec> {
             C::File,
             K::InsertBlock,
             "Insert block from file…",
-            "Place a Drift, DWG or DXF drawing as a block, or a block it holds",
+            "Place a Drift, DWG or DXF drawing as a block, or a block it holds; a 3D model (OBJ, \
+             STL, or faces in a DWG or DXF) as its plan, front or side",
         )
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),

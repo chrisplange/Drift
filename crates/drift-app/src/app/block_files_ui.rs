@@ -9,9 +9,10 @@ use crate::output::CadFormat;
 use crate::*;
 
 /// What Insert block from file… takes.
+/// (A 3D model, OBJ or STL, comes in as its plan, front and side to choose from.)
 pub(crate) const BLOCK_FILE: FileType = FileType {
-    name: "Drift, DWG or DXF drawing",
-    extensions: &[drift_io::EXTENSION, "dwg", "dxf"],
+    name: "Drift, DWG or DXF drawing, or 3D model",
+    extensions: &[drift_io::EXTENSION, "dwg", "dxf", "obj", "stl"],
 };
 
 /// The folder Export block library… makes in the one picked.
@@ -548,6 +549,9 @@ impl DriftApp {
         self.start_placing_type(id, set);
         let left_out = if file.whole && which == 0 && !file.left_out.is_empty() {
             format!(". Left out of the block: {}", file.left_out.join(", "))
+        } else if !file.notes.is_empty() {
+            // (A 3D model's size, and the unit it was read in: the file says none.)
+            format!(": {}", file.notes.join(", "))
         } else {
             String::new()
         };

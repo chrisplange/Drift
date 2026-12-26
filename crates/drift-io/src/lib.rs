@@ -74,6 +74,8 @@ pub mod dxf;
 mod dxf_import;
 mod fonts;
 mod icc;
+mod keynotes;
+mod legends;
 mod openings;
 pub mod pdf;
 mod pdf_glyphs;
@@ -216,7 +218,10 @@ pub const EXTENSION: &str = "drift";
 /// 54.8 how dimensions are drawn (`text_at`,
 /// `line_weight`, `extensions`, `extension_length` and `text_mask` in a style and in `drafting`),
 /// and text over their line (`above`); 54.9 how a note's text is set (`font`, `underline`,
-/// `spacing`, `list`, `angle`, and `runs`, its parts set their own way).
+/// `spacing`, `list`, `angle`, and `runs`, its parts set their own way); 54.10 keynotes
+/// (`keynotes`), the one a sheet note writes (`keynote`) and which a list of them has (`shows` in
+/// a table); 54.11 what legends say (`legend_words`), and how each is arranged (`legend` in a
+/// table).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1153,6 +1158,12 @@ struct FileRecord {
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
+    /// The drawing's keynotes (54.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keynotes: Vec<keynotes::KeynoteRecord>,
+    /// What its legends say (54.11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legend_words: Vec<legends::LegendWordsRecord>,
     /// Imported hatch patterns, as `.pat` text.
     #[serde(default)]
     patterns: Option<String>,
@@ -1572,6 +1583,12 @@ struct FileOut<'a> {
     /// The drawing's rooms (54.7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<rooms::RoomRecord>,
+    /// The drawing's keynotes (54.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keynotes: Vec<keynotes::KeynoteRecord>,
+    /// What its legends say (54.11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legend_words: Vec<legends::LegendWordsRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     styles: Vec<drafting::StyleRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1635,6 +1652,10 @@ struct AsRead {
     views: Vec<(drift_core::ViewId, drift_core::View)>,
     /// The marks that let go of a view, or of a placement of one, that isn't there.
     marks: Vec<(drift_core::AnnotationId, drift_core::Annotation)>,
+    /// The keynotes, if any was.
+    keynotes: Option<Vec<keynotes::KeynoteRecord>>,
+    /// What legends say, if any of it was dropped.
+    legend_words: Option<Vec<legends::LegendWordsRecord>>,
 }
 
 /// [`file_out`], with what is in `as_read` written as it is there instead of as `doc` has it:
@@ -1805,6 +1826,14 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .map(sheets::view_template_record)
             .collect(),
         rooms: doc.rooms().map(rooms::room_record).collect(),
+        keynotes: match &as_read.keynotes {
+            Some(as_read) => as_read.clone(),
+            None => doc.keynotes().map(keynotes::keynote_record).collect(),
+        },
+        legend_words: match &as_read.legend_words {
+            Some(as_read) => as_read.clone(),
+            None => legends::words_out(doc),
+        },
         styles: doc
             .style_overrides()
             .map(|(r, s)| drafting::override_record(r, &s))
@@ -1833,8 +1862,10 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .sheets()
             .map(|(id, s)| {
                 let was = as_read.sheets.iter().find(|(i, _)| *i == id);
-                let s = was.map_or(s, |(_, s)| s);
-                sheets::sheet_record(id, s)
+                match was {
+                    Some((_, was)) => sheets::sheet_record(None, id, was),
+                    None => sheets::sheet_record(Some(doc), id, s),
+                }
             })
             .collect(),
         groups: doc
@@ -2118,6 +2149,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         }
         doc.insert_room(id, room);
     }
+    let keynotes = keynotes::insert_all(&mut doc, file.keynotes, &mut said)?;
+    let legend_words = legends::read_words(&mut doc, file.legend_words);
     let mut views = read_views(&mut doc, &mut said, file.views, only_in)?;
     // (Before the sheets, whose rows are checked against it.)
     for r in file.issues {
@@ -2193,6 +2226,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
         layers,
         views,
         marks,
+        keynotes,
+        legend_words,
     };
     Ok((doc, file.meta, said, as_read))
 }
@@ -2890,7 +2925,22 @@ fn read_sheets(
             let changed = hosted
                 .annotations
                 .iter()
-                .filter(|(a, was)| sheet.annotations.get(a) != Some(was))
+                .filter(|(a, was)| match (sheet.annotations.get(a), was) {
+                    // (What a legend was to do with rows it can't have isn't missed.)
+                    (
+                        Some(drift_core::SheetAnnotation::Table(now)),
+                        drift_core::SheetAnnotation::Table(was),
+                    ) => {
+                        let (legend, shows) = (now.legend.clone(), now.shows);
+                        let was = was.clone();
+                        *now != drift_core::PaperTable {
+                            legend,
+                            shows,
+                            ..was
+                        }
+                    }
+                    (now, was) => now != Some(*was),
+                })
                 .count()
                 + gone;
             if changed > 0 {

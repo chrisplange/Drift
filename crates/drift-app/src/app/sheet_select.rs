@@ -73,7 +73,7 @@ impl AnnoMove {
 #[derive(Clone, Debug)]
 pub(crate) struct SheetGrab {
     sheet: SheetId,
-    copies: SheetCopies,
+    pub(crate) copies: SheetCopies,
     /// The paper point that goes to the pointer.
     from: DVec2,
     label: &'static str,
@@ -485,7 +485,7 @@ impl DriftApp {
         let rect = self.drawing.view.canvas_rect;
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
         let on = sheet_notes::SheetFields::of(&self.drawing.editor.doc, sheet)
-            .with_areas(self.drawing.view.tag_areas.clone());
+            .with_facts(self.drawing.view.facts.clone());
         sheet_notes::layout_sheet_annotations_typing(&painter, &on, &self.paper_map(rect), None)
     }
 
@@ -690,10 +690,11 @@ impl DriftApp {
         let rect = self.drawing.view.canvas_rect;
         let map = self.paper_map(rect);
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), rect);
+        let facts = self.drawing.finished_for_preview();
+        let facts = facts.sheet_facts(sheet, &fitted.sheet, &copies.legends());
         let from = from.unwrap_or_else(|| {
             let doc = &self.drawing.editor.doc;
-            let on = sheet_notes::SheetFields::at(doc, &fitted.sheet, sheet)
-                .with_areas(self.drawing.view.tag_areas.clone());
+            let on = sheet_notes::SheetFields::at(doc, &fitted.sheet, sheet).with_facts(facts);
             let b: Bounds = fitted
                 .items
                 .iter()
@@ -870,7 +871,7 @@ impl DriftApp {
         }
         // (The sheet they are held over, whose place a note's `{sheet}` reads.)
         let on = sheet_notes::SheetFields::at(&ed.doc, &fitted.sheet, grab.sheet)
-            .with_areas(self.drawing.view.tag_areas.clone());
+            .with_facts(self.drawing.view.facts.clone());
         for a in &fitted.items {
             let id = SheetAnnotationId(0);
             if let Some(l) = sheet_notes::layout_sheet_annotation(painter, &on, &map, id, a) {

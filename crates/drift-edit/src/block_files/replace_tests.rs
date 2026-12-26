@@ -1063,3 +1063,62 @@ fn boxes_that_only_touch_do_not_overlap() {
     assert!(replace::overlap(&line, &b(-400.0, 0.0, 400.0, 0.0)));
     assert!(!replace::overlap(&line, &b(300.0, 0.0, 900.0, 0.0)));
 }
+
+/// What legends say of a block's types goes by their names, as the types do, whatever their
+/// numbers are in the file; of one that is gone it goes too, and undo brings it back.
+#[test]
+fn legends_say_the_same_of_each_type() {
+    let (mut ed, block, _) = with_copies();
+    let long = ed.doc.block(block).unwrap().type_named("Long").unwrap();
+    let key = |of| drift_core::LegendKey::Block { block, of };
+    ed.doc.begin();
+    ed.doc.set_legend_words(&[key(None)], "Desk");
+    ed.doc.set_legend_words(&[key(Some(long))], "Long desk");
+    ed.commit("Legend text");
+    let was = written(&ed);
+    let said = |ed: &Editor| {
+        let b = ed.doc.block(block).unwrap();
+        let name = |of: u32| b.sets[&of].name.clone();
+        let words = ed.doc.all_legend_words().iter();
+        words
+            .map(|(k, text)| match k {
+                drift_core::LegendKey::Block { of, .. } => (of.map(name), text.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = [
+        (None, "Desk".to_owned()),
+        (Some("Long".to_owned()), "Long desk".to_owned()),
+    ];
+    assert_eq!(said(&ed), all);
+
+    // Another type has Long's number there, and Long another.
+    let file = revised(&ed, block, |there, _| deeper(there, 500.0));
+    let mut other = file.blocks[0].clone();
+    let there = other.block.type_named("Long").unwrap();
+    let mut wide = other.block.sets[&there].clone();
+    let free = other.block.free_set_id();
+    other.block.sets.insert(free, wide.clone());
+    wide.name = "Wide".into();
+    other.block.sets.insert(there, wide);
+    let plan = ed.plan_block_replacement(block, &other, None).unwrap();
+    ed.replace_block_from_file(&plan).unwrap();
+    assert!(ed.doc.block(block).unwrap().type_named("Wide").is_some());
+    assert_eq!(said(&ed), all);
+    ed.undo();
+    assert_eq!(written(&ed), was);
+
+    // Long is gone.
+    let file = revised(&ed, block, |there, id| {
+        let long = there.doc.block(id).unwrap().type_named("Long").unwrap();
+        there.delete_type(id, long, None).unwrap();
+    });
+    let plan = ed
+        .plan_block_replacement(block, &file.blocks[0], None)
+        .unwrap();
+    ed.replace_block_from_file(&plan).unwrap();
+    assert_eq!(said(&ed), all[..1]);
+    ed.undo();
+    assert_eq!(written(&ed), was);
+}

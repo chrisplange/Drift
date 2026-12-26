@@ -19,6 +19,8 @@ pub struct OnSheet {
     pub viewport: Option<SheetPort>,
     /// The pointer on the paper (mm).
     pub paper: DVec2,
+    /// The keynote a note put there shows.
+    pub keynote: Option<drift_core::KeynoteId>,
 }
 
 /// A viewport of a sheet as it was when a tool picked through it: its place in the sheet's
@@ -168,7 +170,69 @@ impl Editor {
         if targets.iter().any(|t| t.sheet != sheet) {
             return Err(EditError::Invalid(STALE.into()));
         }
-        let id = self.sheet_step("Sheet note", |ed| {
+        let id = self.add_note_as(sheet, targets, "Sheet note", |leaders| {
+            SheetAnnotation::Note {
+                reads: None,
+                keynote: None,
+                text: String::new(),
+                at,
+                leaders,
+                style: NoteStyle::default(),
+                look: StyleOverride::default(),
+            }
+        })?;
+        self.out.pending_sheet_note_edit = Some(id);
+        Ok(id)
+    }
+
+    /// [`add_sheet_note`](Self::add_sheet_note), one that shows keynote `keynote`: set like the
+    /// drawing's last one, or else its key in a hexagon.
+    pub fn add_sheet_keynote(
+        &mut self,
+        sheet: SheetId,
+        targets: &[SheetTarget],
+        at: DVec2,
+        keynote: drift_core::KeynoteId,
+    ) -> Result<SheetAnnotationId, EditError> {
+        use drift_core::keynotes::NoteShows;
+        if targets.iter().any(|t| t.sheet != sheet) {
+            return Err(EditError::Invalid(STALE.into()));
+        }
+        let (shows, style, look, end) =
+            crate::keynotes::last_look(&self.doc).unwrap_or_else(|| {
+                let mut style = NoteStyle {
+                    mask: true,
+                    ..NoteStyle::default()
+                };
+                NoteShows::Key.suit(&mut style);
+                (NoteShows::Key, style, StyleOverride::default(), None)
+            });
+        self.add_note_as(sheet, targets, "Place keynote", |mut leaders| {
+            for l in &mut leaders {
+                l.leader.shoulder = false;
+                l.leader.end = end.unwrap_or(l.leader.end);
+            }
+            SheetAnnotation::Note {
+                reads: None,
+                keynote: Some(keynote),
+                text: shows.text().into(),
+                at,
+                leaders,
+                style,
+                look,
+            }
+        })
+    }
+
+    /// Put the note `made` of leaders to `targets` on `sheet`, as one undoable step.
+    fn add_note_as(
+        &mut self,
+        sheet: SheetId,
+        targets: &[SheetTarget],
+        label: &str,
+        made: impl FnOnce(Vec<SheetLeader>) -> SheetAnnotation,
+    ) -> Result<SheetAnnotationId, EditError> {
+        let id = self.sheet_step(label, |ed| {
             let mut leaders = Vec::new();
             for t in targets {
                 let port = match t.viewport {
@@ -182,20 +246,9 @@ impl Editor {
                     spot: None,
                 });
             }
-            ed.doc.add_sheet_annotation(
-                sheet,
-                SheetAnnotation::Note {
-                    reads: None,
-                    text: String::new(),
-                    at,
-                    leaders,
-                    style: NoteStyle::default(),
-                    look: StyleOverride::default(),
-                },
-            )
+            ed.doc.add_sheet_annotation(sheet, made(leaders))
         })?;
         self.out.new_sheet_annotation = Some(id);
-        self.out.pending_sheet_note_edit = Some(id);
         Ok(id)
     }
 
@@ -461,6 +514,7 @@ impl Editor {
                     .collect();
                 Some(SheetAnnotation::Note {
                     reads: None,
+                    keynote: None,
                     text: words.clone(),
                     at,
                     leaders,
@@ -751,6 +805,7 @@ mod tests {
                 sheet: self.sheet,
                 viewport,
                 paper,
+                keynote: None,
             });
             let mut p = Pointer::new(world, TOL);
             p.alt = mods.alt;
@@ -840,6 +895,7 @@ mod tests {
                 let port = *port;
                 *a = SheetAnnotation::Note {
                     reads: None,
+                    keynote: None,
                     text: "Bar".into(),
                     at: V(10.0, 10.0),
                     leaders: vec![drift_core::SheetLeader {
@@ -1276,6 +1332,7 @@ mod tests {
             sheet: other,
             viewport: SheetPort::of(p.ed.doc.sheet(other).unwrap(), 0),
             paper,
+            keynote: None,
         };
         let count =
             |p: &Plan| -> usize { p.ed.doc.sheets().map(|(_, s)| s.annotations.len()).sum() };

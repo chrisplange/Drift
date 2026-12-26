@@ -126,6 +126,14 @@ impl Pattern {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// The widest spacing between lines of a family or cells of tiles, at scale 1: how big a piece
+    /// shows what it is.
+    pub fn max_spacing(&self) -> f64 {
+        let tile = self.tile.iter().flat_map(|t| [t.a.length(), t.b.length()]);
+        let lines = self.lines.iter().map(|l| l.delta.y.abs());
+        lines.chain(tile).fold(0.0, f64::max)
+    }
+
     /// The section of the library it is in (`Finishes` of `Finishes/Tile`).
     pub fn section(&self) -> &str {
         self.group.split('/').next().unwrap_or("")

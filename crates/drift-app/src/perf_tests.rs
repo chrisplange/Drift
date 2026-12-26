@@ -441,3 +441,106 @@ fn perf_scale(mut doc: Document) -> Document {
     }
     doc
 }
+
+/// A sheet's list of 1,000 keynotes, each of two or three lines: what working it out takes after
+/// an edit, and asking for it again as every frame does.
+#[test]
+#[ignore = "perf baseline: run with --release --ignored --nocapture"]
+fn perf_keynote_legend() {
+    use drift_core::{DVec2, PaperTable, Shows, TableSource};
+    let mut p = crate::sheet_notes::tests::plan();
+    let text = "Two layers of 5/8\" type X gypsum board, joints staggered, taped and finished to \
+                level 4, to the underside of the deck above";
+    let rows: Vec<_> = (0..990)
+        .map(|n| {
+            let group = format!("Division {}", n / 50);
+            (format!("A{n}"), text.to_owned(), Some(group))
+        })
+        .collect();
+    p.ed.doc.put_keynotes(&rows).unwrap();
+    let mut t = PaperTable::new(TableSource::Keynotes, DVec2::new(20.0, 280.0));
+    t.shows = Shows::All;
+    let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+    let on = crate::sheet_notes::SheetFields::at(&p.ed.doc, sheet, p.sheet);
+    let start = Instant::now();
+    let rows = crate::sheet_tables::boxes(&on, &t).cells.len();
+    let first = start.elapsed().as_secs_f64() * 1e3;
+    let start = Instant::now();
+    for _ in 0..100 {
+        assert_eq!(crate::sheet_tables::boxes(&on, &t).cells.len(), rows);
+    }
+    let again = start.elapsed().as_secs_f64() * 10.0;
+    println!("{rows} rows: {first:.1} ms after an edit, {again:.3} ms again");
+}
+
+/// Legends of all sheets, 20 of them, of a drawing with 20,000 lines, 2,000 hatches and 2,000
+/// copies of a block: what finding their rows takes after an edit, and asking again.
+#[test]
+#[ignore = "perf baseline: run with --release --ignored --nocapture"]
+fn perf_legends() {
+    use drift_core::{
+        Block, BlockItem, Bounds, DVec2, Document, Fill, FillKind, Hatch, Instance, LineKind,
+        Shape, Sheet, Shows, TableSource, View, Viewport,
+    };
+    let mut doc = Document::new();
+    let block = doc.add_block(Block {
+        name: "Chair".into(),
+        items: vec![BlockItem {
+            shape: Shape::Circle {
+                center: DVec2::ZERO,
+                radius: 20.0,
+            },
+            style: LineKind::Solid,
+            appearance: Default::default(),
+            under: false,
+            hidden: false,
+        }],
+        ..Block::default()
+    });
+    for k in 0..5_000 {
+        let at = DVec2::new(f64::from(k % 100), f64::from(k / 100)) * 300.0;
+        let c = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)];
+        let c = c.map(|(x, y)| doc.add_point(at + DVec2::new(x, y)));
+        let sides = (0..4).map(|k| doc.add_line(c[k], c[(k + 1) % 4]).unwrap());
+        let sides: Vec<_> = sides.collect();
+        if k < 2_000 {
+            let kind = FillKind::Hatch(Hatch::new("ANSI31"));
+            doc.add_fill(Fill::new(sides, at + 20.0, kind));
+            doc.add_instance(Instance::new(block, at + 100.0)).unwrap();
+        }
+    }
+    // (One layer no view draws anything of, so that all of it is gone through for it.)
+    doc.add_layer(drift_core::Layer::new("Empty"));
+    let mut first = None;
+    for k in 0..20 {
+        let min = DVec2::new(1500.0 * f64::from(k), 0.0);
+        let max = min + DVec2::new(3000.0, 15_000.0);
+        let v = doc.add_view(View::new("Plan", Bounds { min, max }, 100.0));
+        let mut s = Sheet::new("Plan");
+        s.viewports.push(Viewport::new(v, DVec2::new(200.0, 150.0)));
+        first = Some(doc.add_sheet(s));
+    }
+    let on = first.unwrap();
+    let mut ed = Editor::new(doc);
+    let sheet = ed.doc.sheet(on).unwrap().clone();
+    ed.fill_shapes();
+    ed.copy_fills();
+    let legends = TableSource::ALL.into_iter().filter(|s| s.is_legend());
+    for source in legends {
+        let start = Instant::now();
+        let rows = ed.legend_rows(on, &sheet, source, Shows::Sheets).len();
+        let found = start.elapsed().as_secs_f64() * 1e3;
+        let start = Instant::now();
+        for _ in 0..100 {
+            assert_eq!(
+                ed.legend_rows(on, &sheet, source, Shows::Sheets).len(),
+                rows
+            );
+        }
+        let again = start.elapsed().as_secs_f64() * 10.0;
+        println!(
+            "{}: {rows} rows, {found:.1} ms, {again:.3} ms again",
+            source.label()
+        );
+    }
+}

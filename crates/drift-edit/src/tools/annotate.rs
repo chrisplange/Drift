@@ -114,7 +114,11 @@ impl NoteTool {
             }
         }
         let targets = std::mem::take(&mut self.sheet_targets);
-        if let Err(e) = ed.add_sheet_note(on.sheet, &targets, on.paper) {
+        let made = match on.keynote {
+            Some(k) => ed.add_sheet_keynote(on.sheet, &targets, on.paper, k),
+            None => ed.add_sheet_note(on.sheet, &targets, on.paper),
+        };
+        if let Err(e) = made {
             ed.out.notice = Some(format!("Note: {e}"));
         }
     }

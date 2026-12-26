@@ -3301,7 +3301,7 @@ impl DriftApp {
         let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
             &painter,
             &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &sheet, id)
-                .with_areas(self.drawing.view.tag_areas.clone())
+                .with_facts(self.drawing.view.facts.clone())
                 .with_left_out(&self.drawing.editor),
             &paper,
             self.typed_sheet_note(id),
@@ -3419,7 +3419,7 @@ impl DriftApp {
             let layouts = crate::sheet_notes::layout_sheet_annotations_typing(
                 &painter,
                 &crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, &now, id)
-                    .with_areas(self.drawing.view.tag_areas.clone())
+                    .with_facts(self.drawing.view.facts.clone())
                     .with_left_out(&self.drawing.editor),
                 &paper,
                 self.typed_sheet_note(id),
@@ -3452,19 +3452,30 @@ impl DriftApp {
         // The note being typed in place is left off the page while its fields would read
         // filled there: it is drawn over the page as written (`paint_sheet_annotations`).
         // (A fill's area may be found only after the edit that changed it.)
-        let areas = self.drawing.editor.tag_areas(sheet);
+        // (With the legend being placed, and those held by the pointer.)
+        let mut legends = Vec::new();
+        if let Some(crate::app::sheet_draw::PaperTool::Table(source)) = self.paper_tool() {
+            legends.push((source, drift_core::Shows::Sheet));
+        }
+        if let Some(grab) = &self.drawing.view.sheet_grab {
+            legends.extend(grab.copies.legends());
+        }
+        let facts = self
+            .drawing
+            .finished_for_preview()
+            .sheet_facts(id, sheet, &legends);
         let written = self.typed_sheet_note(id).filter(|n| {
             matches!(
                 sheet.annotations.get(n),
-                Some(drift_core::SheetAnnotation::Note { text, leaders, reads, .. })
+                Some(drift_core::SheetAnnotation::Note { text, leaders, reads, keynote, .. })
                     if crate::sheet_notes::SheetFields::at(&self.drawing.editor.doc, sheet, id)
-                        .with_areas(areas.clone())
-                        .fill(text, leaders, *reads)
+                        .with_facts(facts.clone())
+                        .fill(text, leaders, crate::sheet_notes::Named { view: *reads, keynote: *keynote })
                         != text.as_str()
             )
         });
         let stale = self.drawing.view.sheet_note_written != written
-            || self.drawing.view.tag_areas != areas
+            || self.drawing.view.facts != facts
             || !matches!(&self.drawing.preview_cache, Some((r, s, _)) if *r == revision && *s == id);
         let without;
         let sheet = match written {
@@ -3478,7 +3489,7 @@ impl DriftApp {
         };
         if stale {
             self.drawing.view.sheet_note_written = written;
-            self.drawing.view.tag_areas = areas;
+            self.drawing.view.facts = facts;
             let d = self.sheet_page(painter, id, sheet);
             self.drawing.preview_cache = Some((revision, id, d));
         }
@@ -5768,18 +5779,30 @@ impl crate::Drawing {
         }
         match &mut self.finished_preview {
             Some((_, view)) => {
-                // (What a view hides is asked of the drawing itself for dimensions and notes.)
-                let now = self.editor.doc.views().filter(|(id, v)| {
-                    let was = view.doc.view(*id);
-                    was.is_some_and(|w| w.hidden_things != v.hidden_things)
-                });
-                let now: Vec<_> = now.map(|(id, v)| (id, v.hidden_things.clone())).collect();
-                for (id, things) in now {
-                    if let Some(mut v) = view.doc.view(id).cloned() {
-                        v.hidden_things = things;
-                        view.doc.set_view(id, v);
+                // (Its legends read the views as they are now, and what is theirs is asked of
+                // it for notes too.)
+                let now = self.editor.doc.views();
+                let now = now.filter(|(id, v)| view.doc.view(*id) != Some(*v));
+                let now: Vec<_> = now.map(|(id, v)| (id, v.clone())).collect();
+                for (id, v) in now {
+                    view.doc.insert_view(id, v);
+                }
+                // (And which views each sheet has, for a legend of them all.)
+                let live = &self.editor.doc;
+                let gone = view.doc.sheets().map(|(id, _)| id);
+                let gone: Vec<_> = gone.filter(|id| live.sheet(*id).is_none()).collect();
+                for id in gone {
+                    view.doc.remove_sheet(id);
+                }
+                for (id, s) in live.sheets() {
+                    let was = view.doc.sheet(id);
+                    if was.is_none_or(|w| w.viewports != s.viewports || w.listed != s.listed) {
+                        view.doc.insert_sheet(id, s.clone());
                     }
                 }
+                view.doc.follow_keynotes(&self.editor.doc);
+                view.doc
+                    .put_legend_words(self.editor.doc.all_legend_words().to_vec());
                 view
             }
             None => &mut self.editor,

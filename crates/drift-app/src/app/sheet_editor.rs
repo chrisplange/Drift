@@ -1122,9 +1122,23 @@ impl DriftApp {
                  view scale and never holds the geometry",
             ),
         ] {
-            if place(ui, kind == tool, name, key, hint, Err(tool)) {
+            let on = kind == tool && self.keynote_in_hand().is_none();
+            if place(ui, on, name, key, hint, Err(tool)) {
                 self.set_tool(tool);
             }
+        }
+        let top = ui.cursor().top();
+        if place(
+            ui,
+            self.keynote_in_hand().is_some(),
+            "Keynote",
+            "",
+            "A numbered note from the drawing's list of keynotes: choose one, click what it is \
+             about, then where it goes",
+            Ok(Glyph::Keynote),
+        ) {
+            let at = egui::pos2(edge + 6.0, top);
+            self.open_keynote_picker(at, crate::app::keynotes_ui::PickFor::Place);
         }
         // Linework on the paper itself: this sheet's own, tied to nothing in the model.
         for tool in crate::app::sheet_draw::PaperTool::ALL {

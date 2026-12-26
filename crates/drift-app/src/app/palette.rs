@@ -541,6 +541,13 @@ impl DriftApp {
                 }
             }
             Command::SheetTable(source) => self.start_table(source),
+            Command::Keynotes => self.open_keynotes(),
+            Command::Keynote => {
+                let canvas = self.drawing.view.canvas_rect;
+                let at = ctx.pointer_latest_pos().filter(|p| canvas.contains(*p));
+                let at = at.unwrap_or(canvas.center_top() + egui::vec2(-170.0, 60.0));
+                self.open_keynote_picker(at, crate::app::keynotes_ui::PickFor::Place);
+            }
             Command::StopTracing => self.stop_tracing(),
             Command::About => self.show_about = true,
             Command::UserGuide => ctx.open_url(egui::OpenUrl::new_tab(crate::links::GUIDE)),

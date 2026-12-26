@@ -1,6 +1,6 @@
-//! The dimension of an array's row (#874): what the row is sized by, its spacing or its
-//! length, drawn beside it and set by typing into it, as an offset's distance is. The solver
-//! never sees it.
+//! The dimensions of arrays (#874): what a row is sized by, its spacing or its length, drawn
+//! beside it, or the angle of a ring; set by typing into it, as an offset's distance is. The
+//! solver never sees them.
 
 use drift_core::{
     Amount, Array, ArrayId, ArrayLayout, DVec2, Document, Kind, PropertyDim, PropertyDimId,
@@ -74,21 +74,104 @@ fn row<'a>(doc: &Document, a: &'a Array, second: bool) -> Option<Row<'a>> {
     })
 }
 
+/// Whether anything the array copies is on a layer that shows.
+fn is_shown(doc: &Document, a: &Array) -> bool {
+    a.source.iter().any(|c| doc.is_visible(*c))
+        || (a.blocks.iter()).any(|i| {
+            doc.instance(*i)
+                .is_some_and(|i| doc.layer(i.layer).is_none_or(|l| l.visible))
+        })
+}
+
+/// A ring's angle drawn as a dimension: about its center, from the source's base point on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sweep {
+    pub center: DVec2,
+    /// Degrees from the x axis where it begins, and how far it goes (below 0: clockwise).
+    pub from: f64,
+    pub sweep: f64,
+    /// The degrees it says.
+    pub value: f64,
+    /// How far out its extension lines begin, if its arc is off the source.
+    pub start: Option<f64>,
+    pub label: DVec2,
+}
+
+/// A ring as its dimension measures it.
+struct Ring<'a> {
+    count: &'a Amount,
+    angle: &'a Amount,
+    /// Round the full circle: what is measured is from each copy to the next.
+    full: bool,
+    center: DVec2,
+    from: f64,
+    sweep: f64,
+    /// How near to the center the source comes, and how far out it is.
+    reach: [f64; 2],
+}
+
+fn ring<'a>(doc: &Document, a: &'a Array) -> Option<Ring<'a>> {
+    let steps = drift_geom::arrays::steps(doc, a).ok()?;
+    let ArrayLayout::Circular { count, angle, .. } = &a.layout else {
+        return None;
+    };
+    let Step::Turn { center, degrees } = steps.step else {
+        return None;
+    };
+    if steps.count < 2 {
+        return None;
+    }
+    let out = drift_geom::arrays::base_point(doc, a)? - center;
+    let full = a.layout.is_full_circle();
+    let way = out.try_normalize().unwrap_or(DVec2::X);
+    let (back, on) = reach(doc, a, center, way);
+    Some(Ring {
+        count,
+        angle,
+        full,
+        center,
+        from: way.to_angle().to_degrees(),
+        sweep: if full { degrees } else { angle.value },
+        reach: [if back > 0.0 { 0.0 } else { out.length() }, on],
+    })
+}
+
+/// A ring's dimension as drawn. None when the array is no ring, can't be made, or is hidden.
+pub fn ring_dimension(doc: &Document, d: &PropertyDim) -> Option<Sweep> {
+    let PropertyRef::ArrayAngle(array) = d.target else {
+        return None;
+    };
+    let r = ring(doc, doc.array(array).filter(|a| is_shown(doc, a))?)?;
+    let at = (r.from + r.sweep * d.along).to_radians();
+    let [near, far] = r.reach;
+    Some(Sweep {
+        center: r.center,
+        from: r.from,
+        sweep: r.sweep,
+        value: r.sweep.abs(),
+        start: if d.out > far {
+            Some(far)
+        } else {
+            (d.out < near).then_some(near)
+        },
+        label: r.center + DVec2::from_angle(at) * d.out,
+    })
+}
+
+/// Where the label of an array's dimension is.
+pub fn label_at(doc: &Document, d: &PropertyDim) -> Option<DVec2> {
+    row_dimension(doc, d)
+        .map(|g| g.label)
+        .or_else(|| ring_dimension(doc, d).map(|s| s.label))
+}
+
 /// An array row's dimension as drawn: from the source's side `out` is on. None when the array
 /// has no such row, can't be made, or is hidden.
 pub fn row_dimension(doc: &Document, d: &PropertyDim) -> Option<Gap> {
     let PropertyRef::ArrayRow { array, across } = d.target else {
         return None;
     };
-    let a = doc.array(array)?;
-    let shown = a.source.iter().any(|c| doc.is_visible(*c))
-        || (a.blocks.iter()).any(|i| {
-            doc.instance(*i)
-                .is_some_and(|i| doc.layer(i.layer).is_none_or(|l| l.visible))
-        });
-    if !shown {
-        return None;
-    }
+    let a = doc.array(array).filter(|a| is_shown(doc, a))?;
     let r = row(doc, a, across)?;
     let left = r.along.perp();
     // (Its extension lines start at the source's side, not through it.)
@@ -113,9 +196,25 @@ pub fn row_dimension(doc: &Document, d: &PropertyDim) -> Option<Gap> {
 }
 
 impl Editor {
-    /// The dimension of an array's row, if it is shown.
+    /// What the dimension of an array shows: of a ring its angle, else one of its directions.
+    fn array_target(&self, array: ArrayId, across: bool) -> PropertyRef {
+        match self.doc.array(array).map(|a| &a.layout) {
+            Some(ArrayLayout::Circular { .. }) if !across => PropertyRef::ArrayAngle(array),
+            _ => PropertyRef::ArrayRow { array, across },
+        }
+    }
+
+    /// Whether an array has a dimension to show: of its row or its ring, or with `across` of
+    /// its second direction.
+    pub fn array_has_dimension(&self, array: ArrayId, across: bool) -> bool {
+        (self.doc.array(array)).is_some_and(|a| {
+            row(&self.doc, a, across).is_some() || (!across && ring(&self.doc, a).is_some())
+        })
+    }
+
+    /// The dimension of an array's row or ring, if it is shown.
     pub fn array_dimension(&self, array: ArrayId, across: bool) -> Option<PropertyDimId> {
-        let target = PropertyRef::ArrayRow { array, across };
+        let target = self.array_target(array, across);
         (self.doc.property_dims())
             .find(|(_, d)| d.target == target)
             .map(|(q, _)| q)
@@ -136,6 +235,12 @@ impl Editor {
         let Some(a) = self.doc.array(array) else {
             return false;
         };
+        let style = self.doc.draft_style();
+        // (As far off as its text's size asks, however big the source is.)
+        let off = 3.0 * style.text_height * style.scale;
+        if let Some(r) = ring(&self.doc, a).filter(|_| !across) {
+            return self.add_array_dimension(array, across, r.reach[1] + off);
+        }
         let Some(r) = row(&self.doc, a, across) else {
             return false;
         };
@@ -145,12 +250,14 @@ impl Editor {
         let side = if other.dot(left) > 0.0 { -1.0 } else { 1.0 };
         let (right, on) = reach(&self.doc, a, r.from, left);
         let edge = if side > 0.0 { on } else { right };
-        // (As far off as its text's size asks, however big the source is.)
-        let style = self.doc.draft_style();
-        let out = side * (edge + 3.0 * style.text_height * style.scale);
+        self.add_array_dimension(array, across, side * (edge + off))
+    }
+
+    fn add_array_dimension(&mut self, array: ArrayId, across: bool, out: f64) -> bool {
+        let target = self.array_target(array, across);
         self.doc.begin();
         let _ = self.doc.add_property_dim(PropertyDim {
-            target: PropertyRef::ArrayRow { array, across },
+            target,
             seg: 0,
             along: 0.5,
             out,
@@ -164,6 +271,23 @@ impl Editor {
         let Some(mut d) = self.doc.property_dim(q).copied() else {
             return;
         };
+        if let PropertyRef::ArrayAngle(array) = d.target {
+            if let Some(r) = (self.doc.array(array)).and_then(|a| ring(&self.doc, a)) {
+                let way = at - r.center;
+                // (Past either end, at the end it is nearer to.)
+                let turned = way.to_angle().to_degrees() - r.from;
+                let past = (turned * r.sweep.signum()).rem_euclid(360.0);
+                let long = r.sweep.abs();
+                d.along = if past <= long {
+                    past / long
+                } else {
+                    f64::from(u8::from(past - long < 360.0 - past))
+                };
+                d.out = way.length();
+                self.doc.set_property_dim(q, d);
+            }
+            return;
+        }
         let PropertyRef::ArrayRow { array, across } = d.target else {
             return;
         };
@@ -188,6 +312,14 @@ impl Editor {
     /// expression, or the value.
     pub fn array_row_amount(&self, array: ArrayId, across: bool) -> Option<Amount> {
         let a = self.doc.array(array)?;
+        if let Some(r) = ring(&self.doc, a).filter(|_| !across) {
+            let linked = !r.full && r.angle.expr.is_some();
+            return Some(if linked {
+                r.angle.clone()
+            } else {
+                r.sweep.abs().into()
+            });
+        }
         let r = row(&self.doc, a, across)?;
         let mut amount = r.amount.clone();
         // (Backwards, it reads as long as it is.)
@@ -209,6 +341,9 @@ impl Editor {
         across: bool,
         text: &str,
     ) -> Result<(), EditError> {
+        if !across && (self.doc.array(array)).is_some_and(|a| ring(&self.doc, a).is_some()) {
+            return self.set_ring_angle(array, text);
+        }
         let mut to = self.array_amount(text, Kind::Length)?;
         // (A plain spacing backwards is shown as it is long, and stays backwards.)
         let backwards = (self.doc.array(array))
@@ -233,6 +368,52 @@ impl Editor {
             match sizing {
                 Sizing::Spacing { spacing, .. } => *spacing = to,
                 Sizing::Length { length, .. } | Sizing::Fill { length, .. } => *length = to,
+            }
+        })
+        .map(|_| ())
+    }
+
+    /// Set a ring's angle from typed text: the whole of it; or round the full circle, from
+    /// each copy to the next, which sets how many there are.
+    fn set_ring_angle(&mut self, array: ArrayId, text: &str) -> Result<(), EditError> {
+        let mut to = self.array_amount(text, Kind::Angle)?;
+        let Some(r) = (self.doc.array(array)).and_then(|a| ring(&self.doc, a)) else {
+            return Ok(());
+        };
+        if r.full {
+            let n = 360.0 / to.value.abs();
+            let count = n.round();
+            if !n.is_finite() || count < 2.0 || (n - count).abs() > 1e-6 * n {
+                return Err(EditError::Invalid(format!(
+                    "copies {} apart don't come round evenly",
+                    self.doc.units().format_angle(to.value.abs())
+                )));
+            }
+            if to.expr.is_some() {
+                return Err(EditError::Invalid(
+                    "round the full circle, give the count the expression instead".into(),
+                ));
+            }
+            // (As many as there are: a count from an expression stays one.)
+            if count == r.count.value.floor() {
+                return Ok(());
+            }
+            return self
+                .edit_array(array, "Array", |a| {
+                    if let ArrayLayout::Circular { count: n, .. } = &mut a.layout {
+                        *n = count.into();
+                    }
+                })
+                .map(|_| ());
+        }
+        // (Clockwise is shown as it is wide, and stays clockwise.)
+        if r.angle.expr.is_none() && r.angle.value < 0.0 {
+            to.value = -to.value;
+            to.expr = to.expr.map(|e| format!("-({e})"));
+        }
+        self.edit_array(array, "Array", |a| {
+            if let ArrayLayout::Circular { angle, .. } = &mut a.layout {
+                *angle = to;
             }
         })
         .map(|_| ())

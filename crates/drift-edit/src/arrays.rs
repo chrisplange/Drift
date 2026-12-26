@@ -24,6 +24,8 @@ pub(crate) const FOLLOWS: &str =
 pub struct MovingArray {
     id: ArrayId,
     layout: ArrayLayout,
+    /// How long its source is along its row, and along a grid's second direction.
+    own: [f64; 2],
     /// The middle of its source, and where its source's points and block copies are.
     middle: DVec2,
     points: Vec<(EntityId, DVec2)>,
@@ -514,6 +516,7 @@ impl Editor {
                 Some(MovingArray {
                     id,
                     layout: a.layout.clone(),
+                    own: self.own_along(a),
                     middle: drift_geom::arrays::middle(&self.doc, a)?,
                     points: points
                         .into_iter()
@@ -540,6 +543,21 @@ impl Editor {
         let went = self.drag(ids, step, dragged);
         self.arrays_going.clear();
         went
+    }
+
+    /// How long the source of `a` is along each of its directions.
+    fn own_along(&self, a: &Array) -> [f64; 2] {
+        let ArrayLayout::Linear {
+            direction, across, ..
+        } = &a.layout
+        else {
+            return [0.0; 2];
+        };
+        let second = across.as_ref().map_or(0.0, |x| x.angle.value);
+        [0.0, second].map(|turn| {
+            let along = drift_core::blocks::exact_rotor(direction.value + turn);
+            drift_geom::arrays::source_extent(&self.doc, a, along)
+        })
     }
 
     /// Whether the source of `was` is where `to` takes it.
@@ -624,6 +642,8 @@ impl Editor {
                         .map(|by| Box::new(move |p| to(p) + by) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
             };
+            let source = a.clone();
+            let own = |along| drift_geom::arrays::source_extent(&self.doc, &source, along);
             if let Some(to) = to_center {
                 match (&mut a.layout, motion) {
                     (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
@@ -635,8 +655,8 @@ impl Editor {
                         ArrayLayout::Linear {
                             direction,
                             sizing,
+                            clear,
                             across,
-                            ..
                         },
                         ArrayMotion::Scale {
                             scale, dimensions, ..
@@ -646,9 +666,11 @@ impl Editor {
                             .as_ref()
                             .map(|x| drift_core::Amount::from(direction.value + x.angle.value));
                         if let (Some(x), Some(to)) = (across.as_mut(), second.as_mut()) {
-                            scale_row(to, &mut x.sizing, scale, dimensions);
+                            let gap = x.clear.then_some((was.own[1], &own as &dyn Fn(_) -> _));
+                            scale_row(to, &mut x.sizing, scale, dimensions, gap);
                         }
-                        scale_row(direction, sizing, scale, dimensions);
+                        let gap = clear.then_some((was.own[0], &own as &dyn Fn(_) -> _));
+                        scale_row(direction, sizing, scale, dimensions, gap);
                         if let (Some(x), Some(to)) = (across, second) {
                             turn_to(&mut x.angle, to.value - direction.value);
                         }
@@ -1318,12 +1340,15 @@ fn turn_to(angle: &mut drift_core::Amount, degrees: f64) {
     }
 }
 
-/// A row's direction and lengths as `scale` along each axis takes them.
+/// A row's direction and lengths as `scale` along each axis takes them. Where its spacing is a
+/// clear gap, `gap` is how long the source was along it, and how long it is now along any way:
+/// it is the step that stretches, and the gap is what the source leaves of it.
 fn scale_row(
     direction: &mut drift_core::Amount,
     sizing: &mut Sizing,
     scale: DVec2,
     dimensions: bool,
+    gap: Option<(f64, &dyn Fn(DVec2) -> f64)>,
 ) {
     let along = drift_core::blocks::exact_rotor(direction.value) * scale;
     let factor = along.length();
@@ -1332,9 +1357,18 @@ fn scale_row(
         Sizing::Length { length, .. } => [Some(length), None],
         Sizing::Fill { most, length } => [Some(most), Some(length)],
     };
-    for v in lengths.into_iter().flatten() {
+    // (Scaled alike both ways, the gap is as the rest.)
+    let gap = gap.filter(|_| scale.x.abs() != scale.y.abs());
+    for (k, v) in lengths.into_iter().flatten().enumerate() {
         if dimensions || v.expr.is_none() {
-            *v = (v.value * factor).into();
+            *v = match (gap, along.try_normalize()) {
+                (Some((was, now)), Some(way)) if k == 0 => {
+                    let left = (v.value + was) * factor - now(way);
+                    (left * 1e9).round() / 1e9
+                }
+                _ => v.value * factor,
+            }
+            .into();
         }
     }
     let degrees = (along.to_angle().to_degrees() * 1e9).round() / 1e9;

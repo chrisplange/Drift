@@ -1107,7 +1107,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             doc.property_dims().count(),
             usize::from(has_walls)
                 + usize::from(has_offsets)
-                + 2 * usize::from((version, addition) >= (54, 15)),
+                + 2 * usize::from((version, addition) >= (54, 15))
+                + usize::from((version, addition) >= (54, 17)),
             "{}",
             at("property dimensions")
         );
@@ -1211,7 +1212,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .map(|(_, d)| *d)
             .collect();
         let want = match doc.arrays().next() {
-            Some((id, _)) if (version, addition) >= (54, 15) => row_dimensions(id).to_vec(),
+            Some((id, _)) if (version, addition) >= (54, 15) => {
+                let mut dims = row_dimensions(id).to_vec();
+                // (From 54.17 the ring's angle.)
+                let ring = doc
+                    .arrays()
+                    .nth(1)
+                    .filter(|_| (version, addition) >= (54, 17));
+                dims.extend(ring.map(|(id, _)| ring_dimension(id)));
+                dims
+            }
             _ => vec![],
         };
         assert_eq!(of_rows, want, "{}", at("the rows' dimensions"));
@@ -2399,6 +2409,16 @@ fn row_dimensions(array: drift_core::ArrayId) -> [drift_core::PropertyDim; 2] {
     })
 }
 
+/// The dimension of the second array's angle (54.17).
+fn ring_dimension(array: drift_core::ArrayId) -> drift_core::PropertyDim {
+    drift_core::PropertyDim {
+        target: drift_core::PropertyRef::ArrayAngle(array),
+        seg: 0,
+        along: 0.25,
+        out: 900.0,
+    }
+}
+
 /// A second direction for the first array (54.14): two rows over a length, at an angle from
 /// an expression, a place of the second left empty.
 fn add_grid(doc: &mut Document) {
@@ -2433,6 +2453,7 @@ fn add_grid(doc: &mut Document) {
         .unwrap();
     a.ties.center = Some(center);
     doc.set_array(ring, a).unwrap();
+    doc.add_property_dim(ring_dimension(ring)).unwrap();
     drift_geom::arrays::regenerate(doc);
 }
 

@@ -929,7 +929,7 @@ fn smoke_an_arrays_spacing_is_a_dimension() {
 /// drawn on the canvas, not only there to double-click.
 #[test]
 fn smoke_the_dimensions_of_properties_are_painted() {
-    for kind in ["wall", "offset", "array"] {
+    for kind in ["wall", "offset", "array", "ring"] {
         let Some(mut h) = harness() else { return };
         h.state_mut().grid_snap = false;
         view(&mut h, DVec2::new(-30.0, -40.0), DVec2::new(150.0, 70.0));
@@ -961,6 +961,21 @@ fn smoke_the_dimensions_of_properties_are_painted() {
                 ed.commit("Offset");
                 assert!(ed.show_offset_distance(x));
             }
+            "ring" => {
+                let layout = drift_core::ArrayLayout::Circular {
+                    center: [0.0.into(), 0.0.into()],
+                    count: 3.0.into(),
+                    angle: 60.0.into(),
+                };
+                let draft = ed.array_draft(&[line], &[], layout, Default::default());
+                let id = ed.make_array(draft).unwrap();
+                assert!(ed.show_array_dimension(id, false, true));
+                // (In sight: inside the source's far end.)
+                let q = ed.array_dimension(id, false).unwrap();
+                ed.doc.begin();
+                ed.place_array_dimension(q, DVec2::new(40.0, 22.0));
+                ed.commit("Move dimension");
+            }
             _ => {
                 let layout = drift_core::ArrayLayout::Linear {
                     direction: 90.0.into(),
@@ -986,7 +1001,7 @@ fn smoke_the_dimensions_of_properties_are_painted() {
         let at = drift_edit::walls::thickness_dimension(doc, d)
             .and_then(|(c, at)| Some(drift_edit::labels::dimension_anchor(doc, &c)? + at))
             .or_else(|| drift_edit::offsets::distance_dimension(doc, d).map(|g| g.label))
-            .or_else(|| drift_edit::array_dims::row_dimension(doc, d).map(|g| g.label))
+            .or_else(|| drift_edit::array_dims::label_at(doc, d))
             .unwrap();
         let at = screen(&h, at);
         let mut shot = |on: bool| {
@@ -1145,4 +1160,70 @@ fn smoke_a_dimension_dragged_is_given_up() {
         assert!(ed.doc == before, "array: {array}, esc: {esc}");
         assert_eq!(ed.history.undo_depth(), depth);
     }
+}
+
+/// #874: a ring's angle as a dimension, from the Inspector: typed into it sets the angle, and
+/// round the full circle how many copies there are.
+#[test]
+fn smoke_a_rings_angle_is_a_dimension() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-60.0, -20.0), DVec2::new(60.0, 60.0));
+    let from = DVec2::new(25.0, -4.0);
+    let (sides, _) = rectangle(&mut h, from, from + DVec2::new(8.0, 8.0), Fill::No);
+    let id = {
+        let ed = &mut h.state_mut().drawing.editor;
+        let layout = drift_core::ArrayLayout::Circular {
+            center: [0.0.into(), 0.0.into()],
+            count: 4.0.into(),
+            angle: 90.0.into(),
+        };
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        ed.make_array(draft).unwrap()
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    h.get_by_label("Dimension the angle").click();
+    h.run();
+    h.run();
+    save_png("drift_ui_ring_dimension.png", &mut h);
+    let retype = |h: &mut Harness<'_, DriftApp>, text: &str| {
+        let ed = &h.state().drawing.editor;
+        let q = ed.array_dimension(id, false).unwrap();
+        let d = ed.doc.property_dim(q).unwrap();
+        let at = drift_edit::array_dims::label_at(&ed.doc, d).unwrap();
+        let at = screen(h, at);
+        double_click(h, at);
+        h.run();
+        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+        type_text(h, text);
+        h.key_press(Key::Enter);
+        h.run();
+        h.run();
+    };
+    let steps = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        let steps = ed.array_steps(ed.doc.array(id).unwrap()).unwrap();
+        let drift_core::Step::Turn { degrees, .. } = steps.step else {
+            panic!("a ring")
+        };
+        (steps.count, degrees)
+    };
+    retype(&mut h, "60");
+    assert_eq!(steps(&h), (4, 20.0), "{}", status(&h));
+    retype(&mut h, "360");
+    assert_eq!(steps(&h), (4, 90.0), "{}", status(&h));
+    // (Double-clicked past the array, its copies are no longer picked.)
+    let set = h.state().drawing.editor.array_pick_set(id);
+    h.state_mut().drawing.editor.selection = set;
+    h.run();
+    h.run();
+    save_png("drift_ui_ring_full.png", &mut h);
+    assert!(
+        h.query_by_label("Dimension the angle between copies")
+            .is_some()
+    );
+    retype(&mut h, "60");
+    assert_eq!(steps(&h), (6, 60.0), "{}", status(&h));
 }

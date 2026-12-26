@@ -364,8 +364,8 @@ impl Document {
         let has = match dim.target {
             PropertyRef::WallThickness(w) => self.walls.contains_key(&w),
             PropertyRef::OffsetDistance(x) => self.offsets.contains_key(&x),
-            PropertyRef::ArrayRow { array, across } => {
-                (self.arrays.get(&array)).is_some_and(|a| a.layout.has_row(across))
+            PropertyRef::ArrayRow { array, .. } | PropertyRef::ArrayAngle(array) => {
+                (self.arrays.get(&array)).is_some_and(|a| a.layout.has(dim.target))
             }
         };
         if !has {

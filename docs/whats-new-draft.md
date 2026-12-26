@@ -1,3 +1,87 @@
+# What's new in Beta 2.0.8
+
+Rooms with area schedules, arrays you can change after you make them, and sheets that can share
+a title block, carry keynotes and legends, and go into CAD files as layouts.
+
+**Before you update:** the file format is still 54, so Beta 2.0.7 opens drawings saved by 2.0.8 and
+keeps what it doesn't know. It draws some of it differently, though: it shows and prints a turned
+view level, and a note's new text settings plain. Don't print sheets from 2.0.7 once they have been
+worked on in 2.0.8. Beta 2.0.6 and earlier can't open them.
+
+## Rooms
+
+- **Room tool:** click inside walls for a named, numbered area measured to the wall faces. Move a
+  wall and the area follows. Drawn lines can bound a room too, for an open plan.
+- **On sheets:** room tags, and an **Area schedule** with a total.
+
+## Arrays that stay arrays
+
+- **Copies follow their source** after Apply: its shape, fillets, look and fills. Change the count,
+  spacing, length or angle in the Inspector or by handles on the canvas, with units and expressions.
+- **One copy by itself:** double-click to open an array, then leave a copy out, put it back, or
+  detach it.
+
+## Sheets
+
+- **Title block masters:** sheets can share one title block. Change it once and every sheet on it
+  changes. A master can have guides that views and notes snap to.
+- **Turn a view** on a sheet by quarter turns. Its text stays readable.
+- **View templates:** give any number of views the same layers, layer looks and what they show, and
+  change them all in one place.
+- **Hide or restyle one thing in one view**, from its right-click menu.
+- **Tag all** puts tags on every door, window, block, wall, fill or room a view shows. Tags read what
+  they point at and follow it.
+- **Keynotes:** one list for the drawing, typed, pasted or imported from a Revit or ArchiCAD text
+  file, a tool that places them, and a table of the ones used.
+- **Legends** of the patterns, line types, layers and block types a sheet's views draw.
+- **The Sheets list** has a filter, groups and **Renumber**, sets up several sheets at once, and warns
+  of a number used twice.
+- **Fields of your own**, such as Phase, for title blocks, notes, tables and file names.
+- **Marks that say more:** callouts as a number over a sheet in a ring, a label such as SIM beside a
+  mark, and marks left out below a scale. A note can name a view on any sheet and follow it.
+
+## Notes and dimensions
+
+- **Notes** can have their own font, line spacing, angle, numbers or bullets, and bold, italic or
+  underline on part of the text.
+- **Dimensions** can have their own line weight, extension lines and text placement, and text over the
+  line as well as under it.
+
+## CAD files, blocks and pictures
+
+- **Sheets as layouts:** DWG and DXF export makes each sheet a layout tab, its views real viewports at
+  their scale. It starts ticked when the drawing has sheets; untick it for the model alone.
+- **Dimensions go out as real dimensions** in DWG and DXF (2018), so they can be edited there.
+- **Replace file…** on an underlay and **Replace from file…** on a block bring in a newer version and
+  keep where everything is.
+- **Export PNG's preview** zooms and pans, so you can check a look before you export.
+- **A CAD file Drift can't read**, such as STEP or SketchUp, now says what to export instead.
+
+## Opening and saving
+
+- **Windows: a file you double-click opens as a tab** in the Drift that is already running.
+- **Saving over a file that changed elsewhere asks first.**
+- **After a crash, older work no longer comes back under the name of a newer file.** It opens as a
+  "(recovered)" drawing of its own.
+- **The file dialog** no longer flashes a notice first, and on Windows can't end up behind Drift.
+
+## Faster
+
+- **Moving big selections** takes about half to two thirds of the time it did.
+- **Big drawings in tabs behind** use about half the memory or less after a minute.
+- **Zooms you click ease into place.** Turn it off with **Animate solves** in Preferences.
+
+## Fixed
+
+- **Drags that keep an arc's radius** stopped short in some sketches. More of them now go through.
+- **Center and phantom lines** show their real dashes in the sheet preview.
+- **Walls in a closed ring far from the origin** (about 500 km, survey coordinates) keep their inside.
+- **Views from a 3D model** (experimental) no longer lose the outline of rounded edges.
+- **PNG export writes notes and dimensions in the drawing's font**, as the PDF does.
+- **A narrow Inspector** keeps its right margin.
+
+<!-- PRs: #880 #890 to #922 (#253, #285, #370, #689, #766, #805, #871, #872, #874, #885, #886). Add what merges after #922 before the tag. -->
+
 # What's new in Beta 2.0.7
 
 The biggest update since November, and most of it is sheets: you can draw on them, put tables

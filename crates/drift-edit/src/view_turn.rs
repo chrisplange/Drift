@@ -136,11 +136,20 @@ impl Editor {
                     let now = self.doc.sheet(sheet).map(|s| self.doc.placed_views(s));
                     let now = now.and_then(|v| Some(v.get(i)?.frame.bounds()));
                     let frame = views[i].frame.bounds();
-                    let goes = on && was.group_of(item).is_none();
-                    let to = now.filter(|f| goes && *f != frame);
+                    let half = match what {
+                        PaperSymbol::NorthArrow { size } => DVec2::splat(size * 0.5),
+                        _ => DVec2::ZERO,
+                    };
+                    let group = was.group_of(item);
+                    let theirs = was.view_item(i).and_then(|v| was.group_of(v));
+                    // (One that fills the sheet stays as it is.)
+                    let goes = on
+                        && (group.is_none() || group == theirs)
+                        && !fills_drawing_area(&was, views[i].frame.bounds());
+                    let to = now.filter(|_| goes);
                     let at = to.map_or(at, |f| {
                         let to = f.center() + by.apply(at - frame.center());
-                        to + kept_in(at, to, DVec2::ZERO, area)
+                        to + kept_in(at, to, half, area)
                     });
                     let arrow = SheetAnnotation::Symbol {
                         what,
@@ -474,6 +483,21 @@ mod tests {
         let did = p.turn(0, LEFT);
         assert_eq!((did.arrows, did.check_arrow), (1, false));
         assert_eq!(p.at(id), (at, 90.0));
+    }
+
+    #[test]
+    fn an_arrow_goes_round_at_a_half_turn_and_with_its_views_group() {
+        let mut p = plan();
+        let id = p.arrow(V(290.0, 150.0));
+        p.turn(0, QuarterTurn::Half);
+        assert_eq!(p.at(id).0, V(110.0, 150.0));
+        let mut p = plan();
+        let id = p.arrow(V(290.0, 150.0));
+        let mut s = p.sheet().clone();
+        s.group([SheetItem::Annotation(id), s.view_item(0).unwrap()].into());
+        p.ed.doc.set_sheet(p.sheet, s);
+        p.turn(0, LEFT);
+        assert_eq!(p.at(id), (V(200.0, 240.0), 90.0));
     }
 
     #[test]

@@ -739,5 +739,16 @@ fn an_axis_seen_through_a_turned_view_runs_as_it_does_on_the_screen() {
         for (a, b) in by.iter().zip(want) {
             assert!(a.distance(b) < 1e-9, "{turn:?}: the leftmost stays: {by:?}");
         }
+        // Those level with each other go as they are read: from the top, and from the left.
+        for (axis, way) in [(Axis::Horizontal, DVec2::NEG_Y), (Axis::Vertical, DVec2::X)] {
+            let level = [0.0, 30.0, 60.0]
+                .map(|d| Bounds::from_center_half_size(turn.undo(way * d), DVec2::splat(5.0)));
+            let by = spaced_boxes(&level, axis.seen(turn), Spacing::Gap(10.0)).unwrap();
+            let along = |v: DVec2| turn.apply(v).dot(axis.way());
+            let by: Vec<f64> = by.into_iter().map(along).collect();
+            for (a, b) in by.iter().zip([0.0, 20.0, 40.0]) {
+                assert!((a - b).abs() < 1e-9, "{turn:?} {axis:?}: {by:?}");
+            }
+        }
     }
 }

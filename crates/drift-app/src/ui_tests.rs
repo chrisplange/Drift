@@ -4402,11 +4402,6 @@ fn a_linked_drawing_keeps_its_link_file_up_to_date() {
     assert_eq!(loops(), 3);
     let said = h.state().status.as_ref().unwrap().text.clone();
     assert!(said.contains("and the Blender link"), "{said}");
-    // Changes never saved are put right when the drawing is opened again.
-    std::fs::write(&beside, "stale").unwrap();
-    h.state_mut().drawing.blender = Default::default();
-    live(&mut h, 30.0);
-    assert_eq!(loops(), 3);
     // Stopped, the file goes and isn't made again.
     h.state_mut().toggle_blender_link();
     assert!(!beside.exists());
@@ -4420,6 +4415,217 @@ fn a_linked_drawing_keeps_its_link_file_up_to_date() {
     live(&mut h, 50.0);
     assert!(!beside.exists() && !h.state().drawing.is_blender_linked());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A drawing `Plan.drift` in a folder of its own (`name`), saved and linked to Blender, for
+/// what can go wrong with the link. Times are the test's own.
+#[cfg(not(target_arch = "wasm32"))]
+struct Linked {
+    h: Harness<'static, DriftApp>,
+    dir: std::path::PathBuf,
+    now: f64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Linked {
+    fn new(name: &str) -> Option<Self> {
+        let mut h = harness()?;
+        let dir = std::env::temp_dir().join(format!("drift-ui-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        h.state_mut().drawing.file.path = Some(dir.join("Plan.drift"));
+        let mut linked = Self { h, dir, now: 1e4 };
+        linked.draw();
+        linked.h.state_mut().save();
+        linked.h.run();
+        linked.h.state_mut().toggle_blender_link();
+        linked.h.run();
+        assert_eq!(linked.lines(), 1);
+        Some(linked)
+    }
+
+    fn link(&self) -> std::path::PathBuf {
+        self.dir.join("Plan.drift-link.json")
+    }
+
+    /// One more line, not saved.
+    fn draw(&mut self) {
+        let ed = &mut self.h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let y = ed.doc.iter().count() as f64 * 10.0;
+        let a = ed.doc.add_point(DVec2::new(0.0, y));
+        let b = ed.doc.add_point(DVec2::new(50.0, y));
+        ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+    }
+
+    /// The live link, `after` seconds on; how long it asks to wait.
+    fn live(&mut self, after: f64) -> Option<f64> {
+        self.now += after;
+        let wait = self.h.state_mut().live_blender(self.now);
+        let app = self.h.state_mut();
+        app.drawing.blender.finish();
+        for d in &mut app.parked {
+            d.blender.finish();
+        }
+        wait
+    }
+
+    /// How many lines the link file has.
+    fn lines(&self) -> usize {
+        let text = std::fs::read_to_string(self.link()).unwrap();
+        let file = drift_io::blender_link::parse(&text).unwrap();
+        file.curves.iter().map(|c| c.loops.len()).sum()
+    }
+
+    fn said(&mut self) -> String {
+        self.h.run();
+        self.h.state().status.as_ref().unwrap().text.clone()
+    }
+
+    fn done(self) {
+        std::fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_change_just_before_another_tab_is_shown_reaches_blender() {
+    let Some(mut l) = Linked::new("tabs") else {
+        return;
+    };
+    l.draw();
+    assert_eq!(l.live(10.0), None);
+    l.draw();
+    assert!(l.live(0.01).is_some(), "too soon after the last");
+    l.h.state_mut().perform(crate::Pending::New);
+    assert!(l.h.state().drawing.file.path.is_none());
+    assert_eq!(l.lines(), 2);
+    l.live(10.0);
+    assert_eq!(l.lines(), 3);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_blender_link_that_could_not_be_written_is_kept_and_tried_again() {
+    let Some(mut l) = Linked::new("failed") else {
+        return;
+    };
+    // On a change…
+    l.h.state_mut().drawing.blender.held = true;
+    l.draw();
+    assert_eq!(l.live(10.0), None);
+    assert!(l.h.state().drawing.is_blender_linked());
+    assert_eq!(l.lines(), 1);
+    // …it is tried again by itself, though not at once.
+    l.h.state_mut().drawing.blender.held = false;
+    assert!(l.live(0.5).is_some_and(|wait| wait > 0.4));
+    assert_eq!(l.live(1.0), None);
+    assert_eq!(l.lines(), 2);
+    // On saving, it says so, and the link is kept.
+    l.h.state_mut().drawing.blender.held = true;
+    l.draw();
+    let path = l.dir.join("Plan.drift");
+    let said = l.h.state_mut().drawing.save_for_blender(&path);
+    assert!(said.is_err_and(|e| e.contains("could not be updated")));
+    assert!(l.h.state().drawing.is_blender_linked());
+    l.h.state_mut().drawing.blender.held = false;
+    l.live(1.0);
+    assert_eq!(l.lines(), 3, "without another change");
+    // One that goes on failing isn't tried for ever, but is on the next change.
+    l.h.state_mut().drawing.blender.held = true;
+    l.draw();
+    let tries = (0..20).take_while(|_| {
+        l.live(1000.0);
+        l.live(0.0).is_some()
+    });
+    assert_eq!(tries.count(), 5);
+    l.h.state_mut().drawing.blender.held = false;
+    l.draw();
+    l.live(1000.0);
+    assert_eq!(l.lines(), 5);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn blender_goes_back_to_the_saved_drawing_when_it_is_closed_without_saving() {
+    let Some(mut l) = Linked::new("discard") else {
+        return;
+    };
+    l.draw();
+    l.live(10.0);
+    assert_eq!(l.lines(), 2);
+    let id = l.h.state().drawing.id;
+    l.h.state_mut().close_drawing(id);
+    assert_eq!(l.lines(), 1);
+    // Opened again, only to look: what another window shows Blender meanwhile stays.
+    let text = std::fs::read_to_string(l.link()).unwrap();
+    let shown = text.replace("\"Plan.drift\"", "\"Shown.drift\"");
+    assert_ne!(text, shown);
+    std::fs::write(l.link(), &shown).unwrap();
+    let saved = std::fs::read_to_string(l.dir.join("Plan.drift")).unwrap();
+    let (doc, ..) = drift_io::load_with_notes(&saved).unwrap();
+    let path = l.dir.join("Plan.drift");
+    let app = l.h.state_mut();
+    app.replace_document(
+        doc,
+        "Plan.drift".into(),
+        Some(path),
+        Default::default(),
+        true,
+    );
+    assert!(!app.drawing.is_dirty());
+    l.live(10.0);
+    assert!(l.h.state().drawing.is_blender_linked());
+    assert_eq!(std::fs::read_to_string(l.link()).unwrap(), shown);
+    // Unless the drawing has been saved since by something that didn't write it.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(l.dir.join("Plan.drift"))
+        .unwrap();
+    file.set_modified(later).unwrap();
+    l.h.state_mut().drawing.blender = Default::default();
+    l.live(10.0);
+    assert_eq!(std::fs::read_to_string(l.link()).unwrap(), text);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn saving_as_another_file_says_the_blender_link_stays_behind() {
+    let Some(mut l) = Linked::new("save-as") else {
+        return;
+    };
+    l.draw();
+    l.live(10.0);
+    let more =
+        l.h.state_mut()
+            .drawing
+            .save_for_blender(&l.dir.join("Other.drift"))
+            .unwrap();
+    assert!(more.contains("still follows Plan.drift"), "{more}");
+    assert!(!l.h.state().drawing.is_blender_linked());
+    assert!(!l.dir.join("Other.drift-link.json").exists());
+    // The old drawing doesn't have the change, so nor does what follows it.
+    assert_eq!(l.lines(), 1);
+    l.done();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_blender_link_does_what_its_menu_item_shows() {
+    let Some(mut l) = Linked::new("menu") else {
+        return;
+    };
+    // Deleted by hand, the item still ticked: a click unticks it.
+    std::fs::remove_file(l.link()).unwrap();
+    assert!(l.h.state().drawing.is_blender_linked());
+    l.h.state_mut().toggle_blender_link();
+    assert!(!l.h.state().drawing.is_blender_linked() && !l.link().exists());
+    assert!(l.said().contains("Blender link stopped"));
+    l.done();
 }
 
 #[test]

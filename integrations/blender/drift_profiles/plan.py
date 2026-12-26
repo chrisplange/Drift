@@ -595,6 +595,12 @@ class Update:
                 taken.add(k)
         for i, k in run_of.items():
             self.raise_walls(objects[i], records[k])
+        # Those Drift can't make just now stay as they were.
+        held = set(self.data.get("held", []))
+        self.parts |= {"wall {}".format(w) for w in held}
+        for i, obj in enumerate(objects):
+            if i not in run_of and held & set(own_walls(obj)) and not obj.get(MISSING):
+                self.seen.add(obj)
         for k, record in enumerate(records):
             parts = {"wall {}".format(w) for w in record["walls"]}
             self.parts |= parts

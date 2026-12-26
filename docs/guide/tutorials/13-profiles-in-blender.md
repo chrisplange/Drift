@@ -118,8 +118,7 @@ what was updated, and when.
   click **Reload All**, or select the profile objects and click **Selected**.
 - Drift writes the profiles file as the drawing changes, undo included, at most ten times a second.
 - The drawing must have been saved once, so the file has a place beside it. The drawing itself isn't
-  saved for you. If you close Drift without saving, Blender keeps the last shape it saw, until you
-  open the drawing again: that brings the two back in step.
+  saved for you. If you close it without saving, Blender goes back to the saved shape.
 - Only profiles that changed are loaded, so the rest of a scene isn't worked out again.
 - A curve open in Edit Mode waits until you leave it. So does everything while a render runs.
 - **Reload All** and **Selected** also undo changes made to a profile's curve in Blender.

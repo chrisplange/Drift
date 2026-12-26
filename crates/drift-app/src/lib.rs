@@ -1605,6 +1605,8 @@ impl eframe::App for DriftApp {
         self.handle_close(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         hand_off::tick(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_in_blender(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1666,9 +1668,6 @@ impl eframe::App for DriftApp {
             self.open_queued();
         }
         self.handle_file_events(now);
-        if let Some(wait) = self.live_blender(now) {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-        }
         self.keep_note_font(now);
         if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
             // (A page set while they were on their way was set in another.)
@@ -1890,6 +1889,8 @@ impl eframe::App for DriftApp {
     fn on_exit(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         hand_off::stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.leave_blender();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(plan) = self.updates.on_exit.take()
             && let Err(e) = update::install::launch(&plan)

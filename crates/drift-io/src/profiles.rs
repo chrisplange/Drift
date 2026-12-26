@@ -269,10 +269,16 @@ pub(crate) fn replace(path: &std::path::Path, text: &str) -> std::io::Result<boo
     if std::fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
         return Ok(false);
     }
+    // (A name of its own: another window or an assistant may be writing the same file.)
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut temp = path.to_path_buf().into_os_string();
-    temp.push(".tmp");
+    temp.push(format!(".{}-{n}.tmp", std::process::id()));
     let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, text)?;
+    if let Err(e) = std::fs::write(&temp, text) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
     // A reader holding the old file open can block the rename on Windows for a moment.
     let mut tries = 0;
     loop {

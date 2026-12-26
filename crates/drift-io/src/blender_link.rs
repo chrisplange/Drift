@@ -38,6 +38,9 @@
 //!   for the wall over (and under) it. An opening's `height` is left out where Drift doesn't
 //!   know it. Drift has no wall heights or sills: those are Blender's.
 //!
+//! A wall that can't be made as it stands is left out of `walls` and named in `held` (left out
+//! when empty): it is to stay as it was.
+//!
 //! The file is kept up to date for as long as it is there ([`is_linked`]): starting the link
 //! writes it, and deleting it stops the link. So nothing about it is kept in the drawing.
 
@@ -75,6 +78,10 @@ pub struct LinkFile {
     pub blocks: Vec<LinkBlock>,
     pub copies: Vec<LinkCopy>,
     pub walls: Vec<LinkWalls>,
+    /// Walls that can't be made as they are now (an arc tighter than its wall is thick, half-way
+    /// through a drag): Drift goes on showing them as they were, and so should Blender.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -165,6 +172,7 @@ pub struct LinkOpening {
 
 /// The drawing as a link file. `source` is its file's name.
 pub fn link_file(doc: &Document, source: &str) -> LinkFile {
+    let (walls, held) = wall_groups(doc);
     LinkFile {
         format: FORMAT_TAG.into(),
         version: VERSION,
@@ -194,7 +202,8 @@ pub fn link_file(doc: &Document, source: &str) -> LinkFile {
                 layer: i.layer.to_string(),
             })
             .collect(),
-        walls: wall_groups(doc),
+        walls,
+        held,
     }
 }
 
@@ -326,14 +335,21 @@ fn blocks(doc: &Document) -> Vec<LinkBlock> {
         .collect()
 }
 
-/// The walls, each run of joined ones an entry, in the order of their first walls.
-fn wall_groups(doc: &Document) -> Vec<LinkWalls> {
+/// The walls, each run of joined ones an entry, in the order of their first walls. And those that
+/// can't be made.
+fn wall_groups(doc: &Document) -> (Vec<LinkWalls>, Vec<String>) {
     if !doc.has_walls() {
-        return Vec::new();
+        return Default::default();
     }
     let (inputs, _) = walls::wall_inputs(doc);
     let cuts = walls::opening_inputs(doc, &inputs);
     let g = walls::generate_cut(&inputs, &cuts, walls::regen::snap(doc));
+    let made: BTreeSet<WallId> = g.curves.keys().map(|(w, _)| *w).collect();
+    let held = doc
+        .walls()
+        .filter(|(id, w)| !made.contains(id) && !w.made.is_empty())
+        .map(|(id, _)| id.to_string())
+        .collect();
     // Every outer loop with its holes, and the walls round them.
     let mut found: Vec<(BTreeSet<WallId>, LinkRegion)> = Vec::new();
     for outer in g.loops.iter().filter(|l| l.key.hole == 0) {
@@ -376,7 +392,7 @@ fn wall_groups(doc: &Document) -> Vec<LinkWalls> {
     }
     groups.sort_by_key(|(ids, _)| ids.first().copied());
     let segs: BTreeMap<WallId, &[Seg]> = inputs.iter().map(|w| (w.id, &w.segs[..])).collect();
-    groups
+    let groups = groups
         .into_iter()
         .map(|(ids, regions)| LinkWalls {
             layer: ids
@@ -408,7 +424,8 @@ fn wall_groups(doc: &Document) -> Vec<LinkWalls> {
                 .collect(),
             walls: ids.iter().map(WallId::to_string).collect(),
         })
-        .collect()
+        .collect();
+    (groups, held)
 }
 
 fn metres(mm: f64) -> f64 {
@@ -730,6 +747,24 @@ mod tests {
                 assert!(corners.iter().any(near), "{end:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_wall_that_cannot_be_made_is_held() {
+        let mut doc = plan();
+        assert!(!write(&doc, "Plan.drift").contains("held"));
+        // The bow pulled in until it is tighter than its wall is thick.
+        let (id, bow) = doc.walls().last().map(|(id, w)| (id, w.clone())).unwrap();
+        let curve = doc.path(bow.centre).unwrap().curves[0];
+        let [a, b] = doc.get(curve).unwrap().kind.ends().unwrap();
+        doc.set_point(a, v(7050.0, 0.0)).unwrap();
+        doc.set_point(b, v(7000.0, 50.0)).unwrap();
+        walls::regenerate(&mut doc);
+        assert!(!doc.wall(id).unwrap().made.is_empty(), "still shown");
+        let file = link_file(&doc, "Plan.drift");
+        assert_eq!(file.held, [id.to_string()]);
+        assert_eq!(file.walls.len(), 1);
+        assert_eq!(parse(&write(&doc, "Plan.drift")).unwrap(), file);
     }
 
     #[test]

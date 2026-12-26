@@ -17,6 +17,10 @@ Drift writes `Plan.drift-link.json` beside `Plan.drift`, and keeps it up to date
 file is the link: choosing **Link to Blender** again deletes it, and so can you. Nothing about it is
 kept in the drawing, so it is off for anyone you send the drawing to.
 
+- **Save As** leaves the link with the old file, and says so. Link the new file to follow that one: in
+  Blender, import it, or click the folder in the **Drift** tab to have the same plan follow it.
+- If you close the drawing without saving, Blender goes back to the saved one.
+
 ## 2. Import it
 
 In Blender, choose **File → Import → Drift (.drift-link.json, .drift-profiles.json)** and pick

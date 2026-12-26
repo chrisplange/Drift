@@ -126,6 +126,16 @@ const LINE_HOLD: f64 = 100.0;
 /// [`Editor::breaks_held_shape`]).
 const COLLAPSED_LINE: f64 = 1e-6;
 
+/// A side of an angle about a point left this share of its length by the corner coming to it is on
+/// the way to being shut: the frame is tried with it kept.
+const SIDE_SHUTTING: f64 = 0.1;
+
+/// And this is shut, the angle there any angle: the frame is refused.
+const SIDE_SHUT: f64 = 1e-3;
+
+/// A side whose point is put this near the corner (a share of its length) is shut whoever did it.
+const SIDE_MET: f64 = 1e-6;
+
 /// [`DRAG_SOLVES`] and [`UNFINISHED_WORK`] as a drag reads them: themselves, but where the
 /// heuristic ledger's ablation has thrown their switch (test builds with the `ablate` feature
 /// only; see `drift_solver::ablation`).
@@ -319,6 +329,10 @@ struct DragPart {
     smooth: Vec<(EntityId, EntityId, EntityId)>,
     /// Its angles about a point (see [`DragFrame::hinges`]).
     hinges: Vec<[EntityId; 3]>,
+    /// The sides of those as the drag found them (see [`Editor::kept_spans`]).
+    spans: Vec<([EntityId; 2], f64, f64)>,
+    /// And those that are lines with an end dragged.
+    line_spans: Vec<([EntityId; 2], f64, f64)>,
     /// Its relations as the solver reads them, its stored constraints, and the lines its
     /// lowered relations measure from: found once, not looked for among the whole
     /// drawing's at each of its solves (see [`DragFrame::relations`]).
@@ -412,6 +426,11 @@ struct DragFrame<'a> {
     smooth: &'a [(EntityId, EntityId, EntityId)],
     /// The driving angles about a point in the scope: the corner and its two side points.
     hinges: &'a [[EntityId; 3]],
+    spans: &'a [([EntityId; 2], f64, f64)],
+    line_spans: &'a [([EntityId; 2], f64, f64)],
+    /// Whether a side with its point dragged is kept as long too, the corner coming along: tried
+    /// where the frame would shut one otherwise (see [`Editor::shuts_a_side`]).
+    hold_sides: bool,
     /// The relations of the scope as the solver reads them (lowered), the stored constraints
     /// on it (for its orientation), and the lines its lowered relations measure from: those
     /// of the drawing that relate something in the scope, so that a drag of many small parts
@@ -667,7 +686,7 @@ impl Editor {
         // (The tries at keeping a length share one budget across the parts.)
         let mut length_left = (LENGTH_TRY_SOLVES, unfinished_work());
         for part in parts.iter().filter(|p| !p.moves_whole && !known) {
-            let mut frame = DragFrame {
+            let new_frame = |hold_sides, length_left: (u32, usize)| DragFrame {
                 start_circles: &part.start.circles,
                 ids: &part.ids,
                 dragged: &part.dragged,
@@ -678,6 +697,9 @@ impl Editor {
                 lowering: lowering.clone(),
                 smooth: &part.smooth,
                 hinges: &part.hinges,
+                spans: &part.spans,
+                line_spans: &part.line_spans,
+                hold_sides,
                 relations: &part.relations,
                 constraints: &part.constraints,
                 lowered_lines: &part.lowered_lines,
@@ -698,8 +720,28 @@ impl Editor {
                 first_bar: 0.0,
                 kept_wandered: 0,
             };
+            let mut frame = new_frame(false, length_left);
             ok = self.drag_from_start(&mut frame, to, part)
                 && !self.breaks_held_shape(part, to, frame.bar);
+            // A side of an angle about a point all but shut, or a frame that can't go: tried once
+            // more with the sides dragged kept as long as they were, and the better kept.
+            if !part.hinges.is_empty() && (!ok || self.shuts_a_side(part, SIDE_SHUTTING)) {
+                let went = ok && !self.shuts_a_side(part, SIDE_SHUT);
+                let first = self.geometry_of(&part.scope);
+                self.restore_geometry(&part.start);
+                let mut held = new_frame(true, length_left);
+                let goes = self.drag_from_start(&mut held, to, part)
+                    && !self.breaks_held_shape(part, to, held.bar)
+                    && !self.shuts_a_side(part, SIDE_SHUT);
+                if goes {
+                    frame = held;
+                } else {
+                    self.restore_geometry(&first);
+                }
+                self.index
+                    .update_moved(&self.doc, part.scope.iter().copied());
+                ok = goes || went;
+            }
             // (Right after a refused frame, at any pace but for a nearly shut line, judged by
             // one frame's move from the refused offset where this rule made the stop, else by
             // the pointer's move since the last frame that went: see `turns_held_shape`.)
@@ -1024,6 +1066,8 @@ impl Editor {
                 moves_whole: false,
                 smooth: Vec::new(),
                 hinges: Vec::new(),
+                spans: Vec::new(),
+                line_spans: Vec::new(),
                 relations: Rc::new(Vec::new()),
                 constraints: Vec::new(),
                 lowered_lines: Vec::new(),
@@ -1122,6 +1166,15 @@ impl Editor {
             if let Some(k) = at(&hinge[0]) {
                 out[k].hinges.push(hinge);
             }
+        }
+        for part in out.iter_mut().filter(|p| !p.hinges.is_empty()) {
+            part.spans = self.kept_spans(&part.hinges, 1.0, false);
+            // (A line keeps its length as a line, but where an end of it is dragged.)
+            let lines = self.kept_spans(&part.hinges, 1.0, true).into_iter();
+            let dragged = |p: EntityId| part.dragged_set.contains(&Param::X(p));
+            part.line_spans = lines
+                .filter(|([a, b], ..)| dragged(*a) || dragged(*b))
+                .collect();
         }
         for part in &mut out {
             part.moves_whole = !part.needs_solve
@@ -2576,7 +2629,6 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        let spans = self.kept_spans(frame.hinges, 1.0);
         self.doc
             .translate_within(ids.iter().copied(), delta, frame.scope);
         // Translating keeps the arcs it touches circular by putting their ends back on their
@@ -2638,7 +2690,12 @@ impl Editor {
                 } else {
                     before.lengths.clone()
                 },
-                spans,
+                spans: if frame.hold_sides {
+                    [frame.spans, frame.line_spans].concat()
+                } else {
+                    frame.spans.to_vec()
+                },
+                hold_spans: frame.hold_sides,
                 lowering: frame.lowering.clone(),
                 relations: Some(frame.relations.clone()),
                 touching: Some(frame.touching.clone()),
@@ -2734,6 +2791,34 @@ impl Editor {
         went
     }
 
+    /// Whether `part`'s drag has brought the corner of an angle about a point to one of its side
+    /// points: to `share` of how far it was as the drag began. (The point brought to the corner,
+    /// which stays, is where it is asked to be: that only shuts the side where they meet.)
+    fn shuts_a_side(&self, part: &DragPart, share: f64) -> bool {
+        let was = |p: EntityId| {
+            let points = &part.start.points;
+            let k = points.binary_search_by_key(&p, |&(q, _)| q).ok()?;
+            Some(points[k].1)
+        };
+        part.hinges.iter().any(|&[at, a, b]| {
+            let (Some(c0), Ok(c)) = (was(at), self.doc.point(at)) else {
+                return false;
+            };
+            [a, b].into_iter().any(|p| {
+                let (Some(p0), Ok(p)) = (was(p), self.doc.point(p)) else {
+                    return false;
+                };
+                let (long, now) = (c0.distance(p0), c.distance(p));
+                let share = if c.distance(c0) > now {
+                    share
+                } else {
+                    SIDE_MET
+                };
+                now < share * long
+            })
+        })
+    }
+
     /// The smooth anchors among `scope` (each with its two handles), for
     /// [`keep_smooth_anchors`](Self::keep_smooth_anchors): found once a drag frame.
     fn smooth_anchors(&self, scope: &HashSet<EntityId>) -> Vec<(EntityId, EntityId, EntityId)> {
@@ -2761,14 +2846,22 @@ impl Editor {
             return swung;
         }
         let moved = self.doc.defining_points(ids.iter().copied());
-        // Nothing but angles at the corner `at`, how far it is from there and one line is on `p`.
+        // Nothing but angles at the corner `at` and how far it is from there is on `p`, and lines:
+        // to the corner, to what is dragged, and one more.
         let free = |ed: &Self, at: EntityId, p: EntityId| {
-            let line = |u| {
-                let kind = ed.doc.get(u).map(|e| e.kind);
-                matches!(kind, Some(EntityKind::Line { .. }))
-            };
-            ed.doc.users_of(p).count() < 2
-                && ed.doc.users_of(p).all(line)
+            let mut more = 0;
+            let lines = ed
+                .doc
+                .users_of(p)
+                .all(|u| match ed.doc.get(u).map(|e| e.kind) {
+                    Some(EntityKind::Line { a, b }) => {
+                        let far = if a == p { b } else { a };
+                        more += usize::from(far != at && !moved.contains(&far));
+                        more < 2
+                    }
+                    _ => false,
+                });
+            lines
                 && ed
                     .doc
                     .constraints_on(p)

@@ -77,7 +77,7 @@ impl Editor {
         let start = self.points_and_circles();
         self.turned_angles.clear();
         self.apply_parameters()?;
-        let result = self.solve_parameters(degenerate_before);
+        let result = self.solve_parameters(degenerate_before, &start);
         // An angle about a point turned by its second side can turn by its first, where that
         // couldn't be.
         let angles = std::mem::take(&mut self.turned_angles);
@@ -88,15 +88,19 @@ impl Editor {
         for id in angles {
             self.turn_side(id, true, true);
         }
-        self.solve_parameters(degenerate_before)
+        self.solve_parameters(degenerate_before, &start)
     }
 
     /// Solve with the parameters applied, and say what is wrong with where that left the drawing.
-    fn solve_parameters(&mut self, degenerate_before: &[EntityId]) -> Result<(), EditError> {
+    fn solve_parameters(
+        &mut self,
+        degenerate_before: &[EntityId],
+        start: &Geometry,
+    ) -> Result<(), EditError> {
         let report = self.solve_commit();
         if self.new_conflicts(&report) {
             Err(EditError::Conflict)
-        } else if self.new_degeneracy(degenerate_before) {
+        } else if self.new_degeneracy(degenerate_before) || self.shut_a_side(start) {
             Err(EditError::Degenerate)
         } else {
             Ok(())
@@ -218,6 +222,7 @@ impl Editor {
         }
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
         let previous = var.expr.clone();
+        let shown = self.points_and_circles();
         let literal = scrub_text(self.doc.units(), var.kind, value);
         let solved = self.scrub_afresh(None);
         let _ = self.doc.set_variable_expr(id, &literal);
@@ -225,6 +230,8 @@ impl Editor {
         if !ok {
             self.scrub_afresh(solved);
             let _ = self.doc.set_variable_expr(id, &previous);
+            // (From where it was: the try may have left points anywhere.)
+            self.restore_geometry(&shown);
             let _ = self.apply_parameters();
             self.solve_commit();
         }

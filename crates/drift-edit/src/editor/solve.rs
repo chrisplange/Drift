@@ -255,7 +255,7 @@ impl Editor {
                 _ => {}
             }
         }
-        kept.spans = self.kept_spans(&self.point_angles(None), LENGTH_YIELD);
+        kept.spans = self.kept_spans(&self.point_angles(None), LENGTH_YIELD, false);
         kept
     }
 
@@ -275,13 +275,25 @@ impl Editor {
             .collect()
     }
 
+    /// Whether a distance between points `p` and `q` drives.
+    pub(super) fn sized_apart(&self, p: EntityId, q: EntityId) -> bool {
+        self.doc.constraints_on(p).any(|c| {
+            let sizes = match self.doc.constraint(c) {
+                Some(Constraint::Distance { a, b, .. }) => (*a, *b) == (p, q) || (*b, *a) == (p, q),
+                _ => false,
+            };
+            sizes && !self.doc.is_driven(c)
+        })
+    }
+
     /// The sides of `angles` as far as they reach now, each to be kept so at `rank`: a side point
     /// is swung about the corner, not slid in or out. A side that is a line is kept as the line
-    /// it is, and one a distance sizes is the distance's.
+    /// it is (those alone with `along_lines`), and one a distance sizes is the distance's.
     pub(super) fn kept_spans(
         &self,
         angles: &[[EntityId; 3]],
         rank: f64,
+        along_lines: bool,
     ) -> Vec<([EntityId; 2], f64, f64)> {
         let mut out: Vec<([EntityId; 2], f64, f64)> = Vec::new();
         for &[at, a, b] in angles {
@@ -291,16 +303,17 @@ impl Editor {
                     let kind = self.doc.get(u).map(|e| e.kind);
                     matches!(kind, Some(EntityKind::Line { a, b }) if same(a, b))
                 });
-                let sized = self.doc.constraints_on(p).any(|c| {
-                    let c = self.doc.constraint(c);
-                    matches!(c, Some(Constraint::Distance { a, b, .. }) if same(*a, *b))
-                });
+                let sized = self.sized_apart(at, p);
                 // (An arc's radius from its centre to an end is kept, or let go, as the arc's.)
                 let radius = self.doc.users_of(p).any(|u| {
                     let kind = self.doc.get(u).map(|e| e.kind);
                     matches!(kind, Some(EntityKind::Arc { center, .. }) if center == at)
                 });
-                if line || sized || radius || out.iter().any(|([x, y], ..)| same(*x, *y)) {
+                if line != along_lines
+                    || sized
+                    || radius
+                    || out.iter().any(|([x, y], ..)| same(*x, *y))
+                {
                     continue;
                 }
                 if let (Ok(c), Ok(q)) = (self.doc.point(at), self.doc.point(p)) {

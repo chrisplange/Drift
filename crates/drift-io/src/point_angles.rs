@@ -204,19 +204,60 @@ fn text<'a>(r: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str>
     r.get(key)?.as_str()
 }
 
-/// How often each of `of` is named anywhere in `v`.
+/// What is written in a file in someone's own words, or worked out: `e4` there is no entity.
+const WORDS: [&str; 34] = [
+    "name",
+    "text",
+    "title",
+    "number",
+    "notes",
+    "note",
+    "description",
+    "words",
+    "label",
+    "mark",
+    "prefix",
+    "suffix",
+    "above",
+    "below",
+    "expr",
+    "width_expr",
+    "offset_expr",
+    "values",
+    "value",
+    "fields",
+    "custom",
+    "company",
+    "client",
+    "address",
+    "author",
+    "checked",
+    "status",
+    "date",
+    "material",
+    "key",
+    "type_name",
+    "family",
+    "title_text",
+    "file_names",
+];
+
+/// How often each of `of` is named anywhere in `v`, but in [`WORDS`].
 fn count(v: &Value, of: &mut BTreeMap<String, usize>) {
-    let mut found = |s: &str| {
-        if let Some(n) = of.get_mut(s) {
-            *n += 1;
-        }
-    };
     match v {
-        Value::String(s) => found(s),
+        Value::String(s) => {
+            if let Some(n) = of.get_mut(s) {
+                *n += 1;
+            }
+        }
         Value::Array(all) => all.iter().for_each(|v| count(v, of)),
         Value::Object(all) => {
-            all.keys().for_each(|k| found(k));
-            all.values().for_each(|v| count(v, of));
+            for (key, v) in all.iter().filter(|(k, _)| !WORDS.contains(&k.as_str())) {
+                count(v, of);
+                if let Some(n) = of.get_mut(key) {
+                    *n += 1;
+                }
+            }
         }
         _ => {}
     }

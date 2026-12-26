@@ -4451,3 +4451,24 @@ fn what_an_older_build_left_of_a_point_angle_is_not_carried() {
         "{held}"
     );
 }
+
+/// What someone calls `e4` is no use made of the arm with that id.
+#[test]
+fn a_name_like_an_arms_id_keeps_no_arm() {
+    let (mut doc, ..) = about_a_point(60.0);
+    for name in ["e4", "e5"] {
+        doc.add_layer(drift_core::Layer::new(name));
+        doc.add_variable(drift_core::Variable {
+            name: name.into(),
+            expr: "10".into(),
+            kind: drift_core::Kind::Length,
+        })
+        .unwrap();
+    }
+    let saved = save(&doc, &Metadata::default());
+    let arms = json(&saved);
+    let arms = of_type(&arms, "entities", "line");
+    assert_eq!([&arms[0]["id"], &arms[1]["id"]], ["e4", "e5"]);
+    let (back, _) = load(&saved).unwrap();
+    assert!(back == doc, "{} entities", back.iter().count());
+}

@@ -160,8 +160,10 @@ pub struct SolveOptions {
     /// Pairs of points and how far apart they should stay where they can, as the ends of lines
     /// among [`lengths`](Self::lengths) do, each with its weight (see
     /// [`length_ranks`](Self::length_ranks)): the sides of an angle about a point, which no line
-    /// need join. Ignored where one of the two is dragged.
+    /// need join. Ignored where one of the two is dragged, unless [`hold_spans`](Self::hold_spans).
     pub spans: Vec<([EntityId; 2], f64, f64)>,
+    /// Keep a span with one end dragged too: the other then comes along.
+    pub hold_spans: bool,
     /// Keep shapes as a relation's solve did before the audit's PR 6: a direction's offset as
     /// `l·sin θ` (met by a line turned end for end, and smaller for a shorter line), and an
     /// edit's preference steps not bounded together. Only for an edit that keeping shapes
@@ -903,7 +905,8 @@ pub fn solve(doc: &mut Document, options: &SolveOptions) -> SolveReport {
         }
     }
     for &([a, b], length, rank) in &options.spans {
-        if dragged_group(a) || dragged_group(b) {
+        let (a_goes, b_goes) = (dragged_group(a), dragged_group(b));
+        if a_goes && b_goes || !options.hold_spans && (a_goes || b_goes) {
             continue;
         }
         let ends = [Param::X(a), Param::Y(a), Param::X(b), Param::Y(b)]

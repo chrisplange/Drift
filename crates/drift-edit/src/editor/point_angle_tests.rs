@@ -503,3 +503,175 @@ fn a_typed_point_angle_is_from_0_to_360() {
     ed.set_dimension_text(id, "360").unwrap();
     reads(&ed, id, 0.0);
 }
+
+/// Where the other side can't go round (held, or with more on it), the corner gives way to a side
+/// that is dragged: neither side is shut by it, and the drag goes on.
+#[test]
+fn a_drag_never_shuts_a_side() {
+    // (The reviewer's of #932: the first landed with the corner on the side point, the others
+    // stopped short.)
+    let go = |ed: &mut Editor, [c, a, b]: [EntityId; 3], to: DVec2, frames: u32| {
+        let from = at(ed, a);
+        let was = [a, b].map(|p| at(ed, p).distance(at(ed, c)));
+        ed.doc.begin();
+        for k in 1..=frames {
+            let to = from.lerp(to, f64::from(k) / f64::from(frames));
+            let by = to - at(ed, a);
+            assert!(
+                ed.drag(&[a], by, &Param::point(a)),
+                "refused at {k} of {frames}"
+            );
+            for (p, was) in [a, b].into_iter().zip(was) {
+                let now = at(ed, p).distance(at(ed, c));
+                assert!(now > 0.005 * was, "{now} of {was} at {k} of {frames}");
+            }
+        }
+        assert!(ed.commit("Drag"));
+        assert!(at(ed, a).distance(to) < 1e-6);
+    };
+    for (degrees, to, frames) in [
+        (36.0, v(76.68134755240632, 101.49180729589773), 1),
+        (263.0, v(88.380, 39.737), 25),
+        (140.0, v(48.564, 84.011), 30),
+    ] {
+        let (mut ed, points, id) = hinge(degrees, false);
+        fix(&mut ed, points[2]);
+        go(&mut ed, points, to, frames);
+        reads(&ed, id, degrees);
+    }
+    let (mut ed, points, id) = hinge(60.0, true);
+    ed.doc.begin();
+    ed.doc.add_line(points[1], points[2]).unwrap();
+    ed.commit("Third side");
+    go(&mut ed, points, v(60.9, 84.47), 30);
+    reads(&ed, id, 60.0);
+}
+
+/// With the other side held, pulling a side straight out only makes it longer.
+#[test]
+fn a_side_pulled_straight_out_leaves_the_corner() {
+    let (mut ed, [c, a, b], id) = hinge(140.0, false);
+    fix(&mut ed, b);
+    let was = at(&ed, c);
+    ed.doc.begin();
+    for k in 1..=10 {
+        drag_to(&mut ed, a, v(140.0 + 2.0 * f64::from(k), 50.0));
+    }
+    assert!(ed.commit("Drag"));
+    reads(&ed, id, 140.0);
+    assert!(at(&ed, c).distance(was) < 1e-6 && at(&ed, a).distance(v(160.0, 50.0)) < 1e-6);
+}
+
+/// A formula can't shut a side either (the review of #932: 30 mm to nothing at 170°, and typed,
+/// 40 mm to 0.2 at 150°).
+#[test]
+fn an_edit_never_shuts_a_side() {
+    for typed in [false, true] {
+        for to in ["150", "170", "200"] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let at_ = [v(0.0, 0.0), v(40.0, 0.0), v(0.0, 30.0), v(20.0, 60.0)];
+            let [c, a, b, n] = at_.map(|p| ed.doc.add_point(p));
+            for (p, q) in [(c, a), (c, b), (b, a), (b, n)] {
+                ed.doc.add_line(p, q).unwrap();
+            }
+            let fix = Constraint::Fix {
+                point: c,
+                at: at_[0],
+            };
+            ed.doc.add_constraint(fix).unwrap();
+            let angle = |ed: &mut Editor, at, a, b| {
+                let c = Constraint::PointAngle {
+                    at,
+                    a,
+                    b,
+                    degrees: 0.0,
+                };
+                let degrees = drift_solver::measure(&ed.doc, &c).unwrap();
+                ed.doc.add_constraint(c.with_value(degrees)).unwrap()
+            };
+            let id = angle(&mut ed, c, a, b);
+            angle(&mut ed, b, a, n);
+            ed.commit("Figure");
+            let was = [c, a, b, n].map(|p| at(&ed, p));
+            let went = if typed {
+                ed.set_dimension_text(id, to)
+            } else {
+                let swing = swung(&mut ed, id, "90");
+                ed.set_variable(swing, to)
+            };
+            let now = [c, a, b, n].map(|p| at(&ed, p));
+            if went.is_ok() {
+                reads(&ed, id, to.parse().unwrap());
+                assert!(
+                    now[1].length() > 0.4 && now[2].length() > 0.3,
+                    "{to}: {now:?}"
+                );
+            } else {
+                assert_eq!(now, was, "{to}: refused, but moved");
+            }
+        }
+    }
+}
+
+/// A slider's step the sketch can't take leaves what was shown.
+#[test]
+fn a_refused_slider_step_moves_nothing() {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let b = v(10.0, 20.0) + DVec2::from_angle(83f64.to_radians()) * 30.0;
+    let places = [
+        v(10.0, 20.0),
+        v(50.0, 20.0),
+        b,
+        v(-33.0, -15.0),
+        v(47.0, 5.0),
+    ];
+    let [c, a, b, n, q] = places.map(|p| ed.doc.add_point(p));
+    for (p, to) in [(c, a), (c, b), (a, n), (n, q)] {
+        ed.doc.add_line(p, to).unwrap();
+    }
+    let mut ids = Vec::new();
+    for (at, a, b) in [(c, a, b), (a, b, n), (n, c, q)] {
+        let angle = Constraint::PointAngle {
+            at,
+            a,
+            b,
+            degrees: 0.0,
+        };
+        let degrees = drift_solver::measure(&ed.doc, &angle).unwrap();
+        ids.push(ed.doc.add_constraint(angle.with_value(degrees)).unwrap());
+    }
+    ed.commit("Figure");
+    let swing = swung(&mut ed, ids[0], "83");
+    let all = |ed: &Editor| [c, a, b, n, q].map(|p| at(ed, p));
+    let mut shown = all(&ed);
+    let mut refused = 0;
+    for k in 0..60 {
+        let to = f64::from(k * 97 % 360);
+        if ed.scrub_variable(swing, to) {
+            reads(&ed, ids[0], to);
+            shown = all(&ed);
+        } else {
+            refused += 1;
+            for (now, was) in all(&ed).into_iter().zip(shown) {
+                assert!(now.distance(was) < 1e-6, "{to}: {now} from {was}");
+            }
+        }
+    }
+    assert!(refused > 0, "none to see");
+    ed.end_scrub();
+}
+
+/// A file whose formula says other than its angle has (2.0.7's, half a turn off) is said to turn.
+#[test]
+fn an_angle_turned_on_opening_is_said() {
+    let (mut ed, _, id) = hinge(225.0, false);
+    ed.doc.set_expression(id, Some("45".into()));
+    let opened = Editor::new(ed.doc.clone());
+    reads(&opened, id, 45.0);
+    let said = opened.out.info.unwrap();
+    assert!(said.contains("turned to what the formula says"), "{said}");
+    let (ed, ..) = hinge(225.0, false);
+    assert_eq!(Editor::new(ed.doc.clone()).out.info, None);
+}

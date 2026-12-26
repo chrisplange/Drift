@@ -470,9 +470,10 @@ impl Editor {
         Ok(())
     }
 
-    /// Whether a side of an angle about a point is now under a thousandth of what it was in
-    /// `start`: with next to no length it can point any way.
-    fn shut_a_side(&self, start: &Geometry) -> bool {
+    /// Whether a side of an angle about a point is now under a hundredth of what it was in
+    /// `start`: with next to no length it can point any way. Not one a distance sizes: that long
+    /// is what it was asked to be.
+    pub(super) fn shut_a_side(&self, start: &Geometry) -> bool {
         let angles = self.point_angles(None);
         if angles.is_empty() {
             return false;
@@ -483,10 +484,11 @@ impl Editor {
                 let (Some(c0), Some(p0)) = (was.get(&at), was.get(p)) else {
                     return false;
                 };
-                let (Ok(c), Ok(p)) = (self.doc.point(at), self.doc.point(*p)) else {
+                let (Ok(c), Ok(place)) = (self.doc.point(at), self.doc.point(*p)) else {
                     return false;
                 };
-                c.distance(p) < 1e-3 * c0.distance(*p0)
+                let short = c.distance(place) < 1e-2 * c0.distance(*p0);
+                short && !self.sized_apart(at, *p)
             })
         })
     }

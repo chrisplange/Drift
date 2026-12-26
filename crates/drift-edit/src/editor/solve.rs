@@ -255,7 +255,7 @@ impl Editor {
                 _ => {}
             }
         }
-        kept.spans = self.kept_spans(&self.point_angles(None), LENGTH_YIELD, false);
+        kept.spans = self.kept_spans(&self.point_angles(None), LENGTH_YIELD);
         kept
     }
 
@@ -288,12 +288,11 @@ impl Editor {
 
     /// The sides of `angles` as far as they reach now, each to be kept so at `rank`: a side point
     /// is swung about the corner, not slid in or out. A side that is a line is kept as the line
-    /// it is (those alone with `along_lines`), and one a distance sizes is the distance's.
+    /// it is, and one a distance sizes is the distance's.
     pub(super) fn kept_spans(
         &self,
         angles: &[[EntityId; 3]],
         rank: f64,
-        along_lines: bool,
     ) -> Vec<([EntityId; 2], f64, f64)> {
         let mut out: Vec<([EntityId; 2], f64, f64)> = Vec::new();
         for &[at, a, b] in angles {
@@ -309,11 +308,7 @@ impl Editor {
                     let kind = self.doc.get(u).map(|e| e.kind);
                     matches!(kind, Some(EntityKind::Arc { center, .. }) if center == at)
                 });
-                if line != along_lines
-                    || sized
-                    || radius
-                    || out.iter().any(|([x, y], ..)| same(*x, *y))
-                {
+                if line || sized || radius || out.iter().any(|([x, y], ..)| same(*x, *y)) {
                     continue;
                 }
                 if let (Ok(c), Ok(q)) = (self.doc.point(at), self.doc.point(p)) {
@@ -714,7 +709,7 @@ impl Editor {
 
     /// Where every point is and every circle's radius, to put back
     /// ([`restore_geometry`](Self::restore_geometry)).
-    pub(super) fn points_and_circles(&self) -> Geometry {
+    pub(crate) fn points_and_circles(&self) -> Geometry {
         let mut out = Geometry::default();
         for (id, e) in self.doc.iter() {
             match e.kind {

@@ -1,6 +1,6 @@
 # The `.drift` file format: versions and stability
 
-*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10; Beta 2.0 ships format 50; Beta 2.0.1 ships format 50; Beta 2.0.2 ships format 50; Beta 2.0.3 ships format 50; Beta 2.0.4 ships format 50; Beta 2.0.5 ships format 50; format 51 (reader 50) since 2026-12-21; Beta 2.0.6 ships format 51; format 52, reader 52 since 2026-12-23; format 53, reader 53 since 2026-12-23; format 54, reader 54 since 2026-12-23; Beta 2.0.7 ships format 54.*
+*2026-10-24, against `main` at 6a625ec (format 42, reader 42); format 43, reader 43 since 2026-10-27; format 44, reader 44 since 2026-10-29; Beta 1.6 ships format 44; format 45, reader 45 since 2026-11-15; Beta 1.7 ships format 45; format 46, reader 46 since 2026-11-22; Beta 1.8 ships format 46; format 47 (reader 46) since 2026-11-28; format 48, reader 48 since 2026-12-03; format 49, reader 49 since 2026-12-03; Beta 1.9 ships format 49; format 50, reader 50 since 2026-12-10; Beta 2.0 ships format 50; Beta 2.0.1 ships format 50; Beta 2.0.2 ships format 50; Beta 2.0.3 ships format 50; Beta 2.0.4 ships format 50; Beta 2.0.5 ships format 50; format 51 (reader 50) since 2026-12-21; Beta 2.0.6 ships format 51; format 52, reader 52 since 2026-12-23; format 53, reader 53 since 2026-12-23; format 54, reader 54 since 2026-12-23; Beta 2.0.7 ships format 54; Beta 2.0.8 ships format 54.*
 
 A `.drift` file is UTF-8 JSON with one entity, constraint or record per line, so drawings
 diff and merge cleanly. The reader and writer are in `crates/drift-io/src/lib.rs`; the
@@ -91,19 +91,19 @@ drawing rules, an option of values and a whole-sketch option, a linked view with
 
 | Fixture | Written by | Shipped in |
 |---|---|---|
-| `v54.10.drift` | `drift-io` with two keynotes (`keynotes`), a sheet note that writes one and a list of them all (#805) | — |
-| `v54.11.drift` | `drift-io` with a legend of line types, in an order of its own and with a row left out, and the words legends say of a hatch, a fill, a line type and a layer (#805) | — |
-| `v54.12.drift` | `drift-io` with a detail turned on its side on the sheet (#805) | — |
-| `v54.13.drift` | `drift-io` with a title block master the first sheet follows, and its guides (#805) | — |
-| `v54.9.drift` | `drift-io` with a model note, a sheet note and a named note style that set a font, an underline, a spacing, a list, an angle and parts of their text (#805) | — |
-| `v54.8.drift` | `drift-io` with the drawing's dimensions and a named style drawn their own way, and text over a dimension's line (#805) | — |
-| `v54.7.drift` | `drift-io` with two rooms (`rooms`), a tag on one and an area schedule (#805) | — |
-| `v54.6.drift` | `drift-io` with a view that hides a text and a mark and has a line look its own way (`hidden_things` and `thing_looks` on a view, #805) | — |
-| `v54.5.drift` | `drift-io` with `arrays` (#874) | — |
-| `v54.4.drift` | `drift-io` with a section left out below a scale and labelled, an elevation way that names a placement, a detail's bubble, and a sheet note that reads a view (#805) | — |
-| `v54.3.drift` | `drift-io` with a view template that a view follows (`view_templates`, and `template` on a view, #805) | — |
-| `v54.2.drift` | `drift-io` with fields of the drawing's own, and a sheet in a group with a value of one (`sheet_fields`, and `set` on a sheet, #805) | — |
-| `v54.1.drift` | `drift-io` with a tag on a door (`host` and `host_at` on a sheet note's leader, #805) | — |
+| `v54.10.drift` | `drift-io` with two keynotes (`keynotes`), a sheet note that writes one and a list of them all (#805) | Beta 2.0.8 |
+| `v54.11.drift` | `drift-io` with a legend of line types, in an order of its own and with a row left out, and the words legends say of a hatch, a fill, a line type and a layer (#805) | Beta 2.0.8 |
+| `v54.12.drift` | `drift-io` with a detail turned on its side on the sheet (#805) | Beta 2.0.8 |
+| `v54.13.drift` | `drift-io` with a title block master the first sheet follows, and its guides (#805) | Beta 2.0.8 |
+| `v54.9.drift` | `drift-io` with a model note, a sheet note and a named note style that set a font, an underline, a spacing, a list, an angle and parts of their text (#805) | Beta 2.0.8 |
+| `v54.8.drift` | `drift-io` with the drawing's dimensions and a named style drawn their own way, and text over a dimension's line (#805) | Beta 2.0.8 |
+| `v54.7.drift` | `drift-io` with two rooms (`rooms`), a tag on one and an area schedule (#805) | Beta 2.0.8 |
+| `v54.6.drift` | `drift-io` with a view that hides a text and a mark and has a line look its own way (`hidden_things` and `thing_looks` on a view, #805) | Beta 2.0.8 |
+| `v54.5.drift` | `drift-io` with `arrays` (#874) | Beta 2.0.8 |
+| `v54.4.drift` | `drift-io` with a section left out below a scale and labelled, an elevation way that names a placement, a detail's bubble, and a sheet note that reads a view (#805) | Beta 2.0.8 |
+| `v54.3.drift` | `drift-io` with a view template that a view follows (`view_templates`, and `template` on a view, #805) | Beta 2.0.8 |
+| `v54.2.drift` | `drift-io` with fields of the drawing's own, and a sheet in a group with a value of one (`sheet_fields`, and `set` on a sheet, #805) | Beta 2.0.8 |
+| `v54.1.drift` | `drift-io` with a tag on a door (`host` and `host_at` on a sheet note's leader, #805) | Beta 2.0.8 |
 | `v54.drift` | `drift-io` with a linked view, its links and their guides, a view's title set up, and named styles, one of them in metres, with a dimension that follows one to places and a step of its own, a view with a layer look and without text, a placement with its own crop and scale, a view locked and grouped with a note, openings with marks, a view that shows them and a schedule of the doors one by one, a placement in halftone grayscale and see-through, a sheet left out of exports and a pattern for files' names (#805) | Beta 2.0.7 |
 | `v53.drift` | `drift-io` with more arrowheads and note frames, a head for each end of a dimension, a leader's `size` and `attach`, filled areas of a sheet's paper, symbols, a table and revision clouds on it, the order they are drawn in, a sheet left out of sheet indexes, the drawing's revisions with the sheet row that is one of them, and in the model a grid line, a level, coordinates, a slope, a jogged section and an elevation that looks three ways (#805) | — |
 | `v52.drift` | `drift-io` with yes/no values that show or hide part of a block (#820) and lines drawn on a sheet's paper (#805) | — |

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use glam::DVec2;
 
+use crate::QuarterTurn;
 use crate::sheet_annotations::{PortId, SheetAnnotation, SheetAnnotationId};
 use crate::title_template::TitleBlockTemplate;
 use crate::{Bounds, LayerId, LayerLook, Rgb};
@@ -761,6 +762,8 @@ pub struct Viewport {
     /// Its own paper isn't drawn, so what is under it on the sheet shows. (Never of a round
     /// detail, whose paper is what hides its corners.)
     pub clear: bool,
+    /// How far it is turned on the paper, about its middle.
+    pub turn: QuarterTurn,
 }
 
 /// A placement's own crop and scale, and the switches that go by its scale. The rest of what
@@ -847,7 +850,13 @@ impl Viewport {
             colours: None,
             halftone: false,
             clear: false,
+            turn: QuarterTurn::None,
         }
+    }
+
+    /// How big its frame is on the paper (mm), showing `view`.
+    pub fn paper_size(&self, view: &View) -> DVec2 {
+        self.turn.sides(self.framed(view).paper_size())
     }
 
     /// `view`, which it shows, as it shows it: in its own crop and scale if it has them.
@@ -953,6 +962,8 @@ pub struct PlacedView {
     pub colours: Option<SheetColours>,
     pub halftone: bool,
     pub clear: bool,
+    /// How far it is turned on the paper ([`Viewport::turn`]). Its frame is as it lies there.
+    pub turn: QuarterTurn,
 }
 
 impl PlacedView {
@@ -965,7 +976,7 @@ impl PlacedView {
             center: view.center,
             frame: ViewFrame {
                 at: port.at,
-                size: view.paper_size(),
+                size: port.turn.sides(view.paper_size()),
             },
             dimensions: view.dimensions,
             notes: view.notes,
@@ -988,12 +999,13 @@ impl PlacedView {
             colours: port.colours,
             halftone: port.halftone,
             clear: port.clear,
+            turn: port.turn,
         }
     }
 
     /// Its crop in world mm.
     pub fn crop(&self) -> Bounds {
-        let half = self.frame.size * self.scale * 0.5;
+        let half = self.turn.sides(self.frame.size) * self.scale * 0.5;
         Bounds {
             min: self.center - half,
             max: self.center + half,
@@ -1009,19 +1021,29 @@ impl PlacedView {
 
     /// Where a model point is on the paper (mm), through this view.
     pub fn to_paper(&self, world: DVec2) -> DVec2 {
-        self.frame.at + (world - self.center) / self.scale
+        self.frame.at + self.turn.apply(world - self.center) / self.scale
+    }
+
+    /// The way `v` in the model runs on the paper, as long as it was.
+    pub fn paper_way(&self, v: DVec2) -> DVec2 {
+        self.turn.apply(v)
+    }
+
+    /// The way `v` on the paper runs in the model, as long as it was.
+    pub fn model_way(&self, v: DVec2) -> DVec2 {
+        self.turn.undo(v)
     }
 
     /// The model point at a paper point (mm), through this view (inside its frame or not).
     pub fn to_world(&self, paper: DVec2) -> DVec2 {
-        self.center + (paper - self.frame.at) * self.scale
+        self.center + self.turn.undo(paper - self.frame.at) * self.scale
     }
 
     /// `view` and `port` changed to match this. With a crop and scale of its own, the view's
     /// stay as they are; and so they do as it lets go of its own, to go by them again.
     pub fn apply(&self, view: &mut View, port: &mut Viewport) {
         view.name.clone_from(&self.name);
-        let size = self.frame.size * self.scale;
+        let size = self.turn.sides(self.frame.size) * self.scale;
         let had = port.framing.take().is_some();
         if self.own {
             port.framing = Some(Framing {
@@ -1055,6 +1077,7 @@ impl PlacedView {
         port.colours = self.colours;
         port.halftone = self.halftone;
         port.clear = self.clear;
+        port.turn = self.turn;
     }
 
     /// What its title on the sheet says: its own text, or its name.
@@ -1109,6 +1132,8 @@ pub struct Sheet {
     /// is the template's [`fallback`](TitleBlockTemplate::fallback): see [`Self::template`].
     /// Shared, as many sheets carry the same one.
     pub template: Option<Arc<TitleBlockTemplate>>,
+    /// The title block master it follows, whose title block those two then are.
+    pub master: Option<crate::SheetMasterId>,
     pub fields: TitleFields,
     pub revisions: Vec<Revision>,
     /// The colours it prints and exports in (and shows in the sheet preview).
@@ -1143,6 +1168,7 @@ impl Sheet {
             viewports: Vec::new(),
             title_block: TitleBlock::Modern,
             template: None,
+            master: None,
             fields: TitleFields::default(),
             revisions: Vec::new(),
             colours: SheetColours::Colour,
@@ -1450,18 +1476,19 @@ impl Sheet {
             .filter(|t| t.fallback() == self.title_block)
     }
 
-    /// Draw it with `template`, or with its built-in title block again (`None`).
+    /// Draw it with `template`, or with its built-in title block again (`None`): one of its own, so
+    /// that it follows no master.
     pub fn set_template(&mut self, template: Option<Arc<TitleBlockTemplate>>) {
         if let Some(t) = &template {
             self.title_block = t.fallback();
         }
-        self.template = template;
+        (self.template, self.master) = (template, None);
     }
 
-    /// Draw it with the built-in `title_block`, letting any template go.
+    /// Draw it with the built-in `title_block`, letting any template and master go.
     pub fn set_title_block(&mut self, title_block: TitleBlock) {
         self.title_block = title_block;
-        self.template = None;
+        (self.template, self.master) = (None, None);
     }
 
     /// Its title block fields with the project's filled in where its own are empty.

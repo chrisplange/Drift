@@ -163,6 +163,7 @@ impl DriftApp {
     pub(crate) fn make_pointer(&self, map: &ScreenMap, pos: egui::Pos2, snap: bool) -> Pointer {
         let raw = map.to_world(pos);
         let mut pointer = Pointer::new(raw, PICK_RADIUS / self.drawing.view.camera.scale);
+        pointer.turn = self.drawing.view.camera.turn;
         pointer.relations = self.drawing.editor.prefs.auto_relations;
         pointer.units = self.drawing.editor.doc.units();
         pointer.alt = !snap;
@@ -3045,6 +3046,7 @@ impl DriftApp {
                 // Screen y is down: a handle on the same side along both axes is on the
                 // rising diagonal.
                 Some(Handle::Scale { x, y }) => {
+                    let (x, y) = self.drawing.view.camera.turn.back().side((x, y));
                     return Some(match (x, y) {
                         (0, _) => egui::CursorIcon::ResizeVertical,
                         (_, 0) => egui::CursorIcon::ResizeHorizontal,
@@ -3080,7 +3082,7 @@ impl DriftApp {
         let Some(drift_core::Shape::Arc { center, .. }) = ed.doc.shape(arc) else {
             return None;
         };
-        let v = f.corner - center;
+        let v = self.drawing.view.camera.turn.apply(f.corner - center);
         // Screen directions: y is down.
         let eighth = (v.y.atan2(v.x) / std::f64::consts::FRAC_PI_4).round() as i64;
         Some(match eighth.rem_euclid(4) {

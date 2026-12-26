@@ -399,6 +399,8 @@ struct Drawing {
     open_thing: Option<(drift_core::ViewId, drift_core::ViewThing)>,
     /// The view template open in Drawing settings.
     open_template: Option<drift_core::ViewTemplateId>,
+    /// The title block master open in Drawing settings.
+    open_master: Option<drift_core::SheetMasterId>,
     /// The style a value of is being typed or dragged there, as it was when that began.
     style_run: Option<drift_edit::named_styles::StyleRun>,
     /// Text being typed into dimension value fields.
@@ -659,6 +661,8 @@ struct CanvasView {
     /// Fit frame to drawing was chosen for this view of this sheet (its index): done at the
     /// start of the next frame, where there is a painter to lay the view out with.
     fit_frame: Option<(drift_core::SheetId, usize)>,
+    /// The views picked on this sheet are to be turned, at the start of the next frame too.
+    turn_views: Option<(drift_core::SheetId, drift_core::QuarterTurn)>,
     /// Annotations picked on the sheet with that one, or with its views.
     anno_set: Option<app::sheet_select::AnnoSet>,
     /// Copies held by the pointer on a sheet, and what was last copied on one (with the text
@@ -730,6 +734,8 @@ struct CanvasView {
     paired_double: bool,
     /// The model's note or dimension a right-click on the sheet landed on, and the viewport
     /// it is seen through: what the menu's Move and Bring onto sheet act on.
+    /// Where on the paper (mm) a sheet's menu was opened.
+    menu_paper: Option<DVec2>,
     sheet_model_hit: Option<(
         drift_edit::sheet_annotations::SheetPort,
         drift_core::AnnotationRef,
@@ -816,6 +822,7 @@ impl Default for CanvasView {
             sheet_anno_drag: None,
             sheet_dim_guide: None,
             fit_frame: None,
+            turn_views: None,
             anno_set: None,
             sheet_grab: None,
             sheet_clipboard: None,
@@ -845,6 +852,7 @@ impl Default for CanvasView {
             last_click: None,
             paired_double: false,
             sheet_model_hit: None,
+            menu_paper: None,
             sheet_thing_hit: None,
             shown_last: None,
             sheet_pick: Default::default(),
@@ -1007,6 +1015,8 @@ pub struct DriftApp {
     png_sketch_style: agent::sketch::SketchStyle,
     /// The Export DWG / DXF dialog is open, and the format it has chosen (for this session).
     cad_dialog: bool,
+    /// Its tick for the sheets as layouts.
+    cad_sheets: bool,
     /// What to say of the export being written, once it is.
     export_note: Option<String>,
     cad_format: output::CadFormat,
@@ -1015,6 +1025,8 @@ pub struct DriftApp {
     pdf_place_dialog: Option<app::sheets_ui::PlacePrompt>,
     /// Show views' crops and names on the canvas (View → View crops).
     show_view_crops: bool,
+    /// Whether sheets show the guide lines of their title block masters.
+    show_sheet_guides: bool,
     /// What sheets' paper looks like on screen.
     sheet_paper: sheet_paper::SheetPaper,
     /// Dimensions and annotations hidden on the canvas are drawn (faded) and can be picked.
@@ -1287,10 +1299,12 @@ impl DriftApp {
             png_by_hand: false,
             png_sketch_style: Default::default(),
             cad_dialog: false,
+            cad_sheets: true,
             export_note: None,
             cad_format: Default::default(),
             pdf_place_dialog: None,
             show_view_crops: true,
+            show_sheet_guides: true,
             sheet_paper: Default::default(),
             show_hidden_annotations: false,
             show_temp_dims: true,
@@ -1649,6 +1663,9 @@ impl eframe::App for DriftApp {
         }
         let before = self.ui_signature();
         self.end_stale_typing(&ctx);
+        if let Some((sheet, by)) = self.drawing.view.turn_views.take() {
+            self.turn_picked_views(ui.ctx(), sheet, by);
+        }
         if let Some((sheet, index)) = self.drawing.view.fit_frame.take() {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);

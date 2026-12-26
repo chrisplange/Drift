@@ -253,7 +253,7 @@ impl Editor {
             .views
             .iter()
             .filter_map(|CopiedPort(p)| {
-                let half = self.doc.framed(p)?.paper_size() * 0.5;
+                let half = p.paper_size(self.doc.view(p.view)?) * 0.5;
                 Some(Bounds {
                     min: p.at - half,
                     max: p.at + half,
@@ -364,10 +364,14 @@ impl Editor {
                 let to = s.viewports.get(i)?.id?;
                 // (Its label is kept from its view, so with a copied view it has moved.)
                 let by = if views.contains(&i) { DVec2::ZERO } else { by };
-                measure
-                    .entities()
-                    .all(|e| doc.contains(e))
-                    .then(|| moved_whole(&with_ports(a.clone(), &|_| to), by, Now::default()))
+                measure.entities().all(|e| doc.contains(e)).then(|| {
+                    let turn = s.viewports.get(i).map_or_else(Default::default, |p| p.turn);
+                    let now = Now {
+                        turn,
+                        ..Now::default()
+                    };
+                    moved_whole(&with_ports(a.clone(), &|_| to), by, now)
+                })
             }
             SheetAnnotation::Note { .. } => {
                 // (Moved first: a leader re-attached to the paper is where it goes already.)
@@ -400,8 +404,12 @@ impl Editor {
                         Some((i, p)) => {
                             // (With its view copied too it is on the same of the model.)
                             if !views.contains(&i) {
-                                let scale = doc.framed(p)?.scale;
-                                c.ring.iter_mut().for_each(|q| *q += by * scale);
+                                let by = p.turn.undo(by) * doc.framed(p)?.scale;
+                                c.ring.iter_mut().for_each(|q| *q += by);
+                                // (Its tag is off its corner on the paper, as that view lies.)
+                                let from = doc.sheet(copies.from).and_then(|s| s.port(port));
+                                let was = from.map_or(p.turn, |(_, q)| q.turn);
+                                c.tag = c.tag.map(|t| p.turn.apply(was.undo(t)));
                             }
                             c.port = Some(p.id?);
                         }

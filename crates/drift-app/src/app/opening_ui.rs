@@ -423,8 +423,7 @@ impl DriftApp {
         for o in picked {
             for (at, dir, flip) in self.drawing.editor.opening_flip_arrows(o) {
                 let c = map.to_screen(at);
-                // Screen y is down.
-                let d = egui::vec2(dir.x as f32, -dir.y as f32).normalized();
+                let d = map.way(dir).normalized();
                 let n = egui::vec2(-d.y, d.x);
                 let lit = hover == Some((o, flip));
                 let color = if lit {

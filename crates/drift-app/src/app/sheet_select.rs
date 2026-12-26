@@ -98,15 +98,16 @@ pub(crate) fn now_of(
     a: &SheetAnnotation,
     layout: Option<&SheetLayout>,
 ) -> Now {
+    let port = match a {
+        SheetAnnotation::Cloud(c) => c.port,
+        SheetAnnotation::Dimension { port, .. } => Some(*port),
+        _ => None,
+    };
+    let view = port.and_then(|p| doc.port_view(sheet, p));
     Now {
         label: label_now(doc, a, layout),
-        scale: match a {
-            SheetAnnotation::Cloud(c) => {
-                let view = c.port.and_then(|p| doc.port_view(sheet, p));
-                view.map(|v| v.scale)
-            }
-            _ => None,
-        },
+        scale: view.as_ref().map(|v| v.scale),
+        turn: view.map_or_else(Default::default, |v| v.turn),
     }
 }
 

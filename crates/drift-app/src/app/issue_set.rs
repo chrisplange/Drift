@@ -96,6 +96,11 @@ impl DriftApp {
     pub(crate) fn open_output_dialog(&mut self, kind: Output) {
         self.drawing.output_dialog = Some(kind);
         self.refill_output_dialog();
+        self.fill_file_names();
+    }
+
+    /// The dialog's pattern of names as the drawing has it.
+    pub(crate) fn fill_file_names(&mut self) {
         let names = &self.drawing.editor.doc.project().file_names;
         let names = if names.is_empty() { FILE_NAMES } else { names };
         self.drawing.output_names = names.to_owned();

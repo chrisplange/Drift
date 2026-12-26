@@ -71,6 +71,8 @@ impl LegendKey {
 pub struct Printed {
     pub colours: Option<SheetColours>,
     pub halftone: bool,
+    /// How far it is turned: a hatch leans as it does there.
+    pub turn: crate::QuarterTurn,
 }
 
 /// What is drawn beside a legend's row.

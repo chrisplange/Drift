@@ -1235,6 +1235,7 @@ impl DriftApp {
                     Some(C::Toggle(ViewFlag::Dimensions)),
                     Some(C::Toggle(ViewFlag::Hidden)),
                     Some(C::Toggle(ViewFlag::Crops)),
+                    Some(C::Toggle(ViewFlag::SheetGuides)),
                 ],
             );
             ui.separator();

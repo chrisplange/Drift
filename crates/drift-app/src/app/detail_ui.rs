@@ -217,7 +217,7 @@ impl DriftApp {
                     self.drawing.view.detail_draft = None;
                     let parent = &views[parent.0];
                     let scale = self.new_detail_scale(parent);
-                    let at = Self::detail_place(sheet, area.half / scale, paper);
+                    let at = Self::detail_place(sheet, parent.turn.sides(area.half) / scale, paper);
                     self.place_detail(id, parent, area, scale, at);
                 }
             }
@@ -283,6 +283,8 @@ impl DriftApp {
         let mut port = Viewport::new(made, at);
         port.title = true;
         port.border = true;
+        // (It lies as what it was drawn round does.)
+        port.turn = parent.turn;
         sheet.viewports.push(port);
         let index = sheet.viewports.len() - 1;
         doc.set_sheet(id, sheet);
@@ -373,6 +375,8 @@ impl DriftApp {
                         v.size = DVec2::splat(2.0 * r);
                     }
                     CalloutGrip::Edge(dx, dy) => {
+                        // (Held by its side on the paper.)
+                        let (dx, dy) = drag.parent.turn.side((dx, dy));
                         // The sides held follow the pointer, never past the opposite ones.
                         let least = 2.0 * MIN_RADIUS * drag.parent.scale;
                         let b = drag.was.crop();
@@ -394,11 +398,12 @@ impl DriftApp {
                                 // leader straight out from the outline.
                                 let ring = ring + map.to_world(pos) - drag.from;
                                 let center = shown.to_paper(drag.was.center);
-                                let half = drag.was.size * 0.5 / shown.scale;
+                                let half = shown.turn.sides(drag.was.size) * 0.5 / shown.scale;
                                 if let Some((angle, leader)) =
                                     bubble_to(d.shape, center, half, ring)
                                 {
-                                    (d.angle, d.bubble) = (angle, Some(leader));
+                                    let way = shown.model_way(DVec2::from_angle(angle));
+                                    (d.angle, d.bubble) = (way.to_angle(), Some(leader));
                                 }
                             } else if out.length() > 0.0 {
                                 d.angle = out.to_angle();
@@ -594,10 +599,11 @@ impl DriftApp {
             Stage::Place { parent, area } => {
                 if let Some(view) = Self::draft_parent(views, *parent) {
                     let c = view.to_paper(area.center);
-                    outline(area.shape, c, area.half / view.scale, clear);
+                    let turned = view.turn.sides(area.half);
+                    outline(area.shape, c, turned / view.scale, clear);
                     if let Some(p) = paper {
                         let scale = self.new_detail_scale(view);
-                        let half = area.half / scale;
+                        let half = turned / scale;
                         let at = Self::detail_place(sheet, half, p);
                         outline(area.shape, at, half, accent.gamma_multiply(0.12));
                         painter.text(

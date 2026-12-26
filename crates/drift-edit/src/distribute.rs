@@ -25,32 +25,60 @@ pub enum Axis {
     Horizontal,
     /// Top to bottom.
     Vertical,
+    /// Either of them as it is seen in a view that is turned: down the screen, or across it.
+    Seen {
+        down: bool,
+        turn: drift_core::QuarterTurn,
+    },
 }
 
 impl Axis {
-    /// The coordinate it goes along.
-    fn slot(self) -> usize {
+    /// The way in the model that this one on the screen is, where what is shown there is turned.
+    #[must_use]
+    pub fn seen(self, turn: drift_core::QuarterTurn) -> Self {
         match self {
-            Axis::Horizontal => 0,
-            Axis::Vertical => 1,
+            _ if turn == drift_core::QuarterTurn::None => self,
+            Axis::Horizontal => Axis::Seen { down: false, turn },
+            Axis::Vertical => Axis::Seen { down: true, turn },
+            Axis::Seen { .. } => self,
         }
     }
 
-    /// Whether the coordinate grows (1) or falls (-1) from the first object to the last: they
-    /// are taken as read, from the left and from the top.
-    fn sign(self) -> f64 {
+    /// The other one, as it is read.
+    fn across(self) -> Self {
         match self {
-            Axis::Horizontal => 1.0,
-            Axis::Vertical => -1.0,
+            Axis::Horizontal => Axis::Vertical,
+            Axis::Vertical => Axis::Horizontal,
+            Axis::Seen { down, turn } => Axis::Seen { down: !down, turn },
         }
+    }
+
+    /// The way from the first object to the last: they are taken as read, from the left and from
+    /// the top.
+    fn way(self) -> DVec2 {
+        match self {
+            Axis::Horizontal => DVec2::X,
+            Axis::Vertical => DVec2::NEG_Y,
+            Axis::Seen { down: false, turn } => turn.undo(DVec2::X),
+            Axis::Seen { down: true, turn } => turn.undo(DVec2::NEG_Y),
+        }
+    }
+
+    /// The coordinate it goes along.
+    fn slot(self) -> usize {
+        usize::from(self.way().x == 0.0)
+    }
+
+    /// Whether that coordinate grows (1) or falls (-1) from the first object to the last.
+    fn sign(self) -> f64 {
+        self.way()[self.slot()]
     }
 
     /// A move this far along it, towards the last object.
     fn along(self, shift: f64) -> DVec2 {
-        match self {
-            Axis::Horizontal => DVec2::new(self.sign() * shift, 0.0),
-            Axis::Vertical => DVec2::new(0.0, self.sign() * shift),
-        }
+        let mut by = DVec2::ZERO;
+        by[self.slot()] = self.sign() * shift;
+        by
     }
 }
 
@@ -189,10 +217,7 @@ fn shifts(boxes: &[Bounds], axis: Axis, spacing: Spacing) -> Vec<f64> {
     // (Whole steps, so what is level but for rounding is a tie, in an order that holds.)
     let step = |v: f64| (v / slack).round();
     // Ties go by where they start, then as read across the axis, then as they were made.
-    let across = match axis {
-        Axis::Horizontal => Axis::Vertical,
-        Axis::Vertical => Axis::Horizontal,
-    };
+    let across = axis.across();
     let mut order: Vec<usize> = (0..boxes.len()).collect();
     let key = |i: usize| {
         (

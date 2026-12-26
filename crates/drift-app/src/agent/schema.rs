@@ -697,12 +697,13 @@ drawing_info lists the blocks and groups, list_entities the copies (a parametric
         },
         ToolSpec {
             name: "export",
-            description: "Export to a file: pdf (every sheet; with no sheets, as `placement` says: one A3 sheet with the drawing fitted, or the drawing at true size 1:1 on a page of its own size plus a 5 mm margin), svg (one sheet, `sheet` number from 1), dwg or dxf (model space at full size, AutoCAD 2018: layers, blocks, fills and hatches), dxf-r12 (the same as DXF R12: lines, circles, arcs and polylines, curves as fine polylines, fills as solid triangles, hatches as lines, and text; layers and blocks but no line weights; for laser cutters and old software) or png (as render).",
+            description: "Export to a file: pdf (every sheet; with no sheets, as `placement` says: one A3 sheet with the drawing fitted, or the drawing at true size 1:1 on a page of its own size plus a 5 mm margin), svg (one sheet, `sheet` number from 1), dwg or dxf (model space at full size, AutoCAD 2018: layers, blocks, fills and hatches; with `sheets`, the sheets too), dxf-r12 (the same as DXF R12: lines, circles, arcs and polylines, curves as fine polylines, fills as solid triangles, hatches as lines, and text; layers and blocks but no line weights; for laser cutters and old software) or png (as render).",
             schema: object(
                 json!({
                     "path": { "type": "string" },
                     "format": { "type": "string", "enum": ["pdf", "svg", "dwg", "dxf", "dxf-r12", "png"], "description": "Default: from the file's extension. It must agree with the extension (dxf-r12 goes with .dxf); a name with no extension gets the format's. Never a .drift file" },
                     "sheet": { "type": "integer" },
+                    "sheets": { "type": "boolean", "description": "dwg and dxf only: also write the sheets with In exports on, each as a layout whose views are viewports onto the model (default false)" },
                     "placement": { "type": "string", "enum": ["fit", "true-scale"], "description": "PDF only (refused for other formats), and only used when the drawing has no sheets: fit (default) puts the drawing on one A3 sheet at the scale that fits; true-scale prints it at 1:1 on a page sized to it plus a 5 mm margin, with dimensions and notes at paper size" },
                     "region": region, "width": { "type": "integer" },
                     "overwrite": { "type": "boolean", "description": "Replace an existing file this server didn't export without keeping its last version as <name>.bak (by default it is kept)" }

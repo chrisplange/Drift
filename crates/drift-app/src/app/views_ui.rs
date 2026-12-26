@@ -156,6 +156,8 @@ impl DriftApp {
                 .into_iter()
                 .find(|(at, _)| at.distance(pos) <= GRIP_REACH)
             {
+                // (Its side of the crop in the model.)
+                let (dx, dy) = map.camera.turn.side((dx, dy));
                 return Some((id, CropGrip::Resize(dx, dy)));
             }
         }
@@ -248,6 +250,15 @@ impl DriftApp {
             && let Some((_, grip)) = under
             && wins(grip, geometry)
         {
+            // (As its side lies on the screen.)
+            let turned = |x, y| map.camera.turn.back().side((x, y));
+            let grip = match grip {
+                CropGrip::Resize(x, y) => {
+                    let (x, y) = turned(x, y);
+                    CropGrip::Resize(x, y)
+                }
+                CropGrip::Move => CropGrip::Move,
+            };
             ui.ctx().set_cursor_icon(match grip {
                 CropGrip::Resize(0, _) => egui::CursorIcon::ResizeVertical,
                 CropGrip::Resize(_, 0) => egui::CursorIcon::ResizeHorizontal,

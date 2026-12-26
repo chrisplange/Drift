@@ -175,7 +175,8 @@ pub fn port_map(paper: &ScreenMap, view: &PlacedView) -> ScreenMap {
     ScreenMap {
         rect: paper.rect,
         camera: drift_render::Camera {
-            center: view.center - (view.frame.at - paper.camera.center) * n,
+            turn: view.turn,
+            center: view.center - view.model_way(view.frame.at - paper.camera.center) * n,
             scale: paper.camera.scale / n,
         },
     }
@@ -1591,6 +1592,7 @@ pub(crate) mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_center_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(50.0, 50.0),
                 scale: 10.0,
             },
@@ -1665,6 +1667,7 @@ pub(crate) mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(210.0, 148.0),
                 scale: 2.0,
             },
@@ -1728,6 +1731,7 @@ pub(crate) mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_center_size(Pos2::ZERO, egui::vec2(1.0, 1.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale: f64::from(annotations::PT_PER_MM),
             },
@@ -1885,6 +1889,7 @@ pub(crate) mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(210.0, 148.0),
                 scale: 2.0,
             },
@@ -2056,6 +2061,7 @@ pub(crate) mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(210.0, 148.0),
                 scale: 2.0,
             },
@@ -2198,6 +2204,7 @@ pub(crate) mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::new(40.0, 20.0), egui::vec2(800.0, 600.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(210.0, 148.0),
                 scale: 3.0,
             },
@@ -2247,6 +2254,7 @@ pub(crate) mod tests {
         let paper = ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::new(40.0, 20.0), egui::vec2(800.0, 600.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: V(210.0, 148.0),
                 scale: 3.0,
             },

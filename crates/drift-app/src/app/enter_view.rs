@@ -468,7 +468,8 @@ impl DriftApp {
         let part = world
             .filter(|b| !b.is_empty() && *b != self.fit_bounds())
             .map(|b| {
-                let (min, max) = (placed.to_paper(b.min), placed.to_paper(b.max));
+                let (a, b) = (placed.to_paper(b.min), placed.to_paper(b.max));
+                let (min, max) = (a.min(b), a.max(b));
                 Bounds {
                     min: min.max(frame.min),
                     max: max.min(frame.max),

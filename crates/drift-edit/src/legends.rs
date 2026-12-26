@@ -63,6 +63,7 @@ impl Placed {
             printed: Printed {
                 colours: v.colours,
                 halftone: v.halftone,
+                turn: v.turn,
             },
         }
     }
@@ -286,8 +287,8 @@ impl Rows {
         };
         // (In ink, whatever draws it: none of a view's halftone.)
         let printed = Printed {
-            colours: v.place.printed.colours,
             halftone: false,
+            ..v.place.printed
         };
         self.push(key, swatch, printed);
     }
@@ -932,6 +933,26 @@ mod tests {
             "in its corner"
         );
         assert!(names(&mut ed, on, TableSource::Layers).is_empty());
+    }
+
+    #[test]
+    fn a_hatch_in_a_legend_leans_as_its_view_has_it() {
+        let mut doc = Document::new();
+        filled(
+            &mut doc,
+            V(0.0, 0.0),
+            100.0,
+            hatch("ANSI31"),
+            LayerId::DEFAULT,
+        );
+        let v = view(&mut doc, V(-50.0, -50.0), V(150.0, 150.0));
+        let on = sheet(&mut doc, "A", &[v]);
+        let mut s = doc.sheet(on).unwrap().clone();
+        s.viewports[0].turn = drift_core::QuarterTurn::Left;
+        doc.set_sheet(on, s);
+        let mut ed = Editor::new(doc);
+        let rows = rows(&mut ed, on, TableSource::Patterns, Shows::Sheet);
+        assert_eq!(rows[0].printed.turn, drift_core::QuarterTurn::Left);
     }
 
     #[test]

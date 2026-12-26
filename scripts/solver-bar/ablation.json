@@ -77,10 +77,15 @@
     "tests::a_kept_radius_at_a_fold_is_met_with_the_fold_steps"
    ],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_move_held_at_a_fold_goes",
     "drag_props::dragging_a_corner_arc_leaves_the_rest_of_the_outline",
+    "drag_props::held_shapes::a_drag_that_cant_land_doesnt_grow_a_circle_it_doesnt_move",
+    "drag_props::relation_census::relations_with_the_active_element_are_solved_once",
     "drag_props::seeds::i_unheld_row_with_no_gradient_left_still_goes",
+    "editor::kept_shapes_tests::a_located_end_already_unmet_is_still_not_slid",
+    "editor::kept_shapes_tests::a_typed_angle_a_drawn_arc_can_follow_only_by_growing_is_refused",
+    "editor::kept_shapes_tests::a_typed_length_beside_a_held_round_keeps_its_radius",
+    "editor::kept_shapes_tests::a_width_typed_beside_a_located_side_moves_the_other_side",
     "perf_tests::a_refused_drag_on_a_small_part_takes_at_most_72_solves_a_frame"
    ]
   }
@@ -504,8 +509,9 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
-    "drag_props::relation_census::edits_agree_whatever_the_round_off"
+    "drag_props::relation_census::edits_agree_whatever_the_round_off",
+    "editor::kept_shapes_tests::a_typed_length_beside_a_held_round_keeps_its_radius",
+    "temp_dims::tests::a_typed_radius_on_one_end_of_a_slot_moves_it_by_about_the_change"
    ]
   }
  },
@@ -654,9 +660,68 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::dragging_a_corner_arc_leaves_the_rest_of_the_outline",
+    "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept",
     "drag_props::seeds::f_free_move_refused_unconverged"
+   ]
+  }
+ },
+ "held-radii-as-rows": {
+  "corpus": {
+   "drags": 9610,
+   "missing": 0,
+   "worse": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "better": {
+    "R": 0,
+    "S": 0,
+    "W": 0,
+    "L": 0,
+    "T": 0,
+    "G": 0,
+    "J": 0,
+    "X": 0,
+    "C": 0,
+    "P": 0,
+    "H": 0,
+    "O": 0
+   },
+   "newly_failing": 0,
+   "newly_passing": 0,
+   "moved": 0,
+   "refusals_differ": 0,
+   "cases": [],
+   "cost": {
+    "solves": 1657490,
+    "refused": 5212,
+    "cap": 79065
+   },
+   "shards_broke": [],
+   "base_cost": {
+    "solves": 1657490,
+    "refused": 5212,
+    "cap": 79065
+   }
+  },
+  "tests": {
+   "hung": [],
+   "finished": true,
+   "solver": [],
+   "edit": [
+    "drag_props::a_move_beside_held_arcs_lands_with_or_without_the_carry",
+    "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept"
    ]
   }
  },
@@ -717,10 +782,11 @@
     "tests::tangent_touching_at_an_arc_end_on_the_line_lands_exactly"
    ],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
+    "drag_props::a_move_beside_held_arcs_lands_with_or_without_the_carry",
     "drag_props::a_move_held_at_a_fold_goes",
     "drag_props::a_move_held_on_a_line_at_its_tangent_end_lands",
     "drag_props::a_try_with_the_fold_steps_that_fails_leaves_the_frame_as_it_was",
+    "drag_props::corpus::a_stopped_modal_move_confirms_its_preview",
     "drag_props::held_shapes::a_drag_refused_whole_leaves_the_history_as_any_refused_drag",
     "drag_props::held_shapes::a_drag_that_lands_may_change_a_radius_it_doesnt_move",
     "drag_props::held_shapes::a_failed_try_at_keeping_a_length_leaves_the_frame_as_it_was",
@@ -742,20 +808,31 @@
     "editor::active_tests::a_chain_beyond_the_child_follows_and_the_active_stays",
     "editor::active_tests::a_child_held_at_one_end_pivots_and_the_active_stays",
     "editor::active_tests::a_corner_stays_and_the_other_line_turns_about_it",
+    "editor::active_tests::a_gap_between_curved_walls_drives_them",
+    "editor::active_tests::a_keeping_try_is_solved_over_its_part_alone",
+    "editor::active_tests::a_relation_on_faces_keeps_the_active_wall",
     "editor::active_tests::a_relation_the_active_one_can_stay_through_by_bending_the_chain_keeps_it",
     "editor::active_tests::a_relation_the_even_split_cannot_finish_may_be_added_keeping_the_active_one",
     "editor::active_tests::equal_lines_take_the_active_ones_length",
     "editor::active_tests::perpendicular_turns_the_other_line_to_the_active_one",
     "editor::active_tests::the_free_end_of_a_chain_turns_to_the_active_bar",
+    "editor::kept_shapes_tests::a_box_strutted_out_to_its_frame_leaves_the_frame_alone",
+    "editor::kept_shapes_tests::a_foot_held_equal_distance_from_a_slid_corner_stays_in_the_room",
+    "editor::kept_shapes_tests::a_neighbour_joined_by_an_arc_stays",
+    "editor::kept_shapes_tests::a_partition_dimensioned_from_a_corner_stays_in_the_room",
+    "editor::kept_shapes_tests::a_room_typed_wider_leaves_its_lean_tos_far_wall",
+    "editor::kept_shapes_tests::a_typed_angle_a_drawn_arc_can_follow_only_by_growing_is_refused",
     "editor::kept_shapes_tests::a_typed_angle_that_stretches_nothing_keeps_the_rest_square",
-    "editor::kept_shapes_tests::a_vertex_fillet_without_relations_reshapes_no_worse_than_main",
     "editor::tests::circle_drag::a_point_dragged_across_its_circles_centre_is_refused_only_on_it",
     "editor::tests::circle_drag::a_point_dragged_across_its_circles_centre_never_leaves_it_without_a_radius",
-    "editor::tests::editing::units_change_display_only",
     "editor::typed_size_tests::a_point_to_line_distance_keeps_the_line",
     "editor::typed_size_tests::a_typed_line_length_keeps_its_start",
-    "editor::typed_size_tests::the_last_picked_point_stays",
-    "editor::typed_size_tests::with_nothing_picked_the_first_point_stays",
+    "modify::tests::a_dimension_to_a_side_taken_whole_keeps_it",
+    "sandbox::tests::fixing_all_keeps_an_end_on_its_wall",
+    "temp_dims::tests::a_typed_radius_in_a_sixty_degree_corner_keeps_its_centre_at_any_size",
+    "temp_dims::tests::a_typed_radius_in_a_triangle_fixed_at_its_sharp_corner_keeps_its_centre",
+    "temp_dims::tests::a_typed_radius_keeps_the_centre_and_moves_the_tangent_lines_by_the_change",
+    "temp_dims::tests::a_typed_radius_on_one_end_of_a_slot_moves_it_by_about_the_change",
     "tools::tests::a_dragged_ring_neither_turns_inside_out_nor_crushes_its_inner_circle",
     "tools::tests::a_typed_gap_moves_the_outer_circle_whichever_was_picked_first"
    ]
@@ -1577,10 +1654,10 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_move_held_at_a_fold_goes",
     "drag_props::a_move_held_on_a_circle_at_a_fold_takes_the_circle_along",
-    "drag_props::held_shapes::slow_radius_growth_stops_too"
+    "drag_props::held_shapes::slow_radius_growth_stops_too",
+    "drag_props::seeds::f_free_move_refused_unconverged"
    ]
   }
  },
@@ -1699,7 +1776,6 @@
     "tests::a_small_arc_in_a_large_part_turned_inside_out_is_a_turn"
    ],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_line_hanging_from_a_carried_arc_follows_it"
    ]
   }
@@ -2492,8 +2568,13 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_try_with_the_fold_steps_never_refuses_what_today_takes",
+    "drag_props::corpus::a_modal_click_where_a_frame_is_refused_confirms_the_preview",
+    "drag_props::corpus::a_modal_move_stopped_at_once_says_so",
+    "drag_props::corpus::a_stop_at_finer_frames_lets_a_squeeze_through_and_holds_a_turn",
+    "drag_props::corpus::an_axis_lock_after_a_stop_goes_as_hovers_do",
+    "drag_props::corpus::an_axis_lock_after_a_stop_keeps_to_the_axis",
+    "drag_props::corpus::drags_that_turned_a_line_round_keep_it",
     "drag_props::drag_is_deterministic",
     "drag_props::drag_is_invariant_under_similarity",
     "drag_props::drag_is_path_independent",
@@ -2503,7 +2584,7 @@
     "drag_props::drag_out_and_back_does_not_creep",
     "drag_props::dragging_a_corner_arc_leaves_the_rest_of_the_outline",
     "drag_props::face_dimensions_hold_through_drags",
-    "drag_props::seeds::f_free_move_refused_as_an_arc_turns",
+    "drag_props::held_shapes::seed_16_goes_keeping_its_radius",
     "drag_props::seeds::i_unheld_row_with_no_gradient_left_still_goes",
     "drag_props::seeds::l_a_point_on_a_fixed_centre_swings_its_radius_round"
    ]
@@ -2580,8 +2661,8 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_line_hanging_from_a_carried_arc_follows_it",
+    "drag_props::corpus::an_axis_lock_after_a_stop_goes_as_hovers_do",
     "drag_props::held_shapes::a_drag_refused_whole_leaves_the_history_as_any_refused_drag",
     "drag_props::held_shapes::a_frame_refused_today_stays_refused_with_the_try_at_keeping_a_length",
     "drag_props::seeds::e_result_depends_on_size_crushed_at_one_size",
@@ -2813,8 +2894,8 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_line_hanging_from_a_carried_arc_follows_it",
+    "drag_props::a_move_beside_held_arcs_lands_with_or_without_the_carry",
     "drag_props::a_move_held_on_a_line_at_its_tangent_end_lands",
     "drag_props::free_move_is_accepted",
     "drag_props::move_pushes_a_squeezed_arc_along",
@@ -2870,8 +2951,6 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
-    "drag_props::seeds::f_free_move_refused_as_an_arc_turns",
     "drag_props::seeds::f_free_move_refused_unconverged"
    ]
   }
@@ -2921,8 +3000,6 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
-    "drag_props::seeds::f_free_move_refused_as_an_arc_turns",
     "tools::tests::fast_drag_carries_a_hanging_leg_without_turning_it"
    ]
   }
@@ -3483,19 +3560,21 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_drag_the_kept_radii_cannot_follow_still_stops",
+    "drag_props::a_move_beside_held_arcs_lands_with_or_without_the_carry",
     "drag_props::a_move_held_at_a_fold_goes",
     "drag_props::a_move_held_on_a_circle_at_a_fold_takes_the_circle_along",
     "drag_props::a_step_the_solve_does_not_finish_is_not_kept",
     "drag_props::dragging_a_corner_arc_leaves_the_rest_of_the_outline",
-    "drag_props::held_shapes::a_refused_frame_leaves_the_drag_at_the_last_that_went",
-    "drag_props::held_shapes::slow_radius_growth_stops_too",
+    "drag_props::held_shapes::a_drag_goes_where_a_held_arcs_radius_is_kept",
+    "drag_props::held_shapes::an_arc_whose_only_dragged_end_is_fixed_keeps_its_radius",
+    "drag_props::held_shapes::seed_16_goes_keeping_its_radius",
     "drag_props::seeds::f_free_move_refused_as_an_arc_turns",
     "drag_props::seeds::f_free_move_refused_unconverged",
     "drag_props::seeds::i_unheld_row_with_no_gradient_left_still_goes",
     "drag_props::seeds::l_a_point_on_a_fixed_centre_swings_its_radius_round",
     "drag_props::seeds::o_free_move_refused_at_a_fold",
+    "temp_dims::tests::a_typed_distance_moves_the_picked_line_and_not_the_one_measured_from",
     "tools::fillet_drag_tests::a_modal_move_of_a_fillet_centre_keeps_the_band_in_shape",
     "tools::fillet_drag_tests::dragging_a_fillet_centre_keeps_the_band_in_shape",
     "tools::tests::tangent_arcs_start_on_partial_ellipses"
@@ -3547,7 +3626,6 @@
    "finished": true,
    "solver": [],
    "edit": [
-    "drag_props::a_carried_step_that_does_not_finish_whole_goes_in_halves",
     "drag_props::a_line_hanging_from_a_carried_arc_follows_it",
     "drag_props::carried_line_keeps_its_length_step_after_step",
     "drag_props::free_lines_move_exactly",

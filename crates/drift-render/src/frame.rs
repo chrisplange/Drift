@@ -475,7 +475,8 @@ impl Builder<'_> {
         let palette = self.palette;
         let scale_px = self.scale_px();
         let grid = grid_info_for(self.camera, self.viewport.imperial_grid, self.viewport.grid);
-        let center = self.camera.center;
+        let turn = self.camera.turn;
+        let center = turn.apply(self.camera.center);
         let phase = |spacing: f64| {
             [
                 ((-center.x).rem_euclid(spacing) * scale_px) as f32,
@@ -523,8 +524,17 @@ impl Builder<'_> {
             background: rgba_f32(palette.background),
             minor_color: rgba_f32(palette.grid_minor),
             major_color: rgba_f32(palette.grid_major),
-            axis_x_color: rgba_f32(palette.axis_x),
-            axis_y_color: rgba_f32(palette.axis_y),
+            // (The model's X runs up the screen in a view turned on its side.)
+            axis_x_color: rgba_f32(if turn.is_sideways() {
+                palette.axis_y
+            } else {
+                palette.axis_x
+            }),
+            axis_y_color: rgba_f32(if turn.is_sideways() {
+                palette.axis_x
+            } else {
+                palette.axis_y
+            }),
         }
     }
 
@@ -692,7 +702,7 @@ impl Builder<'_> {
                 self.add_arc(
                     center,
                     radius,
-                    start,
+                    start + self.camera.turn.radians(),
                     sweep.min(TAU),
                     color,
                     half_width,
@@ -924,6 +934,7 @@ mod tests {
     fn imperial_grid_uses_inch_fractions_and_feet() {
         for scale in [1e-4, 0.05, 0.37, 4.0, 123.0, 1e6] {
             let camera = Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale,
             };
@@ -935,6 +946,7 @@ mod tests {
             assert!((n - n.round()).abs() < 1e-6, "{}", grid.minor);
         }
         let camera = Camera {
+            turn: Default::default(),
             center: DVec2::ZERO,
             scale: 1.0,
         };
@@ -953,6 +965,7 @@ mod tests {
         .with_look(None, 0, LineType::Dashed);
         let dash = |scale: f64, dash_world: Option<f64>| {
             let camera = Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale,
             };
@@ -989,6 +1002,7 @@ mod tests {
     #[test]
     fn huge_fill_is_clipped_to_the_canvas() {
         let camera = Camera {
+            turn: Default::default(),
             center: DVec2::new(1e150 * 0.5, 0.0),
             scale: 1.0,
         };
@@ -1066,6 +1080,7 @@ mod tests {
         let a = DVec2::new(1.0e6, 1.0e6);
         let b = a + DVec2::new(0.001, 0.0);
         let camera = Camera {
+            turn: Default::default(),
             center: (a + b) * 0.5,
             scale: 100_000.0,
         };
@@ -1081,6 +1096,7 @@ mod tests {
         // Zoomed far into the top of a 1 m circle: radius is ~1e8 px.
         let radius = 1000.0;
         let camera = Camera {
+            turn: Default::default(),
             center: DVec2::new(0.0, radius),
             scale: 100_000.0,
         };
@@ -1173,6 +1189,7 @@ mod tests {
     fn grid_spacing_is_power_of_ten_and_large_enough() {
         for scale in [1e-4, 0.37, 4.0, 123.0, 1e6] {
             let camera = Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale,
             };

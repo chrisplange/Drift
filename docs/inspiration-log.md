@@ -200,7 +200,7 @@ Entries that add to one of these: D-12, D-13 and D-15 (#594), D-05 (#597), O-34 
 | O-15 | Show a CAD import's size and unit, with a unit choice | ready | change to existing | small | gated | - |
 | O-16 | Report what a PDF import leaves out | ready | change to existing | several small | gated | - |
 | O-17 | Say when a font can't draw some characters | ready | change to existing | small | mixed | - |
-| O-18 | Start a new sheet on the last sheet's paper and title block | ready | change to existing | small | auto | - |
+| O-18 | Start a new sheet on the last sheet's paper and title block | done for sheets on a title block master (#805) | change to existing | small | auto | - |
 | O-19 | Say what Make block leaves out | ready | change to existing | small | auto | #607 |
 | O-20 | Keep vertically mirrored DXF blocks as block copies | ready | change to existing | small | gated | - |
 | O-21 | Test sheets for overlapping text and off-page content | ready | test or tooling | small | auto | - |
@@ -1120,10 +1120,11 @@ bug lead · small · gated tier · medium confidence
 bug lead · medium · gated tier · high confidence
 
 - **From:** OCD separates plan, mirrored and off-plane entities; Lapin tests z only. Code only.
-- **Drift today:** Layout viewports read only their centre, not target, twist, direction or frozen layers. Only a negative z normal counts as flipped, so an entity on a side plane is drawn flat without a word.
+- **Drift today:** Layout viewports read their centre, target and quarter-turn twist, not direction, other twists or frozen layers. Only a negative z normal counts as flipped, so an entity on a side plane is drawn flat without a word.
 - **Change:** Add the target to a viewport's centre, hide its frozen layers in the view, and say when a twist or a side direction can't be kept (views can't turn). Skip and count off-plane entities, with a tolerance.
 - **Why:** Imported layouts show the right part and layers of the model.
-- **Next step:** Viewport target first, with a record-level test.
+- **Done (#805):** a viewport's target, and a twist by quarter turns.
+- **Next step:** Frozen layers.
 - **Notes:** By reading; a real layout file should confirm.
 - **Drift code:** drift-io/src/dxf_import.rs:388-391, 2610-2648; drift-core/src/sheets.rs:342-364 (no angle, has hidden_layers); docs/archive/cad-interop-audit.md:197-198, 359
 

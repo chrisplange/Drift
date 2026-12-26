@@ -139,6 +139,7 @@ fn canvas(zoom: f64) -> ScreenMap {
     ScreenMap {
         rect: Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)),
         camera: drift_render::Camera {
+            turn: Default::default(),
             center: DVec2::new(180.0, 120.0),
             scale: zoom,
         },
@@ -150,6 +151,7 @@ fn sheet(n: f64) -> ScreenMap {
     ScreenMap {
         rect: Rect::from_center_size(Pos2::ZERO, vec2(1.0, 1.0)),
         camera: drift_render::Camera {
+            turn: Default::default(),
             center: DVec2::new(180.0, 120.0),
             scale: f64::from(PT_PER_MM) / n,
         },

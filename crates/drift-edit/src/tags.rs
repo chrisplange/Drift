@@ -520,7 +520,8 @@ fn place(
         let (out, start) = if s.out == DVec2::ZERO {
             (DVec2::Y, 0.0)
         } else {
-            (s.out, s.out.abs().dot(size) * 0.5 + GAP)
+            let out = v.paper_way(s.out);
+            (out, out.abs().dot(size) * 0.5 + GAP)
         };
         let (step, along) = (out.abs().dot(size) + 2.0 * CLEAR, out.perp());
         let aside = along.abs().dot(size) + 2.0 * CLEAR;
@@ -671,6 +672,26 @@ mod tests {
                 );
             }
             assert!(all(&mut ed, (sheet, port), kind).is_empty(), "all have one");
+        }
+    }
+
+    /// In a view on its side the wall runs up the paper, and wide tags stand clear of it.
+    #[test]
+    fn tags_stand_clear_of_their_doors_in_a_turned_view() {
+        let (mut ed, sheet, port) = plan(3);
+        let mut s = ed.doc.sheet(sheet).unwrap().clone();
+        s.viewports[0].turn = drift_core::QuarterTurn::Left;
+        ed.doc.set_sheet(sheet, s);
+        let made = all(&mut ed, (sheet, port), TagKind::Doors);
+        assert_eq!(made.len(), 3);
+        let s = ed.doc.sheet(sheet).unwrap();
+        let wall = ed.doc.placed_views(s)[0].to_paper(V(0.0, 0.0)).x;
+        for id in made {
+            let Some(SheetAnnotation::Note { at, .. }) = ed.doc.sheet_annotation(sheet, id) else {
+                panic!("a note");
+            };
+            // (The wall is 101 mm thick at 1:50, a tag 9 mm wide.)
+            assert!((at.x - wall).abs() > 1.0 + 4.5 + GAP - 0.1, "{at} {wall}");
         }
     }
 

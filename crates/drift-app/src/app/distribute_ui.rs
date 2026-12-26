@@ -101,6 +101,8 @@ impl DriftApp {
     fn distribute(&mut self, axis: Axis, spacing: Spacing, now: f64) -> bool {
         // (A move in hand is given up first: its transaction is still open.)
         self.abort_operation();
+        // (As it is on the screen, in a view that is turned too.)
+        let axis = axis.seen(self.drawing.view.camera.turn);
         match self.drawing.editor.distribute(axis, spacing) {
             Ok(Distributed::Moved) => true,
             Ok(Distributed::Already) => {
@@ -202,7 +204,7 @@ impl DriftApp {
                 ui.add_space(4.0);
                 let stays = match d.axis {
                     Axis::Horizontal => "The leftmost object stays.",
-                    Axis::Vertical => "The topmost object stays.",
+                    _ => "The topmost object stays.",
                 };
                 theme::hint(ui, &format!("{stays} A negative gap overlaps them."));
                 theme::dialog_buttons(ui, |ui| {

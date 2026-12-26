@@ -16,6 +16,11 @@
 //!   frame counts, scales and turns (`CENSUS_N`, default 2,000; `CENSUS_SHIFT`, or
 //!   `CENSUS_RATIO` to place the sketch's middle that many of its own sizes out).
 //!
+//! `CENSUS_CASE` runs one case of [`drag_census`] alone and prints its sketch and drag first.
+//! With `CENSUS_HELD` set, each drag of #377's censuses also prints an `H` line before its
+//! own: the case, and for each arc (in the order of its line's `radii`) whether the drag
+//! holds it (1) or moves a point of it (0), so held radii can be told from dragged ones.
+//!
 //! Every line also carries the solver's exit counts over the drag (`drift_solver::exits`):
 //! `ex` for the drag frames' component solves (settled, conflict, cap, no step),
 //! `it` their iterations and `solves` their number, `oex` and `oit` the same for every other
@@ -185,7 +190,7 @@ fn collapsed_arcs(built: &Built) -> usize {
 }
 
 /// Each arc's radius (centre to start), in the order of `built.curves`.
-fn radii(built: &Built) -> Vec<f64> {
+pub(super) fn radii(built: &Built) -> Vec<f64> {
     let doc = &built.ed.doc;
     built
         .curves
@@ -201,12 +206,76 @@ fn radii(built: &Built) -> Vec<f64> {
         .collect()
 }
 
+/// Which arcs of `built.curves` (in [`radii`]'s order) a drag of `ids` holds: those with no
+/// point the drag moves, a point of a dragged curve (or the dragged point) that isn't fixed,
+/// following `Coincident` both ways. The editor's `find_held_shapes`, read from the sketch.
+fn held_arcs(built: &Built, ids: &[EntityId]) -> Vec<bool> {
+    use drift_core::EntityKind;
+    let doc = &built.ed.doc;
+    let points_of = |id: EntityId| -> Vec<EntityId> {
+        match doc.get(id).map(|e| e.kind) {
+            Some(EntityKind::Line { a, b }) => vec![a, b],
+            Some(EntityKind::Arc { center, start, end }) => vec![center, start, end],
+            Some(EntityKind::Point { .. }) => vec![id],
+            _ => Vec::new(),
+        }
+    };
+    let mut joined: Vec<(EntityId, EntityId)> = Vec::new();
+    let mut fixed: HashSet<EntityId> = HashSet::new();
+    for (_, c) in doc.constraints() {
+        match *c {
+            Constraint::Coincident { a, b } => joined.push((a, b)),
+            Constraint::Fix { point, .. } => {
+                fixed.insert(point);
+            }
+            _ => {}
+        }
+    }
+    // (Each set grown over the coincidences until nothing joins it.)
+    let grow = |set: &mut HashSet<EntityId>| loop {
+        let before = set.len();
+        for &(a, b) in &joined {
+            if set.contains(&a) || set.contains(&b) {
+                set.insert(a);
+                set.insert(b);
+            }
+        }
+        if set.len() == before {
+            break;
+        }
+    };
+    let mut dragged: HashSet<EntityId> = ids.iter().flat_map(|&id| points_of(id)).collect();
+    grow(&mut dragged);
+    grow(&mut fixed);
+    built
+        .curves
+        .iter()
+        .filter(|&&id| matches!(doc.get(id).map(|e| e.kind), Some(EntityKind::Arc { .. })))
+        .map(|&id| {
+            points_of(id)
+                .iter()
+                .all(|p| !dragged.contains(p) || fixed.contains(p))
+        })
+        .collect()
+}
+
 /// One drag of #377's censuses, as a line: refusals, whether it committed, arcs collapsed,
 /// how far the farthest point went, the exit counts, each arc's radius before and after
 /// (`radii`, for the binding drag rule: a drag that goes while a radius changes is one to
 /// check), and every point's end position (exact, so two builds compare bit for bit).
 fn census_line(head: &str, built: &mut Built, ids: &[EntityId], off: DVec2, steps: u32) {
     let before = radii(built);
+    if std::env::var_os("CENSUS_HELD").is_some() {
+        let held: Vec<&str> = held_arcs(built, ids)
+            .iter()
+            .map(|h| if *h { "1" } else { "0" })
+            .collect();
+        println!(
+            "H {} {}",
+            head.split(' ').nth(1).unwrap_or("?"),
+            held.join(",")
+        );
+    }
     let _ = drift_solver::exits::take();
     let run = drag(built, ids, off, steps);
     let counts = exits();
@@ -253,9 +322,15 @@ fn census_line(head: &str, built: &mut Built, ids: &[EntityId], off: DVec2, step
 fn drag_census() {
     let n: usize = env_or("CENSUS_N", 20_000);
     let shift: f64 = env_or("CENSUS_SHIFT", 0.0);
+    let only: Option<usize> = std::env::var("CENSUS_CASE")
+        .ok()
+        .and_then(|v| v.parse().ok());
     let mut next = cases();
-    for case in 0..n {
+    for case in 0..only.map_or(n, |c| c + 1) {
         let (plan, pick, off, steps) = next();
+        if only.is_some_and(|c| c != case) {
+            continue;
+        }
         let Some(sketch) = plan.sketch() else {
             continue;
         };
@@ -269,6 +344,15 @@ fn drag_census() {
             continue;
         };
         let ids = pick.ids(&built);
+        if only.is_some() {
+            let dragged: Vec<usize> = ids
+                .iter()
+                .filter_map(|id| built.curves.iter().position(|c| c == id))
+                .collect();
+            println!(
+                "{sketch:#?}\ndragged curves {dragged:?} ids {ids:?} by {off:?} in {steps} frames"
+            );
+        }
         let what = if built.curves.contains(&ids[0]) {
             "curves"
         } else {

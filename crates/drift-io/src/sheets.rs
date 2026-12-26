@@ -1,6 +1,7 @@
 //! File records for sheets (format 8), views (format 27) and a sheet's own annotations
 //! (format 45; linework on the paper from 52, filled areas from 53).
 
+use drift_core::QuarterTurn;
 use drift_core::{Anchor, BlockId, FillKind, FillStyle, PaperSymbol};
 use drift_core::{
     Bounds, DVec2, DetailShape, Issue, IssueId, PaperSize, Revision, Sheet, SheetColours, SheetId,
@@ -671,6 +672,9 @@ struct ViewportRecord {
     halftone: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     clear: bool,
+    /// How far it is turned on the paper: 90, 180 or 270 degrees counter-clockwise (54.12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<f64>,
     /// How far its title is from its usual spot (paper mm). This and the four after it are an
     /// addition (#805): absent, the title is as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1820,6 +1824,7 @@ pub(crate) fn sheet_record(
                 colours: p.colours.map(|c| c.key().into()),
                 halftone: p.halftone,
                 clear: p.clear,
+                turn: (p.turn != QuarterTurn::None).then(|| p.turn.degrees()),
                 title_offset: (p.caption.offset != DVec2::ZERO)
                     .then(|| p.caption.offset.to_array()),
                 title_text: p.caption.text.clone(),
@@ -1922,6 +1927,7 @@ impl OldView {
             colours: None,
             halftone: false,
             clear: false,
+            turn: QuarterTurn::None,
         };
         (view, port)
     }
@@ -2002,6 +2008,10 @@ pub(crate) fn parse_sheet(r: SheetRecord) -> Result<(SheetId, Sheet, Vec<OldView
                 },
                 halftone: p.halftone,
                 clear: p.clear,
+                turn: match p.turn {
+                    Some(t) => QuarterTurn::from_degrees(t).ok_or_else(|| bad("turn"))?,
+                    None => QuarterTurn::None,
+                },
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

@@ -713,10 +713,16 @@ impl DriftApp {
             .flatten();
         let port = drift_core::PortId::default();
         let what = crate::sheet_symbols::new_symbol(doc, sheet, pick, port, along.length())?;
+        // (A new north arrow points as the view it is for lies.)
+        let north = (pick == SymbolPick::NorthArrow)
+            .then(|| drift_edit::view_turn::arrow_view(doc, sheet, at))
+            .flatten()
+            .and_then(|i| sheet.viewports.get(i));
+        let north = north.map_or(0.0, |p| p.turn.degrees());
         let symbol = SheetAnnotation::Symbol {
             what,
             at: from,
-            angle: along.to_angle().to_degrees(),
+            angle: along.to_angle().to_degrees() + (north + 180.0).rem_euclid(360.0) - 180.0,
         };
         symbol.is_valid().then_some((symbol, view))
     }

@@ -185,6 +185,7 @@ fn renders_precisely_far_from_origin() {
     let radius = 0.01;
     let items = [SketchItem::new(Shape::Circle { center, radius })];
     let camera = Camera {
+        turn: Default::default(),
         center,
         scale: 10_000.0,
     };

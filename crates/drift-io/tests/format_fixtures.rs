@@ -257,6 +257,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(framings, want, "{}", at("a placement's own crop"));
+        // (54.12) And it is turned on its side.
+        let turns = doc.sheets().flat_map(|(_, s)| &s.viewports);
+        let turns: Vec<_> = turns
+            .filter(|p| p.turn != drift_core::QuarterTurn::None)
+            .map(|p| (p.turn, p.framing.is_some()))
+            .collect();
+        let want = if (version, addition) >= (54, 12) {
+            vec![(drift_core::QuarterTurn::Left, true)]
+        } else {
+            vec![]
+        };
+        assert_eq!(turns, want, "{}", at("a turned view"));
         // (54) On the first sheet the plan is locked, and grouped with a note; before, nothing.
         for (k, (_, s)) in doc.sheets().enumerate() {
             let set = version >= 54 && k == 0;
@@ -2172,6 +2184,8 @@ fn fixture_drawing() -> Document {
     sheet.exported = false;
     let last = sheet.viewports.last_mut().unwrap();
     last.framing = Some(fixture_framing());
+    // (54.12) It is turned.
+    last.turn = drift_core::QuarterTurn::Left;
     last.colours = Some(drift_core::SheetColours::Greyscale);
     (last.halftone, last.clear) = (true, true);
     // (54) And the plan locked, and grouped with the sheet's first note.

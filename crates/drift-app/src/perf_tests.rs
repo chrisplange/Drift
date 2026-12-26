@@ -307,6 +307,7 @@ fn perf_zoom_frame_cost() {
         let mut at_100 = 0.0;
         for percent in [100.0, 1000.0, 3000.0, 10000.0] {
             h.state_mut().drawing.view.camera = drift_render::Camera {
+                turn: Default::default(),
                 center: anchor,
                 // Zoom as the status bar shows it: real size on a 96 dpi screen.
                 scale: percent / 100.0 * 96.0 / 25.4,

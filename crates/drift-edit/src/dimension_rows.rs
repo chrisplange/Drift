@@ -209,7 +209,9 @@ impl Row {
     fn label(&self, doc: &Document, measure: &Constraint) -> Option<DVec2> {
         let n = self.u.perp();
         let anchor = self.view.to_paper(dimension_anchor(doc, measure)?);
-        Some(n * (self.level - anchor.dot(n)))
+        // (The row's line is across the way it runs on the paper; a label is kept along the
+        // model's axes.)
+        Some(n * (self.level - anchor.dot(self.view.paper_way(n))))
     }
 
     /// `end` along the row.
@@ -301,7 +303,7 @@ impl Editor {
         })?;
         let view = doc.port_view(s, port).ok_or_else(gone)?;
         let anchor = dimension_anchor(doc, &like).ok_or_else(gone)?;
-        let level = (view.to_paper(anchor) + label).dot(u.perp());
+        let level = (view.to_paper(anchor) + view.paper_way(label)).dot(view.paper_way(u.perp()));
         let mut links: Vec<Link> = ids
             .iter()
             .filter_map(|id| {
@@ -676,6 +678,34 @@ mod tests {
         match c {
             Constraint::HorizontalDistance { a, b, value } => (a, b, value),
             other => panic!("a horizontal dimension, not {other:?}"),
+        }
+    }
+
+    /// A row in a turned view stays on its line, its labels as they are in a level one.
+    #[test]
+    fn a_row_split_in_a_turned_view_stays_on_its_line() {
+        let labels = |turn| {
+            let mut p = plan();
+            let mut s = p.ed.doc.sheet(p.sheet).unwrap().clone();
+            s.viewports[0].turn = turn;
+            p.ed.doc.set_sheet(p.sheet, s);
+            let d = p.horizontal(0, 2);
+            let end = RowEnd::Point(p.points[1]);
+            let row =
+                p.ed.add_row_point(p.sheet, &[d], V(0.0, 20.0), end)
+                    .unwrap();
+            let label = |id| match p.ed.doc.sheet_annotation(p.sheet, id) {
+                Some(SheetAnnotation::Dimension { label: Some(l), .. }) => *l,
+                other => panic!("{other:?}"),
+            };
+            [label(row[0]), label(row[1])]
+        };
+        let level = labels(drift_core::QuarterTurn::None);
+        for turn in drift_core::QuarterTurn::ALL {
+            let turned = labels(turn);
+            for (a, b) in level.iter().zip(&turned) {
+                assert!(a.distance(*b) < 1e-9, "{turn:?}: {a} {b}");
+            }
         }
     }
 

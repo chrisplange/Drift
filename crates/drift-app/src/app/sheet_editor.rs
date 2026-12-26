@@ -67,10 +67,10 @@ pub(crate) fn drawing_extent(view: &PlacedView, model: Bounds) -> Bounds {
     if model.is_empty() {
         return f;
     }
-    let to = |w: DVec2| view.frame.at + (w - view.center) / view.scale;
+    let (a, b) = (view.to_paper(model.min), view.to_paper(model.max));
     Bounds {
-        min: to(model.min).max(f.min),
-        max: to(model.max).min(f.max),
+        min: a.min(b).max(f.min),
+        max: a.max(b).min(f.max),
     }
 }
 
@@ -958,7 +958,8 @@ impl DriftApp {
                     && q.border == p.border
                     && q.caption == p.caption
                     && q.framing == p.framing
-                    && (q.colours, q.halftone, q.clear) == (p.colours, p.halftone, p.clear)
+                    && (q.colours, q.halftone, q.clear, q.turn)
+                        == (p.colours, p.halftone, p.clear, p.turn)
             };
             let k = (0..now.len()).find(|k| !taken.contains(k) && now.get(*k).is_some_and(like));
             if let Some(k) = k {
@@ -1378,6 +1379,7 @@ impl DriftApp {
                 let actions = crate::app::sheets_ui::ViewActions {
                     templates: self.template_choices(&[v.id]),
                     frame: v.detail.is_none(),
+                    turn: true,
                     detail: true,
                     zoom: true,
                     duplicate: true,

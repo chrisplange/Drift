@@ -83,6 +83,8 @@ struct Space<'a> {
     texts: bool,
     /// Whether the marks of doors, windows and openings are.
     opening_marks: bool,
+    /// How far the view is turned on the page.
+    turn: drift_core::QuarterTurn,
 }
 
 /// The layers a view has look otherwise than they do, as they look in it.
@@ -176,12 +178,12 @@ impl Scope {
 
 impl Space<'_> {
     fn at(&self, w: DVec2) -> DVec2 {
-        self.page + (w - self.world) * self.k
+        self.page + self.turn.apply(w - self.world) * self.k
     }
 
     /// The window the view is seen through, in world coordinates (`None` with none).
     fn world_window(&self) -> Option<Bounds> {
-        let back = |p: DVec2| self.world + (p - self.page) / self.k;
+        let back = |p: DVec2| self.world + self.turn.undo(p - self.page) / self.k;
         self.clip.map(|c| {
             let (a, b) = (back(c.min), back(c.max));
             Bounds {
@@ -358,7 +360,7 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
             let prim = Prim::Text {
                 at: s.at(start),
                 height: t.height * s.k,
-                angle: t.angle.to_radians(),
+                angle: t.angle.to_radians() + s.turn.radians(),
                 align: Align::Left,
                 text: line,
                 style: paragraph.style,
@@ -581,6 +583,7 @@ fn legend_swatches(
                         paper
                     };
                     (h.model, h.origin) = (true, b.min);
+                    h.angle += row.printed.turn.degrees();
                 }
                 let paper = paper_space(&NOTHING, 1.0);
                 if let Some(region) = crate::sheet_lines::region_of(&ring) {
@@ -802,7 +805,7 @@ fn shape_prim(s: &Space, shape: &Shape) -> Option<Prim> {
             Prim::Arc {
                 center: s.at(center),
                 radius: radius * s.k,
-                start,
+                start: start + s.turn.radians(),
                 sweep,
             }
         }
@@ -814,7 +817,7 @@ fn shape_prim(s: &Space, shape: &Shape) -> Option<Prim> {
             sweep,
         } => Prim::Ellipse {
             center: s.at(center),
-            major: major * s.k,
+            major: s.turn.apply(major) * s.k,
             minor: minor * s.k,
             start,
             sweep,
@@ -1033,7 +1036,7 @@ fn paint_area(
                     Prim::Arc {
                         center,
                         radius,
-                        start: a.start,
+                        start: a.start + s.turn.radians(),
                         sweep: a.sweep,
                     }
                 };
@@ -1191,6 +1194,7 @@ fn anno_space(s: &Space) -> annotations::AnnoSpace {
     let map = ScreenMap {
         rect: egui::Rect::from_center_size(Pos2::ZERO, egui::vec2(1.0, 1.0)),
         camera: Camera {
+            turn: s.turn,
             center: s.world,
             scale: f64::from(PT_PER_MM) / s.n,
         },
@@ -1268,8 +1272,7 @@ fn opening_marks(
         if !seen {
             continue;
         }
-        // (The screen's y runs down.)
-        let out = egui::vec2(out.x as f32, -out.y as f32) * (1.4 * r);
+        let out = space.map.way(out) * (1.4 * r);
         let at = space.map.to_screen(edge) + out;
         crate::flags::ring(painter, at, mark, font, &mut marks);
     }
@@ -1457,6 +1460,7 @@ fn sheet_annotations(
     let paper = ScreenMap {
         rect: egui::Rect::from_center_size(Pos2::ZERO, egui::vec2(1.0, 1.0)),
         camera: Camera {
+            turn: Default::default(),
             center: DVec2::ZERO,
             scale: pt,
         },
@@ -1562,6 +1566,7 @@ fn paper_space(out: &LeftOut, k: f64) -> Space<'_> {
         fills: true,
         texts: true,
         opening_marks: false,
+        turn: drift_core::QuarterTurn::None,
     }
 }
 
@@ -1928,6 +1933,7 @@ pub(crate) fn uncropped_sheet(
             fills: v.fills,
             texts: v.texts,
             opening_marks: v.opening_marks,
+            turn: v.turn,
         };
         let cut = cut_grids(&ed.doc, &space);
         let space = Space {
@@ -2031,6 +2037,7 @@ fn full_size(
         fills: true,
         texts: true,
         opening_marks: false,
+        turn: drift_core::QuarterTurn::None,
     };
     view(ed, patterns, painter, &space, &mut d);
     let b = d.bounds();
@@ -2197,6 +2204,7 @@ fn model_page_for(
         fills: true,
         texts: true,
         opening_marks: false,
+        turn: drift_core::QuarterTurn::None,
     };
     view(ed, patterns, painter, &space, &mut d);
     // Only the layers drawn on, in their order, each a group of its own.
@@ -2245,6 +2253,7 @@ pub fn view_drawing(
         fills: true,
         texts: true,
         opening_marks: false,
+        turn: drift_core::QuarterTurn::None,
     };
     view(ed, patterns, painter, &space, &mut d);
     d
@@ -2364,7 +2373,7 @@ pub fn fit_view(b: Bounds, view: &mut PlacedView, imperial: bool) {
         return;
     }
     // A good margin of air around the drawing.
-    let extent = b.size() * 1.1;
+    let extent = view.turn.sides(b.size() * 1.1);
     view.scale = drift_core::sheets::fit_scale(extent, view.frame.size * 0.9, imperial);
     view.center = b.center();
 }
@@ -3083,6 +3092,7 @@ mod tests {
         let map = crate::overlay::ScreenMap {
             rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 1000.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: DVec2::ZERO,
                 scale: 4.0,
             },

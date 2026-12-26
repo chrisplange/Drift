@@ -487,6 +487,7 @@ fn viewport_like(
     port.border = from.border;
     port.caption.clone_from(&from.caption);
     (port.colours, port.halftone, port.clear) = (from.colours, from.halftone, from.clear);
+    port.turn = from.turn;
     s.viewports.push(port);
     Some((from, s.viewports.len() - 1))
 }

@@ -645,6 +645,8 @@ struct CanvasView {
     /// Fit frame to drawing was chosen for this view of this sheet (its index): done at the
     /// start of the next frame, where there is a painter to lay the view out with.
     fit_frame: Option<(drift_core::SheetId, usize)>,
+    /// The views picked on this sheet are to be turned, at the start of the next frame too.
+    turn_views: Option<(drift_core::SheetId, drift_core::QuarterTurn)>,
     /// Annotations picked on the sheet with that one, or with its views.
     anno_set: Option<app::sheet_select::AnnoSet>,
     /// Copies held by the pointer on a sheet, and what was last copied on one (with the text
@@ -802,6 +804,7 @@ impl Default for CanvasView {
             sheet_anno_drag: None,
             sheet_dim_guide: None,
             fit_frame: None,
+            turn_views: None,
             anno_set: None,
             sheet_grab: None,
             sheet_clipboard: None,
@@ -1635,6 +1638,9 @@ impl eframe::App for DriftApp {
         }
         let before = self.ui_signature();
         self.end_stale_typing(&ctx);
+        if let Some((sheet, by)) = self.drawing.view.turn_views.take() {
+            self.turn_picked_views(ui.ctx(), sheet, by);
+        }
         if let Some((sheet, index)) = self.drawing.view.fit_frame.take() {
             let painter = ctx.layer_painter(egui::LayerId::background());
             self.fit_frame_to_drawing(&painter, sheet, index);

@@ -175,7 +175,7 @@ a view or the paper picked on the sheet brings the **Inspector** forward.
 A view has one list of actions, in the same order wherever you open it (under its sheet,
 in the Views list, in the Inspector's **⋯** menu, or right-clicking it on a sheet or in the
 model), less what doesn't apply there: **Place on** the open sheet, **Fit scale to frame**,
-**Fit frame to drawing**, **Fill drawing area**, **Zoom to view**, **Duplicate view** (with
+**Fit frame to drawing**, **Fill drawing area**, **Turn 90°** either way, **Zoom to view**, **Duplicate view** (with
 or without its notes and dimensions), **Duplicate with contents**, **Move to sheet**, then
 **Remove from sheet** and **Delete view**. The Views list has a filter and a **Not placed**
 switch; several views picked there (Shift/Ctrl-click) are dragged onto a sheet together, or

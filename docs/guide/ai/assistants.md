@@ -155,7 +155,7 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | `library` | What the built-in block library has, with sizes, to furnish a plan. `blocks` and Drift scripts place its pieces by name, and warn about one that overlaps another, goes into a wall or blocks a door. |
 | `import_file` | DWG, DXF, SVG, PDF or Illustrator, as geometry or as an underlay to trace, at a scale such as `"1:50"`. |
 | `render`, `analyze` | Checking: a picture of the drawing, and its degrees of freedom, conflicts, open ends and closed areas. |
-| `export` | PDF or SVG of the sheets, DWG or DXF (AutoCAD 2018, or R12 for laser cutters) of model space, or a PNG. |
+| `export` | PDF or SVG of the sheets, DWG or DXF (AutoCAD 2018, or R12 for laser cutters) of model space, with the sheets as layouts if asked (not R12), or a PNG. |
 | `run_script` | A [Drift script](script.md): rooms, walls, doors, grids, arrays, relations and dimensions written by name, in one call. |
 | `undo`, `redo`, `batch` | Every change the assistant makes is one undo step, and all or nothing: a call that fails changes nothing. `batch` makes several calls one step. |
 | `drift_link` | Which drawing the tools work on: the one in front in Drift, or the server's own. |

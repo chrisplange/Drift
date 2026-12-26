@@ -42,7 +42,7 @@ pub fn recolour(items: &mut [Item], colours: SheetColours) {
 }
 
 /// How strong halftone is.
-const HALFTONE: f64 = 0.5;
+pub const HALFTONE: f64 = 0.5;
 
 /// The parts of a block item's pen that are its copy's (CAD's "by block"): the pen's own
 /// value is only the look of one copy, for formats that don't keep blocks.

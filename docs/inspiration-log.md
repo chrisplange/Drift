@@ -1120,10 +1120,11 @@ bug lead · small · gated tier · medium confidence
 bug lead · medium · gated tier · high confidence
 
 - **From:** OCD separates plan, mirrored and off-plane entities; Lapin tests z only. Code only.
-- **Drift today:** Layout viewports read only their centre, not target, twist, direction or frozen layers. Only a negative z normal counts as flipped, so an entity on a side plane is drawn flat without a word.
+- **Drift today:** Layout viewports read their centre, target and quarter-turn twist, not direction, other twists or frozen layers. Only a negative z normal counts as flipped, so an entity on a side plane is drawn flat without a word.
 - **Change:** Add the target to a viewport's centre, hide its frozen layers in the view, and say when a twist or a side direction can't be kept (views can't turn). Skip and count off-plane entities, with a tolerance.
 - **Why:** Imported layouts show the right part and layers of the model.
-- **Next step:** Viewport target first, with a record-level test.
+- **Done (#805):** a viewport's target, and a twist by quarter turns.
+- **Next step:** Frozen layers.
 - **Notes:** By reading; a real layout file should confirm.
 - **Drift code:** drift-io/src/dxf_import.rs:388-391, 2610-2648; drift-core/src/sheets.rs:342-364 (no angle, has hidden_layers); docs/archive/cad-interop-audit.md:197-198, 359
 

@@ -332,20 +332,14 @@ impl DriftApp {
 
     fn blocks_contents(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|i| i.time);
-        let blocks: Vec<(BlockId, drift_core::Block)> = self
-            .drawing
-            .editor
-            .doc
-            .blocks()
-            .map(|(id, b)| (id, b.clone()))
-            .collect();
+        let blocks = self.drawing.editor.doc.blocks().count();
         if !self.drawing.editor.selection.is_empty() {
             theme::section(ui, "New block");
             ui.horizontal(|ui| {
                 crate::theme::field(
                     ui,
                     egui::TextEdit::singleline(&mut self.new_block_name)
-                        .hint_text(format!("Block {}", blocks.len() + 1))
+                        .hint_text(format!("Block {}", blocks + 1))
                         .desired_width(ui.available_width() - 56.0 - ui.spacing().item_spacing.x),
                 );
                 if ui

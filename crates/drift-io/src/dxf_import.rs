@@ -148,6 +148,8 @@ pub struct DxfViewport {
     /// The model point at its middle (mm), and the scale 1 : n.
     pub center: DVec2,
     pub scale: f64,
+    /// How far it is turned, where that is by quarter turns.
+    pub turn: drift_core::QuarterTurn,
 }
 
 /// A paper-space layout.
@@ -2617,10 +2619,15 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
     // Layouts: their viewports become views; what is drawn on the paper itself is counted.
     let mut layouts = Vec::new();
     raw_layouts.sort_by_key(|l| l.order);
-    for (k, (container, entities)) in papers.iter().enumerate() {
-        let info = raw_layouts.iter().find(|l| {
+    let place = |container: &str| {
+        raw_layouts.iter().position(|l| {
             reader_record(&records_by_handle, &l.record).is_some_and(|name| *name == *container)
-        });
+        })
+    };
+    // (In the order of their tabs: the active one is read last.)
+    papers.sort_by_key(|(container, _)| place(container).unwrap_or(usize::MAX));
+    for (k, (container, entities)) in papers.iter().enumerate() {
+        let info = place(container).and_then(|i| raw_layouts.get(i));
         if info.is_some_and(|l| l.name.eq_ignore_ascii_case("Model")) {
             continue;
         }
@@ -2646,11 +2653,21 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
                 continue;
             }
             let size = DVec2::new(w, h) * unit;
+            // Its middle is told from its target, as it is seen: turned counterclockwise by its
+            // twist.
+            let twist = raw.f(51).unwrap_or(0.0);
+            let seen = raw.p(12).unwrap_or(DVec2::ZERO);
+            let target = raw.p(17).unwrap_or(DVec2::ZERO);
+            let center = target + DVec2::from_angle(-twist.to_radians()).rotate(seen);
+            let turn = twist.rem_euclid(360.0);
+            let turn = drift_core::QuarterTurn::from_degrees(turn.round() % 360.0)
+                .filter(|t| (t.degrees() - turn).abs() < 1e-6);
             views.push(DxfViewport {
                 at: at * unit + margin,
                 size,
-                center: raw.p(12).unwrap_or(DVec2::ZERO) * reader.scale,
+                center: center * reader.scale,
                 scale: (view_h * reader.scale) / size.y,
+                turn: turn.unwrap_or_default(),
             });
         }
         if views.is_empty() && dropped == 0 {
@@ -4225,13 +4242,17 @@ pub fn add_to_document(doc: &mut Document, import: &DxfImport) -> ImportReport {
             } else {
                 layout.name.clone()
             };
-            let half = v.size * v.scale * 0.5;
+            // (Its crop is the model's: on its side, it is as wide as the frame is high.)
+            let half = v.turn.sides(v.size) * v.scale * 0.5;
             let crop = drift_core::Bounds {
                 min: v.center - half,
                 max: v.center + half,
             };
             let id = doc.add_view(View::new(name, crop, v.scale));
-            sheet.viewports.push(Viewport::new(id, v.at));
+            sheet.viewports.push(Viewport {
+                turn: v.turn,
+                ..Viewport::new(id, v.at)
+            });
         }
         doc.add_sheet(sheet);
         report.sheets += 1;

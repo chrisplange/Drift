@@ -561,6 +561,45 @@ fn saving_over_a_file_changed_elsewhere_needs_anyway() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #805: a DWG or DXF has the sheets with In exports on as layouts when asked, and only then.
+#[cfg(feature = "dwg")]
+#[test]
+fn an_export_has_the_sheets_as_layouts_when_asked() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-layouts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    rough_room(&mut s);
+    let e = err(
+        &mut s,
+        "export",
+        json!({ "path": "none.dxf", "sheets": true }),
+    );
+    assert!(e.contains("In exports"), "{e}");
+    for (name, exported) in [("Plan", true), ("Draft", false)] {
+        let mut sheet = drift_core::Sheet::new(name);
+        sheet.exported = exported;
+        s.editor.doc.add_sheet(sheet);
+    }
+    let layouts = |s: &mut Session, args: Value| {
+        ok(s, "export", args);
+        let text = std::fs::read_to_string(dir.join("a.dxf")).unwrap();
+        let tab = |n: &str| text.lines().any(|l| l == n);
+        [tab("Plan"), tab("Draft"), tab("VIEWPORTS")]
+    };
+    let with = json!({ "path": "a.dxf", "sheets": true });
+    assert_eq!(layouts(&mut s, with), [true, false, true]);
+    assert_eq!(layouts(&mut s, json!({ "path": "a.dxf" })), [false; 3]);
+    for args in [
+        json!({ "path": "a.pdf", "sheets": true }),
+        json!({ "path": "b.dxf", "format": "dxf-r12", "sheets": true }),
+    ] {
+        let e = err(&mut s, "export", args);
+        assert!(e.contains("sheets is for dwg and dxf"), "{e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #595: an export never replaces a drawing, never writes a format its name disagrees
 /// with, and keeps a backup of a file it didn't make unless told to overwrite it.
 #[test]

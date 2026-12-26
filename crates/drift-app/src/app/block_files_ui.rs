@@ -238,6 +238,16 @@ impl DriftApp {
 
     /// Pick a file with a newer version of `id`.
     pub(crate) fn start_replace_block(&mut self, id: BlockId) {
+        // (A block that follows a file gets its newer versions from that file.)
+        let doc = &self.drawing.editor.doc;
+        if let Some(link) = doc.block(id).and_then(|b| b.link.as_ref()) {
+            self.status_error_next = Some(format!(
+                "This block follows {}: update or relink it in File \u{2192} Linked \
+                 files\u{2026}",
+                link.file_name()
+            ));
+            return;
+        }
         let of = self.drawing.id;
         self.pick_file(crate::app::document::Picking::BlockVersion { of, id });
     }

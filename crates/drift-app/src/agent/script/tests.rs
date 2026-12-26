@@ -1703,6 +1703,14 @@ fn blocks_are_saved_to_files_and_inserted() {
     assert!(e.to_string().contains("came from a file"), "{e}");
     let e = run_err(&mut other, "insert t from \"table.drift\" block \"Chair\"");
     assert!(e.to_string().contains("no block `Chair`"), "{e}");
+    // `linked`: the block follows its file.
+    let mut third = Session::new().with_root(dir.clone());
+    run(&mut third, "insert t from \"table.drift\" linked");
+    let link = {
+        let mut blocks = third.editor.doc.blocks();
+        blocks.find_map(|(_, b)| b.link.clone()).unwrap()
+    };
+    assert!(link.path.ends_with("table.drift"), "{link:?}");
     for line in ["insert t from table.drift", "save table \"x.drift\""] {
         assert!(parse_err(line).text().contains("quotes"), "{line}");
     }

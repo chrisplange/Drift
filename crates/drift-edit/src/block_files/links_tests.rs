@@ -181,4 +181,11 @@ fn a_link_is_read_as_an_older_build_may_have_left_it() {
     assert_eq!(read.block(id).unwrap().link.as_ref().unwrap().sum, None);
     let (read, _) = drift_io::load(&text.replace("/work/table.drift", " ")).unwrap();
     assert_eq!(read.block(id).unwrap().link, None);
+    // A block changed by a build that doesn't know links no longer holds the version it
+    // says: the file is read again.
+    assert!(text.contains("\"name\":\"Table\""), "{text}");
+    let renamed = text.replace("\"name\":\"Table\"", "\"name\":\"Desk\"");
+    let (read, _) = drift_io::load(&renamed).unwrap();
+    let link = read.block(id).unwrap().link.clone().unwrap();
+    assert_eq!((link.path.as_str(), link.sum), ("/work/table.drift", None));
 }

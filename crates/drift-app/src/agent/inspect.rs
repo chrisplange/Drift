@@ -258,10 +258,14 @@ pub(super) fn info(s: &mut Session) -> Res {
         .blocks()
         .map(|(id, b)| {
             let copies = doc.instances().filter(|(_, i)| i.block == id).count();
-            json!({
+            let mut v = json!({
                 "id": id.to_string(), "name": b.name, "curves": b.items.len(),
                 "fills": b.fills.len(), "copies": copies,
-            })
+            });
+            if let Some(link) = &b.link {
+                v["follows"] = json!(link.path);
+            }
+            v
         })
         .collect();
     let groups: Vec<Value> = doc

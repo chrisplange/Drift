@@ -496,6 +496,7 @@ fn smoke_an_arrays_kind_changes_in_place() {
                 spacing: (-20.0).into(),
             },
             clear: false,
+            across: None,
         };
         let draft = ed.array_draft(&sides, &[], layout, Default::default());
         ed.make_array(draft).unwrap()
@@ -545,6 +546,7 @@ fn smoke_two_arrays_of_one_source_are_typed_into_apart() {
                 spacing: 20.0.into(),
             },
             clear: false,
+            across: None,
         };
         let ring = drift_core::ArrayLayout::Circular {
             center: [center.x.into(), center.y.into()],
@@ -626,6 +628,7 @@ fn smoke_one_copy_of_an_array_is_left_out_and_detached() {
                 spacing: 30.0.into(),
             },
             clear: false,
+            across: None,
         };
         let draft = ed.array_draft(&sides, &[], layout, Default::default());
         ed.make_array(draft).unwrap()
@@ -664,4 +667,70 @@ fn smoke_one_copy_of_an_array_is_left_out_and_detached() {
     assert_eq!(made.curves.len(), 12);
     assert_eq!(ed.selection.len(), 4);
     assert!(ed.selection.iter().all(|c| ed.array_of(*c).is_none()));
+}
+
+/// #874: a row given a second direction in the Inspector is a grid; its rows are counted,
+/// sized and slanted there, one step each, and a cell is named by its place and row.
+#[test]
+fn smoke_a_row_is_made_a_grid() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-20.0, -20.0), DVec2::new(160.0, 110.0));
+    let (sides, _) = rectangle(&mut h, DVec2::ZERO, DVec2::new(10.0, 10.0), Fill::No);
+    let id = {
+        let ed = &mut h.state_mut().drawing.editor;
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: drift_core::Sizing::Spacing {
+                count: 4.0.into(),
+                spacing: 30.0.into(),
+            },
+            clear: false,
+            across: None,
+        };
+        let draft = ed.array_draft(&sides, &[], layout, Default::default());
+        ed.make_array(draft).unwrap()
+    };
+    h.state_mut().show_panel(Panel::Inspector);
+    h.run();
+    h.run();
+    let steps = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        ed.array_steps(ed.doc.array(id).unwrap()).unwrap()
+    };
+    h.get_by_label("Second direction").click();
+    h.run();
+    h.run();
+    assert_eq!(lines(&h), 48, "three rows of four: {}", status(&h));
+    assert_eq!(steps(&h).across, DVec2::new(0.0, 30.0));
+    let retype = |h: &mut Harness<'_, DriftApp>, field: &str, text: &str| {
+        let depth = h.state().drawing.editor.history.undo_depth();
+        h.get_by_label(field).click();
+        h.run();
+        h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+        type_text(h, text);
+        h.key_press(Key::Enter);
+        h.run();
+        h.run();
+        let now = h.state().drawing.editor.history.undo_depth();
+        assert_eq!(now, depth + 1, "{field} {text}: {}", status(h));
+    };
+    retype(&mut h, "Rows", "2");
+    assert_eq!(lines(&h), 32);
+    retype(&mut h, "Angle", "60°");
+    let lean = DVec2::from_angle(60f64.to_radians()) * 30.0;
+    assert!(steps(&h).across.distance(lean) < 1e-9);
+    save_png("drift_ui_array_grid.png", &mut h);
+    let cell = screen(&h, DVec2::new(62.0, 0.0) + lean);
+    double_click(&mut h, cell);
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("Copy 3, row 2 of").is_some());
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    h.get_by_label("Second direction").click();
+    h.run();
+    h.run();
+    assert_eq!(lines(&h), 16, "one row again");
 }

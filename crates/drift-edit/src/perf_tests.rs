@@ -1916,6 +1916,7 @@ fn perf_arrays() {
             spacing: spacing.into(),
         },
         clear: false,
+        across: None,
     };
     let time = |what: &str, f: &mut dyn FnMut()| {
         let t = Instant::now();

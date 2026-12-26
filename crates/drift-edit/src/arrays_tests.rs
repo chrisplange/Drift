@@ -31,6 +31,7 @@ pub(crate) fn row(count: f64, spacing: f64) -> ArrayLayout {
             spacing: spacing.into(),
         },
         clear: false,
+        across: None,
     }
 }
 
@@ -191,6 +192,7 @@ fn a_variable_drives_the_count() {
             spacing: 400.0.into(),
         },
         clear: false,
+        across: None,
     };
     let id = array(&mut ed, &ids, layout);
     assert_eq!(starts(&ed, id).len(), 3);
@@ -333,6 +335,7 @@ fn saved_and_opened_it_still_follows() {
                 length: 100.0.into(),
             },
             clear: false,
+            across: None,
         };
         a.skip.insert(2);
     })
@@ -493,7 +496,7 @@ fn move_by(ed: &mut Editor, offsets: &[DVec2]) {
 }
 
 /// The picks turned by R about `pivot`, by a typed angle.
-fn turn_by(ed: &mut Editor, pivot: DVec2, degrees: f64) {
+pub(crate) fn turn_by(ed: &mut Editor, pivot: DVec2, degrees: f64) {
     let mut tool = ToolKind::Select.create();
     let at = pointer(v(300.0, 300.0));
     assert!(tool.key(ToolKey::R, Some(&at), ed));
@@ -651,6 +654,7 @@ fn a_filled_rows_first_handle_sets_the_most() {
         direction: 0.0.into(),
         sizing: fill,
         clear: false,
+        across: None,
     };
     let id = array(&mut ed, &ids, layout);
     let mut tool = on_canvas(&mut ed, id, CanvasSet::Spacing, true);
@@ -993,6 +997,7 @@ fn walls_from_lines_or_curves_leave_an_array_alone() {
             spacing: 2000.0.into(),
         },
         clear: false,
+        across: None,
     };
     let id = array(&mut ed, &pair, layout);
     let copies: Vec<EntityId> = ed.array_pick_set(id).into_iter().collect();
@@ -1019,6 +1024,7 @@ fn a_row_sized_another_way_is_the_same_row() {
             spacing,
         },
         clear,
+        across: None,
     };
     let filled = |clear: bool| ArrayLayout::Linear {
         direction: 30.0.into(),
@@ -1027,6 +1033,7 @@ fn a_row_sized_another_way_is_the_same_row() {
             length: 100.0.into(),
         },
         clear,
+        across: None,
     };
     let rows = [
         spaced(20.0.into(), false),
@@ -1042,7 +1049,9 @@ fn a_row_sized_another_way_is_the_same_row() {
         let id = array(&mut ed, &ids, row.clone());
         let before = starts(&ed, id);
         for by in [Length, Fill, Spacing, Fill, Length, Spacing] {
-            let layout = ed.array_sized_by(ed.doc.array(id).unwrap(), by).unwrap();
+            let layout = ed
+                .array_sized_by(ed.doc.array(id).unwrap(), false, by)
+                .unwrap();
             ed.edit_array(id, "Array", |a| a.layout = layout).unwrap();
             assert!(near(&starts(&ed, id), &before), "{row:?} by {by:?}");
         }
@@ -1052,11 +1061,16 @@ fn a_row_sized_another_way_is_the_same_row() {
     // An expression that still says the same thing stays.
     let row = spaced(amount(&ed, "W"), false);
     let id = array(&mut ed, &ids, row);
-    let filled = ed.array_sized_by(ed.doc.array(id).unwrap(), Fill).unwrap();
+    let filled = ed
+        .array_sized_by(ed.doc.array(id).unwrap(), false, Fill)
+        .unwrap();
     assert_eq!(filled.amounts()[1].expr.as_deref(), Some("W"));
     // One place fills no length.
     set_layout(&mut ed, id, row_of_one());
-    assert!(ed.array_sized_by(ed.doc.array(id).unwrap(), Fill).is_err());
+    assert!(
+        ed.array_sized_by(ed.doc.array(id).unwrap(), false, Fill)
+            .is_err()
+    );
 }
 
 #[test]
@@ -1265,6 +1279,7 @@ fn a_rounded_shapes_new_copies_are_whole_shapes() {
             length: 200.0.into(),
         },
         clear: true,
+        across: None,
     };
     let id = array(&mut ed, &ids, fill);
     let before = starts(&ed, id).len();

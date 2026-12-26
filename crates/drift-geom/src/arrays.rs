@@ -140,7 +140,7 @@ fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Re
             return;
         }
     };
-    let places: Vec<u32> = (1..steps.count).filter(|k| !a.skip.contains(k)).collect();
+    let places: Vec<u32> = steps.places().filter(|k| !a.skip.contains(k)).collect();
     let old = std::mem::take(&mut a.made);
     let mut new = ArrayMade::default();
     let moved = write_curves(doc, &a, &steps, &places, &old, &mut new, report);
@@ -555,6 +555,7 @@ mod tests {
                     spacing: spacing.into(),
                 },
                 clear: false,
+                across: None,
             },
             base: ArrayBase::default(),
             skip: BTreeSet::new(),

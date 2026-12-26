@@ -64,6 +64,10 @@ pub enum CanvasSet {
     Spacing,
     /// The whole length (and the direction): the last copy's does.
     Length,
+    /// The same of a grid's second direction, by the first row after the source's and the
+    /// last.
+    AcrossSpacing,
+    AcrossLength,
     /// A ring's center.
     Center,
 }
@@ -270,8 +274,7 @@ impl Editor {
         let going = &self.arrays_going;
         for (id, a) in self.doc.arrays().filter(|(id, _)| !going.contains(id)) {
             // (A block copy's size, for a clear gap, changes with its block.)
-            let sized =
-                !a.blocks.is_empty() && matches!(a.layout, ArrayLayout::Linear { clear: true, .. });
+            let sized = !a.blocks.is_empty() && a.layout.sized_by_source();
             let source = sized
                 || records.contains(&id)
                 || a.source.iter().any(hit)
@@ -574,12 +577,26 @@ impl Editor {
                     }
                     (
                         ArrayLayout::Linear {
-                            direction, sizing, ..
+                            direction,
+                            sizing,
+                            across,
+                            ..
                         },
                         ArrayMotion::Scale {
                             scale, dimensions, ..
                         },
-                    ) => scale_row(direction, sizing, scale, dimensions),
+                    ) => {
+                        let mut second = across
+                            .as_ref()
+                            .map(|x| drift_core::Amount::from(direction.value + x.angle.value));
+                        if let (Some(x), Some(to)) = (across.as_mut(), second.as_mut()) {
+                            scale_row(to, &mut x.sizing, scale, dimensions);
+                        }
+                        scale_row(direction, sizing, scale, dimensions);
+                        if let (Some(x), Some(to)) = (across, second) {
+                            turn_to(&mut x.angle, to.value - direction.value);
+                        }
+                    }
                     (ArrayLayout::Linear { .. }, _) => {}
                     (ArrayLayout::Circular { center, .. }, _) => {
                         let c = to(DVec2::new(center[0].value, center[1].value));
@@ -863,62 +880,91 @@ impl Editor {
         drift_geom::arrays::steps(&self.doc, a)
     }
 
-    /// Row `a`'s layout sized `by` something else: the same places. A value that means the same
-    /// either way keeps its expression.
-    pub fn array_sized_by(&self, a: &Array, by: RowBy) -> Result<ArrayLayout, String> {
+    /// `a`'s row (with `across`, a grid's second direction) sized `by` something else: the same
+    /// places. A value that means the same either way keeps its expression.
+    pub fn array_sized_by(
+        &self,
+        a: &Array,
+        across: bool,
+        by: RowBy,
+    ) -> Result<ArrayLayout, String> {
         let steps = self.array_steps(a)?;
+        let mut layout = a.layout.clone();
         let (
             ArrayLayout::Linear {
                 direction,
                 sizing,
                 clear,
+                across: second,
             },
             drift_core::Step::Move(step),
-        ) = (&a.layout, steps.step)
+        ) = (&mut layout, steps.step)
         else {
-            return Ok(a.layout.clone());
+            return Ok(layout);
         };
-        if by == RowBy::Fill && steps.count < 2 {
-            return Err("a length to fill takes two or more: raise the count first".into());
-        }
-        let along = drift_core::blocks::exact_rotor(direction.value);
-        let forwards = step.dot(along) > 0.0;
-        // (One that runs backwards by its spacing is turned round, for a length to be along.)
-        let turned = || ((direction.value + 180.0) * 1e9).round() / 1e9;
-        let direction = if forwards {
-            direction.clone()
-        } else {
-            turned().rem_euclid(360.0).into()
-        };
-        let own = if *clear {
-            drift_geom::arrays::source_extent(&self.doc, a, along)
-        } else {
-            0.0
-        };
-        let gap = drift_core::Amount::from(step.length() - own);
-        let gaps = f64::from(steps.count.saturating_sub(1).max(1));
-        let whole = drift_core::Amount::from(step.length() * gaps);
-        let places = drift_core::Amount::from(f64::from(steps.count));
-        let (count, spacing, length) = match sizing {
-            Sizing::Spacing { count, spacing } if forwards => {
-                (count.clone(), spacing.clone(), whole)
+        let resized = |degrees: f64, sizing: &Sizing, clear: bool, count: u32, step: DVec2| {
+            if by == RowBy::Fill && count < 2 {
+                return Err("a length to fill takes two or more: raise the count first".to_owned());
             }
-            Sizing::Spacing { count, .. } => (count.clone(), gap, whole),
-            Sizing::Length { count, length } => (count.clone(), gap, length.clone()),
-            Sizing::Fill { length, .. } => (places, gap, length.clone()),
-        };
-        Ok(ArrayLayout::Linear {
-            direction,
-            clear: *clear && by != RowBy::Length,
-            sizing: match by {
+            let along = drift_core::blocks::exact_rotor(degrees);
+            let forwards = step.dot(along) > 0.0;
+            let own = if clear {
+                drift_geom::arrays::source_extent(&self.doc, a, along)
+            } else {
+                0.0
+            };
+            let gap = drift_core::Amount::from(step.length() - own);
+            let gaps = f64::from(count.saturating_sub(1).max(1));
+            let whole = drift_core::Amount::from(step.length() * gaps);
+            let places = drift_core::Amount::from(f64::from(count));
+            let (count, spacing, length) = match sizing {
+                Sizing::Spacing { count, spacing } if forwards => {
+                    (count.clone(), spacing.clone(), whole)
+                }
+                Sizing::Spacing { count, .. } => (count.clone(), gap, whole),
+                Sizing::Length { count, length } => (count.clone(), gap, length.clone()),
+                Sizing::Fill { length, .. } => (places, gap, length.clone()),
+            };
+            let sizing = match by {
                 RowBy::Spacing => Sizing::Spacing { count, spacing },
                 RowBy::Length => Sizing::Length { count, length },
                 RowBy::Fill => Sizing::Fill {
                     most: spacing,
                     length,
                 },
-            },
-        })
+            };
+            Ok((forwards, sizing, clear && by != RowBy::Length))
+        };
+        // (One that runs backwards by its spacing is turned round, for a length to be along.)
+        let round = |a: &mut drift_core::Amount| {
+            let turned = ((a.value + 180.0) * 1e9).round() / 1e9;
+            *a = turned.rem_euclid(360.0).into();
+        };
+        match (across, second) {
+            (true, Some(x)) => {
+                let degrees = direction.value + x.angle.value;
+                let (forwards, to, gap) =
+                    resized(degrees, &x.sizing, x.clear, steps.rows, steps.across)?;
+                (x.sizing, x.clear) = (to, gap);
+                if !forwards {
+                    round(&mut x.angle);
+                }
+            }
+            (true, None) => {}
+            (false, second) => {
+                let (forwards, to, gap) =
+                    resized(direction.value, sizing, *clear, steps.count, step)?;
+                (*sizing, *clear) = (to, gap);
+                if !forwards {
+                    round(direction);
+                    // (The second direction stays where it is.)
+                    if let Some(x) = second {
+                        round(&mut x.angle);
+                    }
+                }
+            }
+        }
+        Ok(layout)
     }
 
     // ----- On the canvas -----------------------------------------------------------------
@@ -944,53 +990,57 @@ impl Editor {
         typed: Option<f64>,
     ) -> ArrayLayout {
         let mut layout = a.layout.clone();
-        let count = self.array_steps(a).map_or(2, |s| s.count);
-        let gaps = f64::from(count.max(2) - 1);
-        match &mut layout {
-            ArrayLayout::Circular { center, .. } => *center = [to.x.into(), to.y.into()],
+        let (count, rows) = self.array_steps(a).map_or((2, 2), |s| (s.count, s.rows));
+        let (direction, sizing, clear, across) = match &mut layout {
+            ArrayLayout::Circular { center, .. } => {
+                *center = [to.x.into(), to.y.into()];
+                return layout;
+            }
             ArrayLayout::Linear {
                 direction,
                 sizing,
                 clear,
-            } => {
-                let way = self.array_base(a).map_or(DVec2::ZERO, |base| to - base);
-                let far = way.length() > drift_core::tolerance::NONE;
-                if !far && typed.is_none() {
-                    return layout;
-                }
-                if far {
-                    let degrees = (way.to_angle().to_degrees() * 1e9).round() / 1e9;
-                    // (The same way said otherwise, 270° for -90°, or by an expression, stays.)
-                    let off = (degrees - direction.value).rem_euclid(360.0);
-                    if off.min(360.0 - off) > 1e-8 {
-                        *direction = degrees.into();
-                    }
-                }
-                let along = drift_core::blocks::exact_rotor(direction.value);
-                let own = if *clear {
-                    drift_geom::arrays::source_extent(&self.doc, a, along)
-                } else {
-                    0.0
-                };
-                let reach = match (typed, set) {
-                    (Some(v), CanvasSet::Spacing) => v + own,
-                    (Some(v), _) => v,
-                    (None, _) => way.length(),
-                };
-                match (sizing, set) {
-                    (Sizing::Spacing { spacing, .. }, CanvasSet::Length) => {
-                        *spacing = (reach / gaps - own).into();
-                    }
-                    (Sizing::Spacing { spacing, .. }, _) => *spacing = (reach - own).into(),
-                    // (The length stays: as many as it now takes.)
-                    (Sizing::Fill { most, .. }, CanvasSet::Spacing) => *most = (reach - own).into(),
-                    (Sizing::Length { length, .. }, CanvasSet::Spacing) => {
-                        *length = (reach * gaps).into();
-                    }
-                    (Sizing::Length { length, .. } | Sizing::Fill { length, .. }, _) => {
-                        *length = reach.into();
-                    }
-                }
+                across,
+            } => (direction, sizing, clear, across),
+        };
+        let way = self.array_base(a).map_or(DVec2::ZERO, |base| to - base);
+        let far = way.length() > drift_core::tolerance::NONE;
+        if !far && typed.is_none() {
+            return layout;
+        }
+        // The row that is set, as one by itself: a second direction's angle is from the first.
+        let first = direction.value;
+        let (turn, from, sizing, clear, count) = match (set, across) {
+            (CanvasSet::AcrossSpacing | CanvasSet::AcrossLength, Some(x)) => {
+                (&mut x.angle, first, &mut x.sizing, x.clear, rows)
+            }
+            (CanvasSet::AcrossSpacing | CanvasSet::AcrossLength, None) => return layout,
+            _ => (direction, 0.0, sizing, *clear, count),
+        };
+        let gaps = f64::from(count.max(2) - 1);
+        if far {
+            turn_to(turn, way.to_angle().to_degrees() - from);
+        }
+        let along = drift_core::blocks::exact_rotor(from + turn.value);
+        let own = if clear {
+            drift_geom::arrays::source_extent(&self.doc, a, along)
+        } else {
+            0.0
+        };
+        let next = matches!(set, CanvasSet::Spacing | CanvasSet::AcrossSpacing);
+        let reach = match typed {
+            Some(v) if next => v + own,
+            Some(v) => v,
+            None => way.length(),
+        };
+        match (sizing, next) {
+            (Sizing::Spacing { spacing, .. }, false) => *spacing = (reach / gaps - own).into(),
+            (Sizing::Spacing { spacing, .. }, true) => *spacing = (reach - own).into(),
+            // (The length stays: as many as it now takes.)
+            (Sizing::Fill { most, .. }, true) => *most = (reach - own).into(),
+            (Sizing::Length { length, .. }, true) => *length = (reach * gaps).into(),
+            (Sizing::Length { length, .. } | Sizing::Fill { length, .. }, false) => {
+                *length = reach.into();
             }
         }
         layout
@@ -1024,6 +1074,13 @@ impl Editor {
                 }
                 if steps.count > 2 {
                     out.push((steps.point(steps.count - 1, base), CanvasSet::Length));
+                }
+                let row = |k| steps.point(drift_core::arrays::place_at(0, k), base);
+                if steps.rows > 1 {
+                    out.push((row(1), CanvasSet::AcrossSpacing));
+                }
+                if steps.rows > 2 {
+                    out.push((row(steps.rows - 1), CanvasSet::AcrossLength));
                 }
                 out
             }
@@ -1084,6 +1141,16 @@ impl Editor {
             self.selected_region = None;
         }
         ok
+    }
+}
+
+/// Set an angle to `degrees`, unless it is that already: the same way said otherwise (270° for
+/// -90°), or by an expression, stays.
+fn turn_to(angle: &mut drift_core::Amount, degrees: f64) {
+    let degrees = (degrees * 1e9).round() / 1e9;
+    let off = (degrees - angle.value).rem_euclid(360.0);
+    if off.min(360.0 - off) > 1e-8 {
+        *angle = degrees.into();
     }
 }
 

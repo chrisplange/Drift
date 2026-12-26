@@ -90,6 +90,9 @@ fn placed(ed: &mut Editor, block: BlockId, set: u32) -> InstanceId {
     *ed.selected_instances.iter().next().unwrap()
 }
 
+#[path = "replace_tests.rs"]
+mod replace_tests;
+
 /// The issue's round trip: relations, dimensions, variables, types and limits.
 #[test]
 fn a_parametric_block_goes_through_a_file_whole() {

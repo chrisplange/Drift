@@ -572,3 +572,34 @@ fn after_b_scale_grows_smoothly_not_from_a_hair_off_the_base() {
     assert!(close(lo, v(0.0, 0.0)), "the base stays put: {lo:?}");
     assert!(close(size, v(20.0, 12.0)), "{size:?}");
 }
+
+/// An array scaled whole whose source is held by its dimensions says so, and is no step.
+#[test]
+fn a_held_array_says_so() {
+    let mut ed = Editor::default();
+    let (c, l) = rectangle(&mut ed);
+    let layout = drift_core::ArrayLayout::Linear {
+        direction: 0.0.into(),
+        sizing: drift_core::Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: 40.0.into(),
+        },
+        clear: false,
+    };
+    let draft = ed.array_draft(&l, &[], layout, Default::default());
+    ed.make_array(draft).unwrap();
+    ed.doc.begin();
+    for (a, b, value) in [(c[0], c[1], 10.0), (c[1], c[2], 6.0)] {
+        let length = Constraint::Distance { a, b, value };
+        ed.doc.add_constraint(length).unwrap();
+    }
+    ed.commit("Dimensions");
+    ed.selection.extend(l);
+    let (before, depth) = (ed.doc.clone(), ed.history.undo_depth());
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    typed(&mut sel, &mut ed, 2.0);
+    let notice = ed.out.notice.clone().unwrap_or_default();
+    assert!(notice.contains("held by a dimension"), "{notice}");
+    assert!(ed.doc == before);
+    assert_eq!(ed.history.undo_depth(), depth);
+}

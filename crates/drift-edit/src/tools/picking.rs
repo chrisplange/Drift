@@ -4,6 +4,7 @@
 //! standing for its wall). The tools that act on the point or curve under the pointer pick
 //! through [`entity_at`], each with its own [`Rule`].
 
+use crate::array_copies::CopyPart;
 use drift_core::{FillId, InstanceId, TextId};
 
 use super::*;
@@ -347,6 +348,8 @@ enum Picks {
     Build(BuildObject),
     Offset(drift_core::OffsetId),
     Group(drift_core::GroupId),
+    /// An array, or a copy (by its place) of the open one.
+    Array(drift_core::ArrayId, Option<u32>),
     One(EntityId),
     Other(Pick),
 }
@@ -363,6 +366,16 @@ fn picks_of_build(ed: &Editor, hit: BuildHit) -> Picks {
 }
 
 fn picks_of(ed: &Editor, pick: Pick) -> Picks {
+    // (A copy's edge, its fill and its block copy pick the same.)
+    let part = match pick {
+        Pick::Geometry(Target::Entity(id)) => Some(CopyPart::Entity(id)),
+        Pick::Copy(i) => Some(CopyPart::Block(i)),
+        Pick::Fill(f) => Some(CopyPart::Fill(f)),
+        _ => None,
+    };
+    if let Some((a, place)) = part.and_then(|p| ed.array_place(p)) {
+        return Picks::Array(a, (ed.opened_array() == Some(a)).then_some(place));
+    }
     // (A line's midpoint stands for the line: picked alone near its middle, as before.)
     let id = match pick {
         Pick::Geometry(Target::Entity(id) | Target::Midpoint(id)) => id,

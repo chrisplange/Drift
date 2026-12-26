@@ -293,7 +293,7 @@ fn moves_of_a_line_at_a_guides_end_stretch_it() {
             |ed, id| {
                 let points = ed.doc.defining_points([id]);
                 ed.doc.begin();
-                assert!(ed.scale_geometry(&[id], &points, v(30.0, 0.0), v(2.0, 2.0), false));
+                assert!(ed.scale_geometry(&[id], &points, v(30.0, 0.0), v(2.0, 2.0), false, &[]));
                 assert!(ed.commit("Scale"));
             },
             v(70.0, 80.0),
@@ -402,7 +402,7 @@ fn scaling_with_a_held_circle_scales_the_rest() {
         let ids = [circle, own[0]];
         let points = ed.doc.defining_points(ids);
         ed.doc.begin();
-        assert!(ed.scale_geometry(&ids, &points, DVec2::ZERO, v(2.0, 2.0), false));
+        assert!(ed.scale_geometry(&ids, &points, DVec2::ZERO, v(2.0, 2.0), false, &[]));
         assert!(ed.commit("Scale"), "{:?}", ed.out.notice);
         assert_eq!(ed.doc.shape(circle), before);
         assert_eq!(places(&ed, own), [v(80.0, 20.0), v(120.0, 24.0)]);

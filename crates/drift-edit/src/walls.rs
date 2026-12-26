@@ -163,14 +163,18 @@ impl Editor {
         }
         let owners = self.wall_owners();
         let mut out = Vec::new();
+        let mut copies = Vec::new();
         for id in ids {
             match owners.get(id) {
                 Some(Owner::Wall(w)) => out.extend(self.wall_curves(w)),
                 Some(Owner::Opening(o, _)) => out.extend(self.opening_pick_set(o)),
                 Some(Owner::Offset(x)) => out.extend(self.offset_curves(x)),
-                Some(Owner::Array(a)) => out.extend(self.array_pick_set(a)),
+                Some(Owner::Array(_)) => copies.push(id),
                 _ => out.push(id),
             }
+        }
+        if !copies.is_empty() {
+            out.extend(self.whole_copies(copies));
         }
         out
     }

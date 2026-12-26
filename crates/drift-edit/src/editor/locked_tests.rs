@@ -138,7 +138,7 @@ fn turning_or_scaling_a_curve_leaves_the_locked_end_it_shares() {
             let points: BTreeSet<EntityId> = ed.doc.defining_points([id]);
             ed.doc.begin();
             if scale {
-                ed.scale_geometry(&[id], &points, v(80.0, 10.0), v(1.5, 1.5), false);
+                ed.scale_geometry(&[id], &points, v(80.0, 10.0), v(1.5, 1.5), false, &[]);
             } else {
                 ed.rotate_geometry(&[id], &points, v(80.0, 10.0), 20.0);
             }
@@ -158,7 +158,7 @@ fn scaling_a_curve_sharing_a_locked_end_puts_its_other_end_where_it_says() {
     } = shared();
     let points = ed.doc.defining_points([drawn]);
     ed.doc.begin();
-    assert!(ed.scale_geometry(&[drawn], &points, v(40.0, 45.0), v(1.5, 1.5), false));
+    assert!(ed.scale_geometry(&[drawn], &points, v(40.0, 45.0), v(1.5, 1.5), false, &[]));
     let at = ed.doc.point(far).unwrap();
     assert!(at.distance(v(85.0, 52.5)) < 1e-9, "{at}");
 }

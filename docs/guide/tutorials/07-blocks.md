@@ -104,7 +104,7 @@ The **Inspector** shows the copy, laid out as it shows a group:
   **Mirror**.
 - **Array:** linear or circular copies of the copy, previewed until applied (see
   [Arrays](04-editing.md#arrays)).
-- **Set base point**, **Select all copies**, **Save block as…** (see
+- **Set base point**, **Select all copies**, **Save block as…** and **Replace from file…** (see
   [Blocks as files](#blocks-as-files)), **Delete** (the picked copies; the block stays
   for placing again) and **Delete block…** (the block and every copy of it, after asking).
 
@@ -123,7 +123,7 @@ The **Blocks** panel's search also finds the blocks in your drawing, by name or 
 **This drawing** above the library. Each tile's tooltip says how many copies it has, even
 none: a block stays in the file when its last copy is deleted. Click a tile to place copies.
 Right-click it to place one of its types, open **Edit types…**, **Select all copies**,
-**Save block as…** or **Delete block**.
+**Save block as…**, **Replace from file…** or **Delete block**.
 
 **Object → Purge unused blocks** (or `PURGE` in the command palette) deletes every block with
 no copies, such as the ones **Add all** brought in. Undo brings them back.
@@ -222,7 +222,30 @@ If the file has blocks of its own, Drift asks which you want: the **Whole drawin
 block, or one of them. A block the drawing already has isn't added twice; a different one
 with the same name gets a number, as `Chair (2)`.
 
-The block is a copy: changing the file later doesn't change your drawing.
+The block is a copy: changing the file later doesn't change your drawing until you replace
+the block from it.
+
+### Replace a block with a newer version
+
+Pick a copy and click **Replace from file…** in the **Inspector** (also on the right-click menu
+and **Object → Replace block from file…**), and pick the new `.drift`, DWG or DXF. The new
+version takes the block's place under the block's name, in one undo step, and every copy
+follows: each stays where it is, at its angle, scale and layer.
+
+- **Types and values** go by name. A copy keeps its type, and the values you gave it, where
+  the new version still has them. A copy of a type that is gone keeps that type's values as its
+  own.
+- **Dimensions on copies** stay on the curves the new version still has.
+- **The base point** can have been moved since, in the drawing or in the file. If that is all
+  that changed, the copies, and the block's symbols on sheets, stay where they are. If the
+  shape changed too and Drift can't tell for sure where the old version lies in the new one,
+  it asks you to put it **At the file's base point** or **On the old shape**, and says how many
+  curves lie on the old ones either way. A block nothing shows takes the file's base point.
+- If something would be lost, Drift lists it and asks first. It also asks which block you want
+  when the file holds several; it starts on the one with your block's name.
+- If the file can't be read, nothing changes.
+
+It works on any block, whether it came from a file or not.
 
 ### Library folders
 
@@ -258,8 +281,9 @@ DXF import read them back as blocks. See [Underlays and DXF import](11-underlays
 - **Make** asks for the base point; **Set base point** moves it later without moving any
   copy.
 - Double-click a copy to edit the block; every copy follows.
-- **Save block as…** and **Insert from file…** take blocks between drawings as files; a
-  library folder keeps yours in the **Blocks** panel.
+- **Save block as…** and **Insert from file…** take blocks between drawings as files, and
+  **Replace from file…** brings in a newer version; a library folder keeps yours in the
+  **Blocks** panel.
 - A group is one thing; a block is a thing you reuse. **Make block** and **Explode to
   group** turn one into the other.
 

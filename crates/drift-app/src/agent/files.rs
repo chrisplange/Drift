@@ -393,6 +393,7 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
     }
     let title = s.title();
     let painter = s.painter();
+    let mut note = None;
     let bytes = match format.as_str() {
         "pdf" => {
             let placement = placement(a)?;
@@ -420,9 +421,11 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
                 _ => CadFormat::DxfR12,
             };
             s.patterns.update(s.editor.doc.custom_patterns());
-            crate::output::as_finished(&mut s.editor, |ed| {
-                crate::output::cad_file(ed, &s.patterns, &painter, cad)
-            })?
+            let (bytes, said) = crate::output::as_finished(&mut s.editor, |ed| {
+                crate::output::cad_file_noting(ed, &s.patterns, &painter, cad)
+            })?;
+            note = said;
+            bytes
         }
         "png" => {
             let mut image = None;
@@ -441,6 +444,9 @@ pub(super) fn export(s: &mut Session, a: &Value) -> Res {
         bytes,
     };
     let mut v = json!({ "exported": shown(&file.path), "bytes": file.bytes.len() });
+    if let Some(note) = note {
+        v["note"] = json!(note);
+    }
     if let Some(bak) = file.write()? {
         v["backup"] = json!(bak);
     }

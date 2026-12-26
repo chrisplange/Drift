@@ -1246,6 +1246,8 @@ impl Editor {
         self.fill_crossed.clear();
         self.refresh_shape_fills();
         self.sync();
+        // (Copies that are back are picked with the rest of their array.)
+        self.expand_arrays();
         self.check_caches();
         done
     }
@@ -1262,6 +1264,8 @@ impl Editor {
         self.fill_crossed.clear();
         self.refresh_shape_fills();
         self.sync();
+        // (Copies that are back are picked with the rest of their array.)
+        self.expand_arrays();
         self.check_caches();
         done
     }

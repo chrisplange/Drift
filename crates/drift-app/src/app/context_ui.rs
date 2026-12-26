@@ -1296,7 +1296,7 @@ impl DriftApp {
             if self.drawing.editor.picked_parametric_block().is_some() {
                 self.command_items(ui, &[Some(Command::ChangeType), Some(Command::EditTypes)]);
             }
-            self.command_item(ui, Command::SaveBlock);
+            self.command_items(ui, &[Some(Command::SaveBlock), Some(Command::ReplaceBlock)]);
         }
         ui.separator();
         // Delete in red (its label and keys from the registry).

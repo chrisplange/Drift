@@ -72,7 +72,9 @@ impl Editor {
         }
         // (Before the picks are taken.)
         let arrays = self.selected_arrays();
+        self.settle_open_array();
         self.doc.begin();
+        self.leave_out_picked();
         for id in std::mem::take(&mut self.selected_texts) {
             self.doc.remove_text(id);
         }
@@ -578,9 +580,9 @@ impl Editor {
                 return set;
             }
         }
-        // A copy's curve picks its array: every copy.
-        if let Some(a) = self.array_of(id) {
-            return self.array_pick_set(a);
+        // A copy's curve picks its array: every copy (in the open one, that copy).
+        if self.array_of(id).is_some() {
+            return self.whole_copies([id]);
         }
         let set: BTreeSet<EntityId> = match self.doc.group_of(id) {
             Some(g) if self.open_group != Some(g) => self
@@ -640,7 +642,7 @@ impl Editor {
         // check, as in `pick_set`.)
         let mut built = HashMap::new();
         let mut offsets = HashMap::new();
-        let mut arrays = HashSet::new();
+        let mut copies = Vec::new();
         let mut groups = HashSet::new();
         let mut out = BTreeSet::new();
         let gather = |set: BTreeSet<EntityId>, out: &mut BTreeSet<EntityId>| {
@@ -663,10 +665,8 @@ impl Editor {
             {
                 continue;
             }
-            if let Some(a) = self.array_of(id) {
-                if arrays.insert(a) {
-                    out.extend(self.array_pick_set(a));
-                }
+            if self.array_of(id).is_some() {
+                copies.push(id);
                 continue;
             }
             out.insert(id);
@@ -684,6 +684,9 @@ impl Editor {
                         .filter(|e| self.prefs.pick_filter.allows(&self.doc, *e)),
                 );
             }
+        }
+        if !copies.is_empty() {
+            out.extend(self.whole_copies(copies));
         }
         out
     }

@@ -36,7 +36,17 @@ pub struct MovingArray {
 #[derive(Clone, Copy, Debug)]
 pub enum ArrayMotion {
     Move(DVec2),
-    Turn { pivot: DVec2, degrees: f64 },
+    Turn {
+        pivot: DVec2,
+        degrees: f64,
+    },
+    /// Scaled along each axis. A row's lengths that come from an expression stay, as driving
+    /// dimensions do, unless `dimensions` scale too.
+    Scale {
+        anchor: DVec2,
+        scale: DVec2,
+        dimensions: bool,
+    },
 }
 
 /// What a row is sized by.
@@ -99,8 +109,26 @@ impl Editor {
     }
 
     /// Before `copies` are exploded, inside the open transaction: the arrays they are the
-    /// source or copies of are detached, so the other copies stay, and it is said.
+    /// source or copies of are detached, so the other copies stay, and it is said. One copy of
+    /// the open array is detached by itself.
     pub(crate) fn let_go_of_arrays(&mut self, copies: &[InstanceId]) {
+        if let Some((id, picked)) = self.picked_copies()
+            && let Some(a) = self.doc.array(id)
+        {
+            let at: BTreeSet<u32> = (a.made.blocks.iter())
+                .filter(|(_, i)| copies.contains(i))
+                .map(|((k, _), _)| *k)
+                .collect();
+            let source = a.blocks.iter().any(|i| copies.contains(i));
+            // (With none left, it is the array that goes, below.)
+            let all = (a.made.curves.keys().map(|(k, _)| k))
+                .chain(a.made.blocks.keys().map(|(k, _)| k))
+                .all(|k| at.contains(k));
+            if !at.is_empty() && !all && !source && at.is_subset(&picked) {
+                self.let_go_of_copies(id, &at);
+                self.open_array = None;
+            }
+        }
         let mut left = false;
         let mut arrays: Vec<ArrayId> = Vec::new();
         for (id, a) in self.doc.arrays() {
@@ -158,13 +186,16 @@ impl Editor {
     }
 
     /// The arrays picked by their copies: those all of whose curves and block copies are
-    /// picked.
+    /// picked. (Of the open one, the copies are: [`picked_copies`](Self::picked_copies).)
     pub fn selected_arrays(&self) -> BTreeSet<ArrayId> {
         self.doc
             .arrays()
-            .filter(|(_, a)| {
-                !a.made.is_empty()
-                    && a.made.curves.values().all(|c| self.selection.contains(c))
+            .filter(|(id, a)| {
+                // (What is hidden or locked can't be picked, and doesn't say.)
+                let picked = |c: &EntityId| self.selection.contains(c);
+                self.open_array() != Some(*id)
+                    && (a.made.curves.values().any(picked) || !a.made.blocks.is_empty())
+                    && (a.made.curves.values()).all(|c| picked(c) || !self.can_stay_picked(*c))
                     && (a.made.blocks.values()).all(|i| self.selected_instances.contains(i))
             })
             .map(|(id, _)| id)
@@ -183,39 +214,16 @@ impl Editor {
             .collect()
     }
 
-    /// Widen the picks to whole arrays: one with any copy picked has them all picked.
+    /// Widen the picks to whole arrays: one with any copy picked has them all picked. (The
+    /// open one, to whole copies.)
     pub fn expand_arrays(&mut self) {
         if !self.doc.has_arrays() {
             return;
         }
-        let owners = self.wall_owners();
-        let picked: BTreeSet<ArrayId> = self
-            .selection
-            .iter()
-            .filter_map(|id| owners.array(*id))
-            .chain(
-                self.selected_instances
-                    .iter()
-                    .filter_map(|i| owners.blocks.get(i).copied()),
-            )
-            .collect();
-        for a in picked.iter().filter_map(|id| self.doc.array(*id)) {
-            self.selection.extend(a.made.curves.values());
-            self.selected_instances.extend(a.made.blocks.values());
-        }
-    }
-
-    /// Let go of every copy of an array.
-    pub(crate) fn unpick_array(&mut self, id: ArrayId) {
-        if let Some(a) = self.doc.array(id) {
-            let made = &a.made;
-            for c in made.curves.values() {
-                self.selection.remove(c);
-            }
-            for i in made.blocks.values() {
-                self.selected_instances.remove(i);
-            }
-        }
+        let mut curves = std::mem::take(&mut self.selection);
+        let mut blocks = std::mem::take(&mut self.selected_instances);
+        self.widen_to_copies(&mut curves, &mut blocks);
+        (self.selection, self.selected_instances) = (curves, blocks);
     }
 
     // ----- Keeping arrays made -----------------------------------------------------------
@@ -477,12 +485,42 @@ impl Editor {
 
     /// Whether the source of `was` is where `to` takes it.
     fn array_landed(&self, was: &MovingArray, to: impl Fn(DVec2) -> DVec2) -> bool {
-        let near = |now: Option<DVec2>, at: DVec2| {
+        self.source_went(was, true, to)
+            .is_some_and(|by| by.length() <= 1e-6 * was.middle.abs().max_element().max(1.0))
+    }
+
+    /// How far the source of `was` is from where `to` takes it, if it is all as far. With
+    /// `offsets`, an offset's pieces too: they keep their distance when what they are of is
+    /// scaled.
+    fn source_went(
+        &self,
+        was: &MovingArray,
+        offsets: bool,
+        to: impl Fn(DVec2) -> DVec2,
+    ) -> Option<DVec2> {
+        let points = (was.points.iter())
+            .filter(|(p, _)| offsets || self.offset_of(*p).is_none())
+            .map(|(p, at)| (self.doc.point(*p).ok(), *at));
+        let blocks = (was.blocks.iter()).map(|(i, at)| (self.doc.instance(*i).map(|i| i.at), *at));
+        let mut by: Option<DVec2> = None;
+        for (now, at) in points.chain(blocks) {
             let at = to(at);
-            now.is_some_and(|p| p.distance(at) <= 1e-6 * at.abs().max_element().max(1.0))
-        };
-        (was.points.iter()).all(|(p, at)| near(self.doc.point(*p).ok(), *at))
-            && (was.blocks.iter()).all(|(i, at)| near(self.doc.instance(*i).map(|i| i.at), *at))
+            let off = now? - at;
+            let near = 1e-6 * at.abs().max_element().max(1.0);
+            if by.get_or_insert(off).distance(off) > near {
+                return None;
+            }
+        }
+        Some(by.unwrap_or(DVec2::ZERO))
+    }
+
+    /// Whether any of these arrays, taken along whole, is laid out otherwise than it was.
+    pub(crate) fn laid_out_otherwise(&self, arrays: &[MovingArray]) -> bool {
+        (arrays.iter()).any(|was| {
+            self.doc
+                .array(was.id)
+                .is_some_and(|a| a.layout != was.layout)
+        })
     }
 
     /// Take the arrays of a move or turn in progress (`moving`, as they were when it began)
@@ -519,6 +557,13 @@ impl Editor {
                     self.array_landed(was, turn)
                         .then(|| Box::new(turn) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
+                ArrayMotion::Scale { anchor, scale, .. } => {
+                    let to = move |p: DVec2| anchor + (p - anchor) * scale;
+                    // (Round shapes keep their size in a stretch along one axis, and the
+                    // source is put back at the anchor as it is: its places still spread.)
+                    (self.source_went(was, false, to))
+                        .map(|by| Box::new(move |p| to(p) + by) as Box<dyn Fn(DVec2) -> DVec2>)
+                }
             };
             if let Some(to) = to_center {
                 match (&mut a.layout, motion) {
@@ -527,6 +572,14 @@ impl Editor {
                     {
                         *direction = (((direction.value + degrees) * 1e9).round() / 1e9).into();
                     }
+                    (
+                        ArrayLayout::Linear {
+                            direction, sizing, ..
+                        },
+                        ArrayMotion::Scale {
+                            scale, dimensions, ..
+                        },
+                    ) => scale_row(direction, sizing, scale, dimensions),
                     (ArrayLayout::Linear { .. }, _) => {}
                     (ArrayLayout::Circular { center, .. }, _) => {
                         let c = to(DVec2::new(center[0].value, center[1].value));
@@ -571,16 +624,18 @@ impl Editor {
             return;
         }
         let (_, touched) = self.doc.walls_and_paths_touched_in_transaction();
-        let which: BTreeSet<ArrayId> =
-            self.doc
-                .arrays()
-                .filter(|(_, a)| {
-                    touched.iter().filter_map(|p| self.doc.path(*p)).any(|p| {
+        let which: BTreeSet<ArrayId> = self
+            .doc
+            .arrays()
+            .filter(|(_, a)| {
+                // (Or a path that was the source's, and is gone or no longer all of it.)
+                a.made.paths.keys().any(|(_, p)| touched.contains(p))
+                    || touched.iter().filter_map(|p| self.doc.path(*p)).any(|p| {
                         !p.curves.is_empty() && p.curves.iter().all(|c| a.source.contains(c))
                     })
-                })
-                .map(|(id, _)| id)
-                .collect();
+            })
+            .map(|(id, _)| id)
+            .collect();
         if !which.is_empty() {
             drift_geom::arrays::regenerate_some(&mut self.doc, &which);
         }
@@ -739,6 +794,7 @@ impl Editor {
                 self.out.notice.take().unwrap_or_default(),
             ));
         }
+        self.open_array = None;
         self.selection = self.array_pick_set(id);
         self.selected_instances = self
             .doc
@@ -785,7 +841,7 @@ impl Editor {
     }
 
     /// Add an array's copies (as they are now) to the picks.
-    fn pick_array(&mut self, id: ArrayId) {
+    pub(crate) fn pick_array(&mut self, id: ArrayId) {
         if let Some(a) = self.doc.array(id) {
             self.selection.extend(a.made.curves.values());
             self.selected_instances.extend(a.made.blocks.values());
@@ -904,7 +960,9 @@ impl Editor {
                 }
                 if far {
                     let degrees = (way.to_angle().to_degrees() * 1e9).round() / 1e9;
-                    if direction.value != degrees {
+                    // (The same way said otherwise, 270° for -90°, or by an expression, stays.)
+                    let off = (degrees - direction.value).rem_euclid(360.0);
+                    if off.min(360.0 - off) > 1e-8 {
                         *direction = degrees.into();
                     }
                 }
@@ -938,17 +996,20 @@ impl Editor {
         layout
     }
 
+    /// The one array picked, by its copies or its source.
+    pub(crate) fn lone_array(&self) -> Option<ArrayId> {
+        let mut picked = self.selected_arrays();
+        picked.extend(self.arrays_by_source());
+        picked.first().copied().filter(|_| picked.len() == 1)
+    }
+
     /// The handles of the one array picked, by its copies or its source: where its first and
     /// last copies' base points are, or its center; and what dragging each sets.
     pub fn array_handles(&self) -> Option<(ArrayId, Vec<(DVec2, CanvasSet)>)> {
-        if !self.doc.has_arrays() {
+        if !self.doc.has_arrays() || self.open_array().is_some() {
             return None;
         }
-        let mut picked = self.selected_arrays();
-        picked.extend(self.arrays_by_source());
-        let (Some(id), true) = (picked.first().copied(), picked.len() == 1) else {
-            return None;
-        };
+        let id = self.lone_array()?;
         let a = self.doc.array(id)?;
         let steps = self.array_steps(a).ok()?;
         let handles = match &a.layout {
@@ -1023,6 +1084,31 @@ impl Editor {
             self.selected_region = None;
         }
         ok
+    }
+}
+
+/// A row's direction and lengths as `scale` along each axis takes them.
+fn scale_row(
+    direction: &mut drift_core::Amount,
+    sizing: &mut Sizing,
+    scale: DVec2,
+    dimensions: bool,
+) {
+    let along = drift_core::blocks::exact_rotor(direction.value) * scale;
+    let factor = along.length();
+    let lengths = match sizing {
+        Sizing::Spacing { spacing, .. } => [Some(spacing), None],
+        Sizing::Length { length, .. } => [Some(length), None],
+        Sizing::Fill { most, length } => [Some(most), Some(length)],
+    };
+    for v in lengths.into_iter().flatten() {
+        if dimensions || v.expr.is_none() {
+            *v = (v.value * factor).into();
+        }
+    }
+    let degrees = (along.to_angle().to_degrees() * 1e9).round() / 1e9;
+    if (degrees - direction.value).rem_euclid(360.0) > 1e-9 && scale.x != scale.y {
+        *direction = degrees.into();
     }
 }
 

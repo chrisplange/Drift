@@ -17,7 +17,8 @@ use drift_edit::labels::{centre, line_ends};
 
 /// Paper millimetres a centre line runs past its circle.
 const CENTRE_OVERRUN_MM: f64 = 2.5;
-/// Gap between a measured point and an ordinate's leader, in logical points.
+/// Gap between a measured point and an ordinate's leader, in logical points. (The CAD export's
+/// `ORDINATE_GAP` is it on paper.)
 const ORDINATE_GAP: f32 = 4.0;
 
 /// Text of an annotation and where it sits on screen.

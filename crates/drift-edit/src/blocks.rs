@@ -621,6 +621,9 @@ impl Editor {
             .block(copy.block)
             .cloned()
             .ok_or("That block is gone")?;
+        if let Some(why) = self.linked_refusal(copy.block) {
+            return Err(why);
+        }
         // While the block is edited upright through a copy that is turned, mirrored or scaled,
         // what is on the drawing isn't where that copy puts it: a point picked there is not
         // a point of the copy.
@@ -1110,6 +1113,10 @@ impl Editor {
         let Some(copy) = self.doc.instance(instance).copied() else {
             return;
         };
+        if let Some(why) = self.linked_refusal(block) {
+            self.out.notice = Some(why);
+            return;
+        }
         let (name, sketch) = self
             .doc
             .block(block)
@@ -1508,6 +1515,8 @@ impl Editor {
         }
         let mut block = self.doc.block(old)?.clone();
         block.name = self.free_block_name(&block.name);
+        // (A block of their own, to change here: it follows no file.)
+        block.link = None;
         self.doc.begin();
         let new = self.doc.add_block(block);
         for (id, i) in copies {

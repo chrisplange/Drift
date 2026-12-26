@@ -629,15 +629,19 @@ A parametric block can have types: named sets of values (a bed's Twin, Queen, Ki
 explode {copies, to_group?}: turn copies (i..) back into ordinary curves, which are returned as `created`; with `to_group`, each copy becomes a group named after its block (`groups`). The block stays, for other copies. \
 from_group {group}: turn a group (id or name) into a block named after it, with one copy in its place. \
 save_file {block, path, type?}: save a block to a file of its own, to use in other drawings: a .drift drawing keeps all it has (fills, relations, dimensions, variables, types, limits); .dwg and .dxf keep only its shape. The copy in the file shows `type`, or the block as drawn. An existing file is kept as .bak. \
-insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. \
-drawing_info lists the blocks and groups, list_entities the copies (a parametric block's with their `values`: each variable's value and whether it is the copy's `own`). Copies are not solved and take no relations or dimensions; delete removes one by its id. A block's own curves, relations and values are edited in Drift (Edit block), not here.",
+insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. With `link`: true the block follows the file (a linked file, as an XREF is: `follows`): Drift draws it again, every copy in place, when the file is saved again while the drawing is open there, and such a block is changed in its file, not here. \
+update_link {block, force?}: draw a block that follows a file again from the file as it is now, every copy where it is. When that would lose something of the drawing's (a type copies are of, a dimension on a curve that is gone) it is refused and says what, unless `force` is true. \
+unlink {block}: the block follows no file from now on and keeps what it has, a block like any other. \
+drawing_info lists the blocks (with the file each `follows`) and groups, list_entities the copies (a parametric block's with their `values`: each variable's value and whether it is the copy's `own`). Copies are not solved and take no relations or dimensions; delete removes one by its id. A block's own curves, relations and values are edited in Drift (Edit block), not here.",
             schema: object(
                 json!({
-                    "op": { "type": "string", "enum": ["make", "place", "set_values", "reset_values", "set_type", "save_type", "explode", "from_group", "save_file", "insert_file"] },
+                    "op": { "type": "string", "enum": ["make", "place", "set_values", "reset_values", "set_type", "save_type", "explode", "from_group", "save_file", "insert_file", "update_link", "unlink"] },
                     "ids": ids("make: the curves to make a block of"),
                     "name": { "type": "string", "description": "make: the block's name (default Block 1, Block 2, ...); it must not be taken. save_type: the new type's name. insert_file: the block to take from the file" },
                     "base": coord(),
-                    "block": id("place, save_file: block id (\"b1\") or name"),
+                    "block": id("place, save_file, update_link, unlink: block id (\"b1\") or name"),
+                    "link": { "type": "boolean", "description": "insert_file: the block follows the file (default false: it is a copy of the file's)" },
+                    "force": { "type": "boolean", "description": "update_link: update even when something of the drawing's is lost by it (default false)" },
                     "library": { "type": "string", "description": "place: a piece of the built-in library by name, in place of `block` (\"Bed Queen\", \"Sink Base Double Door\")" },
                     "at": coord(),
                     "angle": { "type": "number", "description": "place: degrees counter-clockwise (default 0)" },

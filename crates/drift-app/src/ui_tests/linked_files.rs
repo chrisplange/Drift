@@ -1,0 +1,370 @@
+//! Linked files: Link a file…, the block following its file as that is saved again, and
+//! File → Linked files… (update, relink, unlink).
+
+use super::block_files::{copies, folder, place, trestle_file, write};
+use super::*;
+use crate::agent::Session;
+use crate::app::block_files_ui::BlockFormat;
+use crate::app::document::Picking;
+use crate::app::linked_files::LinkState;
+use crate::commands::Command;
+use drift_core::BlockId;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// A drawing of a rectangle `w` by `h`, as a `.drift` file's text.
+fn plan(w: f64, h: f64) -> Vec<u8> {
+    let mut s = Session::new();
+    let script = format!(
+        "line a from 0,0 to {w},0\nline b from {w},0 to {w},{h}\n\
+         line c from {w},{h} to 0,{h}\nline d from 0,{h} to 0,0"
+    );
+    let out = s.call("run_script", &serde_json::json!({ "script": script }));
+    assert!(!out.is_error, "{}", out.json);
+    drift_io::save(&s.editor.doc, &Default::default()).into_bytes()
+}
+
+/// Write `contents` to `path` as if `later` seconds from now (a file saved again has
+/// another time).
+fn save_again(path: &Path, contents: &[u8], later: u64) {
+    std::fs::write(path, contents).unwrap();
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(later))
+        .unwrap();
+}
+
+/// Link a file…, with `path` picked, and its block placed at the origin.
+fn link(h: &mut Harness<'static, DriftApp>, path: &Path) -> BlockId {
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::LinkFile);
+    assert_eq!(h.state().picking, Some(Picking::Linked));
+    h.state().files.open_path(&path.to_owned());
+    h.run_steps(3);
+    place(h, DVec2::ZERO);
+    let linked = h.state().drawing.editor.linked_blocks();
+    linked.last().unwrap().id
+}
+
+fn state(h: &Harness<'_, DriftApp>, id: BlockId) -> LinkState {
+    let app = h.state();
+    let link = app.drawing.editor.doc.block(id).unwrap().link.clone();
+    app.drawing.links.state(id, &link.unwrap())
+}
+
+fn said(h: &Harness<'_, DriftApp>) -> (String, bool) {
+    let s = h.state().status.as_ref().unwrap();
+    (s.text.clone(), s.error)
+}
+
+#[test]
+fn a_linked_block_follows_its_file() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link");
+    let file = write(dir.join("plan.drift"), &plan(600.0, 400.0));
+    let id = link(&mut h, &file);
+    assert_eq!(copies(&h), [(600, 400)]);
+    let linked = h.state().drawing.editor.linked_blocks();
+    assert_eq!(linked.len(), 1);
+    assert_eq!(PathBuf::from(&linked[0].link.path), file);
+    assert_eq!((linked[0].name.as_str(), linked[0].copies), ("plan", 1));
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    let steps = h.state().drawing.editor.history.recorded();
+
+    // Looked at as it is, nothing happens.
+    h.state_mut().look_at_links_now(None);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps);
+
+    // Saved again, deeper: the copy is, where it was, in one step that can be undone.
+    save_again(&file, &plan(600.0, 500.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(600, 500)]);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps + 1);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    let (text, error) = said(&h);
+    assert!(text.contains("plan.drift") && !error, "{text}");
+
+    // Undone, it stays undone: the file isn't put back by itself, and the list says it has
+    // another version.
+    h.state_mut().drawing.editor.undo();
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(600, 400)]);
+    assert_eq!(state(&h, id), LinkState::Changed);
+
+    // Update in Linked files… brings it in.
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::LinkedFiles);
+    h.run();
+    assert!(h.query_by_label("Pick copies").is_some());
+    save_png("drift_ui_linked_files.png", &mut h);
+    h.get_by_label("Update").click();
+    h.run_steps(3);
+    assert_eq!(copies(&h), [(600, 500)]);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().show_linked_files, "Esc closes it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The look that runs by itself, off the interface's thread.
+#[test]
+fn linked_files_are_looked_at_in_the_background() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-tick");
+    let file = write(dir.join("plan.drift"), &plan(600.0, 400.0));
+    link(&mut h, &file);
+    save_again(&file, &plan(700.0, 400.0), 60);
+    let wait = h.state_mut().links_tick(100.0);
+    assert!(wait.is_some());
+    // (However long the thread takes on a busy machine.)
+    for _ in 0..60_000 {
+        if copies(&h) == [(700, 400)] {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        h.state_mut().links_tick(100.5);
+    }
+    assert_eq!(copies(&h), [(700, 400)]);
+    // Not due again until two seconds on.
+    assert!(!h.state().drawing.links.busy());
+    h.state_mut().links_tick(101.0);
+    assert!(!h.state().drawing.links.busy());
+    h.state_mut().links_tick(102.5);
+    assert!(h.state().drawing.links.busy());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_linked_file_that_is_gone_is_relinked() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-missing");
+    let file = write(dir.join("plan.drift"), &plan(600.0, 400.0));
+    let id = link(&mut h, &file);
+
+    std::fs::rename(&file, dir.join("site.drift")).unwrap();
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(state(&h, id), LinkState::Missing);
+    assert_eq!(copies(&h), [(600, 400)], "as it was last read");
+    let (text, error) = said(&h);
+    assert!(text.contains("plan.drift") && error, "{text}");
+
+    // Relink… to where it is now, saved again since.
+    let moved = dir.join("site.drift");
+    save_again(&moved, &plan(650.0, 400.0), 60);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::LinkedFiles);
+    h.run();
+    h.get_by_label("Relink…").click();
+    h.run();
+    assert!(matches!(h.state().picking, Some(Picking::Relink { .. })));
+    h.state().files.open_path(&moved);
+    h.run_steps(3);
+    assert_eq!(copies(&h), [(650, 400)]);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    let doc = &h.state().drawing.editor.doc;
+    let link = doc.block(id).unwrap().link.clone().unwrap();
+    assert_eq!(PathBuf::from(&link.path), moved);
+    assert_eq!(doc.block(id).unwrap().name, "plan", "the block it was");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_update_that_loses_something_asks_first() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-loses");
+    let file = write(dir.join("trestle.drift"), &trestle_file(BlockFormat::Drift));
+    let id = link(&mut h, &file);
+    assert!(
+        h.state()
+            .drawing
+            .editor
+            .doc
+            .block(id)
+            .unwrap()
+            .is_parametric()
+    );
+
+    // A plain drawing in its place: the relations and the type would go.
+    save_again(&file, &plan(500.0, 300.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(600, 400)], "not by itself");
+    assert_eq!(state(&h, id), LinkState::Changed);
+    let (text, error) = said(&h);
+    assert!(text.contains("Linked files") && error, "{text}");
+
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::LinkedFiles);
+    h.run();
+    h.get_by_label("Update").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Updating loses:").is_some());
+    assert_eq!(copies(&h), [(600, 400)]);
+    save_png("drift_ui_linked_files_loses.png", &mut h);
+    h.get_by_label("Update anyway").click();
+    h.run_steps(3);
+    assert_eq!(copies(&h), [(500, 300)]);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unlinked_block_is_the_drawings_own() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-unlink");
+    let file = write(dir.join("plan.drift"), &plan(600.0, 400.0));
+    let id = link(&mut h, &file);
+    let copy = h.state().drawing.editor.doc.instances().next().unwrap().0;
+
+    // It is changed in its file, not here.
+    h.state_mut().drawing.editor.edit_block(copy);
+    assert!(h.state().drawing.editor.block_edit.is_none());
+
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::LinkedFiles);
+    h.run();
+    h.get_by_label("Unlink").click();
+    h.run_steps(3);
+    assert!(h.state().drawing.editor.linked_blocks().is_empty());
+    assert!(
+        h.query_by_label("Pick copies").is_none(),
+        "the list is empty"
+    );
+    assert_eq!(copies(&h), [(600, 400)]);
+    // One step back, it follows the file again.
+    h.state_mut().drawing.editor.undo();
+    assert_eq!(h.state().drawing.editor.linked_blocks()[0].id, id);
+    h.state_mut().drawing.editor.redo();
+    assert!(h.state().drawing.editor.linked_blocks().is_empty());
+    // The file no longer matters.
+    save_again(&file, &plan(900.0, 900.0), 60);
+    h.state_mut().look_at_links_now(None);
+    assert_eq!(copies(&h), [(600, 400)]);
+    h.state_mut().drawing.editor.edit_block(copy);
+    assert!(h.state().drawing.editor.block_edit.is_some());
+    h.state_mut().drawing.editor.finish_block_edit();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A project moved whole keeps to its own files: a link is said from the drawing's folder.
+#[test]
+fn a_drawing_moved_with_its_linked_file_finds_it() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-move");
+    let old = dir.join("old");
+    let file = write(old.join("blocks").join("plan.drift"), &plan(600.0, 400.0));
+    link(&mut h, &file);
+
+    // Saved beside it, the file is said from the drawing's folder.
+    let host = old.join("house.drift");
+    h.state_mut().drawing.file.path = Some(host.clone());
+    h.state_mut().drawing.file.name = "house.drift".into();
+    h.state_mut().save();
+    h.run_steps(5);
+    let text = std::fs::read_to_string(&host).unwrap();
+    let (saved, _) = drift_io::load(&text).unwrap();
+    let link_of = |doc: &drift_core::Document| {
+        let mut blocks = doc.blocks();
+        blocks.find_map(|(_, b)| b.link.clone()).unwrap()
+    };
+    assert_eq!(link_of(&saved).relative, "blocks/plan.drift");
+    assert!(!h.state().is_dirty(), "saving is all it took");
+
+    // Saved as another file in another folder, the link is said from there: the file is
+    // written once more, by itself.
+    let elsewhere = old.join("issued").join("rev-b").join("house.drift");
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    h.state_mut().save_as();
+    h.state().files.deliver(drift_platform::FileEvent::Saved {
+        name: "house.drift".into(),
+        path: Some(elsewhere.clone()),
+    });
+    h.run_steps(5);
+    let text = std::fs::read_to_string(&elsewhere).unwrap();
+    let (saved, _) = drift_io::load(&text).unwrap();
+    assert_eq!(link_of(&saved).relative, "../../blocks/plan.drift");
+    assert!(!h.state().is_dirty());
+    // (The first drawing's file is as it was.)
+    let (first, _) = drift_io::load(&std::fs::read_to_string(&host).unwrap()).unwrap();
+    assert_eq!(link_of(&first).relative, "blocks/plan.drift");
+
+    // The folder renamed, and the file saved again there.
+    let new = dir.join("new");
+    std::fs::rename(&old, &new).unwrap();
+    save_again(
+        &new.join("blocks").join("plan.drift"),
+        &plan(800.0, 400.0),
+        60,
+    );
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::New);
+    h.run();
+    h.state().files.open_path(&new.join("house.drift"));
+    for _ in 0..20 {
+        if !copies(&h).is_empty() {
+            break;
+        }
+        h.run_steps(2);
+    }
+    assert_eq!(copies(&h), [(600, 400)], "as the drawing has it");
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(800, 400)]);
+    let found = h.state().drawing.editor.linked_blocks()[0].id;
+    let found = h.state().drawing.links.found(found).unwrap().to_owned();
+    assert_eq!(found, new.join("blocks").join("plan.drift"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_drawing_cannot_follow_itself_or_what_follows_it() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-loop");
+    let part = write(dir.join("part.drift"), &plan(600.0, 400.0));
+    link(&mut h, &part);
+    let host = dir.join("house.drift");
+    h.state_mut().drawing.file.path = Some(host.clone());
+    h.state_mut().drawing.file.name = "house.drift".into();
+    h.state_mut().save();
+    h.run_steps(5);
+    assert!(host.exists());
+
+    let ctx = h.ctx.clone();
+    let before = copies(&h);
+    // Itself.
+    h.state_mut().run_command(&ctx, Command::LinkFile);
+    h.state().files.open_path(&host);
+    h.run_steps(3);
+    let (text, error) = said(&h);
+    assert!(text.contains("can't follow itself") && error, "{text}");
+
+    // A drawing that follows it: the part, once it links the house.
+    let part_doc = {
+        let (mut doc, _) = drift_io::load(&String::from_utf8(plan(600.0, 400.0)).unwrap()).unwrap();
+        doc.begin();
+        doc.add_block(drift_core::Block {
+            name: "house".into(),
+            link: Some(drift_core::BlockLink {
+                path: host.to_string_lossy().into_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let _ = doc.commit("Link");
+        doc
+    };
+    save_again(
+        &part,
+        drift_io::save(&part_doc, &Default::default()).as_bytes(),
+        60,
+    );
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), before, "not drawn from what is drawn from it");
+    let (text, error) = said(&h);
+    assert!(error, "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}

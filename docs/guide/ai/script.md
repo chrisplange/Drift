@@ -396,6 +396,7 @@ save chair to "chair.drift"                 # or .dwg, .dxf: its plain shape
 save bed to "queen.dxf" type "Queen"        # as one of its types
 insert sofa from "sofa.drift"               # the whole drawing, or its one block
 insert stool from "bar.drift" block "Stool" # a block the file has
+insert site from "site.drift" linked        # a block that follows its file
 place s1 sofa at 0,0
 ```
 

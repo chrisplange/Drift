@@ -2902,3 +2902,81 @@ fn an_array_scales_by_the_ids_given() {
     ok(&mut s, "transform", scale(&all));
     assert!((step(&s) - 80.0).abs() < 1e-9);
 }
+
+/// A block that follows a file: insert_file with `link`, update_link, unlink.
+#[test]
+fn a_linked_block_is_updated_from_its_file_and_unlinked() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = |w: f64| {
+        let mut s = Session::new();
+        let script = format!("rect r {w} x 400 at 0,0");
+        ok(&mut s, "run_script", json!({ "script": script }));
+        drift_io::save(&s.editor.doc, &Default::default())
+    };
+    std::fs::write(dir.join("part.drift"), part(600.0)).unwrap();
+
+    let mut s = Session::new().with_root(dir.clone());
+    ok(&mut s, "save_drawing", json!({ "path": "house.drift" }));
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "part.drift", "link": true }),
+    );
+    assert!(str_at(&v, &["follows"]).ends_with("part.drift"), "{v}");
+    let block = str_at(&v, &["block"]).to_owned();
+    ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "block": block, "at": [1000, 0] }),
+    );
+    let width = |s: &Session| {
+        let (id, _) = s.editor.doc.instances().next().unwrap();
+        let b = s.editor.instance_bounds(id);
+        (b.max.x - b.min.x).round()
+    };
+    assert_eq!(width(&s), 600.0);
+    let link = {
+        let mut blocks = s.editor.doc.blocks();
+        blocks.find_map(|(_, b)| b.link.clone()).unwrap()
+    };
+    assert_eq!(link.relative, "part.drift", "from the drawing's folder");
+    let info = ok(&mut s, "drawing_info", json!({}));
+    assert!(info["blocks"][0]["follows"].is_string(), "{info}");
+
+    // As the file is, nothing changes; saved again, the copy follows where it is.
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "update_link", "block": block }),
+    );
+    assert_eq!(v["updated"], json!(false), "{v}");
+    std::fs::write(dir.join("part.drift"), part(900.0)).unwrap();
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "update_link", "block": block }),
+    );
+    assert_eq!(v["updated"], json!(true), "{v}");
+    assert_eq!(width(&s), 900.0);
+    let (_, copy) = s.editor.doc.instances().next().unwrap();
+    assert_eq!(copy.at, drift_core::DVec2::new(1000.0, 0.0));
+
+    // It can't follow itself; unlinked, it has nothing to update from.
+    let e = err(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "house.drift", "link": true }),
+    );
+    assert!(e.contains("can't follow itself"), "{e}");
+    ok(&mut s, "blocks", json!({ "op": "unlink", "block": block }));
+    let e = err(
+        &mut s,
+        "blocks",
+        json!({ "op": "update_link", "block": block }),
+    );
+    assert!(e.contains("follows no file"), "{e}");
+    assert_eq!(width(&s), 900.0);
+    let _ = std::fs::remove_dir_all(dir);
+}

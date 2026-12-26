@@ -420,6 +420,12 @@ impl DriftApp {
             Command::SaveBlock => self.start_save_picked_block(),
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
+            Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
+            Command::LinkedFiles => {
+                self.show_linked_files = true;
+                self.drawing.links.look_soon();
+                crate::app::dialogs::bring_to_front(ctx, "linked_files");
+            }
             Command::ExportLibrary => self.pick_folder(crate::app::document::FolderFor::Library),
             Command::BlockFromGroup => {
                 if let Some(g) = self.drawing.editor.convertible_group() {

@@ -40,6 +40,7 @@ mod layer_guard;
 pub(crate) mod layer_looks_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
+pub(crate) mod linked_files;
 pub(crate) mod mark_grips;
 pub(crate) mod mark_ui;
 pub(crate) mod mark_views;

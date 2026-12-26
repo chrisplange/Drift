@@ -346,12 +346,15 @@ pub(super) enum Stmt {
         copy: Path,
         values: Vec<(String, Expr)>,
     },
-    /// `insert chair from "chair.drift" [block "Dining chair"]`: a block from a file.
+    /// `insert chair from "chair.drift" [block "Dining chair"] [linked]`: a block from a
+    /// file.
     Insert {
         name: String,
         path: String,
         /// Which of the file's blocks (none: what the file is as one block).
         block: Option<String>,
+        /// The block follows the file (a linked file).
+        linked: bool,
     },
     /// `save chair to "chair.drift" [type "Wide"]`: a block to a file, once the script is
     /// done.
@@ -1753,7 +1756,8 @@ fn statement(line: &Line) -> R<Statement> {
             Stmt::Values { copy, values }
         }
         "insert" => {
-            let how = "write it as: insert chair from \"chair.drift\" [block \"Dining chair\"]";
+            let how =
+                "write it as: insert chair from \"chair.drift\" [block \"Dining chair\"] [linked]";
             let name = p.name("a name for the block")?;
             p.expect("from", "`from` and a file in quotes")?;
             let path = p.text("a file in quotes, like `\"chair.drift\"`")?;
@@ -1762,8 +1766,14 @@ fn statement(line: &Line) -> R<Statement> {
             } else {
                 None
             };
+            let linked = p.eat("linked");
             p.done(how)?;
-            Stmt::Insert { name, path, block }
+            Stmt::Insert {
+                name,
+                path,
+                block,
+                linked,
+            }
         }
         "save" => {
             let how = "write it as: save chair to \"chair.drift\" [type \"Wide\"]";

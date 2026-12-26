@@ -91,6 +91,71 @@ pub(crate) struct BlockRecord {
     /// What a parametric block's values may be (an addition at 50: fixture v50.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     limits: Vec<LimitRecord>,
+    /// The file the block follows (an addition at 54: fixture v54.17).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<LinkRecord>,
+}
+
+/// The file a block follows. The block's own curves are in the drawing all the same, as the
+/// file had them when it was last read.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct LinkRecord {
+    /// The file in full.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    path: String,
+    /// The file from the drawing's folder, with `/` between folders.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    relative: String,
+    /// Which of the file's blocks (none: the whole drawing, or its only block).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    block: String,
+    /// A sum of the file as the block has it: sixteen hex digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sum: Option<String>,
+    /// A sum of the rest of the block's record as it was written with that version of the
+    /// file: sixteen hex digits. A build that doesn't know links may change the block and
+    /// leave this as it was, which is how a later one tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drawn: Option<String>,
+}
+
+/// A sum of a block's record without its link, as written.
+fn drawn_sum(r: &BlockRecord) -> Option<String> {
+    let text = serde_json::to_string(r).ok()?;
+    Some(format!(
+        "{:016x}",
+        drift_core::BlockLink::sum_of(text.as_bytes())
+    ))
+}
+
+fn link_record(link: &drift_core::BlockLink, drawn: Option<String>) -> LinkRecord {
+    LinkRecord {
+        path: link.path.clone(),
+        relative: link.relative.clone(),
+        block: link.block.clone(),
+        sum: link.sum.map(|s| format!("{s:016x}")),
+        drawn,
+    }
+}
+
+/// A link as read, of a block whose record without it sums to `drawn`. One that names no
+/// file is passed over. A sum that isn't one is unknown, and so is the sum of a block that
+/// isn't as it was written with it (a build that doesn't know links changed the block):
+/// the file is then read again, and the block drawn from it (rule 3).
+fn parse_link(r: LinkRecord, drawn: Option<String>) -> Option<drift_core::BlockLink> {
+    if r.path.trim().is_empty() && r.relative.trim().is_empty() {
+        return None;
+    }
+    let as_written = r.drawn.is_some() && r.drawn == drawn;
+    Some(drift_core::BlockLink {
+        path: r.path,
+        relative: r.relative,
+        block: r.block,
+        sum: r
+            .sum
+            .filter(|s| as_written && s.len() == 16)
+            .and_then(|s| u64::from_str_radix(&s, 16).ok()),
+    })
 }
 
 /// What one of a parametric block's variables may be, in its stored unit (mm, degrees,
@@ -290,7 +355,7 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
             .map(crate::drafting::block_fill_record)
             .collect()
     };
-    BlockRecord {
+    let mut record = BlockRecord {
         id: id.to_string(),
         name: b.name.clone(),
         items: item_records(&b.items),
@@ -329,7 +394,12 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                 step: l.step,
             })
             .collect(),
+        link: None,
+    };
+    if let Some(link) = &b.link {
+        record.link = Some(link_record(link, drawn_sum(&record)));
     }
+    record
 }
 
 fn parse_items(records: &[ItemRecord], id: &str) -> Result<Vec<BlockItem>, LoadError> {
@@ -413,7 +483,11 @@ fn parse_items(records: &[ItemRecord], id: &str) -> Result<Vec<BlockItem>, LoadE
 }
 
 /// A block from its record, and what reading its sketch had to say.
-pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>), LoadError> {
+pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<String>), LoadError> {
+    let link = r.link.take().and_then(|link| {
+        let drawn = drawn_sum(&r);
+        parse_link(link, drawn)
+    });
     let parse_fills = |fills: Vec<crate::drafting::FillRecord>| {
         fills
             .into_iter()
@@ -511,6 +585,7 @@ pub(crate) fn parse_block(r: BlockRecord) -> Result<(BlockId, Block, Vec<String>
             sets,
             curve_ids,
             limits,
+            link,
         },
         notes,
     ))

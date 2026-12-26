@@ -378,6 +378,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.17) A block that follows a file.
+        let follows: Vec<_> = doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
+        if (version, addition) >= (54, 17) {
+            assert_eq!(follows, [fixture_link()], "{}", at("the linked block"));
+        } else {
+            assert_eq!(follows, [], "{}", at("no linked blocks"));
+        }
         // (54.13) A title block master the first sheet follows, with its guides.
         let masters: Vec<_> = doc.sheet_masters().values().cloned().collect();
         let first = doc.sheets().next();
@@ -529,9 +536,11 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let parametric = usize::from(version >= 48);
         // (From 49.2 a counter with a stool tucked under its top.)
         let tucked = usize::from((version, addition) >= (49, 2));
+        // (From 54.17 a bench that follows a file.)
+        let following = usize::from((version, addition) >= (54, 17));
         assert_eq!(
             doc.blocks().count(),
-            BLOCKS + parametric + tucked,
+            BLOCKS + parametric + tucked + following,
             "{}",
             at("blocks")
         );
@@ -1320,6 +1329,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
+/// The file the fixture's bench follows (54.17).
+fn fixture_link() -> drift_core::BlockLink {
+    drift_core::BlockLink {
+        path: "C:\\Work\\House\\blocks\\bench.drift".into(),
+        relative: "blocks/bench.drift".into(),
+        block: "Bench".into(),
+        sum: Some(0x0123_4567_89ab_cdef),
+    }
+}
+
 fn fixture_meta() -> Metadata {
     Metadata {
         title: Some("Fixture".into()),
@@ -1983,6 +2002,22 @@ fn fixture_drawing() -> Document {
         doc.add_instance(drift_core::Instance::new(chair, DVec2::from(at)))
             .unwrap();
     }
+    // (54.17) A block that follows a file.
+    doc.add_block(drift_core::Block {
+        name: "Bench".into(),
+        items: vec![drift_core::BlockItem {
+            shape: drift_core::Shape::Line {
+                a: DVec2::ZERO,
+                b: DVec2::new(1200.0, 0.0),
+            },
+            style: Default::default(),
+            appearance: Default::default(),
+            under: false,
+            hidden: false,
+        }],
+        link: Some(fixture_link()),
+        ..Default::default()
+    });
 
     // Words: a note with a leader, a centre mark, a text, and the font they are set in.
     doc.add_annotation(Annotation::Note {

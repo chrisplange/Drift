@@ -590,10 +590,24 @@ pub(super) fn meant(st: &Stmt) -> String {
             format!("draw {copy} with its block's own values again")
         }
         Stmt::Values { copy, values } => format!("draw {copy} with {}", values_text(values)),
-        Stmt::Insert { name, path, block } => match block {
-            Some(b) => format!("put the block {b} of {path} in the drawing, as {name}"),
-            None => format!("put {path} in the drawing as a block, {name}"),
-        },
+        Stmt::Insert {
+            name,
+            path,
+            block,
+            linked,
+        } => {
+            let follows = if *linked {
+                ", which follows the file"
+            } else {
+                ""
+            };
+            match block {
+                Some(b) => {
+                    format!("put the block {b} of {path} in the drawing, as {name}{follows}")
+                }
+                None => format!("put {path} in the drawing as a block, {name}{follows}"),
+            }
+        }
         Stmt::Save { block, path, ty } => format!(
             "save block {block} to {path}{}, once every line has run",
             ty.as_ref()
@@ -1589,8 +1603,16 @@ impl<'s> Runner<'s> {
                     values,
                 },
             )?,
-            Stmt::Insert { name, path, block } => {
+            Stmt::Insert {
+                name,
+                path,
+                block,
+                linked,
+            } => {
                 let mut args = json!({ "op": "insert_file", "path": path });
+                if *linked {
+                    args["link"] = json!(true);
+                }
                 if let Some(b) = block {
                     args["name"] = json!(b);
                 }

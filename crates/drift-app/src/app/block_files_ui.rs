@@ -90,6 +90,8 @@ pub(crate) struct InsertBlock {
     /// The file's name.
     pub name: String,
     pub file: BlockFile,
+    /// The file the block placed is to follow (Link a file…).
+    pub link: Option<crate::app::linked_files::LinkFrom>,
 }
 
 /// `block` of `doc` as a file in `format`, its copy there showing `set`.
@@ -236,6 +238,16 @@ impl DriftApp {
 
     /// Pick a file with a newer version of `id`.
     pub(crate) fn start_replace_block(&mut self, id: BlockId) {
+        // (A block that follows a file gets its newer versions from that file.)
+        let doc = &self.drawing.editor.doc;
+        if let Some(link) = doc.block(id).and_then(|b| b.link.as_ref()) {
+            self.status_error_next = Some(format!(
+                "This block follows {}: update or relink it in File \u{2192} Linked \
+                 files\u{2026}",
+                link.file_name()
+            ));
+            return;
+        }
         let of = self.drawing.id;
         self.pick_file(crate::app::document::Picking::BlockVersion { of, id });
     }
@@ -519,27 +531,37 @@ impl DriftApp {
         let units = self.drawing.editor.doc.units();
         let file = read_blocks(name, contents, units)?;
         if file.blocks.len() == 1 {
-            self.insert_from(&file, 0, None, now)
+            self.insert_from(&file, 0, None, None, now)
         } else {
             self.insert_block = Some(InsertBlock {
                 name: name.to_owned(),
                 file,
+                link: None,
             });
             Ok(())
         }
     }
 
     /// Put a file's `which`th block in the drawing and start placing it, as its type `ty` or
-    /// as the file shows it.
+    /// as the file shows it. With `link`, as a block that follows that file.
     pub(crate) fn insert_from(
         &mut self,
         file: &BlockFile,
         which: usize,
         ty: Option<&str>,
+        link: Option<&crate::app::linked_files::LinkFrom>,
         now: f64,
     ) -> Result<(), String> {
         let block = file.blocks.get(which).ok_or("it has no such block")?;
-        let (id, mut set) = self.drawing.editor.insert_file_block(block)?;
+        let (id, mut set) = match link {
+            Some(from) => {
+                let link = self.link_from(from, file, which);
+                let made = self.drawing.editor.link_file_block(block, link)?;
+                self.link_made(made.0, from);
+                made
+            }
+            None => self.drawing.editor.insert_file_block(block)?,
+        };
         let b = self.drawing.editor.doc.block(id);
         if let Some(t) = ty.and_then(|t| b.and_then(|b| b.type_named(t))) {
             set = t;
@@ -551,8 +573,12 @@ impl DriftApp {
         } else {
             String::new()
         };
+        let follows = match link {
+            Some(from) => format!(", which follows {}", drift_platform::file_name(&from.path)),
+            None => String::new(),
+        };
         self.set_status(
-            format!("Click to place \u{201c}{name}\u{201d}{left_out}"),
+            format!("Click to place \u{201c}{name}\u{201d}{follows}{left_out}"),
             false,
             now,
         );
@@ -570,7 +596,12 @@ impl DriftApp {
             .id(egui::Id::new("insert_block"))
             .show(ctx, |ui| {
                 ui.set_width(420.0);
-                close = theme::dialog_title(ui, &format!("Insert from {}", insert.name), true);
+                let heading = if insert.link.is_some() {
+                    format!("Link {}", insert.name)
+                } else {
+                    format!("Insert from {}", insert.name)
+                };
+                close = theme::dialog_title(ui, &heading, true);
                 let file = &insert.file;
                 let tiles: Vec<Tile<'_>> = file
                     .blocks
@@ -621,7 +652,8 @@ impl DriftApp {
         if let Some(which) = chosen {
             if let Some(insert) = self.insert_block.take() {
                 let now = ctx.input(|i| i.time);
-                if let Err(e) = self.insert_from(&insert.file, which, None, now) {
+                let link = insert.link.as_ref();
+                if let Err(e) = self.insert_from(&insert.file, which, None, link, now) {
                     self.set_status(format!("Could not use {}: {e}", insert.name), true, now);
                 }
             }

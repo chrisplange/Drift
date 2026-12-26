@@ -79,7 +79,7 @@ mod tests;
 mod typed_size_tests;
 mod variables;
 
-pub use clicked::OnceKey;
+pub use clicked::{OnceKey, OncePicked};
 use drift_core::blocks::exact_rotor;
 pub use drift_core::blocks::is_quarter_turn;
 pub use edit_prefs::EditPrefs;
@@ -266,6 +266,9 @@ pub struct Editor {
     /// What was clicked of what is picked, in order: what a relation made once goes by
     /// (#925). Editor state, not saved.
     clicks: clicked::Clicks,
+    /// The relation buttons make a relation once: what stays then is drawn heavier, not the
+    /// [`active`](Self::active) one (#925). The app's switch, set before the canvas is drawn.
+    pub marks_once: bool,
     /// The segment clicked of each wall picked by a click, last clicked last (see
     /// [`picked_seg`](Self::picked_seg) and [`picked_segs`](Self::picked_segs)).
     pub(crate) seg_pick: Vec<crate::build::SegPick>,

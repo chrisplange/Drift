@@ -31,6 +31,9 @@ struct Click {
     /// More than what it was on where it took a whole shape: a chain, a closed group, a
     /// fill's outline.
     set: Rc<BTreeSet<EntityId>>,
+    /// A click on it alone is what picked it. Else it was picked already, by a box say, and
+    /// the click only says which edge to go by.
+    picked: bool,
 }
 
 /// The clicks behind what is picked, in order. One is forgotten once what it was on is let
@@ -38,8 +41,8 @@ struct Click {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Clicks {
     list: Vec<Click>,
-    /// What was picked as of the last one. With more than that picked since, some other way,
-    /// they say nothing of it.
+    /// What is picked, as of the last one or the last look. With more than that picked since,
+    /// some other way, they say nothing of it.
     of: Rc<BTreeSet<EntityId>>,
 }
 
@@ -53,6 +56,24 @@ pub struct OnceKey {
     on_sheet: bool,
 }
 
+/// What a relation made once is between ([`Editor::once_picked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OncePicked {
+    /// One was clicked last, and stays.
+    pub stays: bool,
+    /// A point was clicked: which of Symmetric's two stays is known.
+    pub point_clicked: bool,
+    /// All of it points, or circles and arcs.
+    pub points: bool,
+    pub rounds: bool,
+    /// Horizontal and Vertical turn one line, or one shape.
+    pub level_one: bool,
+    /// They turn a whole shape, by a side of it.
+    pub level_shape: bool,
+    /// The line under the relations' heading.
+    pub hint: &'static str,
+}
+
 /// One thing picked: a curve or a point, or a whole shape.
 struct Thing {
     go_by: GoBy,
@@ -62,6 +83,15 @@ struct Thing {
     /// Curves joined end to end, not taken whole by one click: they may be related to each
     /// other.
     loose: bool,
+}
+
+/// One curve on its own: what it joins stretches.
+fn alone(id: EntityId) -> OncePick {
+    OncePick {
+        go_by: GoBy::Entity(id),
+        moves: [id].into(),
+        whole: false,
+    }
 }
 
 impl Thing {
@@ -104,9 +134,18 @@ impl Editor {
         self.drop_dead_clicks();
         let unknown = |id: &EntityId| !set.contains(id) && !self.clicks.of.contains(id);
         let mut list = std::mem::take(&mut self.clicks.list);
-        if self.selection.iter().any(unknown) {
+        let known = !self.selection.iter().any(unknown);
+        if !known {
             list.clear();
         }
+        let picked = match on {
+            On::Part(id) => {
+                let before = list.iter().find(|c| c.on == on);
+                let before = before.is_some_and(|c| c.picked);
+                set.len() == 1 && (before || known && !self.clicks.of.contains(&id))
+            }
+            _ => false,
+        };
         list.retain(|c| match c.on {
             On::Part(id) => !set.contains(&id) || matches!(on, On::Midpoint(_)),
             On::Inside => !c.set.is_subset(&set),
@@ -116,6 +155,7 @@ impl Editor {
         list.push(Click {
             on,
             set: Rc::new(set),
+            picked,
         });
         self.clicks = Clicks {
             list,
@@ -140,8 +180,11 @@ impl Editor {
     /// Forget for good the clicks that no longer say how what is picked was: all of them, once
     /// more was picked some other way, or those on what was let go.
     pub(crate) fn settle_clicks(&mut self) {
-        if !self.clicks.list.is_empty() && !self.selection.is_subset(&self.clicks.of) {
-            self.forget_clicks();
+        if self.selection != *self.clicks.of {
+            if !self.selection.is_subset(&self.clicks.of) {
+                self.forget_clicks();
+            }
+            self.clicks.of = Rc::new(self.selection.clone());
         }
         self.drop_dead_clicks();
     }
@@ -280,37 +323,42 @@ impl Editor {
     }
 
     /// What is picked, for a relation made once. The one clicked last stays. Joined curves
-    /// that are all picked are one shape, unless they are to be related to each other: then
-    /// (`apart`) each is on its own.
-    fn picked_once(&self, apart: bool) -> Once {
+    /// that are all picked are one shape, unless they are to be related to each other, or
+    /// (`level`) lines each made level or upright: then each is on its own.
+    fn picked_once(&self, level: bool) -> Once {
         let clicks = self.clicks_now();
         let mut things = self.things_once(&clicks);
         // (Not clicked: first, as they are in the drawing.)
         things.sort_by_key(|t| t.click);
         let last = clicks.last().is_some_and(|c| c.on != On::Several);
         let last = last.then(|| clicks.len() - 1);
+        if level {
+            return self.each_line_once(things, last);
+        }
         let Some(stays) = things.pop_if(|t| t.click.is_some() && t.click == last) else {
+            // (Joined curves and nothing else, in a box: one of them is to be clicked.)
+            let others = match &things[..] {
+                [one] if one.loose => {
+                    let curves = one.set.iter().take(MOST + 1);
+                    curves.map(|id| alone(*id)).collect()
+                }
+                _ => things.into_iter().map(Thing::pick).collect(),
+            };
             return Once {
                 stays: None,
-                others: things.into_iter().map(Thing::pick).collect(),
+                others,
             };
         };
-        let alone = |id: EntityId| OncePick {
-            go_by: GoBy::Entity(id),
-            moves: [id].into(),
-            whole: false,
-        };
         let clicked = |id: EntityId| clicks.iter().rposition(|c| c.on == On::Part(id));
-        if apart
-            && stays.loose
+        if stays.loose
             && let GoBy::Entity(by) = stays.go_by
         {
             let mut mates: Vec<EntityId> =
                 stays.set.iter().copied().filter(|id| *id != by).collect();
-            // With something else picked too, only those clicked: the rest came along with
-            // it (by a box, say).
+            // With something else picked too, only those a click picked: the rest came along
+            // with it (by a box, say), and a click on one since only chose the edge.
             if !things.is_empty() {
-                mates.retain(|id| clicked(*id).is_some());
+                mates.retain(|id| clicked(*id).is_some_and(|k| clicks[k].picked));
             }
             if !mates.is_empty() {
                 let mut others: Vec<(Option<usize>, OncePick)> =
@@ -330,6 +378,30 @@ impl Editor {
         }
     }
 
+    /// [`picked_once`](Self::picked_once) for Horizontal and Vertical: a run of joined lines
+    /// is as many lines. (A shape with a way round, or with an arc or a closed group in it,
+    /// turns as one.) `last`: the click on the one that stays, where they are of points.
+    fn each_line_once(&self, things: Vec<Thing>, last: Option<usize>) -> Once {
+        let mut once = Once {
+            stays: None,
+            others: Vec::new(),
+        };
+        let groups = self.doc.group_index();
+        let closed = |id: &EntityId| groups.get(id).is_some_and(|g| self.open_group != Some(*g));
+        for thing in things {
+            let stays = thing.click.is_some() && thing.click == last;
+            if thing.loose && !thing.set.iter().any(closed) && self.lines_in_a_run(&thing.set) {
+                let lines = thing.set.iter().take(MOST + 1);
+                once.others.extend(lines.map(|id| alone(*id)));
+            } else if stays {
+                once.stays = Some(thing.pick());
+            } else {
+                once.others.push(thing.pick());
+            }
+        }
+        once
+    }
+
     /// The relations that can be made once with what is picked, as their buttons call them:
     /// those that would be offered to add between the same things, a whole shape standing for
     /// the edge clicked. (Not Fix: it moves nothing.)
@@ -346,9 +418,9 @@ impl Editor {
             }
             out
         };
-        let mut out = labels(&self.picked_once(true));
-        // (These relate a line to nothing else: joined lines are one shape for them.)
-        let level = labels(&self.picked_once(false)).into_iter();
+        let mut out = labels(&self.picked_once(false));
+        // (These relate a line to nothing else.)
+        let level = labels(&self.picked_once(true)).into_iter();
         let level: Vec<&str> = level.filter(|l| levels(l) && !out.contains(l)).collect();
         out.splice(0..0, level);
         out
@@ -383,30 +455,63 @@ impl Editor {
     /// stays and the others go to it, in one undo step, and no relation is left. (See
     /// [`relate_once_with`](Self::relate_once_with).)
     pub fn relate_once(&mut self, label: &str) -> Result<Aligned, Refusal> {
-        let mut once = self.picked_once(!levels(label));
+        let mut once = self.picked_once(levels(label));
         // (It is a point that stays: the later of the two, whenever the line was clicked.)
-        if label == "Symmetric" {
-            let clicks = self.clicks_now();
-            let point = |c: &&Click| match c.on {
-                On::Part(id) => self.doc.get(id).is_some_and(|e| e.kind.is_point()),
-                _ => false,
-            };
-            if !clicks.iter().any(point) {
-                once.others.extend(once.stays.take());
-            }
+        if label == "Symmetric" && !self.clicked_point() {
+            once.others.extend(once.stays.take());
         }
         self.relate_once_with(label, once.stays.as_ref(), &once.others)
     }
 
-    /// What a relation made once does with what is picked, for the hint under them.
-    pub fn once_hint(&self) -> &'static str {
-        let once = self.picked_once(true);
-        if once.all().nth(1).is_none() {
-            "It moves once. No relation is kept."
-        } else if once.stays.is_some() {
-            "The one picked last stays; the others move to it once. No relation is kept."
+    /// What a relation made once is between, for what is said of it.
+    pub fn once_picked(&self) -> OncePicked {
+        let (once, level) = (self.picked_once(false), self.picked_once(true));
+        let kinds = self.kinds_once(&once, true);
+        let several = once.all().nth(1).is_some();
+        OncePicked {
+            stays: once.stays.is_some(),
+            point_clicked: self.clicked_point(),
+            points: kinds.is_points(),
+            rounds: kinds.is_rounds(),
+            level_one: level.all().nth(1).is_none(),
+            level_shape: level.all().any(|p| p.whole),
+            hint: if !several {
+                "It moves once. No relation is kept."
+            } else if once.stays.is_none() {
+                "Shift-click the one that should stay: the others move to it once. No relation is kept."
+            } else if self.last_clicked().is_some() {
+                "The one picked last (drawn heavier) stays; the others move to it once. No relation \
+                 is kept."
+            } else {
+                "The one picked last stays; the others move to it once. No relation is kept."
+            },
+        }
+    }
+
+    /// Whether a point was clicked, so that Symmetric's order is known.
+    fn clicked_point(&self) -> bool {
+        self.clicks_now().iter().any(|c| match c.on {
+            On::Part(id) => self.doc.get(id).is_some_and(|e| e.kind.is_point()),
+            _ => false,
+        })
+    }
+
+    /// The curve or point clicked last, which a relation made once leaves where it is. None
+    /// where a box or an area came after it, or it was inside a shape: no edge of it.
+    fn last_clicked(&self) -> Option<EntityId> {
+        match self.clicks_now().last()?.on {
+            On::Part(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The one drawn heavier: the one that stays, whichever way relations are made now
+    /// ([`marks_once`](Self::marks_once)).
+    pub fn marked(&self) -> Option<EntityId> {
+        if self.marks_once {
+            self.last_clicked()
         } else {
-            "Shift-click the one that should stay: the others move to it once. No relation is kept."
+            self.active()
         }
     }
 }

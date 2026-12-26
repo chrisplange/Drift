@@ -1025,6 +1025,8 @@ pub struct DriftApp {
     /// The relation buttons make a relation once: the picks move into place and nothing is
     /// stored (#925). Not saved: Drift starts with it off, on Keep.
     relate_once: bool,
+    /// Where its switch keeps the quick bar, once clicked.
+    bar_held: Option<app::quick_bar::Held>,
     /// What picking an object does in the Layers panel (a preference, drift-releases#19).
     layer_on_pick: layers_ui::LayerOnPick,
     /// The rules a new drawing starts with (how its areas and fills behave, its gap
@@ -1299,6 +1301,7 @@ impl DriftApp {
             show_temp_dims: true,
             show_quick_bar: true,
             relate_once: false,
+            bar_held: None,
             layer_on_pick: Default::default(),
             new_rules: drift_core::DrawingRules::default(),
             new_drawing: Default::default(),

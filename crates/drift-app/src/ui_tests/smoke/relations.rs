@@ -121,6 +121,41 @@ fn smoke_relations_made_once_store_nothing() {
         undo(&mut h);
         assert_eq!(places(&h), was, "menu {menu}: one step");
     }
+    // Alt+click in the menu does the other: kept with the switch on Once, and once on Keep.
+    let edge = h.state().drawing.editor.doc.get(r[1]).unwrap().kind;
+    for once in [true, false] {
+        h.state_mut().relate_once = once;
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selection = [r[1], l].into();
+        ed.set_active(Some(l));
+        h.run();
+        right_click(&mut h, last);
+        let named = |h: &Harness<'_, DriftApp>| -> Vec<Pos2> {
+            let all = h.query_all_by_label("Parallel");
+            all.map(|n| n.rect().center()).collect()
+        };
+        let chip = named(&h);
+        let menu = if once { "Relate once" } else { "Add relation" };
+        h.get_by_label_contains(menu).hover();
+        h.run();
+        h.run();
+        let at = named(&h).into_iter().find(|p| !chip.contains(p));
+        click_with(&mut h, at.expect("in the menu"), EguiModifiers::ALT);
+        h.run();
+        let ends: Vec<DVec2> = edge.points().map(|id| super::at(&h, id)).collect();
+        let way = (ends[1] - ends[0]).normalize();
+        assert!(way.perp_dot((line[1] - line[0]).normalize()).abs() < 1e-9);
+        assert_eq!(
+            q.map(|id| super::at(&h, id)),
+            line,
+            "once {once}: the line stays"
+        );
+        let kept = h.state().drawing.editor.doc.constraints().count();
+        assert_eq!(kept, usize::from(once), "once {once}, with Alt");
+        assert_eq!(h.state().relate_once, once);
+        undo(&mut h);
+        assert_eq!(places(&h), was);
+    }
 }
 
 /// The Inspector says which of what is picked stays: the one picked last, or none after a

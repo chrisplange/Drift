@@ -1170,12 +1170,11 @@ impl DriftApp {
             ui.separator();
         }
         if !relations.is_empty() {
-            let once = self.relate_once && relations.iter().any(|l| *l != app::relate_ui::FIX);
-            let title = if once { "Relate once" } else { "Add relation" };
-            ui.menu_button(title, |ui| {
+            let tips = self.relation_tips();
+            ui.menu_button(self.relations_heading(&relations), |ui| {
                 for label in &relations {
                     let mut response = ui.button(*label);
-                    if let Some(tip) = self.relation_tip(label) {
+                    if let Some(tip) = self.relation_tip(&tips, label) {
                         response = response.on_hover_text(tip);
                     }
                     if response.clicked() {

@@ -518,3 +518,15 @@ pub(super) struct SelectionKinds {
     /// Elliptical arcs and Béziers (only tangency at an end so far).
     open_curves: Vec<EntityId>,
 }
+
+impl SelectionKinds {
+    /// Points and nothing else.
+    pub(super) fn is_points(&self) -> bool {
+        !self.points.is_empty() && self.lines.is_empty() && self.circulars.is_empty()
+    }
+
+    /// Circles and arcs, and nothing else.
+    pub(super) fn is_rounds(&self) -> bool {
+        !self.circulars.is_empty() && self.lines.is_empty() && self.points.is_empty()
+    }
+}

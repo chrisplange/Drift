@@ -323,6 +323,81 @@ fn lines_get_there_and_the_last_stays() {
     }
 }
 
+/// Joined lines are each made level or upright, whichever way round they were drawn, one about
+/// the corner it shares with the next. One that is pinned, or there already, stays.
+#[test]
+fn joined_lines_are_all_made_level() {
+    let corners = [v(0.0, 0.0), v(40.0, 3.0), v(80.0, -3.0), v(120.0, 9.0)];
+    // (Which are drawn backwards, and the order they were made in.)
+    for (back, order) in [
+        (0b000, [0, 1, 2]),
+        (0b010, [0, 2, 1]),
+        (0b101, [2, 0, 1]),
+        (0b111, [1, 2, 0]),
+    ] {
+        for (label, i) in [("Horizontal", 1), ("Vertical", 0)] {
+            for fixed in [false, true] {
+                for o in [DVec2::ZERO, FAR] {
+                    let mut ed = Editor::default();
+                    ed.doc.begin();
+                    let turn = |p: DVec2| if i == 1 { p } else { p.perp() };
+                    let p = corners.map(|p| ed.doc.add_point(o + turn(p)));
+                    let lines = order.map(|k: usize| {
+                        let (a, b) = (p[k], p[k + 1]);
+                        let (a, b) = if back >> k & 1 == 1 { (b, a) } else { (a, b) };
+                        ed.doc.add_line(a, b).unwrap()
+                    });
+                    ed.commit("Lines");
+                    ed.sync();
+                    let pin = at(&ed, p[3]);
+                    if fixed {
+                        relate(
+                            &mut ed,
+                            Constraint::Fix {
+                                point: p[3],
+                                at: pin,
+                            },
+                        );
+                    }
+                    let picks = lines.map(alone);
+                    let done = ed.relate_once_with(label, None, &picks);
+                    let what = format!("{label}, {back:b}, {order:?}, fixed {fixed}");
+                    assert_eq!(done, Ok(Aligned::Moved), "{what}");
+                    for id in lines {
+                        assert!(off_by(&ed, label, None, id, None) <= 1.0, "{what}");
+                    }
+                    // In a row still, none folded back.
+                    let along = p.map(|p| at(&ed, p).to_array()[1 - i]);
+                    let up = along.windows(2).all(|w| w[1] > w[0] + 30.0);
+                    let down = along.windows(2).all(|w| w[1] < w[0] - 30.0);
+                    assert!(up || down, "{what}: {along:?}");
+                    if fixed {
+                        assert_eq!(at(&ed, p[3]), pin, "{what}");
+                    }
+                    let done = ed.relate_once_with(label, None, &picks);
+                    assert_eq!(done, Ok(Aligned::Already), "{what}");
+                }
+            }
+        }
+    }
+    // An L: the level leg stays, and the other goes on from it.
+    for back in [false, true] {
+        let mut ed = Editor::default();
+        let [a, b] = if back {
+            let [b, a] = ell(&mut ed, v(40.0, 30.0), v(40.0, 0.0), v(0.0, 0.0));
+            [a, b]
+        } else {
+            ell(&mut ed, v(0.0, 0.0), v(40.0, 0.0), v(40.0, 30.0))
+        };
+        let was = bits(&ed, &[a]);
+        let done = ed.relate_once_with("Horizontal", None, &[alone(a), alone(b)]);
+        assert_eq!(done, Ok(Aligned::Moved));
+        assert_eq!(bits(&ed, &[a]), was);
+        let (from, to) = line_of(&ed, b);
+        assert!(from.max(to).distance(v(70.0, 0.0)) < 1e-9, "{from} {to}");
+    }
+}
+
 /// Horizontal and Vertical turn every line picked, the last too; points go to the last.
 #[test]
 fn level_and_plumb_turn_every_line_and_bring_points_to_the_last() {
@@ -1444,7 +1519,7 @@ fn a_locked_layer_holds_what_is_on_it_and_what_joins_it() {
             label,
             Some(&alone(stays)),
             &[alone(b)],
-            "The layer Site is locked",
+            "the layer Site is locked",
         );
         refused(&mut ed, label, Some(&alone(stays)), &[alone(a)], joined);
     }
@@ -1470,7 +1545,7 @@ fn an_offsets_piece_stays_but_is_not_moved() {
         .entities()
         .find(|e| ed.doc.get(*e).is_some_and(|e| !e.kind.is_point()))
         .unwrap();
-    let why = "An offset's curves follow its source: align the source";
+    let why = "an offset's curves follow their source: pick the source";
     refused(
         &mut ed,
         "Parallel",
@@ -1507,7 +1582,7 @@ fn an_arrays_copy_and_a_guide_stay() {
         .find(|id| is_line(*id) && ed.array_of(*id).is_some())
         .unwrap();
     let s = alone(stays);
-    let why = crate::arrays::FOLLOWS;
+    let why = "an array's copies follow their source: pick the source";
     refused(&mut ed, "Parallel", Some(&s), &[alone(copy)], why);
     let guide = line(&mut ed, v(0.0, 300.0), v(10.0, 300.0));
     ed.doc.set_constants([guide]);
@@ -1614,7 +1689,7 @@ fn a_wall_turns_whole_or_says_why() {
         "Parallel",
         Some(&alone(stays)),
         &[alone(run[0])],
-        "Other walls join it: turn it with Rotate",
+        "other walls join it: turn it with Rotate",
     );
 }
 

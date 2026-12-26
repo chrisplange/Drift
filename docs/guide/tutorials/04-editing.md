@@ -266,7 +266,8 @@ through edges lying on each other. Ctrl+Z takes the last one back and keeps the 
 lining up with. Esc lets go of it, and Esc again leaves the tool.
 
 With things already picked, pick the line that stays last, switch the quick bar to **Once**, and
-click **Collinear** to put the others flush with it, or **Parallel**. (See
+click **Collinear** to put the others flush with it, or **Parallel**. Pick whole shapes with Tab and
+a click: a side clicked on its own moves alone, and stretches its shape. (See
 [Keep or Once](02-constraints-and-dimensions.md#keep-or-once). Block copies take no relations:
 use Align for those.)
 

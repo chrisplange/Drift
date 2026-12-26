@@ -48,7 +48,8 @@ struct Key {
     stack: Option<usize>,
     groups: usize,
     selection: BTreeSet<EntityId>,
-    active: Option<EntityId>,
+    /// The one drawn heavier ([`Editor::marked`]).
+    marked: Option<EntityId>,
     selected_instances: BTreeSet<InstanceId>,
     hidden: BTreeSet<EntityId>,
     always_endpoints: bool,
@@ -136,7 +137,7 @@ impl ItemsCache {
                 && k.status_colors == status_colors
                 && k.dark == dark
                 && k.groups == groups
-                && k.active == ed.active()
+                && k.marked == ed.marked()
                 && k.always_endpoints == ed.prefs.always_endpoints
                 && k.editing == editing
                 && k.selection == ed.selection
@@ -204,7 +205,7 @@ impl ItemsCache {
                 stack: stack_at,
                 groups,
                 selection: ed.selection.clone(),
-                active: ed.active(),
+                marked: ed.marked(),
                 selected_instances: ed.selected_instances.clone(),
                 hidden,
                 always_endpoints: ed.prefs.always_endpoints,

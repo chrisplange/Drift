@@ -147,14 +147,17 @@ The relation buttons on the quick bar and in the Inspector have a switch before 
 - **Once** moves what you picked into place and stores no relation. It stays on until you switch
   back.
 
-Alt+click on a relation does the other one for that click. The right-click menu and the relations
-pie follow the switch too (in the pie, Alt does nothing). **Fix** is always kept.
+Alt+click on a relation does the other one for that click. **Fix** is always kept.
 
-Once, the one you pick last stays where it is, and one undo takes the rest back:
+The right-click menu and the relations pie follow the switch too. With **Once** on, the menu says
+**Relate once**, and the pie takes no relation off, except Fix. In the pie, Alt does nothing.
+
+With **Once** on, the one you pick last stays where it is, drawn with a heavier highlight. One undo
+takes the rest back:
 
 - A whole chain, picked by Tab and a click, moves as one shape and keeps its size. It goes by the
   edge you clicked. A closed group or a wall does the same.
-- One curve moves alone, and what it joins stretches.
+- One curve, or one side of a shape, moves alone, and what it joins stretches.
 - **Horizontal** and **Vertical** turn every line you picked, the last one too.
 - **Coincident** puts points in the same place, but doesn't join them.
 - **Equal** and **Coradial** change the size. In a shape, only the side you clicked changes.
@@ -163,8 +166,11 @@ Once, the one you pick last stays where it is, and one undo takes the rest back:
 - Walls take only Horizontal, Vertical, Parallel, Perpendicular and Collinear. To put things flush
   with a wall's face, use [Align](04-editing.md#line-things-up-with-align).
 
-After a box pick nothing was picked last: Shift+click the one that should stay. If a relation, a
-Fix or a dimension holds something where it is, nothing moves and the status bar says why.
+After a box pick nothing was picked last: Shift+click the one that should stay, on the edge to go
+by. If you hit the wrong edge, Shift+click another.
+
+If a relation, a Fix or a dimension holds something where it is, nothing moves and the status bar
+says why.
 
 ## Automatic relations
 

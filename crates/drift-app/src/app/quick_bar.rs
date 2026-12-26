@@ -14,7 +14,7 @@
 
 use crate::annotations;
 use crate::app::combine_ui::{self, OPS};
-use crate::app::relate_ui;
+use crate::app::relate_ui::{self, RelationTips};
 use crate::*;
 use drift_edit::combine::Op;
 use drift_edit::editor::ConstraintOption;
@@ -70,9 +70,22 @@ impl Item {
 pub(crate) struct QuickBar {
     pub(crate) rect: egui::Rect,
     items: Vec<Item>,
+    /// How many of them show: the rest are under "More".
+    shown: usize,
+    /// Where the picks show, for [`Held`].
+    picks: Vec<egui::Rect>,
     /// The Keep and Once switch leads the relations.
     switch: bool,
     extras: Extras,
+}
+
+/// Where the bar stays while the picks show where they did, once its switch was clicked: the
+/// bar is as wide as what is offered, and centred, so the switch would go from under the
+/// pointer, and a relation come there.
+pub(crate) struct Held {
+    canvas: egui::Rect,
+    picks: Vec<egui::Rect>,
+    at: egui::Pos2,
 }
 
 /// What the bar offers besides relations and dimensions. None of it leaves a relation.
@@ -98,13 +111,18 @@ impl Extras {
     }
 }
 
-/// What shows on the bar and what goes under "More".
-fn split(items: &[Item]) -> (&[Item], &[Item]) {
-    if items.len() > MAX_ITEMS {
-        items.split_at(MAX_ITEMS - 1)
-    } else {
-        (items, &items[..0])
-    }
+/// How many of `items` show on the bar, the rest going under "More": at most [`MAX_ITEMS`], and
+/// as many as leave it no wider than `room`.
+fn how_many(painter: &egui::Painter, items: &[Item], switch: bool, room: f32) -> usize {
+    let all = items.len();
+    let most = if all > MAX_ITEMS { MAX_ITEMS - 1 } else { all };
+    let fits = |shown: &usize| {
+        let (on, more) = items.split_at(*shown);
+        bar_width(painter, on, !more.is_empty(), switch, Extras::default()) <= room
+    };
+    // (At least one, if it has the bar to itself.)
+    let least = usize::from(!switch).min(all);
+    (least..=most).rev().find(fits).unwrap_or(least)
 }
 
 /// One thing in the bar's row, left to right.
@@ -298,7 +316,6 @@ fn relation_about(label: &str) -> &'static str {
         "Perpendicular" => "Makes the picked lines square to each other.",
         "Collinear" => "Puts the picked lines on one straight line.",
         "Equal" => "Gives the picked lines one length, or the picked circles and arcs one radius.",
-        "Fix" => "Holds what is picked where it is.",
         "Coincident" => "Brings the picked points together, and keeps them together.",
         "Midpoint" => "Keeps the point at the middle of the line.",
         "On curve" => "Keeps the point on the curve.",
@@ -352,8 +369,9 @@ impl DriftApp {
     /// going on (the start panel included). `canvas` is the canvas's own response: while the pointer is
     /// down on the canvas (a click, a drag, a pan) the bar is out of the way. Where it goes
     /// is worked out here, from what it holds and where the picks show: nothing of the
-    /// frame before is used, so it is in its place from the first frame. `keep_clear` is
-    /// what is clicked on the canvas (see [`place`]).
+    /// frame before is used, so it is in its place from the first frame. (But a click on its
+    /// switch leaves it where it is: see [`Held`].) `keep_clear` is what is clicked on the
+    /// canvas (see [`place`]).
     pub(crate) fn quick_bar_wanted(
         &mut self,
         canvas: &egui::Response,
@@ -363,6 +381,9 @@ impl DriftApp {
     ) -> Option<QuickBar> {
         let ed = &self.drawing.editor;
         let curves = !ed.selection.is_empty() || !ed.selected_midpoints.is_empty();
+        if !curves {
+            self.bar_held = None;
+        }
         if !self.show_quick_bar
             || self.show_start
             || self.tool.kind() != ToolKind::Select
@@ -395,7 +416,17 @@ impl DriftApp {
         if items.is_empty() && !switch && !combine && !distribute {
             return None;
         }
-        let (shown, more) = split(&items);
+        let picks = self.picks_on_screen(map);
+        let held = self.bar_held.take();
+        self.bar_held =
+            held.filter(|held| switch && held.canvas == map.rect && held.picks == picks);
+        let right = map.rect.right() - MARGIN;
+        let room = self
+            .bar_held
+            .as_ref()
+            .map_or(map.rect.width() - 2.0 * MARGIN, |held| right - held.at.x);
+        let count = how_many(painter, &items, switch, room);
+        let (shown, more) = items.split_at(count);
         let width = |extras| bar_width(painter, shown, !more.is_empty(), switch, extras);
         // (Each is left off where the canvas is too narrow for it: the menus have them too.
         // The first thing on the bar always shows.)
@@ -418,15 +449,39 @@ impl DriftApp {
         ] {
             let with = extras.and(with);
             let first = items.is_empty() && !switch && !extras.any();
-            if offered && (first || width(with) <= map.rect.width() - 2.0 * MARGIN) {
+            if offered && (first || width(with) <= room) {
                 extras = with;
             }
         }
         let size = egui::vec2(width(extras), HEIGHT);
+        let panels = self.floating_windows();
+        // (Where it was, unless that is over something now.)
+        let held = self.bar_held.as_ref().map(|held| {
+            let left = held.at.x.min(right - size.x).max(map.rect.left() + MARGIN);
+            egui::Rect::from_min_size(egui::pos2(left, held.at.y).round(), size)
+        });
+        let clear = |bar: &egui::Rect| {
+            let on_pick = picks.iter().any(|pick| pick.intersects(bar.expand(8.0)));
+            !on_pick && !keep_clear.iter().chain(&panels).any(|r| r.intersects(*bar))
+        };
+        let rect = held
+            .filter(clear)
+            .unwrap_or_else(|| place(map.rect, size, &picks, keep_clear, &panels));
+        Some(QuickBar {
+            rect,
+            shown: count,
+            items,
+            picks,
+            switch,
+            extras,
+        })
+    }
+
+    /// Where each thing picked shows on screen.
+    fn picks_on_screen(&mut self, map: &ScreenMap) -> Vec<egui::Rect> {
         let areas = self.picked_area_bounds();
         let ed = &self.drawing.editor;
-        let picks: Vec<egui::Rect> = ed
-            .selection
+        ed.selection
             .iter()
             .chain(ed.selected_midpoints.iter())
             // (Plenty to tell by; a pick of thousands isn't walked every frame.)
@@ -446,14 +501,7 @@ impl DriftApp {
             )
             .filter(|b| !b.is_empty())
             .map(|b| egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max)))
-            .collect();
-        let rect = place(map.rect, size, &picks, keep_clear, &self.floating_windows());
-        Some(QuickBar {
-            rect,
-            items,
-            switch,
-            extras,
-        })
+            .collect()
     }
 
     /// The boxes of the areas picked: fills, and the area a click picked.
@@ -473,12 +521,16 @@ impl DriftApp {
         let QuickBar {
             rect,
             items,
+            shown,
+            picks,
             switch,
             extras,
         } = bar;
         let dark = ctx.theme() == egui::Theme::Dark;
         let n = theme::neutrals(dark);
-        let (shown, more) = split(&items);
+        let (shown, more) = items.split_at(shown);
+        let tips = self.relation_tips();
+        let mut switched = false;
         let mut chosen: Option<Item> = None;
         let mut combine: Option<Op> = None;
         let style = ctx.style_of(ctx.theme());
@@ -532,6 +584,7 @@ impl DriftApp {
                                             relate_switch(ui, self.relate_once, width)
                                         {
                                             self.relate_once = once;
+                                            switched = true;
                                         }
                                         continue;
                                     }
@@ -552,7 +605,7 @@ impl DriftApp {
                                     Step::Relation(item) => (item, relation_button(ui, item)),
                                     Step::Chip(item) => (item, dimension_chip(ui, item, width)),
                                 };
-                                if self.quick_tip(response, item).clicked() {
+                                if self.quick_tip(response, item, &tips).clicked() {
                                     chosen = Some(item.clone());
                                 }
                             }
@@ -560,6 +613,13 @@ impl DriftApp {
                     });
             });
         ctx.data_mut(|d| d.insert_temp(rect_id(), area.response.rect));
+        if switched {
+            self.bar_held = Some(Held {
+                canvas,
+                picks,
+                at: rect.min,
+            });
+        }
         let now = ctx.input(|i| i.time);
         if let Some(op) = combine {
             self.run_command(ctx, crate::commands::Command::Combine(op));
@@ -588,26 +648,31 @@ impl DriftApp {
 
     /// What a button on the bar says when pointed at: its name, what it does, and which of
     /// the picks give way (as the Inspector's chip says), in whole sentences.
-    fn quick_tip(&self, response: egui::Response, item: &Item) -> egui::Response {
+    fn quick_tip(
+        &self,
+        response: egui::Response,
+        item: &Item,
+        tips: &RelationTips,
+    ) -> egui::Response {
         let name = item.option.label;
-        let about = if item.is_dimension {
-            "Adds this dimension to what is picked. Type its value straight away.".to_owned()
-        } else if self.relate_once && name != relate_ui::FIX {
-            self.once_tip(name).to_owned()
+        let what = if item.is_dimension {
+            "Adds this dimension to what is picked. Type its value straight away."
         } else {
-            let what = relation_about(name);
-            match self.drawing.editor.relation_role(name) {
-                Some("They all move") => format!(
-                    "{what} None of the picks is the active one, so all of them may move: \
-                     Shift-click one to keep it where it is."
-                ),
-                Some(role) => format!("{what} {role}."),
-                None => what.to_owned(),
-            }
+            relation_about(name)
         };
-        let about = match self.relation_flip_tip(name).filter(|_| !item.is_dimension) {
-            Some(flip) => format!("{about} {flip}"),
-            None => about,
+        let about = match self.drawing.editor.relation_role(name) {
+            _ if item.is_dimension => what.to_owned(),
+            Some("They all move") => format!(
+                "{what} None of the picks is the active one, so all of them may move: \
+                 Shift-click one to keep it where it is."
+            ),
+            Some(role) => format!("{what} {role}."),
+            None => what.to_owned(),
+        };
+        let about = if item.is_dimension {
+            about
+        } else {
+            tips.of(name, Some(about)).unwrap_or_default()
         };
         response.on_hover_ui(|ui| theme::command_tip(ui, name, "", &about))
     }
@@ -720,6 +785,14 @@ fn relate_switch(ui: &mut egui::Ui, once: bool, width: f32) -> Option<bool> {
                 theme::radius::CONTROL - 1,
                 theme::segment_picked(dark),
                 egui::Stroke::new(1.0, n.control_border),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                half,
+                theme::radius::CONTROL - 1,
+                ui.visuals().selection.stroke,
                 egui::StrokeKind::Inside,
             );
         }

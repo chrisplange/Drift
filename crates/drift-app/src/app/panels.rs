@@ -45,19 +45,19 @@ struct PickKey {
     once: drift_edit::editor::OnceKey,
 }
 
-/// What can be made once with the picks (#925): the relations, by name, and the line under
-/// their heading.
+/// What can be made once with the picks (#925): the relations, by name, and what is said of
+/// them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OnceOffered {
     pub labels: Vec<&'static str>,
-    pub hint: &'static str,
+    pub picked: drift_edit::editor::OncePicked,
 }
 
 impl OnceOffered {
     fn find(ed: &Editor) -> Self {
         Self {
             labels: ed.once_options(),
-            hint: ed.once_hint(),
+            picked: ed.once_picked(),
         }
     }
 }
@@ -1968,8 +1968,10 @@ impl DriftApp {
     pub(crate) fn constraint_buttons(&mut self, ui: &mut egui::Ui) {
         // (By name: what one adds is found when it is clicked.)
         let switch = self.relate_switch_shows();
-        let relations: Vec<drift_edit::editor::ConstraintOption> = self
-            .relations_offered()
+        let tips = self.relation_tips();
+        let offered = self.relations_offered();
+        let heading = self.relations_heading(&offered);
+        let relations: Vec<drift_edit::editor::ConstraintOption> = offered
             .into_iter()
             .map(|label| drift_edit::editor::ConstraintOption {
                 label,
@@ -1980,7 +1982,7 @@ impl DriftApp {
         let now = ui.input(|i| i.time);
         let pins = dimensions.clone();
         for (heading, options, is_dimension) in [
-            ("Add relation", relations, false),
+            (heading, relations, false),
             ("Add dimension", dimensions, true),
         ] {
             let switch = switch && !is_dimension;
@@ -1995,13 +1997,12 @@ impl DriftApp {
                 ui.add_space(2.0);
             }
             // Which of what is picked stays (#333).
-            let d = &mut self.drawing;
             let hint = if is_dimension {
                 None
             } else if switch && self.relate_once {
-                Some(d.pick_memo.once(&d.editor).hint)
+                Some(self.once_hint())
             } else {
-                d.editor.active_hint()
+                self.drawing.editor.active_hint()
             };
             if let Some(hint) = hint {
                 theme::hint(ui, hint);
@@ -2011,7 +2012,7 @@ impl DriftApp {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for option in &options {
                     let mut response = theme::chip(ui, option.label);
-                    if !is_dimension && let Some(tip) = self.relation_tip(option.label) {
+                    if !is_dimension && let Some(tip) = self.relation_tip(&tips, option.label) {
                         response = response.on_hover_text(tip);
                     }
                     if response.clicked() {

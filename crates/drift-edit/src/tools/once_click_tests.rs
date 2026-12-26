@@ -411,6 +411,249 @@ fn a_box_round_two_shapes_then_a_click_on_one() {
     assert!(parallel(&ed, a[0], b[0]) && square(&ed, a[0], a[1]));
 }
 
+/// Clicks on several sides of a shape a box picked only choose the edge to go by: the shape
+/// that stays isn't touched, whichever sides they were.
+#[test]
+fn choosing_another_edge_does_not_bend_the_shape_that_stays() {
+    for chains in [true, false] {
+        for how in ["a box", "Select all", "another way"] {
+            for (first, then) in [(1, 0), (3, 0), (2, 0), (0, 1)] {
+                let (mut ed, mut sel) = editor(chains);
+                let a = rect(&mut ed, v(0.0, 0.0), 12.0);
+                let b = rect(&mut ed, v(100.0, 0.0), 31.0);
+                match how {
+                    "a box" => {
+                        boxed(&mut ed, &mut sel, v(-20.0, -20.0), v(200.0, 90.0), PLAIN);
+                    }
+                    "Select all" => ed.select_all(),
+                    _ => ed.selection = set(&[a.clone(), b.clone()].concat()),
+                }
+                ed.sync();
+                assert_eq!(ed.selection.len(), 8);
+                for side in [first, then] {
+                    let edge = on(&ed, b[side]);
+                    click_one(&mut ed, &mut sel, edge, SHIFT);
+                }
+                let was = b.iter().map(|s| ends(&ed, *s)).collect::<Vec<_>>();
+                for label in ["Parallel", "Collinear"] {
+                    let what = format!("{how}, {first} then {then}, {label}");
+                    assert_eq!(ed.relate_once(label), Ok(Aligned::Moved), "{what}");
+                    let now = b.iter().map(|s| ends(&ed, *s)).collect::<Vec<_>>();
+                    assert_eq!(now, was, "{what}");
+                    assert!(square(&ed, a[0], a[1]) && parallel(&ed, a[0], a[2]));
+                    assert!(parallel(&ed, a[0], b[then]) || square(&ed, a[0], b[then]));
+                    assert!(ed.undo());
+                    ed.sync();
+                }
+            }
+        }
+    }
+    // Lines of an L clicked one by one are each picked by that, and each goes to the last, also
+    // once an earlier one is clicked again to be the last.
+    for again in [false, true] {
+        let (mut ed, mut sel) = editor(false);
+        let l = lines(&mut ed, &[v(0.0, 0.0), v(40.0, 0.0), v(48.0, 30.0)], false);
+        let k = lines(&mut ed, &[v(0.0, 60.0), v(30.0, 71.0)], false)[0];
+        for (i, id) in [k, l[0], l[1]].into_iter().enumerate() {
+            let spot = on(&ed, id);
+            click(&mut ed, &mut sel, spot, if i == 0 { PLAIN } else { SHIFT });
+        }
+        if again {
+            for id in [l[0], l[1]] {
+                let spot = on(&ed, id);
+                click(&mut ed, &mut sel, spot, SHIFT);
+            }
+        }
+        let was = ends(&ed, l[1]);
+        assert_eq!(ed.relate_once("Parallel"), Ok(Aligned::Moved));
+        assert_eq!(ends(&ed, l[1]), was);
+        assert!(
+            parallel(&ed, k, l[1]) && parallel(&ed, l[0], l[1]),
+            "{again}"
+        );
+    }
+}
+
+/// Horizontal turns every line of a joined run, clicked one by one or in a box, and doesn't
+/// say it is level before all of them are. A shape with a way round turns as one.
+#[test]
+fn a_run_of_joined_lines_is_all_made_level() {
+    let at = [v(0.0, 0.0), v(40.0, 3.0), v(80.0, -3.0), v(120.0, 9.0)];
+    for n in [3, 4] {
+        for how in ["one by one", "a box", "a box, then one"] {
+            let (mut ed, mut sel) = editor(false);
+            let run = lines(&mut ed, &at[..n], false);
+            if how == "one by one" {
+                for (i, id) in run.iter().enumerate() {
+                    let spot = on(&ed, *id);
+                    click(&mut ed, &mut sel, spot, if i == 0 { PLAIN } else { SHIFT });
+                }
+            } else {
+                boxed(&mut ed, &mut sel, v(-20.0, -20.0), v(150.0, 40.0), PLAIN);
+            }
+            if how == "a box, then one" {
+                let spot = on(&ed, run[1]);
+                click(&mut ed, &mut sel, spot, SHIFT);
+            }
+            assert_eq!(ed.selection, set(&run), "{how}");
+            for (label, along) in [("Horizontal", DVec2::X), ("Vertical", DVec2::Y)] {
+                assert!(ed.once_options().contains(&label));
+                assert_eq!(ed.relate_once(label), Ok(Aligned::Moved), "{how}");
+                for id in &run {
+                    assert!(way(&ed, *id).perp_dot(along).abs() < 1e-9, "{how}: {label}");
+                }
+                assert_eq!(ed.relate_once(label), Ok(Aligned::Already), "{how}");
+                assert!(ed.undo());
+                ed.sync();
+            }
+            assert!(!ed.once_picked().level_one && !ed.once_picked().level_shape);
+        }
+    }
+    let (mut ed, mut sel) = editor(false);
+    let r = rect(&mut ed, v(0.0, 0.0), 12.0);
+    boxed(&mut ed, &mut sel, v(-20.0, -20.0), v(80.0, 80.0), PLAIN);
+    assert!(ed.once_picked().level_one && ed.once_picked().level_shape);
+    assert_eq!(ed.relate_once("Horizontal"), Ok(Aligned::Moved));
+    assert!(way(&ed, r[0]).y.abs() < 1e-9 && square(&ed, r[0], r[1]));
+    // Nor does a closed group come apart: joined to a line, the two turn as one.
+    let (mut ed, mut sel) = editor(false);
+    let run = lines(&mut ed, &at, false);
+    ed.selection = set(&run[1..]);
+    ed.make_group().unwrap();
+    ed.selection.clear();
+    ed.sync();
+    boxed(&mut ed, &mut sel, v(-20.0, -20.0), v(150.0, 40.0), PLAIN);
+    assert_eq!(ed.selection, set(&run));
+    let turn = way(&ed, run[1]).dot(way(&ed, run[2]));
+    assert_eq!(ed.relate_once("Horizontal"), Ok(Aligned::Moved));
+    assert!((way(&ed, run[1]).dot(way(&ed, run[2])) - turn).abs() < 1e-9);
+}
+
+/// Joined lines in a box are offered what there is between them, and asked for the one that
+/// stays; then they are as if clicked.
+#[test]
+fn joined_lines_in_a_box_are_offered_what_is_between_them() {
+    let (mut ed, mut sel) = editor(false);
+    let l = lines(&mut ed, &[v(0.0, 0.0), v(40.0, 0.0), v(48.0, 30.0)], false);
+    boxed(&mut ed, &mut sel, v(-20.0, -20.0), v(80.0, 80.0), PLAIN);
+    let all = [
+        "Horizontal",
+        "Vertical",
+        "Parallel",
+        "Perpendicular",
+        "Collinear",
+        "Equal",
+    ];
+    assert_eq!(ed.once_options(), all);
+    let picked = ed.once_picked();
+    assert!(
+        !picked.stays
+            && picked
+                .hint
+                .starts_with("Shift-click the one that should stay")
+    );
+    for label in ["Parallel", "Perpendicular", "Collinear", "Equal"] {
+        assert_eq!(why(&mut ed, label), UNKNOWN);
+    }
+    let leg = on(&ed, l[1]);
+    click(&mut ed, &mut sel, leg, SHIFT);
+    assert_eq!(ed.once_options(), all);
+    assert!(ed.once_picked().stays);
+    assert_eq!(ed.relate_once("Perpendicular"), Ok(Aligned::Moved));
+    assert!(square(&ed, l[0], l[1]));
+}
+
+/// Symmetric about a shape with no edge clicked asks for the edge.
+#[test]
+fn symmetric_about_a_shape_asks_for_its_edge() {
+    let edge = "Shift-click the edge to go by, then the one that stays";
+    for fill in [false, true] {
+        let (mut ed, mut sel) = editor(false);
+        let r = rect(&mut ed, v(0.0, 0.0), 0.0);
+        let p = point(&mut ed, v(60.0, 10.0));
+        let q = point(&mut ed, v(-50.0, 90.0));
+        if fill {
+            ed.add_fill_at(v(20.0, 10.0)).unwrap();
+            ed.settle_areas();
+            click(&mut ed, &mut sel, v(60.0, 10.0), PLAIN);
+            click(&mut ed, &mut sel, v(-50.0, 90.0), SHIFT);
+            click(&mut ed, &mut sel, v(12.0, 7.0), SHIFT);
+        } else {
+            boxed(&mut ed, &mut sel, v(-10.0, -10.0), v(70.0, 30.0), PLAIN);
+            click(&mut ed, &mut sel, v(-50.0, 90.0), SHIFT);
+        }
+        assert_eq!(ed.selection, set(&[r.clone(), vec![p, q]].concat()));
+        assert!(ed.once_options().contains(&"Symmetric"));
+        assert_eq!(why(&mut ed, "Symmetric"), edge, "fill {fill}");
+        let side = on(&ed, r[1]);
+        click(&mut ed, &mut sel, side, SHIFT);
+        if !fill {
+            click(&mut ed, &mut sel, v(60.0, 10.0), SHIFT);
+        }
+        let stays = if fill { q } else { p };
+        let was = (at(&ed, stays), ends(&ed, r[1]));
+        assert_eq!(ed.relate_once("Symmetric"), Ok(Aligned::Moved));
+        assert_eq!((at(&ed, stays), ends(&ed, r[1])), was);
+    }
+}
+
+/// With relations made once, the one drawn heavier is the one that stays, not the active one;
+/// and none is where it stays by no edge of its own.
+#[test]
+fn what_stays_is_drawn_heavier() {
+    use drift_core::Emphasis;
+    for how in ["Tab", "a group", "a fill"] {
+        let (mut ed, mut sel) = editor(false);
+        let l = lines(&mut ed, &[v(0.0, 60.0), v(30.0, 71.0)], false)[0];
+        let r = rect(&mut ed, v(0.0, 0.0), 0.0);
+        if how == "a fill" {
+            ed.add_fill_at(v(20.0, 10.0)).unwrap();
+            ed.settle_areas();
+        }
+        if how == "a group" {
+            ed.selection = set(&r);
+            ed.make_group().unwrap();
+            ed.sync();
+        }
+        let on_l = on(&ed, l);
+        click(&mut ed, &mut sel, on_l, PLAIN);
+        match how {
+            "Tab" => tab_click(&mut ed, &mut sel, v(10.0, 0.0), SHIFT),
+            "a group" => click(&mut ed, &mut sel, v(10.0, 0.0), SHIFT),
+            _ => click(&mut ed, &mut sel, v(12.0, 7.0), SHIFT),
+        }
+        hover(&mut ed, &mut sel, v(300.0, 300.0));
+        // As the canvas has them, from the lists it keeps: they follow the switch.
+        let mut cache = crate::frame_items::ItemsCache::default();
+        let mut heavier = |ed: &Editor| -> Vec<Shape> {
+            let lit = cache.prepare(ed, false, false, None);
+            cache.restore();
+            let lit = lit.iter().filter(|i| i.emphasis == Emphasis::Active);
+            lit.map(|i| i.shape).collect()
+        };
+        let shape = |id: EntityId| ed.doc.shape(id).unwrap();
+        let kept: Vec<Shape> = if how == "a group" {
+            vec![]
+        } else {
+            vec![shape(l)]
+        };
+        let once: Vec<Shape> = if how == "a fill" {
+            vec![]
+        } else {
+            vec![shape(r[0])]
+        };
+        assert_eq!(heavier(&ed), kept, "{how}");
+        ed.marks_once = true;
+        assert_eq!(heavier(&ed), once, "{how}");
+        // Another edge clicked, and what stays has changed: so has the heavier one.
+        click(&mut ed, &mut sel, on_l, SHIFT);
+        hover(&mut ed, &mut sel, v(300.0, 300.0));
+        assert_eq!(heavier(&ed), [ed.doc.shape(l).unwrap()], "{how}");
+        ed.marks_once = false;
+        assert_eq!(heavier(&ed), [ed.doc.shape(l).unwrap()], "{how}");
+    }
+}
+
 /// One side picked on its own, with whole chains on or off, moves alone, and its neighbours
 /// stretch.
 #[test]
@@ -667,7 +910,7 @@ fn whatever_is_offered_does_it_or_says_why() {
         (seed % n as u64) as usize
     };
     let (mut done, mut refused, mut clicks_last) = (0, 0, 0);
-    for round in 0..60 {
+    for round in 0..500 {
         let (mut ed, mut sel) = editor(round % 2 == 0);
         let mut curves = rect(&mut ed, v(0.0, 0.0), 12.0);
         curves.extend(rect(&mut ed, v(100.0, 0.0), 31.0));

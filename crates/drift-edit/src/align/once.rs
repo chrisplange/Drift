@@ -11,7 +11,7 @@ use drift_core::blocks::exact_rotor;
 use drift_core::{Constraint, ConstraintId, DVec2, Document, DocumentError, EntityId, EntityKind};
 use drift_solver::{BAR, FLOOR_ULPS, Lowered, Param, radius_of};
 
-use super::{Aligned, Joined, Plan, Refusal, Thing, landed, sides_kept, unlocked};
+use super::{Aligned, Joined, Plan, Refusal, Thing, landed, sides_kept};
 use crate::build::BuildHit;
 use crate::editor::{EditError, Editor, is_quarter_turn};
 
@@ -43,7 +43,8 @@ pub(crate) const MOST: usize = 200;
 /// (10,000 lines, 60 ms), and this many take a second or two.
 const MOST_SOLVED: usize = 1_000_000;
 
-const UNFIT: &str = "doesn't fit this selection";
+/// Said of picks a relation doesn't take.
+pub const UNFIT: &str = "doesn't fit this selection";
 const NOTHING_STAYS: &str = "Shift-click the one that should stay, then try again";
 const NO_EDGE: &str = "Shift-click the edge to go by, then the one that stays";
 const ONE_THING: &str = "they are part of one thing";
@@ -51,6 +52,7 @@ const STAY_MOVES: &str = "the one picked last would have to move";
 const NOT_ALL: &str = "they can't all get there: try one at a time";
 const NO_NEAREST: &str = "no nearest place: move it off the centre first";
 const FACES: &str = "walls line up by their faces: use Align (Shift+A)";
+const OPENING: &str = "a door or window slides along its wall: pick the wall";
 const WALLS: &str =
     "walls take only Horizontal, Vertical, Parallel, Perpendicular and Collinear once";
 
@@ -223,6 +225,17 @@ struct Job {
     points: BTreeSet<EntityId>,
     /// It keeps its shape: more than `by` moves.
     whole: bool,
+    /// Where it is joined to one gone through before it, which is level (or upright) by then:
+    /// it turns about that.
+    corner: Option<Corner>,
+}
+
+/// The end of a line that is another's end too.
+#[derive(Clone, Copy, Debug)]
+struct Corner {
+    mine: EntityId,
+    other: EntityId,
+    its: EntityId,
 }
 
 /// The picks, sorted out for one relation.
@@ -347,6 +360,13 @@ fn near(d: f64, points: &[DVec2]) -> bool {
     d.abs() <= (1e-9 * size).max(floor_of(points))
 }
 
+/// A sentence of Align's, to go after the relation's name and a colon.
+fn mid_sentence(why: &str) -> String {
+    let mut rest = why.chars();
+    let first = rest.next().map(|c| c.to_ascii_lowercase());
+    first.into_iter().chain(rest).collect()
+}
+
 /// The turn from direction `e` to `v`.
 fn turn_to(e: DVec2, v: DVec2) -> DVec2 {
     DVec2::new(e.dot(v), e.perp_dot(v)).normalize_or(DVec2::X)
@@ -449,7 +469,7 @@ impl Editor {
             jobs.sort_by_key(|j| j.by);
             return Ok(Picks {
                 stays: Vec::new(),
-                jobs,
+                jobs: self.corner_by_corner(how, jobs),
             });
         }
         if how == How::Symmetric {
@@ -478,6 +498,55 @@ impl Editor {
         })
     }
 
+    /// Lines to make level or upright, those that are joined one after the other, each to turn
+    /// about the corner it shares with one before: turned about their middles, each would pull
+    /// the next off again. (From one that is pinned or there already, or else the first.)
+    fn corner_by_corner(&self, how: How, mut jobs: Vec<Job>) -> Vec<Job> {
+        let joined = self.coincidences();
+        let ends = |line: EntityId| {
+            let ends = self.doc.get(line).and_then(|e| e.kind.ends());
+            ends.into_iter().flatten()
+        };
+        jobs.sort_by_cached_key(|j| {
+            let there = || !self.is_met(&how.relation(None, j, None));
+            (self.fixed_point(j).is_none(), there())
+        });
+        let mut left = jobs;
+        let mut out: Vec<Job> = Vec::new();
+        // The corners reached, each with a line that ends there.
+        let mut reached: HashMap<EntityId, (EntityId, EntityId)> = HashMap::new();
+        while !left.is_empty() {
+            let next = left.iter().enumerate().find_map(|(k, job)| {
+                let mine = ends(job.by).find(|p| reached.contains_key(&joined.top(*p)))?;
+                Some((k, mine))
+            });
+            let mut job = left.remove(next.map_or(0, |(k, _)| k));
+            job.corner = next.and_then(|(_, mine)| {
+                let (other, its) = *reached.get(&joined.top(mine))?;
+                Some(Corner { mine, other, its })
+            });
+            for p in ends(job.by) {
+                reached.entry(joined.top(p)).or_insert((job.by, p));
+            }
+            out.push(job);
+        }
+        out
+    }
+
+    /// Whether `curves` are lines alone, joined with no way round: each of them can be made
+    /// level, or upright. (One shape with a way round can only turn whole.)
+    pub(crate) fn lines_in_a_run(&self, curves: &BTreeSet<EntityId>) -> bool {
+        let joined = self.coincidences();
+        let mut corners = BTreeSet::new();
+        for id in curves {
+            let Some(EntityKind::Line { a, b }) = self.doc.get(*id).map(|e| e.kind) else {
+                return false;
+            };
+            corners.extend([joined.top(a), joined.top(b)]);
+        }
+        corners.len() > curves.len()
+    }
+
     /// Two points and a line: the line stays, and the point clicked later.
     fn symmetric_picks(
         &self,
@@ -492,6 +561,8 @@ impl Editor {
                 GoBy::Entity(id) if self.kind_of(id) == Kind::Line && axis.is_none() => {
                     axis = Some(p);
                 }
+                // (A line of it may be meant.)
+                GoBy::Unknown => return Err(NO_EDGE.into()),
                 _ => return Err(UNFIT.into()),
             }
         }
@@ -556,9 +627,7 @@ impl Editor {
         }
         // (A wall goes by its centreline.)
         match self.build_at(id) {
-            Some(BuildHit::Opening { .. }) => {
-                Err("A door or window slides along its wall: align the wall".into())
-            }
+            Some(BuildHit::Opening { .. }) => Err(OPENING.into()),
             Some(BuildHit::Wall { wall, seg, .. }) => {
                 let takes = matches!(
                     how,
@@ -606,11 +675,7 @@ impl Editor {
             && self.index.users_of(by).next().is_some()
             && self.array_of(by).is_none()
             && self.offset_of(by).is_none();
-        let owned = if on_curve {
-            None
-        } else {
-            self.owned_thing(by, false)?
-        };
+        let owned = if on_curve { None } else { self.owned_once(by)? };
         let thing = match owned {
             Some(thing) => thing,
             None => {
@@ -622,8 +687,7 @@ impl Editor {
                     if self.build_at(*id).is_some() {
                         return Err(WALLS.into());
                     }
-                    unlocked(self.doc.layer_of(*id))?;
-                    self.owned_thing(*id, false)?;
+                    self.owned_once(*id)?;
                 }
                 let body = (ids.len() > 1).then(|| self.box_round(&ids).center());
                 Thing {
@@ -642,6 +706,22 @@ impl Editor {
             points: self.doc.defining_points(thing.ids.iter().copied()),
             whole: thing.ids.len() > 1,
             thing,
+            corner: None,
+        })
+    }
+
+    /// [`owned_thing`](Self::owned_thing), what holds it said as the end of a sentence: the
+    /// relation's name comes before it.
+    fn owned_once(&self, id: EntityId) -> Result<Option<Thing>, Refusal> {
+        if self.array_of(id).is_some() {
+            return Err("an array's copies follow their source: pick the source".into());
+        }
+        if self.offset_of(id).is_some() {
+            return Err("an offset's curves follow their source: pick the source".into());
+        }
+        self.owned_thing(id, false).map_err(|refusal| Refusal {
+            why: mid_sentence(&refusal.why),
+            ..refusal
         })
     }
 
@@ -767,7 +847,16 @@ impl Editor {
                 DVec2::Y
             };
             let (_, e) = self.along(job.by)?;
-            return Ok(Some(Path::about(self.pivot(job)?, turn_near(e, along))));
+            // (Square to it, either way round is as near: on from the one before, not back
+            // over it.)
+            let on = job.corner.filter(|_| e.dot(along).abs() < 1e-12);
+            let on = on.and_then(|c| {
+                let mine = self.doc.end_direction(job.by, c.mine)?;
+                let its = self.doc.end_direction(c.other, c.its)?;
+                Some(turn_to(mine, -its))
+            });
+            let turn = on.unwrap_or_else(|| turn_near(e, along));
+            return Ok(Some(Path::about(self.pivot(job)?, turn)));
         };
         let at = |id: EntityId| self.doc.point(id).map_err(|e| misfit(&e));
         Ok(Some(match how {
@@ -1016,9 +1105,12 @@ impl Editor {
         }
     }
 
-    /// What a turn that meets nothing is about: the one point that is fixed, or the middle.
+    /// What a turn that meets nothing is about: the corner it shares with the one before, the
+    /// one point that is fixed, or the middle.
     fn pivot(&self, job: &Job) -> Result<DVec2, Stop> {
-        self.fixed_point(job)
+        let corner = job.corner.and_then(|c| self.doc.point(c.mine).ok());
+        corner
+            .or_else(|| self.fixed_point(job))
             .or(job.thing.body)
             .or_else(|| self.middle(job.by))
             .ok_or(UNFIT.into())
@@ -1195,7 +1287,8 @@ impl Editor {
     /// (the turn would take it along), nor one side of a shape that something holds level
     /// (the turn would take that off).
     fn may_turn(&self, job: &Job, path: &Path) -> Result<(), Stop> {
-        job.thing.turns.map_err(Refusal::from)?;
+        let turns = job.thing.turns.map_err(mid_sentence);
+        turns.map_err(|why| Refusal::from(why.as_str()))?;
         let held = |held_by: Vec<ConstraintId>| {
             Stop::Refused(Refusal {
                 why: format!("held by {}", self.holder(&held_by)),

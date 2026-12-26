@@ -743,6 +743,12 @@ fn the_switch_starts_on_keep_and_is_one_for_the_bar_and_the_inspector() {
         ["Relations: Keep", "Keep", "Relations: Once", "Once"].map(|name| is_on(h, name))
     };
     assert_eq!(on(&h), [true, true, false, false]);
+    // (The headings are painted, with no name to find them by.)
+    let heading = |h: &mut Harness<'_, DriftApp>| {
+        let offered = h.state_mut().relations_offered();
+        h.state().relations_heading(&offered)
+    };
+    assert_eq!(heading(&mut h), "Add relation");
     // In the bar, before the relations.
     let at = bar(&h).expect("the bar");
     let half = h.get_by_label("Relations: Once").rect();
@@ -751,9 +757,13 @@ fn the_switch_starts_on_keep_and_is_one_for_the_bar_and_the_inspector() {
     h.get_by_label("Relations: Once").click();
     h.run();
     assert_eq!(on(&h), [false, false, true, true]);
+    // The heading says it too, and what is drawn heavier goes by it.
+    assert_eq!(heading(&mut h), "Relate once");
+    assert!(h.state().drawing.editor.marks_once);
     h.get_by_label("Keep").click();
     h.run();
     assert_eq!(on(&h), [true, true, false, false]);
+    assert!(!h.state().drawing.editor.marks_once);
     h.get_by_label("Once").click();
     h.run();
     assert_eq!(on(&h), [false, false, true, true]);
@@ -795,15 +805,13 @@ fn alt_click_does_the_other_one_both_ways() {
     }
 }
 
-/// The bar's More menu reads Alt too. (Two shapes of a line and an arc in a box, neither's edge
-/// clicked: more can be made once than the bar has room for, and none of it kept.)
-#[test]
-fn alt_click_counts_under_more() {
-    let Some(mut h) = harness() else { return };
+/// Two shapes of a line and an arc, at these places across, picked as in a box, neither's edge
+/// clicked: more can be made once than the bar has room for, and none of it kept.
+fn line_and_arc_shapes(h: &mut Harness<'_, DriftApp>, across: [f64; 2]) {
     let ed = &mut h.state_mut().drawing.editor;
     ed.doc.begin();
     let mut picks = std::collections::BTreeSet::new();
-    for x in [-30.0, 20.0] {
+    for x in across {
         let at = [(0.0, 0.0), (0.0, 10.0), (0.0, 5.0)]
             .map(|(dx, y)| ed.doc.add_point(DVec2::new(x + dx, y)));
         picks.insert(ed.doc.add_line(at[1], at[0]).unwrap());
@@ -811,6 +819,200 @@ fn alt_click_counts_under_more() {
     }
     ed.commit("Two shapes");
     ed.selection = picks;
+    h.run();
+    h.run();
+}
+
+/// The bar is as wide as what is offered, which the switch changes: clicked, it stays under the
+/// pointer, so a second click there is never on a relation. Near the canvas's right edge too.
+#[test]
+fn the_switch_stays_under_the_pointer_when_it_is_clicked() {
+    for across in [[-30.0, 20.0], [60.0, 85.0], [-90.0, -70.0]] {
+        let Some(mut h) = harness() else { return };
+        line_and_arc_shapes(&mut h, across);
+        let canvas = h.state().drawing.view.canvas_rect;
+        let narrow = bar(&h).expect("the bar");
+        for (name, once) in [("Relations: Once", true), ("Relations: Keep", false)] {
+            let at = h.get_by_label(name).rect().center();
+            super::sheets_panel::click_with(&mut h, at, EguiModifiers::NONE);
+            assert_eq!(h.state().relate_once, once);
+            let (half, now) = (h.get_by_label(name).rect(), bar(&h).expect("the bar"));
+            assert!(half.contains(at), "{across:?}, {name}: {half:?}, {at:?}");
+            assert!(canvas.contains_rect(now), "{across:?}: {now:?}");
+            assert_eq!(now.width() == narrow.width(), !once, "{across:?}");
+            // Again on the same spot: nothing made, and nothing said.
+            super::sheets_panel::click_with(&mut h, at, EguiModifiers::NONE);
+            assert_eq!(h.state().relate_once, once);
+            assert_eq!((constraints(&h), status(&h)), (vec![], String::new()));
+        }
+        assert_eq!(bar(&h), Some(narrow));
+        // Something else picked, it is under that.
+        h.get_by_label("Relations: Once").click();
+        h.run();
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selection.pop_last();
+        ed.selection.pop_last();
+        h.run();
+        h.run();
+        let middle = picks(&h).center().x;
+        if (canvas.center().x - middle).abs() < 200.0 {
+            assert!((bar(&h).unwrap().center().x - middle).abs() <= 1.0);
+        }
+    }
+}
+
+/// On a canvas too narrow for all that is offered, the rest goes under More: the bar keeps its
+/// margin, and the switch.
+#[test]
+fn a_narrow_canvas_puts_relations_under_more() {
+    for width in [818.0, 1280.0] {
+        let Some(mut h) = harness_sized(width, 800.0) else {
+            return;
+        };
+        line_and_arc_shapes(&mut h, [-30.0, 20.0]);
+        h.state_mut().relate_once = true;
+        h.run();
+        h.run();
+        let canvas = h.state().drawing.view.canvas_rect;
+        let room = canvas.shrink2(egui::vec2(quick_bar::MARGIN, 0.0));
+        let at = bar(&h).expect("the bar");
+        let narrow = width < 1000.0;
+        assert_eq!(room.width() < 420.0, narrow, "{room:?}");
+        assert!(room.expand(0.5).contains_rect(at), "{at:?} in {room:?}");
+        for name in [
+            "Relations: Once",
+            "Constrain: Horizontal",
+            "More constraints",
+        ] {
+            assert!(at.contains_rect(h.get_by_label(name).rect()), "{name}");
+        }
+        let shown = h.query_all_by_label_contains("Constrain: ").count();
+        assert_eq!(shown < 8, narrow, "{shown}");
+        h.get_by_label("More constraints").click();
+        h.run();
+        let offered = h.state_mut().relations_offered().len();
+        assert_eq!(
+            h.query_all_by_label_contains("Constrain: ").count(),
+            offered
+        );
+    }
+}
+
+/// The half of the switch with the keyboard's focus has a ring round it.
+#[test]
+fn the_switch_shows_which_half_has_the_focus() {
+    let Some(mut h) = harness() else { return };
+    two_lines(&mut h);
+    let half = h.get_by_label("Relations: Once").rect();
+    let edge = |h: &mut Harness<'_, DriftApp>| {
+        let image = h.render().expect("render");
+        let scale = h.ctx.pixels_per_point();
+        let y = (half.center().y * scale) as u32;
+        let x = (half.left() * scale) as u32;
+        (x..x + 3)
+            .map(|x| image.get_pixel(x, y).0)
+            .collect::<Vec<_>>()
+    };
+    let without = edge(&mut h);
+    h.get_by_label("Relations: Once").focus();
+    h.run();
+    save_png("drift_quick_switch_focus.png", &mut h);
+    assert_ne!(edge(&mut h), without);
+    h.key_press(Key::Space);
+    h.run();
+    assert!(h.state().relate_once);
+}
+
+/// Of a relation's tooltip: what it does with these picks, what is to be clicked first, and
+/// Alt+click only where the other way offers that relation.
+#[test]
+fn the_tooltips_fit_the_picks() {
+    let Some(mut h) = harness() else { return };
+    let tip = |h: &mut Harness<'_, DriftApp>, once: bool, label: &str| {
+        h.state_mut().relate_once = once;
+        let tips = h.state_mut().relation_tips();
+        h.state().relation_tip(&tips, label).unwrap_or_default()
+    };
+    let fix = "Holds what is picked where it is. Always kept.";
+    let [first, last] = two_lines(&mut h);
+    // As from a box: none was picked last.
+    let turns = "Turns it parallel to the one picked last.";
+    assert_eq!(
+        tip(&mut h, true, "Parallel"),
+        format!(
+            "{turns} None was picked last: Shift-click the one that should stay. \
+             Alt+click: keep it."
+        )
+    );
+    let level = "Turns each picked line level, the last one too. Alt+click: keep it.";
+    assert_eq!(tip(&mut h, true, "Horizontal"), level);
+    for once in [false, true] {
+        assert_eq!(tip(&mut h, once, "Fix"), fix);
+    }
+    h.state_mut().drawing.editor.set_active(Some(last));
+    let keep = "Alt+click: keep it.";
+    assert_eq!(tip(&mut h, true, "Parallel"), format!("{turns} {keep}"));
+    assert!(tip(&mut h, false, "Parallel").ends_with(". Alt+click: once."));
+    // One line.
+    h.state_mut().drawing.editor.selection = [first].into();
+    assert_eq!(
+        tip(&mut h, true, "Horizontal"),
+        format!("Turns it level. {keep}")
+    );
+    // A rectangle picked whole, and a line: Perpendicular can be made once, not kept.
+    let v = DVec2::new;
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let p = [v(60.0, 0.0), v(80.0, 0.0), v(80.0, 10.0), v(60.0, 10.0)].map(|p| ed.doc.add_point(p));
+    let r = [0, 1, 2, 3].map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap());
+    let rounds = [-60.0, -80.0].map(|x| {
+        let c = ed.doc.add_point(v(x, 0.0));
+        ed.doc.add_circle(c, 5.0).unwrap()
+    });
+    ed.commit("A rectangle and circles");
+    ed.prefs.pick_chains = true;
+    ed.sync();
+    assert!(ed.pick_chain_at(r[1]));
+    assert_eq!(
+        tip(&mut h, true, "Vertical"),
+        format!("Turns it upright. {keep}")
+    );
+    h.state_mut().apply_relation("Vertical", false, 0.0);
+    assert_eq!(status(&h), "One side of it is already upright");
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.selection.insert(last);
+    ed.set_active(Some(last));
+    let square = "Turns it square to the one picked last.";
+    assert_eq!(tip(&mut h, true, "Perpendicular"), square);
+    h.state_mut().apply_relation("Perpendicular", true, 0.0);
+    assert_eq!(status(&h), "Perpendicular doesn't fit this selection");
+    // Circles have no sides.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.selection = rounds.into();
+    ed.set_active(Some(rounds[0]));
+    let size = "Gives it the last one's size.";
+    assert_eq!(tip(&mut h, true, "Equal"), format!("{size} {keep}"));
+    // Kept, a tangent within a shape picked whole can't be made once: it says the same.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let p =
+        [v(-30.0, 40.0), v(0.0, 40.0), v(10.0, 50.0), v(0.0, 50.0)].map(|p| ed.doc.add_point(p));
+    ed.doc.add_line(p[0], p[1]).unwrap();
+    let arc = ed.doc.add_arc(p[3], p[1], p[2]).unwrap();
+    ed.commit("A line and an arc");
+    ed.sync();
+    assert!(ed.pick_chain_at(arc));
+    let tangent = tip(&mut h, false, "Tangent");
+    assert!(!tangent.contains("Alt"), "{tangent}");
+    h.state_mut().apply_relation("Tangent", true, 0.0);
+    assert_eq!(status(&h), "Tangent doesn't fit this selection");
+}
+
+/// The bar's More menu reads Alt too.
+#[test]
+fn alt_click_counts_under_more() {
+    let Some(mut h) = harness() else { return };
+    line_and_arc_shapes(&mut h, [-30.0, 20.0]);
     h.state_mut().relate_once = true;
     h.run();
     h.run();

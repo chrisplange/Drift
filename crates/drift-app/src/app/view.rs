@@ -1376,6 +1376,8 @@ impl DriftApp {
             .editor
             .text_items_tagged(self.status_colors, dark);
         let stack = stacked.then(|| self.drawing.editor.stack());
+        // (What stays is drawn heavier, as the relations' switch has it.)
+        self.drawing.editor.marks_once = self.relate_once;
         // The sketch's items, kept from frame to frame: one list per stack group (or one),
         // and what is lit up, over everything.
         let lit = self.drawing.sketch_items.prepare(

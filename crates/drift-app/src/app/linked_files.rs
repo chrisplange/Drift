@@ -37,8 +37,120 @@ const LARGEST: u64 = 512 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub(crate) struct LinkFrom {
     pub path: PathBuf,
-    /// A sum of what was read of it ([`BlockLink::sum_of`]).
+    /// A sum of what was read of it, with the files it follows in turn ([`summed`]).
     pub sum: u64,
+    /// The files it follows in turn.
+    deps: Vec<Dep>,
+}
+
+/// A file that a linked file follows in turn (through any number of drawings), and when it
+/// was last changed (none: it wasn't found). A change to one is a change to what the linked
+/// file draws.
+type Dep = (PathBuf, Option<u64>);
+
+/// How many drawings deep a link is followed through others.
+const DEEPEST: usize = 6;
+
+fn is_drift(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(drift_io::EXTENSION))
+}
+
+/// Whether a drawing's file may hold blocks that follow files. (Told from its text, to
+/// leave a drawing without any unread.)
+fn may_hold_links(path: &Path, contents: &[u8]) -> bool {
+    const MARK: &[u8] = b"\"link\":";
+    is_drift(path) && contents.windows(MARK.len()).any(|w| w == MARK)
+}
+
+/// The files the drawing at `path`, which holds `contents`, follows: each where it is found
+/// (or would first be looked for) and what it holds.
+fn followed(path: &Path, contents: &[u8]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    if !may_hold_links(path, contents) {
+        return Vec::new();
+    }
+    let Ok((doc, _)) = drift_io::load(&String::from_utf8_lossy(contents)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+    for link in doc.blocks().filter_map(|(_, b)| b.link.as_ref()) {
+        let places = candidates(link, Some(path), None);
+        let at = places.iter().find(|p| p.exists()).or(places.first());
+        let Some(at) = at.filter(|at| out.iter().all(|(p, _)| p != *at)) else {
+            continue;
+        };
+        let small = std::fs::metadata(at).is_ok_and(|m| m.len() <= LARGEST);
+        let read = small.then(|| std::fs::read(at).ok()).flatten();
+        out.push((at.clone(), read));
+    }
+    out
+}
+
+/// A sum of a linked file's `contents` together with the files it follows in turn, which
+/// are added to `deps`: what the file draws is the same for as long as this is.
+fn summed(path: &Path, contents: &[u8], depth: usize, deps: &mut Vec<Dep>) -> u64 {
+    let mut sum = BlockLink::sum_of(contents);
+    if depth == 0 {
+        return sum;
+    }
+    for (at, read) in followed(path, contents) {
+        // (Met already: once is enough, and a ring of drawings ends here.)
+        if deps.iter().any(|(p, _)| *p == at) {
+            continue;
+        }
+        deps.push((at.clone(), drift_platform::version::file_time(&at)));
+        let inner = read.map_or(0, |c| summed(&at, &c, depth - 1, deps));
+        sum = (sum ^ inner).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    sum
+}
+
+/// The blocks of the linked file at `path`, which holds `contents`: as Insert block from
+/// file… reads them, but with each block of it that follows a file in turn drawn from that
+/// file as it now is (where that loses nothing of the drawing between). So a change three
+/// drawings down shows at the top without each drawing between being opened and saved.
+fn read_following(
+    path: &Path,
+    contents: &[u8],
+    units: drift_core::Units,
+    depth: usize,
+    chain: &mut Vec<PathBuf>,
+) -> Result<BlockFile, String> {
+    let name = drift_platform::file_name(path);
+    if depth == 0 || !may_hold_links(path, contents) {
+        return super::block_files_ui::read_blocks(&name, contents, units);
+    }
+    let text = String::from_utf8_lossy(contents);
+    let (doc, _) = drift_io::load(&text).map_err(|e| e.to_string())?;
+    let mut ed = drift_edit::editor::Editor::new(doc);
+    let units = ed.doc.units();
+    for block in ed.linked_blocks() {
+        let places = candidates(&block.link, Some(path), None);
+        let Some(at) = places.into_iter().find(|p| p.exists()) else {
+            continue;
+        };
+        if chain.contains(&at) || at == path {
+            continue;
+        }
+        let Ok(inner) = std::fs::read(&at) else {
+            continue;
+        };
+        chain.push(at.clone());
+        let file = read_following(&at, &inner, units, depth - 1, chain);
+        chain.pop();
+        let Ok(file) = file else {
+            continue;
+        };
+        let (id, link) = (block.id, block.link.clone());
+        let plan = super::import_ui::reading(|| ed.plan_link_update(id, &file, link));
+        if let Some(plan) = plan.ok().filter(|p| p.lost.is_empty()) {
+            let _ = ed.update_linked_block(&plan);
+        }
+    }
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name.as_str(), |(stem, _)| stem);
+    super::import_ui::reading(|| BlockFile::of_drawing(&ed.doc, stem))
 }
 
 /// What is known of one linked block's file since the drawing was opened here.
@@ -50,8 +162,10 @@ struct Seen {
     found: Option<PathBuf>,
     /// When it was last changed, as it was last read.
     time: Option<u64>,
-    /// The sum of what it holds.
+    /// The sum of what it holds, with the files it follows in turn.
     sum: Option<u64>,
+    /// The files it follows in turn, as they were when it was last read.
+    deps: Vec<Dep>,
     /// A version read and not yet dealt with: its contents.
     unread: Option<Rc<Vec<u8>>>,
     /// The version (by its sum) that draws the block just as the drawing has it, though the
@@ -100,10 +214,12 @@ struct Ask {
     found: Option<PathBuf>,
     time: Option<u64>,
     sum: Option<u64>,
+    deps: Vec<Dep>,
 }
 
-/// A file as read: its sum, with its contents if they are others than were last seen.
-type Contents = (u64, Option<Vec<u8>>);
+/// A file as read: its sum, its contents if that is another sum than was last seen, and the
+/// files it follows in turn.
+type Contents = (u64, Option<Vec<u8>>, Vec<Dep>);
 
 /// What looking at a linked file found.
 #[derive(Debug)]
@@ -134,6 +250,7 @@ fn look(asks: Vec<Ask>) -> Vec<News> {
                 };
             };
             let unchanged = ask.found.as_deref() == Some(path.as_path())
+                && ask.deps.iter().all(|(p, was)| file_time(p) == *was)
                 && ask.time == Some(time)
                 && ask.sum.is_some();
             let read = (!unchanged).then(|| {
@@ -142,8 +259,9 @@ fn look(asks: Vec<Ask>) -> Vec<News> {
                     return Err("it is too big to follow".to_owned());
                 }
                 let contents = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let sum = BlockLink::sum_of(&contents);
-                Ok((sum, (ask.sum != Some(sum)).then_some(contents)))
+                let mut deps = Vec::new();
+                let sum = summed(&path, &contents, DEEPEST, &mut deps);
+                Ok((sum, (ask.sum != Some(sum)).then_some(contents), deps))
             });
             News {
                 block: ask.block,
@@ -344,11 +462,15 @@ impl DriftApp {
             );
         };
         let units = self.drawing.editor.doc.units();
-        let file = super::block_files_ui::read_blocks(name, contents, units)?;
+        let _ = name;
+        let file = read_following(path, contents, units, DEEPEST, &mut Vec::new())?;
         self.may_follow(path, &file)?;
+        let mut deps = Vec::new();
+        let sum = summed(path, contents, DEEPEST, &mut deps);
         let from = LinkFrom {
             path: path.to_owned(),
-            sum: BlockLink::sum_of(contents),
+            sum,
+            deps,
         };
         if file.blocks.len() == 1 {
             self.insert_from(&file, 0, None, Some(&from), now)
@@ -404,6 +526,7 @@ impl DriftApp {
             found: Some(from.path.clone()),
             time: drift_platform::version::file_time(&from.path),
             sum: Some(from.sum),
+            deps: from.deps.clone(),
             ..Seen::default()
         };
     }
@@ -428,6 +551,7 @@ impl DriftApp {
                     found: found.map(Path::to_owned),
                     time: seen.and_then(|s| s.time).filter(|_| !afresh),
                     sum: seen.and_then(|s| s.sum).filter(|_| !afresh),
+                    deps: seen.map(|s| s.deps.clone()).unwrap_or_default(),
                 })
             })
             .collect()
@@ -458,8 +582,9 @@ impl DriftApp {
             seen.found = n.found;
             match n.read {
                 None => {}
-                Some(Ok((sum, contents))) => {
+                Some(Ok((sum, contents, deps))) => {
                     seen.time = n.time;
+                    seen.deps = deps;
                     if seen.sum != Some(sum) || moved {
                         seen.problem = None;
                     }
@@ -589,14 +714,16 @@ impl DriftApp {
         let old = old.ok_or("that block follows no file")?;
         let found = self.drawing.links.found(id).map(Path::to_owned);
         let found = found.ok_or("its file can't be found")?;
-        let name = drift_platform::file_name(&found);
+        let units = doc.units();
         let file = read
             .entry((found.clone(), sum))
             .or_insert_with(|| {
-                Rc::new(super::block_files_ui::read_blocks(
-                    &name,
+                Rc::new(read_following(
+                    &found,
                     contents,
-                    doc.units(),
+                    units,
+                    DEEPEST,
+                    &mut Vec::new(),
                 ))
             })
             .clone();

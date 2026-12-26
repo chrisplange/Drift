@@ -368,3 +368,43 @@ fn a_drawing_cannot_follow_itself_or_what_follows_it() {
     assert!(error, "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A link through another drawing: the house follows the plan, which follows the grid. The
+/// grid saved again shows in the house, without the plan being opened and saved between.
+#[test]
+fn a_link_is_followed_through_the_drawing_between() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-through");
+    let grid = write(dir.join("grid.drift"), &plan(600.0, 400.0));
+    // The plan: a line of its own, and the grid linked in.
+    let plan_path = dir.join("plan.drift");
+    {
+        let Some(mut p) = harness() else { return };
+        link(&mut p, &grid);
+        p.state_mut().drawing.file.path = Some(plan_path.clone());
+        p.state_mut().drawing.file.name = "plan.drift".into();
+        p.state_mut().save();
+        p.run_steps(5);
+    }
+    assert!(plan_path.exists());
+    let id = link(&mut h, &plan_path);
+    assert_eq!(copies(&h), [(600, 400)]);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    h.state_mut().look_at_links_now(None);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    let steps = h.state().drawing.editor.history.recorded();
+
+    // The grid is saved again; the plan's own file is as it was.
+    let was = std::fs::read(&plan_path).unwrap();
+    save_again(&grid, &plan(900.0, 400.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(900, 400)]);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps + 1);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    assert_eq!(std::fs::read(&plan_path).unwrap(), was);
+    // Looked at again, nothing more happens.
+    h.state_mut().look_at_links_now(None);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -459,7 +459,8 @@ last two open):
 - **Tried for #344 on 2026-11-18, parked** (branch `claude/pair-way-round-344`; the tests are
   `drag_props::ways_round`, its pins ignored as `known failure: #344`, its guards live; on
   2026-12-26 the owner changed #344's goal to "the dragged point lands, a pair may reverse",
-  and the pins were rewritten to it as guards that pass on main). Two
+  and the pins were rewritten to it: guards that pass on main, and two pins for drags main
+  still ends 25 to 30 mm off the pointer). Two
   builds, each cross-examined by an Opus and a Fable reviewer:
   - Directed rows (the angle error from `atan2` of the directed cross/dot pair, one root) in
     every solve, with the way round frozen at a drag's start: commits main accepts were refused

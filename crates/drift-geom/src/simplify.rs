@@ -17,7 +17,7 @@
 //! and [`MIN_SWEEP`] round or more. A coarse polygon stays a polygon, and a spline or an
 //! ellipse drawn in segments stays segments.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 
 use drift_core::{Bounds, DVec2, EntityId, Shape};
@@ -311,8 +311,9 @@ struct Work {
     alive: bool,
 }
 
-struct State {
+struct State<'a> {
     tol: f64,
+    fixed: &'a HashSet<EntityId>,
     work: Vec<Work>,
     nodes: Vec<Node>,
     node_of: HashMap<EntityId, usize>,
@@ -320,8 +321,8 @@ struct State {
     changes: Vec<Change>,
 }
 
-impl State {
-    fn new(curves: &[Curve], tol: f64) -> Self {
+impl<'a> State<'a> {
+    fn new(curves: &[Curve], fixed: &'a HashSet<EntityId>, tol: f64) -> Self {
         let mut work: Vec<Work> = curves
             .iter()
             .map(|c| {
@@ -353,6 +354,7 @@ impl State {
             };
             for (p, place) in ends.into_iter().zip(places) {
                 at.entry(p).or_insert(place);
+                let r = if fixed.contains(&p) { 0 } else { r };
                 let e = rank.entry(p).or_insert(r);
                 *e = (*e).min(r);
             }
@@ -389,6 +391,7 @@ impl State {
         }
         Self {
             tol,
+            fixed,
             work,
             nodes,
             node_of,
@@ -598,6 +601,8 @@ impl State {
                 .total_cmp(&length(&self.work[i]))
                 .then(self.work[i].id.cmp(&self.work[j].id))
         });
+        // The base each line was taken into.
+        let mut member_of = vec![usize::MAX; self.work.len()];
         for base in order {
             if !self.work[base].alive {
                 continue;
@@ -619,15 +624,18 @@ impl State {
             let (mut lo_end, mut hi_end) = ((ends[0], nodes[0]), (ends[1], nodes[1]));
             let mut members: Vec<usize> = Vec::new();
             let mut any_overlap = false;
-            loop {
-                let mut grew = false;
+            // The stretches still to look round for lines: the base's own, then each part
+            // the stretch grows by (so a line in thousands of pieces is gone along once,
+            // not once a piece).
+            let mut spans = vec![(lo, hi)];
+            while let Some((from, to)) = spans.pop() {
                 let mut reach = Bounds::EMPTY;
-                reach.include(a + u * lo - DVec2::splat(tol));
-                reach.include(a + u * lo + DVec2::splat(tol));
-                reach.include(a + u * hi - DVec2::splat(tol));
-                reach.include(a + u * hi + DVec2::splat(tol));
+                reach.include(a + u * from - DVec2::splat(tol));
+                reach.include(a + u * from + DVec2::splat(tol));
+                reach.include(a + u * to - DVec2::splat(tol));
+                reach.include(a + u * to + DVec2::splat(tol));
                 for c in index.near(&reach).into_iter().map(|k| lines[k]) {
-                    if c == base || !self.work[c].alive || members.contains(&c) {
+                    if c == base || !self.work[c].alive || member_of[c] == base {
                         continue;
                     }
                     let w = &self.work[c];
@@ -661,19 +669,17 @@ impl State {
                     }
                     any_overlap |= overlap;
                     members.push(c);
+                    member_of[c] = base;
                     if near.0 < lo {
+                        spans.push((near.0, lo));
                         lo = near.0;
                         lo_end = (near.1, near.2);
-                        grew = true;
                     }
                     if far.0 > hi {
+                        spans.push((hi, far.0));
                         hi = far.0;
                         hi_end = (far.1, far.2);
-                        grew = true;
                     }
-                }
-                if !grew {
-                    break;
                 }
             }
             if members.is_empty() {
@@ -823,7 +829,13 @@ impl State {
         };
         let mut chain: Vec<(usize, bool)> = chain.to_vec();
         let mut sides = sides;
-        if closed {
+        // Round to where it began: a loop, or a chain that something else ends on at one
+        // corner (a circle with a line to it).
+        let ring = closed
+            || sides.first().zip(sides.last()).is_some_and(|(f, l)| {
+                self.node(f[0].0).is_some() && self.node(f[0].0) == self.node(l[1].0)
+            });
+        if ring {
             let all: Vec<DVec2> = sides.iter().map(|s| s[0].1).collect();
             let n = all.len();
             // Every corner turns the same way, gently.
@@ -872,8 +884,10 @@ impl State {
                     len(i).total_cmp(&len(j)).then(j.cmp(&i))
                 })
                 .unwrap_or(0);
-            chain.rotate_left((longest + 1) % n);
-            sides.rotate_left((longest + 1) % n);
+            if closed {
+                chain.rotate_left((longest + 1) % n);
+                sides.rotate_left((longest + 1) % n);
+            }
         }
         // The corners in order: a chain of n lines has n + 1.
         let mut v: Vec<DVec2> = sides.iter().map(|s| s[0].1).collect();
@@ -881,6 +895,18 @@ impl State {
             v.push(last[1].1);
         }
         let n = sides.len();
+        let len: Vec<f64> = v.windows(2).map(|w| w[0].distance(w[1])).collect();
+        let point = |k: usize| {
+            if k == n {
+                sides[n - 1][1].0
+            } else {
+                sides[k][0].0
+            }
+        };
+        // Runs made into arcs: the segments `x..y`, and the arc.
+        let mut found: Vec<(usize, usize, bool, Run)> = Vec::new();
+        // The first segment no arc has taken.
+        let mut unused = 0;
         let mut s = 0;
         while s + MIN_SEGMENTS <= n {
             // As far as the corners keep turning one way, gently.
@@ -894,62 +920,79 @@ impl State {
                 sign = t;
                 e += 1;
             }
-            // Within that, the arcs.
-            while s + MIN_SEGMENTS <= e {
-                match arc_run(&v[s..=e], min_sweep, tol) {
-                    Some(run) => {
-                        let j = s + run.segments;
-                        // Counter-clockwise from `from` to `to`.
-                        let (from, to) = if sign > 0.0 { (s, j) } else { (j, s) };
-                        let point = |k: usize| {
-                            if k == n {
-                                sides[n - 1][1].0
-                            } else {
-                                sides[k][0].0
-                            }
-                        };
-                        let (p, q) = (v[from], v[to]);
-                        let start = (p - run.center).to_angle();
-                        let sweep = ((q - run.center).to_angle() - start).rem_euclid(TAU);
-                        let shape = Shape::Arc {
-                            center: run.center,
-                            radius: run.radius,
-                            start,
-                            sweep,
-                        };
-                        let new_ends = [point(from), point(to)];
-                        let keep = chain[s].0;
-                        self.changes.push(Change {
-                            pass: Pass::Arcs,
-                            removed: chain[s + 1..j]
-                                .iter()
-                                .map(|&(i, _)| self.work[i].id)
-                                .collect(),
-                            keep: Some(self.work[keep].id),
-                            becomes: Some(Becomes {
-                                shape,
-                                ends: Some(new_ends),
-                            }),
-                            moved: run.moved,
-                            sag: run.sag,
-                        });
-                        for &(i, _) in &chain[s + 1..j] {
-                            self.work[i].alive = false;
-                        }
-                        let nodes = [self.node(new_ends[0]), self.node(new_ends[1])];
-                        let w = &mut self.work[keep];
-                        w.shape = shape;
-                        w.ends = Some(new_ends);
-                        w.nodes = match nodes {
-                            [Some(a), Some(b)] => Some([a, b]),
-                            _ => None,
-                        };
-                        s = j;
+            // Within that, each stretch of segments of one length, with a shorter one
+            // before or after it (what was left over when the arc was cut up). All of it
+            // is one arc or none of it is: a part that fits where the whole doesn't is no
+            // sign of an arc, only of corners rounded off a curve.
+            let mut a = s;
+            while a < e {
+                let mut b = a + 1;
+                while b < e && (len[b] - len[a]).abs() <= 2.0 * tol {
+                    b += 1;
+                }
+                let before = a > unused.max(s) && len[a - 1] < len[a];
+                let after = b < e && len[b] < len[a];
+                let tries = [
+                    (before, after),
+                    (before, false),
+                    (false, after),
+                    (false, false),
+                ];
+                let run = tries
+                    .into_iter()
+                    .filter(|&(l, r)| (!l || before) && (!r || after))
+                    .map(|(l, r)| (a - usize::from(l), b + usize::from(r)))
+                    .filter(|&(x, y)| y - x >= MIN_SEGMENTS)
+                    .find_map(|(x, y)| Some((x, y, arc_fit(&v[x..=y], min_sweep, tol)?)));
+                match run {
+                    Some((x, y, run)) => {
+                        found.push((x, y, sign > 0.0, run));
+                        unused = y;
+                        a = y;
                     }
-                    None => s += 1,
+                    None => a = b,
                 }
             }
-            s = s.max(e);
+            s = e;
+        }
+        for (x, y, left, run) in found {
+            // Counter-clockwise from `from` to `to`.
+            let (from, to) = if left { (x, y) } else { (y, x) };
+            let start = (v[from] - run.center).to_angle();
+            let sweep = ((v[to] - run.center).to_angle() - start).rem_euclid(TAU);
+            let shape = Shape::Arc {
+                center: run.center,
+                radius: run.radius,
+                start,
+                sweep,
+            };
+            let new_ends = [point(from), point(to)];
+            let keep = chain[x].0;
+            self.changes.push(Change {
+                pass: Pass::Arcs,
+                removed: chain[x + 1..y]
+                    .iter()
+                    .map(|&(i, _)| self.work[i].id)
+                    .collect(),
+                keep: Some(self.work[keep].id),
+                becomes: Some(Becomes {
+                    shape,
+                    ends: Some(new_ends),
+                }),
+                moved: run.moved,
+                sag: run.sag,
+            });
+            for &(i, _) in &chain[x + 1..y] {
+                self.work[i].alive = false;
+            }
+            let nodes = [self.node(new_ends[0]), self.node(new_ends[1])];
+            let w = &mut self.work[keep];
+            w.shape = shape;
+            w.ends = Some(new_ends);
+            w.nodes = match nodes {
+                [Some(a), Some(b)] => Some([a, b]),
+                _ => None,
+            };
         }
     }
 
@@ -1090,14 +1133,22 @@ impl State {
                 let (Some(l), Some(h)) = (lo_end, hi_end) else {
                     continue;
                 };
-                // (The arc runs from its start point round its centre: where the point is
-                // off the circle, by that much.)
-                let off = |p: EntityId| (self.place(p).distance(c1) - r1).abs();
-                moved = moved.max(off(l.0)).max(off(h.0));
+                // An arc is drawn from its start point round its centre, and its end is
+                // kept on that circle. So both points must be on one circle round this
+                // centre already: else the end, and whatever else ends at it, would be
+                // moved to make it so.
+                let (from, to) = (self.place(l.0), self.place(h.0));
+                let radius = from.distance(c1);
+                let size = c1.abs().max_element().max(radius);
+                let off = (to.distance(c1) - radius).abs();
+                if !off.is_finite() || off > drift_core::tolerance::same(size) {
+                    continue;
+                }
+                moved += (radius - r1).abs();
                 Some(Becomes {
                     shape: Shape::Arc {
                         center: c1,
-                        radius: r1,
+                        radius,
                         start: s1 + lo,
                         sweep: hi - lo,
                     },
@@ -1137,16 +1188,24 @@ impl State {
     // ----- Ends that miss each other ---------------------------------------------------------
 
     fn welds(&self) -> Vec<Weld> {
-        // The points still in use at each node, and whether a held curve's.
-        let mut at_node: Vec<Vec<(EntityId, bool)>> = vec![Vec::new(); self.nodes.len()];
+        // The points still in use at each node, and how much each should stay as it is: 0,
+        // it must (fixed, or a held curve's); 1, a curve's end that would change the curve
+        // if it moved (an arc's: its radius, and with that where its other end is); 2, a
+        // line's end.
+        let mut at_node: Vec<Vec<(u8, EntityId)>> = vec![Vec::new(); self.nodes.len()];
         for w in self.work.iter().filter(|w| w.alive) {
             let (Some(ends), Some(nodes)) = (w.ends, w.nodes) else {
                 continue;
             };
             for (p, n) in ends.into_iter().zip(nodes) {
-                match at_node[n].iter_mut().find(|(q, _)| *q == p) {
-                    Some(found) => found.1 |= w.held,
-                    None => at_node[n].push((p, w.held)),
+                let rank = match w.shape {
+                    _ if w.held || self.fixed.contains(&p) => 0,
+                    Shape::Line { .. } => 2,
+                    _ => 1,
+                };
+                match at_node[n].iter_mut().find(|(_, q)| *q == p) {
+                    Some(found) => found.0 = found.0.min(rank),
+                    None => at_node[n].push((rank, p)),
                 }
             }
         }
@@ -1155,29 +1214,25 @@ impl State {
             if points.len() < 2 {
                 continue;
             }
-            points.sort_unstable();
-            // Onto the node's first point if it is still there, else a held one, else the
-            // earliest made.
+            // Onto the point that should stay most; of several, the node's first, then the
+            // earliest made. Only lines' ends are brought to it.
             let anchor = self.nodes[n].anchor;
-            let into = points
-                .iter()
-                .find(|(p, _)| *p == anchor)
-                .or_else(|| points.iter().find(|(_, held)| *held))
-                .map_or(points[0].0, |(p, _)| *p);
+            points.sort_unstable_by_key(|&(rank, p)| (rank, p != anchor, p));
+            let into = points[0].1;
             let at = self.place(into);
             let mut moved: f64 = 0.0;
             let from: Vec<EntityId> = points
                 .iter()
-                .filter(|(p, held)| *p != into && !held)
-                .filter(|(p, _)| {
-                    let d = self.place(*p).distance(at);
+                .filter(|&&(rank, p)| rank == 2 && p != into)
+                .filter(|&&(_, p)| {
+                    let d = self.place(p).distance(at);
                     let near = d <= self.tol;
                     if near {
                         moved = moved.max(d);
                     }
                     near
                 })
-                .map(|(p, _)| *p)
+                .map(|&(_, p)| p)
                 .collect();
             if !from.is_empty() {
                 welds.push(Weld {
@@ -1290,112 +1345,61 @@ fn fit_circle(points: &[DVec2]) -> Option<(DVec2, f64)> {
 }
 
 struct Run {
-    /// How many segments, from the first.
-    segments: usize,
     center: DVec2,
     radius: f64,
     moved: f64,
     sag: f64,
 }
 
-/// The longest arc the corners `v` make from the first of them: [`MIN_SEGMENTS`] or more,
-/// every corner within `tol` of a circle through the first and the last. (The corners turn
-/// one way, gently: the caller saw to that.)
-///
-/// Any few corners of a smooth curve are near some circle, and nearer the fewer they are: a
-/// spline drawn in segments would come out as a string of short arcs. So an arc has to be
-/// what a program makes of one: `min_sweep` round or more, in segments of one length (but
-/// the first and last, which may be what was left over).
-fn arc_run(v: &[DVec2], min_sweep: f64, tol: f64) -> Option<Run> {
-    if v.len() <= MIN_SEGMENTS {
-        return None;
-    }
-    let mut j = MIN_SEGMENTS;
-    let (mut center, mut radius) = fit_circle(&v[..=j])?;
-    if off_circle(&v[..=j], center, radius) > tol {
-        return None;
-    }
-    // On while the next corner is on the circle; the circle is fitted again to all of them
-    // each time the run has doubled, and at the end.
-    let mut fitted = j;
-    loop {
-        while j + 1 < v.len() && (v[j + 1].distance(center) - radius).abs() <= tol {
-            j += 1;
-            if j >= fitted * 2 {
-                break;
-            }
-        }
-        if j == fitted {
-            break;
-        }
-        match fit_circle(&v[..=j]) {
-            Some((c, r)) if off_circle(&v[..=j], c, r) <= tol => {
-                (center, radius) = (c, r);
-                fitted = j;
-            }
-            _ => {
-                j = fitted;
-                break;
-            }
-        }
-    }
+/// The arc the corners `v` make, all of them or none: every corner within `tol` of a circle
+/// through the first and the last, `min_sweep` round or more, and bulging off the line
+/// between its ends by more than `tol` (else it is a line). (The corners turn one way,
+/// gently, and the segments between them are of one length: the caller saw to that.)
+fn arc_fit(v: &[DVec2], min_sweep: f64, tol: f64) -> Option<Run> {
+    let (center, _) = fit_circle(v)?;
+    let (p, q) = (*v.first()?, *v.last()?);
     // The arc starts and ends at corners, which stay where they are: its centre is the
     // fitted one, put on the line every centre of a circle through those two is on.
-    loop {
-        let (p, q) = (v[0], v[j]);
-        let mid = (p + q) / 2.0;
-        let across = (q - p).perp().normalize_or_zero();
-        let c = mid + across * (center - mid).dot(across);
-        let r = p.distance(c);
-        let moved = off_circle(&v[..=j], c, r);
-        if moved <= tol && r > tol && across != DVec2::ZERO {
-            // (So nearly straight that the whole run is within the tolerance of its chord:
-            // a line, not an arc.)
-            let chord = p.distance(q);
-            if chord < r && sagitta(r, chord) <= tol {
-                return None;
-            }
-            let chords: Vec<f64> = v[..=j].windows(2).map(|w| w[0].distance(w[1])).collect();
-            let sweep: f64 = chords
-                .iter()
-                .map(|l| 2.0 * (l / (2.0 * r)).clamp(-1.0, 1.0).asin())
-                .sum();
-            let inner = &chords[1..chords.len() - 1];
-            let longest = inner.iter().copied().fold(0.0, f64::max);
-            let shortest = inner.iter().copied().fold(f64::INFINITY, f64::min);
-            let even = longest - shortest <= 2.0 * tol
-                && chords[0] <= longest + 2.0 * tol
-                && chords[chords.len() - 1] <= longest + 2.0 * tol;
-            if sweep < min_sweep || !even {
-                return None;
-            }
-            return Some(Run {
-                segments: j,
-                center: c,
-                radius: r,
-                moved,
-                sag: sagitta(r, longest),
-            });
-        }
-        if j <= MIN_SEGMENTS {
-            return None;
-        }
-        j -= 1;
-        if let Some((c, _)) = fit_circle(&v[..=j]) {
-            center = c;
-        }
+    let mid = (p + q) / 2.0;
+    let across = (q - p).perp().normalize_or_zero();
+    if across == DVec2::ZERO {
+        return None;
     }
+    let c = mid + across * (center - mid).dot(across);
+    let r = p.distance(c);
+    let moved = off_circle(v, c, r);
+    if !(moved <= tol && more(r, tol)) {
+        return None;
+    }
+    let chords = v.windows(2).map(|w| w[0].distance(w[1]));
+    let sweep: f64 = chords
+        .clone()
+        .map(|l| 2.0 * (l / (2.0 * r)).clamp(-1.0, 1.0).asin())
+        .sum();
+    // (Less than half way round, it stands off the line between its ends by this much.)
+    let flat = sweep < TAU / 2.0 && r * (1.0 - (sweep / 2.0).cos()) <= tol;
+    if sweep < min_sweep || flat {
+        return None;
+    }
+    Some(Run {
+        center: c,
+        radius: r,
+        moved,
+        sag: sagitta(r, chords.fold(0.0, f64::max)),
+    })
 }
 
 /// What to change in `curves` so they are what they were meant to be (see the module).
 /// Nothing in the answer names a curve that isn't in `curves`, a held curve is never
-/// changed or removed, and curves of different classes never become one.
-pub fn plan(curves: &[Curve], options: &Options) -> Plan {
+/// changed or removed, and curves of different classes never become one. `fixed` are points
+/// that stay where they are and what they are, whatever ends at them (a held curve's centre,
+/// say): ends are brought to them, never they to an end.
+pub fn plan(curves: &[Curve], fixed: &HashSet<EntityId>, options: &Options) -> Plan {
     let tol = options.tolerance;
     if !(tol >= 0.0 && tol.is_finite()) {
         return Plan::default();
     }
-    let mut state = State::new(curves, tol);
+    let mut state = State::new(curves, fixed, tol);
     if options.degenerate {
         state.degenerate();
     }

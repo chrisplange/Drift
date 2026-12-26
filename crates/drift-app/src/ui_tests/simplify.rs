@@ -64,6 +64,14 @@ fn simplify_cleans_what_is_picked_then_everything_and_undoes_in_one_step() {
     h.state_mut().drawing.editor.selection.clear();
     run(&mut h, Command::Simplify);
     assert_eq!(curves(&h), 2);
+    // What changed is kept as it was, to show over the drawing: the 32 segments.
+    let from = h.state().simplified_from().expect("the original is shown");
+    assert_eq!((from.before.len(), from.hidden), (32, false));
+    run(&mut h, Command::SimplifyOriginal);
+    assert!(h.state().simplified_from().is_some_and(|s| s.hidden));
+    assert_eq!(status(&h), "Original geometry hidden");
+    run(&mut h, Command::SimplifyOriginal);
+    assert!(h.state().simplified_from().is_some_and(|s| !s.hidden));
     // Nothing left to do, and no undo step for saying so.
     let depth = h.state().drawing.editor.history.undo_depth();
     run(&mut h, Command::Simplify);
@@ -71,6 +79,10 @@ fn simplify_cleans_what_is_picked_then_everything_and_undoes_in_one_step() {
     assert_eq!(h.state().drawing.editor.history.undo_depth(), depth);
     run(&mut h, Command::Undo);
     assert_eq!(curves(&h), 1 + 32);
+    // The drawing changed: the original is no longer shown, and there is none to show.
+    assert!(h.state().simplified_from().is_none());
+    run(&mut h, Command::SimplifyOriginal);
+    assert!(status(&h).starts_with("Nothing to show"), "{}", status(&h));
     run(&mut h, Command::Undo);
     assert_eq!(curves(&h), 64);
 }

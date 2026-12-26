@@ -82,6 +82,7 @@ pub(crate) enum Command {
     SelectAll,
     SelectOverlapping,
     Simplify,
+    SimplifyOriginal,
     /// Pick everything that looks like the one note, dimension or text picked.
     SelectSimilar,
     /// The window that finds words in texts, notes and dimensions, and replaces them.
@@ -1853,6 +1854,15 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["CLEANUP"])
         .words("clean tidy heal repair fix import overlapping duplicate segments arcs join merge"),
+        Spec::new(
+            "edit.simplify_original",
+            C::Edit,
+            K::SimplifyOriginal,
+            "Show original geometry",
+            "After Simplify: show or hide what it changed as it was, dashed over the drawing, \
+             so every difference can be seen. It shows until the drawing changes again",
+        )
+        .words("simplify before compare difference overlay ghost changed"),
         Spec::new(
             "edit.select_similar",
             C::Edit,

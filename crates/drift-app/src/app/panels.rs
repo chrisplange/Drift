@@ -1359,7 +1359,7 @@ impl DriftApp {
     }
 
     /// Simplify (#918) the picked curves, or everything if no curve is picked, and say what
-    /// was done.
+    /// was done. What changed is shown as it was, over the drawing, until the next change.
     pub(crate) fn simplify(&mut self, now: f64) {
         use drift_edit::simplify::summary;
         self.abort_operation();
@@ -1371,12 +1371,12 @@ impl DriftApp {
             .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
             .collect();
         let only = (!picked.is_empty()).then_some(&picked);
-        let curves = ed.simplify_curves(only);
+        let (curves, _) = ed.simplify_curves(only);
         let options = drift_geom::simplify::Options::new(
             drift_edit::editor::Editor::simplify_tolerance(&curves),
         );
         match ed.simplify(only, &options) {
-            Ok(plan) if plan.is_empty() => {
+            Ok(done) if done.plan.is_empty() => {
                 let what = if only.is_some() {
                     "Nothing to simplify in what is picked"
                 } else {
@@ -1384,12 +1384,47 @@ impl DriftApp {
                 };
                 self.set_status(what.into(), false, now);
             }
-            Ok(plan) => {
+            Ok(done) => {
                 let units = self.drawing.editor.doc.units();
-                let text = summary(&plan, |mm| units.format_length(mm));
-                self.set_status(text, false, now);
+                let text = summary(&done.plan, |mm| units.format_length(mm));
+                self.drawing.simplified_from = Some(crate::SimplifiedFrom {
+                    revision: self.drawing.editor.doc.revision(),
+                    before: done.before,
+                    hidden: false,
+                });
+                self.set_status(
+                    format!("{text} The original shows dashed until the next change."),
+                    false,
+                    now,
+                );
             }
             Err(why) => self.set_status(why, true, now),
+        }
+    }
+
+    /// What the last Simplify changed, as it was, if the drawing is still as Simplify left
+    /// it.
+    pub(crate) fn simplified_from(&self) -> Option<&crate::SimplifiedFrom> {
+        let revision = self.drawing.editor.doc.revision();
+        let from = self.drawing.simplified_from.as_ref();
+        from.filter(|s| s.revision == revision)
+    }
+
+    /// Show or hide the original geometry of the last Simplify.
+    pub(crate) fn toggle_simplify_original(&mut self, now: f64) {
+        if self.simplified_from().is_none() {
+            let why = "Nothing to show: the drawing has changed since it was simplified";
+            self.set_status(why.into(), false, now);
+            return;
+        }
+        if let Some(s) = self.drawing.simplified_from.as_mut() {
+            s.hidden = !s.hidden;
+            let text = if s.hidden {
+                "Original geometry hidden"
+            } else {
+                "Original geometry shown, dashed"
+            };
+            self.set_status(text.into(), false, now);
         }
     }
 

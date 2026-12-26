@@ -336,8 +336,20 @@ struct Status {
 ///
 /// Made by [`Drawing::new`], which takes everything but the editor and the file from
 /// `Default`: a new field needs no line there.
+/// What the last Simplify changed, as it was (#918): drawn over the drawing, so whatever
+/// differs can be seen, until the drawing changes again.
+struct SimplifiedFrom {
+    /// The drawing's revision once it was simplified.
+    revision: u64,
+    before: Vec<drift_core::Shape>,
+    /// Put out of sight (Show original geometry).
+    hidden: bool,
+}
+
 #[derive(Default)]
 struct Drawing {
+    /// See [`SimplifiedFrom`].
+    simplified_from: Option<SimplifiedFrom>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
     /// What finishes later (a save being written) finds its drawing by it, wherever that
     /// drawing is among the tabs by then.

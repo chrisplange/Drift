@@ -84,7 +84,7 @@ fn a_faulty_plate_is_simplified_in_one_undo_step() {
     });
     let before = state(&ed);
     assert_eq!(curves(&ed).len(), 7 + 48 + 17);
-    let plan = ed.simplify(None, &Options::new(TOL)).unwrap();
+    let plan = ed.simplify(None, &Options::new(TOL)).unwrap().plan;
     assert_eq!(plan.removed(Pass::Duplicates), 1);
     assert_eq!(plan.removed(Pass::Join), 2);
     assert_eq!(
@@ -123,7 +123,12 @@ fn a_faulty_plate_is_simplified_in_one_undo_step() {
     // No point is left over: four corners, the circle's centre, the arc's centre and ends.
     assert_eq!(points(&ed), 4 + 1 + 3);
     // Again: nothing more to do, and no undo step for it.
-    assert!(ed.simplify(None, &Options::new(TOL)).unwrap().is_empty());
+    assert!(
+        ed.simplify(None, &Options::new(TOL))
+            .unwrap()
+            .plan
+            .is_empty()
+    );
     // One undo brings back the drawing as it was, exactly.
     assert!(ed.undo());
     assert_eq!(state(&ed), before);
@@ -140,7 +145,12 @@ fn a_clean_drawing_makes_no_undo_step() {
         doc.add_circle(c, 2.0).unwrap();
     });
     let before = state(&ed);
-    assert!(ed.simplify(None, &Options::new(TOL)).unwrap().is_empty());
+    assert!(
+        ed.simplify(None, &Options::new(TOL))
+            .unwrap()
+            .plan
+            .is_empty()
+    );
     assert_eq!(state(&ed), before);
     // (The step to undo is still the import.)
     assert!(ed.undo());
@@ -155,7 +165,7 @@ fn only_the_picked_curves_change() {
         segmented_circle(doc, v(50.0, 0.0), 10.0, 32);
     });
     let only: BTreeSet<EntityId> = picked.into_iter().collect();
-    let plan = ed.simplify(Some(&only), &Options::new(TOL)).unwrap();
+    let plan = ed.simplify(Some(&only), &Options::new(TOL)).unwrap().plan;
     assert_eq!(plan.made(Pass::Arcs), 1);
     assert_eq!(curves(&ed).len(), 1 + 32);
 }
@@ -173,7 +183,12 @@ fn curves_that_look_or_belong_different_stay_two() {
         let c = line(doc, v(10.0, 10.0), v(20.0, 10.0));
         doc.set_style(c, LineKind::Construction);
     });
-    assert!(ed.simplify(None, &Options::new(TOL)).unwrap().is_empty());
+    assert!(
+        ed.simplify(None, &Options::new(TOL))
+            .unwrap()
+            .plan
+            .is_empty()
+    );
 }
 
 #[test]
@@ -203,10 +218,15 @@ fn what_something_depends_on_is_left_as_it_is() {
         .unwrap();
     assert!(ed.commit("Dimension"));
     let before = state(&ed);
-    let held = ed.simplify_curves(None).iter().filter(|c| c.held).count();
+    let held = ed.simplify_curves(None).0.iter().filter(|c| c.held).count();
     // (The other piece shares the dimensioned point, so it is held too.)
     assert_eq!(held, 2 + 32);
-    assert!(ed.simplify(None, &Options::new(TOL)).unwrap().is_empty());
+    assert!(
+        ed.simplify(None, &Options::new(TOL))
+            .unwrap()
+            .plan
+            .is_empty()
+    );
     assert_eq!(state(&ed), before);
 }
 
@@ -267,7 +287,7 @@ fn a_closed_path_stays_closed_with_fewer_curves() {
         // A line outside the path that carries on from one of its sides stays its own.
         line(doc, v(10.0, 10.0), v(10.0, 30.0));
     });
-    let plan = ed.simplify(None, &Options::new(TOL)).unwrap();
+    let plan = ed.simplify(None, &Options::new(TOL)).unwrap().plan;
     assert_eq!(plan.removed(Pass::Join), 1);
     let (_, path) = ed.doc.paths().next().unwrap();
     assert!(path.closed);
@@ -297,7 +317,7 @@ fn ends_a_hair_apart_become_one_point() {
         }
     });
     assert_eq!(points(&ed), 6);
-    let plan = ed.simplify(None, &Options::new(TOL)).unwrap();
+    let plan = ed.simplify(None, &Options::new(TOL)).unwrap().plan;
     assert_eq!(plan.welds.len(), 2);
     assert!(plan.moved() <= TOL);
     assert_eq!(points(&ed), 5);
@@ -317,13 +337,13 @@ fn the_tolerance_follows_the_size_of_what_is_simplified() {
     let small = drawn(|doc| {
         line(doc, v(0.0, 0.0), v(200.0, 100.0));
     });
-    let t = Editor::simplify_tolerance(&small.simplify_curves(None));
+    let t = Editor::simplify_tolerance(&small.simplify_curves(None).0);
     assert!((t - 2e-4).abs() < 1e-12);
     // A site plan: capped, so a real gap of a hundredth stays open.
     let big = drawn(|doc| {
         line(doc, v(0.0, 0.0), v(5e6, 100.0));
     });
-    let t = Editor::simplify_tolerance(&big.simplify_curves(None));
+    let t = Editor::simplify_tolerance(&big.simplify_curves(None).0);
     assert_eq!(t, tolerance::IMPORT_JOIN_CAD_MM);
     assert_eq!(Editor::simplify_tolerance(&[]), tolerance::SAME);
 }
@@ -337,7 +357,7 @@ fn the_summary_counts_each_fault_and_says_how_far_things_moved() {
         doc.add_line(a, b).unwrap();
         segmented_circle(doc, v(30.0, 30.0), 10.0, 64);
     });
-    let plan = ed.simplify(None, &Options::new(TOL)).unwrap();
+    let plan = ed.simplify(None, &Options::new(TOL)).unwrap().plan;
     let text = summary(&plan, |mm| format!("{mm:.3} mm"));
     assert_eq!(
         text,
@@ -348,4 +368,126 @@ fn the_summary_counts_each_fault_and_says_how_far_things_moved() {
         summary(&Plan::default(), |_| String::new()),
         "Nothing to simplify"
     );
+}
+
+/// Perf baseline: a big faulty drawing is simplified in time that grows with its size, not
+/// with its square (planning, carrying out and committing each look through the drawing a
+/// fixed number of times). Before the changes were carried out together, 32,000 curves took
+/// 36 s.
+#[test]
+#[ignore = "perf baseline"]
+fn simplify_big_drawing_baseline() {
+    for n in [8_000usize, 16_000] {
+        let mut ed = drawn(|doc| {
+            // n rows: a line in two pieces, another a hair off its end, and one apart.
+            for r in 0..n {
+                let y = r as f64 * 3.0;
+                let (a, b, c) = (
+                    doc.add_point(v(0.0, y)),
+                    doc.add_point(v(10.0, y)),
+                    doc.add_point(v(20.0, y)),
+                );
+                doc.add_line(a, b).unwrap();
+                doc.add_line(b, c).unwrap();
+                let (d, e) = (
+                    doc.add_point(v(20.0003, y)),
+                    doc.add_point(v(25.0, y + 1.0)),
+                );
+                doc.add_line(d, e).unwrap();
+                let (f, g) = (doc.add_point(v(40.0, y)), doc.add_point(v(45.0, y + 1.0)));
+                doc.add_line(f, g).unwrap();
+            }
+        });
+        let t = std::time::Instant::now();
+        let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+        let took = t.elapsed();
+        println!("simplify {} curves: {took:?}", n * 4);
+        assert_eq!(done.plan.made(Pass::Join), n);
+        assert_eq!(done.plan.welds.len(), n);
+        assert_eq!(done.before.len(), n * 3);
+        assert_eq!(curves(&ed).len(), n * 3);
+        assert!(took.as_secs_f64() < 5.0, "{took:?} for {} curves", n * 4);
+    }
+}
+
+#[test]
+fn what_changed_is_given_back_as_it_was() {
+    let mut untouched = EntityId(0);
+    let mut ed = drawn(|doc| {
+        line(doc, v(0.0, 0.0), v(10.0, 0.0));
+        line(doc, v(10.0, 0.0), v(20.0, 0.0));
+        // A line whose end is a hair off, and one that nothing is wrong with.
+        let (a, b) = (doc.add_point(v(20.0004, 0.0)), doc.add_point(v(30.0, 10.0)));
+        doc.add_line(a, b).unwrap();
+        untouched = line(doc, v(0.0, 50.0), v(10.0, 50.0));
+    });
+    let all = curves(&ed);
+    let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+    // The two pieces and the line that was moved, as they were; not the one left alone.
+    let expected: Vec<Shape> = all
+        .iter()
+        .filter(|(id, _)| *id != untouched)
+        .map(|(_, s)| *s)
+        .collect();
+    assert_eq!(done.before, expected);
+    assert_eq!(curves(&ed).len(), 3);
+}
+
+#[test]
+fn a_circle_that_is_not_to_change_stays_where_it_is() {
+    // A line's end a hair from a point that is another line's end and a circle's centre;
+    // only the lines are picked. Whichever point was made first, the circle stays.
+    for centre_first in [true, false] {
+        let mut picked = BTreeSet::new();
+        let mut circle = EntityId(0);
+        let mut ed = drawn(|doc| {
+            let near = |doc: &mut Document| doc.add_point(v(0.0004, 0.0003));
+            let (other, centre) = if centre_first {
+                let c = doc.add_point(v(0.0, 0.0));
+                (near(doc), c)
+            } else {
+                let o = near(doc);
+                (o, doc.add_point(v(0.0, 0.0)))
+            };
+            circle = doc.add_circle(centre, 5.0).unwrap();
+            let far = doc.add_point(v(20.0, 0.0));
+            picked.insert(doc.add_line(centre, far).unwrap());
+            let far = doc.add_point(v(-20.0, 7.0));
+            picked.insert(doc.add_line(other, far).unwrap());
+        });
+        let done = ed.simplify(Some(&picked), &Options::new(TOL)).unwrap();
+        assert_eq!(done.plan.welds.len(), 1, "centre first: {centre_first}");
+        assert_eq!(
+            ed.doc.shape(circle),
+            Some(Shape::Circle {
+                center: v(0.0, 0.0),
+                radius: 5.0
+            })
+        );
+        // The picked line came to the centre.
+        assert_eq!(points(&ed), 3);
+    }
+}
+
+#[test]
+fn locked_geometry_nearby_does_not_stop_the_rest() {
+    let mut ed = drawn(|doc| {
+        segmented_circle(doc, v(100.0, 0.0), 10.0, 32);
+        // A circle on a locked layer whose centre a free line ends at, and another free
+        // line ending a hair from it.
+        let layer = doc.add_layer(Layer::new("Locked"));
+        let centre = doc.add_point(v(0.0, 0.0));
+        let circle = doc.add_circle(centre, 5.0).unwrap();
+        doc.set_entity_layer(circle, layer).unwrap();
+        let far = doc.add_point(v(20.0, 0.0));
+        doc.add_line(centre, far).unwrap();
+        let (a, b) = (doc.add_point(v(0.0005, 0.0)), doc.add_point(v(-20.0, 7.0)));
+        doc.add_line(a, b).unwrap();
+        let mut l = doc.layer(layer).unwrap().clone();
+        l.locked = true;
+        doc.set_layer(layer, l);
+    });
+    let done = ed.simplify(None, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.made(Pass::Arcs), 1);
+    assert_eq!(curves(&ed).len(), 1 + 3);
 }

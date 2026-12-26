@@ -18,7 +18,18 @@ use drift_core::{
 };
 use drift_geom::simplify::{Becomes, Curve, Options, Plan, plan};
 
-use crate::editor::{Editor, points_share_layer};
+use crate::editor::Editor;
+
+/// What a Simplify did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Simplified {
+    /// The changes made (see [`Editor::simplify`]).
+    pub plan: Plan,
+    /// Every curve that changed, as it was: the ones that went, the ones that became
+    /// something else, and the ones an end of which was moved. To show over the drawing as
+    /// it is now, so that whatever differs can be seen.
+    pub before: Vec<Shape>,
+}
 
 /// What tells curves apart for Simplify: curves that differ in any of it stay two.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,8 +45,12 @@ struct Class {
 impl Editor {
     /// The curves Simplify works on: those of `only` (all, if none is given) that it may
     /// change, and the rest held (see the module). In a block or group open for editing,
-    /// only what is part of it.
-    pub fn simplify_curves(&self, only: Option<&BTreeSet<EntityId>>) -> Vec<Curve> {
+    /// only what is part of it. With them, the points that stay as they are whatever ends
+    /// at them: every point a held curve is on (its centre too).
+    pub fn simplify_curves(
+        &self,
+        only: Option<&BTreeSet<EntityId>>,
+    ) -> (Vec<Curve>, HashSet<EntityId>) {
         let doc = &self.doc;
         // Everything something else depends on.
         let mut tied: HashSet<EntityId> = HashSet::new();
@@ -58,6 +73,7 @@ impl Editor {
         let scope = self.edit_scope();
         let mut classes: HashMap<Class, u32> = HashMap::new();
         let mut curves = Vec::new();
+        let mut fixed: HashSet<EntityId> = HashSet::new();
         for (id, e) in doc.iter() {
             if e.kind.is_point() || scope.as_ref().is_some_and(|s| !s.contains(&id)) {
                 continue;
@@ -80,6 +96,11 @@ impl Editor {
                 group: groups.get(&id).copied(),
                 path: paths.get(&id).copied(),
             };
+            // A held curve's points stay; so does any curve's centre, handle or axis end:
+            // moved, it would change the curve (a line's end brought to it is no harm).
+            let ends = e.kind.ends();
+            let shapes_it = |p: &EntityId| held || !ends.is_some_and(|e| e.contains(p));
+            fixed.extend(e.kind.points().filter(shapes_it));
             let next = classes.len() as u32;
             curves.push(Curve {
                 id,
@@ -89,7 +110,7 @@ impl Editor {
                 held,
             });
         }
-        curves
+        (curves, fixed)
     }
 
     /// How close is the same place for `curves`, where nothing says: as an import joins
@@ -119,35 +140,65 @@ impl Editor {
 
     /// What Simplify would change (see [`simplify`](Self::simplify)); nothing is changed.
     pub fn simplify_plan(&self, only: Option<&BTreeSet<EntityId>>, options: &Options) -> Plan {
-        plan(&self.simplify_curves(only), options)
+        let (curves, fixed) = self.simplify_curves(only);
+        plan(&curves, &fixed, options)
     }
 
     /// Simplify the curves of `only` (all, if none is given), as one undo step, and say
-    /// what was done. Nothing to do is no step. On failure nothing changes and the reason
-    /// comes back.
+    /// what was done: the plan as it was carried out. Nothing to do is no step. A change the
+    /// drawing won't take is left out and the rest is made; if the drawing's relations
+    /// refuse the step, it is made again without bringing ends together. On failure nothing
+    /// changes and the reason comes back.
     pub fn simplify(
         &mut self,
         only: Option<&BTreeSet<EntityId>>,
         options: &Options,
-    ) -> Result<Plan, String> {
-        let plan = self.simplify_plan(only, options);
-        if plan.is_empty() {
-            return Ok(plan);
+    ) -> Result<Simplified, String> {
+        let mut plan = self.simplify_plan(only, options);
+        loop {
+            if plan.is_empty() {
+                return Ok(Simplified::default());
+            }
+            // Every curve as it is now, by the points it is on: to say afterwards what
+            // those that changed were.
+            let mut was: HashMap<EntityId, Shape> = HashMap::new();
+            let mut on: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+            for (id, e) in self.doc.iter().filter(|(_, e)| !e.kind.is_point()) {
+                if let Some(shape) = self.doc.shape(id) {
+                    was.insert(id, shape);
+                }
+                for p in e.kind.points() {
+                    on.entry(p).or_default().push(id);
+                }
+            }
+            self.doc.begin();
+            let done = self.carry_out(&plan);
+            if done.is_empty() {
+                self.doc.rollback();
+                self.sync();
+                return Ok(Simplified::default());
+            }
+            if self.commit("Simplify") {
+                let reshaped = done.changes.iter().flat_map(|c| {
+                    let keep = c.keep.filter(|_| c.becomes.is_some());
+                    c.removed.iter().copied().chain(keep)
+                });
+                let welded = done.welds.iter().flat_map(|w| &w.points);
+                let moved = welded.flat_map(|p| on.get(p).into_iter().flatten().copied());
+                let changed: BTreeSet<EntityId> = reshaped.chain(moved).collect();
+                let before = changed.iter().filter_map(|id| was.get(id).copied());
+                return Ok(Simplified {
+                    before: before.collect(),
+                    plan: done,
+                });
+            }
+            // (The commit rolled it back.)
+            let why = self.out.notice.take();
+            if plan.welds.is_empty() {
+                return Err(why.unwrap_or_else(|| "Simplify doesn't fit the drawing".into()));
+            }
+            plan.welds.clear();
         }
-        self.doc.begin();
-        if let Err(why) = self.carry_out(&plan) {
-            self.doc.rollback();
-            self.sync();
-            return Err(why);
-        }
-        if !self.commit("Simplify") {
-            return Err(self
-                .out
-                .notice
-                .take()
-                .unwrap_or_else(|| "Simplify doesn't fit the drawing's relations".into()));
-        }
-        Ok(plan)
     }
 
     /// What `keep` is once it has become `b`: on the points named, round its own centre
@@ -179,22 +230,41 @@ impl Editor {
         }
     }
 
-    /// Make the changes of `plan` (inside the caller's transaction).
-    fn carry_out(&mut self, plan: &Plan) -> Result<(), String> {
-        const WHY: &str = "Simplify couldn't change a curve";
+    /// Make the changes of `plan` (inside the caller's transaction), and give back the
+    /// plan as far as it was made: a change the drawing refuses is left out, with every
+    /// later change to the same curves.
+    ///
+    /// Whatever looks through the whole drawing is done once for all the changes, not once
+    /// a change (#253): the curves that go are deleted together, the points left over
+    /// together, and ends are brought together through one table of what uses each point.
+    fn carry_out(&mut self, plan: &Plan) -> Plan {
+        let mut done = Plan::default();
         let mut doomed: Vec<EntityId> = Vec::new();
         // What stands for each curve that goes.
         let mut stands: HashMap<EntityId, EntityId> = HashMap::new();
-        // Points a changed curve no longer uses.
+        // Points a changed curve no longer uses, and centres made for nothing.
         let mut left: Vec<EntityId> = Vec::new();
+        // Curves of a change that wasn't made: what was planned for them next isn't either.
+        let mut skipped: HashSet<EntityId> = HashSet::new();
         for c in &plan.changes {
-            if let (Some(keep), Some(b)) = (c.keep, &c.becomes) {
-                let before = self.doc.get(keep).map(|e| e.kind).ok_or(WHY)?;
-                let kind = self.kind_of(keep, b).ok_or(WHY)?;
-                self.doc
-                    .set_entity_kind(keep, kind)
-                    .map_err(|e| format!("{WHY}: {e}"))?;
-                left.extend(before.points().filter(|p| !kind.points().any(|q| q == *p)));
+            let curves = || c.keep.into_iter().chain(c.removed.iter().copied());
+            let mut made = !curves().any(|id| skipped.contains(&id) || !self.doc.contains(id));
+            if let (true, Some(keep), Some(b)) = (made, c.keep, &c.becomes) {
+                let before = self.doc.get(keep).map(|e| e.kind);
+                let kind = self.kind_of(keep, b);
+                made = match (before, kind) {
+                    (Some(before), Some(kind)) => {
+                        let set = self.doc.set_entity_kind(keep, kind).is_ok();
+                        let (old, new) = if set { (before, kind) } else { (kind, before) };
+                        left.extend(old.points().filter(|p| !new.points().any(|q| q == *p)));
+                        set
+                    }
+                    _ => false,
+                };
+            }
+            if !made {
+                skipped.extend(curves());
+                continue;
             }
             for &r in &c.removed {
                 doomed.push(r);
@@ -202,6 +272,7 @@ impl Editor {
                     stands.insert(r, keep);
                 }
             }
+            done.changes.push(c.clone());
         }
         let gone: HashSet<EntityId> = doomed.iter().copied().collect();
         // (A curve that stood for another may itself have gone into a third.)
@@ -257,30 +328,144 @@ impl Editor {
         self.doc.delete(doomed);
         for (id, path) in paths {
             if self.doc.path(id).is_some() && !path.curves.is_empty() {
-                self.doc
-                    .set_path(id, path)
-                    .map_err(|e| format!("{WHY}: {e}"))?;
+                let _ = self.doc.set_path(id, path);
             }
         }
-        for p in left {
-            self.doc.remove_if_orphaned(p);
+        // What uses each point now.
+        let mut users: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+        for (id, e) in self.doc.iter() {
+            for p in e.kind.points() {
+                users.entry(p).or_default().push(id);
+            }
         }
-        // Ends that missed each other: one point where they share a layer, else moved to
-        // the same place (points on different layers stay two, #428).
-        for w in &plan.welds {
+        done.welds = self.weld(&plan.welds, &mut users, &mut left);
+        // Points nothing uses any more go, together.
+        left.retain(|p| self.doc.contains(*p) && users.get(p).is_none_or(|u| u.is_empty()));
+        self.doc.delete(left);
+        done
+    }
+
+    /// Bring ends together (see [`carry_out`](Self::carry_out)): each point of a weld
+    /// becomes the weld's own where they are on one layer and in one group, else it is
+    /// moved to the same place and stays itself (#428; a group's curves end at its own
+    /// points). `users` is what uses each point, kept up; points left unused are added to
+    /// `left`. Gives back the welds as far as they were made.
+    fn weld(
+        &mut self,
+        welds: &[drift_geom::simplify::Weld],
+        users: &mut HashMap<EntityId, Vec<EntityId>>,
+        left: &mut Vec<EntityId>,
+    ) -> Vec<drift_geom::simplify::Weld> {
+        let groups = self.doc.group_index();
+        let layers = |ed: &Self, users: &HashMap<EntityId, Vec<EntityId>>, p: EntityId| {
+            let used = users.get(&p).into_iter().flatten();
+            std::iter::once(p)
+                .chain(used.copied())
+                .filter_map(|id| ed.doc.get(id).map(|e| e.layer))
+                .collect::<BTreeSet<LayerId>>()
+        };
+        // Figures to make one: of shapes that each had an open end where two points became
+        // one, as dragging an end onto another joins two paths.
+        let mut joined: Vec<(drift_core::FigureId, drift_core::FigureId)> = Vec::new();
+        let mut done = Vec::new();
+        for w in welds {
+            let mut made = w.clone();
+            made.points.clear();
             for &p in &w.points {
                 if !self.doc.contains(p) || !self.doc.contains(w.into) {
                     continue;
                 }
-                if points_share_layer(&self.doc, p, w.into) {
-                    // (Refused where it would shrink a curve to nothing: left as it is.)
-                    let _ = self.doc.merge_points(p, w.into);
-                } else {
-                    let _ = self.doc.set_point(p, w.at);
+                let one = groups.get(&p) == groups.get(&w.into)
+                    && !layers(self, users, p).is_disjoint(&layers(self, users, w.into));
+                if !one {
+                    if self.doc.set_point(p, w.at).is_ok() {
+                        made.points.push(p);
+                    }
+                    continue;
                 }
+                // Each curve on the point, as it will be on the other.
+                let moved: Vec<(EntityId, EntityKind)> = users
+                    .get(&p)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|u| {
+                        let mut kind = self.doc.get(*u)?.kind;
+                        kind.replace_point(p, w.into);
+                        Some((*u, kind))
+                    })
+                    .collect();
+                // (Not where a curve would shrink to nothing: left as it is.)
+                let collapses = moved.iter().any(|(_, k)| {
+                    let mut points: Vec<EntityId> = k.points().collect();
+                    points.sort();
+                    points.windows(2).any(|w| w[0] == w[1])
+                });
+                if collapses {
+                    continue;
+                }
+                let open_end = |ed: &Self, at: EntityId| -> Option<drift_core::FigureId> {
+                    let mut ends = users
+                        .get(&at)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|u| ed.doc.get(*u))
+                        .filter(|e| e.kind.ends().is_some_and(|ends| ends.contains(&at)));
+                    let first = ends.next()?;
+                    ends.next().is_none().then_some(first.figure).flatten()
+                };
+                let figures = open_end(self, p).zip(open_end(self, w.into));
+                if moved
+                    .iter()
+                    .any(|(u, kind)| self.doc.set_entity_kind(*u, *kind).is_err())
+                {
+                    // (Some curve stays on the point: it stays too.)
+                    *users = HashMap::new();
+                    for (id, e) in self.doc.iter() {
+                        for q in e.kind.points() {
+                            users.entry(q).or_default().push(id);
+                        }
+                    }
+                    continue;
+                }
+                joined.extend(figures);
+                let now = users.remove(&p).unwrap_or_default();
+                users.entry(w.into).or_default().extend(now);
+                left.push(p);
+                made.points.push(p);
+            }
+            if !made.points.is_empty() {
+                done.push(made);
             }
         }
-        Ok(())
+        if !joined.is_empty() {
+            // Each figure's stand-in, through every join; then one walk of the drawing.
+            let mut into: HashMap<drift_core::FigureId, drift_core::FigureId> = HashMap::new();
+            let root = |into: &HashMap<_, _>, mut f: drift_core::FigureId| {
+                while let Some(&next) = into.get(&f) {
+                    f = next;
+                }
+                f
+            };
+            for (a, b) in joined {
+                let (a, b) = (root(&into, a), root(&into, b));
+                if a != b {
+                    into.insert(a.max(b), a.min(b));
+                }
+            }
+            let moves: Vec<(EntityId, drift_core::FigureId)> = self
+                .doc
+                .iter()
+                .filter_map(|(id, e)| {
+                    let f = e.figure?;
+                    let to = root(&into, f);
+                    (to != f).then_some((id, to))
+                })
+                .collect();
+            for (id, to) in moves {
+                self.doc.set_figure(id, Some(to));
+            }
+        }
+        done
     }
 }
 

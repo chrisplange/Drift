@@ -74,11 +74,15 @@ impl Sketch {
     }
 
     fn plan(&self) -> Plan {
-        plan(&self.curves, &Options::new(TOL))
+        plan(&self.curves, &HashSet::new(), &Options::new(TOL))
     }
 
     fn only(&self, pass: Pass) -> Plan {
-        plan(&self.curves, &Options::none(TOL).with(pass, true))
+        plan(
+            &self.curves,
+            &HashSet::new(),
+            &Options::none(TOL).with(pass, true),
+        )
     }
 
     /// The shapes left once `plan` is carried out, by curve.
@@ -254,7 +258,12 @@ fn lines_end_to_end_become_one_and_dashes_stay() {
     assert_eq!(line_of(left[0].1), (v(0.0, 0.0), v(10.0, 0.0)));
     // With joining off they stay as drawn.
     assert!(
-        plan(&s.curves, &Options::new(TOL).with(Pass::Join, false)).is_empty(),
+        plan(
+            &s.curves,
+            &HashSet::new(),
+            &Options::new(TOL).with(Pass::Join, false)
+        )
+        .is_empty(),
         "nothing else is wrong with them"
     );
 }
@@ -517,28 +526,158 @@ fn ends_that_miss_by_a_hair_meet() {
     assert_eq!(w.at, v(10.0, 0.0));
     assert!((w.moved - 0.0005).abs() < 1e-12);
     assert_eq!(p.removed(Pass::Gaps), 1);
-    assert!(plan(&s.curves, &Options::new(TOL).with(Pass::Gaps, false)).is_empty());
+    assert!(
+        plan(
+            &s.curves,
+            &HashSet::new(),
+            &Options::new(TOL).with(Pass::Gaps, false)
+        )
+        .is_empty()
+    );
 }
 
 #[test]
-fn an_end_goes_to_a_held_curves_end_and_an_arcs_end_stays() {
+fn only_a_lines_end_is_brought_to_another() {
     let mut s = Sketch::default();
     let line = s.line(v(0.0, 0.0), v(10.0, 0.0));
     let arc = s.arc(v(10.0003, 5.0), 5.0, -FRAC_PI_2, PI);
     let end = |s: &Sketch, id: EntityId, k: usize| s.curves[id.0 as usize].ends.unwrap()[k];
-    // The line's end goes to the arc's: moving the arc's would change the arc.
+    // The line's end goes to the arc's: moving the arc's would change the arc, and with
+    // it where its other end is.
     let p = s.plan();
     assert_eq!(p.welds.len(), 1);
     assert_eq!(p.welds[0].into, end(&s, arc, 0));
     assert_eq!(p.welds[0].points, vec![end(&s, line, 1)]);
-    // Unless the line is held: then the arc's end comes to it.
+    // So with the line held, neither moves.
     s.curves[line.0 as usize].held = true;
-    let p = s.plan();
-    assert_eq!(p.welds[0].into, end(&s, line, 1));
-    assert_eq!(p.welds[0].points, vec![end(&s, arc, 0)]);
-    // Both held: neither moves.
-    s.curves[arc.0 as usize].held = true;
     assert!(s.plan().is_empty());
+    // Two arcs' ends a hair apart stay as they are too.
+    let mut s = Sketch::default();
+    s.arc(v(0.0, 0.0), 5.0, 0.0, 1.0);
+    s.arc(v(10.0003, 0.0), 5.0, PI, 1.0);
+    assert!(s.plan().is_empty());
+}
+
+#[test]
+fn a_fixed_point_is_never_brought_to_an_end() {
+    // Two lines' ends a hair apart; the earlier is also (say) the centre of a circle that
+    // isn't to change, the later one in another drawing the other way round.
+    for fixed_first in [true, false] {
+        let mut s = Sketch::default();
+        let a = s.line(v(0.0, 0.0), v(10.0, 0.0));
+        let b = s.line(v(0.0004, 0.0003), v(-10.0, 5.0));
+        let end = |id: EntityId| s.curves[id.0 as usize].ends.unwrap()[0];
+        let (stays, moves) = if fixed_first { (a, b) } else { (b, a) };
+        let fixed = HashSet::from([end(stays)]);
+        let p = plan(&s.curves, &fixed, &Options::new(TOL));
+        assert_eq!(p.welds.len(), 1);
+        assert_eq!(p.welds[0].into, end(stays));
+        assert_eq!(p.welds[0].points, vec![end(moves)]);
+        // Both fixed: neither moves.
+        let both = HashSet::from([end(a), end(b)]);
+        assert!(plan(&s.curves, &both, &Options::new(TOL)).is_empty());
+    }
+}
+
+#[test]
+fn a_segmented_circle_something_ends_on_is_still_a_circle() {
+    let mut s = Sketch::default();
+    s.segments(v(0.0, 0.0), 10.0, 0.0, TAU, 32);
+    // A line ending at one of its corners: the chain round it starts and ends there.
+    let spoke = s.line(v(10.0, 0.0), v(30.0, 0.0));
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(1e-4));
+    let left = s.after(&p);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.iter().any(|(id, _)| *id == spoke));
+    assert!(left.iter().any(|(_, s)| matches!(*s,
+        Shape::Circle { center, radius } if center.length() < 1e-9 && (radius - 10.0).abs() < 1e-9)));
+}
+
+#[test]
+fn a_circle_rounded_coarser_than_the_tolerance_is_left_whole() {
+    // 32 segments, the corners written to three decimals: within a tolerance of a tenth of
+    // that, stretches of it fit circles of their own and the rest fit none. All or nothing.
+    let mut s = Sketch::default();
+    let at = |k: usize| {
+        let p = DVec2::from_angle(TAU * (k % 32) as f64 / 32.0) * 10.0;
+        v((p.x * 1e3).round() / 1e3, (p.y * 1e3).round() / 1e3)
+    };
+    for k in 0..32 {
+        s.line(at(k), at(k + 1));
+    }
+    assert!(plan(&s.curves, &HashSet::new(), &Options::new(1e-4)).is_empty());
+    // Within a tolerance that covers the rounding it is the circle.
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(2e-3));
+    assert_eq!((p.made(Pass::Arcs), p.removed(Pass::Arcs)), (1, 31));
+    assert!(matches!(
+        p.changes[0].becomes,
+        Some(Becomes {
+            shape: Shape::Circle { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_ring_with_a_small_gap_is_one_arc() {
+    // 60 even segments round all but 3 degrees of a circle: its ends are close, but it is
+    // no line.
+    let mut s = Sketch::default();
+    let sweep = TAU - 3f64.to_radians();
+    s.segments(v(0.0, 0.0), 10.0, 0.2, sweep, 60);
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(5e-3));
+    let left = s.after(&p);
+    assert_eq!(left.len(), 1, "{left:?}");
+    let Shape::Arc {
+        radius, sweep: w, ..
+    } = left[0].1
+    else {
+        panic!("not an arc: {left:?}")
+    };
+    assert!((radius - 10.0).abs() < 1e-9 && (w - sweep).abs() < 1e-9);
+}
+
+#[test]
+fn arcs_whose_radii_differ_stay_two() {
+    // Joined, the arc would run from one's start round the other's centre, and the far
+    // end (which a line also ends at) would be pulled onto that circle.
+    let mut s = Sketch::default();
+    s.arc(v(0.0, 0.0), 10.0, 0.0, FRAC_PI_2);
+    s.arc(v(0.0, 0.0), 10.0004, FRAC_PI_2, FRAC_PI_2);
+    s.line(v(-10.0004, 0.0), v(-10.0004, -20.0));
+    let p = s.plan();
+    assert!(p.changes.is_empty(), "{:?}", p.changes);
+}
+
+#[test]
+fn a_line_in_thousands_of_pieces_is_gone_along_once() {
+    // 20,000 pieces end to end, the longest in the middle. (Looked round again for every
+    // piece, this took minutes.)
+    let mut curves = Vec::new();
+    let x = |k: usize| if k == 10_001 { 10_000.5 } else { k as f64 };
+    for k in 0..20_000usize {
+        let (a, b) = (x(k), x(k + 1));
+        curves.push(Curve {
+            id: EntityId(k as u32),
+            shape: Shape::Line {
+                a: v(a, 0.0),
+                b: v(b, 0.0),
+            },
+            ends: Some([EntityId(100_000 + k as u32), EntityId(100_001 + k as u32)]),
+            class: 0,
+            held: false,
+        });
+    }
+    let p = plan(&curves, &HashSet::new(), &Options::new(TOL));
+    assert_eq!(p.changes.len(), 1);
+    assert_eq!(p.removed(Pass::Join), 19_999);
+    assert_eq!(
+        p.changes[0].becomes.map(|b| b.shape),
+        Some(Shape::Line {
+            a: v(0.0, 0.0),
+            b: v(20_000.0, 0.0)
+        })
+    );
 }
 
 #[test]
@@ -719,6 +858,6 @@ fn a_shallow_bend_and_an_ellipse_stay_segments() {
     // Asked for less of a circle, the bend is an arc.
     let mut options = Options::new(TOL);
     options.min_sweep = 0.05;
-    let p = plan(&s.curves[..8], &options);
+    let p = plan(&s.curves[..8], &HashSet::new(), &options);
     assert_eq!((p.made(Pass::Arcs), p.removed(Pass::Arcs)), (1, 7));
 }

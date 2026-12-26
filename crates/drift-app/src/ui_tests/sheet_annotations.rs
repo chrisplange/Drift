@@ -1308,7 +1308,7 @@ fn a_blocks_curve_lights_in_a_view_and_a_leader_attaches_to_it() {
 fn a_sheet_notes_leaders_are_added_re_attached_and_removed() {
     use drift_core::Anchor;
     // (Tall enough for the Inspector's last rows in any computer's font.)
-    let Some((mut h, p)) = harness_sized(1280.0, TALL).and_then(on_sheet_in) else {
+    let Some((mut h, p)) = harness_tabs_only(1280.0, TALL).and_then(on_sheet_in) else {
         return;
     };
     let id = add_note(&mut h, &p, V(200.0, 230.0));

@@ -33,6 +33,8 @@ mod commands;
 mod detail_views;
 /// Distribute, from the quick bar, the menus, the palette and its window (#757).
 mod distribute;
+/// A dock keeps a panel over its tabs.
+mod dock_stack;
 /// Screenshots for the user guide.
 mod docs;
 /// A view on a sheet entered, to work on the model in its frame.
@@ -203,6 +205,16 @@ fn harness_sized(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
     harness
         .ctx
         .options_mut(|o| o.input_options.max_click_duration = 60.0);
+    harness.run();
+    Some(harness)
+}
+
+/// [`harness_sized`] with its docks showing tabs only: for a test that wants a tall dock's
+/// whole height for one panel. (A dock that tall otherwise keeps the Inspector over the
+/// other panels' tabs: see `dock_stack`.)
+fn harness_tabs_only(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
+    let mut harness = harness_sized(w, h)?;
+    harness.state_mut().layout.top = [None, None];
     harness.run();
     Some(harness)
 }
@@ -10298,7 +10310,7 @@ fn a_view_can_show_construction_geometry() {
 fn sheets_reorder_duplicate_and_choose_for_pdf() {
     // (Wide enough for every sheet's tab in any system's fonts: 1920 × 1080 is the smallest
     // window the bar is laid out for.)
-    let Some(mut h) = harness_sized(1920.0, 1080.0) else {
+    let Some(mut h) = harness_tabs_only(1920.0, 1080.0) else {
         return;
     };
     h.get_by_label("File").click();
@@ -11794,6 +11806,12 @@ fn saved_preferences_read_back_unchanged() {
         .replace("pnglook=0;pngsketch=felt,wash,1,0.100,2.00;", "")
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
+        // (And the panel a dock keeps over its tabs since #425: a layout saved as it came
+        // gets the Inspector kept over the Layers.)
+        .replace(
+            "dock_top=,inspector;dock_low=,layers;dock_share=0.52,0.52;",
+            "",
+        )
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")

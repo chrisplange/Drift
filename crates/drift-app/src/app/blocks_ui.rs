@@ -690,8 +690,7 @@ impl DriftApp {
         } else {
             format!("{} copies", picked.len())
         };
-        crate::app::panels::title(ui, Some(ToolKind::Block), &heading, "Block copy");
-        self.inspector_layer_row(ui);
+        self.inspector_head(ui, Some(ToolKind::Block), &heading, "Block copy");
         let doc = &self.drawing.editor.doc;
         let blocks: Vec<(BlockId, String)> =
             doc.blocks().map(|(id, b)| (id, b.name.clone())).collect();

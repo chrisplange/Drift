@@ -1742,13 +1742,8 @@ impl DriftApp {
             count("Text");
         }
         let summary: Vec<String> = counts.iter().map(|(name, n)| plural(*n, name)).collect();
-        title(
-            ui,
-            Some(ToolKind::Select),
-            &format!("{n} selected"),
-            &summary.join(" · "),
-        );
-        self.inspector_layer_row(ui);
+        let (name, summary) = (format!("{n} selected"), summary.join(" · "));
+        self.inspector_head(ui, Some(ToolKind::Select), &name, &summary);
         self.multi_text_section(ui);
         self.multi_note_section(ui);
         theme::hint(
@@ -1867,14 +1862,9 @@ impl DriftApp {
                 // A kept corner or a fillet's centre says what it is (#501). (Its layer is
                 // the row under the title.)
                 let what = ed.muted_kind(*id).map_or("", |kind| kind.label());
-                title(
-                    ui,
-                    Some(kind_icon(&entity.kind)),
-                    entity.kind.type_name(),
-                    what,
-                );
+                let (icon, name) = (kind_icon(&entity.kind), entity.kind.type_name());
                 let shape = *shape;
-                self.inspector_layer_row(ui);
+                self.inspector_head(ui, Some(icon), name, what);
                 let ed = &self.drawing.editor;
                 size_edit = theme::fold(ui, "inspector_geometry", "Geometry", true, |ui| {
                     let edit = size_rows(ui, ed, *id);
@@ -1886,13 +1876,12 @@ impl DriftApp {
             many => {
                 let n = many.len();
                 let summary = self.drawing.pick_memo.summary(&self.drawing.editor);
-                title(
+                self.inspector_head(
                     ui,
                     Some(ToolKind::Select),
                     &format!("{n} selected"),
                     &summary,
                 );
-                self.inspector_layer_row(ui);
             }
         }
 
@@ -1927,9 +1916,7 @@ impl DriftApp {
                 self.shapes_fill_section(ui, &shapes);
             }
             self.shown_when_section(ui);
-            theme::fold(ui, "inspector_arrange", "Arrange", true, |ui| {
-                self.arrange_icons(ui);
-            });
+            self.inspector_arrange(ui);
         }
 
         let now = ui.input(|i| i.time);

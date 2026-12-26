@@ -394,20 +394,30 @@ pub enum PropertyRef {
     WallThickness(WallId),
     /// An offset's distance (#247).
     OffsetDistance(OffsetId),
+    /// What a linear array's row is sized by (#874): its spacing, or its length. With
+    /// `across`, a grid's second direction.
+    ArrayRow { array: ArrayId, across: bool },
 }
 
 impl PropertyRef {
     pub fn wall(self) -> Option<WallId> {
         match self {
             PropertyRef::WallThickness(w) => Some(w),
-            PropertyRef::OffsetDistance(_) => None,
+            PropertyRef::OffsetDistance(_) | PropertyRef::ArrayRow { .. } => None,
         }
     }
 
     pub fn offset(self) -> Option<OffsetId> {
         match self {
             PropertyRef::OffsetDistance(x) => Some(x),
-            PropertyRef::WallThickness(_) => None,
+            PropertyRef::WallThickness(_) | PropertyRef::ArrayRow { .. } => None,
+        }
+    }
+
+    pub fn array(self) -> Option<ArrayId> {
+        match self {
+            PropertyRef::ArrayRow { array, .. } => Some(array),
+            PropertyRef::WallThickness(_) | PropertyRef::OffsetDistance(_) => None,
         }
     }
 }
@@ -421,10 +431,12 @@ pub struct PropertyDim {
     /// The centreline segment it is drawn across; for an offset, which curve of its source
     /// (by position in the chain).
     pub seg: u16,
-    /// Where along the segment (or source curve), as a fraction of its length.
+    /// Where along the segment (or source curve, or what of the row it measures), as a
+    /// fraction of its length.
     pub along: f64,
     /// How far its label sits from the centreline, to the left (negative: the right); for an
     /// offset, how far its dimension line sits beside the gap it measures (to the left of
-    /// source → offset; negative: the right).
+    /// source → offset; negative: the right); for an array, how far from its base point, to
+    /// the left of the way the row goes.
     pub out: f64,
 }

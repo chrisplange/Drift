@@ -601,16 +601,9 @@ impl DriftApp {
             return false;
         };
         let units = self.drawing.editor.doc.units();
-        let layer = self
-            .drawing
-            .editor
-            .doc
-            .layer(t.layer)
-            .map_or(String::new(), |l| {
-                format!("{} · on layer {}", t.font.label(), l.name)
-            });
-        app::panels::title(ui, Some(ToolKind::Text), "Text", &layer);
-        self.inspector_layer_row(ui);
+        // (Its layer is the row under the title.)
+        let font = t.font.label();
+        self.inspector_head(ui, Some(ToolKind::Text), "Text", &font);
         ui.add_space(4.0);
         let mut words = t.text.clone();
         let rows = words.lines().count().clamp(1, 8);
@@ -782,8 +775,7 @@ impl DriftApp {
                 self.set_status(format!("Converted the text into {n} curves"), false, now);
             }
         });
-        ui.add_space(16.0);
-        if theme::danger_button(ui, "Delete").clicked() {
+        if app::inspector::delete(ui) {
             self.drawing.editor.remove_text(id);
         }
         true

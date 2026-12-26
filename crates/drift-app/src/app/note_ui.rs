@@ -1787,8 +1787,7 @@ impl DriftApp {
         }
         self.visibility_section(ui);
         self.style_section(ui);
-        ui.add_space(10.0);
-        if theme::danger_button(ui, "Delete").clicked() {
+        if app::inspector::delete(ui) {
             self.drawing.editor.delete_selection();
         }
         true

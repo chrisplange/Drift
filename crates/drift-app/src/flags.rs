@@ -1020,6 +1020,7 @@ mod tests {
         let map = crate::overlay::ScreenMap {
             rect: Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0)),
             camera: drift_render::Camera {
+                turn: Default::default(),
                 center: drift_core::DVec2::ZERO,
                 scale: f64::from(crate::annotations::PT_PER_MM),
             },

@@ -257,6 +257,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(framings, want, "{}", at("a placement's own crop"));
+        // (54.12) And it is turned on its side.
+        let turns = doc.sheets().flat_map(|(_, s)| &s.viewports);
+        let turns: Vec<_> = turns
+            .filter(|p| p.turn != drift_core::QuarterTurn::None)
+            .map(|p| (p.turn, p.framing.is_some()))
+            .collect();
+        let want = if (version, addition) >= (54, 12) {
+            vec![(drift_core::QuarterTurn::Left, true)]
+        } else {
+            vec![]
+        };
+        assert_eq!(turns, want, "{}", at("a turned view"));
         // (54) On the first sheet the plan is locked, and grouped with a note; before, nothing.
         for (k, (_, s)) in doc.sheets().enumerate() {
             let set = version >= 54 && k == 0;
@@ -366,6 +378,18 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.13) A title block master the first sheet follows, with its guides.
+        let masters: Vec<_> = doc.sheet_masters().values().cloned().collect();
+        let first = doc.sheets().next();
+        let follows = first.and_then(|(_, s)| s.master);
+        if (version, addition) >= (54, 13) {
+            let (_, sheet) = first.unwrap();
+            assert_eq!(masters, [fixture_master(sheet)], "{}", at("the master"));
+            let id = *doc.sheet_masters().keys().next().unwrap();
+            assert_eq!(follows, Some(id), "{}", at("the sheet on it"));
+        } else {
+            assert_eq!((masters.len(), follows), (0, None), "{}", at("no masters"));
+        }
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -1662,6 +1686,14 @@ fn parametric_table() -> (drift_core::Block, u32) {
 /// A small room plan: walls drawn as one closed shape and filled, a column hatched, a door
 /// swing, furniture as a block, dimensions driven by variables, a note, a text, a sheet with a
 /// view, a traced PDF underlay with a picture, and one design option of each kind.
+/// A title block master with the title block of `sheet`.
+fn fixture_master(sheet: &drift_core::Sheet) -> drift_core::SheetMaster {
+    let mut master = drift_core::SheetMaster::of("Studio", sheet);
+    master.guides.x = vec![30.0, 210.0];
+    master.guides.y = vec![148.5];
+    master
+}
+
 fn fixture_drawing() -> Document {
     let mut doc = Document::new();
     // The fixtures' drawing has a layer 0, as every drawing did when they were first
@@ -2172,6 +2204,8 @@ fn fixture_drawing() -> Document {
     sheet.exported = false;
     let last = sheet.viewports.last_mut().unwrap();
     last.framing = Some(fixture_framing());
+    // (54.12) It is turned.
+    last.turn = drift_core::QuarterTurn::Left;
     last.colours = Some(drift_core::SheetColours::Greyscale);
     (last.halftone, last.clear) = (true, true);
     // (54) And the plan locked, and grouped with the sheet's first note.
@@ -2322,6 +2356,11 @@ fn fixture_drawing() -> Document {
     }
     let legend = drift_core::SheetAnnotation::Table(fixture_legend());
     doc.add_sheet_annotation(id, legend).unwrap();
+    // (54.13) The first sheet follows a master with its title block, and two ways of guides.
+    let (id, mut sheet) = doc.sheets().next().map(|(id, s)| (id, s.clone())).unwrap();
+    let master = doc.add_sheet_master(fixture_master(&sheet)).unwrap();
+    sheet.master = Some(master);
+    doc.set_sheet(id, sheet);
     doc
 }
 
@@ -2864,7 +2903,15 @@ fn a_template_an_older_build_replaced_is_let_go() {
     let sheet = doc.sheets().next().unwrap().1;
     assert_eq!(sheet.title_block, drift_core::TitleBlock::Iso);
     assert!(sheet.template.is_none());
-    assert!(!save(&doc, &fixture_meta()).contains("Fixture block"));
+    // (And the master it followed, which has that block still.)
+    assert_eq!(sheet.master, None);
+    let again: serde_json::Value = serde_json::from_str(&save(&doc, &fixture_meta())).unwrap();
+    assert!(!again["sheets"].to_string().contains("Fixture block"));
+    let masters = doc.sheet_masters().values();
+    let blocks: Vec<_> = masters
+        .map(|m| m.template.as_ref().unwrap().name.as_str())
+        .collect();
+    assert_eq!(blocks, ["Fixture block"]);
 }
 
 /// A counter top 600 by 400 filled with paper, and a stool's round seat under it, filled

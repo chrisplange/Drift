@@ -152,6 +152,14 @@ fn f_free_move_refused_unconverged() {
     let pick = Pick::Curves(11930778343405870226);
     let offset = DVec2::new(0.0, -18.003814381075802);
     let steps = 1;
+    // (A premise check: without the curves the dragged points are held on carried along, the
+    // move is refused, so this test covers `Editor::carry_holding`. Where it stops being so,
+    // another drag has to take that over.)
+    let mut without = Built::new(&plan.sketch().unwrap(), Similarity::IDENTITY).unwrap();
+    without.ed.drag_no_carry = true;
+    let ids = pick.ids(&without);
+    let run = drag(&mut without, &ids, offset, steps).unwrap();
+    assert!(run.refused > 0, "the move went without the carry");
     let r = free_moves_go(&plan, &pick, offset, steps);
     explained(r).unwrap();
 }

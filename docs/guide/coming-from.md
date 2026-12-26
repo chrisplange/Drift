@@ -16,6 +16,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 | Sheets, views, view titles, scales | Views are drawn on the canvas with the **View** tool (a named crop at a scale) and dragged onto sheets from the **Views** list. Reframe a view's crop and every sheet it's on follows. Unlike Revit, a view can go on several sheets. Each placed view has a title and a number. Architectural and engineering scales are there. [Sheets and output](tutorials/10-sheets-and-output.md). |
 | Keynotes and the keynote file | [Keynotes](tutorials/10-sheets-and-output.md#keynotes) on sheets. **Import…** in the Keynotes window reads your keynote file; import it again after a change. They are placed by hand, not read from a material or an element. |
 | Legends | [Tables](tutorials/10-sheets-and-output.md#legends) that fill themselves with the patterns, line types, layers or block types a sheet's views draw. No legend components to place; type what each means once for all sheets. |
+| Rotation on Sheet | **Angle** (On this sheet, in the Inspector), or **Turn 90°** in the view's menu. Notes and bubbles stay level instead of turning with the view. |
 | Crop region, Crop Region Visible | A view's crop shows on the canvas with its name, with grips to reframe it. **View → View crops** (Shift+Alt+B) shows or hides them all, a view's **Crop** switch just that one. Crops are rectangles, not rotated, and never print. No separate annotation crop yet: dimensions and notes are cut at the crop. |
 | Hide in view / hide on sheet | Each dimension and note can be off the canvas and / or off sheets. Not per view yet. |
 | Drafting vs model patterns | The same distinction for hatches. |
@@ -69,7 +70,7 @@ Drift's sketcher is modelled on the SolidWorks sketch.
 | Sketch fillet / chamfer | F (F again for chamfer). Click a corner, or Shift+click several (or pick a shape first), then size on the canvas by moving the pointer, or type it: one size for all, one undo step. |
 | Convert entities, offset, mirror, patterns | Offset (O), Mirror (M), linear and circular arrays in the **Inspector**. |
 | Repair sketch | **Inspect → Check sketch…** |
-| Drawings | Sheets with views, title blocks (modern, ISO 7200, ASME Y14.1, border only, or blank paper) and ISO or ASME dimension styles. |
+| Drawings | Sheets with views, title blocks (modern, ISO 7200, ASME Y14.1, border only, or blank paper) and ISO or ASME dimension styles. A title block master is shared by sheets, with guides views snap to: Revit's title block family and guide grid, or ArchiCAD's Master Layout. |
 | Splines | The pen tool (P) draws Bézier curves the Illustrator way. |
 
 What's different: there's one sketch, no features or 3D. Drift adds Blender-style keys for

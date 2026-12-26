@@ -40,7 +40,7 @@ impl DriftApp {
             let area = shape.and_then(|s| s.area.as_ref());
             let wide = area.map(|a| {
                 let b = a.region.bounds;
-                (b.max - b.min) * map.camera.scale
+                map.camera.turn.sides(b.max - b.min) * map.camera.scale
             });
             let at = map.to_screen(room.at);
             if !map.rect.expand(200.0).contains(at) {

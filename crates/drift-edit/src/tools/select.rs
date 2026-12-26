@@ -16,6 +16,8 @@ pub(super) enum SelectDrag {
     Box {
         start: DVec2,
         current: DVec2,
+        /// Dragged left on the screen: what it touches is taken too.
+        crossing: bool,
     },
     /// A freehand selection lasso (Alt+drag from nothing): the points so far, a little apart,
     /// and whether it is a crossing lasso: as in AutoCAD, set by which way the drag first
@@ -32,14 +34,10 @@ pub(super) enum SelectDrag {
         from: DVec2,
     },
     /// Dragging a fillet's arc: it is re-sized in place, its lines keeping their directions.
-    Fillet {
-        arc: EntityId,
-    },
+    Fillet { arc: EntityId },
     /// Dragging a piece of an offset (#247): the offset's distance follows the pointer's
     /// distance from its source, and every piece moves.
-    Offset {
-        id: drift_core::OffsetId,
-    },
+    Offset { id: drift_core::OffsetId },
     /// Dragging a side of an offset made before #247 (plain curves with hidden distance
     /// dimensions, `family`): the distance follows the pointer's distance from the curve
     /// that side is measured from, and every side moves.
@@ -48,10 +46,7 @@ pub(super) enum SelectDrag {
         from: EntityId,
     },
     /// Dragging a circle's edge: the radius follows the pointer (drag its centre to move it).
-    Radius {
-        circle: EntityId,
-        center: DVec2,
-    },
+    Radius { circle: EntityId, center: DVec2 },
     /// Dragging an opening along its wall: where the press was along its segment, and where
     /// its first jamb was then.
     Opening {
@@ -1428,13 +1423,17 @@ impl Tool for SelectTool {
             });
         }
         match &self.drag {
-            Some(SelectDrag::Box { start, current }) => {
+            Some(SelectDrag::Box {
+                start,
+                current,
+                crossing,
+            }) => {
                 let (start, current) = (*start, *current);
                 let mut rect = Bounds::from_point(start);
                 rect.include(current);
                 Some(Overlay::SelectionBox {
                     rect,
-                    crossing: current.x < start.x,
+                    crossing: *crossing,
                 })
             }
             Some(SelectDrag::Lasso { points, crossing }) => Some(Overlay::SelectionLasso {
@@ -1955,6 +1954,7 @@ impl SelectTool {
                 self.drag = Some(SelectDrag::Box {
                     start: p.raw,
                     current: p.raw,
+                    crossing: false,
                 });
             }
         }
@@ -1976,7 +1976,11 @@ impl SelectTool {
     /// The pointer moved in a drag that isn't a move of the selection.
     fn drag_to(&mut self, p: &Pointer, ed: &mut Editor) {
         match &mut self.drag {
-            Some(SelectDrag::Box { current, .. }) => *current = p.raw,
+            Some(SelectDrag::Box {
+                start,
+                current,
+                crossing,
+            }) => (*current, *crossing) = (p.raw, p.right_of(*start) < 0.0),
             Some(SelectDrag::Lasso { points, crossing }) => lasso_to(points, crossing, p),
             Some(SelectDrag::Opening { id, press, from }) => {
                 drag_opening(ed, p, *id, *press, *from);
@@ -2448,7 +2452,7 @@ fn area_found(ed: &Editor, area: &SelectArea, crossing: bool) -> Vec<EntityId> {
 fn box_pick(ed: &mut Editor, start: DVec2, p: &Pointer, mods: Modifiers) {
     let mut rect = Bounds::from_point(start);
     rect.include(p.raw);
-    let crossing = p.raw.x < start.x;
+    let crossing = p.right_of(start) < 0.0;
     area_pick(ed, &SelectArea::Rect(rect), None, crossing, mods);
 }
 
@@ -2462,7 +2466,7 @@ const LASSO_MOST: usize = 2048;
 fn lasso_to(points: &mut Vec<DVec2>, crossing: &mut Option<bool>, p: &Pointer) {
     let step = (p.tolerance * LASSO_STEP).max(f64::MIN_POSITIVE);
     if let (None, Some(first)) = (*crossing, points.first()) {
-        let dx = p.raw.x - first.x;
+        let dx = p.right_of(*first);
         if dx.abs() >= p.tolerance {
             *crossing = Some(dx < 0.0);
         }

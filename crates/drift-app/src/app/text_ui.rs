@@ -477,12 +477,15 @@ impl DriftApp {
             hidden.add(text_field(&mut words, field))
         } else {
             // Under the text's lowest line, so the field doesn't cover what is being typed.
-            let low = self
-                .drawing
-                .editor
-                .text_outline(id)
-                .map_or(t.at.y, |o| o.bounds.min.y.min(t.at.y));
-            let at = map.to_screen(DVec2::new(t.at.x, low));
+            // (As it lies on the screen, in a view that is turned too.)
+            let around = self.drawing.editor.text_outline(id).map(|o| o.bounds);
+            let from = map.to_screen(t.at);
+            let at = around.map_or(from, |b| {
+                let r = egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max));
+                let level = map.camera.turn == drift_core::QuarterTurn::None;
+                let left = if level { from.x } else { r.left() };
+                egui::pos2(left, r.bottom().max(from.y))
+            });
             let style = ctx.style_of(ctx.theme());
             egui::Area::new(egui::Id::new("text_edit"))
                 .fixed_pos(at + egui::vec2(-6.0, 8.0))

@@ -166,7 +166,7 @@ pub(crate) fn dragged_view(was: &PlacedView, grip: ViewGrip, paper: DVec2) -> Pl
     let f = was.frame;
     match grip {
         ViewGrip::Fixed => {}
-        ViewGrip::Pan => v.center = was.center - paper * was.scale,
+        ViewGrip::Pan => v.center = was.center - was.model_way(paper) * was.scale,
         ViewGrip::Move => v.frame.at = f.at + paper,
         ViewGrip::Resize(dx, dy) => {
             let b = f.bounds();
@@ -196,7 +196,7 @@ pub(crate) fn dragged_view(was: &PlacedView, grip: ViewGrip, paper: DVec2) -> Pl
                 size: max - min,
             };
             // The drawing stays where it is on the paper: the frame only crops it.
-            v.center = was.center + (at - f.at) * was.scale;
+            v.center = was.center + was.model_way(at - f.at) * was.scale;
         }
     }
     v
@@ -225,7 +225,7 @@ fn contain(view: &mut PlacedView, sheet: &Sheet, grip: ViewGrip) {
     let at = (min + max) * 0.5;
     // A crop leaves the drawing where it is on the paper; a move takes it along.
     if matches!(grip, ViewGrip::Resize(..)) {
-        view.center += (at - f.at) * view.scale;
+        view.center += view.model_way(at - f.at) * view.scale;
     }
     view.frame = ViewFrame {
         at,
@@ -623,6 +623,8 @@ pub(crate) enum ViewAction {
     Fill,
     /// Fit frame to drawing.
     FitFrame,
+    /// Turn it a quarter turn on the sheet it is picked on, with the views picked with it.
+    Turn(drift_core::QuarterTurn),
     Zoom,
     /// Copy it with the geometry in its crop and its notes and dimensions (on the sheet it is
     /// picked on, it is placed there too).
@@ -645,6 +647,22 @@ pub(crate) enum ViewAction {
     Template(Option<drift_core::ViewTemplateId>),
 }
 
+/// The ways a view is turned: what the menus call it, and its glyph.
+pub(crate) const TURNS: [(drift_core::QuarterTurn, &str, crate::icons::Glyph); 2] = [
+    (
+        drift_core::QuarterTurn::Right,
+        "Turn 90° clockwise",
+        crate::icons::Glyph::TurnCw,
+    ),
+    (
+        drift_core::QuarterTurn::Left,
+        "Turn 90° counterclockwise",
+        crate::icons::Glyph::TurnCcw,
+    ),
+];
+const TURN_TIP: &str =
+    "On this sheet only: the view turns about its middle, and its title stays level";
+
 /// Which of a view's actions a menu offers. Every menu of a view (its rows in the Sheets
 /// panel, the Inspector's ⋯, the right-click on a sheet or on the model) is this one list, in
 /// this order, less what doesn't apply there.
@@ -654,6 +672,8 @@ pub(crate) struct ViewActions {
     pub(crate) place: Option<(SheetId, String, bool)>,
     /// Fit scale to frame and Fill drawing area (a view on a sheet).
     pub(crate) frame: bool,
+    /// Turn it (a view on a sheet).
+    pub(crate) turn: bool,
     /// Detail view (a view on the sheet shown).
     pub(crate) detail: bool,
     pub(crate) zoom: bool,
@@ -735,6 +755,11 @@ pub(crate) fn view_actions(ui: &mut egui::Ui, a: &ViewActions) -> Option<ViewAct
             .clicked()
         {
             chose = Some(ViewAction::Fill);
+        }
+    }
+    for (by, label, _) in TURNS.into_iter().filter(|_| a.turn) {
+        if ui.button(label).on_hover_text(TURN_TIP).clicked() {
+            chose = Some(ViewAction::Turn(by));
         }
     }
     if a.zoom
@@ -923,27 +948,33 @@ impl DriftApp {
 
     /// A new sheet titled after the file.
     pub(crate) fn fresh_sheet(&self, name: &str) -> Sheet {
+        self.fresh_sheet_in(&self.drawing.editor.doc, name)
+    }
+
+    /// The same for `doc`.
+    pub(crate) fn fresh_sheet_in(&self, doc: &Document, name: &str) -> Sheet {
         let mut sheet = Sheet::new(name);
-        let last = self
-            .drawing
-            .editor
-            .doc
-            .sheets()
-            .last()
-            .map(|(_, s)| s.fields.number.clone());
-        let doc = &self.drawing.editor.doc;
+        let last = doc.sheets().last().map(|(_, s)| s.fields.number.clone());
         sheet.fields.number = crate::app::sheet_editor::free_sheet_number(doc, last.as_deref());
         // (After the last sheet, and with it.)
-        let group = self.drawing.editor.doc.sheets().last();
+        let group = doc.sheets().last();
         sheet.set_group = group.map(|(_, s)| s.set_group.clone()).unwrap_or_default();
         // The title is the project's; with no project name yet, the file's.
-        if self.drawing.editor.doc.project().name.trim().is_empty() {
+        if doc.project().name.trim().is_empty() {
             sheet.fields.title = self.file_stem();
         }
         sheet.fields.date = today();
         // The title block template new sheets start with (#445), if one is set.
         if let Some(t) = &self.new_drawing.title_block {
             sheet.set_template(Some(t.clone()));
+        }
+        // (The last sheet's master, before that; and its paper, which the master's guides are on.)
+        if let Some((_, last)) = doc.sheets().last()
+            && let Some(master) = last.master.and_then(|id| doc.sheet_master(id))
+        {
+            master.give(&mut sheet);
+            sheet.master = last.master;
+            (sheet.paper, sheet.portrait) = (last.paper, last.portrait);
         }
         sheet
     }
@@ -2480,6 +2511,7 @@ impl DriftApp {
                     .doc
                     .view(*view)
                     .is_none_or(|v| v.detail.is_none()),
+                turn: true,
                 detail: shown,
                 zoom: true,
                 duplicate: true,
@@ -2677,6 +2709,13 @@ impl DriftApp {
                     self.drawing.view.fit_frame = Some((id, self.current_view(sheet)));
                 }
             }
+            // (Done at the start of the next frame, where there is a painter to measure its
+            // notes with.)
+            ViewAction::Turn(by) => {
+                if let Some(id) = on {
+                    self.drawing.view.turn_views = Some((id, by));
+                }
+            }
             ViewAction::MoveTo(to) => {
                 if let Some(id) = on
                     && let Some(sheet) = self.drawing.editor.doc.sheet(id)
@@ -2696,6 +2735,54 @@ impl DriftApp {
                 None => self.request_delete_view(view),
             },
         }
+    }
+
+    /// Turn the views picked on `sheet` by `by`, with what belongs to them there, and say so.
+    pub(crate) fn turn_picked_views(
+        &mut self,
+        ctx: &egui::Context,
+        sheet: SheetId,
+        by: drift_core::QuarterTurn,
+    ) {
+        let Some(s) = self.drawing.editor.doc.sheet(sheet).cloned() else {
+            return;
+        };
+        let picked = self.picked_views(&s);
+        let texts: std::collections::BTreeMap<_, _> =
+            self.sheet_texts(ctx, sheet, &s).into_iter().collect();
+        let ed = &mut self.drawing.editor;
+        let did = ed.turn_views(sheet, &picked, by, &|id| texts.get(&id).copied());
+        let Some(did) = did else {
+            self.say_stays(sheet, &(picked, Default::default()));
+            return;
+        };
+        let what = match did.views {
+            1 => "Turned".to_owned(),
+            n => format!("{n} views turned"),
+        };
+        let way = match by {
+            drift_core::QuarterTurn::Right => "90° clockwise",
+            drift_core::QuarterTurn::Left => "90° counterclockwise",
+            _ => "180°",
+        };
+        let mut said = format!("{what} {way}");
+        match did.arrows {
+            0 => {}
+            1 => said.push_str(" · the north arrow turned with it"),
+            n => said.push_str(&format!(" · {n} north arrows turned too")),
+        }
+        for (on, more) in [
+            (did.check_arrow, "check the north arrow"),
+            (did.other_part, "it takes in another part of the model"),
+            (did.own, "with its own crop and scale here"),
+            (did.over, "its frame runs past the drawing area"),
+        ] {
+            if on {
+                said.push_str(" · ");
+                said.push_str(more);
+            }
+        }
+        self.status_next = Some(said);
     }
 
     /// Duplicate a view with what it shows, as one undo step (#422): see
@@ -2725,7 +2812,7 @@ impl DriftApp {
         let sheet = doc.sheet(id)?;
         let index = self.current_view(sheet);
         let port = sheet.viewports.get(index).filter(|p| p.view == view)?;
-        let size = doc.framed(port)?.paper_size();
+        let size = port.paper_size(doc.view(view)?);
         let placed = doc.placed_views(sheet);
         // (Its title is set up as this one's is.)
         let title = crate::app::sheet_editor::copied_title(sheet, &placed, index);
@@ -2944,7 +3031,7 @@ impl DriftApp {
             return;
         }
         let mut view = was.clone();
-        view.center = was.center + (at - was.frame.at) * was.scale;
+        view.center = was.center + was.model_way(at - was.frame.at) * was.scale;
         view.frame = ViewFrame { at, size };
         let ed = &mut self.drawing.editor;
         ed.doc.begin();
@@ -3409,6 +3496,7 @@ impl DriftApp {
         let dark_paper = self.paper_is_dark(ui.ctx());
         let white = crate::sheet_paper::shown(drift_core::Rgb([0xff; 3]), dark_paper);
         self.paint_page(&painter, rect, size, white);
+        self.paint_sheet_guides(&painter, rect, &sheet);
         self.paint_view_frames(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         self.paint_hidden_things(&painter, rect, &sheet, &views, ui.visuals().dark_mode);
         // As they are now: laid out again only if a drag or a tool changed the drawing since
@@ -3590,6 +3678,8 @@ impl DriftApp {
                 self.drawing.view.sheet_model_hit,
                 self.drawing.view.sheet_thing_hit,
             ) = (None, None);
+            let map = self.paper_map(rect);
+            self.drawing.view.menu_paper = response.interact_pointer_pos().map(|p| map.to_world(p));
         }
         if response.secondary_clicked()
             && !self.sheet_tool()
@@ -3608,6 +3698,7 @@ impl DriftApp {
             let templates = self.template_choices(&theirs.collect::<Vec<_>>());
             let actions = if several {
                 ViewActions {
+                    turn: true,
                     remove: true,
                     delete: Some(true),
                     several: true,
@@ -3617,6 +3708,7 @@ impl DriftApp {
             } else {
                 ViewActions {
                     frame: views[self.current_view(sheet)].detail.is_none(),
+                    turn: true,
                     detail: true,
                     zoom: true,
                     duplicate: true,
@@ -3732,6 +3824,8 @@ impl DriftApp {
             // Bare paper or the title block: the sheet's own setup.
             response.context_menu(|ui| {
                 self.command_items(ui, &[Some(crate::commands::Command::SheetSetup)]);
+                ui.separator();
+                self.guide_items(ui, sheet);
             });
         }
     }
@@ -4261,7 +4355,15 @@ impl DriftApp {
             let index = (0..drag.index).filter(|i| !moving(*i)).count();
             let traced = self.traced_views();
             let (snapped, guides) = crate::app::view_align::snap_drag(
-                sheet, &others, &traced, index, &drag.was, drag.grip, paper, tol,
+                sheet,
+                &others,
+                &traced,
+                &self.sheet_guides(sheet),
+                index,
+                &drag.was,
+                drag.grip,
+                paper,
+                tol,
             );
             paper = snapped;
             self.drawing.view.view_guides = guides;
@@ -4695,9 +4797,9 @@ impl DriftApp {
             return;
         }
         let view = port.view;
-        let by = doc.framed(port).map_or(DVec2::ZERO, |v| {
+        let by = doc.view(view).map_or(DVec2::ZERO, |v| {
             let area = drift_draft::sheet::drawing_area(target);
-            let half = v.paper_size().min(area.size()) * 0.5;
+            let half = port.paper_size(v).min(area.size()) * 0.5;
             port.at.max(area.min + half).min(area.max - half) - port.at
         });
         let reach = self.sheet_reach();
@@ -5335,6 +5437,25 @@ impl DriftApp {
             if view.title {
                 typing |= crate::app::title_ui::caption_rows(ui, &mut view);
             }
+            theme::row(ui, "Angle", |ui| {
+                let size = ui.spacing().interact_size.y;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (by, tip, glyph) in TURNS {
+                        let draw = |p: &egui::Painter, r, c| crate::icons::glyph(p, r, glyph, c);
+                        if crate::icons::button(ui, size, false, tip, draw)
+                            .on_hover_text(format!("{tip}. {TURN_TIP}"))
+                            .clicked()
+                        {
+                            let on = self.current_sheet();
+                            self.drawing.view.turn_views = on.map(|id| (id, by));
+                        }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(format!("{}°", view.turn.degrees()))
+                            .on_hover_text("How far it is turned on this sheet, counterclockwise");
+                    });
+                });
+            });
             // Where it is, typed: the middle of its frame, from the drawing area's lower left.
             let origin = drift_draft::sheet::drawing_area(sheet).min;
             let imperial = self.imperial();
@@ -5402,9 +5523,9 @@ impl DriftApp {
         // It stops at the drawing area's edge, as a dragged handle does (a view put
         // outside the border on purpose, at the paper's edge).
         let units = self.drawing.editor.doc.units();
-        let mut crop = view.frame.size * view.scale;
+        let mut crop = view.turn.sides(view.frame.size) * view.scale;
         let least = MIN_FRAME * view.scale;
-        let most = typed_room(sheet, original.frame) * 2.0 * view.scale;
+        let most = view.turn.sides(typed_room(sheet, original.frame)) * 2.0 * view.scale;
         if view.is_round() {
             let tip = "How wide a circle of the model this detail shows";
             let most = most.min_element();
@@ -5413,11 +5534,15 @@ impl DriftApp {
                 typing = true;
             }
         } else {
-            let tip = "How much of the model its crop takes in";
+            let tip = if view.turn.is_sideways() {
+                "How much of the model its crop takes in, before it is turned"
+            } else {
+                "How much of the model its crop takes in"
+            };
             let wide = model_size_row(ui, "Width", &mut crop.x, (least, most.x), units, tip);
             let high = model_size_row(ui, "Height", &mut crop.y, (least, most.y), units, tip);
             if wide || high {
-                view.frame.size = crop / view.scale;
+                view.frame.size = view.turn.sides(crop) / view.scale;
                 typing = true;
             }
         }
@@ -5667,7 +5792,7 @@ impl DriftApp {
     /// Align the picked view with another: frame edges and middles, or lining the drawings
     /// up (same scale). True if it moved.
     fn align_row(&mut self, ui: &mut egui::Ui, views: &mut [PlacedView], picked: usize) -> bool {
-        use crate::app::view_align::{AlignTo, align_view, same_scale};
+        use crate::app::view_align::{AlignTo, align_view, same_drawing};
         let others: Vec<(usize, String)> = views
             .iter()
             .enumerate()
@@ -5696,7 +5821,7 @@ impl DriftApp {
                 });
         });
         self.drawing.view.align_with = Some(with);
-        let same_scale = same_scale(&views[picked], &views[with]);
+        let same_scale = same_drawing(&views[picked], &views[with]);
         let mut how = None;
         ui.horizontal_wrapped(|ui| {
             for (a, label, hint) in AlignTo::FRAMES {
@@ -5726,7 +5851,7 @@ impl DriftApp {
                 if ui
                     .add_enabled(same_scale, egui::Button::new(label).small())
                     .on_hover_text(hint)
-                    .on_disabled_hover_text("Only drawings at the same scale line up")
+                    .on_disabled_hover_text("Only drawings at the same scale and angle line up")
                     .clicked()
                 {
                     how = Some(a);

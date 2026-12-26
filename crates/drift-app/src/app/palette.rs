@@ -59,6 +59,7 @@ impl DriftApp {
             ViewFlag::Free => &mut self.drawing.params.show_free,
             ViewFlag::Combs => &mut self.show_combs,
             ViewFlag::Crops => &mut self.show_view_crops,
+            ViewFlag::SheetGuides => &mut self.show_sheet_guides,
             ViewFlag::Centrelines => &mut self.show_wall_centrelines,
             ViewFlag::AutoRelations => &mut self.drawing.editor.prefs.auto_relations,
             ViewFlag::AutoMerge => &mut self.drawing.editor.prefs.auto_merge,
@@ -387,6 +388,11 @@ impl DriftApp {
             Command::Arrange(how) => self.arrange(ctx, how),
             Command::ArrangeViews(front) => self.arrange_views(front, now),
             Command::TagAll(kind) => self.tag_all(ctx, kind, now),
+            Command::TurnViews(by) => {
+                if let Some(sheet) = self.current_sheet() {
+                    self.turn_picked_views(ctx, sheet, by);
+                }
+            }
             Command::Rename => self.start_rename(),
             Command::Ungroup => {
                 self.drawing.editor.ungroup();

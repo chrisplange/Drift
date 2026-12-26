@@ -449,7 +449,10 @@ const CALLOUT_GAP: f64 = 1.5;
 
 /// A callout on the paper, seen through `view`: its middle, and half its size.
 pub fn callout_box(view: &PlacedView, c: &drift_core::DetailCallout) -> (DVec2, DVec2) {
-    (view.to_paper(c.center), c.half / view.scale)
+    (
+        view.to_paper(c.center),
+        view.turn.sides(c.half) / view.scale,
+    )
 }
 
 /// The radius of a callout's bubble (paper mm).
@@ -468,7 +471,7 @@ fn outline_reach(shape: DetailShape, half: DVec2, dir: DVec2) -> f64 {
 pub fn callout_bubble(view: &PlacedView, c: &drift_core::DetailCallout) -> Option<(DVec2, DVec2)> {
     let leader = c.bubble.as_ref()?.leader;
     let (center, half) = callout_box(view, c);
-    let dir = DVec2::from_angle(c.angle);
+    let dir = view.paper_way(DVec2::from_angle(c.angle));
     let at = center + dir * outline_reach(c.shape, half, dir);
     Some((at, at + dir * (leader + BUBBLE_RADIUS)))
 }
@@ -498,7 +501,7 @@ pub fn callout_text(view: &PlacedView, c: &drift_core::DetailCallout) -> Bounds 
         };
     }
     let (center, out) = callout_box(view, c);
-    let dir = DVec2::from_angle(c.angle);
+    let dir = view.paper_way(DVec2::from_angle(c.angle));
     let reach = outline_reach(c.shape, out, dir);
     let half = DVec2::new(
         styled_width(&c.text, CALLOUT_HEIGHT, TextStyle::BOLD),
@@ -3010,6 +3013,36 @@ mod tests {
         // One without a title has no box.
         views[0].title = false;
         assert_eq!(view_title_bounds(&sheet, &views, 0), None);
+    }
+
+    #[test]
+    fn a_rectangular_callout_turns_with_its_parent() {
+        use drift_core::{DetailCallout, QuarterTurn, View};
+        let crop = Bounds::from_center_half_size(DVec2::ZERO, DVec2::new(1000.0, 500.0));
+        let mut port = drift_core::Viewport::new(drift_core::ViewId(1), DVec2::new(200.0, 150.0));
+        port.turn = QuarterTurn::Left;
+        let view = PlacedView::new(port.view, &View::new("Plan", crop, 10.0), &port);
+        let c = DetailCallout {
+            shape: DetailShape::Rectangle,
+            center: DVec2::new(100.0, 0.0),
+            half: DVec2::new(200.0, 50.0),
+            text: "A".into(),
+            // (To its right in the model.)
+            angle: 0.0,
+            view: drift_core::ViewId(2),
+            bubble: None,
+        };
+        let (center, half) = callout_box(&view, &c);
+        assert_eq!(
+            (center, half),
+            (DVec2::new(200.0, 160.0), DVec2::new(5.0, 20.0))
+        );
+        // Its letter is over it on the paper, level.
+        let text = callout_text(&view, &c);
+        assert!(
+            text.min.y > 180.0 && (text.center().x - 200.0).abs() < 1e-6,
+            "{text:?}"
+        );
     }
 
     #[test]

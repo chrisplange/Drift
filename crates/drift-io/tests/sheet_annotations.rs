@@ -3445,6 +3445,44 @@ fn a_reorder_by_an_older_build_keeps_each_sheets_group_and_values() {
     assert_eq!(save(&back, &meta), again);
 }
 
+/// The same of the title block masters they follow, which are looked for by it.
+#[test]
+fn a_reorder_by_an_older_build_keeps_each_sheets_master() {
+    let mut doc = sheet_set();
+    let ids: Vec<_> = doc.sheets().map(|(id, _)| id).collect();
+    for (k, block) in [drift_core::TitleBlock::Iso, drift_core::TitleBlock::Ansi]
+        .into_iter()
+        .enumerate()
+    {
+        let mut from = Sheet::new("");
+        from.set_title_block(block);
+        let master = drift_core::SheetMaster::of(format!("Master {k}"), &from);
+        let master = doc.add_sheet_master(master).unwrap();
+        let mut s = doc.sheet(ids[k]).unwrap().clone();
+        s.master = Some(master);
+        doc.set_sheet(ids[k], s);
+    }
+    let saved = save(&doc, &Metadata::default());
+    // All two sheets hold changes places there, but for what 2.0.7 doesn't know.
+    let mut file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let sheets = file["sheets"].as_array_mut().unwrap();
+    sheets.swap(0, 1);
+    let kept = [0, 1].map(|k: usize| (sheets[k]["id"].take(), sheets[k]["set"].take()));
+    for (k, (id, set)) in kept.into_iter().rev().enumerate() {
+        (sheets[k]["id"], sheets[k]["set"]) = (id, set);
+    }
+    let (back, meta, notes) = load_with_notes(&file.to_string()).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    for (id, from) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+        let (now, was) = (back.sheet(id).unwrap(), doc.sheet(from).unwrap());
+        assert_eq!((&now.name, now.master), (&was.name, was.master));
+        assert_eq!(now.title_block, was.title_block);
+    }
+    let again = save(&back, &meta);
+    let (twice, meta) = load(&again).unwrap();
+    assert!(twice == back && save(&twice, &meta) == again);
+}
+
 #[test]
 fn a_sheet_renamed_by_an_older_build_keeps_its_group_and_values() {
     let doc = sheet_set();
@@ -4079,4 +4117,23 @@ fn runs_that_no_longer_fit_the_text_are_dropped() {
     assert_eq!(parts("PLEASE SEE DETAIL"), []);
     assert_eq!(parts("SE"), []);
     assert_eq!(parts(""), []);
+}
+
+#[test]
+fn a_viewports_turn_round_trips() {
+    let mut d = drawing();
+    let mut s = d.doc.sheet(d.sheet).unwrap().clone();
+    assert!(!round_trip(&d.doc).contains("turn"));
+    let turns = drift_core::QuarterTurn::ALL;
+    for (p, turn) in s.viewports.iter_mut().zip(&turns[1..]) {
+        p.turn = *turn;
+    }
+    d.doc.set_sheet(d.sheet, s);
+    let text = round_trip(&d.doc);
+    for n in [90, 180, 270] {
+        assert!(text.contains(&format!(r#""turn":{n}.0"#)), "{text}");
+    }
+    let bad = text.replacen(r#""turn":90.0"#, r#""turn":45.0"#, 1);
+    let why = load_with_notes(&bad).unwrap_err().to_string();
+    assert!(why.contains("turn"), "{why}");
 }

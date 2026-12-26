@@ -97,6 +97,7 @@ pub mod tools;
 pub mod transform;
 pub mod underlays;
 pub mod view_things;
+pub mod view_turn;
 pub mod views;
 pub mod walls;
 pub mod walls_from_lines;

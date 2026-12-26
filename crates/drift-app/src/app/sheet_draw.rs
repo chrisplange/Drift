@@ -422,14 +422,24 @@ fn snap_points(
     out
 }
 
-/// `p`, or the nearest of `points` within `reach` of it (and whether it was one).
-fn snapped(points: &[DVec2], p: DVec2, reach: f64) -> (DVec2, bool) {
-    points
+/// `p`, or the nearest of `points` within `reach` of it; else on the `guides` within reach. And
+/// whether it is a point, or where two guides cross.
+fn snapped(points: &[DVec2], guides: &drift_core::Guides, p: DVec2, reach: f64) -> (DVec2, bool) {
+    let point = points
         .iter()
         .map(|q| (q.distance(p), *q))
         .filter(|(d, _)| *d <= reach)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map_or((p, false), |(_, q)| (q, true))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, q)) = point {
+        return (q, true);
+    }
+    let near = [0, 1].map(|k| {
+        let off = |g: &f64| (g - p[k]).abs();
+        let all = guides.along(k).iter().copied().filter(|g| off(g) <= reach);
+        all.min_by(|a, b| off(a).total_cmp(&off(b)))
+    });
+    let at = DVec2::new(near[0].unwrap_or(p.x), near[1].unwrap_or(p.y));
+    (at, near.iter().all(Option::is_some))
 }
 
 /// `p` held to the 45° step from `from` nearest the way it lies.
@@ -713,10 +723,16 @@ impl DriftApp {
             .flatten();
         let port = drift_core::PortId::default();
         let what = crate::sheet_symbols::new_symbol(doc, sheet, pick, port, along.length())?;
+        // (A new north arrow points as the view it is for lies.)
+        let north = (pick == SymbolPick::NorthArrow)
+            .then(|| drift_edit::view_turn::arrow_view(doc, sheet, at))
+            .flatten()
+            .and_then(|i| sheet.viewports.get(i));
+        let north = north.map_or(0.0, |p| p.turn.degrees());
         let symbol = SheetAnnotation::Symbol {
             what,
             at: from,
-            angle: along.to_angle().to_degrees(),
+            angle: along.to_angle().to_degrees() + (north + 180.0).rem_euclid(360.0) - 180.0,
         };
         symbol.is_valid().then_some((symbol, view))
     }
@@ -835,6 +851,7 @@ impl DriftApp {
                         views,
                         None,
                     ),
+                    &self.sheet_guides(sheet),
                     from,
                     reach,
                 )
@@ -871,7 +888,7 @@ impl DriftApp {
                 if draft.open_ended() && draft.points.len() >= 3 {
                     points.push(draft.points[0]);
                 }
-                snapped(&points, raw, reach)
+                snapped(&points, &self.sheet_guides(sheet), raw, reach)
             }
         };
         draft.hover = Some((at, on_point));
@@ -1133,6 +1150,7 @@ impl DriftApp {
                             views,
                             Some(drag.id),
                         ),
+                        &self.sheet_guides(sheet),
                         raw,
                         reach,
                     )
@@ -1407,8 +1425,27 @@ mod tests {
     #[test]
     fn a_point_snaps_to_the_nearest_within_reach() {
         let points = [V(0.0, 0.0), V(10.0, 0.0)];
-        assert_eq!(snapped(&points, V(9.0, 1.0), 2.0), (V(10.0, 0.0), true));
-        assert_eq!(snapped(&points, V(5.0, 4.0), 2.0), (V(5.0, 4.0), false));
+        let none = drift_core::Guides::default();
+        let guides = drift_core::Guides {
+            x: vec![9.5, 30.0],
+            y: vec![20.0],
+        };
+        let at = |p| snapped(&points, &guides, p, 2.0);
+        assert_eq!(
+            at(V(9.0, 1.0)),
+            (V(10.0, 0.0), true),
+            "a point before a guide"
+        );
+        assert_eq!(at(V(31.0, 5.0)), (V(30.0, 5.0), false), "along one guide");
+        assert_eq!(at(V(31.0, 21.0)), (V(30.0, 20.0), true), "where two cross");
+        assert_eq!(
+            snapped(&points, &none, V(9.0, 1.0), 2.0),
+            (V(10.0, 0.0), true)
+        );
+        assert_eq!(
+            snapped(&points, &none, V(5.0, 4.0), 2.0),
+            (V(5.0, 4.0), false)
+        );
     }
 
     #[test]

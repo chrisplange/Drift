@@ -109,6 +109,28 @@ a copy, so any of the built-in styles is a fine place to start.
 **Apply** puts it on this sheet, in one undo step. **On every sheet**, back in Sheet setup, puts
 it on the others. **Save as…** writes it to a file for other drawings.
 
+### Share a title block between sheets
+
+A **title block master** is a title block that sheets share: change it once, and every sheet on it
+changes.
+
+1. In **Sheet setup → Title block**, open the **Master** menu, type a name under **New from this**
+   and click **Add master**. This sheet follows it now.
+2. On the other sheets, choose it from the same menu. Pick several in the Sheets panel to set them
+   up together. A new sheet follows the last sheet's master, on the same paper.
+3. **Edit…** and **Load…** on any of those sheets now change the master, and so all of them. The
+   number, names, dates and other text stay each sheet's own.
+
+Choose **None** to take a sheet off its master: it keeps its title block, as its own. **Edit
+masters…** goes to **File → Drawing settings → Title block masters**, which renames and deletes
+them. The first time you edit a built-in style it takes the border of the paper it is shown on, and
+keeps that on other sizes.
+
+A master can have **guides**: lines on the screen, never printed, that views, notes and drawn points
+snap to on every sheet that follows it. Right-click bare paper and choose **Add vertical guide** or
+**Add horizontal guide**, or type their places in Drawing settings. **View → Sheet guides** hides
+them.
+
 ### The project
 
 **File → Drawing settings → Project** holds what every sheet's title block shares: the
@@ -219,8 +241,8 @@ views on it, under its name.
 - **Right-click** it for its actions. In the Views list: **Place on** the open sheet (the
   item names it; **Place again on** if it's there already), **Zoom to view** and **Delete
   view**. Under its sheet, the same list as everywhere else a view is on a sheet: **Fit
-  scale to frame**, **Fit frame to drawing**, **Fill drawing area**, **Zoom to view**, **Move to sheet**, **Remove
-  from sheet** and **Delete view…**. Dragging it onto another sheet's row moves it too.
+  scale to frame**, **Fit frame to drawing**, **Fill drawing area**, **Turn 90°**, **Zoom to view**, **Move to
+  sheet**, **Remove from sheet** and **Delete view…**. Dragging it onto another sheet's row moves it too.
 - **Duplicate view** (same menus) makes a second view of the same part of the model, with
   the same scale, layers and switches, named "… copy"; nothing in the model is copied.
   **Duplicate view with notes and dimensions** also draws in the copy what is drawn in
@@ -300,8 +322,8 @@ command palette. A traced sheet is never saved, printed or exported.
 Pick a view by clicking it on the sheet, or under its sheet in the **Sheets** panel. The
 **Inspector**'s title names it and the sheets it's on ("A-101  Ground floor · also on
 A-104"). Its **⋯** menu holds what you can do with it, the same list as its right-click menu:
-**Fit scale to frame**, **Fit frame to drawing**, **Fill drawing area**, **Zoom to view**,
-**Move to sheet**, **Remove from sheet** and **Delete view…**. Below are two sections.
+**Fit scale to frame**, **Fit frame to drawing**, **Fill drawing area**, **Turn 90°**, **Zoom to
+view**, **Move to sheet**, **Remove from sheet** and **Delete view…**. Below are two sections.
 **View** is the view itself, shared by every sheet it's on:
 
 - **Name:** its name, as the canvas and the marks show it.
@@ -354,6 +376,11 @@ A-104"). Its **⋯** menu holds what you can do with it, the same list as its ri
 - **The title**, once it is ticked, can be dragged on the sheet: the view stays, and the title
   goes on following it. **Title text** replaces the view's name on this sheet, **Rule** gives the
   line a length of its own, and **Under it** adds a **Scale bar** and the sheets the view is **Referenced on**.
+- **Angle:** turns the view a quarter turn clockwise or counterclockwise on this sheet, about
+  its middle. Its title, notes and bubbles stay level, and dimensions read from the bottom or the
+  right. Text made with the **Text** tool turns with the drawing. A north arrow in the view turns
+  with it, and so does one beside the only plan on the sheet; otherwise Drift asks you to check
+  it. (A block used as a north arrow is yours to turn.)
 - **X** and **Y:** where the middle of its frame is, measured from the lower left corner of
   the sheet's drawing area (in mm, or in inches in an imperial drawing). Type the same
   numbers for a view on another sheet and it sits in the same place there. A typed place
@@ -365,7 +392,9 @@ suit). **Fit frame to drawing** does the opposite: the drawing stays where it is
 scale, and each side of the crop closes in on what the view draws in it (its dimensions,
 notes and fills too), with a little room around it. It never opens the crop out: a side
 that cuts through the drawing stays where it is. **Fill drawing area** frames the view to
-the sheet's whole drawing area, after a change of paper size, say.
+the sheet's whole drawing area, after a change of paper size, say. **Turn 90° clockwise** and
+**Turn 90° counterclockwise** turn it, and the other views picked with it. A view that fills the
+sheet keeps its frame, so it takes in another part of the model once it is turned.
 
 If the views on a sheet have different scales, the title block's scale reads **As shown**.
 

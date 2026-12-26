@@ -196,16 +196,34 @@ pub(crate) fn name_row(
     label: &str,
     name: &str,
 ) -> Option<String> {
+    typed_row(ui, key, "Name", label, name, "", "")
+}
+
+/// The same of any text, in the row called `row`, with a `hint` for one that is empty and a `tip`.
+pub(crate) fn typed_row(
+    ui: &mut egui::Ui,
+    key: (&str, u32),
+    row: &str,
+    label: &str,
+    name: &str,
+    hint: &str,
+    tip: &str,
+) -> Option<String> {
     let typed = ui.id().with(key);
     let mut text = ui
         .data(|d| d.get_temp::<String>(typed))
         .unwrap_or_else(|| name.to_owned());
     let mut done = false;
-    theme::row(ui, "Name", |ui| {
-        let field = theme::field(
+    theme::row(ui, row, |ui| {
+        let mut field = theme::field(
             ui,
-            egui::TextEdit::singleline(&mut text).desired_width(ui.available_width()),
+            egui::TextEdit::singleline(&mut text)
+                .hint_text(hint)
+                .desired_width(ui.available_width()),
         );
+        if !tip.is_empty() {
+            field = field.on_hover_text(tip);
+        }
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, label));
         if field.has_focus() {
             ui.data_mut(|d| d.insert_temp(typed, text.clone()));

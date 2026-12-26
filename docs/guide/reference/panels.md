@@ -175,7 +175,7 @@ a view or the paper picked on the sheet brings the **Inspector** forward.
 A view has one list of actions, in the same order wherever you open it (under its sheet,
 in the Views list, in the Inspector's **⋯** menu, or right-clicking it on a sheet or in the
 model), less what doesn't apply there: **Place on** the open sheet, **Fit scale to frame**,
-**Fit frame to drawing**, **Fill drawing area**, **Zoom to view**, **Duplicate view** (with
+**Fit frame to drawing**, **Fill drawing area**, **Turn 90°** either way, **Zoom to view**, **Duplicate view** (with
 or without its notes and dimensions), **Duplicate with contents**, **Move to sheet**, then
 **Remove from sheet** and **Delete view**. The Views list has a filter and a **Not placed**
 switch; several views picked there (Shift/Ctrl-click) are dragged onto a sheet together, or
@@ -187,7 +187,8 @@ either back.
 With bare paper picked on the sheet, the **Inspector** has a line on how the sheet is set up
 ("A3 landscape · Color"), **Sheet setup…** and **Delete sheet**. **Sheet setup…** (also when
 you right-click the sheet, its tab or its bare paper) opens its number, name, status, paper,
-plot style, title block and revisions, and **In sheet index**: whether the drawing's sheet
+plot style, title block (or the **Master** it shares with other sheets) and revisions, and
+**In sheet index**: whether the drawing's sheet
 indexes, revision lists and view lists include it. Pick a view there and the
 **Inspector** shows its settings in two parts: **View** (its name, scale, what it shows, its
 layers and crop, shared by every sheet it's on) and **On this sheet** (which view it

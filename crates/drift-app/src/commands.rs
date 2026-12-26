@@ -126,6 +126,8 @@ pub(crate) enum Command {
     ArrangeViews(bool),
     /// On a sheet: a tag for each thing of a kind the picked view shows without one.
     TagAll(drift_edit::tags::TagKind),
+    /// Turn the picked views on their sheet.
+    TurnViews(drift_core::QuarterTurn),
     Duplicate,
     Group,
     Rename,
@@ -242,6 +244,8 @@ pub(crate) enum ViewFlag {
     Free,
     Combs,
     Crops,
+    /// The guide lines of sheets' title block masters.
+    SheetGuides,
     AutoRelations,
     AutoMerge,
     /// Walls' centrelines shown.
@@ -1197,7 +1201,7 @@ fn table() -> Vec<Spec> {
              revisions: saved with this drawing",
         )
         .aliases(&["UNITS", "UN", "ANNOSCALE", "CANNOSCALE"])
-        .words("revisions issue"),
+        .words("revisions issue master guides"),
         Spec::new(
             "file.collect_revisions",
             C::File,
@@ -1217,7 +1221,7 @@ fn table() -> Vec<Spec> {
         )
         .when(When::Sheet)
         .aliases(&["PAGESETUP"])
-        .words("page paper size orientation landscape portrait plot style title block revision"),
+        .words("page paper size orientation landscape portrait plot style title block master guides revision"),
         Spec::new(
             "file.renumber_sheets",
             C::File,
@@ -2235,6 +2239,13 @@ fn table() -> Vec<Spec> {
         )
         .keys(const { &[shift_alt(Key::B)] }),
         Spec::new(
+            "view.sheet_guides",
+            C::View,
+            K::Toggle(ViewFlag::SheetGuides),
+            "Sheet guides",
+            "Show or hide the guide lines of title block masters on sheets",
+        ),
+        Spec::new(
             "view.wall_centrelines",
             C::View,
             K::Toggle(ViewFlag::Centrelines),
@@ -2995,6 +3006,28 @@ fn table() -> Vec<Spec> {
         .global()
         .when(When::Arrangeable)
         .aliases(&["DRAWORDER", "DR"]),
+        Spec::new(
+            "arrange.turn_view_clockwise",
+            C::Arrange,
+            K::TurnViews(drift_core::QuarterTurn::Right),
+            "Turn view clockwise on sheet",
+            "Turn the picked views a quarter turn on this sheet, each about its middle; their \
+             titles stay level",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("rotate rotation viewport landscape portrait"),
+        Spec::new(
+            "arrange.turn_view_counterclockwise",
+            C::Arrange,
+            K::TurnViews(drift_core::QuarterTurn::Left),
+            "Turn view counterclockwise on sheet",
+            "Turn the picked views a quarter turn on this sheet, each about its middle; their \
+             titles stay level",
+        )
+        .guard(Guard::Idle)
+        .when(When::ViewOnSheet)
+        .words("rotate rotation viewport landscape portrait"),
         Spec::new(
             "arrange.view_to_front",
             C::Arrange,

@@ -134,6 +134,7 @@ mod sheet_inspector;
 /// Lines drawn on a sheet's paper: drawn, printed, picked, moved, copied and deleted.
 mod sheet_lines;
 /// Filled areas of a sheet's paper, and Arrange among its things.
+mod sheet_masters;
 mod sheet_regions;
 /// The drawing's own sheet fields, and groups of sheets (#805).
 mod sheet_set;
@@ -171,6 +172,7 @@ mod view_templates;
 mod view_things;
 mod view_titles;
 /// The Wall tool: keys, joins, bends, Backspace and undo.
+mod view_turn;
 mod walls;
 mod weld;
 /// A block's yes/no values: shown by one, and ticked on a copy (#820).
@@ -1470,6 +1472,7 @@ fn extension_lines_start_past_geometry_and_their_grips_drag_and_reset() {
     h.run();
     h.state_mut().drawing.view.fit_target = None;
     h.state_mut().drawing.view.camera = drift_render::Camera {
+        turn: Default::default(),
         center: DVec2::new(20.0, 70.0),
         scale: 3.0,
     };
@@ -9027,6 +9030,7 @@ fn library_contact_sheets() {
             h.state_mut().drawing.editor.selected_instances.clear();
             h.state_mut().drawing.view.fit_target = None;
             h.state_mut().drawing.view.camera = drift_render::Camera {
+                turn: Default::default(),
                 center: bounds.center(),
                 scale,
             };
@@ -11079,6 +11083,7 @@ fn dragging_a_hatch_over_another_moves_only_its_own_outline() {
     h.run();
     h.state_mut().drawing.view.fit_target = None;
     h.state_mut().drawing.view.camera = drift_render::Camera {
+        turn: Default::default(),
         center: v(-150.0, 38.0),
         scale: 1.8,
     };
@@ -11463,6 +11468,7 @@ fn saved_preferences_read_back_unchanged() {
     // into it and the snap pie, so its key is read and no longer written.)
     // (And views from 3D models since: off, its default.)
     // (And what sheets' paper looks like on screen since: white, its default.)
+    // (And sheets' guide lines since #805: shown, their default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
     let written = h
         .state()
@@ -11475,6 +11481,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")
         .replace("paper=white;", "")
+        .replace("sheetguides=1;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,

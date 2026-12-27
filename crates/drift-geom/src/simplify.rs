@@ -284,11 +284,15 @@ impl Mirror {
         /// Fewer ends than this say nothing.
         const FEWEST: usize = 12;
         /// More, and looking is not worth what it costs.
-        const MOST: usize = 50_000;
+        const MOST: usize = 200_000;
+        /// How many ends say where the line is, and with how many others each.
+        const VOTERS: usize = 4096;
+        const VOTES: usize = 64;
         if places.len() < FEWEST || places.len() > MOST || !more(tol, 0.0) {
             return None;
         }
         let mut best: Option<(usize, Mirror)> = None;
+        let mut grid: Option<Grid> = None;
         for level in [true, false] {
             // (Along and across the line that is looked for.)
             let split = |p: DVec2| if level { (p.x, p.y) } else { (p.y, p.x) };
@@ -298,12 +302,20 @@ impl Mirror {
                 let (a, c) = split(*p);
                 along.entry((a / tol).floor() as i64).or_default().push(c);
             }
-            // Every pair as far along as each other says where the line is: half way.
+            // Every pair as far along as each other says where the line is: half way. (A
+            // few thousand ends, each with a few others, say it as well as all of them.)
+            let stride = places.len().div_ceil(VOTERS);
             let mut votes: HashMap<i64, (usize, f64)> = HashMap::new();
+            let (mut seen, mut voters) = (0usize, 0usize);
             for (cell, here) in &along {
                 let beside = along.get(&(cell + 1)).map_or(&[][..], Vec::as_slice);
                 for (i, c) in here.iter().enumerate() {
-                    for d in here[i + 1..].iter().chain(beside).take(64) {
+                    seen += 1;
+                    if !seen.is_multiple_of(stride) {
+                        continue;
+                    }
+                    voters += 1;
+                    for d in here[i + 1..].iter().chain(beside).take(VOTES) {
                         let mid = (c + d) / 2.0;
                         let vote = votes.entry((mid / tol).round() as i64).or_default();
                         vote.0 += 1;
@@ -317,14 +329,22 @@ impl Mirror {
             else {
                 continue;
             };
+            // (Where there is such a line, the ends that were asked said so: each pair of
+            // twins once, so about half of them, less those on the line itself.)
+            if *n * 4 < voters {
+                continue;
+            }
             let mirror = Mirror {
                 level,
                 at: sum / *n as f64,
             };
-            let mut grid = Grid::new(tol);
-            for (i, p) in places.iter().enumerate() {
-                grid.add(*p, i);
-            }
+            let grid = grid.get_or_insert_with(|| {
+                let mut grid = Grid::new(tol);
+                for (i, p) in places.iter().enumerate() {
+                    grid.add(*p, i);
+                }
+                grid
+            });
             let twinned = places
                 .iter()
                 .filter(|p| {
@@ -1174,6 +1194,21 @@ impl<'a> State<'a> {
                 }
             }
         }
+    }
+
+    /// Whether any chain of lines long enough to be a curve has a corner gentle enough to
+    /// be one's: if none has, there are no curves to find, and nothing to put off for them.
+    fn has_gentle_corners(&self, options: &Options) -> bool {
+        let most = options.max_turn * COARSE;
+        self.line_chains().iter().any(|(chain, _)| {
+            chain.len() >= MIN_CURVE_SEGMENTS.min(MIN_SEGMENTS)
+                && self.sides(chain).is_some_and(|sides| {
+                    sides.windows(2).any(|w| {
+                        let t = turn(w[0][0].1, w[1][0].1, w[1][1].1).abs();
+                        t > 0.0 && t <= most
+                    })
+                })
+        })
     }
 
     /// The chains of lines that may be changed, each line with whether it runs backwards
@@ -2113,6 +2148,8 @@ impl<'a> State<'a> {
         // a corner: both are put where the two curves cross, or, where they don't, half way
         // between the ends. (Each put on the other in turn, they would chase each other.)
         let mut settled: HashSet<usize> = HashSet::new();
+        // The curves near each lone end, looked up once.
+        let mut near_end: HashMap<usize, Vec<usize>> = HashMap::new();
         let lone_end = |n: usize| -> Option<(EntityId, usize)> {
             match at_node[n][..] {
                 [(p, true, i)] => Some((p, i)),
@@ -2137,10 +2174,10 @@ impl<'a> State<'a> {
                 },
                 tol + slack,
             );
-            let other = index
-                .near(&reach)
-                .into_iter()
-                .map(|k| alive[k])
+            let near: Vec<usize> = index.near(&reach).into_iter().map(|k| alive[k]).collect();
+            let other = near
+                .iter()
+                .copied()
                 .filter(|&j| j != i && near_curve(&shapes, at, j))
                 .find_map(|j| {
                     let m = self.work[j].nodes?.into_iter().find(|&m| {
@@ -2152,6 +2189,7 @@ impl<'a> State<'a> {
                     })?;
                     Some((j, m))
                 });
+            near_end.insert(n, near);
             let Some((j, m)) = other else { continue };
             let Some((q, _)) = lone_end(m) else { continue };
             let there = self.place(q);
@@ -2196,6 +2234,11 @@ impl<'a> State<'a> {
                     continue;
                 }
                 let lone = ends.len() == 1;
+                // (Ends that meet only follow a curve made of segments: with none made,
+                // there is nothing for them to follow.)
+                if !lone && slack <= 0.0 {
+                    continue;
+                }
                 let (first, _, own) = ends[0];
                 let origin = welded.get(&first).copied().unwrap_or(self.place(first));
                 let again = moved_to.get(&n).copied();
@@ -2208,10 +2251,13 @@ impl<'a> State<'a> {
                     },
                     tol + slack,
                 );
-                let best = index
-                    .near(&reach)
+                // (An end that hasn't moved has the curves near it that it had.)
+                let near = match near_end.get(&n).filter(|_| again.is_none()) {
+                    Some(near) => near.clone(),
+                    None => index.near(&reach).into_iter().map(|k| alive[k]).collect(),
+                };
+                let best = near
                     .into_iter()
-                    .map(|k| alive[k])
                     .filter(|j| !ends.iter().any(|(_, _, i)| i == j))
                     .filter_map(|j| {
                         let w = &self.work[j];
@@ -2646,7 +2692,7 @@ pub fn plan(curves: &[Curve], fixed: &HashSet<EntityId>, options: &Options) -> P
     }
     // (Lines that carry straight on are put together after the curves are found: a curve
     // drawn in fine segments is straight from each to the next, within a wide tolerance.)
-    let late = options.curves && options.join;
+    let late = options.curves && options.join && state.has_gentle_corners(options);
     if options.overlaps || options.join {
         state.lines(options.overlaps, options.join && !late);
     }

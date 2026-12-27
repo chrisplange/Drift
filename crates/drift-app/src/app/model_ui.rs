@@ -643,6 +643,15 @@ fn add_section_marks(
 ) -> (Vec<(Side, Side)>, Vec<Side>) {
     let mut marked = Vec::new();
     let mut cramped = Vec::new();
+    // What each view has to show: what it draws, and the flags across it.
+    let mut needs: Vec<drift_core::Bounds> = set
+        .views
+        .iter()
+        .map(|v| drift_core::Bounds {
+            min: v.bounds.min + at,
+            max: v.bounds.max + at,
+        })
+        .collect();
     let style = doc.draft_style();
     for (section, view) in set.views.iter().zip(views) {
         let side = section.side;
@@ -686,7 +695,7 @@ fn add_section_marks(
         // The view it is across, widened to hold all of it: no further any way than there
         // is room.
         let k = set.views.iter().position(|v| v.side == across.side);
-        let Some(id) = k.and_then(|k| views.get(k)) else {
+        let Some((id, need)) = k.and_then(|k| Some((views.get(k)?, needs.get_mut(k)?))) else {
             continue;
         };
         let Some(mut held) = doc.view(*id).cloned() else {
@@ -700,14 +709,62 @@ fn add_section_marks(
         };
         for end in [line.a - along * out, line.b + along * out] {
             for aside in [-line.toward * look, line.toward * back, DVec2::ZERO] {
-                crop.include((end + at + aside).clamp(most.min, most.max));
+                let p = (end + at + aside).clamp(most.min, most.max);
+                crop.include(p);
+                need.include(p);
             }
         }
         held.center = crop.center();
         held.size = crop.size();
         doc.set_view(*id, held);
     }
+    if !marked.is_empty() {
+        let mut crops: Vec<drift_core::Bounds> = views
+            .iter()
+            .zip(&needs)
+            .map(|(id, need)| doc.view(*id).map_or(*need, |v| v.crop()))
+            .collect();
+        part_crops(&mut crops, &needs);
+        for (id, crop) in views.iter().zip(crops) {
+            if let Some(mut view) = doc.view(*id).cloned()
+                && view.crop() != crop
+            {
+                view.center = crop.center();
+                view.size = crop.size();
+                doc.set_view(*id, view);
+            }
+        }
+    }
     (marked, cramped)
+}
+
+/// Take in the crops that overlap, so each view shows only what is its own (one widened for a
+/// mark would have its neighbour show some of the mark too): to a line between them, clear of
+/// what each `needs` to show. Two whose needs no such line parts are left as they are.
+fn part_crops(crops: &mut [drift_core::Bounds], needs: &[drift_core::Bounds]) {
+    for i in 0..crops.len() {
+        for j in i + 1..crops.len() {
+            // Each way they could be parted: how much of them overlaps that way, and which is
+            // on the low side.
+            let parted = [(0, i, j), (0, j, i), (1, i, j), (1, j, i)]
+                .into_iter()
+                .filter(|&(way, low, high)| needs[low].max[way] <= needs[high].min[way])
+                .map(|(way, low, high)| {
+                    let over = crops[low].max[way] - crops[high].min[way];
+                    (over, way, low, high)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let apart = (0..2).any(|way| {
+                crops[i].max[way] <= crops[j].min[way] || crops[j].max[way] <= crops[i].min[way]
+            });
+            if let Some((_, way, low, high)) = parted.filter(|_| !apart) {
+                let between = (crops[low].max[way] + crops[high].min[way]) * 0.5;
+                let between = between.clamp(needs[low].max[way], needs[high].min[way]);
+                crops[low].max[way] = between;
+                crops[high].min[way] = between;
+            }
+        }
+    }
 }
 
 /// Draw `set` in `doc`, moved by `at`, with a view of each on sheet `on` (or none), inside the

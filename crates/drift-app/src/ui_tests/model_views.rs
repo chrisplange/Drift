@@ -2521,6 +2521,17 @@ fn section_marks_are_whole_within_their_views() {
                 let _ = e;
                 assert_eq!(crops.iter().filter(touches).count(), 1, "{what}");
             }
+            // Nor any of a mark across another, which would go with it when it is moved.
+            for (drawn, own) in &marks {
+                let slack = scale * 1e-3;
+                for crop in crops.iter().filter(|c| *c != own) {
+                    let shared = drawn.max.min(crop.max) - drawn.min.max(crop.min);
+                    assert!(
+                        shared.min_element() <= slack,
+                        "{what}: {drawn:?} shows in {crop:?} too"
+                    );
+                }
+            }
             if style == MarkStyle::Solid && sides.len() == few.len() && size == 1.0 {
                 save_png("drift_ui_model_marks_sheet.png", &mut h);
             }

@@ -636,14 +636,91 @@ fn held_square(ed: &mut Editor, o: DVec2, turn: f64) -> Vec<EntityId> {
     sides
 }
 
+/// A slot turned at the origin, 40 between its centres, as the Slot tool relates it: its two
+/// sides, its two round ends and its axis.
+fn turned_slot(ed: &mut Editor, turn: f64) -> Vec<EntityId> {
+    let u = DVec2::from_angle(turn);
+    ed.doc.begin();
+    let mut p = |x, y| ed.doc.add_point(u.rotate(v(x, y)));
+    let (e1, e2) = (p(0.0, 0.0), p(40.0, 0.0));
+    let (p1, p2) = (p(0.0, 8.0), p(40.0, 8.0));
+    let (p3, p4) = (p(40.0, -8.0), p(0.0, -8.0));
+    let ids = [
+        ed.doc.add_line(p1, p2),
+        ed.doc.add_line(p3, p4),
+        ed.doc.add_arc(e2, p3, p2),
+        ed.doc.add_arc(e1, p1, p4),
+        ed.doc.add_line(e1, e2),
+    ];
+    let ids = ids.map(Result::unwrap).to_vec();
+    ed.commit("Slot");
+    ed.sync();
+    for (line, arc) in [(0, 3), (0, 2), (1, 3), (1, 2)] {
+        let (a, b) = (ids[line], ids[arc]);
+        relate(ed, Constraint::Tangent { a, b });
+    }
+    let (a, b) = (ids[3], ids[2]);
+    relate(ed, Constraint::Equal { a, b });
+    ids
+}
+
+/// One side of a slot or a rectangle held square, picked alone, turns the shape with it at any
+/// angle: it gets there, and the rest is about as big as it was.
+#[test]
+fn a_side_of_one_shape_turns_it_and_does_not_stretch_it() {
+    let size = |ed: &Editor, id: EntityId| match ed.doc.shape(id) {
+        Some(Shape::Line { a, b }) => a.distance(b),
+        _ => round(ed, id).1,
+    };
+    let turned = |slot: bool, turn: i32| {
+        let mut ed = Editor::default();
+        let turn = f64::from(turn).to_radians();
+        let ids = if slot {
+            turned_slot(&mut ed, turn)
+        } else {
+            held_square(&mut ed, DVec2::ZERO, turn)
+        };
+        let stays = line(&mut ed, v(0.0, 60.0), v(30.0, 60.0));
+        (ed, ids, stays)
+    };
+    for (slot, side) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+        for label in ["Horizontal", "Vertical", "Parallel", "Perpendicular"] {
+            for turn in (5..=175).step_by(10) {
+                let (mut ed, ids, stays) = turned(slot, turn);
+                let was: Vec<f64> = ids.iter().map(|id| size(&ed, *id)).collect();
+                let related = matches!(label, "Parallel" | "Perpendicular");
+                let stays = related.then(|| alone(stays));
+                let done = ed.relate_once_with(label, stays.as_ref(), &[alone(ids[side])]);
+                let what = format!("slot {slot}, {label}, {turn}, side {side}");
+                assert_eq!(done, Ok(Aligned::Moved), "{what}");
+                for (id, was) in ids.iter().zip(&was) {
+                    let grown = size(&ed, *id) / was;
+                    assert!((0.9..1.1).contains(&grown), "{what}: {grown} as big");
+                }
+            }
+        }
+    }
+    // Brought to a line further off, it turns first: only the sides that join it are pulled
+    // long, and the one across from it stays.
+    for turn in (5..=175).step_by(10) {
+        for side in [0, 1] {
+            let (mut ed, ids, stays) = turned(false, turn);
+            let across = ids[side + 2];
+            let was = long(&ed, across);
+            made(&mut ed, "Collinear", &alone(stays), &[alone(ids[side])]);
+            let grown = long(&ed, across) / was;
+            assert!((0.9..1.1).contains(&grown), "{turn}, side {side}: {grown}");
+        }
+    }
+}
+
 /// One side of each of several shapes that nothing ties together ends exactly as it does with
 /// that shape picked alone; and if one of them is refused, all are.
 #[test]
 fn a_side_of_each_of_several_shapes_goes_as_each_does_alone() {
-    let (mut moved, mut stopped) = (0, 0);
     for label in ["Horizontal", "Vertical", "Parallel"] {
         for turn in (5..=85).step_by(10) {
-            for side in [0, 1] {
+            for (side, held) in [(0, false), (0, true), (1, false), (1, true)] {
                 let mut ed = Editor::default();
                 let stays = line(&mut ed, v(0.0, 300.0), v(30.0, 300.0));
                 let shapes: Vec<Vec<EntityId>> = (0..3)
@@ -652,9 +729,16 @@ fn a_side_of_each_of_several_shapes_goes_as_each_does_alone() {
                         held_square(&mut ed, v(150.0 * f64::from(k), 0.0), turn)
                     })
                     .collect();
+                if held {
+                    // The side across from it can't go with it.
+                    for point in ends(&ed, shapes[1][side + 2]) {
+                        let at = at(&ed, point);
+                        relate(&mut ed, Constraint::Fix { point, at });
+                    }
+                }
                 let stays = (label == "Parallel").then(|| alone(stays));
                 let picks: Vec<OncePick> = shapes.iter().map(|s| alone(s[side])).collect();
-                let what = format!("{label}, {turn}, side {side}");
+                let what = format!("{label}, {turn}, side {side}, held {held}");
                 let before = ed.doc.clone();
                 let each: Vec<Option<Vec<f64>>> = (picks.iter().zip(&shapes))
                     .map(|(pick, sides)| {
@@ -666,10 +750,12 @@ fn a_side_of_each_of_several_shapes_goes_as_each_does_alone() {
                     })
                     .collect();
                 assert_eq!(ed.doc, before, "{what}");
+                let ok = each.iter().map(Option::is_some).collect::<Vec<_>>();
+                assert_eq!(ok, [true, !held, true], "{what}");
                 let done = ed.relate_once_with(label, stays.as_ref(), &picks);
                 let Some(each) = each.into_iter().collect::<Option<Vec<_>>>() else {
                     assert!(done.is_err(), "{what}");
-                    stopped += 1;
+                    assert_eq!(ed.doc, before, "{what}");
                     continue;
                 };
                 assert_eq!(done, Ok(Aligned::Moved), "{what}");
@@ -679,14 +765,9 @@ fn a_side_of_each_of_several_shapes_goes_as_each_does_alone() {
                         assert!((now - alone).abs() < 1e-9, "{what}: {now}, not {alone}");
                     }
                 }
-                moved += 1;
             }
         }
     }
-    assert!(
-        moved > 30 && stopped > 0,
-        "{moved} moved, {stopped} refused"
-    );
 }
 
 /// Where the shapes are tied together, they go at once, and the sides that weren't picked are
@@ -2035,6 +2116,76 @@ fn a_group_goes_whole() {
 // ----- Walls -------------------------------------------------------------------------------------
 
 /// The centreline of wall `k`.
+/// A closed group of an array's source and its copies turns whole, the row's direction with it:
+/// alone, with a line that hangs from it, or tied to another such group.
+#[test]
+fn a_grouped_array_turns_with_its_row() {
+    use drift_core::{ArrayBase, ArrayLayout, Sizing};
+    for (count, tail) in [(1, false), (2, false), (1, true), (2, true)] {
+        let mut ed = Editor::default();
+        let stays = slanted(&mut ed);
+        let groups: Vec<_> = (0..count)
+            .map(|k| {
+                let o = v(200.0, 200.0 * f64::from(k));
+                let sides = rect(&mut ed, o, o + v(10.0, 6.0), false);
+                let row = ArrayLayout::Linear {
+                    direction: 90.0.into(),
+                    sizing: Sizing::Spacing {
+                        count: 3.0.into(),
+                        spacing: 50.0.into(),
+                    },
+                    clear: false,
+                };
+                let draft = ed.array_draft(&sides, &[], row, ArrayBase::default());
+                // (Which leaves the copies picked.)
+                let id = ed.make_array(draft).unwrap();
+                ed.selection.extend(sides.iter().copied());
+                ed.make_group().unwrap();
+                ed.selection.clear();
+                if tail {
+                    ed.doc.begin();
+                    let end = ed.doc.add_point(o + v(-30.0, -5.0));
+                    ed.doc.add_line(ends(&ed, sides[0])[0], end).unwrap();
+                    ed.commit("Tail");
+                    ed.sync();
+                }
+                (sides, id)
+            })
+            .collect();
+        if let [(one, _), (two, _)] = &groups[..] {
+            let (a, b) = (one[0], two[0]);
+            relate(&mut ed, Constraint::Parallel { a, b });
+        }
+        let place = |ed: &Editor| -> Vec<DVec2> {
+            let of = |(sides, id): &(Vec<EntityId>, _)| {
+                // Where the last copy is, as the source's own side sees it.
+                let (p, q) = line_of(ed, sides[0]);
+                let far = ed.doc.array(*id).unwrap().made.points[&(2, ends(ed, sides[0])[0])];
+                let u = (q - p).normalize();
+                let d = at(ed, far) - p;
+                v(u.dot(d), u.perp_dot(d))
+            };
+            groups.iter().map(of).collect()
+        };
+        let before = place(&ed);
+        let picks: Vec<OncePick> = groups.iter().map(|(s, _)| whole(s[0], s)).collect();
+        // (Two that are tied may be refused, but no copy is left where it was.)
+        let doc = ed.doc.clone();
+        let done = ed.relate_once_with("Parallel", Some(&alone(stays)), &picks);
+        if done.is_err() && count == 2 {
+            assert_eq!(ed.doc, doc, "{count}, {tail}");
+            continue;
+        }
+        assert_eq!(done, Ok(Aligned::Moved), "{count}, {tail}");
+        for (now, was) in place(&ed).iter().zip(&before) {
+            assert!(
+                now.distance(*was) < 1e-6,
+                "{count}, {tail}: {now} was {was}"
+            );
+        }
+    }
+}
+
 fn centreline(ed: &Editor, k: usize) -> Vec<EntityId> {
     let id = ed.doc.walls().nth(k).unwrap().0;
     ed.wall_curves(id)

@@ -228,6 +228,9 @@ struct Job {
     points: BTreeSet<EntityId>,
     /// It keeps its shape: more than `by` moves.
     whole: bool,
+    /// Curves or a point that can go with others in one solve: not a wall, nor a group an
+    /// array turns with.
+    plain: bool,
 }
 
 /// One of the jobs, or of several that are joined, to be made level or upright together.
@@ -301,6 +304,11 @@ impl Path {
 
     fn turns(&self) -> bool {
         self.turn != DVec2::X
+    }
+
+    /// Whether it turns by more than Rotate rounds off.
+    fn clearly_turns(&self) -> bool {
+        self.turns() && exact_rotor(self.degrees()) != DVec2::X
     }
 
     fn degrees(&self) -> f64 {
@@ -432,8 +440,21 @@ impl Editor {
         let groups = self.groups(how, &picks, &joined);
         // Those tied to one another go at once: each gets there from where it was, and none
         // pulls the next out of shape. Where they can't, one by one: one may turn the next
-        // with it, as a side turns its rectangle.
-        let mut at_once: Vec<bool> = groups.iter().map(|g| g.at_once > 1).collect();
+        // with it, as a side turns its rectangle. One alone that turns, and something with it,
+        // goes the same way first: a bit of the turn at a time, which doesn't stretch the rest.
+        let turns_more = |g: &Group| {
+            let [link] = &g.runs[0][..] else {
+                return false;
+            };
+            let job = &picks.jobs[link.job];
+            let path = self.path(how, &picks, job, &joined);
+            path.is_ok_and(|path| path.is_some_and(|path| path.clearly_turns()))
+                && g.parts.iter().any(|part| self.follows(part, &job.points))
+        };
+        let mut at_once: Vec<bool> = groups
+            .iter()
+            .map(|g| g.at_once > 1 || g.at_once == 1 && turns_more(g))
+            .collect();
         loop {
             let stopped = match self.relate_in(label, how, &picks, &joined, &groups, &at_once) {
                 Ok(done) => return Ok(done),
@@ -739,9 +760,12 @@ impl Editor {
                 }
             }
         };
+        let none = (BTreeSet::new(), BTreeSet::new());
+        let arrays = self.arrays_moving_with(&thing.ids, &[], &none.0, &none.1, true);
         Ok(Job {
             by,
             kind,
+            plain: thing.wall.is_none() && arrays.is_empty(),
             points: self.doc.defining_points(thing.ids.iter().copied()),
             whole: thing.ids.len() > 1,
             thing,
@@ -796,10 +820,8 @@ impl Editor {
         let mut stopped = Stopped::new();
         for (k, group) in groups.iter().enumerate() {
             let first = if at_once[k] { group.at_once } else { 0 };
-            let (first, rest) = group.runs.split_at(first);
-            let steps = (!first.is_empty()).then_some(first);
-            let steps: Vec<&[Run]> = steps.into_iter().chain(rest.chunks(1)).collect();
-            match self.bring_group(how, picks, &steps, joined, &stays, &degenerate) {
+            let runs = group.runs.split_at(first);
+            match self.bring_group(how, picks, runs, joined, &stays, &degenerate) {
                 Ok(there) => placed.push(there),
                 // (The others are gone through all the same: it stands in the way of none.)
                 Err(stop) => {
@@ -851,28 +873,30 @@ impl Editor {
         Ok(Aligned::Moved)
     }
 
-    /// Bring one group's jobs: `steps` in turn, the runs of each at once. What it returns must
-    /// still be so at the end.
+    /// Bring one group's jobs: the `first` runs at once, then the `rest` one by one. What it
+    /// returns must still be so at the end.
     fn bring_group(
         &mut self,
         how: How,
         picks: &Picks,
-        steps: &[&[Run]],
+        (first, rest): (&[Run], &[Run]),
         joined: &Joined,
         stays: &Places,
         degenerate: &[EntityId],
     ) -> Result<Vec<Places>, Stop> {
         let mut placed = Vec::new();
-        for step in steps {
+        let together = (!first.is_empty()).then_some((first, true));
+        let one_by_one = rest.chunks(1).map(|run| (run, run[0].len() > 1));
+        for (step, together) in together.into_iter().chain(one_by_one) {
             // (One before may have pulled it there.)
             if step.iter().all(|run| self.run_met(how, picks, run)) {
                 continue;
             }
             let job = &picks.jobs[step[0][0].job];
-            if step.len() == 1 && step[0].len() == 1 {
-                placed.push(self.bring(how, picks, job, joined, stays, degenerate)?);
-            } else {
+            if together {
                 placed.extend(self.bring_together(how, picks, step, joined)?);
+            } else {
+                placed.push(self.bring(how, picks, job, joined, stays, degenerate)?);
             }
             self.still(stays).ok_or_else(|| job.stuck(STAY_MOVES))?;
         }
@@ -1230,11 +1254,11 @@ impl Editor {
     /// The jobs in the order they are gone through, each on its own. But those made level or
     /// upright that are joined go together, from one that is pinned or there already, or else
     /// the first: turned one at a time, each would pull the next off or stretch it. (Not walls,
-    /// nor groups with block copies: they come last.)
+    /// nor groups with an array: they come last.)
     fn runs(&self, how: How, picks: &Picks, joined: &Joined) -> Vec<Run> {
         let jobs = &picks.jobs;
         let first = |job: usize| Link { job, on: None };
-        let plain = |j: &Job| j.is_plain();
+        let plain = |j: &Job| j.plain;
         let mut left: Vec<usize> = (0..jobs.len()).collect();
         left.sort_by_key(|k| !plain(&jobs[*k]));
         if !matches!(how, How::Level(_)) || picks.reference().is_some() {
@@ -1321,7 +1345,7 @@ impl Editor {
         let sized = matches!(how, How::Equal | How::Coradial);
         let at_once = |run: &&Run| {
             let job = &jobs[run[0].job];
-            job.is_plain() && !sized && job.kind != Kind::Point
+            job.plain && !sized && job.kind != Kind::Point
         };
         let mut runs: Vec<Option<Run>> = runs.into_iter().map(Some).collect();
         let mut group = |(reaches, of): (BTreeSet<usize>, Vec<usize>)| {
@@ -1455,8 +1479,8 @@ impl Editor {
         let before = last(self);
         let mut turned = Vec::new();
         // (A turn Rotate would round off takes none off.)
-        let turns = |path: &Path| path.turns() && exact_rotor(path.degrees()) != DVec2::X;
-        for (link, path) in links().zip(&paths).filter(|(_, path)| turns(path)) {
+        let turning = links().zip(&paths).filter(|(_, path)| path.clearly_turns());
+        for (link, path) in turning {
             let job = &jobs[link.job];
             let dims = self.level_dimensions(&job.thing.ids, &job.points);
             let level = self.level_relations(job);
@@ -1472,18 +1496,18 @@ impl Editor {
             bar: 0.0,
         };
         // A bit of the turn at a time where something is to follow: in one go it could be
-        // left stretched to many times its size.
-        let moved: HashSet<EntityId> = all.points.iter().map(|(p, _)| *p).collect();
-        let follows = |id: &EntityId| self.kind_of(*id) == Kind::Point && !moved.contains(id);
-        let steps = if scope.iter().any(follows) {
+        // left stretched to many times its size. (All of the turn before any slide, which
+        // stretches what doesn't go along.)
+        let moved: BTreeSet<EntityId> = all.points.iter().map(|(p, _)| *p).collect();
+        let steps = if self.follows(&scope, &moved) {
             /// Degrees.
             const STEP: f64 = 5.0;
             let most = paths.iter().map(|p| p.degrees().abs());
             (most.fold(0.0, f64::max) / STEP).ceil() as usize
         } else {
-            1
+            0
         };
-        for step in 1..steps {
+        for step in 1..=steps {
             let part = part_way(runs, &paths, step as f64 / steps as f64);
             let there = was.iter().zip(&part).flat_map(|(points, path)| {
                 let lands = |(p, at): &(EntityId, DVec2)| (*p, path.lands(*at));
@@ -1513,6 +1537,12 @@ impl Editor {
             self.put_back_turned(&level, dims, last, degrees);
         }
         Ok(placed)
+    }
+
+    /// Whether a point in `scope` is to follow those that are `moved`.
+    fn follows(&self, scope: &HashSet<EntityId>, moved: &BTreeSet<EntityId>) -> bool {
+        let follows = |id: &EntityId| self.kind_of(*id) == Kind::Point && !moved.contains(id);
+        scope.iter().any(follows)
     }
 
     /// Where each of a run goes, as things are now.
@@ -2386,11 +2416,6 @@ impl Editor {
 }
 
 impl Job {
-    /// Curves or a point, not a wall, nor a group with block copies.
-    fn is_plain(&self) -> bool {
-        self.thing.wall.is_none() && self.thing.instances.is_empty()
-    }
-
     /// Stopped by what holds it.
     fn held(&self) -> Stop {
         Stop::Held {
@@ -2410,7 +2435,7 @@ impl Job {
     }
 }
 
-/// Where each of `runs` is with `part` of its path behind it, those joined still joined.
+/// Where each of `runs` is with `part` of its turn behind it, those joined still joined.
 fn part_way(runs: &[Run], paths: &[Path], part: f64) -> Vec<Path> {
     let mut out: Vec<Path> = Vec::new();
     for run in runs {
@@ -2419,7 +2444,7 @@ fn part_way(runs: &[Run], paths: &[Path], part: f64) -> Vec<Path> {
             let path = paths[out.len()];
             let to = match link.on {
                 Some((other, ..)) => out[first + other].lands(path.from),
-                None => path.from + (path.to - path.from) * part,
+                None => path.from,
             };
             let turn = DVec2::from_angle((path.degrees() * part).to_radians());
             out.push(Path { to, turn, ..path });

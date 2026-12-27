@@ -223,7 +223,39 @@ block, or one of them. A block the drawing already has isn't added twice; a diff
 with the same name gets a number, as `Chair (2)`.
 
 The block is a copy: changing the file later doesn't change your drawing until you replace
-the block from it.
+the block from it. To have it follow the file, link it instead (below).
+
+### Link a file, so the block follows it
+
+A site plan, a structural grid or a detail that someone else keeps drawing belongs in a file
+of its own. **File → Link a file…** (`XATTACH` in the command palette; in the desktop app)
+places a `.drift`, DWG or DXF as a block, like **Insert block from file…**, but the block
+keeps the file's place and follows it. This is what other CAD programs call an external
+reference, or XREF.
+
+- **When the file is saved again**, the block is drawn again from it, every copy where it
+  is, at its angle, scale and layer, in one undo step. Drift looks every couple of seconds
+  while the drawing is open, and at once when you come back to its window. The status bar
+  says what was updated. Undo puts the older version back, and it stays back until you ask
+  for the update.
+- **If the update would lose something** of your drawing's, such as a dimension on a curve
+  that is gone, Drift doesn't make it. It says the file needs looking at and waits for you
+  to ask.
+- **File → Linked files…** (`XREF`) lists every linked block with its file and how they
+  stand: **Up to date**, **Changed** or **Not found**. **Update** reads the file now,
+  **Relink…** follows another file (or the same one where it now is), **Open** opens the
+  file in a tab to change it, **Pick copies** picks its copies, and **Unlink** stops
+  following: the block keeps what it has and is then a block like any other.
+- **A linked block is changed in its file.** Edit in place, Set base point and Replace from
+  file… aren't offered on it. **Make unique** gives the picked copies a block of their own,
+  which follows nothing.
+- **The drawing still opens without the file.** It holds the block as it was last read.
+  The file is looked for from the drawing's own folder first, so a project folder you move,
+  copy or send keeps to its own files.
+
+A linked file comes in as a block does: a whole drawing leaves out its text, dimensions and
+notes, and its layers aren't shown or hidden one by one. A drawing can't follow itself, or a
+drawing that follows it.
 
 ### Replace a block with a newer version
 

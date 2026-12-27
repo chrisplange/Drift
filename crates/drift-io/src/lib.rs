@@ -228,7 +228,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.14 an array's second direction (`across`); 54.15 its rows' dimensions (`dims`);
 /// 54.16 the points it is tied to (`ties`);
 /// 54.17 angles about a point (`by_points` and `reads` on an `angle`, `arm` on a line);
-/// 54.18 a ring's angle among an array's `dims` (`angle`).
+/// 54.18 a ring's angle among an array's `dims` (`angle`);
+/// 54.19 the file a block follows (`link`).
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

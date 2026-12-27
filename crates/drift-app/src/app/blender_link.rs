@@ -133,7 +133,7 @@ fn write_link(path: &std::path::Path, doc: &Document, held: bool) -> std::io::Re
 /// Seconds since Drift started, whether or not its window is being drawn (egui's own time
 /// stands still while it isn't).
 #[cfg(not(target_arch = "wasm32"))]
-fn clock() -> f64 {
+pub(crate) fn clock() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START
         .get_or_init(std::time::Instant::now)

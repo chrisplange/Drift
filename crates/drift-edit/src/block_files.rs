@@ -46,6 +46,9 @@ pub struct BlockFile {
     pub whole: bool,
     /// What a block made from the whole drawing leaves out, in words ("2 texts").
     pub left_out: Vec<String>,
+    /// The files the drawing's own blocks follow: a drawing that follows this one in turn
+    /// can't be followed by it.
+    pub links: Vec<drift_core::BlockLink>,
     /// What else to know of how it was read, in words (a 3D model's size, and the unit it
     /// was taken to be in).
     pub notes: Vec<String>,
@@ -79,6 +82,8 @@ fn patterns_used(block: &Block, pat: &str) -> Vec<Pattern> {
 /// with it shows).
 fn without_own_values(block: &Block, set: u32) -> Block {
     let mut block = block.clone();
+    // (A file of its own follows no other.)
+    block.link = None;
     block.sets.retain(|id, s| s.is_type() || *id == set);
     block
 }
@@ -342,6 +347,8 @@ pub fn model_unit(longest: f64, imperial: bool) -> (f64, Option<&'static str>) {
 impl BlockFile {
     /// The blocks of a drawing read from a file called `name` (without its extension).
     pub fn of_drawing(doc: &Document, name: &str) -> Result<BlockFile, String> {
+        let links: Vec<drift_core::BlockLink> =
+            doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
         let of = |id: BlockId, set: u32| {
             let b = doc.block(id)?;
             Some(FileBlock {
@@ -356,6 +363,7 @@ impl BlockFile {
                 blocks: of(id, set).into_iter().collect(),
                 whole: false,
                 left_out: Vec::new(),
+                links,
                 notes: Vec::new(),
             });
         }
@@ -368,6 +376,7 @@ impl BlockFile {
                 blocks: std::iter::once(whole).chain(held).collect(),
                 whole: true,
                 left_out,
+                links,
                 notes: Vec::new(),
             }),
             Err(e) => {
@@ -379,6 +388,7 @@ impl BlockFile {
                     blocks,
                     whole: false,
                     left_out: Vec::new(),
+                    links,
                     notes: Vec::new(),
                 })
             }
@@ -488,6 +498,7 @@ impl BlockFile {
             blocks,
             whole: false,
             left_out: Vec::new(),
+            links: Vec::new(),
             notes,
         })
     }
@@ -767,6 +778,16 @@ impl Editor {
     /// name, is that one, and nothing changes; another block of its name leaves it
     /// `Name (2)`, as importing a drawing does.
     pub fn insert_file_block(&mut self, file: &FileBlock) -> Result<(BlockId, u32), String> {
+        self.insert_block_as(file, None)
+    }
+
+    /// [`insert_file_block`](Self::insert_file_block), or with a `link` the block that
+    /// follows that file: always a block of its own, never one the drawing already had.
+    pub(crate) fn insert_block_as(
+        &mut self,
+        file: &FileBlock,
+        link: Option<drift_core::BlockLink>,
+    ) -> Result<(BlockId, u32), String> {
         let mut block = in_units(&file.block, self.doc.units());
         let patterns = self.bring_patterns(&mut block, &file.patterns);
         let base = block.name.trim().to_owned();
@@ -779,7 +800,10 @@ impl Editor {
         let mut n = 2;
         while let Some(id) = self.doc.block_named(&name) {
             let open = self.block_edit.is_some_and(|e| e.block == id);
+            // (A block that follows a file is that file's, and no other the same.)
             if let Some(has) = self.doc.block(id).filter(|_| !open)
+                && link.is_none()
+                && has.link.is_none()
                 && same_block(has, &block)
             {
                 // The type its copy showed (or whose values that copy changed).
@@ -793,6 +817,12 @@ impl Editor {
             n += 1;
         }
         block.name = name;
+        let label = if link.is_some() {
+            "Link file"
+        } else {
+            "Insert block from file"
+        };
+        block.link = link;
         let set = if block.sets.contains_key(&file.set) {
             file.set
         } else {
@@ -803,7 +833,7 @@ impl Editor {
             self.doc.set_custom_patterns(patterns);
         }
         let id = self.doc.add_block(block);
-        if !self.commit("Insert block from file") {
+        if !self.commit(label) {
             return Err(self
                 .out
                 .notice
@@ -887,7 +917,9 @@ pub fn library_files(units: Units) -> Vec<LibraryFile> {
         .collect()
 }
 
+mod links;
 mod replace;
+pub use links::LinkedBlock;
 pub use replace::{BlockReplacement, Placing, PlacingChoice};
 
 #[cfg(test)]

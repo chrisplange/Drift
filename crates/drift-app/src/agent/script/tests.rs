@@ -3845,13 +3845,18 @@ fn an_array_whose_copies_are_used_is_plain() {
             "line 4",
         ),
         ("point p at 0,0\narray a of p 3 x 1 m", "of points"),
+        ("circle c r 200 at 0,0\narray a of c 3 x 6 m plain", ""),
+        (
+            "circle c r 200 at 0,0\nline l from 0,0 to 9 m,0\narray a of c 4 along l level plain",
+            "",
+        ),
     ] {
         let mut s = Session::new();
         let v = run(&mut s, script);
         assert!(!s.editor.doc.has_arrays(), "{script}");
         let notes = v["notes"].to_string();
         assert!(
-            notes.contains("plain copies") && notes.contains(line),
+            (notes.contains("plain copies") || line.is_empty()) && notes.contains(line),
             "{script}: {notes}"
         );
     }

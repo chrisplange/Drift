@@ -216,7 +216,8 @@ Copies of an array can't be related, dimensioned or cut one by one. So where a l
 script uses one (`dim d cols[3] = 450`, `line l from cols[2].center to 0,0`), or uses up the original
 (`block`, `trim`, `explode`), the copies are plain geometry instead, and `notes` says which line.
 `cols[1]` is the original, and can be used either way. The copies of points, walls and what else
-can't be arrayed that way are plain too. Then only copies of a single circle or point written as
+can't be arrayed that way are plain too, as are those of an array that ends in `plain`
+(`array holes of hole 5 x 45 plain`). Then only copies of a single circle or point written as
 `count x spacing` are held in line and at that spacing; the others are placed once.
 
 ### Plain geometry

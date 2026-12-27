@@ -456,7 +456,7 @@ pub(super) fn meant(st: &Stmt) -> String {
             },
             labels.join(", ")
         ),
-        Stmt::Array { name, of, kind } => match kind {
+        Stmt::Array { name, of, kind, .. } => match kind {
             ArrayKind::Grid { first, second, up } => {
                 let mut t = format!(
                     "copies {name} of {of}: {} at {} {}",
@@ -1538,7 +1538,12 @@ impl<'s> Runner<'s> {
                     *fixed,
                 )?;
             }
-            Stmt::Array { name, of, kind } => self.array(ln, name, of, kind)?,
+            Stmt::Array {
+                name,
+                of,
+                kind,
+                plain,
+            } => self.array(ln, name, of, kind, *plain)?,
             Stmt::Relation { rel, args, at } => self.relation(ln, *rel, args, at.as_ref())?,
             Stmt::Dim {
                 kind,
@@ -2213,7 +2218,8 @@ impl<'s> Runner<'s> {
         })
     }
 
-    fn array(&mut self, ln: usize, name: &str, of: &Path, kind: &ArrayKind) -> R<()> {
+    fn array(&mut self, ln: usize, name: &str, of: &Path, kind: &ArrayKind, plain: bool) -> R<()> {
+        let plain = plain || self.s.plain_arrays;
         let src = self.curves(of)?;
         let n = src.len();
         let chunk = |made: &[EntityId]| -> Vec<Vec<EntityId>> {
@@ -2269,7 +2275,11 @@ impl<'s> Runner<'s> {
         };
         if let Some(args) = live {
             let args = args?;
-            let mut made = self.live_array(ln, name, of, &src, args.clone())?;
+            let mut made = if plain {
+                None
+            } else {
+                self.live_array(ln, name, of, &src, args.clone())?
+            };
             if made.is_none() && matches!(kind, ArrayKind::Along { .. }) {
                 let mut args = args;
                 args["plain"] = json!(true);

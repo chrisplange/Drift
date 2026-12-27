@@ -270,6 +270,8 @@ pub(super) enum Stmt {
         name: String,
         of: Path,
         kind: ArrayKind,
+        /// Copies of their own, that don't follow what they are of.
+        plain: bool,
     },
     Relation {
         rel: Rel,
@@ -1445,8 +1447,14 @@ fn statement(line: &Line) -> R<Statement> {
                     "`x` and a spacing, `by dx, dy`, `around` a centre, or `along` a curve",
                 ));
             };
-            p.done("write it as: array cols of col 5 x 6 m [, 4 x 7.2 m] | 5 by 6000, 0 | 8 around 0,0 | 6 [x 2 m] along road [level]")?;
-            Stmt::Array { name, of, kind }
+            let plain = p.eat("plain");
+            p.done("write it as: array cols of col 5 x 6 m [, 4 x 7.2 m] | 5 by 6000, 0 | 8 around 0,0 | 6 [x 2 m] along road [level]; `plain` last for copies that don't follow")?;
+            Stmt::Array {
+                name,
+                of,
+                kind,
+                plain,
+            }
         }
         "parallel" | "perpendicular" | "equal" | "collinear" | "tangent" | "concentric"
         | "coincident" | "horizontal" | "vertical" | "symmetric" | "midpoint" | "on" | "fix" => {

@@ -76,6 +76,9 @@ pub struct Session {
     /// Inside a batch or a script: the files to write once all of it has succeeded (a
     /// failure undoes the drawing's changes, but couldn't undo a file).
     to_write: Option<Vec<files::ToWrite>>,
+    /// A script's arrays are copies of their own, as if each said `plain`: the solver's test
+    /// drawings are of related copies, which is what they are there to try.
+    pub(crate) plain_arrays: bool,
 }
 
 /// A drawing open in Drift, lent to the tools for one call through the live link.
@@ -140,6 +143,7 @@ pub fn call_live(
         live: Some(Live::default()),
         new_rules: doc.new_rules,
         to_write: None,
+        plain_arrays: false,
     };
     if let Some(root) = root {
         s = s.with_root(root);
@@ -182,6 +186,7 @@ impl Session {
             live: None,
             new_rules: drift_core::DrawingRules::default(),
             to_write: None,
+            plain_arrays: false,
         }
     }
 

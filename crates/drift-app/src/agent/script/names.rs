@@ -634,7 +634,7 @@ impl Checker<'_> {
                     _ => self.define(st, name, Kind::Grid(labels.clone()))?,
                 }
             }
-            Stmt::Array { name, of, kind } => {
+            Stmt::Array { name, of, kind, .. } => {
                 self.path(st, of)?;
                 let src = if of.parts.is_empty() {
                     self.kinds

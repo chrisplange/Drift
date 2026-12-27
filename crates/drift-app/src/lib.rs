@@ -352,6 +352,8 @@ struct SimplifiedFrom {
 struct Drawing {
     /// See [`SimplifiedFrom`].
     simplified_from: Option<SimplifiedFrom>,
+    /// The Simplify review panel, while it is open (see `app::simplify_ui`).
+    simplify_review: Option<app::simplify_ui::Review>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
     /// What finishes later (a save being written) finds its drawing by it, wherever that
     /// drawing is among the tabs by then.

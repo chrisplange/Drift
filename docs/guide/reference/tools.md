@@ -120,9 +120,14 @@ fill's corners that touch but aren't one point), **Edit fill** (a shape's fill o
 is picked, in one undo step: a curve with no length or drawn twice goes; lines along each
 other, lines that carry straight on end to end, and arcs of one circle become one; a run of
 even segments round a circle becomes an arc or a circle; ends that miss each other by a hair
-meet. What it changed stays on the canvas as it was, dashed in amber with a dot at each end,
-until the drawing changes again, so every difference can be seen; **Show original geometry**
-(command palette) hides it and brings it back. Curves become one only on the same layer with the same look, line kind, group and
+meet. A panel at the top right of the canvas then says what each of these did, with a switch
+for each and a **Tolerance** slider (how far apart is the same place): change one and the
+drawing follows, still as one undo step. **Keep** closes the panel; **Use as drawn** undoes the
+Simplify. A circle whose points were written to few decimals is only recognised with the
+tolerance raised to cover the rounding. What it changed stays on the canvas as it was, dashed
+in amber with a dot at each end, until the drawing changes again, so every difference can be
+seen; **Show original** in the panel, or **Show original geometry** in the command palette,
+hides it and brings it back. Curves become one only on the same layer with the same look, line kind, group and
 shape. A curve with a relation, dimension or note on it, a wall, an array, an offset, and
 anything on a locked or hidden layer is left as it is. The status bar says what was done and
 how far anything moved. A coarse polygon (fewer than 16 sides to a turn) stays a polygon, and

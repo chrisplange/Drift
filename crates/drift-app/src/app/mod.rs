@@ -91,6 +91,8 @@ pub(crate) mod sheet_setup;
 pub(crate) mod sheet_table_ui;
 pub(crate) mod sheet_trace;
 pub(crate) mod sheets_ui;
+/// Simplify (#918): the command, its review panel and the original shown over the result.
+pub(crate) mod simplify_ui;
 pub(crate) mod smart_guides;
 pub(crate) mod snap_pie;
 pub(crate) mod spot_ui;

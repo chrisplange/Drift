@@ -61,6 +61,10 @@ impl Editor {
             tied.extend(sheet.annotations.values().flat_map(|a| a.entities()));
         }
         tied.extend(doc.arrays().flat_map(|(_, a)| a.source.iter().copied()));
+        tied.extend(
+            doc.arrays()
+                .flat_map(|(_, a)| a.layout.path().iter().copied()),
+        );
         tied.extend(doc.offsets().flat_map(|(_, o)| o.source.iter().copied()));
         tied.extend(doc.links().flat_map(|(_, l)| l.source.entities()));
         tied.extend(doc.shown_whens().map(|(id, _)| id));

@@ -110,6 +110,7 @@ mod pick_filters;
 mod pies;
 /// Zooming into Export PNG's preview.
 mod png_preview;
+mod point_angles;
 mod preferences;
 /// The quick-constrain bar on the canvas, and the message above it.
 mod quick_bar;

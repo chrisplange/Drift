@@ -1060,6 +1060,7 @@ impl DriftApp {
                     ui,
                     &[Some(Command::SelectDimensionChain), Some(Command::ChainEq)],
                 );
+                self.other_angle_item(ui);
             }
             let (align, space) = self.can_align_dimensions();
             if align || space {

@@ -59,6 +59,110 @@ fn smoke_relations_keep_the_one_picked_last() {
     assert_eq!((at(&h, a0), at(&h, a1)), turned);
 }
 
+/// #925, with real clicks: a rectangle picked whole by one of its sides, then a line, and
+/// Perpendicular with the bar's switch on Once. The rectangle turns whole, by the side
+/// clicked; the line stays; nothing is stored, and one undo puts it back. Then the same from
+/// the canvas menu, which says Relate once.
+#[test]
+fn smoke_relations_made_once_store_nothing() {
+    let Some(mut h) = harness() else { return };
+    view(&mut h, DVec2::new(-10.0, -15.0), DVec2::new(60.0, 40.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.prefs.pick_chains = true;
+    ed.doc.begin();
+    let p = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)]
+        .map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+    let r = [0, 1, 2, 3].map(|i| ed.doc.add_line(p[i], p[(i + 1) % 4]).unwrap());
+    let q = [(35.0, 5.0), (50.0, 25.0)].map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+    let l = ed.doc.add_line(q[0], q[1]).unwrap();
+    ed.commit("A rectangle and a line");
+    h.run();
+    let places = |h: &Harness<'_, DriftApp>| p.map(|id| at(h, id));
+    let was = places(&h);
+    let line = q.map(|id| at(&h, id));
+    let side = on(&h, r[1]);
+    click_with(&mut h, side, EguiModifiers::NONE);
+    let last = on(&h, l);
+    click_with(&mut h, last, EguiModifiers::SHIFT);
+    assert_eq!(h.state().drawing.editor.selection.len(), 5);
+    h.get_by_label("Relations: Once").click();
+    h.run();
+    for menu in [false, true] {
+        if menu {
+            right_click(&mut h, last);
+            assert!(h.query_by_label_contains("Add relation").is_none());
+            // (The Inspector's chip has the name too: the menu's is the one that wasn't there.)
+            let named = |h: &Harness<'_, DriftApp>| -> Vec<Pos2> {
+                let all = h.query_all_by_label("Perpendicular");
+                all.map(|n| n.rect().center()).collect()
+            };
+            let chip = named(&h);
+            // (With its arrow: the Inspector's heading has the name too.)
+            h.get_by_label("Relate once ⏵").hover();
+            h.run();
+            h.run();
+            save_png("drift_smoke_relations_once_menu.png", &mut h);
+            let at = named(&h).into_iter().find(|p| !chip.contains(p));
+            click_with(&mut h, at.expect("in the menu"), EguiModifiers::NONE);
+        } else {
+            h.get_by_label("Constrain: Perpendicular").click();
+        }
+        h.run();
+        let now = places(&h);
+        let (u, w) = (now[2] - now[1], line[1] - line[0]);
+        assert!(u.normalize().dot(w.normalize()).abs() < 1e-9, "menu {menu}");
+        for i in 0..4 {
+            for k in 0..4 {
+                let d = now[i].distance(now[k]) - was[i].distance(was[k]);
+                assert!(d.abs() < 1e-9, "menu {menu}: it kept its shape");
+            }
+        }
+        assert_eq!(q.map(|id| at(&h, id)), line, "menu {menu}: the line stays");
+        assert_eq!(h.state().drawing.editor.doc.constraints().count(), 0);
+        undo(&mut h);
+        assert_eq!(places(&h), was, "menu {menu}: one step");
+    }
+    // Alt+click in the menu does the other: kept with the switch on Once, and once on Keep.
+    let edge = h.state().drawing.editor.doc.get(r[1]).unwrap().kind;
+    for once in [true, false] {
+        h.state_mut().relate_once = once;
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.selection = [r[1], l].into();
+        ed.set_active(Some(l));
+        h.run();
+        right_click(&mut h, last);
+        let named = |h: &Harness<'_, DriftApp>| -> Vec<Pos2> {
+            let all = h.query_all_by_label("Parallel");
+            all.map(|n| n.rect().center()).collect()
+        };
+        let chip = named(&h);
+        let menu = if once {
+            "Relate once ⏵"
+        } else {
+            "Add relation ⏵"
+        };
+        h.get_by_label(menu).hover();
+        h.run();
+        h.run();
+        let at = named(&h).into_iter().find(|p| !chip.contains(p));
+        click_with(&mut h, at.expect("in the menu"), EguiModifiers::ALT);
+        h.run();
+        let ends: Vec<DVec2> = edge.points().map(|id| super::at(&h, id)).collect();
+        let way = (ends[1] - ends[0]).normalize();
+        assert!(way.perp_dot((line[1] - line[0]).normalize()).abs() < 1e-9);
+        assert_eq!(
+            q.map(|id| super::at(&h, id)),
+            line,
+            "once {once}: the line stays"
+        );
+        let kept = h.state().drawing.editor.doc.constraints().count();
+        assert_eq!(kept, usize::from(once), "once {once}, with Alt");
+        assert_eq!(h.state().relate_once, once);
+        undo(&mut h);
+        assert_eq!(places(&h), was);
+    }
+}
+
 /// The Inspector says which of what is picked stays: the one picked last, or none after a
 /// box pick; and the select tool's hint says Shift picks the active one.
 #[test]

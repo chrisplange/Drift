@@ -1009,6 +1009,21 @@ impl DriftApp {
             "A faint outline of the picked geometry stays where it started until you place it",
         );
         theme::section(ui, "Selection");
+        ui.label("Click picks");
+        let picks = self.drawing.editor.prefs.pick_chains;
+        let options = [(false, "Single curve"), (true, "Whole chain")];
+        if let Some(chains) = theme::segmented(ui, picks, &options) {
+            self.drawing.editor.prefs.pick_chains = chains;
+        }
+        ui.label(
+            egui::RichText::new(
+                "Whole chain: a curve and all it is joined to end to end. Tab or a \
+                 double-click takes the one curve. Walls pick by segment either way.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add_space(6.0);
         crate::theme::checkbox(
             ui,
             &mut self.show_temp_dims,

@@ -142,6 +142,46 @@ Tangent works between a line, circle or arc and a circle or arc anywhere, and be
 line or arc and a partial ellipse or pen curve where the two meet at an end: it keeps one
 carrying on along the other there.
 
+## Keep or Once
+
+The relation buttons on the quick bar and in the Inspector have a switch before them:
+
+- **Keep** adds the relation, and it holds from then on. Drift starts with this.
+- **Once** moves what you picked into place and stores no relation. It stays on until you switch
+  back.
+
+Alt+click on a relation does the other one for that click. **Fix** is always kept.
+
+**Keep** puts the relation on every line you picked. If you picked a whole rectangle and a line,
+**Parallel** makes all four sides parallel to it, and the rectangle goes flat. Pick only the side you
+mean, or use **Once** to turn the whole shape by it.
+
+The right-click menu and the relations pie follow the switch too. With **Once** on, the menu says
+**Relate once**, and the pie takes no relation off, except Fix. In the pie, Alt does nothing.
+
+With **Once** on, the one you pick last stays where it is, drawn with a heavier highlight. One undo
+takes the rest back:
+
+- A whole chain, picked by Tab and a click, moves as one shape and keeps its size. It goes by the
+  edge you clicked. A closed group or a wall does the same.
+- One curve, or one side of a shape, moves alone, and what it joins stretches. If the side turns and
+  relations hold the shape square, or as a slot, the shape turns with it and keeps its size.
+  Where another side is held level or fixed, the shape can't turn: it bends instead.
+- **Horizontal** and **Vertical** turn every line you picked, the last one too. Each keeps its
+  length, and joined lines stay joined: a run that carries on becomes one straight run.
+- **Coincident** puts points in the same place, but doesn't join them.
+- **Equal** and **Coradial** change the size. In a shape, only the side you clicked changes.
+- **Symmetric**: the line stays, and so does the point you picked last. The other point goes to
+  its mirror image.
+- Walls take only Horizontal, Vertical, Parallel, Perpendicular and Collinear. To put things flush
+  with a wall's face, use [Align](04-editing.md#line-things-up-with-align).
+
+After a box pick nothing was picked last: Shift+click the one that should stay, on the edge to go
+by. If you hit the wrong edge, Shift+click another.
+
+If a relation, a Fix or a dimension holds something where it is, nothing moves and the status bar
+says why.
+
 ## Automatic relations
 
 With **Auto relations** on (its switch in the status bar, or Shift+Alt+R), Drift adds relations as you draw: horizontal and

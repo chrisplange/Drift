@@ -67,6 +67,7 @@ pub(crate) mod pointer_wrap;
 pub(crate) mod quick_bar;
 pub(crate) mod rail;
 pub(crate) mod recovery;
+pub(crate) mod relate_ui;
 pub(crate) mod rename_ui;
 pub(crate) mod revisions_ui;
 pub(crate) mod room_ui;

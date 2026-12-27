@@ -128,6 +128,11 @@ impl PickCycle {
         self.handed = Some(pick);
     }
 
+    /// Whether the app's click on an annotation went on this frame, its pick not taken yet.
+    pub(crate) fn is_handing(&self) -> bool {
+        self.handed.is_some()
+    }
+
     /// What the app's click on an annotation went on to this frame.
     pub(crate) fn take_handed(&mut self) -> Option<Option<Pick>> {
         self.handed.take()

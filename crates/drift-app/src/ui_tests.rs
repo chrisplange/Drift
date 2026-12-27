@@ -104,6 +104,8 @@ mod own_blocks;
 mod own_crop;
 /// The Parameters tab's sliders: a short drag, never to zero, units in the field (#742).
 mod parameters;
+/// Click picks: single curve or whole chain (#924).
+mod pick_chains;
 /// Selection filters you can combine.
 mod pick_filters;
 /// The three pies: the snap pie's switches, flicks, taps, keys and switching.
@@ -11797,6 +11799,7 @@ fn saved_preferences_read_back_unchanged() {
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
     // (And views from 3D models since: off, its default.)
+    // (And what a click picks since #924: the one curve, its default.)
     // (And what sheets' paper looks like on screen since: white, its default.)
     // (And sheets' guide lines since #805: shown, their default.)
     // (And Export PNG's look since #848: clean, and Prairie when by hand, its defaults.)
@@ -11816,6 +11819,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")
+        .replace("chainpick=0;", "")
         .replace("paper=white;", "")
         .replace("sheetguides=1;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");

@@ -707,3 +707,74 @@ fn a_held_letter_turns_its_kind_over_once() {
     );
     assert!(h.state().snap_pie.is_some(), "the ring stays");
 }
+
+/// #925: with the relations' switch on Once the relations pie makes one once, and takes none
+/// off: a relation there already isn't lit.
+#[test]
+fn the_pie_follows_the_switch_and_takes_nothing_off() {
+    use drift_core::Constraint;
+    let Some(mut h) = harness() else { return };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ends = [(0.0, 0.0), (30.0, 0.0), (0.0, 20.0), (30.0, 32.0)]
+        .map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+    let a = ed.doc.add_line(ends[0], ends[1]).unwrap();
+    let b = ed.doc.add_line(ends[2], ends[3]).unwrap();
+    ed.doc
+        .add_constraint(Constraint::Equal { a, b })
+        .expect("equal");
+    ed.commit("Lines");
+    ed.selection = [a, b].into();
+    ed.set_active(Some(b));
+    let relations = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.constraints().map(|(_, c)| *c).collect::<Vec<_>>()
+    };
+    let lit = |h: &Harness<'_, DriftApp>, label: &str| {
+        let slices = h.state().pie_slices();
+        slices.iter().any(|s| s.label == label && s.on)
+    };
+    h.run();
+    let at = h.state().drawing.view.canvas_rect.center();
+    h.hover_at(at);
+    h.run();
+    assert!(lit(&h, "Equal"));
+    h.state_mut().relate_once = true;
+    assert!(!lit(&h, "Equal"));
+    // Its letter: parallel, and nothing stored.
+    h.key_press(Key::Q);
+    h.run();
+    h.key_press(Key::L);
+    h.run();
+    assert!(h.state().pie.is_none());
+    assert_eq!(relations(&h), [Constraint::Equal { a, b }]);
+    let way = |h: &Harness<'_, DriftApp>, id| match h.state().drawing.editor.doc.shape(id) {
+        Some(drift_core::Shape::Line { a, b }) => (b - a).normalize(),
+        _ => panic!(),
+    };
+    assert!(way(&h, a).perp_dot(way(&h, b)).abs() < 1e-9);
+    // Equal is there already: not taken off.
+    h.key_press(Key::Q);
+    h.run();
+    h.key_press(Key::E);
+    h.run();
+    assert_eq!(relations(&h), [Constraint::Equal { a, b }]);
+    // Fix goes on, and comes off, as ever.
+    h.key_press(Key::Q);
+    h.run();
+    h.key_press(Key::F);
+    h.run();
+    assert!(relations(&h).len() > 1 && lit(&h, "Fix"));
+    h.key_press(Key::Q);
+    h.run();
+    h.key_press(Key::F);
+    h.run();
+    assert_eq!(relations(&h), [Constraint::Equal { a, b }]);
+    // And on Keep, Equal's letter takes it off.
+    h.state_mut().relate_once = false;
+    h.key_press(Key::Q);
+    h.run();
+    h.key_press(Key::E);
+    h.run();
+    assert_eq!(relations(&h), []);
+}

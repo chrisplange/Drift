@@ -24,6 +24,9 @@ pub struct ArrayTool {
     readout: String,
     /// The point it would be tied to, set here.
     tie: Option<EntityId>,
+    /// Picking a path: the pointer is on one, or why not on that.
+    on_path: bool,
+    why_not: Option<String>,
     /// The block copies of the array being changed: they move, so nothing snaps to them.
     own: BTreeSet<InstanceId>,
 }
@@ -69,6 +72,11 @@ impl ArrayTool {
         }
         self.from = ed.array_base(&on.array);
         self.tie = None;
+        if on.set == CanvasSet::Path {
+            self.along(&mut on, p, ed);
+            ed.array_on_canvas = Some(on);
+            return;
+        }
         if self.picking_base {
             self.to = None;
         } else {
@@ -79,11 +87,13 @@ impl ArrayTool {
                 match steps.step {
                     drift_core::Step::Move(_) if across => Some(steps.across),
                     drift_core::Step::Move(d) => Some(d),
-                    drift_core::Step::Turn { .. } => None,
+                    _ => None,
                 }
             });
             let own = own.map(|d| d.to_angle().to_degrees());
-            let to = Self::target(p, self.from, own, on.set == CanvasSet::Center);
+            // (Along a path there is no direction to stick to.)
+            let free = on.set == CanvasSet::Center || !on.array.layout.path().is_empty();
+            let to = Self::target(p, self.from, own, free);
             self.to = Some(to);
             // (Ctrl only places it there. A length typed is that long, wherever the pointer is.)
             let ties = p.relations && !p.command && self.typed.is_none();
@@ -98,13 +108,47 @@ impl ArrayTool {
         ed.array_on_canvas = Some(on);
     }
 
+    /// Along the curve the pointer is on, with those joined to it; on none, as it was last.
+    fn along(&mut self, on: &mut OnCanvas, p: &Pointer, ed: &mut Editor) {
+        (self.from, self.to) = (None, None);
+        let (a, doc) = (&on.array, &ed.doc);
+        let curve = ed.index.pick(p.raw, p.tolerance, |id| {
+            doc.get(id).is_some_and(|e| !e.kind.is_point())
+                && !a.source.contains(&id)
+                && ed.can_stay_picked(id)
+        });
+        // (Not its own copies, which are over the path as it is shown along another.)
+        let curve = curve.filter(|c| on.id.is_none() || ed.array_of(*c) != on.id);
+        ed.hovered = curve;
+        ed.highlight.clear();
+        self.why_not = None;
+        self.readout.clear();
+        if let Some(c) = curve {
+            match ed.array_along(&on.array, c) {
+                Ok(layout) => {
+                    ed.highlight.extend(layout.path());
+                    on.array.layout = layout;
+                    let n = ed.array_steps(&on.array).map_or(0, |s| s.count);
+                    self.readout = format!("{n} along this");
+                }
+                Err(e) => self.why_not = Some(e.to_string()),
+            }
+        }
+        self.on_path = curve.is_some() && self.why_not.is_none();
+    }
+
     /// The array being changed as it is in the drawing now (its count typed meanwhile, say),
     /// but for the base point picked.
     fn as_it_is(&self, on: &mut OnCanvas, ed: &Editor) {
         if let Some(a) = on.id.and_then(|id| ed.doc.array(id)) {
             let base = on.array.base;
+            // (One about to go along a path has its sizing from the panel.)
+            let layout = (on.set == CanvasSet::Path).then(|| on.array.layout.clone());
             on.array = a.clone();
             on.array.base = base;
+            if let Some(l) = layout {
+                on.array.layout = l;
+            }
         }
     }
 
@@ -114,6 +158,13 @@ impl ArrayTool {
             return;
         };
         self.as_it_is(&mut on, ed);
+        if on.set == CanvasSet::Path && !self.on_path {
+            let why = self.why_not.clone();
+            let why = why.unwrap_or_else(|| "click a line or a curve to go along".into());
+            ed.out.notice = Some(format!("Array: {why}"));
+            ed.array_on_canvas = Some(on);
+            return;
+        }
         if let Some(to) = self.to {
             on.array = ed.array_set_to(&on.array, on.set, to, self.typed, self.tie);
         }
@@ -123,6 +174,9 @@ impl ArrayTool {
             return;
         }
         ed.out.tool_done = true;
+        if on.set == CanvasSet::Path {
+            ed.highlight.clear();
+        }
         match on.id {
             Some(id) => {
                 let to = on.array;
@@ -145,21 +199,25 @@ impl ArrayTool {
 fn readout(ed: &Editor, on: &OnCanvas, p: &Pointer) -> String {
     let length = |v: f64| p.units.format_readout(v);
     let steps = ed.array_steps(&on.array).ok();
-    let (first, second) = steps.map_or((0, 0), |s| (s.count, s.rows));
+    let (first, second) = steps.as_ref().map_or((0, 0), |s| (s.count, s.rows));
     let (sizing, clear, count, step) = match &on.array.layout {
         ArrayLayout::Circular { center: [x, y], .. } => {
             return format!("Center {}, {}", length(x.value), length(y.value));
         }
+        ArrayLayout::Path { sizing, .. } => {
+            let far = sizing.clone().spacing_mut().map_or(0.0, |v| v.value);
+            return format!("Spacing {} · {first}", length(far));
+        }
         ArrayLayout::Linear {
             across: Some(x), ..
         } if matches!(on.set, CanvasSet::AcrossSpacing | CanvasSet::AcrossLength) => {
-            let step = steps.map_or(0.0, |s| s.across.length());
+            let step = steps.as_ref().map_or(0.0, |s| s.across.length());
             (&x.sizing, x.clear, second, step)
         }
         ArrayLayout::Linear { sizing, clear, .. } => {
-            let step = steps.map_or(0.0, |s| match s.step {
+            let step = steps.as_ref().map_or(0.0, |s| match s.step {
                 drift_core::Step::Move(d) => d.length(),
-                drift_core::Step::Turn { .. } => 0.0,
+                _ => 0.0,
             });
             (sizing, *clear, first, step)
         }
@@ -190,6 +248,9 @@ impl Tool for ArrayTool {
             return "Click the array's base point · Esc keeps the one it has".into();
         }
         match self.set {
+            Some(CanvasSet::Path) => {
+                "Click a line or a curve to array along, with those joined to it · Esc cancels"
+            }
             Some(CanvasSet::Center) => "Click the center to array round · Esc cancels",
             Some(CanvasSet::Length | CanvasSet::AcrossLength) => {
                 "Click where the last copy goes, or type the length · Tab: the spacing · B: \
@@ -205,6 +266,10 @@ impl Tool for ArrayTool {
 
     fn is_busy(&self) -> bool {
         true
+    }
+
+    fn wants_snap(&self) -> bool {
+        self.set != Some(CanvasSet::Path)
     }
 
     fn is_modal(&self) -> bool {
@@ -243,6 +308,9 @@ impl Tool for ArrayTool {
         if ed.array_on_canvas.as_ref().is_none_or(|on| on.done) {
             return false;
         }
+        if self.set == Some(CanvasSet::Path) {
+            ed.highlight.clear();
+        }
         ed.array_on_canvas = None;
         ed.out.tool_done = true;
         true
@@ -257,7 +325,8 @@ impl Tool for ArrayTool {
             return false;
         };
         match (key, on.set) {
-            (_, CanvasSet::Center) => return false,
+            (_, CanvasSet::Center | CanvasSet::Path) => return false,
+            (ToolKey::Next, _) if !on.array.layout.path().is_empty() => return false,
             (ToolKey::B, _) => self.picking_base = true,
             (ToolKey::Next, CanvasSet::Spacing) => on.set = CanvasSet::Length,
             (ToolKey::Next, CanvasSet::Length) => on.set = CanvasSet::Spacing,

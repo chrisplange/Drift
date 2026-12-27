@@ -24,6 +24,7 @@ pub mod regions;
 pub mod rooms;
 pub mod simplify;
 mod snap;
+pub mod walk;
 pub mod walls;
 
 pub use index::{BoxIndex, IdHasher, IdSet, PointRole, SceneIndex};

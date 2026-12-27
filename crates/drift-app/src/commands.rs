@@ -188,6 +188,8 @@ pub(crate) enum Command {
     Scale,
     /// The Inspector's array of the selection: linear, or (true) circular.
     Array(bool),
+    /// An array of the selection along a path, picked next.
+    PathArray,
     /// Save the drawing as a new option: the whole sketch, or the values only.
     SaveOption(bool),
     ApplyOption(drift_core::VariantId),
@@ -720,7 +722,7 @@ impl Spec {
             Command::Move => Some(Icon::Glyph(Glyph::Move)),
             Command::Rotate => Some(Icon::Glyph(Glyph::Rotate)),
             Command::Scale => Some(Icon::Glyph(Glyph::Scale)),
-            Command::Array(_) => Some(Icon::Glyph(Glyph::Array)),
+            Command::Array(_) | Command::PathArray => Some(Icon::Glyph(Glyph::Array)),
             Command::LassoSelect => Some(Icon::Glyph(Glyph::Lasso)),
             Command::AngleByPoints => Some(Icon::Tool(ToolKind::Dimension)),
             Command::WallsFromCurves | Command::WallsFromLines => Some(Icon::Tool(ToolKind::Wall)),
@@ -1016,7 +1018,7 @@ pub(crate) const RAIL: &[RailGroup] = {
                 },
                 Slot {
                     head: K::Array(false),
-                    more: &[K::Array(true)],
+                    more: &[K::Array(true), K::PathArray],
                 },
             ],
         },
@@ -2705,6 +2707,16 @@ fn table() -> Vec<Spec> {
         .when(When::Selection)
         .aliases(&["ARRAYPOLAR", "AR"])
         .words("pattern polar radial copies repeat"),
+        Spec::new(
+            "modify.path_array",
+            C::Modify,
+            K::PathArray,
+            "Path array…",
+            "Copies of the selection along a line or a curve, which you click next",
+        )
+        .when(When::Selection)
+        .aliases(&["ARRAYPATH", "AR"])
+        .words("pattern along curve divide measure copies repeat follow"),
         tool("modify.offset", C::Modify, ToolKind::Offset)
             .keys(const { &[plain(Key::O)] })
             .aliases(&["OFFSET", "O"]),

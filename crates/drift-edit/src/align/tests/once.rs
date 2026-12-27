@@ -759,15 +759,19 @@ fn turned_house(ed: &mut Editor, turn: f64) -> Vec<EntityId> {
     ids
 }
 
+/// How long a line is, or a round's radius.
+fn size(ed: &Editor, id: EntityId) -> f64 {
+    match ed.doc.shape(id) {
+        Some(Shape::Line { a, b }) => a.distance(b),
+        _ => round(ed, id).1,
+    }
+}
+
 /// One side of a shape held by relations, picked alone, turns the shape with it at any angle:
 /// it gets there, and the rest is as big as it was.
 #[test]
 fn a_side_of_one_shape_turns_it_and_does_not_stretch_it() {
     type Draw = fn(&mut Editor, f64) -> Vec<EntityId>;
-    let size = |ed: &Editor, id: EntityId| match ed.doc.shape(id) {
-        Some(Shape::Line { a, b }) => a.distance(b),
-        _ => round(ed, id).1,
-    };
     let square: Draw = |ed, turn| held_square(ed, DVec2::ZERO, turn);
     let turned = |draw: Draw, turn: i32| {
         let mut ed = Editor::default();
@@ -941,6 +945,86 @@ fn a_side_of_each_of_several_related_shapes_does_not_stretch_the_rest() {
     for sides in &row {
         assert!((long(&ed, sides[0]) - 40.0).abs() < 1e-7);
         assert!((18.0..22.0).contains(&long(&ed, sides[1])));
+    }
+}
+
+/// A line hanging from an end of the picked side leaves the shape free to turn about that end,
+/// also where the line is the one that stays, is level, is fixed at its far end, or carries on
+/// into another shape. So does the end of the one that stays, held on the picked side.
+#[test]
+fn a_line_hanging_from_a_shape_does_not_keep_it_from_turning() {
+    type Draw = fn(&mut Editor, f64) -> Vec<EntityId>;
+    let shapes: [(&str, Draw); 4] = [
+        ("square", |ed, turn| held_square(ed, DVec2::ZERO, turn)),
+        ("L", |ed, turn| turned_l(ed, DVec2::ZERO, turn)),
+        ("slot", turned_slot),
+        ("house", turned_house),
+    ];
+    let hangs = [
+        "stays", "level", "sized", "fixed", "link", "level", "sized", "fixed", "link",
+    ];
+    for (name, draw) in shapes {
+        for (k, hang) in hangs.iter().enumerate() {
+            let label = if k < 5 { "Parallel" } else { "Horizontal" };
+            for (turn, side, end) in (5..=175)
+                .step_by(10)
+                .flat_map(|t| [(t, 0, 0), (t, 0, 1), (t, 1, 0), (t, 1, 1)])
+            {
+                let mut ed = Editor::default();
+                let ids = draw(&mut ed, f64::from(turn).to_radians());
+                let corner = ends(&ed, ids[side])[end];
+                let from = at(&ed, corner);
+                let hung = line(&mut ed, from, from + v(60.0, 0.0));
+                let [a, b] = ends(&ed, hung);
+                relate(&mut ed, Constraint::Coincident { a: corner, b: a });
+                match *hang {
+                    "stays" => {}
+                    "fixed" => {
+                        let at = at(&ed, b);
+                        relate(&mut ed, Constraint::Fix { point: b, at });
+                    }
+                    _ => {
+                        relate(&mut ed, Constraint::Horizontal { line: hung });
+                    }
+                }
+                if matches!(*hang, "sized" | "link") {
+                    relate(&mut ed, Constraint::Distance { a, b, value: 60.0 });
+                }
+                if *hang == "link" {
+                    let next = held_square(&mut ed, from + v(60.0, 0.0), 0.5);
+                    let a = ends(&ed, next[0])[0];
+                    relate(&mut ed, Constraint::Coincident { a, b });
+                }
+                let stays = if *hang == "stays" {
+                    hung
+                } else {
+                    line(&mut ed, v(0.0, 90.0), v(30.0, 90.0))
+                };
+                let was: Vec<f64> = ids.iter().map(|id| size(&ed, *id)).collect();
+                let stays = (label == "Parallel").then(|| alone(stays));
+                let done = ed.relate_once_with(label, stays.as_ref(), &[alone(ids[side])]);
+                let what = format!("{name}, {hang}, {label}, {turn}, side {side}, end {end}");
+                assert_eq!(done, Ok(Aligned::Moved), "{what}");
+                for (id, was) in ids.iter().zip(&was) {
+                    let now = size(&ed, *id);
+                    assert!((now - was).abs() < 1e-6, "{what}: {was} is now {now}");
+                }
+            }
+        }
+    }
+    for turn in [5, 155, 165, 175] {
+        let mut ed = Editor::default();
+        let ids = turned_l(&mut ed, DVec2::ZERO, f64::from(turn).to_radians());
+        let stays = line(&mut ed, v(0.0, 60.0), v(30.0, 60.0));
+        let (point, curve) = (ends(&ed, stays)[0], ids[0]);
+        let on = Constraint::PointOnCurve { point, curve };
+        assert!(ed.add_constraints("On curve", &[on]).is_ok());
+        let was: Vec<f64> = ids.iter().map(|id| size(&ed, *id)).collect();
+        made(&mut ed, "Perpendicular", &alone(stays), &[alone(ids[0])]);
+        for (id, was) in ids.iter().zip(&was) {
+            let now = size(&ed, *id);
+            assert!((now - was).abs() < 1e-6, "{turn}: {was} is now {now}");
+        }
     }
 }
 

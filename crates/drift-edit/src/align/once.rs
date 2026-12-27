@@ -1528,8 +1528,8 @@ impl Editor {
 
     /// Where the points that relations tie to `runs`, but aren't picked, go with the turns in
     /// their `paths` (not the slides): those of one shape with a pick as it does, others tied
-    /// to its direction about their own middle. Not those of a shape that can't turn whole: a
-    /// side held level, or a point that stays, would have to come all the way back.
+    /// to its direction about their own middle. Not a part that something in it holds level or in
+    /// place: that would have to come all the way back.
     fn carried(
         &self,
         picks: &Picks,
@@ -1542,8 +1542,8 @@ impl Editor {
         if !paths.iter().any(Path::turns) {
             return Places::default();
         }
-        // The points each relation ties, and whether by direction alone.
-        let mut ties: Vec<(BTreeSet<EntityId>, bool)> = Vec::new();
+        // The points of each thing a relation ties, and whether by direction alone.
+        let mut ties: Vec<(Vec<BTreeSet<EntityId>>, bool)> = Vec::new();
         // The points each level or plumb one is about.
         let mut level: Vec<BTreeSet<EntityId>> = Vec::new();
         // Those that stay.
@@ -1585,7 +1585,8 @@ impl Editor {
                 c,
                 C::Parallel { .. } | C::Perpendicular { .. } | C::Angle { .. }
             );
-            ties.push((points, way));
+            let each = c.entities().map(|e| self.doc.defining_points([e]));
+            ties.push((each.collect(), way));
         }
         // From the picks on, each with the turn of the one it is reached from.
         let links: Vec<&Link> = runs.iter().flatten().collect();
@@ -1593,25 +1594,40 @@ impl Editor {
         let mut left: VecDeque<(EntityId, usize)> = (0..links.len())
             .flat_map(|k| picked(k).iter().map(move |p| (*p, k)))
             .collect();
-        // The shapes that can't turn whole. (About a picked point that is fixed, they can; and
-        // two shapes held level with each other can each turn.)
         let moved: BTreeSet<EntityId> = left.iter().map(|(p, _)| *p).collect();
+        // (Between two shapes, only a direction counts: they can turn on their own, also where
+        // they are held level with each other.)
         level.retain(|points| shapes.are_one(points));
-        let still = held.difference(&moved).chain(level.iter().flatten());
-        let still: BTreeSet<EntityId> = still.map(|p| shapes.top(*p)).collect();
-        let goes = |p: &EntityId| moved.contains(p) || !still.contains(&shapes.top(*p));
-        // (Between two shapes, only a direction counts.)
-        ties.retain(|(points, way)| (*way || shapes.are_one(points)) && points.iter().all(goes));
-        let mut on: HashMap<EntityId, Vec<&BTreeSet<EntityId>>> = HashMap::new();
-        for (points, _) in &ties {
-            for p in points {
-                on.entry(*p).or_default().push(points);
+        ties.retain_mut(|(each, way)| {
+            let all: BTreeSet<EntityId> = each.iter().flatten().copied().collect();
+            let one = shapes.are_one(&all);
+            if one {
+                *each = vec![all];
+            }
+            one || *way
+        });
+        // The parts that can't turn: with something level in them, or two points that stay.
+        // (About a single one, they can; and so can what hangs from them by one point.)
+        if held.len() > 1 {
+            level.push(held.clone());
+        }
+        let tied = ties.iter().flat_map(|(each, _)| each);
+        let parts = Parts::of(&tied.chain(&level).collect::<Vec<_>>());
+        let still: HashSet<Option<EntityId>> = level.iter().map(|l| parts.part(l)).collect();
+        let goes = |points: &BTreeSet<EntityId>| {
+            points.is_subset(&moved) || !still.contains(&parts.part(points))
+        };
+        ties.retain(|(each, _)| each.iter().all(goes));
+        let mut on: HashMap<EntityId, Vec<&Vec<BTreeSet<EntityId>>>> = HashMap::new();
+        for (each, _) in &ties {
+            for p in each.iter().flatten() {
+                on.entry(*p).or_default().push(each);
             }
         }
         held.extend(&moved);
         let mut reached: Vec<(EntityId, usize)> = Vec::new();
         while let Some((p, k)) = left.pop_front() {
-            for q in on.remove(&p).into_iter().flatten().flatten() {
+            for q in on.remove(&p).into_iter().flatten().flatten().flatten() {
                 if held.insert(*q) {
                     reached.push((*q, k));
                     left.push_back((*q, k));
@@ -2508,6 +2524,65 @@ impl Editor {
             return Err(NO_NEAREST.into());
         }
         Ok((p - c) / d * (r - d))
+    }
+}
+
+/// Points tied to each other, in parts: two that share a single point can each turn about it,
+/// and so are two parts, unless something else ties them as well.
+struct Parts {
+    /// The point each is reached from, and in how many steps from the first.
+    up: HashMap<EntityId, (EntityId, usize)>,
+    /// Under one top, the points of a part, but for the one it is reached by.
+    joined: Joined,
+}
+
+impl Parts {
+    fn of(ties: &[&BTreeSet<EntityId>]) -> Self {
+        let mut on: HashMap<EntityId, Vec<&BTreeSet<EntityId>>> = HashMap::new();
+        for tie in ties {
+            for p in *tie {
+                on.entry(*p).or_default().push(tie);
+            }
+        }
+        let mut up: HashMap<EntityId, (EntityId, usize)> = HashMap::new();
+        for first in ties.iter().copied().flatten() {
+            if up.contains_key(first) {
+                continue;
+            }
+            up.insert(*first, (*first, 0));
+            let mut left = VecDeque::from([*first]);
+            while let Some(p) = left.pop_front() {
+                let steps = up[&p].1 + 1;
+                for q in on.remove(&p).into_iter().flatten().flatten() {
+                    up.entry(*q).or_insert_with(|| {
+                        left.push_back(*q);
+                        (p, steps)
+                    });
+                }
+            }
+        }
+        // A tie closes a ring with the ways its points are reached by: all of that is one part.
+        let mut joined = Joined::default();
+        for tie in ties {
+            for (a, b) in tie.iter().zip(tie.iter().cycle().skip(1)) {
+                let (mut a, mut b) = (*a, *b);
+                let mut below = None;
+                while a != b {
+                    if up[&a].1 < up[&b].1 {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    joined.join(a, *below.get_or_insert(a));
+                    a = up[&a].0;
+                }
+            }
+        }
+        Self { up, joined }
+    }
+
+    /// The part a tie's points are of: the farthest of them is never the one it is reached by.
+    fn part(&self, tie: &BTreeSet<EntityId>) -> Option<EntityId> {
+        let farthest = tie.iter().max_by_key(|p| self.up.get(p).map(|(_, n)| *n))?;
+        Some(self.joined.top(*farthest))
     }
 }
 

@@ -456,6 +456,29 @@ fn a_shape_picked_whole_is_still_one_with_a_curve_of_it_gone() {
     }
 }
 
+/// But where what is left of it isn't joined any more, it is as many lines as there are.
+#[test]
+fn a_shape_picked_whole_is_two_with_the_middle_of_it_gone() {
+    let corners = [v(0.0, 0.0), v(25.0, 0.0), v(40.0, 20.0), v(48.0, 50.0)];
+    for clicked in 0..3 {
+        let (mut ed, mut sel) = editor(true);
+        let l = lines(&mut ed, &corners, false);
+        let there = on(&ed, l[clicked]);
+        click_chain(&mut ed, &mut sel, there, PLAIN);
+        ed.doc.begin();
+        ed.doc.delete([l[1]]);
+        ed.commit("Trim");
+        ed.sync();
+        assert_eq!(ed.selection, set(&[l[0], l[2]]));
+        let offered = ed.once_options();
+        assert!(offered.contains(&"Parallel"), "{clicked}: {offered:?}");
+        if clicked != 1 {
+            assert_eq!(ed.relate_once("Parallel"), Ok(Aligned::Moved), "{clicked}");
+            assert!(way(&ed, l[0]).perp_dot(way(&ed, l[2])).abs() < 1e-9);
+        }
+    }
+}
+
 /// Two shapes in a box, then a Shift-click on an edge of one: that shape stays, by that edge,
 /// and the other goes whole.
 #[test]

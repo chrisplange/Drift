@@ -200,7 +200,7 @@ impl Editor {
 
     /// Forget the clicks on what isn't picked any more; one on a shape some of which was let
     /// go is on that curve alone. (Not where some of it is gone from the drawing, two pieces
-    /// made one say: the rest is still a shape picked whole.)
+    /// made one say, and the rest is still joined: that is still a shape picked whole.)
     fn drop_dead_clicks(&mut self) {
         let mut list = std::mem::take(&mut self.clicks.list);
         list.retain_mut(|c| {
@@ -208,20 +208,29 @@ impl Editor {
             if whole && !c.set.is_subset(&self.selection) {
                 let mut left = (*c.set).clone();
                 left.retain(|id| self.doc.get(*id).is_some());
-                match (c.on, left.first()) {
-                    (_, None) => return false,
-                    (_, Some(only)) if left.len() == 1 => c.on = On::Part(*only),
-                    (On::Part(id), _) if !left.contains(&id) => c.on = On::Inside,
-                    _ => {}
+                let some_gone = left.len() < c.set.len();
+                if some_gone && left.is_subset(&self.selection) && self.are_joined(&left) {
+                    c.on = match c.on {
+                        On::Part(id) if left.contains(&id) => c.on,
+                        _ if left.len() > 1 => On::Inside,
+                        _ => left.first().map_or(c.on, |only| On::Part(*only)),
+                    };
+                    c.set = Rc::new(left);
+                } else if let On::Part(id) = c.on {
+                    c.set = Rc::new([id].into());
                 }
-                c.set = match c.on {
-                    On::Part(id) if !left.is_subset(&self.selection) => Rc::new([id].into()),
-                    _ => Rc::new(left),
-                };
             }
             self.click_holds(c)
         });
         self.clicks.list = list;
+    }
+
+    /// Whether these are all of one chain, or of what one click picks.
+    fn are_joined(&self, ids: &BTreeSet<EntityId>) -> bool {
+        ids.first().is_some_and(|id| {
+            let chain = self.whole_chain(*id);
+            chain.is_some_and(|c| ids.is_subset(&c)) || ids.is_subset(&self.pick_set(*id))
+        })
     }
 
     fn click_holds(&self, click: &Click) -> bool {

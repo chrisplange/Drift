@@ -1625,14 +1625,17 @@ impl Editor {
         let bound = Parts::of(&bound.iter().collect::<Vec<_>>());
         let ties = ties.into_iter().flat_map(|(each, way, long)| {
             let all = all(&each);
-            if !shapes.are_one(&all) {
-                return if way { vec![each] } else { Vec::new() };
-            }
-            // (Then a turn doesn't go from one to the other by it, either.)
-            if long && bound.part(&each[0]) != bound.part(&each[1]) {
+            let one = shapes.are_one(&all);
+            // (Then a turn doesn't go from one to the other by it, either: but each line that is
+            // to keep a length goes whole.)
+            if long && !(one && bound.part(&each[0]) == bound.part(&each[1])) {
                 return each.into_iter().map(|one| vec![one]).collect();
             }
-            vec![vec![all]]
+            match (one, way) {
+                (true, _) => vec![vec![all]],
+                (_, true) => vec![each],
+                _ => Vec::new(),
+            }
         });
         let mut ties: Vec<Vec<BTreeSet<EntityId>>> = ties.collect();
         let tied = ties.iter().flatten();

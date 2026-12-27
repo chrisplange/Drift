@@ -1093,6 +1093,40 @@ fn a_turn_does_not_go_by_equal_to_the_shape_that_stays() {
     }
 }
 
+/// Lines that hang from the shape that turns go with it at their lengths, also where they are
+/// as long as a side of the shape that stays.
+#[test]
+fn a_line_as_long_as_a_side_of_the_shape_that_stays_keeps_its_length() {
+    for further in [false, true] {
+        let mut ed = Editor::default();
+        let mine = held_square(&mut ed, DVec2::ZERO, 0.3);
+        let its = held_square(&mut ed, v(200.0, 0.0), 1.0);
+        let mut from = ends(&ed, mine[2])[0];
+        let mut hung = Vec::new();
+        for (far, b) in [(20.0, its[1]), (40.0, mine[0])] {
+            let there = at(&ed, from);
+            let a = line(&mut ed, there, there + v(far, 0.0));
+            let [near, end] = ends(&ed, a);
+            relate(&mut ed, Constraint::Coincident { a: from, b: near });
+            relate(&mut ed, Constraint::Equal { a, b });
+            hung.push((a, far));
+            from = end;
+            if !further {
+                break;
+            }
+        }
+        let was: Vec<_> = its.iter().map(|id| line_of(&ed, *id)).collect();
+        made(&mut ed, "Parallel", &alone(its[0]), &[alone(mine[0])]);
+        for (id, was) in its.iter().zip(&was) {
+            assert_eq!(line_of(&ed, *id), *was);
+        }
+        let mine = mine.iter().copied().zip([40.0, 20.0, 40.0, 20.0]);
+        for (id, was) in mine.chain(hung) {
+            assert!((long(&ed, id) - was).abs() < 1e-6, "{further}: {was}");
+        }
+    }
+}
+
 /// A trapezoid on a level base, its legs as long as each other.
 fn level_trapezoid(ed: &mut Editor) -> Vec<EntityId> {
     let at = [v(0.0, 0.0), v(40.0, 0.0), v(34.0, 20.0), v(6.0, 20.0)];

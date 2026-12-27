@@ -6,7 +6,7 @@
 //! the block does (relations, dimensions, variables, types and limits). Any other drawing
 //! can be a block too: all it shows, as one block, with its base point at the origin.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use drift_core::blocks::AS_DRAWN;
 use drift_core::{
@@ -84,6 +84,7 @@ fn without_own_values(block: &Block, set: u32) -> Block {
     let mut block = block.clone();
     // (A file of its own follows no other.)
     block.link = None;
+    block.clear_layers();
     block.sets.retain(|id, s| s.is_type() || *id == set);
     block
 }
@@ -250,6 +251,12 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
     // Its texts go in as the block's own, those of its copies with them (exploded, a
     // copy's text is the drawing's). Each keeps the colour its layer gave it: a copy is on
     // one layer.
+    let text_layers: Vec<LayerId> = ed
+        .doc
+        .texts()
+        .filter(|(_, t)| !hidden.contains(&t.layer))
+        .map(|(_, t)| t.layer)
+        .collect();
     let texts: Vec<drift_core::SketchText> = ed
         .doc
         .texts()
@@ -267,6 +274,21 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
         .collect();
     ed.select_all();
     ed.settle_areas();
+    // Which layer each curve and fill is on, by where it is: the block is made at the
+    // drawing's origin, so each is in the block where it is in the drawing.
+    let mut curve_layers: HashMap<Place, LayerId> = HashMap::new();
+    for id in &ed.selection {
+        if let (Some(e), Some(shape)) = (ed.doc.get(*id), ed.doc.shape(*id)) {
+            curve_layers.entry(place_of(&shape)).or_insert(e.layer);
+        }
+    }
+    let fill_layers: Vec<(DVec2, LayerId)> =
+        ed.doc.fills().map(|(_, f)| (f.seed, f.layer)).collect();
+    let names: Vec<(LayerId, String)> = ed
+        .doc
+        .layers()
+        .map(|(id, l)| (id, l.name.clone()))
+        .collect();
     keep_looks(&mut ed);
     // (Under a name no block of the file has: the file may be named as a block in it.)
     let mut unique = String::from("Block");
@@ -284,6 +306,55 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
     };
     block.name = name.to_owned();
     block.texts = texts;
+    // A block of more than one layer says which each thing was on, so that they can be
+    // shown and hidden layer by layer where it is linked (as its plain shape).
+    {
+        let of_items: Option<Vec<LayerId>> = block
+            .items
+            .iter()
+            .map(|i| curve_layers.get(&place_of(&i.shape)).copied())
+            .collect();
+        let of_fills: Option<Vec<LayerId>> = block
+            .fills
+            .iter()
+            .map(|f| {
+                let at = fill_layers
+                    .iter()
+                    .find(|(seed, _)| seed.distance(f.seed) <= SAME);
+                at.map(|(_, layer)| *layer)
+            })
+            .collect();
+        if let (Some(of_items), Some(of_fills)) = (of_items, of_fills) {
+            let used: BTreeSet<LayerId> = of_items
+                .iter()
+                .chain(&of_fills)
+                .chain(&text_layers)
+                .copied()
+                .collect();
+            let listed: Vec<&(LayerId, String)> =
+                names.iter().filter(|(id, _)| used.contains(id)).collect();
+            let place = |layer: &LayerId| {
+                let at = listed.iter().position(|(id, _)| id == layer);
+                at.and_then(|k| u16::try_from(k).ok())
+            };
+            let all = |of: &[LayerId]| of.iter().map(place).collect::<Option<Vec<u16>>>();
+            if listed.len() > 1
+                && let (Some(items), Some(fills), Some(texts)) =
+                    (all(&of_items), all(&of_fills), all(&text_layers))
+            {
+                block.layers = listed
+                    .iter()
+                    .map(|(_, name)| drift_core::BlockLayer {
+                        name: name.clone(),
+                        shown: true,
+                    })
+                    .collect();
+                block.item_layers = items;
+                block.fill_layers = fills;
+                block.text_layers = texts;
+            }
+        }
+    }
     let patterns = patterns_used(&block, ed.doc.custom_patterns());
     let made = FileBlock {
         block,
@@ -292,6 +363,19 @@ fn whole_drawing(doc: &Document, name: &str) -> Result<(FileBlock, Vec<String>),
         lasting_ids: false,
     };
     Ok((made, left_out))
+}
+
+/// Where a curve is, to a thousandth of a millimetre, and what kind it is: what tells a
+/// block's curve from the others of the drawing it was made of.
+type Place = (std::mem::Discriminant<Shape>, [i64; 4]);
+
+fn place_of(shape: &Shape) -> Place {
+    let b = shape.bounds();
+    let at = |x: f64| (x * 1000.0).round() as i64;
+    (
+        std::mem::discriminant(shape),
+        [at(b.min.x), at(b.min.y), at(b.max.x), at(b.max.y)],
+    )
 }
 
 /// Curves and fills of several layers keep how their layers draw them: a block's copy is on
@@ -761,6 +845,11 @@ fn same_block(has: &Block, b: &Block) -> bool {
     };
     drawn
         && has.texts == b.texts
+        && has
+            .layers
+            .iter()
+            .map(|l| &l.name)
+            .eq(b.layers.iter().map(|l| &l.name))
         && has.limits == b.limits
         && has.fills.len() == b.fills.len()
         && has.fills.iter().zip(&b.fills).all(|(x, y)| same_fill(x, y))

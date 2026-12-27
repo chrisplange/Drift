@@ -158,7 +158,7 @@ impl Document {
         let Some(b) = self.blocks.get(&i.block) else {
             return Vec::new();
         };
-        b.texts.iter().map(|t| i.apply_text(t)).collect()
+        b.shown_texts().map(|(_, t)| i.apply_text(t)).collect()
     }
 
     /// A copy's curves in the world, with their style and look, curve for curve with its

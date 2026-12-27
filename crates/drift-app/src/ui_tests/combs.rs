@@ -32,6 +32,20 @@ fn curves(h: &mut Harness<'_, DriftApp>) {
     ed.selection = picked.into_iter().collect();
 }
 
+/// An arc and an ellipse beside the chain, picked with it.
+fn rounds(h: &mut Harness<'_, DriftApp>) {
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let v = DVec2::new;
+    let [c, a, b] = [v(60.0, -70.0), v(90.0, -70.0), v(60.0, -40.0)].map(|q| ed.doc.add_point(q));
+    let arc = ed.doc.add_arc(c, a, b).unwrap();
+    let [c, major, minor] =
+        [v(180.0, -70.0), v(220.0, -70.0), v(180.0, -50.0)].map(|q| ed.doc.add_point(q));
+    let ellipse = ed.doc.add_ellipse(c, major, minor).unwrap();
+    ed.commit("Rounds");
+    ed.selection.extend([arc, ellipse]);
+}
+
 fn fit(h: &mut Harness<'_, DriftApp>, min: DVec2, max: DVec2) {
     h.state_mut().drawing.view.fit_target = Some(drift_core::Bounds { min, max });
     h.run();
@@ -77,4 +91,34 @@ fn combs_zoom_with_their_curves() {
     h.ctx.set_theme(egui::Theme::Light);
     h.run();
     save_png("drift_ui_combs_light.png", &mut h);
+    // Arcs and ellipses picked with them are combed at the same scale.
+    h.state_mut().comb_gain = 1.0;
+    rounds(&mut h);
+    assert_eq!(h.state().drawing.editor.combed_curves().len(), 5);
+    let view = drift_edit::combs::CombView::all(4.0);
+    assert_eq!(
+        h.state().drawing.editor.curvature_combs(&view).strips.len(),
+        5
+    );
+    fit(&mut h, v(-40.0, -130.0), v(280.0, 110.0));
+    save_png("drift_ui_combs_rounds.png", &mut h);
+}
+
+#[test]
+fn comb_settings_are_saved() {
+    let Some(mut h) = harness() else { return };
+    assert!(h.state().comb_normalize && h.state().comb_gain == 1.0);
+    h.state_mut().comb_normalize = false;
+    h.state_mut().comb_gain = 2.5;
+    let saved = h.state().view_prefs();
+    assert!(saved.contains("combnorm=0;combscale=2.5;"), "{saved}");
+    let Some(mut next) = harness() else { return };
+    next.state_mut().apply_view_prefs(&saved);
+    assert!(!next.state().comb_normalize);
+    assert_eq!(next.state().comb_gain, 2.5);
+    // A scale no bar could have set is brought into what it offers.
+    next.state_mut()
+        .apply_view_prefs("combscale=1e9;combnorm=1");
+    assert_eq!(next.state().comb_gain, crate::app::COMB_GAIN.1);
+    assert!(next.state().comb_normalize);
 }

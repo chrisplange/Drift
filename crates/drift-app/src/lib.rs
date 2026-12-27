@@ -1068,6 +1068,8 @@ pub struct DriftApp {
     show_combs: bool,
     /// The user's factor on the combs' automatic length (Pen tool bar; 1 at the start).
     comb_gain: f32,
+    /// Whether the combs' tallest quill is held to a share of the curves' length.
+    comb_normalize: bool,
     /// Every wall's centreline is shown (View → Wall centrelines).
     show_wall_centrelines: bool,
     /// The drawing crosshair's size and weight.
@@ -1334,6 +1336,7 @@ impl DriftApp {
             library_category: Some(library::Category::Doors),
             show_combs: true,
             comb_gain: 1.0,
+            comb_normalize: true,
             show_wall_centrelines: false,
             crosshair: Default::default(),
             round_scale: true,

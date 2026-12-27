@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use drift_core::{Constraint, DVec2, EntityId, EntityKind, Shape, SketchItem};
+use drift_core::{Constraint, EntityId, EntityKind, Shape, SketchItem};
 
 use crate::combs::{Comb, CombView};
 use crate::editor::Editor;
@@ -214,12 +214,12 @@ impl Editor {
     }
 
     /// The curvature comb of the picked curves as `view` sees it ([`crate::combs`]). None
-    /// with more than [`MAX_COMBED_CURVES`] Béziers picked.
+    /// with more than [`MAX_COMBED_CURVES`] of them picked.
     pub fn curvature_combs(&self, view: &CombView) -> Comb {
         self.curvature_combs_of(&self.combed_curves(), view)
     }
 
-    /// The picked Béziers, as many as it takes to tell there are too many to comb: what
+    /// The picked curves that take a comb (pen curves, arcs, circles and ellipses), as many as it takes to tell there are too many to comb: what
     /// [`curvature_combs`](Self::curvature_combs) draws. It depends only on what is picked
     /// and the drawing's make-up, not on where anything is.
     pub fn combed_curves(&self) -> Vec<EntityId> {
@@ -227,9 +227,15 @@ impl Editor {
             .iter()
             .copied()
             .filter(|id| {
-                self.doc
-                    .get(*id)
-                    .is_some_and(|e| matches!(e.kind, EntityKind::Bezier { .. }))
+                self.doc.get(*id).is_some_and(|e| {
+                    matches!(
+                        e.kind,
+                        EntityKind::Bezier { .. }
+                            | EntityKind::Arc { .. }
+                            | EntityKind::Circle { .. }
+                            | EntityKind::Ellipse { .. }
+                    )
+                })
             })
             .take(MAX_COMBED_CURVES + 1)
             .collect()
@@ -238,12 +244,9 @@ impl Editor {
     /// [`curvature_combs`](Self::curvature_combs) for `curves`
     /// ([`combed_curves`](Self::combed_curves)).
     pub fn curvature_combs_of(&self, curves: &[EntityId], view: &CombView) -> Comb {
-        let curves: Vec<[DVec2; 4]> = curves
+        let curves: Vec<Shape> = curves
             .iter()
-            .filter_map(|id| match self.doc.shape(*id)? {
-                Shape::Bezier { p } => Some(p),
-                _ => None,
-            })
+            .filter_map(|id| self.doc.shape(*id).filter(crate::combs::combed))
             .collect();
         if curves.len() > MAX_COMBED_CURVES {
             return Comb::default();
@@ -252,7 +255,7 @@ impl Editor {
     }
 }
 
-/// Curvature combs are drawn for up to this many picked Béziers. Past it (a whole imported
+/// Curvature combs are drawn for up to this many picked curves. Past it (a whole imported
 /// drawing picked, say) the combs would cover the drawing, unreadable, and drawing them
 /// slowed every frame.
 pub const MAX_COMBED_CURVES: usize = 50;
@@ -260,6 +263,7 @@ pub const MAX_COMBED_CURVES: usize = 50;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drift_core::DVec2;
     use drift_solver::Param;
 
     fn v(x: f64, y: f64) -> DVec2 {

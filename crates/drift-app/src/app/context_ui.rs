@@ -697,9 +697,14 @@ impl DriftApp {
                 crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs")
                     .on_hover_text("On picked curves: quills as long as the curve is tight");
                 if self.show_combs {
+                    crate::theme::checkbox(ui, &mut self.comb_normalize, "Normalize")
+                        .on_hover_text(
+                            "Keep the tallest quill to half a curve's length, so a sharp \
+                             spot can't run off the screen",
+                        );
                     ui.add(
                         egui::DragValue::new(&mut self.comb_gain)
-                            .range(0.05..=50.0)
+                            .range(super::COMB_GAIN.0..=super::COMB_GAIN.1)
                             .speed(0.02)
                             .max_decimals(2)
                             .prefix("Comb scale ×"),

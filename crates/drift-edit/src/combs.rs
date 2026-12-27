@@ -14,14 +14,87 @@
 //!   curvature changes sign.
 //! - Only what is in the window is worked out, so zooming far in costs no more.
 
-use drift_core::DVec2;
-use drift_core::shape::{bezier_curvature, bezier_point, bezier_tangent};
+use drift_core::shape::{bezier_point, bezier_second, bezier_tangent};
+use drift_core::{DVec2, Shape};
+
+/// Whether `shape` is a kind that takes a comb: a pen curve, an arc, a circle or an ellipse.
+pub fn combed(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::Bezier { .. } | Shape::Arc { .. } | Shape::Circle { .. } | Shape::Ellipse { .. }
+    )
+}
+
+/// A curve at `t` in 0..1 along it: the point, and the first and second derivatives by `t`.
+/// A point or a line (no comb) stays where it starts.
+fn at(shape: &Shape, t: f64) -> [DVec2; 3] {
+    // An ellipse's (or with equal axes a circle's) from its centre and two half axes.
+    let round = |center: DVec2, a: DVec2, b: DVec2, start: f64, sweep: f64| {
+        let (sin, cos) = (start + sweep * t).sin_cos();
+        [
+            center + a * cos + b * sin,
+            (b * cos - a * sin) * sweep,
+            (a * cos + b * sin) * -(sweep * sweep),
+        ]
+    };
+    match *shape {
+        Shape::Bezier { p } => [
+            bezier_point(&p, t),
+            bezier_tangent(&p, t),
+            bezier_second(&p, t),
+        ],
+        Shape::Circle { center, radius } => round(
+            center,
+            DVec2::X * radius,
+            DVec2::Y * radius,
+            0.0,
+            std::f64::consts::TAU,
+        ),
+        Shape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => round(center, DVec2::X * radius, DVec2::Y * radius, start, sweep),
+        Shape::Ellipse {
+            center,
+            major,
+            minor,
+            start,
+            sweep,
+        } => round(
+            center,
+            major,
+            major.normalize_or_zero().perp() * minor,
+            start,
+            sweep,
+        ),
+        Shape::Line { a, .. } | Shape::Point(a) => [a, DVec2::ZERO, DVec2::ZERO],
+    }
+}
+
+/// Signed curvature (1 / radius, positive turning left) from the two derivatives.
+fn curvature(d1: DVec2, d2: DVec2) -> f64 {
+    let len = d1.length();
+    if len < 1e-12 {
+        return 0.0;
+    }
+    d1.perp_dot(d2) / (len * len * len)
+}
+
+fn curvature_at(shape: &Shape, t: f64) -> f64 {
+    let [_, d1, d2] = at(shape, t);
+    curvature(d1, d2)
+}
 
 /// How the comb is looked at.
 #[derive(Clone, Copy, Debug)]
 pub struct CombView {
     /// The user's own factor on the automatic length (1 = as [`comb_scale`] has it).
     pub gain: f64,
+    /// Hold the tallest quill to [`TALLEST`] of the mean curve's length: where a sharp spot
+    /// would send one off the screen, the whole comb is scaled down to keep it in.
+    pub normalize: bool,
     /// Screen pixels to one drawing unit.
     pub px: f64,
     /// The part of the drawing that shows (two opposite corners); `None` for all of it.
@@ -29,10 +102,11 @@ pub struct CombView {
 }
 
 impl CombView {
-    /// The whole drawing at `px` pixels a unit.
+    /// The whole drawing at `px` pixels a unit, at the automatic length as it comes.
     pub fn all(px: f64) -> Self {
         Self {
             gain: 1.0,
+            normalize: false,
             px,
             window: None,
         }
@@ -62,6 +136,9 @@ pub const QUILL_PX: f64 = 5.0;
 pub const FLAT_PX: f64 = 0.1;
 /// The mean quill, as a share of the mean curve's length.
 const MEAN_HEIGHT: f64 = 0.16;
+/// Normalized, the tallest quill is at most this share of the mean curve's length (before
+/// the user's factor).
+pub const TALLEST: f64 = 0.5;
 /// Curves turning less than this in all (radians) are combed as if they turned this much:
 /// a line that is straight but for rounding grows no comb.
 const LEAST_TURN: f64 = 0.02;
@@ -74,35 +151,54 @@ const MOST_QUILLS: f64 = 4096.0;
 
 /// One curve, measured: its cumulative length at `SPANS + 1` even parameters.
 struct Measured {
-    p: [DVec2; 4],
+    p: Shape,
     /// `along[i]` is the length from the start to `t = i / SPANS`.
     along: [f64; SPANS + 1],
     /// How far the curve's direction turns in all (radians, unsigned).
     turn: f64,
+    /// The greatest curvature found (unsigned), at the spans' ends and middles.
+    peak: f64,
 }
 
 impl Measured {
-    fn new(p: [DVec2; 4]) -> Self {
-        let speed = |t: f64| bezier_tangent(&p, t).length();
+    fn new(p: Shape) -> Self {
+        let speed = |t: f64| at(&p, t)[1].length();
         let mut along = [0.0; SPANS + 1];
         let h = 1.0 / SPANS as f64;
         let mut turn = 0.0;
         let mut before: Option<DVec2> = None;
+        let mut peak = curvature_at(&p, 1.0).abs();
         for i in 0..SPANS {
             let t = i as f64 * h;
             // Simpson's rule on the speed.
             along[i + 1] =
                 along[i] + h / 6.0 * (speed(t) + 4.0 * speed(t + h / 2.0) + speed(t + h));
-            // Turning from one span's middle to the next's (ends can have no direction).
-            let d = bezier_tangent(&p, t + h / 2.0);
-            if d.length_squared() > 0.0 {
-                if let Some(b) = before {
-                    turn += b.perp_dot(d).atan2(b.dot(d)).abs();
+            peak = peak
+                .max(curvature_at(&p, t).abs())
+                .max(curvature_at(&p, t + h / 2.0).abs());
+            // Turning, by half spans (a place with no direction, as an end can be, is
+            // passed over).
+            let last = if i + 1 == SPANS { 1.0 } else { f64::NAN };
+            for u in [t, t + h / 2.0, last] {
+                let d = if u.is_nan() {
+                    DVec2::ZERO
+                } else {
+                    at(&p, u)[1]
+                };
+                if d.length_squared() > 0.0 {
+                    if let Some(b) = before {
+                        turn += b.perp_dot(d).atan2(b.dot(d)).abs();
+                    }
+                    before = Some(d);
                 }
-                before = Some(d);
             }
         }
-        Self { p, along, turn }
+        Self {
+            p,
+            along,
+            turn,
+            peak,
+        }
     }
 
     fn length(&self) -> f64 {
@@ -120,11 +216,14 @@ impl Measured {
 /// The length of a quill where the curvature is 1 (so an area, in drawing units): the mean
 /// quill over all of `curves` comes out [`MEAN_HEIGHT`] of the mean curve's length. `None`
 /// for curves with no length.
-pub fn comb_scale(curves: &[[DVec2; 4]]) -> Option<f64> {
-    scale_of(&curves.iter().map(|p| Measured::new(*p)).collect::<Vec<_>>())
+pub fn comb_scale(curves: &[Shape]) -> Option<f64> {
+    scale_of(
+        &curves.iter().map(|p| Measured::new(*p)).collect::<Vec<_>>(),
+        false,
+    )
 }
 
-fn scale_of(curves: &[Measured]) -> Option<f64> {
+fn scale_of(curves: &[Measured], normalize: bool) -> Option<f64> {
     let length: f64 = curves.iter().map(Measured::length).sum();
     let turn: f64 = curves.iter().map(|c| c.turn).sum();
     if curves.is_empty() || !positive(length) {
@@ -132,7 +231,12 @@ fn scale_of(curves: &[Measured]) -> Option<f64> {
     }
     // Mean curvature is turn / length; the mean quill is to be MEAN_HEIGHT × mean length.
     let mean = length / curves.len() as f64;
-    Some(MEAN_HEIGHT * mean * length / turn.max(LEAST_TURN))
+    let scale = MEAN_HEIGHT * mean * length / turn.max(LEAST_TURN);
+    let peak = curves.iter().map(|c| c.peak).fold(0.0, f64::max);
+    if normalize && positive(peak) {
+        return Some(scale.min(TALLEST * mean / peak));
+    }
+    Some(scale)
 }
 
 /// A size there is: over nothing, and not without end.
@@ -149,10 +253,10 @@ struct Sample {
     k: f64,
 }
 
-fn sample(p: &[DVec2; 4], t: f64, scale: f64) -> Sample {
-    let base = bezier_point(p, t);
-    let n = bezier_tangent(p, t).normalize_or_zero().perp();
-    let k = bezier_curvature(p, t);
+fn sample(p: &Shape, t: f64, scale: f64) -> Sample {
+    let [base, d1, d2] = at(p, t);
+    let n = d1.normalize_or_zero().perp();
+    let k = curvature(d1, d2);
     // Quills point away from the centre of curvature, as in CAD combs.
     let tip = base - n * (k * scale);
     Sample {
@@ -193,7 +297,7 @@ impl Window {
 
 /// What the tip line of one curve is worked out with.
 struct TipLine<'a> {
-    p: &'a [DVec2; 4],
+    p: &'a Shape,
     scale: f64,
     /// [`FLAT_PX`] in drawing units.
     tol: f64,
@@ -222,7 +326,7 @@ impl TipLine<'_> {
         // Where the curvature changes sign the comb crosses the curve: through it exactly.
         if a.k * b.k < 0.0 {
             let t = a.t + (b.t - a.t) * (a.k / (a.k - b.k));
-            let cross = bezier_point(p, t);
+            let [cross, ..] = at(p, t);
             out.push([cross, cross]);
         }
         out.push([b.base, b.tip]);
@@ -272,12 +376,12 @@ impl Quills<'_> {
     }
 }
 
-/// The comb of `curves` (cubic Béziers by their control points) as `view` sees it. Empty
+/// The comb of `curves` (pen curves, arcs, circles and ellipses; other kinds have none) as `view` sees it. Empty
 /// where there is nothing to show: no curves, no length, or no curvature at all.
-pub fn comb(curves: &[[DVec2; 4]], view: &CombView) -> Comb {
+pub fn comb(curves: &[Shape], view: &CombView) -> Comb {
     let mut out = Comb::default();
     let measured: Vec<Measured> = curves.iter().map(|p| Measured::new(*p)).collect();
-    let Some(auto) = scale_of(&measured) else {
+    let Some(auto) = scale_of(&measured, view.normalize) else {
         return out;
     };
     let scale = auto * view.gain;
@@ -365,6 +469,10 @@ mod tests {
         DVec2::new(x, y)
     }
 
+    fn b(p: [DVec2; 4]) -> Shape {
+        Shape::Bezier { p }
+    }
+
     /// A curve with a tight bend, a gentle one, and an inflection between.
     fn wave() -> [DVec2; 4] {
         [v(0.0, 0.0), v(10.0, 60.0), v(70.0, -50.0), v(100.0, 10.0)]
@@ -387,7 +495,7 @@ mod tests {
     #[test]
     fn the_line_through_the_tips_is_smooth_on_the_screen_at_any_zoom() {
         for px in [0.5, 4.0, 40.0, 400.0] {
-            let c = comb(&[wave()], &CombView::all(px));
+            let c = comb(&[b(wave())], &CombView::all(px));
             assert_eq!(c.strips.len(), 1, "one curve, one strip");
             let line = tips(&c);
             assert!(line.len() > 128, "{px}: {} points", line.len());
@@ -408,7 +516,7 @@ mod tests {
                 gain,
                 ..CombView::all(px)
             };
-            comb(&[wave()], &view).strips[0]
+            comb(&[b(wave())], &view).strips[0]
                 .iter()
                 .map(|[base, tip]| base.distance(*tip))
                 .fold(0.0, f64::max)
@@ -419,7 +527,7 @@ mod tests {
         assert!((far - near).abs() < 0.01 * far, "{far} against {near}");
         // Closer in, more quills: about as far apart on the screen.
         for px in [1.0, 8.0, 64.0] {
-            let c = comb(&[wave()], &CombView::all(px));
+            let c = comb(&[b(wave())], &CombView::all(px));
             let gap = c.quills[0][0].distance(c.quills[1][0]) * px;
             assert!(
                 (QUILL_PX * 0.6..QUILL_PX * 2.2).contains(&gap),
@@ -435,8 +543,8 @@ mod tests {
     fn a_drawing_eight_times_the_size_has_the_same_comb_eight_times_the_size() {
         let big = wave().map(|q| q * 8.0);
         let (a, b) = (
-            comb(&[wave()], &CombView::all(8.0)),
-            comb(&[big], &CombView::all(1.0)),
+            comb(&[b(wave())], &CombView::all(8.0)),
+            comb(&[b(big)], &CombView::all(1.0)),
         );
         assert_eq!(a.quills.len(), b.quills.len());
         for (q, r) in a.quills.iter().zip(&b.quills) {
@@ -448,7 +556,7 @@ mod tests {
     fn quills_stand_evenly_along_the_curve_and_away_from_its_centre() {
         // Handles of very different lengths: the parameter runs unevenly.
         let lop = [v(0.0, 0.0), v(2.0, 30.0), v(40.0, 90.0), v(200.0, 0.0)];
-        let c = comb(&[lop], &CombView::all(4.0));
+        let c = comb(&[b(lop)], &CombView::all(4.0));
         let gaps: Vec<f64> = c
             .quills
             .windows(2)
@@ -459,7 +567,7 @@ mod tests {
             .fold((f64::MAX, 0.0f64), |(lo, hi), g| (lo.min(*g), hi.max(*g)));
         assert!(hi < lo * 1.15, "quills {lo} to {hi} apart");
         // Round a circle the quills are one length and point outwards.
-        let c = comb(&[quarter(50.0)], &CombView::all(4.0));
+        let c = comb(&[b(quarter(50.0))], &CombView::all(4.0));
         let h = heights(&c);
         let mean = h.iter().sum::<f64>() / h.len() as f64;
         // (the mean quill is MEAN_HEIGHT of the curve's length)
@@ -482,11 +590,11 @@ mod tests {
         // Two quarter circles; then one of them with a handle pulled nearly onto its anchor.
         let round = quarter(50.0);
         let mut sharp = quarter(50.0).map(|q| q + v(200.0, 0.0));
-        let calm = comb_scale(&[round, sharp]).unwrap();
+        let calm = comb_scale(&[b(round), b(sharp)]).unwrap();
         sharp[1] = sharp[0] + v(0.0, 0.05);
-        let spiked = comb_scale(&[round, sharp]).unwrap();
+        let spiked = comb_scale(&[b(round), b(sharp)]).unwrap();
         // The curvature there is thousands of times the circle's; the scale barely moves.
-        assert!(bezier_curvature(&sharp, 0.0).abs() > 1000.0 / 50.0);
+        assert!(curvature_at(&b(sharp), 0.0).abs() > 1000.0 / 50.0);
         assert!(
             spiked > 0.5 * calm && spiked < 1.5 * calm,
             "{calm} to {spiked}"
@@ -494,16 +602,104 @@ mod tests {
     }
 
     #[test]
+    fn normalized_the_tallest_quill_is_held_and_calm_curves_are_as_they_were() {
+        let tallest = |p: [DVec2; 4], normalize: bool| {
+            let view = CombView {
+                normalize,
+                ..CombView::all(4.0)
+            };
+            comb(&[b(p)], &view)
+                .strips
+                .iter()
+                .flatten()
+                .map(|[base, tip]| base.distance(*tip))
+                .fold(0.0, f64::max)
+        };
+        // A quarter circle is under the limit either way.
+        let round = quarter(50.0);
+        assert_eq!(tallest(round, true), tallest(round, false));
+        // With a handle pulled nearly onto its anchor, the quill there would be far longer
+        // than the curve; normalized it is half the curve's length.
+        let mut sharp = round;
+        sharp[1] = sharp[0] + v(0.0, 0.05);
+        let length = Measured::new(b(sharp)).length();
+        assert!(tallest(sharp, false) > 20.0 * length);
+        let held = tallest(sharp, true);
+        assert!((held - TALLEST * length).abs() < 1e-6 * length, "{held}");
+    }
+
+    #[test]
+    fn arcs_circles_and_ellipses_are_combed_too() {
+        let view = CombView::all(4.0);
+        let c = v(10.0, 20.0);
+        // An arc's quills are one length, pointing out from its centre: whichever way it
+        // is swept.
+        for sweep in [2.0, -2.0] {
+            let arc = Shape::Arc {
+                center: c,
+                radius: 30.0,
+                start: 0.5,
+                sweep,
+            };
+            let comb = comb(&[arc], &view);
+            assert_eq!(comb.strips.len(), 1);
+            let want = MEAN_HEIGHT * 60.0;
+            for [base, tip] in &comb.quills {
+                assert!((base.distance(c) - 30.0).abs() < 1e-9);
+                assert!((tip.distance(c) - 30.0 - want).abs() < 1e-6, "{sweep}");
+            }
+        }
+        // A circle's comb closes on itself.
+        let circle = Shape::Circle {
+            center: c,
+            radius: 30.0,
+        };
+        let strip = &comb(&[circle], &view).strips[0];
+        assert!(strip[0][1].distance(strip[strip.len() - 1][1]) < 1e-9);
+        // An ellipse's is tallest at the ends of its long axis, by the cube of the axes'
+        // ratio: there the curvature is a / b², at the short axis's ends b / a².
+        let ellipse = Shape::Ellipse {
+            center: c,
+            major: v(40.0, 0.0),
+            minor: 20.0,
+            start: 0.0,
+            sweep: std::f64::consts::TAU,
+        };
+        let h = heights(&comb(&[ellipse], &view));
+        let (lo, hi) = h
+            .iter()
+            .fold((f64::MAX, 0.0f64), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+        assert!((hi / lo - 8.0).abs() < 0.05, "{lo} to {hi}");
+        // An arc and a pen curve picked together share one scale.
+        let arc = Shape::Arc {
+            center: v(0.0, 0.0),
+            radius: 50.0,
+            start: 0.0,
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        let both = comb(&[arc, b(quarter(50.0))], &view);
+        let h = heights(&both);
+        let mean = h.iter().sum::<f64>() / h.len() as f64;
+        assert!(h.iter().all(|x| (x - mean).abs() < 0.03 * mean));
+        // Lines have none.
+        let line = Shape::Line {
+            a: v(0.0, 0.0),
+            b: v(9.0, 9.0),
+        };
+        assert!(!combed(&line) && comb(&[line], &view).is_empty());
+    }
+
+    #[test]
     fn the_comb_passes_through_the_curve_where_it_stops_turning_one_way() {
-        let c = comb(&[wave()], &CombView::all(4.0));
+        let c = comb(&[b(wave())], &CombView::all(4.0));
         let crossings = c.strips[0].iter().filter(|[base, tip]| base == tip).count();
         assert_eq!(crossings, 1, "one inflection");
         // A straight curve has no comb; nor has nothing.
         let line = [v(0.0, 0.0), v(10.0, 0.0), v(20.0, 0.0), v(30.0, 0.0)];
-        assert!(comb(&[line], &CombView::all(4.0)).is_empty());
+        assert!(comb(&[b(line)], &CombView::all(4.0)).is_empty());
         assert!(comb(&[], &CombView::all(4.0)).is_empty());
         let dot = [v(1.0, 1.0); 4];
-        assert!(comb(&[dot], &CombView::all(4.0)).is_empty());
+        assert!(comb(&[b(dot)], &CombView::all(4.0)).is_empty());
     }
 
     #[test]
@@ -514,11 +710,10 @@ mod tests {
         let at = bezier_point(&wave(), 0.5);
         let half = DVec2::splat(500.0 / px);
         let view = CombView {
-            gain: 1.0,
-            px,
             window: Some([at - half, at + half]),
+            ..CombView::all(px)
         };
-        let c = comb(&[wave()], &view);
+        let c = comb(&[b(wave())], &view);
         assert!(!c.quills.is_empty() && !c.strips.is_empty());
         assert!(c.quills.len() < 2000, "{} quills", c.quills.len());
         assert!(tips(&c).len() < 2000, "{} tips", tips(&c).len());
@@ -527,6 +722,6 @@ mod tests {
             window: Some([v(1e4, 1e4), v(1e4 + 1.0, 1e4 + 1.0)]),
             ..view
         };
-        assert!(comb(&[wave()], &away).is_empty());
+        assert!(comb(&[b(wave())], &away).is_empty());
     }
 }

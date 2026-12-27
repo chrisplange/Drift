@@ -309,11 +309,15 @@ impl DriftApp {
             ),
             ("ai", self.ai_link),
             ("models", self.model_views),
+            ("chainpick", self.drawing.editor.prefs.pick_chains),
         ];
         let mut prefs: Vec<String> = flags
             .iter()
             .map(|(k, v)| format!("{k}={}", u8::from(*v)))
             .collect();
+        if let Some(key) = self.model_unit.and_then(app::model_ui::unit_key) {
+            prefs.push(format!("modelunit={key}"));
+        }
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
@@ -423,6 +427,7 @@ impl DriftApp {
                 "auto" => self.drawing.editor.prefs.auto_relations = on,
                 "merge" => self.drawing.editor.prefs.auto_merge = on,
                 "ends" => self.drawing.editor.prefs.always_endpoints = on,
+                "chainpick" => self.drawing.editor.prefs.pick_chains = on,
                 "crops" => self.show_view_crops = on,
                 "sheetguides" => self.show_sheet_guides = on,
                 "combs" => self.show_combs = on,
@@ -483,6 +488,7 @@ impl DriftApp {
                 }
                 "ai" => self.ai_link = on,
                 "models" => self.model_views = on,
+                "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]
                 "upchk" => self.updates.auto_check = on,
@@ -1546,6 +1552,7 @@ impl DriftApp {
             self.tool = kind.create();
             self.drawing.editor.pick_cycle.reset();
             self.drawing.editor.hovered = None;
+            self.drawing.editor.forget_chain_hover();
             self.drawing.editor.reach = None;
             self.drawing.editor.hovered_fill = None;
         }

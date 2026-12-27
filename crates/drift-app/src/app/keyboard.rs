@@ -164,8 +164,26 @@ impl DriftApp {
             self.ensure_select_tool();
             let now = ctx.input(|i| i.time);
             match self.drawing.editor.preview_chain() {
+                // (Click picks on Whole chain: down to the one curve.)
+                Some(0) if self.drawing.editor.tab_took_one_curve() => self.set_status(
+                    "One curve: click to pick it · Tab again for its chain".to_owned(),
+                    false,
+                    now,
+                ),
                 // Over a curve: its chain is highlighted, for a click to pick.
                 Some(0) => {}
+                // (At a corner, which a click there still picks.)
+                Some(n)
+                    if self.drawing.editor.prefs.pick_chains
+                        && self.drawing.editor.lit_chain().is_none()
+                        && self.drawing.editor.chain_preview.is_none() =>
+                {
+                    self.set_status(
+                        format!("Clicks pick the chain of {n} again: point at a curve of it"),
+                        false,
+                        now,
+                    );
+                }
                 Some(n) => self.set_status(
                     format!("A chain of {n}: click to pick it · Tab again for the one curve"),
                     false,

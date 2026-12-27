@@ -1,12 +1,13 @@
 //! The Inspector for picked offsets (#247): one distance, shown or not, and Detach.
 
+use crate::app::inspector::Skeleton;
 use drift_core::OffsetId;
 
 use crate::*;
 
 impl DriftApp {
     /// The Inspector for picked offsets. False when no offset is picked.
-    pub(crate) fn offset_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn offset_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let offsets: Vec<OffsetId> = self.drawing.editor.selected_offsets().into_iter().collect();
         let Some(first) = offsets
             .first()
@@ -36,8 +37,7 @@ impl DriftApp {
             1 => format!("Offset {}", offsets[0]),
             n => format!("{n} offsets"),
         };
-        app::panels::title(ui, Some(ToolKind::Offset), &name, "");
-        self.inspector_layer_row(ui);
+        sk.head(self, ui, Some(ToolKind::Offset), &name, "");
         let doc = &self.drawing.editor.doc;
         theme::section(ui, "Offset");
         // Distance: a value or an expression of variables.

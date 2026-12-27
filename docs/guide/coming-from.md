@@ -10,7 +10,7 @@ Everywhere: the command palette (Ctrl+K) finds any command by name, and ? lists 
 | In Revit | In Drift |
 |---|---|
 | Temporary dimensions on a picked wall | The same: pick one line or click a wall and dashed dimensions appear. Click a value to type a new one; the lock makes it permanent; drag the far end's square to measure to something else. [Temporary dimensions](tutorials/05-temporary-dimensions.md). |
-| Tab to cycle and pick chains | Tab highlights the chain of connected curves under the pointer; click picks it. |
+| Tab to cycle and pick chains | Tab highlights the chain of connected curves under the pointer; click picks it. Or have every click pick the chain: Preferences → Editing → **Click picks** (then take the one curve, by Tab or a double-click, for its temporary dimensions). |
 | Thin lines (TL) | Shift+Alt+W, or the status bar. |
 | Families | Blocks, with a library of US doors, windows, cabinets, fixtures and furniture, named "Family – Type". [Blocks](tutorials/07-blocks.md). No parametric blocks yet: each size is its own block. Doors and windows hosted in walls have their own tool, **Opening** (Shift+O), with US or metric families and types ([Doors and windows](tutorials/15-openings.md)). |
 | Sheets, views, view titles, scales | Views are drawn on the canvas with the **View** tool (a named crop at a scale) and dragged onto sheets from the **Views** list. Reframe a view's crop and every sheet it's on follows. Unlike Revit, a view can go on several sheets. Each placed view has a title and a number. Architectural and engineering scales are there. [Sheets and output](tutorials/10-sheets-and-output.md). |
@@ -41,6 +41,7 @@ What's different: Drift is 2D only. Walls are drawn as 2D walls with joins, door
 | Layers, ByLayer | The same model: colour, line weight and line type by layer unless set on the object. Layer **0** always exists. |
 | Blocks, INSERT, BEDIT, BASE, EXPLODE | **Make** block (then click its base point), **Place block** (I), double-click a copy to edit in place, **Set base point**, **Explode**. **Make block from group** and **Explode to group** turn groups and blocks into each other. Blocks go to and from DXF. |
 | BHATCH, pick points | **Fill / hatch** (H): click inside an area. Hatches are associative. `.pat` files import. |
+| DIMANGULAR, Specify vertex | **Dimension** (D), **Angle (3 points)** in the top bar: the corner, then a point on each side. |
 | Paper space layouts and viewports | Sheets and views. A DXF's layouts come in as sheets. |
 | MOVE, ROTATE with base point | G and R with the selection, B to pick the base point or pivot; type values. Or drag the selection and type a distance: it moves that far towards the pointer. |
 | COPY | Shift+D, or Ctrl+C / Ctrl+V. |
@@ -60,6 +61,7 @@ Drift's sketcher is modelled on the SolidWorks sketch.
 | In SolidWorks | In Drift |
 |---|---|
 | Smart Dimension | **Dimension** (D): click geometry, place the label; the kind follows. Type the value straight away. |
+| Angle from three points | The tool's **Angle (3 points)** mode: the corner first, then a point on each side. |
 | Add Relations | The **Inspector**'s **Add relation** buttons, the right-click menu, or the relations pie (Q). |
 | Inferred relations | Lines snap straight and get Horizontal / Vertical. Drawing on from a line, arc, partial ellipse or pen curve, guides show square to the line or along the curve's tangent, and add Perpendicular or Tangent. |
 | Blue / black / red status | The same colours (white instead of black on the dark theme), and the DOF count in the status bar. |

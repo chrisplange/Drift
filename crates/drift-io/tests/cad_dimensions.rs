@@ -867,3 +867,43 @@ fn heads_are_solids() {
         assert!(!outside.iter().any(|e| matches!(e, EntityType::Solid(_))));
     }
 }
+
+/// An angle about a point is a three point one: its points in their own order, and what it measures
+/// round to 360°, which the CAD library's own measuring stops short of at 180.
+#[test]
+fn a_point_angle_is_a_three_point_dimension() {
+    let at = v(120.0, -40.0);
+    let way = |degrees: f64, out: f64| at + DVec2::from_angle(degrees.to_radians()) * out;
+    let inches = DxfUnits::of(&Units::architectural());
+    for degrees in [0.0, 60.0, 180.0, 210.0, 300.0] {
+        let (a, b) = (way(20.0, 30.0), way(20.0 + degrees, 70.0));
+        let arc = way(20.0 + degrees / 2.0, 50.0);
+        let mut dim = dimension(Measures::PointAngle { at, a, b, arc });
+        dim.note.tolerance = Tolerance::Symmetric(0.5);
+        let d = drawing(DraftStyle::default(), Units::default(), vec![dim]);
+        assert_eq!((d.dims.list.len(), d.dims.drawn), (1, 0), "{degrees}");
+        for units in [DxfUnits::MM, inches] {
+            for doc in both(&d, units) {
+                let back = dimensions(&doc);
+                let [Cad::Angular3Pt(d)] = &back[..] else {
+                    panic!("{degrees}: {back:?}")
+                };
+                let points = [
+                    (d.angle_vertex, at),
+                    (d.first_point, a),
+                    (d.second_point, b),
+                    (d.definition_point, arc),
+                ];
+                for (is, want) in points {
+                    let want = want / units.mm_per_unit;
+                    assert!(near(is.x, want.x) && near(is.y, want.y), "{is:?} {want}");
+                }
+                let reads = d.base.actual_measurement.to_degrees();
+                assert!((reads - degrees).abs() < 1e-9, "{reads} for {degrees}");
+                assert_eq!(d.base.text_override().unwrap_or(""), "", "the value alone");
+                assert_eq!(d.base.style_name, "Drift");
+                assert!(doc.block_records.get(&d.base.block_name).is_some());
+            }
+        }
+    }
+}

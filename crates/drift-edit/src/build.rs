@@ -340,10 +340,11 @@ impl Editor {
     }
 
     /// What a click on the curve or point `id` selects ([`clicked_set`](Self::clicked_set)
-    /// for a wall's part).
+    /// for a wall's part; its chain where [`chain_to_pick`](Self::chain_to_pick) has one).
     pub fn click_set(&self, id: EntityId) -> BTreeSet<EntityId> {
         let set = self.clicked_whole(id).map(|hit| self.clicked_set(hit));
         set.filter(|s| !s.is_empty())
+            .or_else(|| self.chain_to_pick(id).map(|c| (*c).clone()))
             .unwrap_or_else(|| self.pick_set(id))
     }
 

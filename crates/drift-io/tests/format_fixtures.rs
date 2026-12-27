@@ -178,9 +178,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // (From 54.5 an array's source: a line, a circle and their three points.)
         let has_arrays = (version, addition) >= (54, 5);
         let array_sources = if has_arrays { 5 } else { 0 };
+        // (From 54.17 what angles about a point are on: four points and a line. No arms.)
+        let hinges = if (version, addition) >= (54, 17) {
+            5
+        } else {
+            0
+        };
         assert_eq!(
             plain,
-            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources,
+            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources + hinges,
             "{}",
             at("entities")
         );
@@ -197,9 +203,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         };
         // (From 51.1 a dimension across the door's jambs, which holds its width: #777.)
         let door_width = usize::from((version, addition) >= (51, 1));
+        // (From 54.17 two angles about a point.)
+        let angles = if (version, addition) >= (54, 17) {
+            2
+        } else {
+            0
+        };
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar + on_chair + door_width + linked,
+            CONSTRAINTS + fixes + sides + collar + on_chair + door_width + linked + angles,
             "{}",
             at("constraints")
         );
@@ -378,16 +390,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
-        // (54.18) A block's text.
+        // (54.19) A block's text.
         let in_blocks: Vec<_> = doc.blocks().flat_map(|(_, b)| b.texts.clone()).collect();
-        if (version, addition) >= (54, 18) {
+        if (version, addition) >= (54, 19) {
             assert_eq!(in_blocks, [fixture_block_text()], "{}", at("block text"));
         } else {
             assert_eq!(in_blocks, [], "{}", at("no block text"));
         }
-        // (54.17) A block that follows a file.
+        // (54.18) A block that follows a file.
         let follows: Vec<_> = doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
-        if (version, addition) >= (54, 17) {
+        if (version, addition) >= (54, 18) {
             assert_eq!(follows, [fixture_link()], "{}", at("the linked block"));
         } else {
             assert_eq!(follows, [], "{}", at("no linked blocks"));
@@ -404,6 +416,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             assert_eq!((masters.len(), follows), (0, None), "{}", at("no masters"));
         }
+        // (54.17) Angles about a point.
+        let want: &[f64] = if (version, addition) >= (54, 17) {
+            &[270.0, 90.0, 0.0]
+        } else {
+            &[]
+        };
+        assert_eq!(point_angles(&doc), want, "{}", at("angles about a point"));
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -543,8 +562,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let parametric = usize::from(version >= 48);
         // (From 49.2 a counter with a stool tucked under its top.)
         let tucked = usize::from((version, addition) >= (49, 2));
-        // (From 54.17 a bench that follows a file.)
-        let following = usize::from((version, addition) >= (54, 17));
+        // (From 54.18 a bench that follows a file.)
+        let following = usize::from((version, addition) >= (54, 18));
         assert_eq!(
             doc.blocks().count(),
             BLOCKS + parametric + tucked + following,
@@ -1029,7 +1048,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.underlays().count(), UNDERLAYS, "{}", at("underlays"));
         assert_eq!(
             doc.measurements().count(),
-            MEASUREMENTS,
+            MEASUREMENTS + usize::from((version, addition) >= (54, 17)),
             "{}",
             at("measurements")
         );
@@ -1048,7 +1067,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .constraints()
             .filter(|(id, _)| doc.expression(*id).is_some())
             .count();
-        assert_eq!(exprs, 2, "{}", at("dimension expressions"));
+        // (From 54.17 one on an angle about a point.)
+        let want = 2 + usize::from((version, addition) >= (54, 17));
+        assert_eq!(exprs, want, "{}", at("dimension expressions"));
         // The hatch kept its pattern and the solid its colour.
         assert!(
             doc.fills()
@@ -1336,7 +1357,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
-/// The text of the fixture's bench (54.18).
+/// The text of the fixture's bench (54.19).
 fn fixture_block_text() -> drift_core::SketchText {
     drift_core::SketchText {
         angle: 90.0,
@@ -1349,7 +1370,7 @@ fn fixture_block_text() -> drift_core::SketchText {
     }
 }
 
-/// The file the fixture's bench follows (54.17).
+/// The file the fixture's bench follows (54.18).
 fn fixture_link() -> drift_core::BlockLink {
     drift_core::BlockLink {
         path: "C:\\Work\\House\\blocks\\bench.drift".into(),
@@ -2035,7 +2056,7 @@ fn fixture_drawing() -> Document {
             under: false,
             hidden: false,
         }],
-        // (54.18) With text of its own.
+        // (54.19) With text of its own.
         texts: vec![fixture_block_text()],
         link: Some(fixture_link()),
         ..Default::default()
@@ -2443,6 +2464,19 @@ fn fixture_drawing() -> Document {
     doc.set_sheet(id, sheet);
     // (54.14) The first array has a second row, slanted.
     add_grid(&mut doc);
+    // (54.17) Angles about a point: past half a turn on three drawn points, and one by a formula
+    // whose first side is a line of the drawing's.
+    let at = doc.add_point(DVec2::new(9000.0, 500.0));
+    let ends = [(9400.0, 500.0), (9000.0, 900.0), (8800.0, 500.0)];
+    let [a, b, c] = ends.map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+    doc.add_line(at, b).unwrap();
+    let angles = [(a, c, 180.0), (b, a, 270.0), (b, c, 90.0)];
+    let angles = angles.map(|(a, b, degrees)| Constraint::PointAngle { at, a, b, degrees });
+    // (One only measured has no value of its own.)
+    doc.add_measurement(angles[0].with_value(1.0)).unwrap();
+    doc.add_constraint(angles[1]).unwrap();
+    let id = doc.add_constraint(angles[2]).unwrap();
+    doc.set_expression(id, Some("45 * 2".into()));
     doc
 }
 
@@ -2491,6 +2525,16 @@ fn add_grid(doc: &mut Document) {
     a.ties.center = Some(center);
     doc.set_array(ring, a).unwrap();
     drift_geom::arrays::regenerate(doc);
+}
+
+/// The angles about a point of a drawing, with their values (0 for one only measured).
+fn point_angles(doc: &Document) -> Vec<f64> {
+    let own = doc
+        .constraints()
+        .map(|(_, c)| (c, c.value().unwrap_or(0.0)));
+    let all = own.chain(doc.measurements().map(|(_, c)| (c, 0.0)));
+    let all = all.filter(|(c, _)| matches!(c, Constraint::PointAngle { .. }));
+    all.map(|(_, degrees)| degrees).collect()
 }
 
 /// Keynotes (54.10): one in a group, and one with no text.

@@ -75,7 +75,7 @@ impl Editor {
             hidden,
             shown_ends,
             selected: self.selection.iter().copied().collect(),
-            active: self.active(),
+            marked: self.marked(),
             picked_pieces,
             hovered_pieces,
             hovered_offset,
@@ -355,7 +355,7 @@ impl Editor {
             Some(drift_core::Owner::Offset(x)) => Some(x),
             _ => None,
         };
-        let emphasis = if look.active == Some(id) {
+        let emphasis = if look.marked == Some(id) {
             Emphasis::Active
         } else if look.selected.contains(&id) || look.picked_pieces.contains(&id) {
             Emphasis::Selected
@@ -368,7 +368,8 @@ impl Editor {
                 || self
                     .chain_preview
                     .as_ref()
-                    .is_some_and(|(_, set)| set.contains(&id)))
+                    .is_some_and(|(_, set)| set.contains(&id))
+                || self.lit_chain().is_some_and(|set| set.contains(&id)))
         {
             Emphasis::Hovered
         } else {
@@ -471,8 +472,8 @@ pub(crate) struct ItemLook {
     shown_ends: ShownEnds,
     /// The editor's selection, for the same lookup.
     selected: IdSet,
-    /// Its active element (see [`Editor::active`]).
-    active: Option<EntityId>,
+    /// The one drawn heavier (see [`Editor::marked`]).
+    marked: Option<EntityId>,
     /// What picked wall segments made (see [`Editor::picked_pieces`]), and the one hovered.
     picked_pieces: IdSet,
     hovered_pieces: IdSet,

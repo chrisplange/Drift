@@ -3196,7 +3196,6 @@ fn an_angle_by_three_points_holds_its_value_under_a_drag() {
 /// close they are held (#951): the same difference is as much a miss a kilometre out as at the
 /// origin.
 #[test]
-#[ignore = "#951"]
 fn radii_are_held_as_closely_wherever_the_circles_are() {
     type Relate = fn(EntityId, EntityId) -> Constraint;
     let relations: [(&str, f64, Relate); 4] = [

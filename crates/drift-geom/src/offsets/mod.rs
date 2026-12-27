@@ -4,7 +4,7 @@
 //! on. `Editor::offset` turns the pieces into entities; the record and its regeneration
 //! (#247) build on the same pieces.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::TAU;
 
 use drift_core::{DVec2, Document, EntityId, EntityKind, Shape, Side, tolerance};
@@ -53,6 +53,25 @@ fn tol_for(shape: &Shape) -> f64 {
     intersect::tolerance(b.min.abs().max(b.max.abs()).max_element())
 }
 
+/// How many joints of a chain are looked up by going through the drawing. (A few cost less than
+/// the map of it; a long chain would go through it for every curve it has.)
+const FEW_JOINTS: usize = 8;
+
+/// The curves with ends on each point that is on any (an arc's centre too, as
+/// [`Document::users_of`] has it).
+fn curves_on_points(doc: &Document) -> HashMap<EntityId, Vec<EntityId>> {
+    let mut on: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+    for (id, e) in doc.iter().filter(|(_, e)| e.kind.ends().is_some()) {
+        for p in e.kind.points() {
+            let its = on.entry(p).or_default();
+            if its.last() != Some(&id) {
+                its.push(id);
+            }
+        }
+    }
+    on
+}
+
 /// The connected chain of curves through `id` (lines, arcs, elliptical arcs and pen
 /// curves joined end to end, stopping where more than two meet), in order, with each
 /// curve's direction (true = as stored), and whether it closes.
@@ -68,16 +87,21 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
         );
     };
     // The other curve at `point` (with its ends) when exactly two meet there.
-    let next_from = |point: EntityId, from: EntityId| -> Option<(EntityId, (EntityId, EntityId))> {
-        let users: Vec<(EntityId, (EntityId, EntityId))> = doc
-            .users_of(point)
-            .filter_map(|u| Some((u, ends(u)?)))
-            .collect();
-        if users.len() == 2 {
-            users.into_iter().find(|(u, _)| *u != from)
+    let (mut joints, mut on) = (0, None);
+    let mut next_from = |point: EntityId, from: EntityId| {
+        joints += 1;
+        let users: Vec<EntityId> = if joints > FEW_JOINTS {
+            let on = on.get_or_insert_with(|| curves_on_points(doc));
+            on.get(&point).cloned().unwrap_or_default()
         } else {
-            None
+            let curves = doc.users_of(point);
+            curves.filter(|u| ends(*u).is_some()).collect()
+        };
+        if users.len() != 2 {
+            return None;
         }
+        let next = users.into_iter().find(|u| *u != from)?;
+        Some((next, ends(next)?))
     };
     // Walk backwards from the start to find the chain's first curve.
     let mut first = (id, true);
@@ -97,6 +121,7 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
     }
     // Walk forward from the first curve.
     let mut out = vec![first];
+    let mut seen = BTreeSet::from([first.0]);
     let (fa, fb) = first_ends;
     let mut point = if first.1 { fb } else { fa };
     let mut last = first.0;
@@ -106,7 +131,7 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
             closed = true;
             break;
         }
-        if out.iter().any(|(c, _)| *c == next) {
+        if !seen.insert(next) {
             break;
         }
         let forward = na == point;

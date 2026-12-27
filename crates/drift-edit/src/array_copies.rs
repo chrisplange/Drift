@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{Array, ArrayId, ArrayMade, DVec2, EntityId, FillId, InstanceId};
 
+use crate::editor::clicked::On;
 use crate::editor::{EditError, Editor};
 
 /// Something an array made.
@@ -162,7 +163,15 @@ impl Editor {
             self.selected_instances.extend(blocks);
         }
         // (One curve picked alone, as any is, is the active one.)
-        let alone = curves.len() == 1 && self.selection.is_superset(&curves);
+        let picked = !curves.is_empty() && self.selection.is_superset(&curves);
+        if picked {
+            let on = match part {
+                CopyPart::Entity(id) => On::Part(id),
+                _ => On::Inside,
+            };
+            self.note_click(on, curves.iter().copied());
+        }
+        let alone = curves.len() == 1 && picked;
         self.set_active(curves.first().copied().filter(|_| alone));
         true
     }
@@ -249,7 +258,7 @@ impl Editor {
             return Vec::new();
         };
         (a.skip.iter())
-            .filter(|k| (1..steps.count).contains(*k))
+            .filter(|k| steps.has(**k))
             .map(|k| (*k, steps.point(*k, base)))
             .collect()
     }

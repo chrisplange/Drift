@@ -248,15 +248,20 @@ pub fn layout_sheet_dimension(
     let layout = space.dim_to_screen(layout);
     let b = view.frame.bounds();
     let frame = egui::Rect::from_two_pos(paper.to_screen(b.min), paper.to_screen(b.max));
-    // An angle has no line to cut: it is left out with both its lines out of the frame.
-    if let Constraint::Angle { a, b, .. } = c {
+    // An angle has no line to cut: it is left out with both its lines (or its sides, from the
+    // corner to each side point) out of the frame.
+    let line = |id| drift_edit::labels::line_points(doc, id);
+    let sides = match c {
+        Constraint::Angle { a, b, .. } => [line(a), line(b)],
+        Constraint::PointAngle { at, a, b, .. } => {
+            [a, b].map(|p| Some((doc.point(at).ok()?, doc.point(p).ok()?)))
+        }
+        _ => [None; 2],
+    };
+    if let [Some(a), Some(b)] = sides {
         let map = port_map(paper, view);
-        let seen = |id| match doc.shape(id) {
-            Some(drift_core::Shape::Line { a, b }) => {
-                crate::dim_crop::inside(map.to_screen(a), map.to_screen(b), frame).is_some()
-            }
-            _ => true,
-        };
+        let seen =
+            |(a, b)| crate::dim_crop::inside(map.to_screen(a), map.to_screen(b), frame).is_some();
         if !seen(a) && !seen(b) {
             return None;
         }
@@ -1831,6 +1836,7 @@ pub(crate) mod tests {
         let above = doc.add_point(V(250.0, 400.0));
         let far = doc.add_point(V(500.0, 500.0));
         let slope = doc.add_line(a, far).unwrap();
+        let up = doc.add_point(V(0.0, 300.0));
         let measures = [
             Constraint::Distance {
                 a,
@@ -1870,6 +1876,13 @@ pub(crate) mod tests {
                 b: slope,
                 degrees: 0.0,
             },
+            // From straight up round to 45° up: the long way.
+            Constraint::PointAngle {
+                at: a,
+                a: up,
+                b: far,
+                degrees: 0.0,
+            },
         ];
         for m in measures {
             doc.add_sheet_annotation(sheet, SheetAnnotation::dimension(port, m, None))
@@ -1878,8 +1891,8 @@ pub(crate) mod tests {
         let d = p.page(sheet);
         let shown: Vec<String> = texts(&d).into_iter().map(|t| t.0).collect();
         // Each reads what the model measures, at 1:10 as at any scale.
-        assert_eq!(shown.len(), 8, "{shown:?}");
-        for want in ["500", "400", "250", "R200", "Ø400", "30", "45°"] {
+        assert_eq!(shown.len(), 9, "{shown:?}");
+        for want in ["500", "400", "250", "R200", "Ø400", "30", "45°", "315°"] {
             assert!(shown.iter().any(|t| t == want), "{want} in {shown:?}");
         }
         // (The slanted distance from the origin to (250, 400) is not a round number.)
@@ -1895,7 +1908,7 @@ pub(crate) mod tests {
             },
         };
         let layouts = layout_sheet_annotations(&painter(), &p.ed.doc, &s, &paper);
-        assert_eq!(layouts.len(), 8);
+        assert_eq!(layouts.len(), 9);
         for l in &layouts {
             let SheetShape::Dimension(dim) = &l.shape else {
                 panic!("a dimension");

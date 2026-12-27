@@ -80,6 +80,9 @@ The Dimension tool works out the kind of dimension from what you click:
 
 A point can also be a line's midpoint: click near the middle of the line.
 
+For an angle with no lines to click, or one past 180°, see
+[An angle by three points](#an-angle-by-three-points).
+
 After you click the geometry, you can click other geometry to change the dimension before
 you place it.
 
@@ -138,6 +141,46 @@ little. (Walls keep moving together for now.)
 Tangent works between a line, circle or arc and a circle or arc anywhere, and between a
 line or arc and a partial ellipse or pen curve where the two meet at an end: it keeps one
 carrying on along the other there.
+
+## Keep or Once
+
+The relation buttons on the quick bar and in the Inspector have a switch before them:
+
+- **Keep** adds the relation, and it holds from then on. Drift starts with this.
+- **Once** moves what you picked into place and stores no relation. It stays on until you switch
+  back.
+
+Alt+click on a relation does the other one for that click. **Fix** is always kept.
+
+**Keep** puts the relation on every line you picked. If you picked a whole rectangle and a line,
+**Parallel** makes all four sides parallel to it, and the rectangle goes flat. Pick only the side you
+mean, or use **Once** to turn the whole shape by it.
+
+The right-click menu and the relations pie follow the switch too. With **Once** on, the menu says
+**Relate once**, and the pie takes no relation off, except Fix. In the pie, Alt does nothing.
+
+With **Once** on, the one you pick last stays where it is, drawn with a heavier highlight. One undo
+takes the rest back:
+
+- A whole chain, picked by Tab and a click, moves as one shape and keeps its size. It goes by the
+  edge you clicked. A closed group or a wall does the same.
+- One curve, or one side of a shape, moves alone, and what it joins stretches. If the side turns and
+  relations hold the shape square, or as a slot, the shape turns with it and keeps its size.
+  Where another side is held level or fixed, the shape can't turn: it bends instead.
+- **Horizontal** and **Vertical** turn every line you picked, the last one too. Each keeps its
+  length, and joined lines stay joined: a run that carries on becomes one straight run.
+- **Coincident** puts points in the same place, but doesn't join them.
+- **Equal** and **Coradial** change the size. In a shape, only the side you clicked changes.
+- **Symmetric**: the line stays, and so does the point you picked last. The other point goes to
+  its mirror image.
+- Walls take only Horizontal, Vertical, Parallel, Perpendicular and Collinear. To put things flush
+  with a wall's face, use [Align](04-editing.md#line-things-up-with-align).
+
+After a box pick nothing was picked last: Shift+click the one that should stay, on the edge to go
+by. If you hit the wrong edge, Shift+click another.
+
+If a relation, a Fix or a dimension holds something where it is, nothing moves and the status bar
+says why.
 
 ## Automatic relations
 
@@ -257,6 +300,24 @@ An empty click, Enter or Esc ends the row. B switches between chain and baseline
 go. Dimensions in a row that would over-define the sketch become driven automatically.
 
 ![A chain of three dimensions along four walls, with the overall (60) as a reference](../images/chain-dimensions.png)
+
+## An angle by three points
+
+Set the Dimension tool's mode to **Angle (3 points)** in the top bar.
+
+1. Click the corner. A click on a line takes its nearer end (not near its middle).
+2. Click a point on the first side, then one on the second.
+3. Click inside the angle to place it, or outside for the rest of the turn.
+4. Type a value from 0° to 360°, and press Enter.
+
+The second side turns about the corner, with what is joined to it, and keeps its distance. If
+it can't move, the first side turns. Drag either side and the other swings round with it.
+
+To show the rest of the turn later, right-click the dimension and choose **Dimension the other
+angle**. Nothing moves. (It is off while a formula sets the value.)
+
+This angle can't use points of walls, offsets, arrays or block copies. Use **Single** there,
+and click two lines.
 
 ## Keeping dimensions tidy
 

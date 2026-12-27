@@ -2,7 +2,8 @@
 //! one of its handles. The pointer carries the base point: from the source's to the pointer is
 //! the spacing, or with Tab the whole length, the last copy landing there; round a center, the
 //! pointer is the center. B picks another base point; a value can be typed, the pointer then
-//! giving the direction. A click or Enter sets it; Esc leaves the array as it was.
+//! giving the direction. On a point of the drawing, the end or the center is tied to it and
+//! goes where it does (with automatic relations on; Ctrl only places it). A click or Enter sets it; Esc leaves the array as it was.
 
 use super::*;
 use crate::arrays::{CanvasSet, OnCanvas};
@@ -21,6 +22,8 @@ pub struct ArrayTool {
     /// The value being set, for the readout and the typed field.
     set: Option<CanvasSet>,
     readout: String,
+    /// The point it would be tied to, set here.
+    tie: Option<EntityId>,
     /// The block copies of the array being changed: they move, so nothing snaps to them.
     own: BTreeSet<InstanceId>,
 }
@@ -65,20 +68,32 @@ impl ArrayTool {
             self.own = a.made.blocks.values().copied().collect();
         }
         self.from = ed.array_base(&on.array);
+        self.tie = None;
         if self.picking_base {
             self.to = None;
         } else {
             // (The way its copies go: backwards, by a spacing below 0, isn't its direction.)
-            let own = on
-                .id
-                .and_then(|_| match ed.array_steps(&on.array).ok()?.step {
-                    drift_core::Step::Move(d) => Some(d.to_angle().to_degrees()),
+            let across = matches!(on.set, CanvasSet::AcrossSpacing | CanvasSet::AcrossLength);
+            let own = on.id.and_then(|_| {
+                let steps = ed.array_steps(&on.array).ok()?;
+                match steps.step {
+                    drift_core::Step::Move(_) if across => Some(steps.across),
+                    drift_core::Step::Move(d) => Some(d),
                     drift_core::Step::Turn { .. } => None,
-                });
+                }
+            });
+            let own = own.map(|d| d.to_angle().to_degrees());
             let to = Self::target(p, self.from, own, on.set == CanvasSet::Center);
-            on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
             self.to = Some(to);
+            // (Ctrl only places it there. A length typed is that long, wherever the pointer is.)
+            let ties = p.relations && !p.command && self.typed.is_none();
+            let at = p.snapped_point().filter(|_| ties);
+            self.tie = ed.array_tie(on.set, at);
+            on.array = ed.array_set_to(&on.array, on.set, to, self.typed, self.tie);
             self.readout = readout(ed, &on, p);
+            if self.tie.is_some() {
+                self.readout.push_str(" · tied to the point");
+            }
         }
         ed.array_on_canvas = Some(on);
     }
@@ -100,7 +115,7 @@ impl ArrayTool {
         };
         self.as_it_is(&mut on, ed);
         if let Some(to) = self.to {
-            on.array.layout = ed.array_layout_to(&on.array, on.set, to, self.typed);
+            on.array = ed.array_set_to(&on.array, on.set, to, self.typed, self.tie);
         }
         if let Err(e) = ed.array_steps(&on.array) {
             ed.out.notice = Some(format!("Array: {e}"));
@@ -110,8 +125,10 @@ impl ArrayTool {
         ed.out.tool_done = true;
         match on.id {
             Some(id) => {
-                let (layout, base) = (on.array.layout, on.array.base);
-                let set = ed.edit_array(id, "Array", |a| (a.layout, a.base) = (layout, base));
+                let to = on.array;
+                let set = ed.edit_array(id, "Array", |a| {
+                    (a.layout, a.base, a.ties) = (to.layout, to.base, to.ties);
+                });
                 if let Err(e) = set {
                     ed.out.notice = Some(e.to_string());
                 }
@@ -127,27 +144,39 @@ impl ArrayTool {
 /// What the pointer has set, beside it.
 fn readout(ed: &Editor, on: &OnCanvas, p: &Pointer) -> String {
     let length = |v: f64| p.units.format_readout(v);
-    let count = ed.array_steps(&on.array).map_or(0, |s| s.count);
-    match &on.array.layout {
+    let steps = ed.array_steps(&on.array).ok();
+    let (first, second) = steps.map_or((0, 0), |s| (s.count, s.rows));
+    let (sizing, clear, count, step) = match &on.array.layout {
         ArrayLayout::Circular { center: [x, y], .. } => {
-            format!("Center {}, {}", length(x.value), length(y.value))
+            return format!("Center {}, {}", length(x.value), length(y.value));
         }
-        ArrayLayout::Linear { sizing, clear, .. } => match sizing {
-            Sizing::Spacing { spacing, .. } if on.set == CanvasSet::Spacing => {
-                let gap = if *clear { "Gap" } else { "Spacing" };
-                format!("{gap} {} · {count}", length(spacing.value))
-            }
-            Sizing::Spacing { .. } => {
-                let reach = ed.array_steps(&on.array).map_or(0.0, |s| match s.step {
-                    drift_core::Step::Move(d) => d.length() * f64::from(count.max(1) - 1),
-                    drift_core::Step::Turn { .. } => 0.0,
-                });
-                format!("Length {} · {count}", length(reach))
-            }
-            Sizing::Length { length: l, .. } | Sizing::Fill { length: l, .. } => {
-                format!("Length {} · {count}", length(l.value))
-            }
-        },
+        ArrayLayout::Linear {
+            across: Some(x), ..
+        } if matches!(on.set, CanvasSet::AcrossSpacing | CanvasSet::AcrossLength) => {
+            let step = steps.map_or(0.0, |s| s.across.length());
+            (&x.sizing, x.clear, second, step)
+        }
+        ArrayLayout::Linear { sizing, clear, .. } => {
+            let step = steps.map_or(0.0, |s| match s.step {
+                drift_core::Step::Move(d) => d.length(),
+                drift_core::Step::Turn { .. } => 0.0,
+            });
+            (sizing, *clear, first, step)
+        }
+    };
+    let next = matches!(on.set, CanvasSet::Spacing | CanvasSet::AcrossSpacing);
+    match sizing {
+        Sizing::Spacing { spacing, .. } if next => {
+            let gap = if clear { "Gap" } else { "Spacing" };
+            format!("{gap} {} · {count}", length(spacing.value))
+        }
+        Sizing::Spacing { .. } => {
+            let reach = step * f64::from(count.max(1) - 1);
+            format!("Length {} · {count}", length(reach))
+        }
+        Sizing::Length { length: l, .. } | Sizing::Fill { length: l, .. } => {
+            format!("Length {} · {count}", length(l.value))
+        }
     }
 }
 
@@ -162,7 +191,7 @@ impl Tool for ArrayTool {
         }
         match self.set {
             Some(CanvasSet::Center) => "Click the center to array round · Esc cancels",
-            Some(CanvasSet::Length) => {
+            Some(CanvasSet::Length | CanvasSet::AcrossLength) => {
                 "Click where the last copy goes, or type the length · Tab: the spacing · B: \
                  base point · Alt: any direction · Esc cancels"
             }
@@ -232,6 +261,8 @@ impl Tool for ArrayTool {
             (ToolKey::B, _) => self.picking_base = true,
             (ToolKey::Next, CanvasSet::Spacing) => on.set = CanvasSet::Length,
             (ToolKey::Next, CanvasSet::Length) => on.set = CanvasSet::Spacing,
+            (ToolKey::Next, CanvasSet::AcrossSpacing) => on.set = CanvasSet::AcrossLength,
+            (ToolKey::Next, CanvasSet::AcrossLength) => on.set = CanvasSet::AcrossSpacing,
             _ => return false,
         }
         self.typed = None;
@@ -245,8 +276,8 @@ impl Tool for ArrayTool {
     fn fields(&self) -> &'static [&'static str] {
         match self.set {
             _ if self.picking_base => &[],
-            Some(CanvasSet::Spacing) => &["Spacing"],
-            Some(CanvasSet::Length) => &["Length"],
+            Some(CanvasSet::Spacing | CanvasSet::AcrossSpacing) => &["Spacing"],
+            Some(CanvasSet::Length | CanvasSet::AcrossLength) => &["Length"],
             _ => &[],
         }
     }

@@ -1128,6 +1128,7 @@ fn an_array_of_a_target_follows_with_its_view() {
             spacing: 100.0.into(),
         },
         clear: false,
+        across: None,
     };
     let draft =
         s.ed.array_draft(&s.sill[..1], &[], layout, ArrayBase::default());

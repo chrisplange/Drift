@@ -3,8 +3,10 @@
 //! A tap of Q leaves the ring open to click instead. A relation already on the selection is
 //! lit, and choosing it takes it off; ones that don't fit the selection are dimmed. While it is
 //! open, each relation's letter (shown on it) chooses it outright: Q then H for horizontal.
+//! With the relations' switch on Once (#925) it makes them once instead, and takes none off.
 
 use super::pie_style;
+use super::relate_ui::FIX;
 use crate::annotations::{self, GlyphKind};
 use crate::*;
 use drift_edit::editor::ConstraintOption;
@@ -90,13 +92,23 @@ pub(crate) struct Slice {
 
 impl DriftApp {
     /// The ring's eight places for the selection.
+    /// With the switch on Once (#925), what can be made once, and Fix as ever: nothing but
+    /// Fix shows as on, so choosing one never takes a relation off.
     pub(crate) fn pie_slices(&self) -> [Slice; 8] {
-        let options = self.drawing.editor.relation_options();
+        let mut options = self.drawing.editor.relation_options();
+        if self.relate_once {
+            options.retain(|o| o.label == FIX);
+            let once = self.drawing.editor.once_options().into_iter();
+            options.extend(once.map(|label| ConstraintOption {
+                label,
+                constraints: Vec::new(),
+            }));
+        }
         PLACES.map(|labels| {
             let option = options.iter().find(|o| labels.contains(&o.label)).cloned();
-            let on = option
-                .as_ref()
-                .is_some_and(|o| self.drawing.editor.has_relations(o));
+            let on = option.as_ref().is_some_and(|o| {
+                (!self.relate_once || o.label == FIX) && self.drawing.editor.has_relations(o)
+            });
             Slice {
                 label: option.as_ref().map_or(labels[0], |o| o.label),
                 option,
@@ -191,7 +203,9 @@ impl DriftApp {
         true
     }
 
-    /// Add the relation at `place` to the selection, or take it off if it is there.
+    /// Add the relation at `place` to the selection, or take it off if it is there; or make it
+    /// once, as the switch says (Alt isn't read here: the letters and flicks have their own
+    /// keys).
     pub(crate) fn pie_choose(&mut self, place: usize, now: f64) {
         self.pie = None;
         let slice = self.pie_slices()[place].clone();
@@ -208,12 +222,7 @@ impl DriftApp {
             self.drawing.editor.remove_relations(&existing);
             return;
         }
-        // Only what isn't there yet (some of several lines may already be horizontal).
-        let missing = ConstraintOption {
-            label: option.label,
-            constraints: self.drawing.editor.missing_relations(&option),
-        };
-        self.apply_constraint_option(&missing, false, now);
+        self.apply_relation(option.label, false, now);
     }
 
     /// Whether adding the relation at `place` would over-define the sketch.
@@ -229,7 +238,8 @@ impl DriftApp {
             return *bad;
         }
         let bad = match &slice.option {
-            Some(option) if !slice.on => {
+            // (Made once, it isn't stored: it says why if it can't be.)
+            Some(option) if !slice.on && (!self.relate_once || option.label == FIX) => {
                 let missing = self.drawing.editor.missing_relations(option);
                 self.drawing.editor.would_conflict(&missing)
             }
@@ -331,6 +341,8 @@ impl DriftApp {
                             "Would over-define the sketch".to_owned(),
                             theme::amber(dark),
                         )
+                    } else if self.relate_once && slice.label != FIX {
+                        (format!("{} once", slice.label), ui.visuals().text_color())
                     } else {
                         (
                             format!("Add {}", slice.label.to_lowercase()),
@@ -338,7 +350,12 @@ impl DriftApp {
                         )
                     }
                 } else {
-                    (idle_caption(&slices), ui.visuals().text_color())
+                    let idle = if self.relate_once {
+                        "Once: no relation is kept".to_owned()
+                    } else {
+                        idle_caption(&slices)
+                    };
+                    (idle, ui.visuals().text_color())
                 };
                 pie_style::paint_caption(painter, center, &rects, text, color);
             });

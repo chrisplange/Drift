@@ -336,8 +336,24 @@ struct Status {
 ///
 /// Made by [`Drawing::new`], which takes everything but the editor and the file from
 /// `Default`: a new field needs no line there.
+/// What the last Simplify changed, as it was (#918): drawn over the drawing, so whatever
+/// differs can be seen, until the drawing changes again.
+struct SimplifiedFrom {
+    /// How many steps there were to undo once it was simplified: the Simplify is the last
+    /// of them for as long as the drawing is as it left it. (Not the drawing's revision:
+    /// fills that follow an edit a frame later move that, within the same step.)
+    depth: usize,
+    before: Vec<drift_core::Shape>,
+    /// Put out of sight (Show original geometry).
+    hidden: bool,
+}
+
 #[derive(Default)]
 struct Drawing {
+    /// See [`SimplifiedFrom`].
+    simplified_from: Option<SimplifiedFrom>,
+    /// The Simplify review panel, while it is open (see `app::simplify_ui`).
+    simplify_review: Option<app::simplify_ui::Review>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
     /// What finishes later (a save being written) finds its drawing by it, wherever that
     /// drawing is among the tabs by then.
@@ -355,9 +371,10 @@ struct Drawing {
     /// its big caches since (see [`Drawing::rest`]).
     behind_since: Option<f64>,
     rested: bool,
-    /// While a Blender profile block is open for editing: the document revision last written
-    /// to the profiles file beside the drawing, and when.
-    live_profiles: Option<(u64, f64)>,
+    /// The files for Blender beside the drawing, kept up to date as it changes.
+    blender: app::blender_link::LiveFiles,
+    /// The files its blocks follow, as seen since it was opened here.
+    links: app::linked_files::Links,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -407,6 +424,8 @@ struct Drawing {
     /// A dimension being dragged by its label or (`true`) its dimension line, and the grab
     /// offset from the label or the line's place (world units).
     label_drag: Option<(ConstraintId, DVec2, bool)>,
+    /// An array row's dimension being dragged, and where on it the pointer took it.
+    array_dim_drag: Option<(drift_core::PropertyDimId, DVec2)>,
     /// Dimensions moved with the one dragged by its line (#782): it first, then the others
     /// picked with it, each with its label offset (world mm) when the drag began.
     row_drag: Vec<(ConstraintId, DVec2)>,
@@ -1022,6 +1041,11 @@ pub struct DriftApp {
     /// The quick-constrain bar: the relations and dimensions that fit what is picked, on a
     /// bar floating at the foot of the canvas.
     show_quick_bar: bool,
+    /// The relation buttons make a relation once: the picks move into place and nothing is
+    /// stored (#925). Not saved: Drift starts with it off, on Keep.
+    relate_once: bool,
+    /// Where its switch keeps the quick bar, once clicked.
+    bar_held: Option<app::quick_bar::Held>,
     /// What picking an object does in the Layers panel (a preference, drift-releases#19).
     layer_on_pick: layers_ui::LayerOnPick,
     /// The rules a new drawing starts with (how its areas and fills behave, its gap
@@ -1085,6 +1109,10 @@ pub struct DriftApp {
     insert_block: Option<app::block_files_ui::InsertBlock>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
+    /// File → Linked files… is open.
+    show_linked_files: bool,
+    /// An update of a linked block that loses something, waiting to be told to go ahead.
+    link_review: Option<app::linked_files::LinkReview>,
     /// The library folders the Blocks tab lists (#775).
     #[cfg(not(target_arch = "wasm32"))]
     block_folders: app::block_folders::BlockFolders,
@@ -1102,6 +1130,8 @@ pub struct DriftApp {
     ai_link: bool,
     /// Import takes 3D models, to draw views of (a preference, off: experimental).
     model_views: bool,
+    /// The unit (in mm) of the last 3D model views were drawn from.
+    model_unit: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     link: app::link_ui::Link,
     /// The file last said to be waiting to open (see `open_waiting`).
@@ -1295,6 +1325,8 @@ impl DriftApp {
             show_hidden_annotations: false,
             show_temp_dims: true,
             show_quick_bar: true,
+            relate_once: false,
+            bar_held: None,
             layer_on_pick: Default::default(),
             new_rules: drift_core::DrawingRules::default(),
             new_drawing: Default::default(),
@@ -1324,6 +1356,8 @@ impl DriftApp {
             block_format: Default::default(),
             insert_block: None,
             replace_block: None,
+            show_linked_files: false,
+            link_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             block_folders: Default::default(),
             maximize: false,
@@ -1333,6 +1367,7 @@ impl DriftApp {
             updates: Default::default(),
             ai_link: false,
             model_views: false,
+            model_unit: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1609,6 +1644,10 @@ impl eframe::App for DriftApp {
         self.handle_close(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         hand_off::tick(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_in_blender(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_linked_files(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1670,9 +1709,6 @@ impl eframe::App for DriftApp {
             self.open_queued();
         }
         self.handle_file_events(now);
-        if let Some(wait) = self.live_profiles(now) {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-        }
         self.keep_note_font(now);
         if fonts::sync_screen(&ctx, &self.drawing.editor, &mut self.screen_font) {
             // (A page set while they were on their way was set in another.)
@@ -1894,6 +1930,8 @@ impl eframe::App for DriftApp {
     fn on_exit(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         hand_off::stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.leave_blender();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(plan) = self.updates.on_exit.take()
             && let Err(e) = update::install::launch(&plan)

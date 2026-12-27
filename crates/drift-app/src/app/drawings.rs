@@ -109,6 +109,7 @@ impl DriftApp {
         drawing.editor.highlight.clear();
         drawing.editor.pick_cycle.reset();
         drawing.editor.hovered = None;
+        drawing.editor.forget_chain_hover();
         drawing.editor.reach = None;
         drawing.editor.hovered_fill = None;
         drawing.view.pointer = None;
@@ -183,6 +184,10 @@ impl DriftApp {
         let Some(index) = self.tab_of(id) else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(drawing) = self.drawing_mut(id) {
+            drawing.leave_blender();
+        }
         if self.parked.is_empty() {
             self.show_start = !cfg!(test);
             let doc = self.new_document();

@@ -130,6 +130,8 @@ session, so the next start is fresh.
 | Import | DXF (ASCII), DWG | As geometry or an underlay, at a drawing scale or calibrated: **File → Import…**. DWG files saved in the AutoCAD 2000 to 2018 formats are read, and come in the same way as DXF. A DWG the reader can't
 handle gives an error and leaves the drawing as it was. See [Underlays and DXF import](../tutorials/11-underlays-and-dxf.md). Binary DXF isn't read. |
 | Import | `.drift`, DWG, DXF as a block | The whole drawing as one block, or a block in it: **File → Insert block from file…**. See [Blocks as files](../tutorials/07-blocks.md#blocks-as-files). |
+| Import | OBJ, STL, or a DWG or DXF with 3D faces, as a block | A 3D model has no drawing of its own, so its plan, front and side are drawn from it and offered as blocks (`Name (plan)`, `Name (front)`, `Name (side)`): **File → Insert block from file…**. A model in millimetres unless that makes it tiny, then metres or inches; the status line says its size. ACIS solids (3DSOLID) can't be read: export them as a mesh. |
+| Import | `.drift`, DWG, DXF as a linked file (XREF) | A block that follows its file, and is drawn again when the file is saved again: **File → Link a file…**; **File → Linked files…** lists them. Desktop. See [Link a file](../tutorials/07-blocks.md#link-a-file-so-the-block-follows-it). |
 | Import | A newer version of a file already in the drawing | In the place of the old one: **Replace file…** on an underlay in the **Layers** panel ([Underlays](../tutorials/11-underlays-and-dxf.md#when-a-revised-plan-arrives)), **Replace from file…** on a block ([Blocks](../tutorials/07-blocks.md#replace-a-block-with-a-newer-version)). |
 | Import | SVG, PDF, Illustrator (`.ai`) | As geometry or an underlay, at a drawing scale (found from its dimensions where it can be) or calibrated: **File → Import…**. See [Part 3](../tutorials/11-underlays-and-dxf.md#part-3-import-svg-pdf-and-illustrator-artwork). A PDF's vector drawing comes in as curves; a scanned PDF, which has none, comes in as its picture (an underlay). |
 | Import | `.pat` | Hatch patterns: **Parameters → Hatch patterns → Import .pat…**. |
@@ -143,18 +145,18 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Export | PNG | The selection, or everything that prints, as a picture for slides, Canva and the like: cropped tight on a clear (transparent) background, drawn as it prints at the annotation scale. **File → Export → PNG…** asks how big: **Auto** (3000 to 6000 pixels on its longer side), a **PPI** (pixels per inch of paper), or an exact **Width** or **Height** in pixels (the other side follows); and **White background**. It shows the size in pixels it makes, and reduces anything over 64 megapixels. Click its preview to zoom in there (or scroll) and drag it about to check fine detail; another click goes back out: at 100% it shows the picture's own pixels, as the file will have them. The PNG records its PPI. **Copy** in the same dialog, or **Edit → Copy as PNG** (Ctrl+Shift+C), puts the picture on the clipboard instead, transparent, to paste straight in. **Dimensions and notes** works as for the model exports. |
 | Export | One block | A `.drift` with all it has, or a DWG or DXF of its shape: **Object → Save block as…**. |
 | Export | The built-in block library | A folder of `.drift` files: **File → Export → Export block library…** (desktop only). |
-| Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. Saving writes them beside the drawing too. See below. |
+| Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
+| Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). See below. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 [Sheets and output](../tutorials/10-sheets-and-output.md#6-output).
 
 ## The Blender profiles file
 
-When any block is marked as a **Blender profile**, saving `Trim.drift` also writes
-`Trim.drift-profiles.json` beside it. When no block is marked, saving deletes that file.
-While a profile block is open for editing, Drift also rewrites the file as the block
-changes, up to ten times a second, without saving the drawing. Blender's Auto-reload uses
-this to follow your edit as you work.
+When any block is marked as a **Blender profile**, Drift keeps `Trim.drift-profiles.json` beside
+`Trim.drift`: written on saving, and as the drawing changes, up to ten times a second, without saving
+the drawing. Blender's Auto-reload uses this to follow your edits as you work. When no block is
+marked, saving deletes the file.
 Blender's Drift Profiles add-on reads it; see
 [Profiles in Blender](../tutorials/13-profiles-in-blender.md).
 
@@ -170,10 +172,32 @@ The file has its own format, versioned separately from `.drift`
   ellipses become Béziers.
 - A `closed` flag on each loop. An open loop is half of a turned shape; a closed loop
   inside another is a hole.
+- For a parametric block, its types under `types`: each type's id, name and loops.
 
 Profiles are listed in block order, so the file changes only where the drawing did. Drift
 writes the whole file under a temporary name and then renames it, so the add-on never reads
-half a file.
+half a file. One that would say the same is left alone.
+
+## The Blender link file
+
+**File → Export → Link to Blender** starts keeping `Plan.drift-link.json` beside `Plan.drift`, for the
+same add-on; see [Plans in Blender](../tutorials/16-plans-in-blender.md). It is written as the profiles
+file is. The link is on for as long as the file is there: choosing the command again deletes it. Closing a
+drawing without saving puts both files back to the saved drawing.
+
+Its format is its own too (`"format": "drift-link"`, `"version": 1`), in meters with y up, in the
+drawing's coordinates. It holds:
+
+- `layers`: id, name, color and whether each is shown.
+- `curves`: each layer's solid curves, as loops like the profiles file's. Walls' faces are left out.
+- `blocks`: for each block with copies, its curves in each way a copy shows it (as drawn, a type, or a
+  copy's own values, with the type they change).
+- `copies`: each copy's block, place, angle, scale, mirroring and layer.
+- `walls`: each run of joined walls, as outlines with the openings cut through, and each opening's
+  kind, mark, width, height and the two stretches of wall face it took out.
+- `held`: walls that can't be made as they are just now, which Blender leaves as they were.
+
+Texts, dimensions, fills, underlays and sheets are left out.
 
 ## The clipboard
 

@@ -26,6 +26,8 @@ use drag::DragSession;
 #[cfg(test)]
 mod active_tests;
 mod caches;
+mod chains;
+pub(crate) mod clicked;
 #[cfg(test)]
 mod constant_tests;
 mod constraints;
@@ -49,6 +51,9 @@ mod items;
 mod kept_shapes_tests;
 mod layers;
 mod links;
+#[cfg(test)]
+mod point_angle_tests;
+pub use constraints::ANGLE_RANGE;
 pub use links::broken_why;
 #[cfg(test)]
 mod links_tests;
@@ -77,6 +82,7 @@ mod tests;
 mod typed_size_tests;
 mod variables;
 
+pub use clicked::{OnceKey, OncePicked};
 use drift_core::blocks::exact_rotor;
 pub use drift_core::blocks::is_quarter_turn;
 pub use edit_prefs::EditPrefs;
@@ -97,7 +103,7 @@ pub use scope::EditScope;
 /// Where some geometry is, to put it back after a drag step that went wrong
 /// ([`Editor::drag`]), and what the drag keeps.
 #[derive(Clone, Default)]
-struct Geometry {
+pub(crate) struct Geometry {
     points: Vec<(EntityId, DVec2)>,
     circles: Vec<(EntityId, f64)>,
     /// Arcs' radii.
@@ -186,6 +192,8 @@ struct Scrub {
 #[derive(Default)]
 pub struct Editor {
     pub doc: Document,
+    /// The angles about a point whose values the variables changed in the edit being made.
+    turned_angles: Vec<ConstraintId>,
     /// The tool preferences this drawing is edited with (the app copies them in when it
     /// opens a drawing).
     pub prefs: EditPrefs,
@@ -260,6 +268,12 @@ pub struct Editor {
     /// The active element: the one picked last, by a click, which a relation added between
     /// picked elements keeps (#333). Editor state, not saved; see [`active`](Self::active).
     active: Option<EntityId>,
+    /// What was clicked of what is picked, in order: what a relation made once goes by
+    /// (#925). Editor state, not saved.
+    clicks: clicked::Clicks,
+    /// The relation buttons make a relation once: what stays then is drawn heavier, not the
+    /// [`active`](Self::active) one (#925). The app's switch, set before the canvas is drawn.
+    pub marks_once: bool,
     /// The segment clicked of each wall picked by a click, last clicked last (see
     /// [`picked_seg`](Self::picked_seg) and [`picked_segs`](Self::picked_segs)).
     pub(crate) seg_pick: Vec<crate::build::SegPick>,
@@ -327,6 +341,18 @@ pub struct Editor {
     /// Tab over a curve: its chain, highlighted to be picked by the next click (the curve
     /// the pointer was on, and the chain).
     pub chain_preview: Option<(EntityId, BTreeSet<EntityId>)>,
+    /// The curve under the pointer and its chain, lit up for a click to pick, with
+    /// [`pick_chains`](EditPrefs::pick_chains) on (see [`lit_chain`](Self::lit_chain)).
+    chain_hover: Option<(EntityId, std::rc::Rc<BTreeSet<EntityId>>)>,
+    /// The curve Tab took alone, out of the chain lit up.
+    pub(crate) chain_single: Option<EntityId>,
+    /// The curve Tab went back up from to its chain, while a click there still takes that
+    /// chain and not what it otherwise would (the line's midpoint).
+    pub(crate) chain_again: Option<EntityId>,
+    /// The primary button is down (kept up to date by the app): what Tab took alone stays so
+    /// on the way to a drag.
+    pub pointer_down: bool,
+    chain_cache: std::cell::RefCell<chains::ChainCache>,
     /// The tool in hand draws curves (kept up to date by the app): with
     /// [`draw_construction`](EditPrefs::draw_construction), what it adds is construction.
     pub drawing_curves: bool,
@@ -511,6 +537,10 @@ pub struct Editor {
     pub legend_walks: usize,
     /// What views leave out ([`Self::left_out`]), at a revision of the document.
     pub(crate) left_out_cache: std::cell::RefCell<crate::view_things::LeftOutCache>,
+    /// Arrays that couldn't be made when the file was opened: an edit isn't refused for them.
+    pub(crate) arrays_unmade: BTreeSet<drift_core::ArrayId>,
+    /// Why the last follow of the arrays left one unmade that could be before.
+    pub(crate) array_refused: Option<String>,
     pub(crate) wall_owner_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<drift_core::Owners>)>>,
     /// The parts of every wall and opening, by document revision (see
     /// [`Editor::build_at`]).
@@ -529,6 +559,7 @@ impl Editor {
     pub(crate) fn bare(doc: Document, prefs: EditPrefs) -> Self {
         let mut editor = Self {
             doc,
+            turned_angles: Vec::new(),
             prefs,
             ..Default::default()
         };
@@ -554,12 +585,26 @@ impl Editor {
         // (Before the solve, which mustn't move what an older build tied to a wall.)
         let cut = editor.cut_ties();
         let in_options = editor.cut_ties_in_options();
+        let value = |ed: &Self, id| ed.doc.constraint(id).and_then(Constraint::value);
+        let angles: Vec<(ConstraintId, Option<f64>)> = (editor.doc.constraints())
+            .filter(|(id, c)| c.is_angle() && editor.doc.expression(*id).is_some())
+            .map(|(id, c)| (id, c.value()))
+            .collect();
+        editor.turned_angles.clear();
         if editor.apply_parameters().is_ok() {
             editor.solve_commit();
         }
+        let turned = std::mem::take(&mut editor.turned_angles);
+        let turned = (angles.iter())
+            .filter(|(id, was)| {
+                let now = value(&editor, *id).zip(*was);
+                turned.contains(id) && now.is_some_and(|(now, was)| (now - was).abs() > 1e-6)
+            })
+            .count();
         let repaired = editor.repair_walls();
         let offsets_repaired = editor.repair_offsets();
         let arrays_repaired = editor.repair_arrays();
+        let angles_gone = editor.drop_made_angles();
         let guides = editor.follow_links();
         // (What the solve and the repairs moved, or an older build saved out of date.)
         editor.refresh_driven();
@@ -572,6 +617,19 @@ impl Editor {
         if !in_options.is_empty() {
             notices.push(format!("In saved options: {}", in_options.notice()));
         }
+        // (Its file has it at another value: an older build's formula was worth more or less than
+        // half a turn, and it took it for the other angle there.)
+        if turned > 0 {
+            let angles = if turned == 1 {
+                "An angle by three points was"
+            } else {
+                "Angles by three points were"
+            };
+            notices.push(format!("{angles} turned to what the formula says"));
+        }
+        if angles_gone > 0 {
+            notices.push(crate::sandbox::ANGLES_GONE.to_owned());
+        }
         if repaired > 0 {
             notices.push(format!(
                 "Walls were brought up to date: {repaired} faces or corners rebuilt"
@@ -581,6 +639,16 @@ impl Editor {
             notices.push(format!(
                 "Arrays were repaired: {arrays_repaired} copies edited outside the array were \
                  rebuilt"
+            ));
+        }
+        if !editor.arrays_unmade.is_empty() {
+            let which: Vec<String> = (editor.arrays_unmade.iter())
+                .map(ToString::to_string)
+                .collect();
+            notices.push(format!(
+                "Array {} can't be made as it is set: its copies are left as they were. Pick \
+                 its source to change it",
+                which.join(", ")
             ));
         }
         if offsets_repaired > 0 {
@@ -670,6 +738,10 @@ impl Editor {
             self.reach = None;
         }
         self.drop_stale_seg();
+        // (With the same big pick as before, they are as they were.)
+        if !kept {
+            self.settle_clicks();
+        }
         // (Once what is gone is picked no more.)
         self.settle_open_array();
     }

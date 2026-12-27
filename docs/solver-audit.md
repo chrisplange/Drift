@@ -263,7 +263,8 @@ and in the solver, per solve: `land` (pin the dragged, then the carried, and sol
   two rank things differently.
 - **(f) An equation with a spurious root (#344).** `Equation::Angle`'s residual sin(θ − φ) has
   roots at φ and φ + π and a zero gradient at φ ± 90°. Parallel, Perpendicular and Angle all use
-  it. The drag works around it with orientation checks and carries.
+  it. The drag works around it with orientation checks and carries. (Since #805 an angle about a
+  point uses it too, directed: met only at φ. The three between lines are as they were.)
 - **(g) Frames and floors re-derived by hand outside the solver.** `Yardstick::scale` floors at
   1 mm absolute (`c.max(1.0)`). The editor's `landed()` uses `tolerance::same(|c|)`,
   `breaks_held_shape` uses 1e-9 × offset or 64 ε × |c|, `length_slack` re-derives the quarter
@@ -457,7 +458,10 @@ last two open):
 - **Risk:** medium. A relation added the other way round to its current geometry must still
   flip it once, which needs a test of its own.
 - **Tried for #344 on 2026-11-18, parked** (branch `claude/pair-way-round-344`; the tests are
-  `drag_props::ways_round`, its pins ignored as `known failure: #344`, its guards live). Two
+  `drag_props::ways_round`, its pins ignored as `known failure: #344`, its guards live; on
+  2026-12-26 the owner changed #344's goal to "the dragged point lands, a pair may reverse",
+  and the pins were rewritten to it: guards that pass on main, and two pins for drags main
+  still ends 25 to 30 mm off the pointer). Two
   builds, each cross-examined by an Opus and a Fable reviewer:
   - Directed rows (the angle error from `atan2` of the directed cross/dot pair, one root) in
     every solve, with the way round frozen at a drag's start: commits main accepts were refused

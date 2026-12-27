@@ -1,12 +1,13 @@
 # What's new in Beta 2.0.8
 
-Rooms with area schedules, arrays you can change after you make them, and sheets that can share
-a title block, carry keynotes and legends, and go into CAD files as layouts.
+Rooms with area schedules, arrays you can change after you make them, linked files, plans that stand
+up in Blender, and sheets that share a title block, carry keynotes and legends, and go into CAD files
+as layouts.
 
 **Before you update:** the file format is still 54, so Beta 2.0.7 opens drawings saved by 2.0.8 and
-keeps what it doesn't know. It draws some of it differently, though: it shows and prints a turned
-view level, and a note's new text settings plain. Don't print sheets from 2.0.7 once they have been
-worked on in 2.0.8. Beta 2.0.6 and earlier can't open them.
+keeps what it doesn't know. **Don't edit or print them there**, though: it saves an angle of 210° made
+from three points as 30°, prints a turned view level, and leaves out text in blocks and a note's new
+settings. Everyone who shares drawings should update together. Beta 2.0.6 and earlier can't open them.
 
 ## Rooms
 
@@ -18,8 +19,41 @@ worked on in 2.0.8. Beta 2.0.6 and earlier can't open them.
 
 - **Copies follow their source** after Apply: its shape, fillets, look and fills. Change the count,
   spacing, length or angle in the Inspector or by handles on the canvas, with units and expressions.
+- **Grids:** give a row a second direction, with its own count, spacing and angle.
+- **Spacing, length and angle as dimensions** on the drawing. Double-click one to type a value.
+- **Tie** a ring's center or a row's end to a point, and the array follows it.
 - **One copy by itself:** double-click to open an array, then leave a copy out, put it back, or
   detach it.
+
+## Linked files and blocks
+
+- **Link a file…** places a `.drift`, DWG or DXF drawing as a block that follows its file, as an XREF
+  does. Save the file and the block is drawn again in place; an update that would lose something asks
+  first. **Linked files…** lists, updates, relinks and unlinks them. Desktop only.
+- **Text in blocks:** a whole drawing placed as a block keeps its text.
+- **3D models as blocks:** **Insert block from file…** takes an OBJ or STL file, or a DWG or DXF with 3D
+  faces, and draws its plan, front and side.
+- **Replace file…** on an underlay and **Replace from file…** on a block bring in a newer version and
+  keep where everything is.
+
+## Blender
+
+- **Link to Blender** (File › Export, desktop) stands the whole plan up in Blender, walls with their
+  openings cut, and follows each change you make in Drift. What you change in Blender is kept.
+- **Profiles** follow every change too, with **Sweep** and **Lathe** in one click.
+- Install the add-on that comes with this release to use them.
+
+## Drawing
+
+- **Simplify** (command palette) cleans up faulty curves: doubles, overlaps, lines in pieces, circles made
+  of segments, and ends that just miss. A panel switches each kind of repair and sets the tolerance,
+  with the original shown over the result.
+- **A relation made once.** The new **Keep / Once** switch on the quick bar and in the Inspector: Once
+  moves what is picked into place and stores no relation. It takes over from **Flush once** and
+  **Parallel once**.
+- **Click picks: Whole chain** (Preferences › Editing) lights and picks all the curves joined end to end
+  at once; Tab takes the one curve. Single curve stays the default.
+- **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 
 ## Sheets
 
@@ -47,13 +81,17 @@ worked on in 2.0.8. Beta 2.0.6 and earlier can't open them.
 - **Dimensions** can have their own line weight, extension lines and text placement, and text over the
   line as well as under it.
 
-## CAD files, blocks and pictures
+## The panels
+
+- **The Inspector stays in view** above Layers, Sheets, Blocks and Parameters on a tall window. Drag the
+  line between them, or change it with **Keep above the tabs** in a panel's menu.
+- **Inspector sections fold** and stay as you leave them, in the same order for every kind of thing.
+
+## CAD files and pictures
 
 - **Sheets as layouts:** DWG and DXF export makes each sheet a layout tab, its views real viewports at
   their scale. It starts ticked when the drawing has sheets; untick it for the model alone.
 - **Dimensions go out as real dimensions** in DWG and DXF (2018), so they can be edited there.
-- **Replace file…** on an underlay and **Replace from file…** on a block bring in a newer version and
-  keep where everything is.
 - **Export PNG's preview** zooms and pans, so you can check a look before you export.
 - **A CAD file Drift can't read**, such as STEP or SketchUp, now says what to export instead.
 
@@ -76,11 +114,13 @@ worked on in 2.0.8. Beta 2.0.6 and earlier can't open them.
 - **Drags that keep an arc's radius** stopped short in some sketches. More of them now go through.
 - **Center and phantom lines** show their real dashes in the sheet preview.
 - **Walls in a closed ring far from the origin** (about 500 km, survey coordinates) keep their inside.
-- **Views from a 3D model** (experimental) no longer lose the outline of rounded edges.
+- **Views from a 3D model** (experimental) no longer lose the outline of rounded edges, and OBJ files
+  from Blender come in at the right size.
+- **A wall's thickness and an offset's distance** show on the canvas when you ask for them.
 - **PNG export writes notes and dimensions in the drawing's font**, as the PDF does.
 - **A narrow Inspector** keeps its right margin.
 
-<!-- PRs: #880 #890 to #922 (#253, #285, #370, #689, #766, #805, #871, #872, #874, #885, #886). Add what merges after #922 before the tag. -->
+<!-- PRs: #880 #890 to #922 #927 to #936 #939 #943 to #949 (#253, #285, #370, #425, #689, #766, #805, #871, #872, #874, #885, #886, #918, #924, #925, #940). Add what merges after #949 before the tag. -->
 
 # What's new in Beta 2.0.7
 

@@ -4,9 +4,6 @@ use crate::*;
 use drift_edit::prefs::rules_pref;
 use drift_edit::temp_dims::{OpeningEnds, WallEnds};
 
-/// The live link to Blender writes the profiles file at most this often (seconds).
-pub(crate) const LIVE_PROFILES_S: f64 = 0.1;
-
 /// How many switches the View menu has (see `view_flags`).
 pub(crate) const VIEW_FLAGS: usize = 12;
 
@@ -87,6 +84,10 @@ pub(crate) enum Picking {
     BlockVersion { of: u64, id: drift_core::BlockId },
     /// Keynotes for the drawing's list (Keynotes → Import…).
     Keynotes,
+    /// A drawing to place as a block that follows it (Link a file…).
+    Linked,
+    /// The file a linked block of drawing `of` follows from now on (Relink…).
+    Relink { of: u64, id: drift_core::BlockId },
 }
 
 /// What a folder picker was opened for.
@@ -109,7 +110,10 @@ impl Picking {
             Picking::Font => crate::FONT_FILE,
             Picking::Patterns => crate::PAT_FILE,
             Picking::TitleBlock => crate::app::sheets_ui::TITLE_BLOCK_FILE,
-            Picking::Block | Picking::BlockVersion { .. } => crate::app::block_files_ui::BLOCK_FILE,
+            Picking::Block
+            | Picking::BlockVersion { .. }
+            | Picking::Linked
+            | Picking::Relink { .. } => crate::app::block_files_ui::BLOCK_FILE,
             Picking::Underlay { cad: true, .. } => crate::app::underlays_ui::CAD_FILE,
             Picking::Underlay { cad: false, .. } => crate::app::underlays_ui::PAGE_FILE,
             Picking::Keynotes => crate::app::keynotes_ui::KEYNOTES_FILE,
@@ -305,11 +309,15 @@ impl DriftApp {
             ),
             ("ai", self.ai_link),
             ("models", self.model_views),
+            ("chainpick", self.drawing.editor.prefs.pick_chains),
         ];
         let mut prefs: Vec<String> = flags
             .iter()
             .map(|(k, v)| format!("{k}={}", u8::from(*v)))
             .collect();
+        if let Some(key) = self.model_unit.and_then(app::model_ui::unit_key) {
+            prefs.push(format!("modelunit={key}"));
+        }
         prefs.push(format!("pnglook={}", u8::from(self.png_by_hand)));
         prefs.push(format!("pngsketch={}", self.png_sketch_style.to_pref()));
         prefs.push(format!("rels={}", self.show_relations.key()));
@@ -419,6 +427,7 @@ impl DriftApp {
                 "auto" => self.drawing.editor.prefs.auto_relations = on,
                 "merge" => self.drawing.editor.prefs.auto_merge = on,
                 "ends" => self.drawing.editor.prefs.always_endpoints = on,
+                "chainpick" => self.drawing.editor.prefs.pick_chains = on,
                 "crops" => self.show_view_crops = on,
                 "sheetguides" => self.show_sheet_guides = on,
                 "combs" => self.show_combs = on,
@@ -479,6 +488,7 @@ impl DriftApp {
                 }
                 "ai" => self.ai_link = on,
                 "models" => self.model_views = on,
+                "modelunit" => self.model_unit = app::model_ui::unit_of_key(value),
                 "railnames" => self.rail_names = on,
                 #[cfg(not(target_arch = "wasm32"))]
                 "upchk" => self.updates.auto_check = on,
@@ -979,7 +989,10 @@ impl DriftApp {
         let mut meta = self.drawing.file.meta.clone();
         meta.generator = Some(format!("Drift {}", drift_platform::VERSION));
         // (Mid block edit, as if it had finished: the edit goes on here, #322.)
-        drift_io::save_checked(&self.drawing.editor.doc_as_saved(), &meta)
+        let doc = self.drawing.editor.doc_as_saved().into_owned();
+        // (Each linked file where it now is, and from the folder the drawing is saved in.)
+        let doc = self.with_link_paths(std::borrow::Cow::Owned(doc));
+        drift_io::save_checked(&doc, &meta)
     }
 
     pub(crate) fn save(&mut self) {
@@ -1035,12 +1048,9 @@ impl DriftApp {
     }
 
     /// The Blender profiles file's text, or `None` when no block is marked as a profile.
-    pub(crate) fn profiles_text(&self) -> Option<String> {
-        let blocks = self.drawing.editor.blocks_as_drawn();
-        drift_io::profiles::write(
-            blocks.iter().map(|(id, b)| (*id, b)),
-            &self.drawing.file.name,
-        )
+    pub(crate) fn profiles_text(&mut self) -> Option<String> {
+        let doc = self.drawing.editor.doc_as_saved();
+        drift_io::profiles::write(doc.blocks(), &self.drawing.file.name)
     }
 
     /// File → Export → Blender profiles: the profiles file, wherever it's wanted.
@@ -1064,63 +1074,6 @@ impl DriftApp {
         }
     }
 
-    /// After saving the drawing at `path`: write its Blender profiles beside it, or delete
-    /// the ones left from before when no block is a profile now. What to add to "Saved …".
-    #[cfg(not(target_arch = "wasm32"))]
-    fn update_profiles_beside(editor: &Editor, path: &std::path::Path) -> Result<String, String> {
-        use drift_io::profiles::{Updated, update_beside};
-        let blocks = editor.blocks_as_drawn();
-        match update_beside(path, blocks.iter().map(|(id, b)| (*id, b))) {
-            Ok(Updated::Written(n)) => Ok(format!(
-                " and {n} Blender profile{}",
-                if n == 1 { "" } else { "s" }
-            )),
-            Ok(Updated::Removed) => Ok(" (no Blender profiles now: their file is removed)".into()),
-            Ok(Updated::Nothing) => Ok(String::new()),
-            Err(e) => Err(format!(
-                ", but the Blender profiles could not be written: {e}"
-            )),
-        }
-    }
-
-    /// The live link to Blender: while a block marked as a Blender profile is open for
-    /// editing, rewrite the profiles file beside the drawing as the block changes, at most
-    /// every [`LIVE_PROFILES_S`], so Blender's Auto-reload follows the edit before it's
-    /// saved. Returns how long to wait before a change still to be written can go out.
-    pub(crate) fn live_profiles(&mut self, now: f64) -> Option<f64> {
-        let editing = self.drawing.editor.block_edit.filter(|e| {
-            self.drawing
-                .editor
-                .doc
-                .block(e.block)
-                .is_some_and(|b| b.profile)
-        });
-        let (Some(_), Some(path)) = (
-            editing,
-            self.drawing
-                .file
-                .path
-                .as_deref()
-                .filter(|p| is_sketch_file(p)),
-        ) else {
-            self.drawing.live_profiles = None;
-            return None;
-        };
-        let revision = self.drawing.editor.doc.revision();
-        match self.drawing.live_profiles {
-            Some((written, _)) if written == revision => return None,
-            Some((_, at)) if now - at < LIVE_PROFILES_S => {
-                return Some(LIVE_PROFILES_S - (now - at));
-            }
-            _ => {}
-        }
-        // A failed write is tried again on the next change, and saving reports it.
-        let blocks = self.drawing.editor.blocks_as_drawn();
-        let _ = drift_io::profiles::update_beside(path, blocks.iter().map(|(id, b)| (*id, b)));
-        self.drawing.live_profiles = Some((revision, now));
-        None
-    }
-
     /// Open the file picker for `what`: the file chosen comes back to be used for that.
     pub(crate) fn pick_file(&mut self, what: Picking) {
         self.picking = Some(what);
@@ -1140,9 +1093,18 @@ impl DriftApp {
     }
 
     /// Use a file chosen in a picker opened for `what`.
-    fn use_picked(&mut self, what: Picking, name: &str, contents: Vec<u8>, now: f64) {
+    fn use_picked(
+        &mut self,
+        what: Picking,
+        name: &str,
+        path: Option<&std::path::Path>,
+        contents: Vec<u8>,
+        now: f64,
+    ) {
         // (An id means something only in the drawing it was picked in.)
-        if let Picking::Underlay { of, .. } | Picking::BlockVersion { of, .. } = what
+        if let Picking::Underlay { of, .. }
+        | Picking::BlockVersion { of, .. }
+        | Picking::Relink { of, .. } = what
             && of != self.drawing.id
         {
             let said = format!("{name} wasn't used: another drawing is in front now");
@@ -1176,6 +1138,14 @@ impl DriftApp {
                     Err(e) => Err(e),
                 }
             }
+            Picking::Linked => match self.use_linked_file(name, path, &contents, now) {
+                Ok(()) => return,
+                Err(e) => Err(e),
+            },
+            Picking::Relink { id, .. } => match self.relink(id, path, now) {
+                Ok(()) => return,
+                Err(e) => Err(e),
+            },
         };
         match done {
             Ok(said) => self.set_status(said, false, now),
@@ -1196,7 +1166,7 @@ impl DriftApp {
                     // Chosen in a picker opened for something: used for that.
                     if let Some(what) = self.picking.take() {
                         self.import_as = None;
-                        self.use_picked(what, &name, contents, now);
+                        self.use_picked(what, &name, path.as_deref(), contents, now);
                         continue;
                     }
                     // A drawing to import (a PDF by its content, not its name) asks how it
@@ -1215,11 +1185,11 @@ impl DriftApp {
                     }
                     // Dropped fonts and hatch patterns go into the open sketch, by their name.
                     if lower.ends_with(".ttf") || lower.ends_with(".otf") {
-                        self.use_picked(Picking::Font, &name, contents, now);
+                        self.use_picked(Picking::Font, &name, None, contents, now);
                         continue;
                     }
                     if lower.ends_with(".pat") {
-                        self.use_picked(Picking::Patterns, &name, contents, now);
+                        self.use_picked(Picking::Patterns, &name, None, contents, now);
                         continue;
                     }
                     // A drawing that is open already comes to the front as it is.
@@ -1278,12 +1248,13 @@ impl DriftApp {
                     };
                     #[cfg(not(target_arch = "wasm32"))]
                     let profiles = match path.as_deref().filter(|p| is_sketch_file(p)) {
-                        Some(p) => Self::update_profiles_beside(&drawing.editor, p),
+                        Some(p) => drawing.save_for_blender(p),
                         None => Ok(String::new()),
                     };
                     #[cfg(target_arch = "wasm32")]
                     let profiles: Result<String, String> = Ok(String::new());
                     drawing.file.name = name.clone();
+                    let was_at = drawing.file.path.clone();
                     if path.is_some() {
                         drawing.file.path = path;
                     }
@@ -1312,6 +1283,17 @@ impl DriftApp {
                         && revision == now_at
                     {
                         self.request(action);
+                    } else if id == self.drawing.id
+                        && written == now_at
+                        && self.links_said_from(was_at.as_deref())
+                    {
+                        // Saved in another folder: its linked files are said from the old
+                        // one in what was written, so it is written once more.
+                        let confirmed = Confirmed {
+                            lossy: true,
+                            changed: true,
+                        };
+                        self.write_file(false, confirmed);
                     }
                 }
                 FileEvent::Exported { name } => {
@@ -1570,6 +1552,7 @@ impl DriftApp {
             self.tool = kind.create();
             self.drawing.editor.pick_cycle.reset();
             self.drawing.editor.hovered = None;
+            self.drawing.editor.forget_chain_hover();
             self.drawing.editor.reach = None;
             self.drawing.editor.hovered_fill = None;
         }

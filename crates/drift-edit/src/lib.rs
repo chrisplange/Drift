@@ -18,6 +18,13 @@ mod areas_props;
 pub mod array_copies;
 #[cfg(test)]
 mod array_copies_tests;
+pub mod array_dims;
+#[cfg(test)]
+mod array_dims_tests;
+#[cfg(test)]
+mod array_grid_tests;
+#[cfg(test)]
+mod array_ties_tests;
 pub mod arrays;
 #[cfg(test)]
 mod arrays_tests;
@@ -76,12 +83,14 @@ mod perf_big;
 mod perf_tests;
 pub mod pick_cycle;
 pub mod picks;
+pub mod point_angles;
 pub mod prefs;
 pub mod rooms;
 pub mod sandbox;
 pub mod sheet_annotations;
 pub mod sheet_copies;
 pub mod sheet_leaders;
+pub mod simplify;
 pub mod stack;
 pub mod tags;
 pub mod temp_dims;

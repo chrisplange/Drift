@@ -187,4 +187,4 @@ and totals them ([Sheets and output](10-sheets-and-output.md#tags)).
 ## Next
 
 Annotate the plan: [Annotation](09-annotation.md), then put it on paper with
-[Sheets and output](10-sheets-and-output.md).
+[Sheets and output](10-sheets-and-output.md). Or stand it up in 3D: [Plans in Blender](16-plans-in-blender.md).

@@ -46,11 +46,13 @@ rest stand alone.
 12. [Checking a sketch](tutorials/12-sketch-checker.md): gaps, short ends and curves of no
     length.
 13. [Profiles in Blender](tutorials/13-profiles-in-blender.md): mouldings and turned shapes
-    drawn in Drift, swept or lathed in Blender, updated when you save.
+    drawn in Drift, swept or lathed in Blender, updated as you draw.
 14. [Walls](tutorials/14-walls.md): walls along a centreline, joined in L, T and X, curved,
     and changed from the Inspector.
 15. [Doors and windows](tutorials/15-openings.md): openings hosted in walls, in US or metric
     sizes, slid, flipped and resized.
+16. [Plans in Blender](tutorials/16-plans-in-blender.md): a plan standing up in Blender, with its
+    walls, openings and furniture, following Drift as you draw.
 
 **Reference.** One page per area, to look things up.
 

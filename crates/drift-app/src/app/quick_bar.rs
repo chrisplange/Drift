@@ -5,8 +5,8 @@
 //! under what is picked (above it when there is no room under), while the Select tool is
 //! idle; at the foot of the canvas when what is picked is out of view. Each relation is a
 //! button showing the symbol the canvas shows once it is applied; each dimension is a chip.
-//! They do what the Inspector's chips do. With a line picked last, "Once" puts the other picks
-//! flush with it or parallel, leaving no relation. With two or more closed shapes picked,
+//! They do what the Inspector's chips do. The switch before them says whether a relation is
+//! kept, or made once and not stored (#925). With two or more closed shapes picked,
 //! "Combine" adds, subtracts, intersects or divides them, and with three or more objects
 //! "Distribute" spaces them evenly (with nothing else to offer, these are all the bar has).
 //! The bar gives way to the drawing: it is gone while
@@ -14,6 +14,7 @@
 
 use crate::annotations;
 use crate::app::combine_ui::{self, OPS};
+use crate::app::relate_ui::{self, RelationTips};
 use crate::*;
 use drift_edit::combine::Op;
 use drift_edit::editor::ConstraintOption;
@@ -69,7 +70,31 @@ impl Item {
 pub(crate) struct QuickBar {
     pub(crate) rect: egui::Rect,
     items: Vec<Item>,
+    /// How many of them show: the rest are under "More".
+    shown: usize,
+    /// Where the picks show, and what the bar lies on, for [`Held`].
+    picks: Vec<egui::Rect>,
+    under: Under,
+    /// The Keep and Once switch leads the relations.
+    switch: bool,
     extras: Extras,
+}
+
+/// Where the bar stays while the picks show where they did, once its switch was clicked: the
+/// bar is as wide as what is offered, and centred, so the switch would go from under the
+/// pointer, and a relation come there.
+pub(crate) struct Held {
+    canvas: egui::Rect,
+    picks: Vec<egui::Rect>,
+    at: egui::Pos2,
+    /// What it lay on already, there being no better place: that doesn't move it now.
+    under: Under,
+}
+
+/// What a bar lies on: a pick, and which of what is clicked on the canvas and the panels.
+struct Under {
+    pick: bool,
+    others: Vec<egui::Rect>,
 }
 
 /// What the bar offers besides relations and dimensions. None of it leaves a relation.
@@ -77,8 +102,6 @@ pub(crate) struct QuickBar {
 struct Extras {
     /// Combining the picked closed shapes.
     combine: bool,
-    /// Lining up once.
-    once: bool,
     /// Spacing evenly is offered.
     distribute: bool,
 }
@@ -88,29 +111,35 @@ impl Extras {
     fn and(self, other: Self) -> Self {
         Self {
             combine: self.combine || other.combine,
-            once: self.once || other.once,
             distribute: self.distribute || other.distribute,
         }
     }
 
     fn any(self) -> bool {
-        self.combine || self.once || self.distribute
+        self.combine || self.distribute
     }
 }
 
-/// What shows on the bar and what goes under "More".
-fn split(items: &[Item]) -> (&[Item], &[Item]) {
-    if items.len() > MAX_ITEMS {
-        items.split_at(MAX_ITEMS - 1)
-    } else {
-        (items, &items[..0])
-    }
+/// How many of `items` show on the bar, the rest going under "More": at most [`MAX_ITEMS`], and
+/// as many as leave it no wider than `room`.
+fn how_many(painter: &egui::Painter, items: &[Item], switch: bool, room: f32) -> usize {
+    let all = items.len();
+    let most = if all > MAX_ITEMS { MAX_ITEMS - 1 } else { all };
+    let fits = |shown: &usize| {
+        let (on, more) = items.split_at(*shown);
+        bar_width(painter, on, !more.is_empty(), switch, Extras::default()) <= room
+    };
+    // (At least one, if it has the bar to itself.)
+    let least = usize::from(!switch).min(all);
+    (least..=most).rev().find(fits).unwrap_or(least)
 }
 
 /// One thing in the bar's row, left to right.
 enum Step<'a> {
     Gap(f32),
     Caption,
+    /// Keep or Once, in place of the caption.
+    Relate,
     Relation(&'a Item),
     Divider,
     Chip(&'a Item),
@@ -118,27 +147,22 @@ enum Step<'a> {
     /// "Combine", before what is made of closed shapes.
     CombineCaption,
     Combine(Op),
-    /// "Once", before what leaves no relation.
-    OnceCaption,
-    /// Flush with the line picked last, or only parallel to it, once.
-    Once {
-        parallel: bool,
-    },
     /// Spacing evenly, in a menu.
     Distribute,
 }
 
-fn once_label(parallel: bool) -> &'static str {
-    if parallel { "Parallel" } else { "Flush" }
-}
-
-/// The bar's row: the caption, the relations' tiles, a hairline, the dimensions' chips, and
-/// "More" for what found no room, then the `extras`: combining, lining up once and spacing
-/// evenly. The one description of the row: it is measured from this before the bar is
-/// placed, and drawn from this.
-fn steps(shown: &[Item], more: bool, extras: Extras) -> Vec<Step<'_>> {
+/// The bar's row: the caption (or the `switch` between Keep and Once), the relations' tiles, a
+/// hairline, the dimensions' chips, and "More" for what found no room, then the `extras`:
+/// combining and spacing evenly. The one description of the row: it is measured from this
+/// before the bar is placed, and drawn from this.
+fn steps(shown: &[Item], more: bool, switch: bool, extras: Extras) -> Vec<Step<'_>> {
     let mut row = Vec::new();
-    if !shown.is_empty() {
+    if switch {
+        row.push(Step::Relate);
+        if !shown.is_empty() {
+            row.push(Step::Gap(CAPTION_GAP));
+        }
+    } else if !shown.is_empty() {
         row.extend([Step::Caption, Step::Gap(CAPTION_GAP)]);
     }
     // (Whether the one before was a dimension.)
@@ -171,16 +195,6 @@ fn steps(shown: &[Item], more: bool, extras: Extras) -> Vec<Step<'_>> {
             row.push(Step::Combine(op));
         }
     }
-    if extras.once {
-        row.extend([
-            Step::Divider,
-            Step::OnceCaption,
-            Step::Gap(CAPTION_GAP),
-            Step::Once { parallel: false },
-            Step::Gap(CHIP_GAP),
-            Step::Once { parallel: true },
-        ]);
-    }
     if extras.distribute {
         if !row.is_empty() {
             row.push(Step::Divider);
@@ -212,20 +226,25 @@ fn step_width(painter: &egui::Painter, step: &Step<'_>) -> f32 {
     match step {
         Step::Gap(width) => *width,
         Step::Caption => text_width(painter, "Constrain", caption_font()),
+        Step::Relate => switch_widths(painter).iter().sum::<f32>() + 2.0 * SWITCH_EDGE,
         Step::Relation(_) | Step::Combine(_) => TILE.x,
         Step::CombineCaption => text_width(painter, "Combine", caption_font()),
         Step::Divider => DIVIDER,
         Step::Chip(item) => text_width(painter, item.option.label, chip_font()) + 18.0,
         Step::More => text_width(painter, "More", chip_font()) + 30.0,
-        Step::OnceCaption => text_width(painter, "Once", caption_font()),
-        Step::Once { parallel } => text_width(painter, once_label(*parallel), chip_font()) + 18.0,
         Step::Distribute => text_width(painter, "Distribute", chip_font()) + 30.0,
     }
 }
 
 /// How wide the bar is with these on it.
-fn bar_width(painter: &egui::Painter, shown: &[Item], more: bool, extras: Extras) -> f32 {
-    let row: f32 = steps(shown, more, extras)
+fn bar_width(
+    painter: &egui::Painter,
+    shown: &[Item],
+    more: bool,
+    switch: bool,
+    extras: Extras,
+) -> f32 {
+    let row: f32 = steps(shown, more, switch, extras)
         .iter()
         .map(|step| step_width(painter, step))
         .sum();
@@ -306,7 +325,6 @@ fn relation_about(label: &str) -> &'static str {
         "Perpendicular" => "Makes the picked lines square to each other.",
         "Collinear" => "Puts the picked lines on one straight line.",
         "Equal" => "Gives the picked lines one length, or the picked circles and arcs one radius.",
-        "Fix" => "Holds what is picked where it is.",
         "Coincident" => "Brings the picked points together, and keeps them together.",
         "Midpoint" => "Keeps the point at the middle of the line.",
         "On curve" => "Keeps the point on the curve.",
@@ -336,18 +354,13 @@ impl DriftApp {
     /// What the bar would offer for the selection: relations first, as the Inspector lists
     /// them. (A relation is offered by name: what it adds is found when it is clicked.)
     fn quick_bar_items(&mut self) -> Vec<Item> {
-        let relations = self
-            .drawing
-            .pick_memo
-            .relations(&self.drawing.editor)
-            .into_iter()
-            .map(|label| Item {
-                option: ConstraintOption {
-                    label,
-                    constraints: Vec::new(),
-                },
-                is_dimension: false,
-            });
+        let relations = self.relations_offered().into_iter().map(|label| Item {
+            option: ConstraintOption {
+                label,
+                constraints: Vec::new(),
+            },
+            is_dimension: false,
+        });
         let dimensions = self
             .drawing
             .editor
@@ -365,8 +378,9 @@ impl DriftApp {
     /// going on (the start panel included). `canvas` is the canvas's own response: while the pointer is
     /// down on the canvas (a click, a drag, a pan) the bar is out of the way. Where it goes
     /// is worked out here, from what it holds and where the picks show: nothing of the
-    /// frame before is used, so it is in its place from the first frame. `keep_clear` is
-    /// what is clicked on the canvas (see [`place`]).
+    /// frame before is used, so it is in its place from the first frame. (But a click on its
+    /// switch leaves it where it is: see [`Held`].) `keep_clear` is what is clicked on the
+    /// canvas (see [`place`]).
     pub(crate) fn quick_bar_wanted(
         &mut self,
         canvas: &egui::Response,
@@ -376,6 +390,9 @@ impl DriftApp {
     ) -> Option<QuickBar> {
         let ed = &self.drawing.editor;
         let curves = !ed.selection.is_empty() || !ed.selected_midpoints.is_empty();
+        if !curves {
+            self.bar_held = None;
+        }
         if !self.show_quick_bar
             || self.show_start
             || self.tool.kind() != ToolKind::Select
@@ -403,49 +420,90 @@ impl DriftApp {
         } else {
             Vec::new()
         };
-        if items.is_empty() && !combine && !distribute {
+        // (Never left off, however narrow the canvas: it says what the relations do.)
+        let switch = curves && self.relate_switch_shows();
+        if items.is_empty() && !switch && !combine && !distribute {
             return None;
         }
-        let once = !items.is_empty() && self.drawing.pick_memo.aligns(&self.drawing.editor);
-        let (shown, more) = split(&items);
-        let width = |extras| bar_width(painter, shown, !more.is_empty(), extras);
-        // (Each is left off where the canvas is too narrow for it: the menus have them too.
-        // The first thing on the bar always shows.)
-        let mut extras = Extras::default();
-        for (offered, with) in [
-            (
-                combine,
-                Extras {
-                    combine: true,
-                    ..extras
-                },
-            ),
-            (
-                once,
-                Extras {
-                    once: true,
-                    ..extras
-                },
-            ),
-            (
-                distribute,
-                Extras {
-                    distribute: true,
-                    ..extras
-                },
-            ),
-        ] {
-            let with = extras.and(with);
-            let first = items.is_empty() && !extras.any();
-            if offered && (first || width(with) <= map.rect.width() - 2.0 * MARGIN) {
-                extras = with;
+        let picks = self.picks_on_screen(map);
+        let held = self.bar_held.take();
+        self.bar_held =
+            held.filter(|held| switch && held.canvas == map.rect && held.picks == picks);
+        let right = map.rect.right() - MARGIN;
+        // How many items and which extras show in this much room, and how big that is.
+        let fill = |room: f32| {
+            let count = how_many(painter, &items, switch, room);
+            let (shown, more) = items.split_at(count);
+            let width = |extras| bar_width(painter, shown, !more.is_empty(), switch, extras);
+            // (Each is left off where the canvas is too narrow for it: the menus have them too.
+            // The first thing on the bar always shows.)
+            let mut extras = Extras::default();
+            for (offered, with) in [
+                (
+                    combine,
+                    Extras {
+                        combine: true,
+                        ..extras
+                    },
+                ),
+                (
+                    distribute,
+                    Extras {
+                        distribute: true,
+                        ..extras
+                    },
+                ),
+            ] {
+                let with = extras.and(with);
+                let first = items.is_empty() && !switch && !extras.any();
+                if offered && (first || width(with) <= room) {
+                    extras = with;
+                }
             }
+            (count, extras, egui::vec2(width(extras), HEIGHT))
+        };
+        let panels = self.floating_windows();
+        let under = |bar: egui::Rect| Under {
+            pick: picks.iter().any(|pick| pick.intersects(bar.expand(8.0))),
+            others: (keep_clear.iter().chain(&panels).copied())
+                .filter(|r| r.intersects(bar))
+                .collect(),
+        };
+        // Where it was, unless that is over something it wasn't over then.
+        let held = self.bar_held.as_ref().and_then(|held| {
+            let (count, extras, size) = fill(right - held.at.x);
+            let left = held.at.x.min(right - size.x).max(map.rect.left() + MARGIN);
+            let rect = egui::Rect::from_min_size(egui::pos2(left, held.at.y).round(), size);
+            let (now, then) = (under(rect), &held.under);
+            let clear =
+                (!now.pick || then.pick) && now.others.iter().all(|r| then.others.contains(r));
+            clear.then_some((rect, count, extras))
+        });
+        if held.is_none() {
+            self.bar_held = None;
         }
-        let size = egui::vec2(width(extras), HEIGHT);
+        let (rect, shown, extras) = held.unwrap_or_else(|| {
+            let (count, extras, size) = fill(map.rect.width() - 2.0 * MARGIN);
+            let rect = place(map.rect, size, &picks, keep_clear, &panels);
+            (rect, count, extras)
+        });
+        let under = under(rect);
+        Some(QuickBar {
+            rect,
+            shown,
+            items,
+            picks,
+            under,
+            switch,
+            extras,
+        })
+    }
+
+    /// Where each thing picked shows on screen.
+    fn picks_on_screen(&mut self, map: &ScreenMap) -> Vec<egui::Rect> {
         let areas = self.picked_area_bounds();
         let ed = &self.drawing.editor;
-        let picks: Vec<egui::Rect> = ed
-            .selection
+        ed.selection
             .iter()
             .chain(ed.selected_midpoints.iter())
             // (Plenty to tell by; a pick of thousands isn't walked every frame.)
@@ -465,13 +523,7 @@ impl DriftApp {
             )
             .filter(|b| !b.is_empty())
             .map(|b| egui::Rect::from_two_pos(map.to_screen(b.min), map.to_screen(b.max)))
-            .collect();
-        let rect = place(map.rect, size, &picks, keep_clear, &self.floating_windows());
-        Some(QuickBar {
-            rect,
-            items,
-            extras,
-        })
+            .collect()
     }
 
     /// The boxes of the areas picked: fills, and the area a click picked.
@@ -491,13 +543,18 @@ impl DriftApp {
         let QuickBar {
             rect,
             items,
+            shown,
+            picks,
+            under,
+            switch,
             extras,
         } = bar;
         let dark = ctx.theme() == egui::Theme::Dark;
         let n = theme::neutrals(dark);
-        let (shown, more) = split(&items);
+        let (shown, more) = items.split_at(shown);
+        let tips = self.relation_tips();
+        let mut switched = false;
         let mut chosen: Option<Item> = None;
-        let mut line_up: Option<bool> = None;
         let mut combine: Option<Op> = None;
         let style = ctx.style_of(ctx.theme());
         let area = egui::Area::new(egui::Id::new("quick_bar"))
@@ -524,7 +581,7 @@ impl DriftApp {
                         ui.horizontal(|ui| {
                             ui.set_height(ROW);
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            for step in steps(shown, !more.is_empty(), extras) {
+                            for step in steps(shown, !more.is_empty(), switch, extras) {
                                 let width = step_width(ui.painter(), &step);
                                 let (item, response) = match step {
                                     Step::Gap(_) => {
@@ -545,13 +602,12 @@ impl DriftApp {
                                         }
                                         continue;
                                     }
-                                    Step::OnceCaption => {
-                                        caption(ui, "Once", width);
-                                        continue;
-                                    }
-                                    Step::Once { parallel } => {
-                                        if once_button(ui, parallel, width).clicked() {
-                                            line_up = Some(parallel);
+                                    Step::Relate => {
+                                        if let Some(once) =
+                                            relate_switch(ui, self.relate_once, width)
+                                        {
+                                            self.relate_once = once;
+                                            switched = true;
                                         }
                                         continue;
                                     }
@@ -572,7 +628,7 @@ impl DriftApp {
                                     Step::Relation(item) => (item, relation_button(ui, item)),
                                     Step::Chip(item) => (item, dimension_chip(ui, item, width)),
                                 };
-                                if self.quick_tip(response, item).clicked() {
+                                if self.quick_tip(response, item, &tips).clicked() {
                                     chosen = Some(item.clone());
                                 }
                             }
@@ -580,11 +636,15 @@ impl DriftApp {
                     });
             });
         ctx.data_mut(|d| d.insert_temp(rect_id(), area.response.rect));
-        let now = ctx.input(|i| i.time);
-        if let Some(parallel) = line_up {
-            self.align_picked(parallel, now);
-            return;
+        if switched {
+            self.bar_held = Some(Held {
+                canvas,
+                picks,
+                at: rect.min,
+                under,
+            });
         }
+        let now = ctx.input(|i| i.time);
         if let Some(op) = combine {
             self.run_command(ctx, crate::commands::Command::Combine(op));
             return;
@@ -592,20 +652,11 @@ impl DriftApp {
         let Some(item) = chosen else {
             return;
         };
-        // (A relation offered by name: what it adds is found now, and nothing if it is no
-        // longer offered.)
-        let option = if item.is_dimension {
-            Some(item.option)
-        } else {
-            self.drawing
-                .editor
-                .relation_options()
-                .into_iter()
-                .find(|o| o.label == item.option.label)
-        };
-        if let Some(option) = option
-            && let Some(id) = self.apply_constraint_option(&option, item.is_dimension, now)
-        {
+        if !item.is_dimension {
+            // (With Alt, the other of Keep and Once.)
+            let flip = ctx.input(|i| i.modifiers.alt);
+            self.apply_relation(item.option.label, flip, now);
+        } else if let Some(id) = self.apply_constraint_option(&item.option, true, now) {
             // Let the user type the value straight away: in the Inspector's field when it
             // is in view (its tab in front, and the panels not all hidden), or else on the
             // dimension itself.
@@ -621,20 +672,31 @@ impl DriftApp {
 
     /// What a button on the bar says when pointed at: its name, what it does, and which of
     /// the picks give way (as the Inspector's chip says), in whole sentences.
-    fn quick_tip(&self, response: egui::Response, item: &Item) -> egui::Response {
+    fn quick_tip(
+        &self,
+        response: egui::Response,
+        item: &Item,
+        tips: &RelationTips,
+    ) -> egui::Response {
         let name = item.option.label;
-        let about = if item.is_dimension {
-            "Adds this dimension to what is picked. Type its value straight away.".to_owned()
+        let what = if item.is_dimension {
+            "Adds this dimension to what is picked. Type its value straight away."
         } else {
-            let what = relation_about(name);
-            match self.drawing.editor.relation_role(name) {
-                Some("They all move") => format!(
-                    "{what} None of the picks is the active one, so all of them may move: \
-                     Shift-click one to keep it where it is."
-                ),
-                Some(role) => format!("{what} {role}."),
-                None => what.to_owned(),
-            }
+            relation_about(name)
+        };
+        let about = match self.drawing.editor.relation_role(name) {
+            _ if item.is_dimension => what.to_owned(),
+            Some("They all move") => format!(
+                "{what} None of the picks is the active one, so all of them may move: \
+                 Shift-click one to keep it where it is."
+            ),
+            Some(role) => format!("{what} {role}."),
+            None => what.to_owned(),
+        };
+        let about = if item.is_dimension {
+            about
+        } else {
+            tips.of(name, Some(about)).unwrap_or_default()
         };
         response.on_hover_ui(|ui| theme::command_tip(ui, name, "", &about))
     }
@@ -697,16 +759,83 @@ fn relation_button(ui: &mut egui::Ui, item: &Item) -> egui::Response {
     response
 }
 
-/// Lining up once: a chip, and what it does when pointed at.
-fn once_button(ui: &mut egui::Ui, parallel: bool, width: f32) -> egui::Response {
-    let name = once_label(parallel);
-    let about = if parallel {
-        "Turns the other picks parallel to the last one, once. No relation is added."
-    } else {
-        "Puts the other picks on the last one's line, once. No relation is added."
-    };
-    chip(ui, name, &format!("Once: {name}"), width)
-        .on_hover_ui(|ui| theme::command_tip(ui, &format!("{name} once"), "", about))
+/// The room either side of each word on the switch, and inside its edge.
+const SWITCH_PAD: f32 = 6.0;
+const SWITCH_EDGE: f32 = 2.0;
+
+/// How wide each half of the switch is: Keep, then Once.
+fn switch_widths(painter: &egui::Painter) -> [f32; 2] {
+    ["Keep", "Once"].map(|word| text_width(painter, word, caption_font()) + 2.0 * SWITCH_PAD)
+}
+
+/// Whether relations are kept, or made `once`: the two words, the one in force standing out.
+/// Returns the one clicked. (Not [`theme::segmented`]: each is called more than its word, which
+/// is what the Inspector's switch calls it.)
+fn relate_switch(ui: &mut egui::Ui, once: bool, width: f32) -> Option<bool> {
+    let dark = ui.visuals().dark_mode;
+    let n = theme::neutrals(dark);
+    let widths = switch_widths(ui.painter());
+    let (track, whole) = ui.allocate_exact_size(egui::vec2(width, CHIP), egui::Sense::hover());
+    ui.painter().rect(
+        track,
+        theme::radius::CONTROL + 1,
+        theme::segment_track(dark),
+        egui::Stroke::new(1.0, n.border),
+        egui::StrokeKind::Inside,
+    );
+    let mut x = track.left() + SWITCH_EDGE;
+    let mut clicked = None;
+    for (i, (word, about)) in [
+        ("Keep", relate_ui::KEEP_ABOUT),
+        ("Once", relate_ui::ONCE_ABOUT),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let half = egui::Rect::from_min_size(
+            egui::pos2(x, track.top() + SWITCH_EDGE),
+            egui::vec2(widths[i], CHIP - 2.0 * SWITCH_EDGE),
+        );
+        x += widths[i];
+        let on = once == (i == 1);
+        let response = ui.interact(half, whole.id.with(("half", i)), egui::Sense::click());
+        response.widget_info(|| {
+            let name = format!("Relations: {word}");
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name)
+        });
+        if on {
+            ui.painter().rect(
+                half,
+                theme::radius::CONTROL - 1,
+                theme::segment_picked(dark),
+                egui::Stroke::new(1.0, n.control_border),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                half,
+                theme::radius::CONTROL - 1,
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let lit = on || response.hovered() || response.has_focus();
+        ui.painter().text(
+            half.center(),
+            egui::Align2::CENTER_CENTER,
+            word,
+            caption_font(),
+            if lit { n.text } else { n.secondary },
+        );
+        if response
+            .on_hover_ui(|ui| theme::command_tip(ui, word, "", about))
+            .clicked()
+        {
+            clicked = Some(i == 1);
+        }
+    }
+    clicked
 }
 
 /// A dimension: a compact chip with its name.

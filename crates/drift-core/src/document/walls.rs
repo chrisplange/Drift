@@ -159,8 +159,26 @@ impl Document {
         Some((jamb(0)? + jamb(1)?) / 2.0)
     }
 
-    /// The entities walls (and the openings in them) and offsets generated: never solver
-    /// unknowns.
+    /// [`generated_entities`](Self::generated_entities), kept while the drawing's make-up is
+    /// the same: a drag asks on every solve, and with thousands of an array's copies making
+    /// the set took longer than the rest of the frame.
+    pub fn generated(&self) -> std::sync::Arc<std::collections::HashSet<EntityId>> {
+        let make_up = self.make_up();
+        let Ok(mut kept) = self.generated.0.lock() else {
+            return self.generated_entities().into();
+        };
+        match &*kept {
+            Some((of, set)) if *of == make_up => set.clone(),
+            _ => {
+                let set = std::sync::Arc::new(self.generated_entities());
+                *kept = Some((make_up, set.clone()));
+                set
+            }
+        }
+    }
+
+    /// The entities walls (and the openings in them), offsets and arrays generated: never
+    /// solver unknowns.
     pub fn generated_entities(&self) -> std::collections::HashSet<EntityId> {
         self.walls
             .values()
@@ -346,10 +364,13 @@ impl Document {
         let has = match dim.target {
             PropertyRef::WallThickness(w) => self.walls.contains_key(&w),
             PropertyRef::OffsetDistance(x) => self.offsets.contains_key(&x),
+            PropertyRef::ArrayRow { array, .. } | PropertyRef::ArrayAngle(array) => {
+                (self.arrays.get(&array)).is_some_and(|a| a.layout.has(dim.target))
+            }
         };
         if !has {
             return Err(DocumentError::BadName(
-                "a property dimension needs its wall or offset".into(),
+                "a property dimension needs its wall, offset or array".into(),
             ));
         }
         if !(dim.along.is_finite() && dim.out.is_finite()) {

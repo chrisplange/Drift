@@ -371,28 +371,37 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
         {
             continue;
         }
-        ed.ensure_text_font(&t.font, t.bold);
         let pen = s.on_layer(t.layer, pen_for(LineKind::Solid, t.appearance, layer));
         let pen = restyled(s.thing(|l| l.texts.get(&id)), pen);
-        let paragraph = drift_draft::outline::sketch_paragraph(t);
         let on = s.layer_name(t.layer, &layer.name, |o| o.texts.contains(&id));
-        for (line, start) in paragraph.lines() {
-            let line = line.trim_end().to_owned();
-            if line.is_empty() {
-                continue;
-            }
-            let prim = Prim::Text {
-                at: s.at(start),
-                height: t.height * s.k,
-                angle: t.angle.to_radians() + s.turn.radians(),
-                align: Align::Left,
-                text: line,
-                style: paragraph.style,
-                font: Some(t.font.clone()),
-            };
+        for prim in text_prims(ed, s, t) {
             d.items.push(item(on, pen, prim, s.clip));
         }
     }
+}
+
+/// A text as it is written to a page: a line of text for each of its lines, each from its
+/// own start.
+fn text_prims(ed: &Editor, s: &Space, t: &drift_core::SketchText) -> Vec<Prim> {
+    ed.ensure_text_font(&t.font, t.bold);
+    let paragraph = drift_draft::outline::sketch_paragraph(t);
+    let mut prims = Vec::new();
+    for (line, start) in paragraph.lines() {
+        let line = line.trim_end().to_owned();
+        if line.is_empty() {
+            continue;
+        }
+        prims.push(Prim::Text {
+            at: s.at(start),
+            height: t.height * s.k,
+            angle: t.angle.to_radians() + s.turn.radians(),
+            align: Align::Left,
+            text: line,
+            style: paragraph.style,
+            font: Some(t.font.clone()),
+        });
+    }
+    prims
 }
 
 /// Copies of blocks (all of them, or `on` one layer): their curves (sheets), or block
@@ -445,6 +454,7 @@ fn copies(
                     patterns,
                     &local,
                     (drawn_items, drawn_fills),
+                    &block.texts,
                     (copy.layer, layer),
                 );
                 d.blocks.push(drift_draft::page::BlockDef {
@@ -479,6 +489,7 @@ fn block_items(
     patterns: &PatternLibrary,
     local: &Space,
     (drawn, fills): (&[drift_core::BlockItem], &[drift_core::Fill]),
+    texts: &[drift_core::SketchText],
     on: (LayerId, &drift_core::Layer),
 ) -> Vec<Item> {
     let curves = |under: bool| {
@@ -509,6 +520,17 @@ fn block_items(
     items.extend(curves(true));
     items.extend(fills(false));
     items.extend(curves(false));
+    // Its text, over the rest: in the copy's colour unless it has its own.
+    if local.texts {
+        for t in texts {
+            let pen = Pen {
+                by_block: by_block(LineKind::Solid, t.appearance),
+                ..pen_for(LineKind::Solid, t.appearance, on.1)
+            };
+            let prims = text_prims(ed, local, t);
+            items.extend(prims.into_iter().map(|prim| item("0", pen, prim, None)));
+        }
+    }
     items
 }
 
@@ -540,6 +562,7 @@ fn block_symbol(
         patterns,
         &local,
         (drawn, &fills),
+        &b.texts,
         (LayerId::DEFAULT, on),
     );
     for it in &mut items {
@@ -687,6 +710,16 @@ fn copy_curves(
             let pen = s.on_layer(copy.layer, pen_for(it.style, it.appearance, layer));
             let pen = restyled(s.thing(|l| l.copies.get(&id)), pen);
             d.items.push(item(&layer.name, pen, prim, s.clip));
+        }
+    }
+    // Its block's text, where the copy shows it, over its curves.
+    if !under && s.texts {
+        for t in ed.doc.instance_texts(id) {
+            let pen = s.on_layer(copy.layer, pen_for(LineKind::Solid, t.appearance, layer));
+            let pen = restyled(s.thing(|l| l.copies.get(&id)), pen);
+            for prim in text_prims(ed, s, &t) {
+                d.items.push(item(&layer.name, pen, prim, s.clip));
+            }
         }
     }
 }
@@ -1329,7 +1362,7 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
     // Laid out first, so dimensions on one line are drawn as one chain (#781).
     let mut dims: Vec<annotations::DimLayout> = Vec::new();
     // The ends of those of offsets' distances, which are of no constraint.
-    let mut gaps: BTreeMap<usize, [DVec2; 2]> = BTreeMap::new();
+    let mut gaps: BTreeMap<usize, crate::cad_dims::Own> = BTreeMap::new();
     for (id, c) in doc.constraints() {
         // In a view of the drawing's on a sheet, by the rule the drawing has for it (as label
         // offsets from older files are read by); elsewhere (a model export, or the page a
@@ -1381,9 +1414,31 @@ fn annotations(ed: &Editor, painter: &egui::Painter, s: &Space, d: &mut Drawing)
             }
             let layout = annotations::layout_gap(painter, doc, &gap, &space);
             if layout.is_some() {
-                gaps.insert(dims.len(), [gap.from, gap.to]);
+                gaps.insert(dims.len(), crate::cad_dims::Own::Gap([gap.from, gap.to]));
             }
             layout
+        } else if let Some(a) = q.target.array().and_then(|a| doc.array(a)) {
+            // (Left out with its source, block copies and all.)
+            if (a.source.is_empty() || s.leaves_out(doc, &a.source))
+                && a.blocks.iter().all(|i| s.out.copy(*i))
+            {
+                continue;
+            }
+            if let Some(gap) = drift_edit::array_dims::row_dimension(doc, q) {
+                let layout = annotations::layout_gap(painter, doc, &gap, &space);
+                if layout.is_some() {
+                    gaps.insert(dims.len(), crate::cad_dims::Own::Gap([gap.from, gap.to]));
+                }
+                layout
+            } else if let Some(sweep) = drift_edit::array_dims::ring_dimension(doc, q) {
+                let layout = annotations::layout_sweep(painter, doc, &sweep, &space);
+                if layout.is_some() {
+                    gaps.insert(dims.len(), crate::cad_dims::Own::Sweep(sweep));
+                }
+                layout
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -3111,6 +3166,126 @@ mod tests {
             drift_io::cad::write_dxf(&d, drift_io::dxf::DxfUnits::MM),
         ] {
             assert!(bytes.is_ok_and(|b| !b.is_empty()));
+        }
+    }
+
+    /// An array's spacing shown as a dimension is printed, and a dimension in CAD files.
+    #[test]
+    fn an_arrays_spacing_is_printed_and_exported() {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let a = ed.doc.add_point(DVec2::ZERO);
+        let b = ed.doc.add_point(DVec2::new(0.0, 20.0));
+        let line = ed.doc.add_line(a, b).unwrap();
+        ed.commit("Line");
+        let layout = drift_core::ArrayLayout::Linear {
+            direction: 0.0.into(),
+            sizing: drift_core::Sizing::Spacing {
+                count: 3.0.into(),
+                spacing: 37.0.into(),
+            },
+            clear: false,
+            across: None,
+        };
+        let draft = ed.array_draft(&[line], &[], layout, Default::default());
+        let id = ed.make_array(draft).unwrap();
+        let out = |ed: &mut Editor| {
+            let page = model_page(ed, &PatternLibrary::default(), &painter(), None, true);
+            let cad = cad_drawing(ed, &PatternLibrary::default(), &painter());
+            (page.items.len(), cad.dims.list.len())
+        };
+        let (without, none) = out(&mut ed);
+        assert!(ed.show_array_dimension(id, false, true));
+        let (with, one) = out(&mut ed);
+        assert!(with > without + 3, "{without} {with}");
+        assert_eq!((none, one), (0, 1));
+    }
+
+    /// A ring's angle is an angle to CAD, or lines when it is more than a turn.
+    #[test]
+    fn a_rings_angle_is_printed_and_exported() {
+        for (degrees, count) in [(90.0, 1), (-60.0, 1), (270.0, 1), (-200.0, 1), (450.0, 0)] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let a = ed.doc.add_point(DVec2::new(20.0, 0.0));
+            let b = ed.doc.add_point(DVec2::new(30.0, 0.0));
+            let line = ed.doc.add_line(a, b).unwrap();
+            ed.commit("Line");
+            let layout = drift_core::ArrayLayout::Circular {
+                center: [0.0.into(), 0.0.into()],
+                count: 4.0.into(),
+                angle: degrees.into(),
+            };
+            let draft = ed.array_draft(&[line], &[], layout, Default::default());
+            let id = ed.make_array(draft).unwrap();
+            let items = |ed: &mut Editor| {
+                let page = model_page(ed, &PatternLibrary::default(), &painter(), None, true);
+                page.items.len()
+            };
+            let without = items(&mut ed);
+            assert!(ed.show_array_dimension(id, false, true));
+            assert!(items(&mut ed) > without + 3);
+            let cad = cad_drawing(&mut ed, &PatternLibrary::default(), &painter());
+            assert_eq!(cad.dims.list.len(), count, "{degrees}");
+            for d in &cad.dims.list {
+                let value = d.what.value().unwrap().to_degrees();
+                assert!((value - f64::abs(degrees)).abs() < 1e-6, "{value}");
+            }
+        }
+    }
+
+    /// A view that hides an array, of curves or of block copies, leaves out its dimension.
+    #[test]
+    fn an_arrays_dimension_is_hidden_with_it() {
+        use drift_core::ViewThing;
+        for blocks in [false, true] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let [a, b, c, d] =
+                [0.0, 20.0, -20.0, -30.0].map(|y| ed.doc.add_point(DVec2::new(0.0, y)));
+            let line = ed.doc.add_line(a, b).unwrap();
+            ed.doc.add_line(c, d).unwrap();
+            ed.commit("Lines");
+            let layout = drift_core::ArrayLayout::Linear {
+                direction: 0.0.into(),
+                sizing: drift_core::Sizing::Spacing {
+                    count: 3.0.into(),
+                    spacing: 37.0.into(),
+                },
+                clear: false,
+                across: None,
+            };
+            let draft = if blocks {
+                ed.selection = [line].into();
+                let copy = ed.make_block("D").unwrap();
+                ed.array_draft(&[], &[copy], layout, Default::default())
+            } else {
+                ed.array_draft(&[line], &[], layout, Default::default())
+            };
+            let id = ed.make_array(draft).unwrap();
+            assert!(ed.show_array_dimension(id, false, true));
+            let a = ed.doc.array(id).unwrap();
+            let curves = a.source.iter().chain(a.made.curves.values());
+            let copies = a.blocks.iter().chain(a.made.blocks.values());
+            let things: Vec<ViewThing> = curves
+                .map(|e| ViewThing::Curve(*e))
+                .chain(copies.map(|i| ViewThing::Copy(*i)))
+                .collect();
+            let crop = Bounds {
+                min: DVec2::new(-20.0, -40.0),
+                max: DVec2::new(100.0, 40.0),
+            };
+            let (d, f) = side_by_side(ed.doc.clone(), crop, &|v: &mut View| {
+                v.hidden_things = things.iter().copied().collect();
+            });
+            let shown = f.map(|f| {
+                let of = |i: &&Item| {
+                    i.clip == Some(f)
+                        && matches!(&i.prim, Prim::Text { text, .. } if text.contains("37"))
+                };
+                d.items.iter().filter(of).count()
+            });
+            assert_eq!(shown, [0, 1], "blocks: {blocks}");
         }
     }
 

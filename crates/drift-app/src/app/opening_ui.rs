@@ -1,6 +1,7 @@
 //! The Opening tool's bar (size set, family, type, width, the way it opens) and the
 //! Inspector for picked openings.
 
+use crate::app::inspector::Skeleton;
 use drift_core::{Hand, OpeningAt, OpeningId, Symbol, WallFace};
 
 use crate::*;
@@ -205,7 +206,7 @@ impl DriftApp {
     }
 
     /// The Inspector for picked openings. False when no opening is picked.
-    pub(crate) fn opening_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn opening_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let openings: Vec<OpeningId> = self
             .drawing
             .editor
@@ -231,7 +232,7 @@ impl DriftApp {
             (Symbol::Void, 1) => "Opening".to_owned(),
             (_, n) => format!("{n} openings"),
         };
-        app::panels::title(
+        sk.title(
             ui,
             Some(ToolKind::Opening),
             &name,

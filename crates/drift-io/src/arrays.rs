@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
-    Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, DVec2, Document, FillId, InstanceId,
-    PathId, Sizing,
+    Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTies, DVec2, Document,
+    EntityId, FillId, InstanceId, PathId, PropertyDim, PropertyDimId, PropertyRef, Sizing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,9 @@ pub(crate) struct ArrayRecord {
     /// The spacing is the gap between copies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     clear: bool,
+    /// Of a `linear` one, a second direction (54.14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    across: Option<AcrossRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     center: Option<[AmountRecord; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +59,12 @@ pub(crate) struct ArrayRecord {
     base_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<[f64; 2]>,
+    /// The points it is tied to (54.16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ties: Option<TiesRecord>,
+    /// The dimensions of its rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dims: Vec<RowDimRecord>,
     /// Places left empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     skip: BTreeSet<u32>,
@@ -69,6 +78,45 @@ pub(crate) struct ArrayRecord {
     fills: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     paths: BTreeMap<String, String>,
+}
+
+/// A grid's second direction: its angle from the first, and two of count, spacing and length.
+#[derive(Debug, Serialize, Deserialize)]
+struct AcrossRecord {
+    angle: AmountRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<AmountRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spacing: Option<AmountRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<AmountRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    clear: bool,
+}
+
+/// The points an array is tied to (54.16): a ring's center, a row's end, a grid's last row's.
+#[derive(Debug, Serialize, Deserialize)]
+struct TiesRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    center: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    across: Option<String>,
+}
+
+/// A dimension that shows what a row is sized by (54.15).
+#[derive(Debug, Serialize, Deserialize)]
+struct RowDimRecord {
+    id: String,
+    /// Of the second direction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    across: bool,
+    /// Of a ring's angle (54.18).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    angle: bool,
+    along: f64,
+    out: f64,
 }
 
 /// How an error names an array and what it made.
@@ -88,6 +136,15 @@ fn amount(a: &Amount) -> Option<AmountRecord> {
             expr: e.clone(),
         },
     })
+}
+
+/// A row's count, spacing and length: the two it is sized by.
+fn sizing_record(s: &Sizing) -> [Option<AmountRecord>; 3] {
+    match s {
+        Sizing::Spacing { count, spacing } => [amount(count), amount(spacing), None],
+        Sizing::Length { count, length } => [amount(count), None, amount(length)],
+        Sizing::Fill { most, length } => [None, amount(most), amount(length)],
+    }
 }
 
 /// What was made, by key, less what is gone.
@@ -122,10 +179,31 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
         length: None,
         direction: None,
         clear: false,
+        across: None,
         center: None,
         angle: None,
         base_point: None,
         base: None,
+        ties: {
+            let t = drift_geom::arrays::live_ties(doc, a);
+            let [center, end, across] =
+                [t.center, t.end, t.across].map(|p| p.map(|p| p.to_string()));
+            (t != ArrayTies::default()).then_some(TiesRecord {
+                center,
+                end,
+                across,
+            })
+        },
+        dims: (doc.property_dims())
+            .filter(|(_, d)| d.target.array() == Some(id))
+            .map(|(q, d)| RowDimRecord {
+                id: q.to_string(),
+                across: matches!(d.target, PropertyRef::ArrayRow { across: true, .. }),
+                angle: matches!(d.target, PropertyRef::ArrayAngle(_)),
+                along: d.along,
+                out: d.out,
+            })
+            .collect(),
         skip: a.skip.clone(),
         curves: keyed(&a.made.curves, |c| doc.contains(*c)),
         points: keyed(&a.made.points, |p| doc.contains(*p)),
@@ -143,21 +221,22 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
             direction,
             sizing,
             clear,
+            across,
         } => {
             r.layout = "linear".into();
             r.direction = amount(direction);
             r.clear = *clear;
-            match sizing {
-                Sizing::Spacing { count, spacing } => {
-                    (r.count, r.spacing) = (amount(count), amount(spacing));
-                }
-                Sizing::Length { count, length } => {
-                    (r.count, r.length) = (amount(count), amount(length));
-                }
-                Sizing::Fill { most, length } => {
-                    (r.spacing, r.length) = (amount(most), amount(length));
-                }
-            }
+            [r.count, r.spacing, r.length] = sizing_record(sizing);
+            r.across = across.as_ref().and_then(|x| {
+                let [count, spacing, length] = sizing_record(&x.sizing);
+                Some(AcrossRecord {
+                    angle: amount(&x.angle)?,
+                    count,
+                    spacing,
+                    length,
+                    clear: x.clear,
+                })
+            });
         }
         ArrayLayout::Circular {
             center: [x, y],
@@ -192,6 +271,21 @@ fn parse_key(key: &str) -> Result<(u32, &str), LoadError> {
         .ok_or_else(|| LoadError::BadId(key.into()))
 }
 
+/// What a row is sized by, or the field that is missing.
+fn read_sizing(
+    count: Option<Amount>,
+    spacing: Option<Amount>,
+    length: Option<Amount>,
+) -> Result<Sizing, &'static str> {
+    match (count, spacing, length) {
+        (Some(count), Some(spacing), _) => Ok(Sizing::Spacing { count, spacing }),
+        (Some(count), None, Some(length)) => Ok(Sizing::Length { count, length }),
+        (None, Some(most), Some(length)) => Ok(Sizing::Fill { most, length }),
+        (None, _, _) => Err("count"),
+        (_, None, None) => Err("spacing"),
+    }
+}
+
 fn read_layout(r: &mut ArrayRecord) -> Result<ArrayLayout, LoadError> {
     let missing = |id: &str, field| LoadError::MissingField {
         id: id.into(),
@@ -207,17 +301,25 @@ fn read_layout(r: &mut ArrayRecord) -> Result<ArrayLayout, LoadError> {
     .map(|a| a.take().map(read_amount));
     match r.layout.as_str() {
         "linear" => {
-            let sizing = match (count, spacing, length) {
-                (Some(count), Some(spacing), _) => Sizing::Spacing { count, spacing },
-                (Some(count), None, Some(length)) => Sizing::Length { count, length },
-                (None, Some(most), Some(length)) => Sizing::Fill { most, length },
-                (None, _, _) => return Err(missing(&r.id, "count")),
-                (_, None, None) => return Err(missing(&r.id, "spacing")),
+            let sizing = read_sizing(count, spacing, length).map_err(|f| missing(&r.id, f))?;
+            let across = match r.across.take() {
+                None => None,
+                Some(x) => {
+                    let [count, spacing, length] =
+                        [x.count, x.spacing, x.length].map(|a| a.map(read_amount));
+                    Some(Across {
+                        angle: read_amount(x.angle),
+                        sizing: read_sizing(count, spacing, length)
+                            .map_err(|f| missing(&r.id, f))?,
+                        clear: x.clear,
+                    })
+                }
             };
             Ok(ArrayLayout::Linear {
                 direction: direction.unwrap_or_default(),
                 sizing,
                 clear: r.clear,
+                across,
             })
         }
         "circular" => {
@@ -324,15 +426,71 @@ pub(crate) fn insert_all(
             (None, Some(d)) => ArrayBase::Middle(DVec2::from_array(d)),
             (None, None) => ArrayBase::default(),
         };
+        // (One whose point is gone, or isn't one, is left out.)
+        let mut ties = ArrayTies::default();
+        if let Some(t) = &r.ties {
+            for (to, id) in [
+                (&mut ties.center, &t.center),
+                (&mut ties.end, &t.end),
+                (&mut ties.across, &t.across),
+            ] {
+                *to = (id.as_deref().map(parse_id).transpose()?).filter(|p| doc.point(*p).is_ok());
+            }
+        }
         let array = Array {
             source,
             blocks,
             layout,
             base,
+            ties,
             skip: r.skip,
             made,
         };
+        let layout = array.layout.clone();
         doc.insert_array(id, array).map_err(LoadError::Document)?;
+        for d in &r.dims {
+            let q = PropertyDimId(parse_prefixed(&d.id, 'q')?);
+            if doc.property_dim(q).is_some() {
+                return Err(LoadError::DuplicateId(d.id.clone()));
+            }
+            if !(d.along.is_finite() && d.out.is_finite()) {
+                return Err(LoadError::NonFinite(d.id.clone()));
+            }
+            let target = if d.angle {
+                PropertyRef::ArrayAngle(id)
+            } else {
+                PropertyRef::ArrayRow {
+                    array: id,
+                    across: d.across,
+                }
+            };
+            // (One of what the array hasn't got.)
+            if !layout.has(target) {
+                continue;
+            }
+            let dim = PropertyDim {
+                target,
+                seg: 0,
+                along: d.along,
+                out: d.out,
+            };
+            doc.insert_property_dim(q, dim)
+                .map_err(LoadError::Document)?;
+        }
+    }
+    // (Tied to what an array made, which only a hand edit could say, one would chase itself.)
+    let made: HashSet<EntityId> = (doc.arrays())
+        .flat_map(|(_, a)| a.made.points.values().copied())
+        .collect();
+    let chasing: Vec<_> = (doc.arrays())
+        .filter(|(_, a)| a.ties.points().any(|p| made.contains(&p)))
+        .map(|(id, a)| (id, a.clone()))
+        .collect();
+    for (id, mut a) in chasing {
+        for (_, to) in a.ties.each_mut() {
+            *to = to.filter(|p| !made.contains(p));
+        }
+        doc.set_array(id, a).map_err(LoadError::Document)?;
     }
     Ok(notes)
 }

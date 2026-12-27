@@ -170,14 +170,18 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
         .map_err(|e| format!("{}: {e}", shown(&path)))?;
     s.meta.carried = saved.carried;
     s.version = Version::new(file_time(&path), saved.text.as_bytes());
-    // The Blender profiles beside it, as saving in the app writes them.
-    let blocks = s.editor.blocks_as_drawn();
-    let profiles =
-        match drift_io::profiles::update_beside(&path, blocks.iter().map(|(id, b)| (*id, b))) {
-            Ok(drift_io::profiles::Updated::Written(n)) => json!(n),
-            Ok(_) => json!(0),
-            Err(e) => json!(format!("not written: {e}")),
-        };
+    // The files for Blender beside it, as saving in the app writes them.
+    let doc = s.editor.doc_as_saved();
+    let profiles = match drift_io::profiles::update_beside(&path, doc.blocks()) {
+        Ok(drift_io::profiles::Updated::Written(n)) => json!(n),
+        Ok(_) => json!(0),
+        Err(e) => json!(format!("not written: {e}")),
+    };
+    let linked = match drift_io::blender_link::update_beside(&path, &doc) {
+        Ok(linked) => json!(linked),
+        Err(e) => json!(format!("not written: {e}")),
+    };
+    drop(doc);
     s.path = Some(path.clone());
     let meta = s.meta.clone();
     if let Some(live) = &mut s.live {
@@ -188,7 +192,7 @@ pub(super) fn save(s: &mut Session, a: &Value) -> Res {
             revision: s.editor.doc.revision(),
         });
     }
-    Ok(json!({ "saved": shown(&path), "blender_profiles": profiles }))
+    Ok(json!({ "saved": shown(&path), "blender_profiles": profiles, "blender_link": linked }))
 }
 
 /// A scale argument: a number (model mm per paper mm) or "1:50".
@@ -582,16 +586,59 @@ fn same_file(a: &Path, b: &Path) -> bool {
     real(a) == real(b)
 }
 
-/// The blocks of the file `a.path`, as Insert block from file… reads them.
-pub(super) fn read_blocks(
+/// The file at `raw` (inside the session's folder), a sum of what it holds, and its blocks,
+/// as Insert block from file… reads them.
+pub(super) fn read_blocks_at(
     s: &Session,
-    a: &Value,
-) -> Result<(String, drift_edit::block_files::BlockFile), String> {
-    let path = resolve(s, args::str_(a, "path")?, true)?;
+    raw: &str,
+) -> Result<(PathBuf, u64, drift_edit::block_files::BlockFile), String> {
+    let path = resolve(s, raw, true)?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", shown(&path)))?;
     let name = drift_platform::file_name(&path);
     let units = s.editor.doc.units();
+    let sum = drift_core::BlockLink::sum_of(&bytes);
     crate::app::block_files_ui::read_blocks(&name, &bytes, units)
-        .map(|file| (shown(&path), file))
+        .map(|file| (path.clone(), sum, file))
         .map_err(|e| format!("{}: {e}", shown(&path)))
+}
+
+/// The link of a block read from the file at `path` (which holds `sum`): the file in full,
+/// and from the drawing's folder once the drawing has one.
+pub(super) fn link_to(s: &Session, path: &Path, block: String, sum: u64) -> drift_core::BlockLink {
+    let relative = s
+        .path
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(|dir| drift_platform::relative::relative_to(path, dir))
+        .unwrap_or_default();
+    drift_core::BlockLink {
+        path: shown(path),
+        relative,
+        block,
+        sum: Some(sum),
+    }
+}
+
+/// Where the file `link` names is: from the drawing's folder first, then by its full path
+/// (each inside the session's folder).
+pub(super) fn linked_path(s: &Session, link: &drift_core::BlockLink) -> Result<String, String> {
+    let from_drawing = s
+        .path
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(|dir| drift_platform::relative::from_folder(dir, &link.relative))
+        .filter(|p| p.exists());
+    match from_drawing {
+        Some(p) => Ok(p.to_string_lossy().into_owned()),
+        None if !link.path.is_empty() => Ok(link.path.clone()),
+        None => Err("the block's link names no file".into()),
+    }
+}
+
+/// Whether the file at `raw` is the session's own drawing.
+pub(super) fn is_own_file(s: &Session, raw: &str) -> bool {
+    let Ok(path) = resolve(s, raw, true) else {
+        return false;
+    };
+    s.path.as_deref().is_some_and(|own| same_file(own, &path))
 }

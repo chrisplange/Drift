@@ -1,23 +1,36 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File → Import → Drift profiles, the Drift tab in the 3D view's sidebar, and Auto-reload."""
+"""File → Import → Drift, the Drift tab in the 3D view's sidebar, and Auto-reload."""
 
 import os
 import time
 
 import bpy
-from bpy.props import BoolProperty, CollectionProperty, EnumProperty, StringProperty
+from bpy.props import (
+    BoolProperty,
+    CollectionProperty,
+    EnumProperty,
+    FloatProperty,
+    PointerProperty,
+    StringProperty,
+)
+from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
-from . import convert, curves
+from . import convert, curves, plan, source
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
     ("XZ", "XZ · lathe", "Stand the profile up, to spin round Z with a Screw modifier"),
 )
 
-# How often Auto-reload looks at the files, in seconds: Drift rewrites them as often while a
-# profile block is open for editing (its live link), and on every save.
+FILTER = "{};{}".format(convert.FILTER_GLOB, convert.LINK_FILTER_GLOB)
+
+# How often Auto-reload looks at the files, in seconds: Drift rewrites them as often while the
+# drawing changes, and on every save.
 POLL = 0.1
+# Where that takes a while, it takes at most one part in this many of Blender's time: looking
+# (a slow network drive), and loading what changed (a big plan).
+LOOKING, LOADING = 20, 4
 
 
 def set_status(text):
@@ -31,16 +44,58 @@ def set_status(text):
                 area.tag_redraw()
 
 
-def reload_and_report(objects, scene):
-    updated, missing, errors = curves.reload(objects, scene)
+def counted(n, what):
+    return "{} {}{}".format(n, what, "" if n == 1 else "s")
+
+
+def in_object_mode():
+    """Whether anything new can be made without mixing it into the undo steps of a mesh (or
+    anything else) that is being edited."""
+    layers = [w.view_layer for w in bpy.context.window_manager.windows]
+    for layer in layers or [bpy.context.view_layer]:
+        active = layer.objects.active
+        if active is not None and active.mode != "OBJECT":
+            return False
+    return True
+
+
+def moving():
+    """Whether something is being moved, turned or scaled just now: what is under it is best
+    left alone until that is done."""
+    return any(
+        op.bl_idname.startswith("TRANSFORM_OT")
+        for w in bpy.context.window_manager.windows
+        for op in getattr(w, "modal_operators", ())
+    )
+
+
+def push_undo():
+    """An undo step for what an update made: see ``plan``."""
+    windows = bpy.context.window_manager.windows
+    if windows:
+        with bpy.context.temp_override(window=windows[0]):
+            bpy.ops.ed.undo_push(message="Follow Drift")
+    else:
+        bpy.ops.ed.undo_push(message="Follow Drift")
+
+
+def reload_and_report(objects, scene, always=False, make=True):
+    """Reload the profiles and plans among ``objects`` (or all there are), and say so."""
+    updated, missing, errors = curves.reload(objects, scene, always)
+    plans = plan.reload(plan.roots(objects), scene, always, make)
     parts = []
     if updated:
-        parts.append("Updated {} profile{}".format(len(updated), "" if len(updated) == 1 else "s"))
+        parts.append("Updated {}".format(counted(len(updated), "profile")))
+    if plans[0]:
+        parts.append("Updated {}".format(", ".join(r.name for r in plans[0])))
+    missing = missing + plans[1]
     if missing:
         parts.append("{} missing in Drift".format(len(missing)))
+    errors = errors + plans[2]
     parts.extend(errors)
-    set_status(", ".join(parts) if parts else "No Drift profiles to reload")
-    return updated, missing, errors
+    if parts:
+        set_status(", ".join(parts))
+    return updated + plans[0], missing, errors
 
 
 class DRIFT_PG_choice(bpy.types.PropertyGroup):
@@ -49,18 +104,104 @@ class DRIFT_PG_choice(bpy.types.PropertyGroup):
     orientation: EnumProperty(name="Orientation", items=ORIENTATION_ITEMS, default="XY")
 
 
+def plan_changed(self, _context):
+    if plan.is_root(self.id_data):
+        plan.raise_all(self.id_data)
+
+
+def walls_changed(self, _context):
+    obj = self.id_data
+    root = plan.root_of(obj)
+    if plan._quiet or root is None or not plan.is_walls(obj):
+        return
+    if isinstance(self, DRIFT_PG_window):
+        plan.keep_sill(root, self)
+    plan.raise_all(root)
+
+
+def model_changed(self, _context):
+    plan.models_changed(self)
+
+
+def may_be_model(_self, collection):
+    # (One of a plan's own could end up showing itself inside itself.)
+    return plan.PLAN not in collection
+
+
+class DRIFT_PG_plan(bpy.types.PropertyGroup):
+    wall_height: FloatProperty(
+        name="Wall Height",
+        description="How tall the plan's walls are (a run of walls can have a height of its own)",
+        subtype="DISTANCE",
+        min=0.001,
+        default=plan.WALL_HEIGHT,
+        update=plan_changed,
+    )
+    sill_height: FloatProperty(
+        name="Window Sill",
+        description="How far off the floor windows start (a window can have a sill of its own)",
+        subtype="DISTANCE",
+        min=0.0,
+        default=plan.SILL_HEIGHT,
+        update=plan_changed,
+    )
+
+
+class DRIFT_PG_window(bpy.types.PropertyGroup):
+    mark: StringProperty()
+    own_sill: BoolProperty(
+        name="Own Sill",
+        description="Give this window a sill height of its own",
+        default=False,
+        update=walls_changed,
+    )
+    sill: FloatProperty(
+        name="Sill",
+        description="How far off the floor this window starts",
+        subtype="DISTANCE",
+        min=0.0,
+        default=plan.SILL_HEIGHT,
+        update=walls_changed,
+    )
+
+
+class DRIFT_PG_walls(bpy.types.PropertyGroup):
+    own_height: BoolProperty(
+        name="Own Height",
+        description="Give these walls a height of their own",
+        default=False,
+        update=walls_changed,
+    )
+    height: FloatProperty(
+        name="Height",
+        description="How tall these walls are",
+        subtype="DISTANCE",
+        min=0.001,
+        default=plan.WALL_HEIGHT,
+        update=walls_changed,
+    )
+    windows: CollectionProperty(type=DRIFT_PG_window)
+
+
 class DRIFT_OT_import_profiles(bpy.types.Operator, ImportHelper):
-    """Import profiles drawn in Drift, to sweep or lathe; they update when Drift saves"""
+    """Import a drawing linked from Drift, or profiles to sweep or lathe; they follow Drift"""
 
     bl_idname = "import_curve.drift_profiles"
-    bl_label = "Import Drift Profiles"
+    bl_label = "Import from Drift"
     bl_options = {"REGISTER", "UNDO"}
 
     filename_ext = ".json"
-    filter_glob: StringProperty(default=convert.FILTER_GLOB, options={"HIDDEN"})
+    filter_glob: StringProperty(default=FILTER, options={"HIDDEN"})
 
     def execute(self, context):
         try:
+            if convert.is_link(self.filepath):
+                root = plan.import_plan(context, self.filepath)
+                follow(context, root)
+                select(context, [root])
+                set_status("Imported {}".format(root.name))
+                self.report({"INFO"}, "Imported {}, which follows Drift".format(root.name))
+                return {"FINISHED"}
             convert.read(self.filepath)
         except (OSError, convert.ProfileError) as e:
             self.report({"ERROR"}, str(e))
@@ -114,10 +255,30 @@ class DRIFT_OT_choose_profiles(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def follow(context, obj):
+    """Something new follows Drift: turn Auto-reload on in its scene."""
+    source.scene_of(obj, context.scene).drift_auto_reload = True
+
+
+def select(context, objs):
+    for o in context.view_layer.objects:
+        o.select_set(False)
+    selected = []
+    for o in objs:
+        try:
+            o.select_set(True)
+            selected.append(o)
+        except RuntimeError:
+            # In another scene, or a collection left out of the view.
+            pass
+    if selected:
+        context.view_layer.objects.active = selected[0]
+
+
 def import_profiles(context, path, chosen):
     """Import the profiles ``chosen`` (id → orientation) from the file at ``path``, picked.
     Returns the new objects, or None if the file can't be read."""
-    stamp = curves.mtime(path)
+    stamp = source.mtime(path)
     try:
         data = convert.read(path)
     except (OSError, convert.ProfileError):
@@ -128,27 +289,26 @@ def import_profiles(context, path, chosen):
         if p["id"] in chosen
     ]
     if objs:
-        for o in context.view_layer.objects:
-            o.select_set(False)
-        for o in objs:
-            o.select_set(True)
-        context.view_layer.objects.active = objs[0]
+        follow(context, objs[0])
+        select(context, objs)
         set_status("Imported {} from {}".format(len(objs), os.path.basename(path)))
     return objs
 
 
 class DRIFT_OT_reload(bpy.types.Operator):
-    """Reload profiles from Drift's file, in place: sweeps and lathes follow"""
+    """Reload from Drift's files, in place, undoing changes made here to what Drift draws"""
 
     bl_idname = "drift.reload_profiles"
-    bl_label = "Reload Drift Profiles"
+    bl_label = "Reload from Drift"
     bl_options = {"REGISTER", "UNDO"}
 
     selected_only: BoolProperty(name="Selected Only", default=False)
 
     def execute(self, context):
         objects = context.selected_objects if self.selected_only else None
-        updated, missing, errors = reload_and_report(objects, context.scene)
+        updated, missing, errors = reload_and_report(objects, context.scene, always=True)
+        if not (updated or missing or errors):
+            set_status("Nothing from Drift to reload")
         for e in errors:
             self.report({"ERROR"}, e)
         if missing:
@@ -159,8 +319,145 @@ class DRIFT_OT_reload(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class DRIFT_OT_relink(bpy.types.Operator, ImportHelper):
+    """Follow Drift's file in another place, for everything here that follows the same one"""
+
+    bl_idname = "drift.relink"
+    bl_label = "Relink to Drift's File"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filename_ext = ".json"
+    filter_glob: StringProperty(default=FILTER, options={"HIDDEN"})
+
+    @classmethod
+    def poll(cls, context):
+        return followed(context.active_object) is not None
+
+    def execute(self, context):
+        obj = followed(context.active_object)
+        try:
+            if convert.is_link(self.filepath) != plan.is_root(obj):
+                kind = "link" if plan.is_root(obj) else "profiles"
+                self.report({"ERROR"}, "{} follows a {} file".format(obj.name, kind))
+                return {"CANCELLED"}
+        except (OSError, convert.ProfileError) as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        old = source.path_of(obj)
+        same = [o for o in bpy.data.objects if source.SOURCE in o and source.path_of(o) == old]
+        for o in same:
+            source.set_path(o, self.filepath)
+        _, _, errors = reload_and_report(same, context.scene)
+        for e in errors:
+            self.report({"ERROR"}, e)
+        return {"FINISHED"}
+
+
+class DRIFT_OT_set_type(bpy.types.Operator):
+    """Show this type of the block, as Drift has it"""
+
+    bl_idname = "drift.set_type"
+    bl_label = "Set Profile Type"
+    bl_options = {"REGISTER", "UNDO"}
+
+    type_id: StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return curves.is_profile(context.active_object) and context.mode == "OBJECT"
+
+    def execute(self, context):
+        try:
+            curves.reshape(context.active_object, context.scene, **{curves.TYPE: self.type_id})
+        except convert.ProfileError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class DRIFT_MT_type(bpy.types.Menu):
+    bl_idname = "DRIFT_MT_type"
+    bl_label = "Type"
+
+    def draw(self, context):
+        for type_id, name in [("", "As drawn")] + curves.types_of(context.active_object):
+            self.layout.operator(
+                DRIFT_OT_set_type.bl_idname, text=name, translate=False
+            ).type_id = type_id
+
+
+class DRIFT_OT_sweep(bpy.types.Operator):
+    """Sweep the profile along the other selected curves (or a new straight one)"""
+
+    bl_idname = "drift.sweep"
+    bl_label = "Sweep Profile"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT" and curves.profile_objects(context.selected_objects)
+
+    def execute(self, context):
+        chosen = curves.profile_objects(context.selected_objects)
+        if len(chosen) > 1:
+            self.report({"ERROR"}, "Select one profile, and the curves to sweep it along")
+            return {"CANCELLED"}
+        paths = [o for o in context.selected_objects if o.type == "CURVE" and o != chosen[0]]
+        try:
+            paths = curves.sweep(context, chosen[0], paths)
+        except convert.ProfileError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        select(context, paths)
+        return {"FINISHED"}
+
+
+class DRIFT_OT_lathe(bpy.types.Operator):
+    """Turn the selected profiles round their base points' upright, with a Screw modifier"""
+
+    bl_idname = "drift.lathe"
+    bl_label = "Lathe Profile"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT" and curves.profile_objects(context.selected_objects)
+
+    def execute(self, context):
+        try:
+            for obj in curves.profile_objects(context.selected_objects):
+                curves.lathe(context, obj)
+        except convert.ProfileError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class DRIFT_OT_clear_gone(bpy.types.Operator):
+    """Delete what is hidden here because it was deleted in Drift"""
+
+    bl_idname = "drift.clear_gone"
+    bl_label = "Delete What Is Gone from Drift"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT" and plan.root_of(context.active_object) is not None
+
+    def execute(self, context):
+        n = plan.clear_gone(plan.root_of(context.active_object))
+        self.report({"INFO"}, "Deleted {}".format(counted(n, "object")))
+        return {"FINISHED"}
+
+
+def followed(obj):
+    """The object that says which file ``obj`` follows: itself, or its plan's root."""
+    return obj if curves.is_profile(obj) else plan.root_of(obj)
+
+
 class DRIFT_PT_profiles(bpy.types.Panel):
-    bl_label = "Drift Profiles"
+    bl_label = "Drift"
+    bl_idname = "DRIFT_PT_profiles"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Drift"
@@ -176,7 +473,9 @@ class DRIFT_PT_profiles(bpy.types.Panel):
         status = context.window_manager.drift_status
         if status:
             layout.label(text=status)
-        missing = [o for o in curves.profile_objects() if o.get(curves.MISSING)]
+        missing = [
+            o for o in curves.profile_objects() + plan.roots() if o.get(source.MISSING)
+        ]
         if missing:
             box = layout.box()
             box.label(text="Not in Drift's file any more:", icon="ERROR")
@@ -184,34 +483,133 @@ class DRIFT_PT_profiles(bpy.types.Panel):
                 box.label(text=o.name)
         obj = context.active_object
         if curves.is_profile(obj):
-            box = layout.box()
-            box.label(text="{} · {}".format(obj.get(curves.NAME, obj.name), obj[curves.PROFILE_ID]))
-            box.label(text=os.path.basename(obj[curves.SOURCE]), icon="FILE")
-            box.label(text="Laid in {}".format(obj.get(curves.ORIENTATION, "XY")))
+            self.draw_profile(layout.box(), obj)
+        elif plan.root_of(obj) is not None:
+            if plan.is_walls(obj):
+                self.draw_walls(layout.box(), obj)
+            elif plan.is_copy(obj):
+                self.draw_copy(layout.box(), obj)
+            self.draw_plan(layout.box(), plan.root_of(obj))
+        elif obj is not None and obj.library is None and plan.PLAN in obj:
+            layout.box().label(text="Import the drawing again to follow it", icon="INFO")
+
+    def draw_file(self, box, obj):
+        row = box.row(align=True)
+        row.label(text=os.path.basename(obj[source.SOURCE]), icon="FILE")
+        row.operator(DRIFT_OT_relink.bl_idname, text="", icon="FILE_FOLDER")
+
+    def draw_profile(self, box, obj):
+        box.label(text="{} · {}".format(obj.get(curves.NAME, obj.name), obj[curves.PROFILE_ID]))
+        self.draw_file(box, obj)
+        if curves.types_of(obj):
+            box.menu(DRIFT_MT_type.bl_idname, text=curves.type_name(obj), translate=False)
+        box.label(text="Laid in {}".format(curves.orientation_of(obj)))
+        row = box.row(align=True)
+        row.operator(DRIFT_OT_sweep.bl_idname, text="Sweep")
+        row.operator(DRIFT_OT_lathe.bl_idname, text="Lathe")
+
+    def draw_plan(self, box, root):
+        box.label(text=root.name, icon="HOME")
+        self.draw_file(box, root)
+        box.prop(root.drift_plan_settings, "wall_height")
+        box.prop(root.drift_plan_settings, "sill_height")
+        gone = len(plan.gone(root))
+        if gone:
+            box.operator(
+                DRIFT_OT_clear_gone.bl_idname, text="Delete {} Gone from Drift".format(gone)
+            )
+
+    def draw_walls(self, box, obj):
+        own = obj.drift_walls_settings
+        box.label(text=obj.name, icon="MOD_BUILD")
+        self.draw_own(box, own, "own_height", "height", "Height")
+        for w in own.windows:
+            self.draw_own(box, w, "own_sill", "sill", "{} Sill".format(w.mark))
+
+    def draw_own(self, box, of, own, value, text):
+        row = box.row(align=True)
+        row.prop(of, own, text="")
+        field = row.row(align=True)
+        field.enabled = getattr(of, own)
+        field.prop(of, value, text=text)
+
+    def draw_copy(self, box, obj):
+        symbol = plan.symbol_of(obj)
+        if symbol is not None:
+            box.label(text=symbol.name, icon="OUTLINER_OB_GROUP_INSTANCE")
+            box.prop(symbol, "drift_model", text="Model")
 
 
 def auto_reload():
-    """The timer: reload profiles whose file Drift has saved since they were loaded."""
+    """The timer: reload what follows a file that Drift has written since it was loaded."""
+    began = time.monotonic()
+    looked = None
     try:
         scene = bpy.context.scene
-        if scene is not None and scene.drift_auto_reload:
-            stale = curves.changed()
+        # (Changing the scene under a render can crash it: that waits.)
+        if scene is not None and not bpy.app.is_job_running("RENDER") and not moving():
+            make = in_object_mode()
+            stale = source.followed(curves.changed(), scene) + plan.changed(scene, make)
+            looked = time.monotonic()
             if stale:
-                reload_and_report(stale, scene)
+                made = plan.made
+                try:
+                    reload_and_report(stale, scene, make=make)
+                finally:
+                    if plan.made != made:
+                        push_undo()
     except Exception as e:  # A timer that raises is dropped: keep going.
-        print("Drift profiles auto-reload:", e)
-    return POLL
+        print("Drift auto-reload:", e)
+    ended = time.monotonic()
+    looked = looked or ended
+    return max(POLL, LOOKING * (looked - began), LOADING * (ended - looked))
+
+
+@persistent
+def on_undo(*_):
+    curves.after_undo()
+    plan.after_undo()
+
+
+@persistent
+def on_load(*_):
+    plan.forget()
+
+
+@persistent
+def on_save(*_):
+    # Which of two is the duplicate is only sure while the .blend stays open.
+    plan.disown_duplicates()
+
+
+HANDLERS = (
+    ("undo_post", on_undo),
+    ("redo_post", on_undo),
+    ("load_post", on_load),
+    ("save_pre", on_save),
+)
 
 
 def menu_import(self, context):
-    self.layout.operator(DRIFT_OT_import_profiles.bl_idname, text="Drift Profiles (.drift-profiles.json)")
+    self.layout.operator(
+        DRIFT_OT_import_profiles.bl_idname, text="Drift (.drift-link.json, .drift-profiles.json)"
+    )
 
 
 classes = (
     DRIFT_PG_choice,
+    DRIFT_PG_plan,
+    DRIFT_PG_window,
+    DRIFT_PG_walls,
     DRIFT_OT_import_profiles,
     DRIFT_OT_choose_profiles,
     DRIFT_OT_reload,
+    DRIFT_OT_relink,
+    DRIFT_OT_set_type,
+    DRIFT_MT_type,
+    DRIFT_OT_sweep,
+    DRIFT_OT_lathe,
+    DRIFT_OT_clear_gone,
     DRIFT_PT_profiles,
 )
 
@@ -221,11 +619,23 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Scene.drift_auto_reload = BoolProperty(
         name="Auto-reload",
-        description="Reload profiles as Drift changes them: on save, and while a profile "
-        "block is open for editing in Drift",
+        description="Follow Drift as it changes the files: as you draw, and on save",
         default=False,
     )
-    bpy.types.WindowManager.drift_status = StringProperty(name="Drift profiles status")
+    bpy.types.WindowManager.drift_status = StringProperty(name="Drift status")
+    bpy.types.Object.drift_plan_settings = PointerProperty(type=DRIFT_PG_plan)
+    bpy.types.Object.drift_walls_settings = PointerProperty(type=DRIFT_PG_walls)
+    bpy.types.Collection.drift_model = PointerProperty(
+        name="Model",
+        description="Shown in place of the block's symbol, on every copy of it in the plan: "
+        "a collection with its origin at the block's base point",
+        type=bpy.types.Collection,
+        poll=may_be_model,
+        update=model_changed,
+    )
+    source.register()
+    for name, handler in HANDLERS:
+        getattr(bpy.app.handlers, name).append(handler)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
     if not bpy.app.timers.is_registered(auto_reload):
         bpy.app.timers.register(auto_reload, first_interval=POLL, persistent=True)
@@ -235,6 +645,13 @@ def unregister():
     if bpy.app.timers.is_registered(auto_reload):
         bpy.app.timers.unregister(auto_reload)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
+    for name, handler in HANDLERS:
+        getattr(bpy.app.handlers, name).remove(handler)
+    source.unregister()
+    plan.forget()
+    del bpy.types.Collection.drift_model
+    del bpy.types.Object.drift_walls_settings
+    del bpy.types.Object.drift_plan_settings
     del bpy.types.WindowManager.drift_status
     del bpy.types.Scene.drift_auto_reload
     for cls in reversed(classes):

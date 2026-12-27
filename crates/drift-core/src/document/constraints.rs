@@ -74,6 +74,11 @@ impl Document {
             if !constraint.is_dimension() && self.is_block_ref(id) {
                 return Err(DocumentError::CopyOnlyMeasured);
             }
+            // (Nor by an angle about a point: the file has that as lines to its points, and an
+            // older build refuses a file with a line on a copy's.)
+            if matches!(constraint, Constraint::PointAngle { .. }) && self.is_block_ref(id) {
+                return Err(DocumentError::Degenerate("angle on a block copy's point"));
+            }
             let ok = match slot {
                 Slot::Point => kind.is_point(),
                 Slot::PointOrMidpoint => kind.is_point() || matches!(kind, EntityKind::Line { .. }),

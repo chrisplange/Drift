@@ -24,6 +24,8 @@ pub(crate) const FOLLOWS: &str =
 pub struct MovingArray {
     id: ArrayId,
     layout: ArrayLayout,
+    /// How long its source is along its row, and along a grid's second direction.
+    own: [f64; 2],
     /// The middle of its source, and where its source's points and block copies are.
     middle: DVec2,
     points: Vec<(EntityId, DVec2)>,
@@ -64,6 +66,10 @@ pub enum CanvasSet {
     Spacing,
     /// The whole length (and the direction): the last copy's does.
     Length,
+    /// The same of a grid's second direction, by the first row after the source's and the
+    /// last.
+    AcrossSpacing,
+    AcrossLength,
     /// A ring's center.
     Center,
 }
@@ -233,6 +239,7 @@ impl Editor {
     /// do, and nothing paid, on a drawing without arrays. Whether any was looked at (so
     /// driven dimensions on them want measuring again).
     pub(crate) fn follow_arrays(&mut self) -> bool {
+        self.array_refused = None;
         if !self.doc.has_arrays() || !self.doc.in_transaction() {
             return false;
         }
@@ -264,27 +271,37 @@ impl Editor {
                     .get(*id)
                     .is_some_and(|e| e.kind.points().any(|p| touched.contains(&p)))
         };
+        // (By the owners where they are known, or by looking through every copy.)
+        let moved: Option<BTreeSet<ArrayId>> = self
+            .owners_known()
+            .map(|o| touched.iter().filter_map(|e| o.array(*e)).collect());
         let mut which = BTreeSet::new();
         // (Moved or changed by themselves, copies go back where their source puts them.)
         let mut own = BTreeSet::new();
         let going = &self.arrays_going;
         for (id, a) in self.doc.arrays().filter(|(id, _)| !going.contains(id)) {
             // (A block copy's size, for a clear gap, changes with its block.)
-            let sized =
-                !a.blocks.is_empty() && matches!(a.layout, ArrayLayout::Linear { clear: true, .. });
+            let sized = !a.blocks.is_empty() && self.array_is_off(a);
             let source = sized
                 || records.contains(&id)
                 || a.source.iter().any(hit)
+                || a.ties.points().any(|p| touched.contains(&p))
                 || a.blocks.iter().any(|i| copies.contains(i))
                 || (!fills.is_empty()
                     && (a.made.fills.keys().any(|(_, f)| fills.contains(f))
                         || fills.iter().any(|f| self.fills_source(*f, a))));
-            let made = a.made.entities().any(|e| touched.contains(&e))
-                || a.made.blocks.values().any(|i| copies.contains(i))
-                || a.made.fills.values().any(|f| fills.contains(f));
+            let made = || {
+                let entities = match &moved {
+                    Some(moved) => moved.contains(&id),
+                    None => a.made.entities().any(|e| touched.contains(&e)),
+                };
+                entities
+                    || (!copies.is_empty() && a.made.blocks.values().any(|i| copies.contains(i)))
+                    || (!fills.is_empty() && a.made.fills.values().any(|f| fills.contains(f)))
+            };
             if source {
                 which.insert(id);
-            } else if made {
+            } else if made() {
                 own.insert(id);
             }
         }
@@ -294,16 +311,60 @@ impl Editor {
         for &id in &which {
             self.adopt_pieces(id, &touched);
         }
+        let loose = |id: &ArrayId| {
+            (self.doc.array(*id)).is_some_and(|a| a.ties.points().any(|p| !self.doc.contains(p)))
+        };
+        if which.iter().any(loose) {
+            (self.out.notice).get_or_insert_with(|| {
+                "The point an array was tied to is gone: the array stays as it was".into()
+            });
+        }
         if drift_geom::arrays::regenerate_some(&mut self.doc, &own).rebuilt > 0 {
             self.out.notice.get_or_insert_with(|| FOLLOWS.into());
         }
         let report = drift_geom::arrays::regenerate_some(&mut self.doc, &which);
+        for (id, why) in report.unmade.iter().zip(&report.notices) {
+            if !self.arrays_unmade.contains(id) {
+                self.array_refused = Some(why.clone());
+            }
+        }
+        // (Made again, it is one to be refused for.)
+        self.arrays_unmade
+            .retain(|id| !which.contains(id) || report.unmade.contains(id));
         if self.out.notice.is_none()
             && let Some(n) = report.notices.first()
         {
             self.out.notice = Some(n.clone());
         }
         true
+    }
+
+    /// Whether an array of block copies spaced by a clear gap, or tied to a point, isn't where
+    /// its source, as big as it is now, puts it: a block edited changes no copy of it.
+    fn array_is_off(&self, a: &Array) -> bool {
+        // (The base point a tie is from goes by the source's box.)
+        if a.ties != Default::default() && drift_geom::arrays::tied_layout(&self.doc, a) != a.layout
+        {
+            return true;
+        }
+        if !a.layout.sized_by_source() {
+            return false;
+        }
+        let Ok(steps) = self.array_steps(a) else {
+            return true;
+        };
+        let (along, across) = (1, drift_core::arrays::place_at(0, 1));
+        [along, across].iter().any(|k| {
+            (a.blocks.iter()).any(|of| {
+                let made = a.made.blocks.get(&(*k, *of));
+                let at = |i| self.doc.instance(i).map(|i| i.at);
+                match (made.and_then(|i| at(*i)), at(*of)) {
+                    (Some(is), Some(from)) => is.distance(steps.point(*k, from)) > 1e-9,
+                    // (Left out, or not there yet.)
+                    _ => steps.has(*k),
+                }
+            })
+        })
     }
 
     /// Whether fill `f` fills an area of the array's source.
@@ -455,6 +516,7 @@ impl Editor {
                 Some(MovingArray {
                     id,
                     layout: a.layout.clone(),
+                    own: self.own_along(a),
                     middle: drift_geom::arrays::middle(&self.doc, a)?,
                     points: points
                         .into_iter()
@@ -481,6 +543,21 @@ impl Editor {
         let went = self.drag(ids, step, dragged);
         self.arrays_going.clear();
         went
+    }
+
+    /// How long the source of `a` is along each of its directions.
+    fn own_along(&self, a: &Array) -> [f64; 2] {
+        let ArrayLayout::Linear {
+            direction, across, ..
+        } = &a.layout
+        else {
+            return [0.0; 2];
+        };
+        let second = across.as_ref().map_or(0.0, |x| x.angle.value);
+        [0.0, second].map(|turn| {
+            let along = drift_core::blocks::exact_rotor(direction.value + turn);
+            drift_geom::arrays::source_extent(&self.doc, a, along)
+        })
     }
 
     /// Whether the source of `was` is where `to` takes it.
@@ -565,6 +642,8 @@ impl Editor {
                         .map(|by| Box::new(move |p| to(p) + by) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
             };
+            let source = a.clone();
+            let own = |along| drift_geom::arrays::source_extent(&self.doc, &source, along);
             if let Some(to) = to_center {
                 match (&mut a.layout, motion) {
                     (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
@@ -574,12 +653,28 @@ impl Editor {
                     }
                     (
                         ArrayLayout::Linear {
-                            direction, sizing, ..
+                            direction,
+                            sizing,
+                            clear,
+                            across,
                         },
                         ArrayMotion::Scale {
                             scale, dimensions, ..
                         },
-                    ) => scale_row(direction, sizing, scale, dimensions),
+                    ) => {
+                        let mut second = across
+                            .as_ref()
+                            .map(|x| drift_core::Amount::from(direction.value + x.angle.value));
+                        if let (Some(x), Some(to)) = (across.as_mut(), second.as_mut()) {
+                            let gap = x.clear.then_some((was.own[1], &own as &dyn Fn(_) -> _));
+                            scale_row(to, &mut x.sizing, scale, dimensions, gap);
+                        }
+                        let gap = clear.then_some((was.own[0], &own as &dyn Fn(_) -> _));
+                        scale_row(direction, sizing, scale, dimensions, gap);
+                        if let (Some(x), Some(to)) = (across, second) {
+                            turn_to(&mut x.angle, to.value - direction.value);
+                        }
+                    }
                     (ArrayLayout::Linear { .. }, _) => {}
                     (ArrayLayout::Circular { center, .. }, _) => {
                         let c = to(DVec2::new(center[0].value, center[1].value));
@@ -686,6 +781,7 @@ impl Editor {
             return 0;
         }
         let r = drift_geom::arrays::regenerate(&mut self.doc);
+        self.arrays_unmade = r.unmade.iter().copied().collect();
         r.rebuilt + r.created + r.deleted
     }
 
@@ -770,6 +866,7 @@ impl Editor {
             blocks: copies.to_vec(),
             layout,
             base,
+            ties: Default::default(),
             skip: BTreeSet::new(),
             made: ArrayMade::default(),
         }
@@ -777,7 +874,8 @@ impl Editor {
 
     /// Make an array that follows its source, as one undo step. Its copies are picked after,
     /// so its settings are at hand.
-    pub fn make_array(&mut self, a: Array) -> Result<ArrayId, EditError> {
+    pub fn make_array(&mut self, mut a: Array) -> Result<ArrayId, EditError> {
+        a.layout = drift_geom::arrays::tied_layout(&self.doc, &a);
         check(&self.doc, &a)?;
         let label = label(&a.layout);
         self.doc.begin();
@@ -817,8 +915,27 @@ impl Editor {
         let Some(mut a) = self.doc.array(id).cloned() else {
             return Ok(false);
         };
+        let was = a.clone();
         f(&mut a);
-        if self.doc.array(id) == Some(&a) {
+        // (Set another way than its point has it, what was tied is let go. Not what changed for
+        // another tie or base point: a second direction's angle, with the first's, so the first
+        // is settled before it.)
+        let (mut before, mut after, mut had) = (was.layout.clone(), a.layout.clone(), was.ties);
+        for k in 0..3 {
+            let mut tied = drift_geom::arrays::tied_layout(&self.doc, &a);
+            let (tie, had) = {
+                let (tie, had) = &had.each_mut()[k];
+                (*tie, **had)
+            };
+            let to = &mut *a.ties.each_mut()[k].1;
+            let now = after.tied_mut(tie);
+            if *to == had && before.tied_mut(tie) != now && tied.tied_mut(tie) != now {
+                *to = None;
+            }
+        }
+        a.ties = drift_geom::arrays::live_ties(&self.doc, &a);
+        a.layout = drift_geom::arrays::tied_layout(&self.doc, &a);
+        if a == was {
             return Ok(false);
         }
         check(&self.doc, &a)?;
@@ -863,62 +980,91 @@ impl Editor {
         drift_geom::arrays::steps(&self.doc, a)
     }
 
-    /// Row `a`'s layout sized `by` something else: the same places. A value that means the same
-    /// either way keeps its expression.
-    pub fn array_sized_by(&self, a: &Array, by: RowBy) -> Result<ArrayLayout, String> {
+    /// `a`'s row (with `across`, a grid's second direction) sized `by` something else: the same
+    /// places. A value that means the same either way keeps its expression.
+    pub fn array_sized_by(
+        &self,
+        a: &Array,
+        across: bool,
+        by: RowBy,
+    ) -> Result<ArrayLayout, String> {
         let steps = self.array_steps(a)?;
+        let mut layout = a.layout.clone();
         let (
             ArrayLayout::Linear {
                 direction,
                 sizing,
                 clear,
+                across: second,
             },
             drift_core::Step::Move(step),
-        ) = (&a.layout, steps.step)
+        ) = (&mut layout, steps.step)
         else {
-            return Ok(a.layout.clone());
+            return Ok(layout);
         };
-        if by == RowBy::Fill && steps.count < 2 {
-            return Err("a length to fill takes two or more: raise the count first".into());
-        }
-        let along = drift_core::blocks::exact_rotor(direction.value);
-        let forwards = step.dot(along) > 0.0;
-        // (One that runs backwards by its spacing is turned round, for a length to be along.)
-        let turned = || ((direction.value + 180.0) * 1e9).round() / 1e9;
-        let direction = if forwards {
-            direction.clone()
-        } else {
-            turned().rem_euclid(360.0).into()
-        };
-        let own = if *clear {
-            drift_geom::arrays::source_extent(&self.doc, a, along)
-        } else {
-            0.0
-        };
-        let gap = drift_core::Amount::from(step.length() - own);
-        let gaps = f64::from(steps.count.saturating_sub(1).max(1));
-        let whole = drift_core::Amount::from(step.length() * gaps);
-        let places = drift_core::Amount::from(f64::from(steps.count));
-        let (count, spacing, length) = match sizing {
-            Sizing::Spacing { count, spacing } if forwards => {
-                (count.clone(), spacing.clone(), whole)
+        let resized = |degrees: f64, sizing: &Sizing, clear: bool, count: u32, step: DVec2| {
+            if by == RowBy::Fill && count < 2 {
+                return Err("a length to fill takes two or more: raise the count first".to_owned());
             }
-            Sizing::Spacing { count, .. } => (count.clone(), gap, whole),
-            Sizing::Length { count, length } => (count.clone(), gap, length.clone()),
-            Sizing::Fill { length, .. } => (places, gap, length.clone()),
-        };
-        Ok(ArrayLayout::Linear {
-            direction,
-            clear: *clear && by != RowBy::Length,
-            sizing: match by {
+            let along = drift_core::blocks::exact_rotor(degrees);
+            let forwards = step.dot(along) > 0.0;
+            let own = if clear {
+                drift_geom::arrays::source_extent(&self.doc, a, along)
+            } else {
+                0.0
+            };
+            let gap = drift_core::Amount::from(step.length() - own);
+            let gaps = f64::from(count.saturating_sub(1).max(1));
+            let whole = drift_core::Amount::from(step.length() * gaps);
+            let places = drift_core::Amount::from(f64::from(count));
+            let (count, spacing, length) = match sizing {
+                Sizing::Spacing { count, spacing } if forwards => {
+                    (count.clone(), spacing.clone(), whole)
+                }
+                Sizing::Spacing { count, .. } => (count.clone(), gap, whole),
+                Sizing::Length { count, length } => (count.clone(), gap, length.clone()),
+                Sizing::Fill { length, .. } => (places, gap, length.clone()),
+            };
+            let sizing = match by {
                 RowBy::Spacing => Sizing::Spacing { count, spacing },
                 RowBy::Length => Sizing::Length { count, length },
                 RowBy::Fill => Sizing::Fill {
                     most: spacing,
                     length,
                 },
-            },
-        })
+            };
+            Ok((forwards, sizing, clear && by != RowBy::Length))
+        };
+        // (One that runs backwards by its spacing is turned round, for a length to be along.)
+        let round = |a: &mut drift_core::Amount| {
+            let turned = ((a.value + 180.0) * 1e9).round() / 1e9;
+            *a = turned.rem_euclid(360.0).into();
+        };
+        match (across, second) {
+            (true, Some(x)) => {
+                let degrees = direction.value + x.angle.value;
+                let (forwards, to, gap) =
+                    resized(degrees, &x.sizing, x.clear, steps.rows, steps.across)?;
+                (x.sizing, x.clear) = (to, gap);
+                if !forwards {
+                    round(&mut x.angle);
+                }
+            }
+            (true, None) => {}
+            (false, second) => {
+                let (forwards, to, gap) =
+                    resized(direction.value, sizing, *clear, steps.count, step)?;
+                (*sizing, *clear) = (to, gap);
+                if !forwards {
+                    round(direction);
+                    // (The second direction stays where it is.)
+                    if let Some(x) = second {
+                        round(&mut x.angle);
+                    }
+                }
+            }
+        }
+        Ok(layout)
     }
 
     // ----- On the canvas -----------------------------------------------------------------
@@ -944,56 +1090,145 @@ impl Editor {
         typed: Option<f64>,
     ) -> ArrayLayout {
         let mut layout = a.layout.clone();
-        let count = self.array_steps(a).map_or(2, |s| s.count);
-        let gaps = f64::from(count.max(2) - 1);
-        match &mut layout {
-            ArrayLayout::Circular { center, .. } => *center = [to.x.into(), to.y.into()],
+        let (count, rows) = self.array_steps(a).map_or((2, 2), |s| (s.count, s.rows));
+        let (direction, sizing, clear, across) = match &mut layout {
+            ArrayLayout::Circular { center, .. } => {
+                *center = [to.x.into(), to.y.into()];
+                return layout;
+            }
             ArrayLayout::Linear {
                 direction,
                 sizing,
                 clear,
-            } => {
-                let way = self.array_base(a).map_or(DVec2::ZERO, |base| to - base);
-                let far = way.length() > drift_core::tolerance::NONE;
-                if !far && typed.is_none() {
-                    return layout;
-                }
-                if far {
-                    let degrees = (way.to_angle().to_degrees() * 1e9).round() / 1e9;
-                    // (The same way said otherwise, 270° for -90°, or by an expression, stays.)
-                    let off = (degrees - direction.value).rem_euclid(360.0);
-                    if off.min(360.0 - off) > 1e-8 {
-                        *direction = degrees.into();
-                    }
-                }
-                let along = drift_core::blocks::exact_rotor(direction.value);
-                let own = if *clear {
-                    drift_geom::arrays::source_extent(&self.doc, a, along)
-                } else {
-                    0.0
-                };
-                let reach = match (typed, set) {
-                    (Some(v), CanvasSet::Spacing) => v + own,
-                    (Some(v), _) => v,
-                    (None, _) => way.length(),
-                };
-                match (sizing, set) {
-                    (Sizing::Spacing { spacing, .. }, CanvasSet::Length) => {
-                        *spacing = (reach / gaps - own).into();
-                    }
-                    (Sizing::Spacing { spacing, .. }, _) => *spacing = (reach - own).into(),
-                    // (The length stays: as many as it now takes.)
-                    (Sizing::Fill { most, .. }, CanvasSet::Spacing) => *most = (reach - own).into(),
-                    (Sizing::Length { length, .. }, CanvasSet::Spacing) => {
-                        *length = (reach * gaps).into();
-                    }
-                    (Sizing::Length { length, .. } | Sizing::Fill { length, .. }, _) => {
-                        *length = reach.into();
-                    }
-                }
+                across,
+            } => (direction, sizing, clear, across),
+        };
+        let way = self.array_base(a).map_or(DVec2::ZERO, |base| to - base);
+        let far = way.length() > drift_core::tolerance::NONE;
+        if !far && typed.is_none() {
+            return layout;
+        }
+        // The row that is set, as one by itself: a second direction's angle is from the first.
+        let first = direction.value;
+        let (turn, from, sizing, clear, count) = match (set, across) {
+            (CanvasSet::AcrossSpacing | CanvasSet::AcrossLength, Some(x)) => {
+                (&mut x.angle, first, &mut x.sizing, x.clear, rows)
+            }
+            (CanvasSet::AcrossSpacing | CanvasSet::AcrossLength, None) => return layout,
+            _ => (direction, 0.0, sizing, *clear, count),
+        };
+        let gaps = f64::from(count.max(2) - 1);
+        if far {
+            turn_to(turn, way.to_angle().to_degrees() - from);
+        }
+        let along = drift_core::blocks::exact_rotor(from + turn.value);
+        let own = if clear {
+            drift_geom::arrays::source_extent(&self.doc, a, along)
+        } else {
+            0.0
+        };
+        let next = matches!(set, CanvasSet::Spacing | CanvasSet::AcrossSpacing);
+        let reach = match typed {
+            Some(v) if next => v + own,
+            Some(v) => v,
+            None => way.length(),
+        };
+        match (sizing, next) {
+            (Sizing::Spacing { spacing, .. }, false) => *spacing = (reach / gaps - own).into(),
+            (Sizing::Spacing { spacing, .. }, true) => *spacing = (reach - own).into(),
+            // (The length stays: as many as it now takes.)
+            (Sizing::Fill { most, .. }, true) => *most = (reach - own).into(),
+            (Sizing::Length { length, .. }, true) => *length = (reach * gaps).into(),
+            (Sizing::Length { length, .. } | Sizing::Fill { length, .. }, false) => {
+                *length = reach.into();
             }
         }
         layout
+    }
+
+    /// What a point the pointer is on would tie as an array is set out: a ring's center, or the
+    /// end of a row whose length is set. Not one something else makes (an array would chase
+    /// its own copies).
+    pub(crate) fn array_tie(&self, set: CanvasSet, at: Option<EntityId>) -> Option<EntityId> {
+        let ties = matches!(
+            set,
+            CanvasSet::Length | CanvasSet::AcrossLength | CanvasSet::Center
+        );
+        at.filter(|p| ties && !self.is_made(*p))
+    }
+
+    /// `a` as the pointer at `to` leaves it (see [`array_layout_to`](Self::array_layout_to)):
+    /// tied to `tie`, if there is one, and what else of it is tied where its point is.
+    pub(crate) fn array_set_to(
+        &self,
+        a: &Array,
+        set: CanvasSet,
+        to: DVec2,
+        typed: Option<f64>,
+        tie: Option<EntityId>,
+    ) -> Array {
+        let mut out = a.clone();
+        out.layout = self.array_layout_to(a, set, to, typed);
+        if let Some(p) = tie {
+            self.tie_array(&mut out, set, p);
+        }
+        let mut others = out.clone();
+        if tie.is_none() {
+            // (What the pointer sets is where it says.)
+            match set {
+                CanvasSet::Spacing | CanvasSet::Length => others.ties.end = None,
+                CanvasSet::AcrossSpacing | CanvasSet::AcrossLength => others.ties.across = None,
+                CanvasSet::Center => others.ties.center = None,
+            }
+        }
+        out.layout = drift_geom::arrays::tied_layout(&self.doc, &others);
+        out
+    }
+
+    /// Tie what `set` says of `a` to `point`. A row sized by its spacing is by its length then.
+    pub(crate) fn tie_array(&self, a: &mut Array, set: CanvasSet, point: EntityId) {
+        let across = set == CanvasSet::AcrossLength;
+        if let ArrayLayout::Linear {
+            sizing,
+            clear,
+            across: second,
+            ..
+        } = &mut a.layout
+        {
+            let (sizing, clear) = match second {
+                Some(x) if across => (&mut x.sizing, &mut x.clear),
+                _ => (sizing, clear),
+            };
+            if let Sizing::Spacing { count, .. } = sizing {
+                // (The length is the point's to set.)
+                (*sizing, *clear) = (
+                    Sizing::Length {
+                        count: count.clone(),
+                        length: 1.0.into(),
+                    },
+                    false,
+                );
+            }
+        }
+        match set {
+            CanvasSet::Center => a.ties.center = Some(point),
+            CanvasSet::Length => a.ties.end = Some(point),
+            CanvasSet::AcrossLength => a.ties.across = Some(point),
+            CanvasSet::Spacing | CanvasSet::AcrossSpacing => {}
+        }
+        a.layout = drift_geom::arrays::tied_layout(&self.doc, a);
+    }
+
+    /// Let go of a point an array is tied to: it stays as it is, set by plain numbers.
+    pub fn untie_array(&mut self, id: ArrayId, which: drift_core::ArrayTie) -> bool {
+        self.edit_array(id, "Untie array", |a| {
+            for (tie, to) in a.ties.each_mut() {
+                if tie == which {
+                    *to = None;
+                }
+            }
+        })
+        .unwrap_or(false)
     }
 
     /// The one array picked, by its copies or its source.
@@ -1024,6 +1259,13 @@ impl Editor {
                 }
                 if steps.count > 2 {
                     out.push((steps.point(steps.count - 1, base), CanvasSet::Length));
+                }
+                let row = |k| steps.point(drift_core::arrays::place_at(0, k), base);
+                if steps.rows > 1 {
+                    out.push((row(1), CanvasSet::AcrossSpacing));
+                }
+                if steps.rows > 2 {
+                    out.push((row(steps.rows - 1), CanvasSet::AcrossLength));
                 }
                 out
             }
@@ -1087,23 +1329,46 @@ impl Editor {
     }
 }
 
-/// A row's direction and lengths as `scale` along each axis takes them.
+/// Set an angle to `degrees`, as one from -180° to 180°, unless it is that already: the same way said otherwise (270° for
+/// -90°), or by an expression, stays.
+fn turn_to(angle: &mut drift_core::Amount, degrees: f64) {
+    let degrees = 180.0 - (180.0 - degrees).rem_euclid(360.0);
+    let degrees = (degrees * 1e9).round() / 1e9;
+    let off = (degrees - angle.value).rem_euclid(360.0);
+    if off.min(360.0 - off) > 1e-8 {
+        *angle = degrees.into();
+    }
+}
+
+/// A row's direction and lengths as `scale` along each axis takes them. Where its spacing is a
+/// clear gap, `gap` is how long the source was along it, and how long it is now along any way:
+/// it is the step that stretches, and the gap is what the source leaves of it.
 fn scale_row(
     direction: &mut drift_core::Amount,
     sizing: &mut Sizing,
     scale: DVec2,
     dimensions: bool,
+    gap: Option<(f64, &dyn Fn(DVec2) -> f64)>,
 ) {
     let along = drift_core::blocks::exact_rotor(direction.value) * scale;
     let factor = along.length();
+    // (A length is from first to last, whatever a file says of gaps.)
+    let gap = gap.filter(|_| !matches!(sizing, Sizing::Length { .. }));
     let lengths = match sizing {
         Sizing::Spacing { spacing, .. } => [Some(spacing), None],
         Sizing::Length { length, .. } => [Some(length), None],
         Sizing::Fill { most, length } => [Some(most), Some(length)],
     };
-    for v in lengths.into_iter().flatten() {
+    for (k, v) in lengths.into_iter().flatten().enumerate() {
         if dimensions || v.expr.is_none() {
-            *v = (v.value * factor).into();
+            *v = match (gap, along.try_normalize()) {
+                (Some((was, now)), Some(way)) if k == 0 => {
+                    let left = (v.value + was) * factor - now(way);
+                    (left * 1e9).round() / 1e9
+                }
+                _ => v.value * factor,
+            }
+            .into();
         }
     }
     let degrees = (along.to_angle().to_degrees() * 1e9).round() / 1e9;

@@ -107,6 +107,12 @@ fn reflected_relation(
             b: a,
             degrees,
         },
+        Constraint::PointAngle { at, a, b, degrees } => Constraint::PointAngle {
+            at,
+            a: b,
+            b: a,
+            degrees,
+        },
         Constraint::Fix { point, at } => Constraint::Fix {
             point,
             at: reflect(at),

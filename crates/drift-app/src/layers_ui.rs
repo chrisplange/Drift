@@ -807,7 +807,30 @@ impl DriftApp {
         let mut status = None;
         let mut action = None;
         crate::theme::section(ui, &format!("Layers · {total}"));
-        self.layer_filter(ui, list.len(), total);
+        // The filter and New layer stay put over the rows, however long the list is.
+        ui.horizontal(|ui| {
+            let button = crate::theme::button_width(ui, "New layer");
+            let room = ui.available_width() - button - ui.spacing().item_spacing.x;
+            ui.allocate_ui_with_layout(
+                egui::vec2(room, crate::theme::ROW_HEIGHT),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| self.layer_filter(ui, list.len(), total),
+            );
+            if ui
+                .button("New layer")
+                .on_hover_text("A new layer, made current; type its name")
+                .clicked()
+            {
+                let name = new_layer_name(&self.drawing.editor.doc);
+                let id = self.drawing.editor.add_layer(&name);
+                self.drawing.editor.set_current_layer(id);
+                self.drawing.renaming_layer = Some(id);
+                self.drawing.layer_names.insert(id, name);
+                // The new layer would hide behind a filter it doesn't match.
+                self.drawing.layer_list.filter.clear();
+                self.drawing.layer_list.reveal = Some(id);
+            }
+        });
         if let Some(iso) = &self.drawing.layer_list.isolated {
             let name = self
                 .drawing
@@ -830,8 +853,14 @@ impl DriftApp {
             ui.separator();
         }
         let mut rows: Vec<(LayerId, egui::Rect)> = Vec::new();
+        // The underlays keep the foot of the pane, under the rows (which scroll in what is
+        // left): as tall as they were when last drawn.
+        let foot_id = egui::Id::new("layers_foot_height");
+        let foot = ui.data(|d| d.get_temp::<f32>(foot_id)).unwrap_or(72.0);
+        let room = ui.available_height();
         let area = egui::ScrollArea::vertical()
             .id_salt("layers_scroll")
+            .max_height((room - foot).max(crate::theme::LIST_ROW * 4.0))
             .auto_shrink([false, false]);
         let output = crate::theme::pane_scroll_viewport(ui, area, |ui, viewport| {
             // Each row's top, from the heights the rows had when last drawn.
@@ -891,30 +920,27 @@ impl DriftApp {
             // Room to scroll above and below, for a row dragged to the list's ends.
             let room = (viewport.min.y > 0.0, viewport.max.y < tops[list.len()]);
             self.drag_layer(ui, &rows, room);
-            // Below the rows, ids that don't depend on how many rows are drawn.
-            let footer = egui::UiBuilder::new().id(egui::Id::new("layers_footer"));
-            ui.scope_builder(footer, |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("New layer")
-                        .on_hover_text("A new layer, made current; type its name")
-                        .clicked()
-                    {
-                        let name = new_layer_name(&self.drawing.editor.doc);
-                        let id = self.drawing.editor.add_layer(&name);
-                        self.drawing.editor.set_current_layer(id);
-                        self.drawing.renaming_layer = Some(id);
-                        self.drawing.layer_names.insert(id, name);
-                        // The new layer would hide behind a filter it doesn't match.
-                        self.drawing.layer_list.filter.clear();
-                        self.drawing.layer_list.reveal = Some(id);
-                    }
-                });
-                self.underlays_section(ui);
-            });
         });
         self.panel_scrolled(ui, crate::dock::Panel::Layers, &output);
+        // They take what they hold (a picked one shows its settings), leaving the layers a
+        // few rows; past that they scroll among themselves.
+        let most = (room - crate::theme::LIST_ROW * 4.0).max(96.0);
+        let area = egui::ScrollArea::vertical()
+            .id_salt("underlays_scroll")
+            .max_height(most)
+            .auto_shrink([false, true]);
+        let under = crate::theme::pane_scroll(ui, area, |ui| {
+            self.underlays_section(ui);
+            ui.add_space(8.0);
+        });
+        // (What they hold, not what was left for them: cut short, they'd stay so.)
+        let drawn = under.content_size.y.min(most) + ui.spacing().item_spacing.y;
+        if (drawn - foot).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(foot_id, drawn));
+            ui.ctx().request_repaint();
+        }
+        // (What the pane holds, for a floating stack's shares: the rows and this.)
+        self.panel_holds_more(crate::dock::Panel::Layers, drawn);
         self.drawing.layer_counts.curves = counts;
         self.drawing.layer_counts.layers = layers;
         // Picked rows of layers that are gone go.

@@ -232,6 +232,7 @@ pub fn draw_with(
     let to = numbers(&asked)?;
     let orientation = drift_solver::Orientation::of(&ed.doc, None);
     let degenerate_before = drift_solver::degenerate_entities(&ed.doc);
+    let start = ed.points_and_circles();
     ed.doc.begin();
     for step in 1..STEPS {
         let t = step as f64 / STEPS as f64;
@@ -258,6 +259,7 @@ pub fn draw_with(
     if drift_solver::degenerate_entities(&ed.doc)
         .iter()
         .any(|id| !degenerate_before.contains(id))
+        || ed.shut_a_side(&start)
     {
         return Err(EditError::Degenerate);
     }
@@ -866,6 +868,7 @@ impl Editor {
         values: &BTreeMap<VariableId, String>,
     ) -> Result<u32, EditError> {
         let (mut b, sketch) = self.parametric(block)?;
+        self.not_linked(block)?;
         let drawn = plain_variables(&sketch);
         let mut all = drawn.clone();
         for (v, text) in values {
@@ -885,6 +888,7 @@ impl Editor {
         let gone = || EditError::Invalid("pick copies of one parametric block".into());
         let id = self.picked_parametric_block().ok_or_else(gone)?;
         let (mut block, sketch) = self.parametric(id)?;
+        self.not_linked(id)?;
         let copies: Vec<(InstanceId, Instance)> = self
             .selected_instances
             .iter()
@@ -928,6 +932,7 @@ impl Editor {
     /// Rename a type (one undo step; refused when the name is taken).
     pub fn rename_type(&mut self, block: BlockId, ty: u32, name: &str) -> Result<(), EditError> {
         let (mut b, _) = self.parametric(block)?;
+        self.not_linked(block)?;
         is_type(&b, ty)?;
         let name = type_name(&b, name, Some(ty))?;
         if let Some(set) = b.sets.get_mut(&ty) {
@@ -951,6 +956,7 @@ impl Editor {
         values: &BTreeMap<VariableId, String>,
     ) -> Result<usize, EditError> {
         let (mut b, sketch) = self.parametric(block)?;
+        self.not_linked(block)?;
         is_type(&b, ty)?;
         let mut all = b.sets[&ty].values.clone();
         for (v, text) in values {
@@ -974,6 +980,7 @@ impl Editor {
         replacement: Option<u32>,
     ) -> Result<(), EditError> {
         let (mut b, sketch) = self.parametric(block)?;
+        self.not_linked(block)?;
         is_type(&b, ty)?;
         if let Some(r) = replacement {
             is_type(&b, r)?;
@@ -1026,6 +1033,7 @@ impl Editor {
     /// Move a type to place `to` (from 0) in its block's list of types. One undo step.
     pub fn move_type(&mut self, block: BlockId, ty: u32, to: usize) -> Result<(), EditError> {
         let (mut b, _) = self.parametric(block)?;
+        self.not_linked(block)?;
         is_type(&b, ty)?;
         let mut order: Vec<u32> = b.types().into_iter().map(|(id, _)| id).collect();
         order.retain(|id| *id != ty);

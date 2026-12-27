@@ -2,6 +2,7 @@
 //! picked dimension's prefix, suffix and tolerance, and the Style section where picked
 //! dimensions and annotations set their own style over the drawing's.
 
+use crate::app::inspector::Skeleton;
 use std::collections::BTreeMap;
 
 use drift_core::{
@@ -226,7 +227,7 @@ impl DriftApp {
 
     /// The inspector for a picked dimension: prefix, suffix and tolerance. Returns true if a
     /// dimension is picked.
-    pub(crate) fn dimension_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn dimension_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let Some(id) = self.drawing.selected_constraint else {
             return false;
         };
@@ -236,13 +237,13 @@ impl DriftApp {
         if !c.is_dimension() {
             return false;
         }
-        let angle = matches!(c, drift_core::Constraint::Angle { .. });
+        let angle = c.is_angle();
         let label = annotations::dimension_label(&self.drawing.editor.doc, Some(id), &c);
         let shown = match &label.stack {
             Some((u, l)) => format!("{} {u} / {l}{}", label.before, label.after),
             None => format!("{}{}", label.before, label.after),
         };
-        crate::app::panels::title(
+        sk.title(
             ui,
             Some(ToolKind::Dimension),
             crate::constraint_label(&self.drawing.editor.doc, &c),
@@ -1446,7 +1447,7 @@ impl DriftApp {
             use drift_core::{Annotation, Constraint, SlopeFormat, SpotKind};
             match r {
                 AnnotationRef::Dimension(id) => {
-                    let angle = matches!(doc.constraint(*id), Some(Constraint::Angle { .. }));
+                    let angle = doc.constraint(*id).is_some_and(Constraint::is_angle);
                     (!angle, angle)
                 }
                 AnnotationRef::Annotation(id) => match doc.annotation(*id) {

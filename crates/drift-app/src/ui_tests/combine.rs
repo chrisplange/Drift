@@ -320,10 +320,12 @@ fn an_idle_frame_does_not_look_for_it_again() {
 #[test]
 fn a_narrow_canvas_drops_the_bars_extras() {
     // (How many circles are picked, the window's width, and what the bar has. Two have more
-    // relations between them than three.)
+    // relations between them than three. The switch between Keep and Once, #925, is 30 wider
+    // than the caption it took the place of, and never left off: 610 has the room for Combine
+    // that 580 had.)
     for (circles, width, combine, distribute) in [
         (3, 1280.0, true, true),
-        (3, 580.0, true, false),
+        (3, 610.0, true, false),
         (2, 1280.0, true, false),
         (2, 556.0, false, false),
     ] {

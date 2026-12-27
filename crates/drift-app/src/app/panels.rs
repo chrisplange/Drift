@@ -1,5 +1,6 @@
 //! Menu bar, toolbar, inspector (properties) and status bar.
 
+use crate::app::inspector::{Foot, Skeleton};
 use crate::app::palette::{Command, ViewFlag};
 use crate::app::view::ShowRelations;
 use crate::commands::{self, Category};
@@ -18,8 +19,7 @@ use crate::*;
 pub(crate) struct PickMemo {
     key: Option<PickKey>,
     relations: Option<Vec<&'static str>>,
-    /// Whether they can be lined up with the one picked last, and which that was.
-    aligns: Option<(Option<drift_core::EntityId>, bool)>,
+    once: Option<OnceOffered>,
     constraints: Option<Vec<drift_core::ConstraintId>>,
     summary: Option<String>,
     curve_layers: Option<CurveLayers>,
@@ -42,6 +42,23 @@ struct PickKey {
     midpoints: std::collections::BTreeSet<drift_core::EntityId>,
     /// The segment clicked of each wall picked by a click: relations are offered for it.
     segs: Vec<(drift_core::WallId, u16)>,
+    /// What was clicked of them, in order: what a relation made once goes by.
+    once: drift_edit::editor::OnceKey,
+}
+
+/// What can be made once with the picks (#925): the relations, by name, and what is said of
+/// them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OnceOffered {
+    pub labels: Vec<&'static str>,
+    pub picked: drift_edit::editor::OncePicked,
+}
+
+impl OnceOffered {
+    fn find(ed: &Editor) -> Self {
+        let (labels, picked) = ed.once_offered();
+        Self { labels, picked }
+    }
 }
 
 /// The layer of the first picked curve (not a wall's), and whether the picked curves are on
@@ -49,17 +66,15 @@ struct PickKey {
 type CurveLayers = Option<(drift_core::LayerId, bool)>;
 
 impl PickMemo {
-    /// Whether what `ed` has picked can be lined up with the line picked last.
-    pub(crate) fn aligns(&mut self, ed: &Editor) -> bool {
-        let (last, memo) = (ed.active(), self.for_picks(ed));
-        match memo.aligns {
-            Some((of, aligns)) if of == last => aligns,
-            _ => {
-                let aligns = ed.picked_to_align().is_some();
-                memo.aligns = Some((last, aligns));
-                aligns
-            }
-        }
+    /// What can be made once with the picks.
+    pub(crate) fn once(&mut self, ed: &Editor) -> OnceOffered {
+        let once = self
+            .for_picks(ed)
+            .once
+            .get_or_insert_with(|| OnceOffered::find(ed))
+            .clone();
+        debug_assert_eq!(once, OnceOffered::find(ed), "what is offered once, kept");
+        once
     }
 
     /// Itself for `ed`'s picks and make-up: emptied if either changed. (Compared where they
@@ -71,6 +86,7 @@ impl PickMemo {
                 && k.selection == ed.selection
                 && k.midpoints == ed.selected_midpoints
                 && k.segs == ed.picked_segs()
+                && k.once == ed.once_key()
         });
         if !current {
             *self = Self {
@@ -81,6 +97,7 @@ impl PickMemo {
                     selection: ed.selection.clone(),
                     midpoints: ed.selected_midpoints.clone(),
                     segs: ed.picked_segs(),
+                    once: ed.once_key(),
                 }),
                 ..Default::default()
             };
@@ -1151,6 +1168,8 @@ impl DriftApp {
                     None,
                     Some(C::Import),
                     Some(C::InsertBlock),
+                    Some(C::LinkFile),
+                    Some(C::LinkedFiles),
                 ],
             );
             ui.menu_button("Export", |ui| {
@@ -1169,7 +1188,14 @@ impl DriftApp {
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
                 ui.separator();
-                self.command_items(ui, &[Some(C::ExportProfiles), Some(C::ExportLibrary)]);
+                self.command_items(
+                    ui,
+                    &[
+                        Some(C::BlenderLink),
+                        Some(C::ExportProfiles),
+                        Some(C::ExportLibrary),
+                    ],
+                );
             });
             self.command_item(ui, C::Print);
         });
@@ -1608,7 +1634,7 @@ impl DriftApp {
 
     /// Several things picked, text or annotations among them: what they are, and where the
     /// annotations show. Returns true if it showed.
-    pub(crate) fn mixed_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn mixed_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let ed = &self.drawing.editor;
         let annotations = self.picked_annotations();
         let n = ed.selection.len()
@@ -1655,13 +1681,8 @@ impl DriftApp {
             count("Text");
         }
         let summary: Vec<String> = counts.iter().map(|(name, n)| plural(*n, name)).collect();
-        title(
-            ui,
-            Some(ToolKind::Select),
-            &format!("{n} selected"),
-            &summary.join(" · "),
-        );
-        self.inspector_layer_row(ui);
+        let (name, summary) = (format!("{n} selected"), summary.join(" · "));
+        sk.head(self, ui, Some(ToolKind::Select), &name, &summary);
         self.multi_text_section(ui);
         self.multi_note_section(ui);
         theme::hint(
@@ -1671,34 +1692,17 @@ impl DriftApp {
         );
         self.visibility_section(ui);
         self.style_section(ui);
-        self.array_panel(ui, ui.input(|i| i.time));
+        sk.foot(Foot {
+            array: true,
+            ..Foot::default()
+        });
         true
     }
 
-    pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
-        // On a sheet, the Inspector shows what is picked there.
-        if self.drawing.view.sheet_preview {
-            self.sheet_inspector(ui);
-            return;
-        }
-        self.block_edit_banner(ui);
-        self.walls_from_lines_report(ui);
-        if self.fill_tool_inspector(ui)
-            || self.room_inspector(ui)
-            || self.opening_inspector(ui)
-            || self.wall_inspector(ui)
-            || self.offset_inspector(ui)
-            || self.array_inspector(ui)
-            || self.mixed_inspector(ui)
-            || self.annotation_inspector(ui)
-            || self.text_inspector(ui)
-            || self.instance_inspector(ui)
-            || self.shape_inspector(ui)
-            || self.fill_inspector(ui)
-            || self.dimension_inspector(ui)
-        {
-            return;
-        }
+    /// The Inspector for whatever no other kind takes: picked curves and points (one, with
+    /// its geometry, or several), a closed region, a midpoint, or nothing, with the sketch's
+    /// totals. Always shows.
+    pub(crate) fn curves_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         if let Some(region) = self.drawing.editor.region() {
             let units = self.drawing.editor.doc.units();
             theme::section(ui, "Region");
@@ -1722,7 +1726,6 @@ impl DriftApp {
             theme::row(ui, "Holes", |ui| mono(ui, region.holes.len().to_string()));
             self.region_fill_buttons(ui);
         }
-        self.group_inspector(ui);
         let ed = &self.drawing.editor;
         let selection: Vec<_> = ed.selection.iter().copied().collect();
         for line in &ed.selected_midpoints {
@@ -1753,7 +1756,7 @@ impl DriftApp {
             [] if ed.selected_region.is_some() => {}
             [] => {
                 // A title saying so, a hint, and the sketch's totals.
-                title(ui, Some(ToolKind::Select), "Nothing selected", "");
+                sk.title(ui, Some(ToolKind::Select), "Nothing selected", "");
                 let hint = if self.drawing.editor.regions_need_fill() {
                     "Click geometry, or a fill or hatch, to inspect it."
                 } else {
@@ -1775,57 +1778,59 @@ impl DriftApp {
             }
             [id] => {
                 let (Some(entity), Some(shape)) = (ed.doc.get(*id), ed.index.shape(*id)) else {
-                    return;
+                    return true;
                 };
-                let mut layer = ed
-                    .doc
-                    .layer(entity.layer)
-                    .map_or(String::new(), |l| format!("On layer {}", l.name));
-                // A kept corner or a fillet's centre says what it is (#501).
-                if let Some(kind) = ed.muted_kind(*id) {
-                    layer = format!("{} · {layer}", kind.label());
-                }
-                title(
-                    ui,
-                    Some(kind_icon(&entity.kind)),
-                    entity.kind.type_name(),
-                    &layer,
-                );
+                // A kept corner or a fillet's centre says what it is (#501). (Its layer is
+                // the row under the title.)
+                let what = ed.muted_kind(*id).map_or("", |kind| kind.label());
+                let (icon, name) = (kind_icon(&entity.kind), entity.kind.type_name());
                 let shape = *shape;
-                self.inspector_layer_row(ui);
+                sk.head(self, ui, Some(icon), name, what);
                 let ed = &self.drawing.editor;
-                theme::section(ui, "Geometry");
-                size_edit = size_rows(ui, ed, *id);
-                property_rows(ui, &shape, ed.doc.units());
+                size_edit = theme::fold(ui, "inspector_geometry", "Geometry", true, |ui| {
+                    let edit = size_rows(ui, ed, *id);
+                    property_rows(ui, &shape, ed.doc.units());
+                    edit
+                })
+                .flatten();
             }
             many => {
                 let n = many.len();
                 let summary = self.drawing.pick_memo.summary(&self.drawing.editor);
-                title(
+                sk.head(
+                    self,
                     ui,
                     Some(ToolKind::Select),
                     &format!("{n} selected"),
                     &summary,
                 );
-                self.inspector_layer_row(ui);
             }
         }
+        // (A group it is all of, under its head.)
+        self.group_inspector(ui);
+
+        // What holds the selection comes before how it looks: only the Inspector lists it.
+        self.constraint_list(ui);
 
         let d = &mut self.drawing;
+        let mut arrange = false;
         if let Some(shown) = d.pick_memo.line_kind(&d.editor) {
-            theme::section(ui, "Appearance");
-            if let Some(style) = theme::segmented(
-                ui,
-                shown,
-                &[
-                    (LineKind::Solid, "Geometry"),
-                    (LineKind::Construction, "Construction"),
-                    (LineKind::Center, "Center line"),
-                ],
-            ) {
-                self.set_selection_style(style);
-            }
-            self.appearance_panel(ui);
+            arrange = true;
+            // Folded until asked for: the bar over the canvas sets the same.
+            theme::fold(ui, "inspector_appearance", "Appearance", false, |ui| {
+                if let Some(style) = theme::segmented(
+                    ui,
+                    shown,
+                    &[
+                        (LineKind::Solid, "Geometry"),
+                        (LineKind::Construction, "Construction"),
+                        (LineKind::Center, "Center line"),
+                    ],
+                ) {
+                    self.set_selection_style(style);
+                }
+                self.appearance_panel(ui);
+            });
             // Filled shapes among the picked curves (a group's, say): their fills too.
             let shapes = self.drawing.editor.shapes_in_selection();
             if !shapes.fills.is_empty() {
@@ -1837,8 +1842,6 @@ impl DriftApp {
                 self.shapes_fill_section(ui, &shapes);
             }
             self.shown_when_section(ui);
-            theme::section(ui, "Arrange");
-            self.arrange_icons(ui);
         }
 
         let now = ui.input(|i| i.time);
@@ -1893,16 +1896,13 @@ impl DriftApp {
         self.centre_mark_button(ui);
         self.grid_line_section(ui);
         self.constraint_buttons(ui);
-        self.array_panel(ui, now);
-        self.constraint_list(ui);
-
-        if !self.drawing.editor.selection.is_empty() {
-            ui.add_space(12.0);
-            if theme::danger_button(ui, "Delete selection").clicked() {
-                self.drawing.editor.delete_selection();
-            }
-        }
-        ui.add_space(10.0);
+        // (Delete is the bar's bin and the Delete key.)
+        sk.foot(Foot {
+            arrange,
+            array: true,
+            ..Foot::default()
+        });
+        true
     }
 
     /// Add a relation or dimension offered for the selection. Returns a new dimension (to
@@ -1949,10 +1949,11 @@ impl DriftApp {
     /// Relations and dimensions that fit the selection, as chips.
     pub(crate) fn constraint_buttons(&mut self, ui: &mut egui::Ui) {
         // (By name: what one adds is found when it is clicked.)
-        let relations: Vec<drift_edit::editor::ConstraintOption> = self
-            .drawing
-            .pick_memo
-            .relations(&self.drawing.editor)
+        let switch = self.relate_switch_shows();
+        let tips = self.relation_tips();
+        let offered = self.relations_offered();
+        let heading = self.relations_heading(&offered);
+        let relations: Vec<drift_edit::editor::ConstraintOption> = offered
             .into_iter()
             .map(|label| drift_edit::editor::ConstraintOption {
                 label,
@@ -1963,45 +1964,53 @@ impl DriftApp {
         let now = ui.input(|i| i.time);
         let pins = dimensions.clone();
         for (heading, options, is_dimension) in [
-            ("Add relation", relations, false),
+            (heading, relations, false),
             ("Add dimension", dimensions, true),
         ] {
-            if options.is_empty() {
+            let switch = switch && !is_dimension;
+            if options.is_empty() && !switch {
                 continue;
             }
-            theme::section(ui, heading);
+            if !theme::fold_header(ui, ("inspector_add", is_dimension), heading, true) {
+                continue;
+            }
+            if switch {
+                let picked =
+                    theme::segmented(ui, self.relate_once, &[(false, "Keep"), (true, "Once")]);
+                self.relate_once = picked.unwrap_or(self.relate_once);
+                ui.add_space(2.0);
+            }
             // Which of what is picked stays (#333).
-            let hint = (!is_dimension)
-                .then(|| self.drawing.editor.active_hint())
-                .flatten();
+            let hint = if is_dimension {
+                None
+            } else if switch && self.relate_once {
+                Some(self.once_hint())
+            } else {
+                self.drawing.editor.active_hint()
+            };
             if let Some(hint) = hint {
                 theme::hint(ui, hint);
             }
             let mut chosen = None;
-            let ed = &self.drawing.editor;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for option in &options {
                     let mut response = theme::chip(ui, option.label);
-                    if !is_dimension && let Some(role) = ed.relation_role(option.label) {
-                        response = response.on_hover_text(role);
+                    if !is_dimension && let Some(tip) = self.relation_tip(&tips, option.label) {
+                        response = response.on_hover_text(tip);
                     }
                     if response.clicked() {
-                        // (A relation offered by name: what it adds is found now, and
-                        // nothing if it is no longer offered.)
-                        chosen = if is_dimension {
-                            Some(option.clone())
-                        } else {
-                            ed.relation_options()
-                                .into_iter()
-                                .find(|o| o.label == option.label)
-                        };
+                        chosen = Some(option);
                     }
                 }
             });
-            if let Some(option) = chosen
-                && let Some(id) = self.apply_constraint_option(&option, is_dimension, now)
-            {
+            let Some(option) = chosen else {
+                continue;
+            };
+            if !is_dimension {
+                let flip = ui.input(|i| i.modifiers.alt);
+                self.apply_relation(option.label, flip, now);
+            } else if let Some(id) = self.apply_constraint_option(option, true, now) {
                 // Let the user type the value straight away.
                 self.drawing.focus_dimension = Some(id);
             }
@@ -2045,10 +2054,10 @@ impl DriftApp {
         let redundant = ed.analysis().redundant.clone();
         let picked = self.picked_relations().to_vec();
         let everything = ed.selection.is_empty() && ed.selected_midpoints.is_empty();
-        theme::section(
-            ui,
-            &format!("Relations & dimensions · {}", constraints.len()),
-        );
+        let heading = format!("Relations & dimensions · {}", constraints.len());
+        if !theme::fold_header(ui, "inspector_relations", &heading, true) {
+            return;
+        }
         // With nothing selected this lists the whole sketch: folded away unless asked for (or
         // something conflicts).
         if everything && conflicts.is_empty() {
@@ -2926,6 +2935,7 @@ mod pick_memo_tests {
             picked_constraints(ed),
             "{step}: {what}"
         );
+        assert_eq!(memo.once(ed), OnceOffered::find(ed), "{step}: {what}");
         assert_eq!(memo.summary(ed), picked_summary(ed), "{step}: {what}");
         assert_eq!(
             memo.curve_layers(ed),
@@ -3110,7 +3120,16 @@ mod pick_memo_tests {
                     if rnd(4) == 0 {
                         picks.insert(circle);
                     }
-                    ed.selection = picks;
+                    // (Half the time the same picks, with others clicked last: what is offered
+                    // once goes by that.)
+                    if rnd(2) == 0 {
+                        ed.selection = picks;
+                    }
+                    for _ in 0..rnd(3) {
+                        let id = ed.selection.iter().nth(rnd(8)).copied();
+                        ed.set_active(id);
+                        check(&mut memo, &ed, step, "another clicked last");
+                    }
                     ed.selected_midpoints = if rnd(5) == 0 {
                         [lines[rnd(lines.len())]].into()
                     } else {

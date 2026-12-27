@@ -139,8 +139,9 @@ The window has six parts:
 4. **The canvas** (middle). Geometry, dimensions and relation symbols. The green and red
    lines are the Y and X axes through the origin. Above it, a tab for the **Model** and one
    for each sheet, and **+** for a new sheet.
-5. **The panels** (right). **Inspector**, **Parameters**, **Layers**, **Sheets** and
-   **Blocks**, docked as tabs. Click a tab's icon to switch.
+5. **The panels** (right). The **Inspector** on top, and **Parameters**, **Layers**,
+   **Sheets** and **Blocks** as tabs under it (all five as tabs in a short window). Click a
+   tab's icon to switch.
 6. **The status bar** (bottom). Pointer coordinates on the left, the active tool's hint in
    the middle, and on the right: drawing aids (snap to grid, perpendicular and tangent
    snap, angle snap, auto relations), display toggles (grid, origin axes, thin lines and

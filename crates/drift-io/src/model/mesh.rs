@@ -9,7 +9,7 @@ pub const MAX_TRIANGLES: usize = 2_000_000;
 
 /// Vertices closer than this fraction of the model's size are one (an STL repeats each
 /// vertex in every triangle that has it).
-const WELD: f64 = 1e-6;
+pub(super) const WELD: f64 = 1e-6;
 
 /// A triangle mesh. Closed where the model is a solid; nothing here needs it to be.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,8 +67,14 @@ impl Mesh {
 
     /// With vertices at the same place made one, and triangles without area on them dropped.
     pub(super) fn welded(&self) -> Mesh {
+        self.welded_within(self.diagonal() * WELD)
+    }
+
+    /// [`welded`](Self::welded), vertices within `tol` of each other being at the same
+    /// place.
+    pub(super) fn welded_within(&self, tol: f64) -> Mesh {
         let (lo, _) = self.bounds();
-        let mut joiner = Joiner::new(lo, self.diagonal() * WELD);
+        let mut joiner = Joiner::new(lo, tol);
         let mut to: Vec<Option<u32>> = vec![None; self.vertices.len()];
         let mut triangles = Vec::with_capacity(self.triangles.len());
         for t in &self.triangles {

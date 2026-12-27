@@ -32,6 +32,10 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Link a file…** places a `.drift`, DWG or DXF drawing as a block that follows its file, as an XREF
   does. Save the file and the block is drawn again in place; an update that would lose something asks
   first. **Linked files…** lists, updates, relinks and unlinks them. Desktop only.
+- **A linked drawing's layers** can be shown or hidden one by one, and its dimensions and notes come with
+  it.
+- **XREFs in a DWG or DXF you import** are linked where the drawing places them, when Drift finds their
+  files.
 - **Text in blocks:** a whole drawing placed as a block keeps its text.
 - **3D models as blocks:** **Insert block from file…** takes an OBJ or STL file, or a DWG or DXF with 3D
   faces, and draws its plan, front and side.
@@ -134,7 +138,7 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - Rotating by 90° or 180° unlinks X and Y dimensions from their variables, and makes reference dimensions
   drive. Check them after a quarter turn; a fix is on its way.
 
-<!-- PRs: #880 #890 to #922 #927 to #936 #939 #943 to #949 #953 #954 #956 to #958 (#253, #285, #370, #425, #689, #758, #766, #805, #871, #872, #874, #885, #886, #918, #924, #925, #940) -->
+<!-- PRs: #880 #890 to #922 #927 to #936 #939 #943 to #949 #953 to #958 (#253, #285, #370, #425, #689, #758, #766, #805, #871, #872, #874, #885, #886, #918, #924, #925, #940) -->
 
 # What's new in Beta 2.0.7
 

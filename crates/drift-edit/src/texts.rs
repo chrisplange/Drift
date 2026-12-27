@@ -85,7 +85,7 @@ impl Editor {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(block.texts.len());
-        for (k, text) in block.texts.iter().enumerate() {
+        for (k, text) in block.shown_texts() {
             let placed = copy.apply_text(text);
             if copy.mirror {
                 self.ensure_text_font(&placed.font, placed.bold);

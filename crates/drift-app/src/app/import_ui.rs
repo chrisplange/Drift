@@ -673,6 +673,12 @@ impl DriftApp {
             drift_edit::underlays::place_pictures(&mut self.drawing.editor.doc, id, &fills_before);
         }
         self.drawing.editor.commit_import(label);
+        // The files it references (XREFs) are linked where it places them, where they are
+        // found from its folder.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(from) = self.import_path.take() {
+            self.link_xrefs(&import.xrefs, &from);
+        }
         let imported = drift_edit::underlays::Imported {
             underlays: pictures.into_iter().collect(),
             entities: self

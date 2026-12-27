@@ -1535,6 +1535,7 @@ impl Editor {
         block.name = self.free_block_name(&block.name);
         // (A block of their own, to change here: it follows no file.)
         block.link = None;
+        block.clear_layers();
         self.doc.begin();
         let new = self.doc.add_block(block);
         for (id, i) in copies {

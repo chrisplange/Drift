@@ -117,14 +117,16 @@ fn read_following(
     chain: &mut Vec<PathBuf>,
 ) -> Result<BlockFile, String> {
     let name = drift_platform::file_name(path);
-    if depth == 0 || !may_hold_links(path, contents) {
-        return super::block_files_ui::read_blocks(&name, contents, units);
+    if !is_drift(path) {
+        return super::block_files_ui::read_blocks(&name, contents, units)
+            .map(BlockFile::as_linked);
     }
     let text = String::from_utf8_lossy(contents);
-    let (doc, _) = drift_io::load(&text).map_err(|e| e.to_string())?;
+    let (doc, _) = super::import_ui::reading(|| drift_io::load(&text).map_err(|e| e.to_string()))?;
     let mut ed = drift_edit::editor::Editor::new(doc);
     let units = ed.doc.units();
-    for block in ed.linked_blocks() {
+    let follows = depth > 0 && may_hold_links(path, contents);
+    for block in ed.linked_blocks().into_iter().filter(|_| follows) {
         let places = candidates(&block.link, Some(path), None);
         let Some(at) = places.into_iter().find(|p| p.exists()) else {
             continue;
@@ -150,7 +152,166 @@ fn read_following(
     let stem = name
         .rsplit_once('.')
         .map_or(name.as_str(), |(stem, _)| stem);
-    super::import_ui::reading(|| BlockFile::of_drawing(&ed.doc, stem))
+    let mut file = super::import_ui::reading(|| BlockFile::of_drawing(&ed.doc, stem))?;
+    super::import_ui::reading(|| {
+        add_annotations(&mut file, &ed);
+        Ok(())
+    })?;
+    Ok(file.as_linked())
+}
+
+/// The layer a linked drawing's dimensions and notes are on, in the block made of it.
+pub(crate) const ANNOTATIONS: &str = "Dimensions and notes";
+
+/// Add a drawing's dimensions, notes, marks and centre lines to the block made of the whole
+/// of it, as the lines and text they are drawn with there, at the drawing's own scale. They
+/// are on a layer of their own ([`ANNOTATIONS`]), to show or hide where the drawing is
+/// linked. (Arrowheads and dots are their outlines; a patch behind text is left out.)
+#[cfg(target_arch = "wasm32")]
+fn add_annotations(_file: &mut BlockFile, _ed: &drift_edit::editor::Editor) {}
+
+/// Add a drawing's dimensions, notes, marks and centre lines to the block made of the whole
+/// of it, as the lines and text they are drawn with there, at the drawing's own scale. They
+/// are on a layer of their own ([`ANNOTATIONS`]), to show or hide where the drawing is
+/// linked. (Arrowheads and dots are their outlines; a patch behind text is left out.)
+#[cfg(not(target_arch = "wasm32"))]
+fn add_annotations(file: &mut BlockFile, ed: &drift_edit::editor::Editor) {
+    use drift_core::{BlockItem, LineKind, LineWeight, Shape, SketchText, TextAlign, TextFont};
+    use drift_draft::page::{Align, Prim};
+    if !file.whole {
+        return;
+    }
+    let Some(ctx) = super::document::WAKE.get() else {
+        return;
+    };
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let items = crate::output::annotation_items(ed, &painter);
+    let Some(whole) = file.blocks.first_mut() else {
+        return;
+    };
+    let font = match &ed.doc.fonts().drawing {
+        Some(family) => TextFont::System(family.clone()),
+        None => TextFont::Sans,
+    };
+    let (mut curves, mut texts): (Vec<BlockItem>, Vec<SketchText>) = (Vec::new(), Vec::new());
+    for it in items {
+        // (Black is the paper's ink: on the copy's layer it takes that layer's colour.)
+        let color = Some(it.pen.color).filter(|c| *c != drift_draft::page::Pen::BLACK);
+        let appearance = drift_core::Appearance {
+            color,
+            weight: Some(LineWeight::nearest_cad(it.pen.width)),
+            line_type: Some(it.pen.line_type),
+        };
+        let mut curve = |shape: Shape| {
+            curves.push(BlockItem {
+                shape,
+                style: LineKind::Solid,
+                appearance,
+                under: false,
+                hidden: false,
+            });
+        };
+        let mut run = |points: &[DVec2], closed: bool| {
+            for w in points.windows(2) {
+                curve(Shape::Line { a: w[0], b: w[1] });
+            }
+            if let (true, [first, .., last]) = (closed, points) {
+                curve(Shape::Line {
+                    a: *last,
+                    b: *first,
+                });
+            }
+        };
+        match it.prim {
+            Prim::Line(a, b) => run(&[a, b], false),
+            Prim::Polyline { points, closed } => run(&points, closed),
+            Prim::Circle { center, radius } => curve(Shape::Circle { center, radius }),
+            Prim::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => curve(Shape::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            }),
+            Prim::Fill {
+                rings, mask: false, ..
+            } => {
+                for ring in rings {
+                    run(&ring, true);
+                }
+            }
+            Prim::Text {
+                at,
+                height,
+                angle,
+                align,
+                text,
+                style,
+                font: own,
+            } => texts.push(SketchText {
+                angle: angle.to_degrees(),
+                font: own.unwrap_or_else(|| font.clone()),
+                bold: style.bold,
+                italic: style.italic,
+                align: match align {
+                    Align::Left => TextAlign::Left,
+                    Align::Center => TextAlign::Center,
+                    Align::Right => TextAlign::Right,
+                },
+                appearance: drift_core::Appearance {
+                    color,
+                    ..Default::default()
+                },
+                ..SketchText::new(text, at, height)
+            }),
+            _ => {}
+        }
+    }
+    curves.retain(|c| match c.shape {
+        Shape::Line { a, b } => a.is_finite() && b.is_finite() && a != b,
+        _ => true,
+    });
+    texts.retain(|t| SketchText::valid_height(t.height) && t.at.is_finite());
+    if curves.is_empty() && texts.is_empty() {
+        return;
+    }
+    let block = &mut whole.block;
+    // Its layers, with one more for these; a drawing of one layer has that one and this.
+    let listed = block.item_layers.len() == block.items.len()
+        && block.fill_layers.len() == block.fills.len()
+        && block.text_layers.len() == block.texts.len()
+        && !block.layers.is_empty();
+    if !listed {
+        block.layers = vec![drift_core::BlockLayer {
+            name: "Drawing".into(),
+            shown: true,
+        }];
+        block.item_layers = vec![0; block.items.len()];
+        block.fill_layers = vec![0; block.fills.len()];
+        block.text_layers = vec![0; block.texts.len()];
+    }
+    let Ok(layer) = u16::try_from(block.layers.len()) else {
+        return;
+    };
+    let mut name = ANNOTATIONS.to_owned();
+    while block.layers.iter().any(|l| l.name == name) {
+        name.push('\'');
+    }
+    block
+        .layers
+        .push(drift_core::BlockLayer { name, shown: true });
+    block
+        .item_layers
+        .extend(std::iter::repeat_n(layer, curves.len()));
+    block
+        .text_layers
+        .extend(std::iter::repeat_n(layer, texts.len()));
+    block.items.extend(curves);
+    block.texts.extend(texts);
 }
 
 /// What is known of one linked block's file since the drawing was opened here.
@@ -306,6 +467,32 @@ fn link_at(old: &BlockLink, found: &Path, drawing: Option<&Path>, sum: Option<u6
         block: old.block.clone(),
         sum,
     }
+}
+
+/// The file an imported drawing names as an external reference, looked for as the drawing
+/// names it (in full, or from the drawing's own folder) and then by its name beside the
+/// drawing. Only a drawing Drift links: `.drift`, DWG or DXF.
+#[cfg(not(target_arch = "wasm32"))]
+fn xref_file(named: &str, drawing: &Path) -> Option<PathBuf> {
+    let named = named.trim().replace('\\', "/");
+    if named.is_empty() {
+        return None;
+    }
+    let folder = drawing.parent()?;
+    let name = named.rsplit('/').next().unwrap_or(&named);
+    let places = [
+        Some(PathBuf::from(&named)).filter(|p| p.is_absolute()),
+        drift_platform::relative::from_folder(folder, &named),
+        Some(folder.join(name)),
+    ];
+    places.into_iter().flatten().find(|p| {
+        let known = p.extension().is_some_and(|e| {
+            ["drift", "dwg", "dxf"]
+                .iter()
+                .any(|k| e.eq_ignore_ascii_case(k))
+        });
+        known && p.is_file()
+    })
 }
 
 /// The linked files of one drawing, as seen since it was opened here.
@@ -481,6 +668,74 @@ impl DriftApp {
                 link: Some(from),
             });
             Ok(())
+        }
+    }
+
+    /// Link the files an imported DWG or DXF drawing references (its XREFs), each placed
+    /// where that drawing places it: those found from the folder of the drawing, at `from`.
+    /// The others are named in the import's report. Each file is one undo step.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn link_xrefs(&mut self, xrefs: &[drift_io::dxf::DxfXref], from: &Path) {
+        let mut linked: Vec<String> = Vec::new();
+        for xref in xrefs.iter().filter(|x| !x.inserts.is_empty()) {
+            let Some(at) = xref_file(&xref.path, from) else {
+                continue;
+            };
+            let made = (|| -> Result<(), String> {
+                let contents = std::fs::read(&at).map_err(|e| e.to_string())?;
+                let units = self.drawing.editor.doc.units();
+                let file = read_following(&at, &contents, units, DEEPEST, &mut Vec::new())?;
+                self.may_follow(&at, &file)?;
+                let mut deps = Vec::new();
+                let sum = summed(&at, &contents, DEEPEST, &mut deps);
+                let source = LinkFrom {
+                    path: at.clone(),
+                    sum,
+                    deps,
+                };
+                let link = self.link_from(&source, &file, 0);
+                let block = file.blocks.first().ok_or("it has nothing to draw")?;
+                let ed = &mut self.drawing.editor;
+                let (id, set) = ed.link_file_block(block, link)?;
+                ed.doc.begin();
+                for insert in &xref.inserts {
+                    let layer = ed
+                        .doc
+                        .layers()
+                        .find(|(_, l)| l.name.eq_ignore_ascii_case(&insert.layer))
+                        .map_or(ed.doc.current_layer(), |(id, _)| id);
+                    let copy = drift_core::Instance {
+                        angle: insert.angle,
+                        scale: insert.scale,
+                        mirror: insert.mirror,
+                        layer,
+                        set,
+                        ..drift_core::Instance::new(id, insert.at)
+                    };
+                    if let Ok(made) = ed.doc.add_instance(copy) {
+                        let _ = ed.doc.set_instance(made, copy);
+                    }
+                }
+                ed.commit("Place linked file");
+                self.link_made(id, &source);
+                Ok(())
+            })();
+            match made {
+                Ok(()) => linked.push(drift_platform::file_name(&at)),
+                Err(e) => {
+                    self.status_error_next = Some(format!(
+                        "{} couldn't be linked: {e}",
+                        drift_platform::file_name(&at)
+                    ));
+                }
+            }
+        }
+        if !linked.is_empty() {
+            self.status_next = Some(format!(
+                "Linked {} where the drawing places {}: File \u{2192} Linked files\u{2026}",
+                linked.join(", "),
+                if linked.len() == 1 { "it" } else { "them" }
+            ));
         }
     }
 
@@ -1005,6 +1260,7 @@ impl DriftApp {
             Open(PathBuf),
             Unlink(BlockId),
             Select(BlockId),
+            Layer(BlockId, String, bool),
             NotNow,
             Link,
         }
@@ -1067,6 +1323,30 @@ impl DriftApp {
                                 .truncate(),
                             )
                             .on_hover_text(&place);
+                            // The layers of the drawing it was made of, each to show or not.
+                            let doc = &self.drawing.editor.doc;
+                            let layers = doc
+                                .block(b.id)
+                                .filter(|block| block.has_layers())
+                                .map(|block| block.layers.clone())
+                                .unwrap_or_default();
+                            if !layers.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.weak("Layers");
+                                    for layer in &layers {
+                                        let mut shown = layer.shown;
+                                        let tick = ui
+                                            .checkbox(&mut shown, layer.name.as_str())
+                                            .on_hover_text(
+                                                "Show what the file has on this layer in the \
+                                                 block's copies, or leave it out",
+                                            );
+                                        if tick.changed() {
+                                            act = Some(Act::Layer(b.id, layer.name.clone(), shown));
+                                        }
+                                    }
+                                });
+                            }
                             let asked = review.as_ref().filter(|r| r.id == b.id);
                             if let Some(r) = asked {
                                 ui.label("Updating loses:");
@@ -1178,6 +1458,9 @@ impl DriftApp {
                 self.unlink(id, now);
             }
             Some(Act::Select(id)) => self.drawing.editor.select_copies(id),
+            Some(Act::Layer(id, name, shown)) => {
+                self.drawing.editor.show_block_layer(id, &name, shown);
+            }
             Some(Act::NotNow) => self.link_review = None,
             Some(Act::Link) => self.pick_file(super::document::Picking::Linked),
             None => {}

@@ -192,3 +192,110 @@ fn a_link_is_read_as_an_older_build_may_have_left_it() {
     let link = read.block(id).unwrap().link.clone().unwrap();
     assert_eq!((link.path.as_str(), link.sum), ("/work/table.drift", None));
 }
+
+/// A drawing's text goes into its block: a copy shows it where it is, scaled and turned
+/// with it, and a mirrored copy's reads forwards over the same place.
+#[test]
+fn a_whole_drawing_keeps_its_text() {
+    let mut from = editor(true);
+    rectangle(&mut from, v(0.0, 0.0), 600.0, 400.0);
+    from.doc.begin();
+    let mut label = drift_core::SketchText::new("Kitchen", v(100.0, 150.0), 50.0);
+    label.angle = 30.0;
+    from.doc.add_text(label.clone());
+    from.commit("Label");
+    let file = through_a_file(&from.doc, "plan");
+    assert!(file.whole);
+    assert_eq!(file.left_out, Vec::<String>::new());
+    let whole = &file.blocks[0].block;
+    assert_eq!(whole.texts.len(), 1);
+    assert_eq!(whole.texts[0].text, "Kitchen");
+    assert!(near(whole.texts[0].at, v(100.0, 150.0)));
+
+    let mut ed = editor(true);
+    let (id, set) = ed
+        .link_file_block(&file.blocks[0], link("/work/plan.drift", "one"))
+        .unwrap();
+    let copy = placed(&mut ed, id, set);
+    let turned = Instance {
+        at: v(1000.0, 0.0),
+        angle: 90.0,
+        scale: 2.0,
+        ..*ed.doc.instance(copy).unwrap()
+    };
+    ed.doc.begin();
+    ed.doc.set_instance(copy, turned).unwrap();
+    ed.commit("Turn");
+    let shown = ed.doc.instance_texts(copy);
+    assert!(near(shown[0].at, v(1000.0 - 300.0, 200.0)));
+    assert_eq!((shown[0].height, shown[0].angle), (100.0, 120.0));
+    // The letters are drawn, and are part of what the copy is picked by.
+    let outlines = ed.instance_text_outlines(copy);
+    assert!(outlines[0].1.len() > 20, "{}", outlines[0].1.len());
+    let b = ed.instance_bounds(copy);
+    assert!(b.max.y > 200.0 && b.min.x < 1000.0 - 300.0, "{b:?}");
+
+    // Mirrored, it reads forwards: from the other end, turned the other way.
+    let mirrored = Instance {
+        at: DVec2::ZERO,
+        angle: 0.0,
+        scale: 1.0,
+        mirror: true,
+        ..turned
+    };
+    let t = mirrored.apply_text(&label);
+    assert!(near(t.at, v(-100.0, 150.0)));
+    assert_eq!((t.angle, t.align), (-30.0, drift_core::TextAlign::Right));
+
+    // It goes through the drawing's file, and a text-only change is a newer version.
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let (read, _) = drift_io::load(&text).unwrap();
+    assert_eq!(
+        read.block(id).unwrap().texts,
+        ed.doc.block(id).unwrap().texts
+    );
+    from.doc.begin();
+    let (tid, _) = from.doc.texts().next().unwrap();
+    let renamed = drift_core::SketchText {
+        text: "Pantry".into(),
+        ..from.doc.text(tid).unwrap().clone()
+    };
+    from.doc.set_text(tid, renamed);
+    from.commit("Rename");
+    let newer = through_a_file(&from.doc, "plan");
+    let plan = ed
+        .plan_link_update(id, &newer, link("/work/plan.drift", "two"))
+        .unwrap();
+    assert!(plan.redraws(&ed.doc) && plan.lost.is_empty());
+    ed.update_linked_block(&plan).unwrap();
+    assert_eq!(ed.doc.block(id).unwrap().texts[0].text, "Pantry");
+
+    // Exploded, the copy's text is the drawing's, where the copy showed it.
+    ed.selected_instances = [copy].into();
+    ed.explode_selected();
+    let (_, loose) = ed.doc.texts().next().unwrap();
+    assert_eq!(loose.text, "Pantry");
+    assert!(near(loose.at, v(1000.0 - 300.0, 200.0)));
+    assert_eq!((loose.height, loose.angle), (100.0, 120.0));
+}
+
+/// A drawing of text alone is a block of text alone.
+#[test]
+fn a_drawing_of_text_alone_is_a_block() {
+    let mut from = editor(true);
+    from.doc.begin();
+    from.doc.add_text(drift_core::SketchText::new(
+        "General notes",
+        v(0.0, 0.0),
+        30.0,
+    ));
+    from.commit("Notes");
+    let file = through_a_file(&from.doc, "notes");
+    let whole = &file.blocks[0].block;
+    assert!(whole.items.is_empty());
+    assert_eq!(whole.texts.len(), 1);
+    let mut ed = editor(true);
+    let (id, set) = ed.insert_file_block(&file.blocks[0]).unwrap();
+    let copy = placed(&mut ed, id, set);
+    assert!(!ed.instance_bounds(copy).is_empty());
+}

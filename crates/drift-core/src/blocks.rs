@@ -238,6 +238,11 @@ pub struct Block {
     /// What each of its sketch's variables may be (#607 slice 3): none for one that may be
     /// anything. Only a block with a sketch has any.
     pub limits: BTreeMap<VariableId, ValueLimits>,
+    /// Text of the block, in block coordinates: each copy draws it through its placement
+    /// (scaled with the copy; in a mirrored copy it still reads forwards, over the same
+    /// place). Its `layer` isn't used (a copy's text is on the copy's layer), and with no
+    /// colour of its own it takes that layer's. The same whatever values a copy shows.
+    pub texts: Vec<crate::texts::SketchText>,
     /// The file the block follows (a linked file, as an XREF is): what it is drawn from, and
     /// drawn again from when the file changes. The block holds the file's curves as it last
     /// read them, so the drawing needs nothing but itself to open.
@@ -657,6 +662,30 @@ impl Instance {
     /// A block-coordinate shape in the world.
     pub fn apply_shape(&self, s: &Shape) -> Shape {
         self.placement().shape(s)
+    }
+
+    /// A block's text in the world, on the copy's layer: moved, turned and scaled with the
+    /// copy. In a mirrored copy it reads forwards all the same, over the place its mirror
+    /// image would take: it runs the other way from its anchor (left for right), turned
+    /// the other way.
+    pub fn apply_text(&self, t: &crate::texts::SketchText) -> crate::texts::SketchText {
+        use crate::texts::TextAlign;
+        let mut t = t.clone();
+        t.at = self.apply(t.at);
+        t.height *= self.scale;
+        t.wrap = t.wrap.map(|w| w * self.scale);
+        t.layer = self.layer;
+        if self.mirror {
+            t.angle = self.angle - t.angle;
+            t.align = match t.align {
+                TextAlign::Left => TextAlign::Right,
+                TextAlign::Right => TextAlign::Left,
+                TextAlign::Center => TextAlign::Center,
+            };
+        } else {
+            t.angle += self.angle;
+        }
+        t
     }
 
     /// A block's fill in the world, on the copy's layer: its seed and its hatch go with the

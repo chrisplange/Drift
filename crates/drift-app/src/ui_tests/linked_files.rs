@@ -368,3 +368,100 @@ fn a_drawing_cannot_follow_itself_or_what_follows_it() {
     assert!(error, "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A link through another drawing: the house follows the plan, which follows the grid. The
+/// grid saved again shows in the house, without the plan being opened and saved between.
+#[test]
+fn a_link_is_followed_through_the_drawing_between() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-through");
+    let grid = write(dir.join("grid.drift"), &plan(600.0, 400.0));
+    // The plan: a line of its own, and the grid linked in.
+    let plan_path = dir.join("plan.drift");
+    {
+        let Some(mut p) = harness() else { return };
+        link(&mut p, &grid);
+        p.state_mut().drawing.file.path = Some(plan_path.clone());
+        p.state_mut().drawing.file.name = "plan.drift".into();
+        p.state_mut().save();
+        p.run_steps(5);
+    }
+    assert!(plan_path.exists());
+    let id = link(&mut h, &plan_path);
+    assert_eq!(copies(&h), [(600, 400)]);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    h.state_mut().look_at_links_now(None);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    let steps = h.state().drawing.editor.history.recorded();
+
+    // The grid is saved again; the plan's own file is as it was.
+    let was = std::fs::read(&plan_path).unwrap();
+    save_again(&grid, &plan(900.0, 400.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(900, 400)]);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps + 1);
+    assert_eq!(state(&h, id), LinkState::UpToDate);
+    assert_eq!(std::fs::read(&plan_path).unwrap(), was);
+    // Looked at again, nothing more happens.
+    h.state_mut().look_at_links_now(None);
+    assert_eq!(h.state().drawing.editor.history.recorded(), steps + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A drawing with text, as a `.drift` file's text.
+fn labelled_plan(label: &str) -> Vec<u8> {
+    let (mut doc, _) = drift_io::load(&String::from_utf8(plan(600.0, 400.0)).unwrap()).unwrap();
+    doc.begin();
+    doc.add_text(drift_core::SketchText::new(
+        label,
+        DVec2::new(100.0, 150.0),
+        60.0,
+    ));
+    let _ = doc.commit("Label");
+    drift_io::save(&doc, &Default::default()).into_bytes()
+}
+
+/// A linked drawing's text is the block's: drawn with its copies, printed, exported, and
+/// changed when the file's is.
+#[test]
+fn a_linked_drawing_shows_its_text() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-text");
+    let file = write(dir.join("plan.drift"), &labelled_plan("Kitchen"));
+    let id = link(&mut h, &file);
+    let texts = |h: &Harness<'_, DriftApp>| -> Vec<String> {
+        let doc = &h.state().drawing.editor.doc;
+        let block = doc.block(id).unwrap();
+        block.texts.iter().map(|t| t.text.clone()).collect()
+    };
+    assert_eq!(texts(&h), ["Kitchen"]);
+    assert_eq!(h.state().drawing.editor.doc.texts().count(), 0);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::ZoomToFit);
+    h.run();
+    save_png("drift_ui_linked_text.png", &mut h);
+
+    // On the page that is printed, and in a CAD file (in its block there, once).
+    let painter = h.ctx.debug_painter();
+    let app = h.state_mut();
+    let (ed, patterns) = (&mut app.drawing.editor, &app.hatch_patterns);
+    let page = crate::output::model_drawing(ed, patterns, &painter);
+    let page = page.exploded();
+    let lines = page.items.iter().filter(
+        |it| matches!(&it.prim, drift_draft::page::Prim::Text { text, .. } if text == "Kitchen"),
+    );
+    assert_eq!(lines.count(), 1, "on the page, once");
+    let app = h.state_mut();
+    let (ed, patterns) = (&mut app.drawing.editor, &app.hatch_patterns);
+    let dxf = crate::output::cad_file(ed, patterns, &painter, crate::output::CadFormat::DxfR12);
+    let dxf = String::from_utf8_lossy(&dxf.unwrap()).into_owned();
+    assert_eq!(dxf.matches("Kitchen").count(), 1, "{dxf}");
+
+    // The file's text changed: the block's is.
+    save_again(&file, &labelled_plan("Pantry"), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(texts(&h), ["Pantry"]);
+    let _ = std::fs::remove_dir_all(dir);
+}

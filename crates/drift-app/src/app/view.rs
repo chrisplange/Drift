@@ -1417,6 +1417,8 @@ impl DriftApp {
             .editor
             .text_items_tagged(self.status_colors, dark);
         let stack = stacked.then(|| self.drawing.editor.stack());
+        // (What stays is drawn heavier, as the relations' switch has it.)
+        self.drawing.editor.marks_once = self.relate_once;
         // The sketch's items, kept from frame to frame: one list per stack group (or one),
         // and what is lit up, over everything.
         let lit = self.drawing.sketch_items.prepare(
@@ -1882,6 +1884,9 @@ impl DriftApp {
         mods: Modifiers,
         laid: &CanvasAnnotations,
     ) -> Option<egui::Pos2> {
+        // (The hover lights the chain under the pointer again, if it gets this frame's input.)
+        self.drawing.editor.clear_chain_hover();
+        self.drawing.editor.pointer_down = ui.input(|i| i.pointer.primary_down());
         let snap = !mods.alt; // hold Alt to place freely
         let picks = self.annotation_picks(laid);
         let dragging = response.dragged_by(PointerButton::Primary);
@@ -2059,6 +2064,9 @@ impl DriftApp {
         } else {
             self.drawing.editor.hovered = None;
             self.drawing.editor.reach = None;
+            if !self.drawing.editor.pointer_down {
+                self.drawing.editor.forget_chain_hover();
+            }
             // A drag released off the canvas (e.g. over a side panel) still ends, where the
             // button came up, so a selection box or move doesn't stay stuck.
             if response.drag_stopped_by(PointerButton::Primary)
@@ -2095,7 +2103,7 @@ impl DriftApp {
                 if !set.is_subset(&ed.selection) {
                     ed.selection = set;
                 }
-            } else {
+            } else if !ed.pick_chain_at(h) {
                 ed.selection = [h].into_iter().collect();
             }
         }
@@ -3129,8 +3137,8 @@ impl DriftApp {
     fn fillet_cursor(&self) -> Option<egui::CursorIcon> {
         let ed = &self.drawing.editor;
         let arc = ed.hovered?;
-        let alone = ed.selection.len() == 1 || !ed.selection.contains(&arc);
-        let f = ed.fillet_at(arc).filter(|_| alone)?;
+        // (Not one a drag would pick with its whole chain.)
+        let f = ed.fillet_at(arc).filter(|_| ed.drags_alone(arc))?;
         let Some(drift_core::Shape::Arc { center, .. }) = ed.doc.shape(arc) else {
             return None;
         };

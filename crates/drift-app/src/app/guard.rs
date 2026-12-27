@@ -154,6 +154,7 @@ impl DriftApp {
         ed.highlight.clear();
         ed.preview_hidden.clear();
         ed.chain_preview = None;
+        ed.forget_chain_hover();
         ed.region_motion = None;
         ed.hovered = None;
         ed.reach = None;

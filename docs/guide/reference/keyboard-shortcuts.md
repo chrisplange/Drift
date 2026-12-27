@@ -186,7 +186,8 @@ With no key (use the Annotate menu or the command palette): **Angle by three poi
 | Key | Does |
 |---|---|
 | Click / drag | Select, or box-select (right: window, left: crossing); Shift adds (the last picked is active), Ctrl toggles (a whole box too) |
-| Tab | Highlight the chain under the pointer (click to pick it); with nothing under the pointer, widen the selection to whole chains |
+| Tab | Highlight the chain under the pointer (click to pick it), or with Click picks on Whole chain, the one curve; with nothing under the pointer, widen the selection to whole chains |
+| Double-click a curve | With Click picks on Whole chain (Preferences → Editing): pick that curve alone |
 | Click near a line's middle | Pick its midpoint |
 | Arrow keys | Nudge one grid step; Shift+arrow, ten |
 | Double-click text | Type into it in place |

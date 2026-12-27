@@ -673,6 +673,12 @@ impl DriftApp {
             drift_edit::underlays::place_pictures(&mut self.drawing.editor.doc, id, &fills_before);
         }
         self.drawing.editor.commit_import(label);
+        // The files it references (XREFs) are linked where it places them, where they are
+        // found from its folder.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(from) = self.import_path.take() {
+            self.link_xrefs(&import.xrefs, &from);
+        }
         let imported = drift_edit::underlays::Imported {
             underlays: pictures.into_iter().collect(),
             entities: self
@@ -712,7 +718,14 @@ impl DriftApp {
                 drift_edit::tools::UnderlayMode::CalibrateImport,
             ));
         }
+        // What came in is cleaned up at once, as a step of its own (#918). (Not while it is
+        // being calibrated: that tool is at work on it.)
+        let cleaned =
+            (self.simplify_imports && !pending.calibrate).then(|| imported.entities.clone());
         self.drawing.editor.last_import = Some(imported);
+        if let Some(entities) = cleaned {
+            self.simplify_imported(&entities, now);
+        }
     }
 
     /// A drawing dropped on the window: open it as a new drawing, or import it into this

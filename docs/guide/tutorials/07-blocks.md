@@ -253,9 +253,16 @@ reference, or XREF.
   The file is looked for from the drawing's own folder first, so a project folder you move,
   copy or send keeps to its own files.
 
-A linked file comes in as a block does: a whole drawing keeps its curves, fills and text, and
-leaves out its dimensions and notes; its layers aren't shown or hidden one by one. If the
-linked drawing links files of its own, a change to one of those shows here too. A drawing can't follow itself, or a
+A linked drawing comes in as its plain shape: its curves, fills and text, and its dimensions
+and notes as the lines and text they are drawn with. Its relations stay in its own file.
+
+- **Layers.** In **Linked files…**, each linked drawing lists the layers it was drawn on,
+  with its dimensions and notes on one of their own. Untick a layer to leave it out of the
+  block's copies. Your choice is kept when the file is saved again.
+- **Links inside links.** If the linked drawing links files of its own, a change to one of
+  those shows here too.
+- **From AutoCAD.** When you import a DWG or DXF that has external references, Drift links
+  each one whose file it finds from the drawing's folder, placed where the drawing has it. A drawing can't follow itself, or a
 drawing that follows it.
 
 ### Replace a block with a newer version

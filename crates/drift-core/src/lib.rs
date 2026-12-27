@@ -59,8 +59,8 @@ pub use arrays::{
     MOST_PLACES, PathPlaces, PathSizing, Sizing, Step, Steps,
 };
 pub use blocks::{
-    Block, BlockId, BlockItem, BlockLink, Instance, InstanceId, OutOfLimits, Placement, ShownWhen,
-    ValueLimits, ValueSet,
+    Block, BlockId, BlockItem, BlockLayer, BlockLink, Instance, InstanceId, OutOfLimits, Placement,
+    ShownWhen, ValueLimits, ValueSet,
 };
 pub use bounds::{Bounds, FAR_MM};
 pub use constraint::{Constraint, ConstraintId, Slot};

@@ -225,8 +225,8 @@ fn a_narrow_window_keeps_the_top_bar_in_one_row() {
 }
 
 /// The status bar, left to right: the hint, the snaps, what the drawing shows, the units'
-/// menu, and zoom out / in round the percentage; the zoom buttons zoom the canvas (the sheet,
-/// on a sheet).
+/// menu, and zoom out / in round the scale bar (a percentage, on a sheet); the zoom buttons
+/// zoom the canvas (the sheet, on a sheet).
 #[test]
 fn the_status_bar_reads_hint_snaps_shows_and_zoom() {
     let Some(mut h) = harness() else { return };
@@ -285,6 +285,46 @@ fn the_status_bar_reads_hint_snaps_shows_and_zoom() {
     let closer = h.state().drawing.view.preview.zoom;
     assert!((closer / paper - 1.25).abs() < 1e-4, "{paper} to {closer}");
     assert!((h.state().drawing.view.camera.scale / scale - 1.0).abs() < 1e-9);
+}
+
+/// Between the zoom buttons the model has a scale bar: a round length in the drawing's units
+/// that is at most 60 pt on screen, and follows the zoom and the units. It opens the zoom
+/// menu. A sheet, which is paper, has the percentage of its real size.
+#[test]
+fn the_status_bar_has_a_scale_bar_on_the_model() {
+    let Some(mut h) = harness() else { return };
+    let bar = |h: &Harness<'_, DriftApp>| {
+        let scale = h.state().drawing.view.camera.scale;
+        let units = h.state().drawing.editor.doc.units();
+        crate::scale_bar::scale_bar(60.0 / scale, units.length).expect("a bar")
+    };
+    let read = |h: &Harness<'_, DriftApp>| format!(": the bar is {}", bar(h).label);
+    let first = bar(&h);
+    assert!(h.query_by_label_contains(&read(&h)).is_some(), "{first:?}");
+    let on_screen = first.mm * h.state().drawing.view.camera.scale;
+    assert!((24.0..=60.0).contains(&on_screen), "{on_screen} pt");
+
+    // Zoomed well out, it stands for more.
+    h.state_mut().zoom_to_percent(1.0);
+    h.run();
+    h.run();
+    let far = bar(&h);
+    assert!(far.mm > first.mm, "{far:?} after {first:?}");
+    assert!(h.query_by_label_contains(&read(&h)).is_some(), "{far:?}");
+    assert!(h.query_by_label_contains(&read(&h)).is_some());
+
+    // It opens the zoom menu.
+    h.get_by_label_contains(": the bar is").click();
+    h.run();
+    assert!(h.query_by_label("100% (life size)").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+
+    // A sheet has the percentage.
+    h.state_mut().new_sheet_shown();
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains(": the bar is").is_none());
 }
 
 /// With more sheets than tabs, the sheet shown has its tab after the others, out of its

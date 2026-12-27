@@ -1229,6 +1229,8 @@ impl DriftApp {
             return;
         };
         self.arrays.fields = self.fields_of(&on.array).0;
+        // (The next one goes the way there is more of its path, unless told otherwise.)
+        self.arrays.fields.reverse = false;
         self.arrays.base = on.array.base;
         self.make_array(on.array.layout, on.array.ties, now);
     }
@@ -1311,7 +1313,7 @@ impl DriftApp {
         }
         if changed {
             self.arrays.active = true;
-            self.fields_to_canvas();
+            self.fields_to_canvas(now);
         }
         if cancel {
             self.arrays.cancel();
@@ -1375,14 +1377,18 @@ impl DriftApp {
 
     /// What is typed or chosen while a new array is set out on the canvas goes into it: the
     /// pointer sets the rest.
-    fn fields_to_canvas(&mut self) {
+    fn fields_to_canvas(&mut self, now: f64) {
         let on = self.drawing.editor.array_on_canvas.as_ref();
         let Some(on) = on.filter(|on| on.id.is_none() && !on.done) else {
             return;
         };
         let path = on.array.layout.path().to_vec();
-        let Ok(mut layout) = self.array_layout(&self.arrays.fields, None, &path) else {
-            return;
+        let mut layout = match self.array_layout(&self.arrays.fields, None, &path) {
+            Ok(l) => l,
+            Err(e) => {
+                self.set_status(format!("Array: {e}"), true, now);
+                return;
+            }
         };
         let along = |l: &ArrayLayout| matches!(l, ArrayLayout::Path { .. });
         if let (ArrayLayout::Path { reverse, .. }, ArrayLayout::Path { reverse: is, .. }) =

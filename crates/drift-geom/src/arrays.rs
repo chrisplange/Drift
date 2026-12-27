@@ -255,8 +255,16 @@ pub fn runs(list: &[EntityId], kind: impl Fn(EntityId) -> Option<EntityKind>) ->
             continue;
         };
         // (Towards the next one listed.)
-        let next = list.get(i + 1).and_then(|(_, ends)| *ends);
-        let forward = !next.is_some_and(|n| n.contains(&a) && !n.contains(&b));
+        let after = |k: usize| list.get(i + k).and_then(|(_, ends)| *ends);
+        let forward = match after(1) {
+            // (It joins both ends: which way round, the one after it says, where the path
+            // crosses its own corner.)
+            Some(n) if n.contains(&a) && n.contains(&b) => {
+                !after(2).is_some_and(|n| n.contains(&b) && !n.contains(&a))
+            }
+            Some(n) => !n.contains(&a),
+            None => true,
+        };
         let (mut front, mut back) = if forward { (a, b) } else { (b, a) };
         let mut curves = std::collections::VecDeque::from([(seed, forward)]);
         // The next curve at `at`, whether it starts there, and its other end.
@@ -267,15 +275,12 @@ pub fn runs(list: &[EntityId], kind: impl Fn(EntityId) -> Option<EntityKind>) ->
             used.insert(c);
             Some((c, a == at, if a == at { b } else { a }))
         };
-        while front != back
-            && let Some((c, starts, end)) = on(back)
-        {
+        // (Through a corner it has been at before, as long as there is more of the list.)
+        while let Some((c, starts, end)) = on(back) {
             curves.push_back((c, starts));
             back = end;
         }
-        while front != back
-            && let Some((c, starts, end)) = on(front)
-        {
+        while let Some((c, starts, end)) = on(front) {
             curves.push_front((c, !starts));
             front = end;
         }
@@ -317,18 +322,21 @@ pub fn path_through(
     skip: impl Fn(EntityId) -> bool,
 ) -> Vec<EntityId> {
     let mut out = std::collections::VecDeque::from([on]);
+    let mut had = std::collections::HashSet::from([on]);
     let Some([first, last]) = doc.get(on).and_then(|e| e.kind.ends()) else {
         return vec![on];
     };
     for (mut at, ahead) in [(last, true), (first, false)] {
         loop {
             let mut next = (doc.users_of(at))
-                .filter(|c| !out.contains(c) && !skip(*c))
+                .filter(|c| !had.contains(c) && !skip(*c))
                 .filter_map(|c| Some((c, doc.get(c)?.kind.ends()?)))
                 .filter(|(_, ends)| ends.contains(&at));
             let (Some((c, [a, b])), None) = (next.next(), next.next()) else {
                 break;
             };
+            drop(next);
+            had.insert(c);
             at = if a == at { b } else { a };
             if ahead {
                 out.push_back(c);

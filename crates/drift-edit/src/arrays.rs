@@ -444,11 +444,22 @@ impl Editor {
                 });
                 continue;
             };
-            let went = |c: &EntityId| {
-                let run = was.as_ref()?.curves.iter();
-                run.clone().find(|(o, _)| o == c).map(|(_, f)| *f)
+            // (By the points it went between: what is stored the other way round now, as a wall's
+            // line may be, goes as it did.)
+            let went = |(c, forward): &(EntityId, bool)| {
+                let (_, had) = was.as_ref()?.curves.iter().find(|(o, _)| o == c)?;
+                let way = |kind: Option<drift_core::EntityKind>, forward: bool| {
+                    let [a, b] = kind?.ends()?;
+                    Some(if forward { [a, b] } else { [b, a] })
+                };
+                let now = way(self.doc.get(*c).map(|e| e.kind), *forward);
+                Some(match (way(before(*c), *had), now) {
+                    (Some([a, b]), Some([c, d])) if a == c || b == d => false,
+                    (Some([a, b]), Some([c, d])) if a == d || b == c => true,
+                    _ => had != forward,
+                })
             };
-            let turned = (run.curves.iter()).find_map(|(c, f)| Some(went(c)? != *f));
+            let turned = run.curves.iter().find_map(went);
             if turned == Some(true) {
                 run.curves.reverse();
                 run.curves.iter_mut().for_each(|(_, f)| *f = !*f);

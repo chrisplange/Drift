@@ -529,7 +529,7 @@ each direction.
 ### Along a path
 
 Pick geometry, choose **Modify → Path array…**, and click a line or a curve. The copies go along it
-and everything joined to it end to end; the preview shows them before you click. The original stays
+and the curves that share its end points, as far as there is one way to go; the preview shows them before you click. The original stays
 where it is. It is matched to the nearest place on the path, and every copy lies to the path as it
 does there, so posts drawn beside a road stay beside it.
 

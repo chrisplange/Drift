@@ -612,3 +612,91 @@ fn copies_start_from_the_nearest_place() {
         }
     }
 }
+
+/// A path that is also a wall's line goes the way it went when the line beside it is deleted,
+/// however each was drawn: the wall may turn the one left round. (The review of #960.)
+#[test]
+fn a_wall_on_the_path_does_not_turn_it() {
+    for case in 0..16 {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let at = [v(0.0, 0.0), v(1000.0, 0.0), v(1000.0, 1000.0)];
+        let p = at.map(|p| ed.doc.add_point(p));
+        let lines = [0, 1].map(|k| {
+            let back = case >> k & 1 == 1;
+            let (a, b) = if back { (k + 1, k) } else { (k, k + 1) };
+            ed.doc.add_line(p[a], p[b]).unwrap()
+        });
+        ed.commit("Path");
+        let far = case & 4 != 0;
+        let (dot, _) = hole(&mut ed, if far { at[2] } else { at[0] });
+        let mut draft = ed.array_draft(
+            &[dot],
+            &[],
+            along(&lines, every(9.0, 200.0)),
+            Default::default(),
+        );
+        draft.layout = ed.array_along(&draft, lines[0], false).unwrap();
+        let id = ed.make_array(draft).unwrap();
+        let mut picks = lines;
+        if case & 8 != 0 {
+            picks.reverse();
+        }
+        ed.walls_from_curves(&picks).unwrap();
+        let was = centers(&ed, id);
+        assert_eq!(was.len(), 8);
+        one_step(&mut ed, |ed| {
+            ed.selection = [lines[usize::from(!far)]].into();
+            ed.delete_selection();
+        });
+        assert!(
+            near(&centers(&ed, id), &was[..5]),
+            "{case}: {:?}",
+            centers(&ed, id)
+        );
+        opens_as_it_is(&ed);
+    }
+}
+
+/// An end of the path welded onto one of its own corners: it is all still there.
+#[test]
+fn a_path_may_meet_itself() {
+    let at = [
+        v(0.0, 0.0),
+        v(60.0, 0.0),
+        v(60.0, 60.0),
+        v(0.0, 60.0),
+        v(0.0, 160.0),
+    ];
+    for (from, to) in [(0, 2), (0, 3), (4, 1)] {
+        for back in [false, true] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let p = at.map(|p| ed.doc.add_point(p));
+            let path: Vec<_> = (0..4)
+                .map(|k| {
+                    let (a, b) = if back { (k + 1, k) } else { (k, k + 1) };
+                    ed.doc.add_line(p[a], p[b]).unwrap()
+                })
+                .collect();
+            ed.commit("Path");
+            let (dot, _) = hole(&mut ed, at[4]);
+            let mut layout = along(&path, every(5.0, 20.0));
+            if let ArrayLayout::Path { reverse, .. } = &mut layout {
+                *reverse = true;
+            }
+            let id = array(&mut ed, &[dot], layout);
+            let was = centers(&ed, id);
+            one_step(&mut ed, |ed| {
+                ed.doc.begin();
+                ed.doc.merge_points(p[from], p[to]).unwrap();
+                assert!(ed.commit("Weld"));
+            });
+            assert_eq!(path_of(&ed, id), path, "{from} on {to}, back {back}");
+            if from == 0 {
+                assert!(near(&centers(&ed, id), &was));
+            }
+            opens_as_it_is(&ed);
+        }
+    }
+}

@@ -1455,3 +1455,39 @@ fn smoke_a_path_array_takes_what_the_panel_says() {
         }
     }
 }
+
+/// An array that went back along its path, for want of room ahead, leaves the next one to find
+/// its own way. (The review of #960.)
+#[test]
+fn smoke_the_next_path_array_finds_its_own_way() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-30.0, -50.0), DVec2::new(170.0, 90.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let p = [0.0, 120.0].map(|x| ed.doc.add_point(DVec2::new(x, 0.0)));
+    ed.doc.add_line(p[0], p[1]).unwrap();
+    ed.commit("Path");
+    for (n, x) in [(1, 112.0), (2, 0.0)] {
+        let (from, to) = (DVec2::new(x, 4.0), DVec2::new(x + 8.0, 10.0));
+        let (sides, _) = rectangle(&mut h, from, to, Fill::No);
+        h.state_mut().drawing.editor.selection = sides.iter().copied().collect();
+        h.run();
+        if n == 1 {
+            let ctx = h.ctx.clone();
+            h.state_mut()
+                .run_command(&ctx, crate::commands::Command::PathArray);
+        } else {
+            // (By Apply, with the section still on Path.)
+            h.state_mut().apply_array(0.0);
+        }
+        h.run();
+        click_world(&mut h, DVec2::new(60.0, 0.0));
+        h.run();
+        h.run();
+        let ed = &h.state().drawing.editor;
+        assert_eq!(ed.doc.arrays().count(), n, "{}", status(&h));
+        let (_, a) = ed.doc.arrays().last().unwrap();
+        assert_eq!(ed.array_steps(a).unwrap().count, 3);
+    }
+}

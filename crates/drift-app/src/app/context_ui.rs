@@ -1060,6 +1060,7 @@ impl DriftApp {
                     ui,
                     &[Some(Command::SelectDimensionChain), Some(Command::ChainEq)],
                 );
+                self.other_angle_item(ui);
             }
             let (align, space) = self.can_align_dimensions();
             if align || space {
@@ -1159,46 +1160,36 @@ impl DriftApp {
         if commands::When::CoordinateBase.holds(self) {
             self.command_item(ui, Command::CoordinateBase);
         }
-        // The others lined up with the one picked last, with no relation.
-        if self.drawing.pick_memo.aligns(&self.drawing.editor) {
-            ui.separator();
-            for (label, parallel) in [("Flush once", false), ("Parallel once", true)] {
-                let response = ui
-                    .button(label)
-                    .on_hover_text("The others move to the one picked last. No relation is added.");
-                if response.clicked() {
-                    self.align_picked(parallel, now);
-                    ui.close();
-                }
-            }
-        }
         // Spaced evenly, with no relation.
         if commands::When::Distributable.holds(self) {
             ui.menu_button("Distribute", |ui| self.distribute_items(ui));
         }
         // Relations and dimensions that fit the selection.
-        let relations = self.drawing.editor.relation_options();
+        let relations = self.relations_offered();
         let dimensions = self.drawing.editor.dimension_options();
         if !relations.is_empty() || !dimensions.is_empty() {
             ui.separator();
         }
-        for (title, options, is_dimension) in [
-            ("Add relation", relations, false),
-            ("Add dimension", dimensions, true),
-        ] {
-            if options.is_empty() {
-                continue;
-            }
-            ui.menu_button(title, |ui| {
-                for option in &options {
-                    let mut response = ui.button(option.label);
-                    if !is_dimension
-                        && let Some(role) = self.drawing.editor.relation_role(option.label)
-                    {
-                        response = response.on_hover_text(role);
+        if !relations.is_empty() {
+            let tips = self.relation_tips();
+            ui.menu_button(self.relations_heading(&relations), |ui| {
+                for label in &relations {
+                    let mut response = ui.button(*label);
+                    if let Some(tip) = self.relation_tip(&tips, label) {
+                        response = response.on_hover_text(tip);
                     }
                     if response.clicked() {
-                        if let Some(id) = self.apply_constraint_option(option, is_dimension, now) {
+                        self.apply_relation(label, ui.input(|i| i.modifiers.alt), now);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if !dimensions.is_empty() {
+            ui.menu_button("Add dimension", |ui| {
+                for option in &dimensions {
+                    if ui.button(option.label).clicked() {
+                        if let Some(id) = self.apply_constraint_option(option, true, now) {
                             self.open_dimension_edit(id);
                         }
                         ui.close();

@@ -57,6 +57,9 @@ enum Add {
     /// Two arcs made Concentric, then the gap between them dimensioned at `factor` times what
     /// it is (#523). Drawn on its own ([`gap_cases`]), so the other cases keep their numbers.
     RadialGap(f64),
+    /// An angle about a point typed `factor` times what it is, round the circle (#805). Drawn on
+    /// its own too ([`hinge_cases`]).
+    PointAngle(f64),
 }
 
 fn add() -> impl Strategy<Value = Add> {
@@ -226,6 +229,20 @@ fn constraint(built: &Built, add: Add, seed: u64) -> Option<(Constraint, Vec<Ent
             let (a, b) = two_of(&arcs)?;
             (Constraint::RadialGap { a, b, value: 1.0 }, vec![a, b])
         }
+        Add::PointAngle(f) => {
+            let n = built.points.len();
+            let (a, b) = two(seed, n)?;
+            let at = (0..n).find(|k| *k != a && *k != b)?;
+            let [at, a, b] = [at, a, b].map(|k| built.points[k]);
+            let c = Constraint::PointAngle {
+                at,
+                a,
+                b,
+                degrees: 0.0,
+            };
+            let value = drift_solver::measure(doc, &c)? * f;
+            (c.with_value(value), vec![at, a, b])
+        }
     })
 }
 
@@ -277,6 +294,27 @@ fn gap_cases() -> impl FnMut() -> (Plan, Add, u64, bool) {
         loop {
             let case = strategy.new_tree(&mut runner).unwrap().current();
             if case.0.sketch().is_some_and(|s| s.arcs().len() >= 2) {
+                return case;
+            }
+        }
+    }
+}
+
+/// Where the angles' cases are numbered from.
+const HINGE_CASES: usize = 2_000_000;
+
+/// Sketches and an angle about one of their points, from a seed of their own.
+fn hinge_cases() -> impl FnMut() -> (Plan, Add, u64, bool) {
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &[45u8; 32]),
+    );
+    let factor = prop_oneof![0.2..0.9, 1.1..3.0].prop_map(Add::PointAngle);
+    let strategy = (plan(true), factor, any::<u64>(), any::<bool>());
+    move || {
+        loop {
+            let case = strategy.new_tree(&mut runner).unwrap().current();
+            if case.0.sketch().is_some_and(|s| s.points.len() >= 3) {
                 return case;
             }
         }
@@ -545,15 +583,63 @@ fn a_gap_between_a_sketchs_arcs_is_met_or_refused_whole() {
     assert!(met >= 15, "only {met} gaps met");
 }
 
+/// Angles typed about a random sketch's points (#805): each is met as typed, the right way round,
+/// or refused with the sketch as it was.
+#[test]
+fn an_angle_about_a_sketchs_point_is_met_or_refused_whole() {
+    let mut next = hinge_cases();
+    let (mut met, mut far) = (0, 0);
+    for case in 0..200 {
+        let (plan, add, seed, _) = next();
+        let sketch = plan.sketch().expect("the case builds");
+        let Some(mut built) = Built::new(&sketch, Similarity::IDENTITY) else {
+            continue;
+        };
+        let Some((c, picks)) = constraint(&built, add, seed) else {
+            continue;
+        };
+        let was = built.positions();
+        let drawn = drift_solver::measure(&built.ed.doc, &c).unwrap();
+        let typed = c.value().unwrap();
+        match apply(&mut built.ed, add, c, &picks) {
+            Ok(_) => {
+                met += 1;
+                let turn = (typed - drawn).rem_euclid(360.0);
+                far += usize::from(turn.min(360.0 - turn) > 90.0);
+                let now = drift_solver::measure(&built.ed.doc, &c).unwrap();
+                let off = (now - typed).rem_euclid(360.0);
+                assert!(
+                    off.min(360.0 - off) < 1e-5,
+                    "case {case}: {now}, not {typed} {c:?} {:?} {:?} was {was:?}",
+                    built.positions(),
+                    built.sketch
+                );
+                assert!(broken(&built.ed.doc, None).is_none(), "case {case}");
+            }
+            Err(_) => assert_eq!(built.positions(), was, "case {case}: refused, but moved"),
+        }
+    }
+    assert!(
+        met >= 100 && far >= 15,
+        "only {met} met, {far} past a quarter turn"
+    );
+}
+
 #[test]
 #[ignore = "census: run in release with --ignored --exact --nocapture"]
 fn relation_census() {
     let n: usize = env_or("CENSUS_N", 4_000);
     let gaps: usize = env_or("CENSUS_GAPS", n / 8);
-    let (mut next, mut next_gap) = (cases(), gap_cases());
+    let hinges: usize = env_or("CENSUS_HINGES", n / 8);
+    let (mut next, mut next_gap, mut next_hinge) = (cases(), gap_cases(), hinge_cases());
     let mut total = drift_solver::exits::Stage2Counts::default();
-    for case in (0..n).chain(GAP_CASES..GAP_CASES + gaps) {
-        let (plan, add, seed, active) = if case < GAP_CASES { next() } else { next_gap() };
+    let own = (GAP_CASES..GAP_CASES + gaps).chain(HINGE_CASES..HINGE_CASES + hinges);
+    for case in (0..n).chain(own) {
+        let (plan, add, seed, active) = match case {
+            HINGE_CASES.. => next_hinge(),
+            GAP_CASES.. => next_gap(),
+            _ => next(),
+        };
         let only: Option<usize> = std::env::var("CENSUS_CASE")
             .ok()
             .and_then(|v| v.parse().ok());

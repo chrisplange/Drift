@@ -608,3 +608,40 @@ fn where_a_new_version_goes_is_asked() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A 3D model picked for Insert block from file… asks which of its views: plan, front or
+/// side, each a block at the model's size.
+#[test]
+fn a_3d_model_asks_which_view_and_places_it() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("model");
+    // A shelf 400 wide, 300 deep and 900 high, as an OBJ (Y is up in it).
+    let obj = "\
+v 0 0 0\nv 400 0 0\nv 400 900 0\nv 0 900 0\n\
+v 0 0 300\nv 400 0 300\nv 400 900 300\nv 0 900 300\n\
+f 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 4 8 7 3\nf 1 5 8 4\nf 2 3 7 6\n";
+    let path = write(dir.join("Shelf.obj"), obj.as_bytes());
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::InsertBlock);
+    picked(&mut h, &path);
+    let names: Vec<String> = h
+        .state()
+        .insert_block
+        .as_ref()
+        .map(|i| i.file.blocks.iter().map(|b| b.block.name.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(names, ["Shelf (plan)", "Shelf (front)", "Shelf (side)"]);
+    save_png("drift_ui_insert_model.png", &mut h);
+    h.get_by_label("Shelf (front)").click();
+    h.run();
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert_eq!(
+        status.as_deref(),
+        Some(
+            "Click to place \u{201c}Shelf (front)\u{201d}: 400 × 300 × 900 mm (wide × deep × high)"
+        )
+    );
+    place(&mut h, DVec2::ZERO);
+    assert_eq!(copies(&h), [(400, 900)]);
+    let _ = std::fs::remove_dir_all(dir);
+}

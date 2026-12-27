@@ -3,17 +3,19 @@
 //! turn are; nothing is left tying the two together. The reference never moves, and a target
 //! that can't get all the way there doesn't move at all.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use drift_core::{
-    Bounds, Constraint, ConstraintId, DVec2, DimNote, EntityId, EntityKind, Instance, InstanceId,
-    Layer, Shape, WallId,
+    AnnotationRef, Bounds, Constraint, ConstraintId, DVec2, DimNote, EntityId, EntityKind,
+    Instance, InstanceId, LabelSpot, Layer, Shape, Shown, StyleOverride, ViewId, WallId,
 };
 use drift_solver::Param;
 
 use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
 use crate::editor::{Editor, is_quarter_turn};
+
+pub mod once;
 
 /// What an edge belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +169,18 @@ fn landed(a: DVec2, b: DVec2) -> bool {
     a.distance(b) <= 1e3 * drift_core::tolerance::same(b.abs().max_element())
 }
 
+/// Whether a body about `body` is still on its side of the line through `on` along `u` once
+/// its edge, whose middle is `m`, is turned by `rotor` and put on the line.
+fn sides_kept(u: DVec2, on: DVec2, m: DVec2, body: DVec2, rotor: DVec2) -> bool {
+    let side = |v: DVec2| {
+        let s = u.perp_dot(v);
+        let none = 1e-6 * (1.0 + (body - m).length());
+        if s.abs() <= none { 0.0 } else { s.signum() }
+    };
+    let (now, then) = (side(body - on), side(rotor.rotate(body - m)));
+    now == 0.0 || then == 0.0 || now == then
+}
+
 impl Editor {
     /// The straight edges within `tolerance` of `p`, the nearest first: the drawing's before a
     /// block copy's, and a copy's before an underlay's, where they lie on each other.
@@ -287,6 +301,44 @@ impl Editor {
                 });
             }
         };
+        if let Some(thing) = self.owned_thing(id, side)? {
+            return Ok(thing);
+        }
+        let (chain, closed) = self.chain(id);
+        if closed && chain.len() > 1 {
+            let ids: Vec<EntityId> = chain.into_iter().map(|(id, _)| id).collect();
+            return Ok(Thing {
+                name: if side { "Side" } else { "Shape" }.into(),
+                body: Some(self.box_round(&ids).center()),
+                turns: if side {
+                    Err("Not parallel: use Whole")
+                } else {
+                    Ok(())
+                },
+                ids: if side { vec![id] } else { ids },
+                instances: Vec::new(),
+                wall: None,
+            });
+        }
+        Ok(Thing {
+            name: "Line".into(),
+            ids: vec![id],
+            instances: Vec::new(),
+            wall: None,
+            body: None,
+            turns: Ok(()),
+        })
+    }
+
+    /// The bounds of `ids` as they are.
+    fn box_round(&self, ids: &[EntityId]) -> Bounds {
+        let shapes = ids.iter().filter_map(|id| self.doc.shape(*id));
+        shapes.fold(Bounds::EMPTY, |b, s| b.union(s.bounds()))
+    }
+
+    /// The thing `id` is part of where that isn't its shape's to say: its group or its wall
+    /// (`side`: only that segment of it). None for a plain curve. Refused where it can't move.
+    fn owned_thing(&self, id: EntityId, side: bool) -> Result<Option<Thing>, Refusal> {
         if self.array_of(id).is_some() {
             return Err(crate::arrays::FOLLOWS.into());
         }
@@ -310,10 +362,6 @@ impl Editor {
             .doc
             .group_of(curve)
             .filter(|g| self.open_group != Some(*g) && self.edit_group() != Some(*g));
-        let bounds = |ids: &[EntityId]| {
-            let shapes = ids.iter().filter_map(|id| self.doc.shape(*id));
-            shapes.fold(Bounds::EMPTY, |b, s| b.union(s.bounds()))
-        };
         if let Some(g) = group.and_then(|g| self.doc.group(g)) {
             let members: Vec<EntityId> = g.members.iter().copied().collect();
             for id in &members {
@@ -324,14 +372,14 @@ impl Editor {
                 .iter()
                 .filter_map(|id| self.build_at(*id).map(BuildHit::wall))
                 .collect();
-            return Ok(Thing {
+            return Ok(Some(Thing {
                 name: g.name.clone(),
-                body: Some(bounds(&members).center()),
+                body: Some(self.box_round(&members).center()),
                 turns: self.walls_turn(&walls, &ids),
                 ids,
                 instances: Vec::new(),
                 wall: None,
-            });
+            }));
         }
         if let Some(wall) = wall {
             let ids = if side {
@@ -339,9 +387,9 @@ impl Editor {
             } else {
                 self.wall_curves(wall)
             };
-            return Ok(Thing {
+            return Ok(Some(Thing {
                 name: "Wall".into(),
-                body: Some(bounds(&ids).center()),
+                body: Some(self.box_round(&ids).center()),
                 turns: if side {
                     Err("Not parallel: use Whole")
                 } else {
@@ -350,32 +398,9 @@ impl Editor {
                 ids,
                 instances: Vec::new(),
                 wall: (!side).then_some(wall),
-            });
+            }));
         }
-        let (chain, closed) = self.chain(id);
-        if closed && chain.len() > 1 {
-            let ids: Vec<EntityId> = chain.into_iter().map(|(id, _)| id).collect();
-            return Ok(Thing {
-                name: if side { "Side" } else { "Shape" }.into(),
-                body: Some(bounds(&ids).center()),
-                turns: if side {
-                    Err("Not parallel: use Whole")
-                } else {
-                    Ok(())
-                },
-                ids: if side { vec![id] } else { ids },
-                instances: Vec::new(),
-                wall: None,
-            });
-        }
-        Ok(Thing {
-            name: "Line".into(),
-            ids: vec![id],
-            instances: Vec::new(),
-            wall: None,
-            body: None,
-            turns: Ok(()),
-        })
+        Ok(None)
     }
 
     /// Whether `walls`, going with `ids`, can turn: not while another wall joins them, or an
@@ -444,15 +469,8 @@ impl Editor {
         if !ask.parallel
             && let Some(body) = thing.body
         {
-            let side = |v: DVec2| {
-                let s = u.perp_dot(v);
-                let none = 1e-6 * (1.0 + (body - m).length());
-                if s.abs() <= none { 0.0 } else { s.signum() }
-            };
-            let now = side(body - reference.a);
             let rotor = drift_core::blocks::exact_rotor(short);
-            let then = side(rotor.rotate(body - m));
-            if now != 0.0 && then != 0.0 && now != then {
+            if !sides_kept(u, reference.a, m, body, rotor) {
                 degrees = far;
             }
         }
@@ -576,51 +594,6 @@ impl Editor {
         Ok(Aligned::Moved)
     }
 
-    /// What is picked, to line up: the line picked last, which stays, and an edge of each other
-    /// thing picked. Of a thing with several edges picked, the one nearest to lying along the
-    /// line already. None where the last pick is no plain line, or nothing else is picked.
-    pub fn picked_to_align(&self) -> Option<(Edge, Vec<Edge>)> {
-        // (More than anyone lines up at once: a pick of thousands isn't gone through.)
-        const MOST: usize = 500;
-        let last = self.active()?;
-        if self.selection.len() > MOST || self.build_at(last).is_some() {
-            return None;
-        }
-        let edge = |id: EntityId| match self.doc.shape(id)? {
-            Shape::Line { a, b } if a != b => Some(Edge {
-                a,
-                b,
-                of: Source::Entity(id),
-            }),
-            _ => None,
-        };
-        let reference = edge(last)?;
-        let u = reference.direction();
-        // How far from lying along the line: its turn first, then how far off it is.
-        let off = |e: &Edge| {
-            (
-                (e.direction().perp_dot(u).abs() * 1e6).round(),
-                u.perp_dot(e.middle() - reference.a).abs(),
-            )
-        };
-        let mut things: Vec<(Thing, Edge)> = Vec::new();
-        for id in self.selection.iter().copied().filter(|id| *id != last) {
-            let Some(e) = edge(id) else { continue };
-            if let Some((_, best)) = things.iter_mut().find(|(t, _)| t.holds(self, id)) {
-                let (a, b) = (off(&e), off(best));
-                if a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).is_lt() {
-                    *best = e;
-                }
-            } else if let Ok(thing) = self.thing_of(&e, false)
-                && !thing.holds(self, last)
-            {
-                things.push((thing, e));
-            }
-        }
-        let targets: Vec<Edge> = things.into_iter().map(|(_, e)| e).collect();
-        (!targets.is_empty()).then_some((reference, targets))
-    }
-
     /// Make `plan`'s move in the open transaction: along as a drag, then round as Rotate
     /// turns. False if the turn's solve failed.
     fn make_move(&mut self, plan: &Plan) -> bool {
@@ -658,19 +631,52 @@ impl Editor {
             return true;
         }
         let dims = self.level_dimensions(&plan.ids, &plan.points);
+        let last = self.doc.constraints().map(|(id, _)| id).max();
         let (ok, removed) = self.rotate_geometry(&plan.ids, &plan.points, plan.to, plan.degrees);
         self.place_arrays(&arrays, ArrayMotion::Turn { pivot, degrees });
-        if ok && is_quarter_turn(plan.degrees) {
-            self.restore_after_rotation(&removed, plan.degrees);
-        } else if ok && !removed.is_empty() {
-            let lost = self.hold_square(&removed, &dims, plan.degrees);
-            self.out.inform(match lost {
-                0 => "Turned: its level and plumb relations now hold it square".to_owned(),
-                1 => "Turned: one level or plumb relation no longer applied".to_owned(),
-                n => format!("Turned: {n} level or plumb relations no longer applied"),
-            });
+        if ok {
+            self.put_back_turned(&removed, dims, last, plan.degrees);
         }
         ok
+    }
+
+    /// Something turned by `degrees` had the relations `removed` taken off, `last` being the
+    /// last relation before that, and `dims` said what its level and plumb dimensions did:
+    /// put them back, or what holds it square instead.
+    fn put_back_turned(
+        &mut self,
+        removed: &[Constraint],
+        mut dims: LevelDims,
+        last: Option<ConstraintId>,
+        degrees: f64,
+    ) {
+        if is_quarter_turn(degrees) {
+            self.restore_after_rotation(removed, degrees);
+            self.say_again(&mut dims, last, degrees);
+        } else {
+            self.stay_square(removed, dims, degrees);
+        }
+    }
+
+    /// Something turned by `degrees`, no quarter turn, had the relations `removed` taken off,
+    /// and `dims` said what its level and plumb dimensions did: see
+    /// [`hold_square`](Self::hold_square). Says what came of them.
+    fn stay_square(&mut self, removed: &[Constraint], mut dims: LevelDims, degrees: f64) {
+        if removed.is_empty() {
+            return;
+        }
+        let measuring = |dims: &LevelDims| dims.values().flatten().filter(|d| d.driven).count();
+        let measured = measuring(&dims);
+        let lost = self.hold_square(removed, &mut dims, degrees);
+        // (A dimension that only measures held nothing: nothing to say of it.)
+        if removed.len() == measured - measuring(&dims) {
+            return;
+        }
+        self.out.inform(match lost {
+            0 => "Turned: its level and plumb relations now hold it square".to_owned(),
+            1 => "Turned: one level or plumb relation no longer applied".to_owned(),
+            n => format!("Turned: {n} level or plumb relations no longer applied"),
+        });
     }
 
     /// The points that must not move with `edge` as the reference, and where they are.
@@ -713,7 +719,15 @@ impl Editor {
     }
 
     fn held(&self, held_by: Vec<ConstraintId>) -> Refusal {
-        let names: BTreeSet<&str> = held_by
+        Refusal {
+            why: format!("Can't align: held by {}", self.holder(&held_by)),
+            held_by,
+        }
+    }
+
+    /// What to call the relations that hold something.
+    fn holder(&self, held_by: &[ConstraintId]) -> &'static str {
+        let names: BTreeSet<&'static str> = held_by
             .iter()
             .filter_map(|id| self.doc.constraint(*id))
             .map(|c| {
@@ -724,45 +738,89 @@ impl Editor {
                 }
             })
             .collect();
-        let by = match names.iter().next() {
-            Some(name) if names.len() == 1 => *name,
+        match names.iter().next() {
+            Some(name) if names.len() == 1 => name,
             Some(_) if names.contains("Fix") => "Fix",
             _ => "its relations",
-        };
-        Refusal {
-            why: format!("Can't align: held by {by}"),
-            held_by,
         }
     }
 
     /// What the level and plumb dimensions within a turn say besides their size, which the turn
-    /// takes off with them.
+    /// takes off with them. In id order where several measure the same.
     fn level_dimensions(&self, ids: &[EntityId], points: &BTreeSet<EntityId>) -> LevelDims {
-        self.doc
+        let mut dims = LevelDims::new();
+        for (id, c) in self.doc.constraints() {
+            if let Some(key) = dimension_key(c)
+                && c.entities()
+                    .all(|e| points.contains(&e) || ids.contains(&e))
+            {
+                dims.entry(key).or_default().push_back(self.says(id));
+            }
+        }
+        dims
+    }
+
+    /// What dimension `id` says besides its size.
+    fn says(&self, id: ConstraintId) -> Says {
+        let mark = AnnotationRef::Dimension(id);
+        Says {
+            driven: self.doc.is_driven(id),
+            expression: self.doc.expression(id).map(str::to_owned),
+            note: self.doc.dim_note(id).cloned(),
+            label: self.doc.placement(id),
+            starts: self.doc.extension_starts(id),
+            spot: self.doc.label_spot(id),
+            shown: self.doc.shown(mark),
+            style: self.doc.style_override(mark),
+            views: self.doc.only_in(mark).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Have dimension `id` say what one it takes the place of said, its label turned by `turn`.
+    fn say(&mut self, id: ConstraintId, says: Says, turn: DVec2) {
+        let mark = AnnotationRef::Dimension(id);
+        let _ = self.doc.set_driven(id, says.driven);
+        self.doc.set_expression(id, says.expression);
+        self.doc.set_dim_note(id, says.note);
+        if let Some(label) = says.label {
+            let _ = self.doc.set_placement(id, turn.rotate(label));
+        }
+        for (end, start) in says.starts.into_iter().enumerate() {
+            let _ = self.doc.set_extension_start(id, end, start);
+        }
+        // (From its line, along it and across: that turns with it.)
+        let _ = self.doc.set_label_spot(id, says.spot);
+        self.doc.set_shown(mark, says.shown);
+        self.doc.set_style_override(mark, says.style);
+        self.doc.set_only_in(mark, says.views);
+    }
+
+    /// After a quarter turn (or two, or three) put its level and plumb dimensions back
+    /// bare, those after `last`, have them say what they did (#925).
+    fn say_again(&mut self, dims: &mut LevelDims, last: Option<ConstraintId>, degrees: f64) {
+        let turn = drift_core::blocks::exact_rotor(degrees);
+        let swapped = turn.x == 0.0;
+        let put_back: Vec<(ConstraintId, DimKey)> = self
+            .doc
             .constraints()
-            .filter(|(id, c)| {
-                matches!(
-                    c,
-                    Constraint::HorizontalDistance { .. } | Constraint::VerticalDistance { .. }
-                ) && !self.doc.is_driven(*id)
-                    && c.entities()
-                        .all(|e| points.contains(&e) || ids.contains(&e))
-            })
+            .filter(|(id, _)| Some(*id) > last)
             .filter_map(|(id, c)| {
-                let says = (
-                    self.doc.expression(id).map(str::to_owned),
-                    self.doc.dim_note(id).cloned(),
-                    self.doc.placement(id),
-                );
-                Some((dimension_key(c)?, says))
+                let (level, a, b) = dimension_key(c)?;
+                Some((id, (level != swapped, a, b)))
             })
-            .collect()
+            .collect();
+        for (id, was) in put_back {
+            if let Some(says) = dims.get_mut(&was).and_then(VecDeque::pop_front) {
+                self.say(id, says, turn);
+            }
+        }
     }
 
     /// A shape turned by `degrees` had the relations `removed` taken off: hold its sides
-    /// square and parallel to each other instead, and its level and plumb sizes as lengths.
-    /// Says how many have nothing to take their place.
-    fn hold_square(&mut self, removed: &[Constraint], dims: &LevelDims, degrees: f64) -> usize {
+    /// square and parallel to each other instead, and its level and plumb sizes as lengths. A
+    /// dimension that only measured goes on doing so. Says how many have nothing to take their
+    /// place.
+    fn hold_square(&mut self, removed: &[Constraint], dims: &mut LevelDims, degrees: f64) -> usize {
         let mut lost = 0;
         // Its sides, and whether each was level.
         let sides: Vec<(EntityId, bool)> = removed
@@ -810,10 +868,18 @@ impl Editor {
                 }
                 _ => continue,
             };
-            let Some((expression, note, label)) = dimension_key(c).and_then(|k| dims.get(&k))
-            else {
+            let said = dimension_key(c).and_then(|k| dims.get_mut(&k)?.pop_front());
+            let Some(says) = said else {
                 continue;
             };
+            if says.driven {
+                let now = drift_solver::measure(&self.doc, c).filter(|v| *v > 0.0);
+                let c = now.map_or(*c, |v| c.with_value(v));
+                if let Ok(id) = self.doc.add_constraint(c) {
+                    self.say(id, says, forth);
+                }
+                continue;
+            }
             let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b)) else {
                 continue;
             };
@@ -852,14 +918,8 @@ impl Editor {
                     })
             };
             match instead.and_then(|c| self.doc.add_constraint(c).ok()) {
-                Some(id) => {
-                    self.doc.set_expression(id, expression.clone());
-                    self.doc.set_dim_note(id, note.clone());
-                    if let Some(label) = label {
-                        // (Its label turns with it.)
-                        let _ = self.doc.set_placement(id, forth.rotate(*label));
-                    }
-                }
+                // (Its label turns with it.)
+                Some(id) => self.say(id, says, forth),
                 None => lost += 1,
             }
         }
@@ -897,14 +957,30 @@ impl Thing {
     }
 }
 
-/// What a level or plumb dimension says: its expression, its note, and where its label is.
-type Says = (Option<String>, Option<DimNote>, Option<DVec2>);
+/// What a level or plumb dimension says besides its size, which goes with it where a turn
+/// makes it another.
+struct Says {
+    /// It only measures.
+    driven: bool,
+    expression: Option<String>,
+    note: Option<DimNote>,
+    label: Option<DVec2>,
+    starts: [Option<f64>; 2],
+    spot: Option<LabelSpot>,
+    shown: Shown,
+    style: StyleOverride,
+    views: BTreeSet<ViewId>,
+}
 
-/// Those of a shape about to turn, by what they measure.
-type LevelDims = HashMap<(bool, EntityId, EntityId), Says>;
+/// What a level (true) or plumb dimension measures.
+type DimKey = (bool, EntityId, EntityId);
+
+/// Those of a shape about to turn, by what they measure: one that drives and one that only
+/// measures may both be on the same two points.
+type LevelDims = HashMap<DimKey, VecDeque<Says>>;
 
 /// A level or plumb dimension by what it measures.
-fn dimension_key(c: &Constraint) -> Option<(bool, EntityId, EntityId)> {
+fn dimension_key(c: &Constraint) -> Option<DimKey> {
     match *c {
         Constraint::HorizontalDistance { a, b, .. } => Some((true, a, b)),
         Constraint::VerticalDistance { a, b, .. } => Some((false, a, b)),
@@ -912,13 +988,17 @@ fn dimension_key(c: &Constraint) -> Option<(bool, EntityId, EntityId)> {
     }
 }
 
-/// Lines joined up, however many steps apart.
-#[derive(Default)]
-struct Joined(HashMap<EntityId, EntityId>);
+/// Things joined up, however many steps apart: what each is joined under, and how many are
+/// under one that is on top.
+#[derive(Clone, Default)]
+pub(crate) struct Joined {
+    up: HashMap<EntityId, EntityId>,
+    under: HashMap<EntityId, usize>,
+}
 
 impl Joined {
     fn top(&self, mut id: EntityId) -> EntityId {
-        while let Some(&up) = self.0.get(&id) {
+        while let Some(&up) = self.up.get(&id) {
             id = up;
         }
         id
@@ -931,8 +1011,25 @@ impl Joined {
     fn join(&mut self, a: EntityId, b: EntityId) {
         let (a, b) = (self.top(a), self.top(b));
         if a != b {
-            self.0.insert(a, b);
+            // (The smaller goes under the bigger, so that the top is never far.)
+            let many = |id| self.under.get(&id).copied().unwrap_or(1);
+            let all = many(a) + many(b);
+            let (a, b) = if many(a) > many(b) { (b, a) } else { (a, b) };
+            self.up.insert(a, b);
+            self.under.insert(b, all);
         }
+    }
+
+    fn join_all(&mut self, ids: &BTreeSet<EntityId>) {
+        for id in ids {
+            self.join(*id, *ids.first().unwrap_or(id));
+        }
+    }
+
+    fn are_one(&self, ids: &BTreeSet<EntityId>) -> bool {
+        ids.iter()
+            .zip(ids.iter().skip(1))
+            .all(|(a, b)| self.same(*a, *b))
     }
 }
 

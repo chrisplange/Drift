@@ -23,6 +23,7 @@ impl Editor {
         self.solid_cache.take();
         self.kept_picks = None;
         self.area_maps.take();
+        self.chain_cache.take();
         self.underlay_cache = Default::default();
         true
     }

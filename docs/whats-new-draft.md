@@ -49,6 +49,7 @@ update together. Keep a copy of anything you may need in an older version.
   and seconds.
 - **Ten arrowheads** everywhere, a different one at each end if you like, and new note frames.
 - **Along wall** dimensions several walls at once, in rows of openings, wall faces and overall.
+- **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 - **Annotations stay readable at any zoom** on the model. This replaces **Annotations at print
   size**; **Zoom to print size** shows them as they print.
 
@@ -79,6 +80,11 @@ update together. Keep a copy of anything you may need in an older version.
 - **Yes/no values** in parametric blocks show or hide part of a block, copy by copy.
 - **Kitchen cabinets and appliances are parametric**, with doors that open. Scripts that used the
   old names with a size, such as `"Base cabinet 24"`, need the new ones.
+- **A relation made once.** The new **Keep / Once** switch on the quick bar and in the Inspector:
+  Once moves what is picked into place and stores no relation. It takes over from **Flush once**
+  and **Parallel once**.
+- **Click picks: Whole chain** (Preferences › Editing) lights and picks all the curves joined end
+  to end at once; Tab takes the one curve. Single curve stays the default.
 - **X and Y during a move** go along the page's axes first; press again to follow the line you
   rest on.
 - **Typed radii and sizes between walls** move the drawing less.

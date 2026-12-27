@@ -23,7 +23,7 @@
 //! one bound by an earlier `name = add_geometry …`: the first shape made, and `name.<key>` for
 //! each id in its result, and `name.c1`, `name.c2` for a curve's handles). `constraint` adds a relation no tool makes: `smooth p a b`,
 //! `corner p a b`, `equal_distance a b c d`, `midpoint_of p a b`, `fix_radius c`, `fix_x p`,
-//! `fix_y p`.
+//! `fix_y p`, `point_angle at a b [degrees]`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -104,6 +104,20 @@ fn raw_constraint(
             a: e(2)?,
             b: e(3)?,
         },
+        // (As drawn, or at the degrees that follow.)
+        "point_angle" => {
+            let c = Constraint::PointAngle {
+                at: e(1)?,
+                a: e(2)?,
+                b: e(3)?,
+                degrees: 0.0,
+            };
+            let typed = words
+                .get(4)
+                .map(|d| d.parse().map_err(|_| format!("`{d}`?")));
+            let drawn = || drift_solver::measure(doc, &c).ok_or("no angle there".to_owned());
+            c.with_value(typed.unwrap_or_else(drawn)?)
+        }
         "fix_radius" => {
             let curve = e(1)?;
             let radius = drift_solver::radius_of(doc, curve)
@@ -343,6 +357,7 @@ relation_kinds![
     PointLineDistance,
     RadialGap,
     Angle,
+    PointAngle,
 ];
 
 /// Plans whose walls their scripts drew as lines, before scripts made real walls (#314).

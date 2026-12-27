@@ -23,6 +23,7 @@ pub fn dimension_anchor(doc: &Document, c: &Constraint) -> Option<DVec2> {
         | Constraint::Diameter { curve, .. }
         | Constraint::RadialGap { a: curve, .. } => center_of(doc, curve)?,
         Constraint::Angle { a, b, .. } => angle_vertex(doc, a, b)?,
+        Constraint::PointAngle { at, .. } => p(at)?,
         _ => return None,
     })
 }

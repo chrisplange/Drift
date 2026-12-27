@@ -218,6 +218,22 @@ pub enum Constraint {
         b: EntityId,
         degrees: f64,
     },
+    /// Driving dimension: the angle about point `at`, counter-clockwise from the way to `a` to
+    /// the way to `b`, in degrees from 0 up to (not including) 360. Unlike lines, points say
+    /// which way: 30 is never 210.
+    PointAngle {
+        at: EntityId,
+        a: EntityId,
+        b: EntityId,
+        degrees: f64,
+    },
+}
+
+/// `degrees` in [0, 360).
+pub fn full_turn(degrees: f64) -> f64 {
+    let d = degrees.rem_euclid(360.0);
+    // (A hair below nothing comes out as the whole turn.)
+    if d < 360.0 { d } else { 0.0 }
 }
 
 impl Constraint {
@@ -245,7 +261,12 @@ impl Constraint {
             Constraint::Corner { point, a, b } => {
                 vec![(point, Point), (a, LineOrCircular), (b, LineOrCircular)]
             }
-            Constraint::Smooth { point, a, b } => vec![(point, Point), (a, Point), (b, Point)],
+            Constraint::Smooth { point, a, b }
+            | Constraint::PointAngle {
+                at: point, a, b, ..
+            } => {
+                vec![(point, Point), (a, Point), (b, Point)]
+            }
             Constraint::Tangent { a, b } => vec![(a, LineOrCircular), (b, Curve)],
             Constraint::Concentric { a, b }
             | Constraint::Coradial { a, b }
@@ -304,13 +325,21 @@ impl Constraint {
             Constraint::RadialGap { .. } => "Gap",
             Constraint::HorizontalDistance { .. } => "Horizontal distance",
             Constraint::VerticalDistance { .. } => "Vertical distance",
-            Constraint::Angle { .. } => "Angle",
+            Constraint::Angle { .. } | Constraint::PointAngle { .. } => "Angle",
         }
     }
 
     /// Dimensions have a value and are drawn with a label; relations are not.
     pub fn is_dimension(&self) -> bool {
         self.value().is_some()
+    }
+
+    /// An angle dimension: its value is in degrees.
+    pub fn is_angle(&self) -> bool {
+        matches!(
+            self,
+            Constraint::Angle { .. } | Constraint::PointAngle { .. }
+        )
     }
 
     /// The driving value of a dimension (mm, or degrees for angles).
@@ -323,7 +352,9 @@ impl Constraint {
             | Constraint::VerticalDistance { value, .. }
             | Constraint::PointLineDistance { value, .. }
             | Constraint::RadialGap { value, .. } => Some(value),
-            Constraint::Angle { degrees, .. } => Some(degrees),
+            Constraint::Angle { degrees, .. } | Constraint::PointAngle { degrees, .. } => {
+                Some(degrees)
+            }
             _ => None,
         }
     }
@@ -331,7 +362,7 @@ impl Constraint {
     /// Unit suffix for [`value`](Self::value).
     pub fn unit(&self) -> &'static str {
         match self {
-            Constraint::Angle { .. } => "°",
+            Constraint::Angle { .. } | Constraint::PointAngle { .. } => "°",
             _ => "mm",
         }
     }
@@ -347,6 +378,7 @@ impl Constraint {
             | Constraint::PointLineDistance { value, .. }
             | Constraint::RadialGap { value, .. } => *value = new,
             Constraint::Angle { degrees, .. } => *degrees = new,
+            Constraint::PointAngle { degrees, .. } => *degrees = full_turn(new),
             _ => {}
         }
         self
@@ -362,7 +394,9 @@ impl Constraint {
             | Constraint::VerticalDistance { value, .. }
             | Constraint::PointLineDistance { value, .. }
             | Constraint::RadialGap { value, .. } => value.is_finite() && value > 0.0,
-            Constraint::Angle { degrees, .. } => degrees.is_finite(),
+            Constraint::Angle { degrees, .. } | Constraint::PointAngle { degrees, .. } => {
+                degrees.is_finite()
+            }
             Constraint::Fix { at, .. } => at.is_finite(),
             Constraint::FixX { x: v, .. } | Constraint::FixY { y: v, .. } => v.is_finite(),
             Constraint::FixRadius { radius, .. } => radius.is_finite() && radius > 0.0,
@@ -470,6 +504,12 @@ impl Constraint {
                 b: f(b),
                 degrees,
             },
+            PointAngle { at, a, b, degrees } => PointAngle {
+                at: f(at),
+                a: f(a),
+                b: f(b),
+                degrees,
+            },
         }
     }
 
@@ -536,7 +576,10 @@ impl Constraint {
                 swap(c);
                 swap(d);
             }
-            Constraint::Smooth { point, a, b } => {
+            Constraint::Smooth { point, a, b }
+            | Constraint::PointAngle {
+                at: point, a, b, ..
+            } => {
                 swap(point);
                 swap(a);
                 swap(b);
@@ -564,6 +607,9 @@ impl Constraint {
             | Constraint::Equal { a, b }
             | Constraint::Angle { a, b, .. } => a == b,
             Constraint::Smooth { point, a, b }
+            | Constraint::PointAngle {
+                at: point, a, b, ..
+            }
             | Constraint::MidpointOf { point, a, b }
             | Constraint::Corner { point, a, b } => point == a || point == b || a == b,
             Constraint::EqualDistance { a, b, c, d } => {
@@ -571,5 +617,31 @@ impl Constraint {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_angles_value_is_kept_in_one_turn() {
+        let [at, a, b] = [1, 2, 3].map(EntityId);
+        let c = Constraint::PointAngle {
+            at,
+            a,
+            b,
+            degrees: 30.0,
+        };
+        let turned = |v: f64| c.with_value(v).value().unwrap();
+        assert_eq!(
+            [210.0, 360.0, -10.0, 725.0].map(turned),
+            [210.0, 0.0, 350.0, 5.0]
+        );
+        assert_eq!(turned(-1e-17), 0.0);
+        assert!(c.is_angle() && c.is_dimension() && c.unit() == "°");
+        assert_eq!(c.entities().collect::<Vec<_>>(), [at, a, b]);
+        let same = c.map_entities(|e| if e == b { a } else { e });
+        assert!(same.is_degenerate() && !c.is_degenerate());
     }
 }

@@ -1,6 +1,7 @@
 //! Drafting annotations in the app: picking, dragging and editing notes and callouts on the
 //! canvas, the note text editor, and the inspector for a picked annotation.
 
+use crate::app::inspector::{Delete, Foot, Skeleton};
 use crate::app::note_look::{angle_field, kind_buttons, list_menu, spacing_field};
 use crate::app::placement_ui::{NamesView, Placement, reads_row};
 use drift_core::{
@@ -1426,7 +1427,7 @@ impl DriftApp {
     }
 
     /// The inspector for a picked annotation. Returns true if one is picked.
-    pub(crate) fn annotation_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn annotation_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let Some(id) = self.drawing.editor.selected_annotation else {
             return false;
         };
@@ -1445,7 +1446,7 @@ impl DriftApp {
             Annotation::Grid { .. } => ToolKind::Grid,
             Annotation::Spot { .. } => ToolKind::Spot,
         };
-        crate::app::panels::title(ui, Some(tool), a.type_name(), "");
+        sk.title(ui, Some(tool), a.type_name(), "");
         // (What it says is shown as it is written, by its own settings too.)
         let r = drift_core::AnnotationRef::Annotation(id);
         let drawn = self.drawing.editor.doc.draft_style_for(r);
@@ -1787,9 +1788,10 @@ impl DriftApp {
         }
         self.visibility_section(ui);
         self.style_section(ui);
-        if app::inspector::delete(ui) {
-            self.drawing.editor.delete_selection();
-        }
+        sk.foot(Foot {
+            delete: Some(Delete::Selection),
+            ..Foot::default()
+        });
         true
     }
 }

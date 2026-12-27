@@ -336,8 +336,24 @@ struct Status {
 ///
 /// Made by [`Drawing::new`], which takes everything but the editor and the file from
 /// `Default`: a new field needs no line there.
+/// What the last Simplify changed, as it was (#918): drawn over the drawing, so whatever
+/// differs can be seen, until the drawing changes again.
+struct SimplifiedFrom {
+    /// How many steps there were to undo once it was simplified: the Simplify is the last
+    /// of them for as long as the drawing is as it left it. (Not the drawing's revision:
+    /// fills that follow an edit a frame later move that, within the same step.)
+    depth: usize,
+    before: Vec<drift_core::Shape>,
+    /// Put out of sight (Show original geometry).
+    hidden: bool,
+}
+
 #[derive(Default)]
 struct Drawing {
+    /// See [`SimplifiedFrom`].
+    simplified_from: Option<SimplifiedFrom>,
+    /// The Simplify review panel, while it is open (see `app::simplify_ui`).
+    simplify_review: Option<app::simplify_ui::Review>,
     /// Which of the open drawings this is: a number no other drawing gets while Drift runs.
     /// What finishes later (a save being written) finds its drawing by it, wherever that
     /// drawing is among the tabs by then.
@@ -1025,6 +1041,11 @@ pub struct DriftApp {
     /// The quick-constrain bar: the relations and dimensions that fit what is picked, on a
     /// bar floating at the foot of the canvas.
     show_quick_bar: bool,
+    /// The relation buttons make a relation once: the picks move into place and nothing is
+    /// stored (#925). Not saved: Drift starts with it off, on Keep.
+    relate_once: bool,
+    /// Where its switch keeps the quick bar, once clicked.
+    bar_held: Option<app::quick_bar::Held>,
     /// What picking an object does in the Layers panel (a preference, drift-releases#19).
     layer_on_pick: layers_ui::LayerOnPick,
     /// The rules a new drawing starts with (how its areas and fills behave, its gap
@@ -1304,6 +1325,8 @@ impl DriftApp {
             show_hidden_annotations: false,
             show_temp_dims: true,
             show_quick_bar: true,
+            relate_once: false,
+            bar_held: None,
             layer_on_pick: Default::default(),
             new_rules: drift_core::DrawingRules::default(),
             new_drawing: Default::default(),

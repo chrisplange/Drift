@@ -371,6 +371,7 @@ impl DriftApp {
         self.distribute_window(ctx);
         self.grid_system_window(ctx);
         self.find_replace_window(ctx);
+        self.simplify_review_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
         self.picker_notice(ctx);

@@ -196,9 +196,10 @@ fn paths_of(st: &Stmt) -> Vec<&Path> {
         Stmt::Grid { at, .. } => out.extend(at.as_ref().and_then(pos)),
         Stmt::Array { of, .. } => out.push(of),
         Stmt::Relation { args, .. } => out.extend(args),
-        Stmt::Dim { a, b, .. } => {
+        Stmt::Dim { a, b, at, .. } => {
             out.push(a);
             out.extend(b);
+            out.extend(at);
         }
         Stmt::Label { of, .. } | Stmt::Hatch { of, .. } | Stmt::Fill { of, .. } => out.push(of),
         Stmt::Use { ids, .. } => out.extend(ids),
@@ -489,6 +490,7 @@ pub(super) fn meant(st: &Stmt) -> String {
             kind,
             a,
             b,
+            at,
             dir,
             value,
             reference,
@@ -496,7 +498,10 @@ pub(super) fn meant(st: &Stmt) -> String {
             let what = match (kind, b) {
                 (DimKind::Radius, _) => format!("the radius of {a}"),
                 (DimKind::Diameter, _) => format!("the diameter of {a}"),
-                (DimKind::Angle, Some(b)) => format!("the angle from {a} to {b}"),
+                (DimKind::Angle, Some(b)) => match at {
+                    Some(at) => format!("the angle from {a} to {b} about {at}"),
+                    None => format!("the angle from {a} to {b}"),
+                },
                 (_, Some(b)) => format!(
                     "the {}distance from {a} to {b}",
                     match dir {
@@ -1497,11 +1502,13 @@ impl<'s> Runner<'s> {
                 kind,
                 a,
                 b,
+                at,
                 dir,
                 value,
                 reference,
             } => {
-                self.dimension(*kind, a, b.as_ref(), *dir, value.as_ref(), *reference)?;
+                let to = [b.as_ref(), at.as_ref()];
+                self.dimension(*kind, a, to, *dir, value.as_ref(), *reference)?;
             }
             Stmt::Label {
                 of,
@@ -2243,7 +2250,8 @@ impl<'s> Runner<'s> {
         &mut self,
         kind: DimKind,
         a: &Path,
-        b: Option<&Path>,
+        // (And the corner, of an angle about a point.)
+        [b, at]: [Option<&Path>; 2],
         dir: Option<Dir>,
         value: Option<&Expr>,
         reference: bool,
@@ -2261,11 +2269,28 @@ impl<'s> Runner<'s> {
                 };
                 json!({ "type": if kind == DimKind::Radius { "radius" } else { "diameter" }, "curve": s(curve) })
             }
+            (DimKind::Angle, Some(b)) if at.is_some() => {
+                let corner = self.point(at.unwrap_or(a))?;
+                let (a, b) = (self.point(a)?, self.point(b)?);
+                json!({ "type": "angle", "at": s(corner), "a": s(a), "b": s(b) })
+            }
             (DimKind::Angle, Some(b)) => {
+                let points = [a, b]
+                    .iter()
+                    .all(|p| matches!(self.resolve(p), Ok(Target::Point(_))));
+                if points {
+                    return Err(format!(
+                        "an angle between points needs its corner: dim angle {a} to {b} at p = 60°"
+                    ));
+                }
                 json!({ "type": "angle", "a": s(self.line(a)?.0), "b": s(self.line(b)?.0) })
             }
             (DimKind::Angle, None) => {
-                return Err("an angle is between two lines: dim angle a b = 30°".into());
+                return Err(
+                    "an angle is between two lines, or about a point: dim angle a b = 30°, or \
+                            dim angle a to b at p = 60°"
+                        .into(),
+                );
             }
             (DimKind::Auto, None) => match self.resolve(a)? {
                 Target::Curve(id, _) => json!({ "type": "radius", "curve": s(id) }),

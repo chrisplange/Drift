@@ -26,6 +26,8 @@ use drag::DragSession;
 #[cfg(test)]
 mod active_tests;
 mod caches;
+mod chains;
+pub(crate) mod clicked;
 #[cfg(test)]
 mod constant_tests;
 mod constraints;
@@ -51,6 +53,7 @@ mod layers;
 mod links;
 #[cfg(test)]
 mod point_angle_tests;
+pub use constraints::ANGLE_RANGE;
 pub use links::broken_why;
 #[cfg(test)]
 mod links_tests;
@@ -79,6 +82,7 @@ mod tests;
 mod typed_size_tests;
 mod variables;
 
+pub use clicked::{OnceKey, OncePicked};
 use drift_core::blocks::exact_rotor;
 pub use drift_core::blocks::is_quarter_turn;
 pub use edit_prefs::EditPrefs;
@@ -264,6 +268,12 @@ pub struct Editor {
     /// The active element: the one picked last, by a click, which a relation added between
     /// picked elements keeps (#333). Editor state, not saved; see [`active`](Self::active).
     active: Option<EntityId>,
+    /// What was clicked of what is picked, in order: what a relation made once goes by
+    /// (#925). Editor state, not saved.
+    clicks: clicked::Clicks,
+    /// The relation buttons make a relation once: what stays then is drawn heavier, not the
+    /// [`active`](Self::active) one (#925). The app's switch, set before the canvas is drawn.
+    pub marks_once: bool,
     /// The segment clicked of each wall picked by a click, last clicked last (see
     /// [`picked_seg`](Self::picked_seg) and [`picked_segs`](Self::picked_segs)).
     pub(crate) seg_pick: Vec<crate::build::SegPick>,
@@ -331,6 +341,18 @@ pub struct Editor {
     /// Tab over a curve: its chain, highlighted to be picked by the next click (the curve
     /// the pointer was on, and the chain).
     pub chain_preview: Option<(EntityId, BTreeSet<EntityId>)>,
+    /// The curve under the pointer and its chain, lit up for a click to pick, with
+    /// [`pick_chains`](EditPrefs::pick_chains) on (see [`lit_chain`](Self::lit_chain)).
+    chain_hover: Option<(EntityId, std::rc::Rc<BTreeSet<EntityId>>)>,
+    /// The curve Tab took alone, out of the chain lit up.
+    pub(crate) chain_single: Option<EntityId>,
+    /// The curve Tab went back up from to its chain, while a click there still takes that
+    /// chain and not what it otherwise would (the line's midpoint).
+    pub(crate) chain_again: Option<EntityId>,
+    /// The primary button is down (kept up to date by the app): what Tab took alone stays so
+    /// on the way to a drag.
+    pub pointer_down: bool,
+    chain_cache: std::cell::RefCell<chains::ChainCache>,
     /// The tool in hand draws curves (kept up to date by the app): with
     /// [`draw_construction`](EditPrefs::draw_construction), what it adds is construction.
     pub drawing_curves: bool,
@@ -716,6 +738,10 @@ impl Editor {
             self.reach = None;
         }
         self.drop_stale_seg();
+        // (With the same big pick as before, they are as they were.)
+        if !kept {
+            self.settle_clicks();
+        }
         // (Once what is gone is picked no more.)
         self.settle_open_array();
     }

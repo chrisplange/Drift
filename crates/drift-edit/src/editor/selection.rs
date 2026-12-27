@@ -426,6 +426,15 @@ impl Editor {
     /// separately isn't chained in where snapping made it share corners. Curves in no figure
     /// (from files saved before figures) chain with each other, as Tab always did.
     pub fn chain_of(&self, start: EntityId) -> BTreeSet<EntityId> {
+        self.walk_chain(start, |p| self.doc.users_of(p).collect())
+    }
+
+    /// [`chain_of`](Self::chain_of), with the curves on a point as `users_of` finds them.
+    pub(super) fn walk_chain(
+        &self,
+        start: EntityId,
+        users_of: impl Fn(EntityId) -> Vec<EntityId>,
+    ) -> BTreeSet<EntityId> {
         let mut chain = BTreeSet::new();
         let Some(layer) = self
             .doc
@@ -451,7 +460,7 @@ impl Editor {
         chain.insert(start);
         while let Some(c) = queue.pop() {
             for p in ends(c) {
-                for u in self.doc.users_of(p) {
+                for u in users_of(p) {
                     if chain.contains(&u)
                         || self.is_locked(u)
                         || !ends(u).contains(&p)
@@ -469,8 +478,12 @@ impl Editor {
 
     /// Tab over a curve: highlight its chain, to be picked by a click (Revit's Tab); Tab
     /// again goes back to the one curve. Returns the chain's size, 0 for the one curve, or
-    /// `None` if the pointer isn't on a curve.
+    /// `None` if the pointer isn't on a curve. (Where a click picks the whole chain, the
+    /// other way round: down to the one curve, then back.)
     pub fn preview_chain(&mut self) -> Option<usize> {
+        if let Some(n) = self.tab_whole_chain() {
+            return Some(n);
+        }
         let h = self
             .hovered
             .filter(|h| self.doc.get(*h).is_some_and(|e| !e.kind.is_point()))?;
@@ -510,6 +523,7 @@ impl Editor {
             return 0;
         }
         self.seg_pick.clear();
+        self.forget_clicks();
         // Within an open group, stay inside it.
         if let Some(g) = self.open_group.and_then(|g| self.doc.group(g)) {
             chain.retain(|id| g.members.contains(id));
@@ -916,8 +930,9 @@ impl Editor {
 
     /// The active element: the one picked last by a click, while it is still picked (#333).
     /// A relation added between picked elements keeps it where it can, and the others
-    /// conform to it. None after a box pick, a chain or an area's outline, or a pick that
-    /// takes a whole group, wall or offset (but a plain click on a wall's poché or
+    /// conform to it. A click that picks a whole chain (#924) makes the curve clicked the
+    /// active one. None after a box pick, a chain picked by Tab or an area's outline, or a
+    /// pick that takes a whole group, wall or offset (but a plain click on a wall's poché or
     /// centreline makes the segment there active).
     pub fn active(&self) -> Option<EntityId> {
         self.active.filter(|id| self.selection.contains(id))
@@ -926,6 +941,12 @@ impl Editor {
     /// Make `id` the active element (see [`active`](Self::active)); None clears it.
     pub fn set_active(&mut self, id: Option<EntityId>) {
         self.active = id;
+        // (Not again where the click that made it so is known, with what it picked.)
+        if let Some(id) = id
+            && !self.clicked_last(id)
+        {
+            self.note_click(clicked::On::Part(id), [id]);
+        }
     }
 
     /// Select everything the filter lets through: every curve and standalone point, and (with
@@ -937,6 +958,7 @@ impl Editor {
         let filter = self.prefs.pick_filter;
         // (Walls picked this way stay whole: no segment was clicked.)
         self.seg_pick.clear();
+        self.forget_clicks();
         let shown = |doc: &drift_core::Document, layer: drift_core::LayerId| {
             doc.layer(layer).is_some_and(|l| l.visible && !l.locked)
         };

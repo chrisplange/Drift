@@ -273,6 +273,8 @@ pub(super) enum Stmt {
         kind: DimKind,
         a: Path,
         b: Option<Path>,
+        /// An angle's corner, where it is about a point.
+        at: Option<Path>,
         dir: Option<Dir>,
         value: Option<Expr>,
         reference: bool,
@@ -1484,9 +1486,14 @@ fn statement(line: &Line) -> R<Statement> {
             let a = p.path("what to dimension")?;
             let b = if kind == DimKind::Angle {
                 p.eat("to");
-                Some(p.path("a second line")?)
+                Some(p.path("a second line or point")?)
             } else if p.eat("to") {
                 Some(p.path("what to measure to")?)
+            } else {
+                None
+            };
+            let at = if kind == DimKind::Angle && p.eat("at") {
+                Some(p.path("the point the angle is about")?)
             } else {
                 None
             };
@@ -1507,7 +1514,7 @@ fn statement(line: &Line) -> R<Statement> {
             };
             dir = dir.or_else(|| direction(&mut p));
             let reference = p.eat("ref");
-            p.done("write it as: dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim angle a b = 30° | dim bed.south ref")?;
+            p.done("write it as: dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim angle a b = 30° | dim angle a to b at p = 60° | dim bed.south ref")?;
             if value.is_none() && !reference {
                 return Err(p
                     .err("a dimension needs `= <value>`, or `ref` to show it only")
@@ -1517,6 +1524,7 @@ fn statement(line: &Line) -> R<Statement> {
                 kind,
                 a,
                 b,
+                at,
                 dir,
                 value,
                 reference,

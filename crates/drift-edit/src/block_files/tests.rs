@@ -1,7 +1,7 @@
 //! Blocks to files and back (#775).
 
 use super::*;
-use drift_core::{Constraint, Hatch, InstanceId, Kind, Layer, Rgb, SketchText};
+use drift_core::{Constraint, DVec3, Hatch, InstanceId, Kind, Layer, Rgb, SketchText};
 
 use crate::parametric::Limit;
 
@@ -406,4 +406,251 @@ fn a_yes_no_value_goes_to_a_file_and_back() {
     let plain = ed.doc.block(id).unwrap().type_named("Plain").unwrap();
     ed.set_copy_type(Some(plain)).unwrap();
     assert_eq!(circles(&ed, placed), 0);
+}
+
+/// A 3D model comes in as three blocks to choose from: its plan, its front and its side,
+/// each drawn from it at its size, the plan about its middle and the others standing on
+/// their base points.
+#[test]
+fn a_3d_model_comes_in_as_its_plan_front_and_side() {
+    use drift_io::model::test_models::{boxed, shaft, together};
+    // A table 800 wide, 500 deep and 700 high (Z up, as an STL has it), with a round post
+    // on it.
+    let mesh = together(&[
+        boxed(DVec3::new(0.0, 0.0, 0.0), DVec3::new(800.0, 500.0, 700.0)),
+        shaft(&[(700.0, 100.0)], 900.0, 48).mapped(|v| v + DVec3::new(400.0, 250.0, 0.0)),
+    ]);
+    let file = BlockFile::of_model("Table.stl", &mesh, units(true)).unwrap();
+    let names: Vec<&str> = file.blocks.iter().map(|b| b.block.name.as_str()).collect();
+    assert_eq!(names, ["Table (plan)", "Table (front)", "Table (side)"]);
+    assert!(!file.whole && file.left_out.is_empty());
+    assert_eq!(file.notes, ["800 × 500 × 900 mm (wide × deep × high)"]);
+    let bounds = |i: usize| file.blocks[i].block.bounds();
+    let close = |b: drift_core::Bounds, min: [f64; 2], max: [f64; 2]| {
+        b.min.distance(DVec2::from(min)) < 1e-6 && b.max.distance(DVec2::from(max)) < 1e-6
+    };
+    assert!(
+        close(bounds(0), [-400.0, -250.0], [400.0, 250.0]),
+        "{:?}",
+        bounds(0)
+    );
+    assert!(
+        close(bounds(1), [-400.0, 0.0], [400.0, 900.0]),
+        "{:?}",
+        bounds(1)
+    );
+    assert!(
+        close(bounds(2), [-250.0, 0.0], [250.0, 900.0]),
+        "{:?}",
+        bounds(2)
+    );
+    // The plan shows the post as one circle, not as the 48 facets it was modelled with.
+    let plan = &file.blocks[0].block;
+    let circles = plan
+        .items
+        .iter()
+        .filter(
+            |i| matches!(i.shape, Shape::Circle { radius, .. } if (radius - 100.0).abs() < 1e-6),
+        )
+        .count();
+    assert_eq!((circles, plan.items.len()), (1, 5), "{:?}", plan.items);
+    // It goes into a drawing like any file's block.
+    let mut ed = Editor::default();
+    let (id, _) = ed.insert_file_block(&file.blocks[1]).unwrap();
+    assert_eq!(ed.doc.block(id).unwrap().name, "Table (front)");
+}
+
+/// A model's file says no unit: one that would be smaller than anything drawn is taken to be
+/// in metres (inches first in an imperial drawing), and the notes say so.
+#[test]
+fn a_tiny_3d_model_is_read_in_a_likelier_unit() {
+    use drift_io::model::test_models::boxed;
+    assert_eq!(model_unit(900.0, false), (1.0, None));
+    assert_eq!(model_unit(0.9, false), (1000.0, Some("metres")));
+    assert_eq!(model_unit(0.9, true), (25.4, Some("inches")));
+    // (Too small for inches to make sense of in an imperial drawing: 0.05 in is 1.27 mm.)
+    assert_eq!(model_unit(0.05, true), (1000.0, Some("metres")));
+    assert_eq!(model_unit(0.0, false), (1.0, None));
+    let mesh = boxed(DVec3::ZERO, DVec3::new(0.8, 0.5, 0.7));
+    let file = BlockFile::of_model("table.stl", &mesh, units(true)).unwrap();
+    assert_eq!(
+        file.notes,
+        ["800 × 500 × 700 mm (wide × deep × high)", "read as metres"]
+    );
+    let b = file.blocks[0].block.bounds();
+    assert!((b.max - b.min).distance(DVec2::new(800.0, 500.0)) < 1e-6);
+}
+
+/// An OBJ file read by name: Y is up in it, so its plan is its X and Z.
+#[test]
+fn an_obj_file_is_read_as_blocks_with_y_up() {
+    let obj = "\
+v 0 0 0\nv 400 0 0\nv 400 900 0\nv 0 900 0\n\
+v 0 0 300\nv 400 0 300\nv 400 900 300\nv 0 900 300\n\
+f 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 4 8 7 3\nf 1 5 8 4\nf 2 3 7 6\n";
+    let file = BlockFile::read("Shelf.obj", obj.as_bytes(), units(true)).unwrap();
+    assert_eq!(file.blocks.len(), 3);
+    let size = |i: usize| {
+        let b = file.blocks[i].block.bounds();
+        b.max - b.min
+    };
+    assert!(
+        size(0).distance(DVec2::new(400.0, 300.0)) < 1e-6,
+        "{:?}",
+        size(0)
+    );
+    assert!(
+        size(1).distance(DVec2::new(400.0, 900.0)) < 1e-6,
+        "{:?}",
+        size(1)
+    );
+    assert!(
+        size(2).distance(DVec2::new(300.0, 900.0)) < 1e-6,
+        "{:?}",
+        size(2)
+    );
+    // Anything else still isn't a block's file.
+    assert!(BlockFile::read("Shelf.step", b"", units(true)).is_err());
+}
+
+/// A DXF drawing that holds 3D faces has their plan, front and side after its own blocks,
+/// at the size its unit gives; a flat drawing has only its own, and solids that can't be
+/// read are said.
+#[test]
+fn a_dxf_of_3d_faces_has_its_plan_front_and_side_too() {
+    use std::fmt::Write as _;
+    // A cabinet 60 × 40 × 90 cm as six 3DFACEs, in a drawing in centimetres.
+    let corner = |i: usize| {
+        let pick = |bit: usize, v: f64| if i & bit == 0 { 0.0 } else { v };
+        [pick(1, 60.0), pick(2, 40.0), pick(4, 90.0)]
+    };
+    let mut faces = String::new();
+    for quad in [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ] {
+        faces.push_str("0\n3DFACE\n8\n0\n");
+        for (k, i) in quad.into_iter().enumerate() {
+            let [x, y, z] = corner(i);
+            let _ = write!(faces, "{}\n{x}\n{}\n{y}\n{}\n{z}\n", 10 + k, 20 + k, 30 + k);
+        }
+    }
+    let dxf = |entities: &str| {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n5\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let file = BlockFile::read("Cabinet.dxf", dxf(&faces).as_bytes(), units(true)).unwrap();
+    let names: Vec<&str> = file.blocks.iter().map(|b| b.block.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Cabinet",
+            "Cabinet (plan)",
+            "Cabinet (front)",
+            "Cabinet (side)"
+        ]
+    );
+    assert!(file.whole, "the first is still the whole drawing");
+    let size = |i: usize| {
+        let b = file.blocks[i].block.bounds();
+        b.max - b.min
+    };
+    assert!(
+        size(1).distance(DVec2::new(600.0, 400.0)) < 1e-6,
+        "{:?}",
+        size(1)
+    );
+    assert!(
+        size(2).distance(DVec2::new(600.0, 900.0)) < 1e-6,
+        "{:?}",
+        size(2)
+    );
+    assert!(
+        size(3).distance(DVec2::new(400.0, 900.0)) < 1e-6,
+        "{:?}",
+        size(3)
+    );
+    assert_eq!(file.notes, ["600 × 400 × 900 mm (wide × deep × high)"]);
+    // A flat drawing: its own block and nothing more; a solid in it is said.
+    let line = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n5\n21\n5\n";
+    let flat = BlockFile::read("Flat.dxf", dxf(line).as_bytes(), units(true)).unwrap();
+    assert_eq!((flat.blocks.len(), flat.notes.len()), (1, 0));
+    let solid = format!("{line}0\n3DSOLID\n8\n0\n1\nacis\n");
+    let said = BlockFile::read("Solid.dxf", dxf(&solid).as_bytes(), units(true)).unwrap();
+    assert_eq!(said.blocks.len(), 1);
+    let cant = "1 3D solid (3DSOLID) can't be read: export it as a mesh";
+    assert_eq!(said.notes, [cant]);
+    // Nothing but a solid: no block, and the reason says what the trouble is.
+    let only = BlockFile::read(
+        "Only.dxf",
+        dxf("0\n3DSOLID\n8\n0\n1\nacis\n").as_bytes(),
+        units(true),
+    );
+    assert!(only.unwrap_err().ends_with(&format!("({cant})")));
+    // Faces all in one plane are flat areas, not a model: the drawing's own block only.
+    let flat_face = "0\n3DFACE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n50\n21\n0\n31\n0\n\
+                     12\n50\n22\n30\n32\n0\n13\n0\n23\n30\n33\n0\n";
+    let areas = BlockFile::read("Areas.dxf", dxf(flat_face).as_bytes(), units(true)).unwrap();
+    assert_eq!((areas.blocks.len(), areas.notes.len()), (1, 0));
+    // A face far off the rest: the model can't be drawn at that size, and the drawing's
+    // own block still comes in, with the reason.
+    let far = faces.replacen("10\n0\n", "10\n1e13\n", 1);
+    let kept = BlockFile::read(
+        "Far.dxf",
+        dxf(&format!("{line}{far}")).as_bytes(),
+        units(true),
+    );
+    let kept = kept.unwrap();
+    assert_eq!(kept.blocks.len(), 1);
+    assert!(
+        kept.notes[0].starts_with("its 3D model can't be drawn: "),
+        "{:?}",
+        kept.notes
+    );
+}
+
+/// A drawing that says no unit is in the drawing's own: its model's views are at the size its
+/// curves are.
+#[test]
+fn a_dxf_with_no_unit_has_its_model_at_its_curves_size() {
+    let mut faces = String::new();
+    let corner = |i: usize| {
+        let pick = |bit: usize, v: f64| if i & bit == 0 { 0.0 } else { v };
+        [pick(1, 36.0), pick(2, 24.0), pick(4, 30.0)]
+    };
+    for quad in [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ] {
+        faces.push_str("0\n3DFACE\n8\n0\n");
+        for (k, i) in quad.into_iter().enumerate() {
+            let [x, y, z] = corner(i);
+            faces.push_str(&format!(
+                "{}\n{x}\n{}\n{y}\n{}\n{z}\n",
+                10 + k,
+                20 + k,
+                30 + k
+            ));
+        }
+    }
+    let text = format!("0\nSECTION\n2\nENTITIES\n{faces}0\nENDSEC\n0\nEOF\n");
+    // In an imperial drawing: inches, for the flat block and for the views alike.
+    let file = BlockFile::read("Cabinet.dxf", text.as_bytes(), units(false)).unwrap();
+    let width = |i: usize| {
+        let b = file.blocks[i].block.bounds();
+        b.max.x - b.min.x
+    };
+    assert_eq!(file.blocks.len(), 4);
+    assert!((width(0) - 36.0 * 25.4).abs() < 1e-6, "{}", width(0));
+    assert!((width(1) - 36.0 * 25.4).abs() < 1e-6, "{}", width(1));
 }

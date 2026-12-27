@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use drift_core::{Bounds, Constraint, DVec2, Document, EntityId};
+use drift_core::{Bounds, Constraint, DVec2, Document, EntityId, Group};
 use drift_geom::SnapOptions;
 
 use crate::editor::Editor;
@@ -2932,6 +2932,192 @@ fn perf_offset_long_chain() {
                 assert!(drift_geom::offsets::pieces(&doc, &chain, is_closed, 2.0).is_ok());
             }),
         );
+    }
+}
+
+/// Click picks on Whole chain (#924) over a chain of 10,000 lines (an open zigzag, a closed
+/// 10,000-gon) and over the short ones of a 70,000-curve plan, with the same on Single curve to
+/// compare: the hover that finds a chain, the next along it, the frame's items with it lit,
+/// the click, and a drag's start and frames.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_chain_hover() {
+    use crate::tools::{Input, Modifiers, SelectTool, Tool};
+    let long = |closed: bool| {
+        let mut doc = Document::new();
+        let n = 10_000;
+        let at = |i: usize| {
+            if closed {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                v(a.cos(), a.sin()) * 5_000.0
+            } else {
+                v(i as f64 * 10.0, if i.is_multiple_of(2) { 0.0 } else { 6.0 })
+            }
+        };
+        let ps: Vec<EntityId> = (0..n).map(|i| doc.add_point(at(i))).collect();
+        for i in 0..if closed { n } else { n - 1 } {
+            doc.add_line(ps[i], ps[(i + 1) % n]).unwrap();
+        }
+        // A third and two thirds of the way along lines apart, clear of their middles.
+        let on = |i: usize, t: f64| at(i).lerp(at(i + 1), t);
+        (doc, [on(100, 0.25), on(5_000, 0.75)])
+    };
+    let mut plan = Document::new();
+    drift_io::dxf::add_to_document(&mut plan, &crate::test_sketches::big_drawing(7_000));
+    let plan = (plan, [v(600.0, 0.0), v(1_800.0, 2_000.0)]);
+    let once = |label: &str, f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        report(label, (ms, ms, ms));
+    };
+    for (name, (doc, at)) in [
+        ("zigzag of 10,000", long(false)),
+        ("10,000-gon", long(true)),
+        ("plan of 70,000 curves", plan),
+    ] {
+        for chains in [false, true] {
+            println!(
+                "\n{name}, {}:",
+                if chains {
+                    "whole chain"
+                } else {
+                    "single curve"
+                }
+            );
+            let mut ed = Editor::new(doc.clone());
+            ed.prefs.pick_chains = chains;
+            let mut sel = SelectTool::default();
+            let mut items = crate::frame_items::ItemsCache::default();
+            items.prepare(&ed, true, false, None);
+            items.restore();
+            let p = |at: DVec2| crate::editor::Pointer::new(at, 0.5);
+            once("  first hover", &mut || {
+                sel.handle(Input::Hover(p(at[0])), &mut ed)
+            });
+            let lit = ed.lit_chain().map_or(0, BTreeSet::len);
+            assert_eq!(lit > 0, chains);
+            report(
+                "  next hover, on another curve of it",
+                time(200, |i| sel.handle(Input::Hover(p(at[i % 2])), &mut ed)),
+            );
+            report(
+                &format!("  a frame's items, {lit} lit with the hover"),
+                time(50, |_| {
+                    std::hint::black_box(items.prepare(&ed, true, false, None));
+                    items.restore();
+                }),
+            );
+            let none = Modifiers::default();
+            once("  click", &mut || {
+                sel.handle(Input::Click(p(at[0]), none), &mut ed);
+                ed.sync();
+            });
+            ed.selection.clear();
+            ed.pick_cycle.reset();
+            sel.handle(Input::Hover(p(at[0])), &mut ed);
+            once("  drag start", &mut || {
+                sel.handle(Input::DragStart(p(at[0]), none), &mut ed);
+                ed.sync();
+            });
+            let by = |i: usize| at[0] + v(0.1, 0.1) * (i as f64 + 1.0);
+            once("  first drag frame", &mut || {
+                sel.handle(Input::Drag(p(by(0))), &mut ed);
+                ed.sync();
+            });
+            report(
+                "  drag frames after it",
+                time(10, |i| {
+                    sel.handle(Input::Drag(p(by(i + 1))), &mut ed);
+                    ed.sync();
+                }),
+            );
+            once("  let go", &mut || {
+                sel.handle(Input::DragEnd(p(by(10)), none), &mut ed);
+                ed.sync();
+            });
+        }
+    }
+}
+
+/// What is offered to make once (#925), found for each new pick and each change to the
+/// drawing's make-up, with hundreds of things picked: among many groups, and among many
+/// Coincident relations. With the relations offered to keep, to compare.
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_once_offered() {
+    // 300 lines, and 35,000 more in 200 groups or none.
+    let lines = |grouped: bool| {
+        let mut doc = Document::new();
+        let mut add = |i: usize, y: f64| {
+            let at = v((i % 500) as f64 * 10.0, y + (i / 500) as f64 * 10.0);
+            let (a, b) = (doc.add_point(at), doc.add_point(at + v(6.0, 3.0)));
+            doc.add_line(a, b).unwrap()
+        };
+        let loose: BTreeSet<EntityId> = (0..300).map(|i| add(i, -50.0)).collect();
+        let others: Vec<EntityId> = (0..35_000).map(|i| add(i, 0.0)).collect();
+        if grouped {
+            for members in others.chunks(175) {
+                let members = members.iter().copied().collect();
+                let name = String::new();
+                doc.add_group(Group { name, members }).unwrap();
+            }
+            assert_eq!(doc.groups().count(), 200);
+        }
+        (doc, loose)
+    };
+    // 300 Ls, and pairs of lines apart from them held end to end.
+    let ells = |held: usize| {
+        let mut doc = Document::new();
+        let mut picked = BTreeSet::new();
+        for i in 0..300 {
+            let at = v(i as f64 * 20.0, -50.0);
+            let [a, b, c] = [at, at + v(8.0, 0.0), at + v(9.0, 7.0)].map(|p| doc.add_point(p));
+            picked.extend([doc.add_line(a, b).unwrap(), doc.add_line(b, c).unwrap()]);
+        }
+        for i in 0..held {
+            let at = v((i % 200) as f64 * 30.0, (i / 200) as f64 * 30.0);
+            let [a, b, c, d] = [at, at + v(8.0, 0.0), at + v(8.0, 0.0), at + v(9.0, 7.0)]
+                .map(|p| doc.add_point(p));
+            doc.add_line(a, b).unwrap();
+            doc.add_line(c, d).unwrap();
+            doc.add_constraint(Constraint::Coincident { a: b, b: c })
+                .unwrap();
+        }
+        (doc, picked)
+    };
+    let all = |(doc, _): (Document, BTreeSet<EntityId>)| {
+        let curves = doc.iter().filter(|(_, e)| !e.kind.is_point());
+        let picked = curves.map(|(id, _)| id).collect();
+        (doc, picked)
+    };
+    for (name, (doc, picked)) in [
+        ("300 lines, 35,000 others in no group", lines(false)),
+        ("300 lines, 35,000 others in 200 groups", lines(true)),
+        ("the same, all picked", all(lines(true))),
+        ("300 Ls", ells(0)),
+        ("300 Ls, 10,000 Coincident elsewhere", ells(10_000)),
+    ] {
+        println!("\n{name}:");
+        let mut ed = Editor::new(doc);
+        let (mut keep, mut once) = (Vec::new(), Vec::new());
+        for i in 0..5 {
+            // (Made up differently, so nothing found before holds.)
+            ed.doc.add_point(v(i as f64, -900.0));
+            ed.sync();
+            ed.selection = picked.clone();
+            let t = Instant::now();
+            std::hint::black_box(ed.relation_options());
+            keep.push(t.elapsed().as_secs_f64() * 1e3);
+            let t = Instant::now();
+            std::hint::black_box(ed.once_offered());
+            once.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        for (label, mut ms) in [("  offered to keep", keep), ("  offered once", once)] {
+            ms.sort_by(f64::total_cmp);
+            let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+            report(label, (mean, ms[ms.len() - 1], ms[ms.len() / 2]));
+        }
     }
 }
 

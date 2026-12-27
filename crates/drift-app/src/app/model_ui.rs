@@ -62,9 +62,11 @@ pub(crate) struct PendingModel {
     levels: Option<((Turn, f64), BTreeMap<Side, Levels>)>,
     /// The section whose number has the keyboard.
     typing: Option<Side>,
-    /// Whether the views are drawn again at each move of a dragged cut, not only once it is let
-    /// go of: not for a model whose views take too long.
-    pub(crate) live: bool,
+    /// How long it took to draw the views last, and the page of them, in seconds: a model
+    /// whose take too long isn't drawn again at each move of a dragged cut.
+    took: (f64, f64),
+    /// What tells the time, in seconds.
+    clock: Clock,
     /// The model in 3D.
     solid: Model3d,
     /// What the pointer was over in the sheet, for the model to light up too.
@@ -79,6 +81,8 @@ pub(crate) struct PendingModel {
     tall: f32,
 }
 
+/// What tells the time, in seconds from whenever.
+type Clock = Box<dyn Fn() -> f64>;
 /// What there is along a section's way to catch its cut.
 type Levels = std::rc::Rc<Vec<Level>>;
 /// Where each section cuts, as [`Options::cuts`] has it.
@@ -103,14 +107,6 @@ pub(crate) struct SheetCut {
     pub marked: bool,
 }
 
-impl SheetCut {
-    fn distance(&self, p: egui::Pos2) -> f32 {
-        let along = self.b - self.a;
-        let t = ((p - self.a).dot(along) / along.length_sq().max(1e-6)).clamp(0.0, 1.0);
-        p.distance(self.a + along * t)
-    }
-}
-
 /// A cut's line being dragged on the sheet: as it was when that began, and where the pointer was.
 #[derive(Clone, Copy)]
 struct Grab {
@@ -120,11 +116,15 @@ struct Grab {
 
 /// How near the pointer has to be to a cut's line on the sheet to have it, in points.
 const LINE_REACH: f32 = 6.0;
+/// And a finger.
+const LINE_REACH_TOUCH: f32 = 14.0;
 /// How far a cut's line stands out past its view at each end, in points.
 const LINE_OVER: f32 = 9.0;
-/// A model of more triangles than this isn't cut afresh at each move of a drag, only when the
-/// cut is let go of: its views take too long to draw.
-const LIVE_TRIANGLES: usize = 60_000;
+/// A model whose views and page took longer than this to draw last, in seconds, isn't cut
+/// afresh at each move of a drag, only when the cut is let go of: at under eight frames a
+/// second the drag would lag the pointer. (Measured, not guessed from the model's size: what
+/// takes long is hidden lines and many views as much as many triangles.)
+const LIVE_SECONDS: f64 = 0.12;
 
 /// What the preview shows: the views as they will be on the sheet, or (with no sheet) as they
 /// lie in the drawing, with their names and where those go.
@@ -164,7 +164,12 @@ impl PendingModel {
     pub fn views(&mut self) -> &Result<ViewSet, String> {
         let views = match self.drawn.take() {
             Some((options, views)) if options == self.options => views,
-            _ => reading(|| model::views(&self.mesh, &self.options)),
+            _ => {
+                let from = (self.clock)();
+                let views = reading(|| model::views(&self.mesh, &self.options));
+                self.took.0 = (self.clock)() - from;
+                views
+            }
         };
         &self.drawn.insert((self.options.clone(), views)).1
     }
@@ -262,6 +267,12 @@ impl PendingModel {
         self.levels(side).to_vec()
     }
 
+    /// Places along the rim of the current cut's pane, in the 3D picture, clear of the model.
+    #[cfg(test)]
+    pub(crate) fn rim_shown(&self) -> Vec<egui::Pos2> {
+        self.solid.rim_shown(1.0)
+    }
+
     /// Where a point of the model, as its file has it, is in the 3D picture.
     #[cfg(test)]
     pub(crate) fn pictured(&self, p: drift_core::DVec3) -> Option<egui::Pos2> {
@@ -275,12 +286,24 @@ impl PendingModel {
         on_level(&self.levels(side), through).map(|level| level.kind)
     }
 
+    /// Whether the views are drawn again at each move of a dragged cut, not only once it is let
+    /// go of: while drawing them is quick enough to keep up.
+    pub(crate) fn is_live(&self) -> bool {
+        self.took.0 + self.took.1 <= LIVE_SECONDS
+    }
+
+    /// Tell the time by `clock` from now on.
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: impl Fn() -> f64 + 'static) {
+        self.clock = Box::new(clock);
+    }
+
     /// A cut dragged to `through`: shown there at once, and the section drawn again unless that
     /// would hold the drag up.
     fn hold_cut(&mut self, side: Side, through: f64) {
         self.held = Some((side, through));
         self.cut_on = Some(side);
-        if self.live {
+        if self.is_live() {
             self.options.cuts.insert(side, through);
         }
     }
@@ -679,7 +702,15 @@ impl DriftApp {
                 let blender = from_blender(name, bytes);
                 let (lo, hi) = mesh.bounds();
                 options.unit_mm = starting_unit((hi - lo).max_element(), blender, self.model_unit);
-                let live = mesh.triangles.len() <= LIVE_TRIANGLES;
+                // (In tests time stands still but where one sets a clock going: how long a
+                // drawing takes there is no matter of theirs.)
+                #[cfg(not(test))]
+                let clock: Clock = {
+                    let started = web_time::Instant::now();
+                    Box::new(move || started.elapsed().as_secs_f64())
+                };
+                #[cfg(test)]
+                let clock: Clock = Box::new(|| 0.0);
                 self.pending_model = Some(PendingModel {
                     name: name.to_owned(),
                     mesh,
@@ -700,7 +731,8 @@ impl DriftApp {
                     features: None,
                     levels: None,
                     typing: None,
-                    live,
+                    took: (0.0, 0.0),
+                    clock,
                     solid: Model3d::new(solid),
                     over: None,
                     #[cfg(test)]
@@ -730,9 +762,12 @@ impl DriftApp {
             .as_ref()
             .ok()
             .filter(|set| !set.views.is_empty() && set.curve_count() <= TOO_MANY_TO_PREVIEW);
-        let page = set.cloned().and_then(|set| {
+        let set = set.cloned();
+        let from = (pending.clock)();
+        let page = set.and_then(|set| {
             reading(|| Ok(self.draw_model_page(pending, &set, stem, painter))).ok()
         });
+        pending.took.1 = (pending.clock)() - from;
         // (The page was set in the scratch drawing's font.)
         drift_draft::font::set_drawing_font(self.drawing.editor.drawing_font());
         pending.page = Some((pending.options.clone(), pending.sheet, page));
@@ -1507,7 +1542,7 @@ fn paint_cut(painter: &egui::Painter, line: &SheetCut, strong: bool, color: Colo
     let color = if strong {
         color
     } else {
-        color.gamma_multiply(0.7)
+        color.gamma_multiply(0.45)
     };
     let size = line.size;
     let stroke = egui::Stroke::new(if strong { 1.6 } else { 1.0 }, color);
@@ -1550,9 +1585,10 @@ fn preview(
     units: drift_core::Units,
 ) -> (bool, Option<Target>, Option<Side>) {
     let size = egui::vec2(ui.available_width(), height);
-    // (The keyboard has the buttons and the numbers for it: a stop here would do nothing.)
-    let sense = egui::Sense::CLICK | egui::Sense::DRAG;
-    let (rect, response) = ui.allocate_exact_size(size, sense);
+    // (The keyboard has the buttons and the numbers for it: a stop here would do nothing. And
+    // only clicked: a finger dragged over it scrolls the dialog, but on a cut's line, which
+    // is something of its own on top of it.)
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::CLICK);
     let dark = ui.visuals().dark_mode;
     let ink = ui.visuals().text_color();
     let faint = ui.visuals().weak_text_color();
@@ -1613,23 +1649,43 @@ fn preview(
             lines
         };
         let mut lines = cuts(pending);
-        let nearest = |lines: &[SheetCut], p: egui::Pos2, current: Option<Side>| {
-            // (Where two cross, the one the dialog is about already.)
-            let by = |c: &SheetCut| c.distance(p) - f32::from(current == Some(c.cut.side));
-            let near = lines.iter().filter(|c| c.distance(p) <= LINE_REACH);
-            near.min_by(|a, b| by(a).total_cmp(&by(b))).copied()
-        };
-        if response.drag_started() {
-            let origin = ui.input(|i| i.pointer.press_origin());
-            pending.grab = origin.and_then(|origin| {
-                let line = nearest(&lines, origin, pending.current_cut())?;
-                Some(Grab { line, origin })
-            });
+        // Each line is something to drag, as far round it as it can be reached from: the
+        // current cut's last, so that where two cross it is the one had.
+        let touch = ui.input(|i| i.has_touch_screen());
+        let reach = if touch { LINE_REACH_TOUCH } else { LINE_REACH };
+        let current = pending.current_cut();
+        let mut order: Vec<usize> = (0..lines.len()).collect();
+        order.sort_by_key(|i| current == Some(lines[*i].cut.side));
+        let mut pointed = None;
+        let mut held = None;
+        for i in order {
+            let line = lines[i];
+            let key = (line.cut.side.label(), line.view.label());
+            let around = egui::Rect::from_two_pos(line.a, line.b).expand(reach);
+            let on = ui.interact(
+                around.intersect(rect),
+                response.id.with(key),
+                egui::Sense::drag(),
+            );
+            if on.drag_started() {
+                let origin = ui.input(|i| i.pointer.press_origin());
+                pending.grab = origin
+                    .or(on.interact_pointer_pos())
+                    .map(|origin| Grab { line, origin });
+            }
+            let grabbed = pending
+                .grab
+                .is_some_and(|g| (g.line.cut.side, g.line.view) == (line.cut.side, line.view));
+            if grabbed && on.dragged() {
+                held = on.interact_pointer_pos();
+            }
+            if on.hovered() || on.contains_pointer() && pointed_at(&on).is_some() {
+                pointed = Some((i, pointed_at(&on)));
+            }
         }
         if let Some(Grab { line, origin }) = pending.grab {
             let on = pending.options.sides.contains(&line.cut.side);
-            let moved = response.interact_pointer_pos().filter(|_| on);
-            if let Some(p) = moved.filter(|_| response.dragged()) {
+            if let Some(p) = held.filter(|_| on) {
                 let way = |v: egui::Vec2| DVec2::new(f64::from(v.x), f64::from(v.y));
                 let per_point = 1.0 / f64::from(line.toward.length());
                 let step = cut_step(per_point, units);
@@ -1657,8 +1713,9 @@ fn preview(
                     |c: &&SheetCut| (c.cut.side, c.view) == (grab.line.cut.side, grab.line.view);
                 lines.iter().find(held).copied()
             }
-            None => pointed_at(&response).and_then(|p| nearest(&lines, p, pending.current_cut())),
+            None => pointed.and_then(|(i, _)| lines.get(i).copied()),
         };
+        let pointer = held.or(pointed.and_then(|(_, p)| p));
         cut_over = hot.map(|c| c.cut.side);
         let current = cut_over.or(pending.current_cut());
         for line in &lines {
@@ -1701,8 +1758,13 @@ fn preview(
             if let Some(level) = on_level(&pending.levels(line.cut.side), line.through) {
                 said.push_str(caught_said(level.kind));
             }
-            let at = pointed_at(&response).unwrap_or(line.b);
-            tag(&painter, rect, at, (&said, &short), ui.visuals());
+            tag(
+                &painter,
+                rect,
+                pointer.unwrap_or(line.b),
+                (&said, &short),
+                ui.visuals(),
+            );
         }
         #[cfg(test)]
         {

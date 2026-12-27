@@ -366,3 +366,45 @@ fn a_files_rounding_does_not_split_a_holes_middle() {
         assert!(side.contains(&(through, Center)), "{through}");
     }
 }
+
+/// A turned part of many steps, each a different radius: `steps` of them, `n` points round.
+/// Over 100,000 triangles at 40 by 1536, all of it curved.
+pub(super) fn heavy(steps: u32, n: u32) -> Mesh {
+    let profile: Vec<(f64, f64)> = (0..steps)
+        .map(|k| (f64::from(k) * 5.0, 30.0 + 12.0 * (f64::from(k) * 0.9).sin()))
+        .collect();
+    shaft(&profile, f64::from(steps) * 5.0, n)
+}
+
+/// How long a heavy model takes to draw again when its section's cut moves: what decides
+/// whether a dragged cut is followed at each move or only when let go of. Printed, not held to
+/// (`cargo test -p drift-io --release -- --ignored heavy_model --nocapture`).
+#[test]
+#[ignore = "a perf baseline: prints times"]
+fn heavy_model_redraw_times() {
+    for (steps, n) in [(8, 96), (20, 512), (40, 1536), (60, 2048)] {
+        let mesh = heavy(steps, n);
+        let mut o = Options::new("m.stl");
+        o.sides.insert(Side::SectionPlan);
+        let from = std::time::Instant::now();
+        let set = views(&mesh, &o).unwrap();
+        let first = from.elapsed();
+        o.cuts.insert(Side::SectionPlan, 0.37);
+        let from = std::time::Instant::now();
+        let again = views(&mesh, &o).unwrap();
+        let moved = from.elapsed();
+        let from = std::time::Instant::now();
+        let faces = Faces::new(&mesh);
+        let features = Features::new(&mesh, &faces);
+        let cut = Cut::new(Side::SectionPlan, set.size).unwrap();
+        let levels = features.levels(&set.framing(), &cut);
+        let found = from.elapsed();
+        eprintln!(
+            "{:>7} triangles: 5 views {first:.2?}, again with the cut moved {moved:.2?} \
+             ({} curves), faces and features {found:.2?} ({} levels)",
+            mesh.triangles.len(),
+            again.curve_count(),
+            levels.len(),
+        );
+    }
+}

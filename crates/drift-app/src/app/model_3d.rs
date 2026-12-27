@@ -22,7 +22,13 @@ const HOME: (f64, f64) = (0.55, 0.42);
 /// The nearest it can be looked at.
 const CLOSEST: f64 = 12.0;
 /// How near the pointer has to be to a cut's handle to have it, in points.
-const HANDLE_REACH: f32 = 13.0;
+const HANDLE_REACH: f32 = 16.0;
+/// And for a finger.
+const HANDLE_REACH_TOUCH: f32 = 26.0;
+/// How near the rim of the current cut's pane, where that is clear of the model, the pointer has
+/// hold of the cut too.
+const RIM_REACH: f32 = 5.0;
+const RIM_REACH_TOUCH: f32 = 12.0;
 /// A cut whose whole way is under this many points on the screen is seen too flat on to drag.
 const LEAST_WAY: f32 = 16.0;
 /// How near a dragged cut has to come to a face, corner or centre to be caught by it, in points
@@ -78,6 +84,8 @@ struct Drawn {
     dark: bool,
     /// The sections' panes, and whether each is the current one.
     panes: Vec<(Pane, bool)>,
+    /// Where the current one shows.
+    veil: Option<Vec<Veil>>,
     shot: Shot,
     lines: Vec<Vec<DVec2>>,
     texture: egui::TextureHandle,
@@ -158,6 +166,8 @@ struct Handle {
     through: f64,
     at: egui::Pos2,
     toward: egui::Vec2,
+    /// It is the current cut's.
+    current: bool,
 }
 
 impl Handle {
@@ -298,7 +308,10 @@ impl Model3d {
         if response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin());
             self.grab = origin.and_then(|origin| {
-                let handle = self.handle_at(origin).filter(|h| !h.stuck())?;
+                let touch = ui.input(|i| i.has_touch_screen());
+                let ppp = ui.ctx().pixels_per_point();
+                let handle = self.handle_at(origin, touch, ppp);
+                let handle = handle.filter(|h| !h.stuck())?;
                 Some(Grab { handle, origin })
             });
         }
@@ -391,9 +404,10 @@ impl Model3d {
         // A cut's handle is over whatever face is under it.
         let hot = match self.grab {
             Some(grab) => Some(grab.handle),
-            None => pointed_at(&response)
-                .filter(|_| still)
-                .and_then(|p| self.handle_at(p)),
+            None => pointed_at(&response).filter(|_| still).and_then(|p| {
+                let touch = ui.input(|i| i.has_touch_screen());
+                self.handle_at(p, touch, ppp as f32)
+            }),
         };
         let over = over
             .filter(|_| hot.is_none())
@@ -454,6 +468,7 @@ impl Model3d {
                 through: plane.through,
                 at: on_screen(self.solid.placed(&lens, from_middle)),
                 toward: egui::vec2(toward.x as f32, -toward.y as f32),
+                current: plane.current,
             };
             let held = hot.is_some_and(|h| h.cut.side == plane.cut.side);
             paint_handle(&painter, &handle, plane.current, held, dark, back);
@@ -577,13 +592,78 @@ impl Model3d {
         plane.levels.iter().position(|l| l.faces.contains(&face))
     }
 
-    /// The cut's handle at a place on the screen: the nearest in reach.
-    fn handle_at(&self, p: egui::Pos2) -> Option<Handle> {
-        self.handles
+    /// The cut the pointer has at a place on the screen: the one whose handle is nearest in
+    /// reach, or the current one by the rim of its pane. A finger reaches further.
+    fn handle_at(&self, p: egui::Pos2, touch: bool, ppp: f32) -> Option<Handle> {
+        let reach = if touch {
+            HANDLE_REACH_TOUCH
+        } else {
+            HANDLE_REACH
+        };
+        let nearest = self
+            .handles
             .iter()
-            .filter(|h| h.at.distance(p) <= HANDLE_REACH)
-            .min_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)))
-            .copied()
+            .filter(|h| h.at.distance(p) <= reach)
+            .min_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)));
+        let rim = || {
+            let reach = if touch { RIM_REACH_TOUCH } else { RIM_REACH };
+            let current = self.handles.iter().find(|h| h.current)?;
+            self.on_rim(p, reach, ppp).then_some(current)
+        };
+        nearest.or_else(rim).copied()
+    }
+
+    /// Whether a place on the screen is by the rim of the current cut's pane, where that shows
+    /// clear of the model. Over the model itself a press is for its faces, and to turn it.
+    fn on_rim(&self, p: egui::Pos2, reach: f32, ppp: f32) -> bool {
+        let Some((drawn, veil)) = self
+            .drawn
+            .as_ref()
+            .and_then(|d| Some((d, d.veil.as_ref()?)))
+        else {
+            return false;
+        };
+        let corner = (self.rect_min.to_vec2() * ppp).round() / ppp;
+        let p = (p - corner.to_pos2()) * ppp;
+        let [w, h] = drawn.shot.size;
+        if p.x < 0.0 || p.y < 0.0 || p.x >= w as f32 || p.y >= h as f32 {
+            return false;
+        }
+        let (x, y) = (p.x as usize, p.y as usize);
+        if drawn.shot.faces[y * w + x] != 0 {
+            return false;
+        }
+        let reach = (reach * ppp).ceil() as usize;
+        let near = |k: usize, most: usize| k.saturating_sub(reach)..(k + reach + 1).min(most);
+        near(y, h).any(|j| {
+            near(x, w).any(|i| {
+                let k = j * w + i;
+                let within = (i.abs_diff(x).pow(2) + j.abs_diff(y).pow(2)) <= reach * reach;
+                within && veil[k] == Veil::Rim && drawn.shot.faces[k] == 0
+            })
+        })
+    }
+
+    /// Places on the screen along the rim of the current cut's pane where it shows clear of
+    /// the model, a few of them.
+    #[cfg(test)]
+    pub(super) fn rim_shown(&self, ppp: f32) -> Vec<egui::Pos2> {
+        let Some((drawn, veil)) = self
+            .drawn
+            .as_ref()
+            .and_then(|d| Some((d, d.veil.as_ref()?)))
+        else {
+            return Vec::new();
+        };
+        let corner = (self.rect_min.to_vec2() * ppp).round() / ppp;
+        let w = drawn.shot.size[0];
+        let clear = |k: &usize| veil[*k] == Veil::Rim && drawn.shot.faces[*k] == 0;
+        let all: Vec<usize> = (0..veil.len()).filter(clear).collect();
+        let some = all.iter().step_by((all.len() / 40).max(1));
+        some.map(|k| {
+            corner.to_pos2() + egui::vec2((k % w) as f32 + 0.5, (k / w) as f32 + 0.5) / ppp
+        })
+        .collect()
     }
 
     /// Where a point of the model, as its file has it, is on the screen.
@@ -683,6 +763,7 @@ impl Model3d {
             .map(|(pane, current)| (shot.veiled(&self.solid, &lens, pane), *current))
             .collect();
         let image = colored(&shot, &self.lit, glow, dark, &veils);
+        let veil = veils.into_iter().find(|(_, current)| *current);
         let options = egui::TextureOptions::NEAREST;
         let texture = match texture {
             Some(mut texture) => {
@@ -697,6 +778,7 @@ impl Model3d {
             glow,
             dark,
             panes,
+            veil: veil.map(|(veil, _)| veil),
             shot,
             lines,
             texture,
@@ -770,11 +852,11 @@ fn colored(
             // How much of the panes' color is over this pixel.
             let mut veiled = 0.0f32;
             for (veil, current) in veils {
+                // (Of the ones that aren't current, only a faint line where they cut.)
                 let much = match (veil[k], *current) {
                     (Veil::Cut, true) => 0.95,
-                    (Veil::Cut, false) => 0.75,
+                    (Veil::Cut, false) => 0.3,
                     (Veil::Rim, true) => 0.8,
-                    (Veil::Rim, false) => 0.35,
                     (Veil::Clear, true) => 0.22,
                     _ => 0.0,
                 };
@@ -801,8 +883,9 @@ fn colored(
     egui::ColorImage::new(shot.size, pixels)
 }
 
-/// A cut's handle: a knob with an arrowhead each way it goes. Hollow, and without them, where
-/// it is seen too flat on to drag.
+/// A cut's handle: a knob with an arrowhead each way it goes, for the current cut or the one
+/// the pointer is at. The others' are a small ring, there to be pointed at. Hollow, and without
+/// arrowheads, where it is seen too flat on to drag.
 fn paint_handle(
     painter: &egui::Painter,
     handle: &Handle,
@@ -813,29 +896,29 @@ fn paint_handle(
 ) {
     let accent = theme::accent(dark);
     let at = handle.at;
+    if !(current || held) {
+        let quiet = egui::Stroke::new(1.5, accent.gamma_multiply(0.6));
+        painter.circle(at, 3.5, back.gamma_multiply(0.6), quiet);
+        return;
+    }
     if handle.stuck() {
-        painter.circle(at, 4.5, back, egui::Stroke::new(1.5, accent));
+        painter.circle(at, 5.5, back, egui::Stroke::new(2.0, accent));
         return;
     }
     let way = handle.toward.normalized();
     let across = way.rot90();
-    let strong = current || held;
-    let color = if strong {
-        accent
-    } else {
-        accent.gamma_multiply(0.75)
-    };
     if held {
-        painter.circle_filled(at, 12.0, accent.gamma_multiply(0.22));
+        painter.circle_filled(at, 15.0, accent.gamma_multiply(0.22));
     }
     for side in [-1.0, 1.0] {
-        let tip = at + way * side * 13.5;
-        let foot = at + way * side * 8.5;
-        let head = vec![tip, foot + across * 3.5, foot - across * 3.5];
-        painter.add(egui::Shape::convex_polygon(head, color, egui::Stroke::NONE));
+        let tip = at + way * side * 17.0;
+        let foot = at + way * side * 10.5;
+        let head = vec![tip, foot + across * 4.5, foot - across * 4.5];
+        // (Edged in the pane's color, to show over the model and the pane alike.)
+        let edge = egui::Stroke::new(1.0, back);
+        painter.add(egui::Shape::convex_polygon(head, accent, edge));
     }
-    let radius = if strong { 5.5 } else { 4.5 };
-    painter.circle(at, radius, color, egui::Stroke::new(1.5, back));
+    painter.circle(at, 7.0, accent, egui::Stroke::new(2.0, back));
 }
 
 /// The mark on what a cut is caught by, as a snap's is on the canvas: a square on a corner, a

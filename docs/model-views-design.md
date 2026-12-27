@@ -75,26 +75,38 @@ turns it into the three things the dialog shows, and back.
 
 - **On the model** it is a pane through the solid, a little larger than the model's box. The 3D
   picture's own depth is used (`Shot::veiled`): the pane is tinted where it is in front of the
-  solid, gone where it is behind, with the line it cuts traced where it goes in. The current
-  section has the tint; the others only their rim and cut line.
+  solid, gone where it is behind, with the line it cuts traced where it goes in. Only the current
+  section has the tint, the rim and a full handle; the others are a faint line where they cut and
+  a small ring to point at, so three at once don't crowd the model.
 - **The handle** is a knob at one corner of the pane (each section a corner of its own, on the
-  side the model is first looked at from), with an arrowhead each way it moves. Only the handle
-  is dragged: the pane itself covers most of the model, where a drag turns it and a click picks
-  a face, and those had to stay. A drag follows the pointer along the way the cut moves on the
-  screen. Seen flat on (under 16 points of travel) the handle goes hollow and says to turn the
-  model.
+  side the model is first looked at from), 14 points across with an arrowhead each way it moves,
+  had from 16 points off (26 for a finger). **The rim** of the current pane has hold of the cut
+  too, within 5 points (12 for a finger), wherever it shows clear of the model: a far longer
+  thing to grab. The pane's inside, and anything over the model, is left alone: there a drag
+  turns the model and a click picks a face, and those had to stay. A drag follows the pointer
+  along the way the cut moves on the screen. Seen flat on (under 16 points of travel) the handle
+  goes hollow and says to turn the model.
 - **On the sheet** it is a cutting-plane line, long dashes and short, with arrows the way the
   section looks, across every plain view that sees the plane edge-on (the height of the section
-  from above shows on the front and side views). The whole line is dragged, within 6 points. A
+  from above shows on the front and side views). The whole line is dragged, within 6 points (14
+  for a finger): each line is a thing of its own on top of the sheet, which itself is only
+  clicked, so a finger dragged over the sheet anywhere else scrolls the dialog. A
   cut no plain view shows is drawn across the other sections instead. The line is an overlay of
   the dialog; where the sheet has the section's own mark (below) it is drawn only while held or
   pointed at, so the two don't read as one line doubled.
 - **Which one**: each cut has its own line and handle, so the one pointed at is the one had.
   Where two lines cross, the current one. Current is the last pointed at, dragged, ticked, or
   whose number got the keyboard; it is drawn strongest in both pictures.
-- **Live**: the views are drawn again at each move, so the section follows the drag. Over 60,000
-  triangles (`LIVE_TRIANGLES`) only the line, pane and length follow, and the views are drawn
-  when it is let go of.
+- **Live**: the views are drawn again at each move, so the section follows the drag, while that
+  keeps up: if drawing the views and their page last took over 0.12 s (`LIVE_SECONDS`; under
+  eight frames a second), only the line, pane and length follow, and the views are drawn when it
+  is let go of. Decided from the time the last drawing really took, not from the model's size:
+  hidden lines and the number of views count as much as triangles. Measured (release build,
+  4-core cloud machine, five views with one section, `heavy_model_redraw_times`): 14 ms at 3,072
+  triangles, 0.22 s at 40,960, 1.9 s at 245,760, 4.1 s at 491,520. So on that machine a model is
+  followed live up to some 20,000 triangles. (The first guess, a fixed 60,000 triangles, would
+  have dragged at three frames a second.) Not done: drawing only the section that moved, which
+  would be some five times quicker.
 - **Round lengths**: a drag stops at steps of 1, 2 or 5 of a power of ten of the drawing's unit
   (halvings and doublings of an inch for fractions), no finer than a point on the screen. The
   ends of the model are always reached.

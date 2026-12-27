@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
     Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTie, ArrayTies, DVec2, Document,
-    EntityId, EntityKind, Fill, FillId, FillKind, Instance, InstanceId, Path, PathId, Placement,
-    Shape, Steps, tolerance,
+    EntityId, EntityKind, Fill, FillId, FillKind, Instance, InstanceId, Path, PathId, PathPlaces,
+    PathSizing, Placement, Shape, Step, Steps, tolerance,
 };
 
 /// What a regeneration did.
@@ -83,6 +83,17 @@ pub fn reach(shapes: impl Iterator<Item = Shape>, from: DVec2, way: DVec2) -> (f
 
 /// The array's layout worked out for its source as it is now, or why it can't be made.
 pub fn steps(doc: &Document, a: &Array) -> Result<Steps, String> {
+    if let ArrayLayout::Path {
+        path,
+        reverse,
+        sizing,
+        align,
+    } = &a.layout
+    {
+        let on = PathWalk::new(doc, path, *reverse).ok_or("it has no path")?;
+        let base = base_point(doc, a).ok_or("it has nothing to copy")?;
+        return on.steps(base, sizing, *align);
+    }
     a.layout
         .steps(|along| extent(&source_shapes(doc, a), along))
 }
@@ -135,6 +146,96 @@ pub fn tied_layout(doc: &Document, a: &Array) -> ArrayLayout {
         }
     }
     layout
+}
+
+/// A path as an array goes along it.
+pub struct PathWalk(crate::walk::Walk);
+
+impl PathWalk {
+    /// The walk along the curves `path` as they are now, or None if none is left.
+    pub fn new(doc: &Document, path: &[EntityId], reverse: bool) -> Option<Self> {
+        let (mut chain, closed) = crate::offsets::rechain(doc, path)?;
+        if reverse {
+            chain.reverse();
+            for (_, forward) in &mut chain {
+                *forward = !*forward;
+            }
+        }
+        crate::walk::Walk::new(doc, &chain, closed).map(Self)
+    }
+
+    /// How much of it there is from where it is nearest `base` on.
+    pub fn room(&self, base: DVec2) -> f64 {
+        if self.0.is_closed() {
+            self.0.length()
+        } else {
+            self.0.length() - self.0.nearest(base)
+        }
+    }
+
+    /// How far along it, from where it is nearest `base`, it is nearest `to`.
+    pub fn between(&self, base: DVec2, to: DVec2) -> f64 {
+        let far = self.0.nearest(to) - self.0.nearest(base);
+        if self.0.is_closed() {
+            far.rem_euclid(self.0.length())
+        } else {
+            far.max(0.0)
+        }
+    }
+
+    fn steps(&self, base: DVec2, sizing: &PathSizing, align: bool) -> Result<Steps, String> {
+        let walk = &self.0;
+        let from = walk.nearest(base);
+        let (count, step) = sizing.places(self.room(base), walk.is_closed())?;
+        let (start, way) = walk.at(from);
+        let at = (1..count)
+            .map(|k| {
+                let (at, on) = walk.at(from + step * f64::from(k));
+                let turn = if align {
+                    let degrees = way.angle_to(on).to_degrees();
+                    (degrees * 1e9).round() / 1e9
+                } else {
+                    0.0
+                };
+                (at, turn)
+            })
+            .collect();
+        let path = Step::Path(std::sync::Arc::new(PathPlaces { from: start, at }));
+        Ok(Steps::row(count, path))
+    }
+}
+
+/// How far apart along its path the places of `a` are, if it goes along one.
+pub fn path_step(doc: &Document, a: &Array) -> Option<f64> {
+    let ArrayLayout::Path {
+        path,
+        reverse,
+        sizing,
+        ..
+    } = &a.layout
+    else {
+        return None;
+    };
+    let on = PathWalk::new(doc, path, *reverse)?;
+    let room = on.room(base_point(doc, a)?);
+    let (_, step) = sizing.places(room, on.0.is_closed()).ok()?;
+    Some(step)
+}
+
+/// The curves of an array's path after an edit that gave it `more` in place of what it cut of
+/// `path`: all of them that join up, in the order they come.
+pub fn path_with(doc: &Document, path: &[EntityId], more: &[EntityId]) -> Vec<EntityId> {
+    let Some((run, _)) = crate::offsets::rechain(doc, path) else {
+        return Vec::new();
+    };
+    let (first, forward) = run[0];
+    let (mut walk, _) = crate::offsets::chain_through(doc, first);
+    if walk.iter().any(|(c, f)| *c == first && *f != forward) {
+        walk.reverse();
+    }
+    let of = |c: &EntityId| path.contains(c) || more.contains(c);
+    let on: Vec<EntityId> = walk.into_iter().map(|(c, _)| c).filter(|c| of(c)).collect();
+    on
 }
 
 /// How long the array's source is along the unit direction `along`.
@@ -227,6 +328,12 @@ fn regenerate_one(
     a.blocks.retain(|i| doc.instance(*i).is_some());
     if a.source.is_empty() && a.blocks.is_empty() {
         return;
+    }
+    // (Its path as it is now: with what an edit put between its curves.)
+    if let ArrayLayout::Path { path, .. } = &mut a.layout
+        && let Some((chain, _)) = crate::offsets::rechain(doc, path)
+    {
+        *path = chain.into_iter().map(|(c, _)| c).collect();
     }
     // (Where its ties are now. One whose point is gone lets go, the array as it was.)
     a.ties = live_ties(doc, &a);

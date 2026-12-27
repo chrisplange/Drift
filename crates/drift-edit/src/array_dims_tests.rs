@@ -212,7 +212,7 @@ fn sweep(ed: &Editor, id: ArrayId) -> crate::array_dims::Sweep {
 fn turn(ed: &Editor, id: ArrayId) -> (f64, f64) {
     match &ed.doc.array(id).unwrap().layout {
         ArrayLayout::Circular { count, angle, .. } => (count.value, angle.value),
-        ArrayLayout::Linear { .. } => panic!("a row"),
+        _ => panic!("no ring"),
     }
 }
 

@@ -137,9 +137,11 @@ What comes in:
   - A dynamic block's copies are named after the dynamic block, not `*U12`.
   - If the drawing already has a block of the same name, it's used only when it's the same.
     Otherwise the new block gets a name of its own, such as **Door (2)**.
-  - External references (xrefs) are other files, so they don't come in. The report names
-    each one and where it is: bind them in AutoCAD first, import those files too, or
-    [link them](07-blocks.md#link-a-file-so-the-block-follows-it) so they follow their files.
+  - External references (xrefs) are other files. In the desktop app, each one whose file is
+    found from the drawing's folder is
+    [linked](07-blocks.md#link-a-file-so-the-block-follows-it) where the drawing places it,
+    and follows its file. The report names every one: link the others yourself, or bind
+    them in AutoCAD first.
 - Dimensions, as the lines and text they're drawn with. They look the same but no longer
   measure.
 - Paper-space layouts, as sheets, with their viewports as views.

@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
     Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTies, DVec2, Document,
-    EntityId, FillId, InstanceId, PathId, PropertyDim, PropertyDimId, PropertyRef, Sizing,
+    EntityId, FillId, InstanceId, PathId, PathSizing, PropertyDim, PropertyDimId, PropertyRef,
+    Sizing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +60,14 @@ pub(crate) struct ArrayRecord {
     base_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<[f64; 2]>,
+    /// The curves of its path (54.21), whether it goes against them, and whether its copies
+    /// stay as the source is instead of turning with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    path: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reverse: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    level: bool,
     /// The points it is tied to (54.16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ties: Option<TiesRecord>,
@@ -184,6 +193,9 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
         angle: None,
         base_point: None,
         base: None,
+        path: Vec::new(),
+        reverse: false,
+        level: false,
         ties: {
             let t = drift_geom::arrays::live_ties(doc, a);
             let [center, end, across] =
@@ -237,6 +249,22 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
                     clear: x.clear,
                 })
             });
+        }
+        ArrayLayout::Path {
+            path,
+            reverse,
+            sizing,
+            align,
+        } => {
+            r.layout = "path".into();
+            let on = path.iter().filter(|c| doc.contains(**c));
+            r.path = on.map(|c| c.to_string()).collect();
+            (r.reverse, r.level) = (*reverse, !*align);
+            [r.count, r.spacing] = match sizing {
+                PathSizing::Spacing { count, spacing } => [amount(count), amount(spacing)],
+                PathSizing::Even { count } => [amount(count), None],
+                PathSizing::Fill { most } => [None, amount(most)],
+            };
         }
         ArrayLayout::Circular {
             center: [x, y],
@@ -330,6 +358,21 @@ fn read_layout(r: &mut ArrayRecord) -> Result<ArrayLayout, LoadError> {
                 angle: angle.ok_or_else(|| missing(&r.id, "angle"))?,
             })
         }
+        "path" => Ok(ArrayLayout::Path {
+            path: r
+                .path
+                .iter()
+                .map(|c| parse_id(c))
+                .collect::<Result<_, _>>()?,
+            reverse: r.reverse,
+            sizing: match (count, spacing) {
+                (Some(count), Some(spacing)) => PathSizing::Spacing { count, spacing },
+                (Some(count), None) => PathSizing::Even { count },
+                (None, Some(most)) => PathSizing::Fill { most },
+                (None, None) => return Err(missing(&r.id, "count")),
+            },
+            align: !r.level,
+        }),
         _ => Err(missing(&r.id, "layout")),
     }
 }
@@ -350,7 +393,14 @@ pub(crate) fn insert_all(
         if doc.array(id).is_some() {
             return Err(LoadError::DuplicateId(r.id));
         }
-        let layout = read_layout(&mut r)?;
+        let mut layout = read_layout(&mut r)?;
+        if let ArrayLayout::Path { path, .. } = &mut layout {
+            path.retain(|c| doc.get(*c).is_some_and(|e| !e.kind.is_point()));
+            if path.is_empty() {
+                notes.push(format!("array {id} (its path is gone)"));
+                continue;
+            }
+        }
         let finite = |v: &Amount| v.value.is_finite();
         if !layout.amounts().iter().all(finite)
             || r.base.is_some_and(|b| !b.iter().all(|v| v.is_finite()))
@@ -491,6 +541,22 @@ pub(crate) fn insert_all(
             *to = to.filter(|p| !made.contains(p));
         }
         doc.set_array(id, a).map_err(LoadError::Document)?;
+    }
+    // (Nor along what an array made: such a one is left out, its copies plain.)
+    let made: HashSet<EntityId> = (doc.arrays())
+        .flat_map(|(_, a)| a.made.curves.values().copied())
+        .collect();
+    let own: Vec<ArrayId> = (doc.arrays())
+        .filter(|(_, a)| {
+            let path = a.layout.path();
+            path.iter()
+                .any(|c| made.contains(c) || a.source.contains(c))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in own {
+        doc.remove_array(id);
+        notes.push(format!("array {id} (its path is of an array's copies)"));
     }
     Ok(notes)
 }

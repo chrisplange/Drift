@@ -56,11 +56,11 @@ pub mod walls;
 pub use affine::Affine2;
 pub use arrays::{
     Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTie, ArrayTies,
-    MOST_PLACES, Sizing, Step, Steps,
+    MOST_PLACES, PathPlaces, PathSizing, Sizing, Step, Steps,
 };
 pub use blocks::{
-    Block, BlockId, BlockItem, BlockLink, Instance, InstanceId, OutOfLimits, Placement, ShownWhen,
-    ValueLimits, ValueSet,
+    Block, BlockId, BlockItem, BlockLayer, BlockLink, Instance, InstanceId, OutOfLimits, Placement,
+    ShownWhen, ValueLimits, ValueSet,
 };
 pub use bounds::{Bounds, FAR_MM};
 pub use constraint::{Constraint, ConstraintId, Slot};

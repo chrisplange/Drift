@@ -797,7 +797,7 @@ fn smoke_a_typed_count_is_kept_by_the_next_choice() {
     choose(&mut h, 1);
     assert_eq!(
         steps(&h),
-        (6, 3, step, DVec2::new(0.0, 25.0)),
+        (6, 3, step.clone(), DVec2::new(0.0, 25.0)),
         "{}",
         status(&h)
     );
@@ -806,7 +806,7 @@ fn smoke_a_typed_count_is_kept_by_the_next_choice() {
     // (Its rows are over a length now: two of them have all of it between.)
     assert_eq!(
         steps(&h),
-        (6, 2, step, DVec2::new(0.0, 50.0)),
+        (6, 2, step.clone(), DVec2::new(0.0, 50.0)),
         "{}",
         status(&h)
     );
@@ -1256,4 +1256,78 @@ fn smoke_a_rings_angle_is_a_dimension() {
     h.run();
     h.run();
     save_png("drift_ui_ring_over.png", &mut h);
+}
+
+/// #874: the picks arrayed along a path clicked on the canvas, set in the Inspector after; the
+/// path dragged, the copies follow.
+#[test]
+fn smoke_an_array_goes_along_a_path() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().grid_snap = false;
+    view(&mut h, DVec2::new(-30.0, -50.0), DVec2::new(170.0, 90.0));
+    let (sides, _) = rectangle(
+        &mut h,
+        DVec2::new(-4.0, 4.0),
+        DVec2::new(4.0, 10.0),
+        Fill::No,
+    );
+    let handle = {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let at = [(0.0, 0.0), (50.0, 0.0), (80.0, 60.0), (130.0, 60.0)];
+        let p = at.map(|(x, y)| ed.doc.add_point(DVec2::new(x, y)));
+        ed.doc.add_bezier(p[0], p[1], p[2], p[3]).unwrap();
+        ed.commit("Path");
+        ed.selection = sides.iter().copied().collect();
+        p[2]
+    };
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::PathArray);
+    h.run();
+    assert_eq!(h.state().tool.kind(), ToolKind::Array);
+    let on = DVec2::new(65.0, 30.0);
+    h.hover_at(screen(&h, on));
+    h.run();
+    save_png("drift_ui_array_path_pick.png", &mut h);
+    assert!(!h.state().drawing.editor.doc.has_arrays());
+    click_world(&mut h, on);
+    h.run();
+    h.run();
+    let steps = |h: &Harness<'_, DriftApp>| {
+        let ed = &h.state().drawing.editor;
+        let (_, a) = ed.doc.arrays().next().expect("an array");
+        ed.array_steps(a).unwrap()
+    };
+    assert_eq!(h.state().tool.kind(), ToolKind::Select, "{}", status(&h));
+    assert_eq!(steps(&h).count, 3);
+    h.get_by_label("Evenly").click();
+    h.run();
+    h.get_by_label("Count").click();
+    h.run();
+    h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+    type_text(&mut h, "7");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    let s = steps(&h);
+    assert_eq!(s.count, 7, "{}", status(&h));
+    let end = s.point(6, DVec2::ZERO);
+    assert!(end.distance(DVec2::new(130.0, 60.0)) < 1e-6, "{end}");
+    save_png("drift_ui_array_path.png", &mut h);
+    // Its handle dragged: all of them move, the last still at the end.
+    let was = s.point(3, DVec2::ZERO);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_point(handle, DVec2::new(80.0, -40.0)).unwrap();
+    ed.commit("Reshape");
+    h.run();
+    let s = steps(&h);
+    assert!(s.point(3, DVec2::ZERO).distance(was) > 5.0);
+    assert!(s.point(6, DVec2::ZERO).distance(DVec2::new(130.0, 60.0)) < 1e-6);
+    h.get_by_label("Turn with the path").click();
+    h.run();
+    h.run();
+    assert_eq!(steps(&h).placement(6).angle, 0.0, "{}", status(&h));
 }

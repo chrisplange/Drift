@@ -42,6 +42,9 @@ fn imperial_new_drawings_from_preferences() {
     h.run_steps(2);
     assert_eq!(units(&h), Units::architectural(), "File → New");
     assert!(!h.state().is_dirty(), "a new drawing has nothing to save");
+    // In feet and inches it is dimensioned as architects do: ticks and 3/32" text.
+    let style = h.state().drawing.editor.doc.draft_style();
+    assert_eq!(style, drift_core::DraftStyle::architectural(true));
     // A file opened keeps its own units.
     let text = drift_io::save(&drift_core::demo::mounting_plate(), &Default::default());
     let (doc, meta) = drift_io::load(&text).unwrap();
@@ -482,4 +485,57 @@ fn open_new_drawing_prefs(h: &mut Harness<'_, DriftApp>) {
     h.state_mut().show_settings = true;
     h.run();
     h.run();
+}
+
+/// Named styles › Add text sizes: a note style for each usual height, in the drawing's
+/// units, in one undo step; again adds nothing.
+#[test]
+fn add_text_sizes_makes_a_note_style_for_each_usual_height() {
+    let Some(mut h) = harness() else { return };
+    let names = |h: &Harness<'_, DriftApp>| -> Vec<(String, Option<f64>)> {
+        let styles = h.state().drawing.editor.doc.named_styles_shared();
+        styles
+            .values()
+            .map(|s| (s.name.clone(), s.note.as_ref().and_then(|n| n.height)))
+            .collect()
+    };
+    assert_eq!(
+        style_of(&h).standard,
+        drift_core::Standard::Iso,
+        "a metric new drawing"
+    );
+    let depth = h.state().drawing.editor.history.undo_depth();
+    h.state_mut().add_text_size_styles();
+    let want = [
+        ("Text 2.5 mm", 2.5),
+        ("Text 3.5 mm", 3.5),
+        ("Text 5 mm", 5.0),
+        ("Text 7 mm", 7.0),
+    ];
+    let want: Vec<(String, Option<f64>)> = want
+        .iter()
+        .map(|(n, h)| ((*n).to_owned(), Some(*h)))
+        .collect();
+    assert_eq!(names(&h), want);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    h.state_mut().add_text_size_styles();
+    assert_eq!(names(&h).len(), 4, "each once");
+    // In feet and inches: fractions of an inch.
+    h.state_mut()
+        .drawing
+        .editor
+        .doc
+        .set_units(Units::architectural());
+    h.state_mut().add_text_size_styles();
+    let all = names(&h);
+    assert!(
+        all.iter()
+            .any(|(n, h)| n == "Text 3/32\"" && *h == Some(25.4 * 3.0 / 32.0)),
+        "{all:?}"
+    );
+    assert_eq!(all.len(), 8);
+}
+
+fn style_of(h: &Harness<'_, DriftApp>) -> drift_core::DraftStyle {
+    h.state().drawing.editor.doc.draft_style()
 }

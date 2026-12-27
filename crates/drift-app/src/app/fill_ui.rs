@@ -1,5 +1,6 @@
 //! The inspector for fills and hatches, and the Fill tool's settings.
 
+use crate::app::inspector::{Delete, Foot, Skeleton};
 use drift_core::{FillId, FillKind, Hatch};
 use drift_draft::{Pattern, Placement};
 
@@ -438,7 +439,7 @@ impl DriftApp {
         }
     }
 
-    pub(crate) fn fill_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn fill_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let dark = ui.visuals().dark_mode;
         self.hatch_patterns
             .update(self.drawing.editor.doc.custom_patterns());
@@ -484,8 +485,7 @@ impl DriftApp {
                 Some(Err(why)) => format!("Not a shape: {}", why.reason()),
                 _ => String::new(),
             };
-            app::panels::title(ui, Some(ToolKind::Fill), &title, &why);
-            self.inspector_layer_row(ui);
+            sk.head(self, ui, Some(ToolKind::Fill), &title, &why);
             if let Some(Err(drift_edit::fills::NotAShape::Corners(_))) = kind
                 && ui
                     .button("Join corners")
@@ -498,43 +498,43 @@ impl DriftApp {
                 return true;
             }
             self.fill_notices(ui, first);
-            theme::section(ui, "Style");
-            let mut style = FillStyle::of(&fill);
-            let aligned = fills.len() == 1 && matches!(fill.kind, FillKind::Hatch(_));
-            let doc = &self.drawing.editor.doc;
-            let on = FillOn::Layer(fill_by_layer_follows(
-                doc,
-                fills.iter().filter_map(|f| doc.fill(*f)).map(|f| f.layer),
-            ));
-            if fill_style_editor(
-                ui,
-                &mut style,
-                &self.hatch_patterns,
-                on,
-                dark,
-                "selected",
-                !aligned,
-            ) {
-                self.drawing.editor.doc.begin();
-                for id in &fills {
-                    if let Some(mut f) = self.drawing.editor.doc.fill(*id).cloned() {
-                        style.apply(&mut f);
-                        self.drawing.editor.doc.set_fill(*id, f);
+            if theme::fold_header(ui, "inspector_fill_style", "Style", true) {
+                let mut style = FillStyle::of(&fill);
+                let aligned = fills.len() == 1 && matches!(fill.kind, FillKind::Hatch(_));
+                let doc = &self.drawing.editor.doc;
+                let on = FillOn::Layer(fill_by_layer_follows(
+                    doc,
+                    fills.iter().filter_map(|f| doc.fill(*f)).map(|f| f.layer),
+                ));
+                if fill_style_editor(
+                    ui,
+                    &mut style,
+                    &self.hatch_patterns,
+                    on,
+                    dark,
+                    "selected",
+                    !aligned,
+                ) {
+                    self.drawing.editor.doc.begin();
+                    for id in &fills {
+                        if let Some(mut f) = self.drawing.editor.doc.fill(*id).cloned() {
+                            style.apply(&mut f);
+                            self.drawing.editor.doc.set_fill(*id, f);
+                        }
                     }
+                    self.drawing.editor.commit("Edit fill");
                 }
-                self.drawing.editor.commit("Edit fill");
-            }
-            if aligned {
-                self.made_to_size(ui, first);
-                self.pattern_alignment(ui, first);
+                if aligned {
+                    self.made_to_size(ui, first);
+                    self.pattern_alignment(ui, first);
+                }
             }
             self.shown_when_section(ui);
-            theme::section(ui, "Arrange");
-            self.arrange_icons(ui);
-            if let Some(shape) = shape {
+            if let Some(shape) = shape
+                && theme::fold_header(ui, "inspector_area", "Area", true)
+            {
                 let units = self.drawing.editor.doc.units();
                 let r = &shape.region;
-                theme::section(ui, "Area");
                 theme::row(ui, "Area", |ui| {
                     ui.label(units.format_area(r.area));
                 });
@@ -549,10 +549,11 @@ impl DriftApp {
                     ));
                 });
             }
-            ui.add_space(12.0);
-            if theme::danger_button(ui, "Delete").clicked() {
-                self.drawing.editor.delete_selection();
-            }
+            sk.foot(Foot {
+                arrange: true,
+                delete: Some(Delete::Selection),
+                ..Foot::default()
+            });
             return true;
         }
         false
@@ -560,14 +561,14 @@ impl DriftApp {
 
     /// The Fill tool's inspector: the style the next fill gets, whatever is selected (a
     /// fill just made is selected; clicking it again gives it this style).
-    pub(crate) fn fill_tool_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn fill_tool_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         if self.tool.kind() != ToolKind::Fill {
             return false;
         }
         let dark = ui.visuals().dark_mode;
         self.hatch_patterns
             .update(self.drawing.editor.doc.custom_patterns());
-        app::panels::title(ui, Some(ToolKind::Fill), "Fill / hatch", "New fills");
+        sk.title(ui, Some(ToolKind::Fill), "Fill / hatch", "New fills");
         theme::hint(
             ui,
             if self.drawing.editor.repick_fill.is_some() {

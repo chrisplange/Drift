@@ -3,6 +3,7 @@
 mod align_ui;
 mod arrange_ui;
 pub(crate) mod arrays;
+pub(crate) mod blender_link;
 pub(crate) mod block_files_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod block_folders;
@@ -30,6 +31,7 @@ mod groups_ui;
 pub(crate) mod guard;
 pub(crate) mod hatch_ui;
 pub(crate) mod import_ui;
+pub(crate) mod inspector;
 pub(crate) mod issue_set;
 mod keyboard;
 pub(crate) mod keymap_ui;

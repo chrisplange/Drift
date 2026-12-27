@@ -178,9 +178,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         // (From 54.5 an array's source: a line, a circle and their three points.)
         let has_arrays = (version, addition) >= (54, 5);
         let array_sources = if has_arrays { 5 } else { 0 };
+        // (From 54.17 what angles about a point are on: four points and a line. No arms.)
+        let hinges = if (version, addition) >= (54, 17) {
+            5
+        } else {
+            0
+        };
         assert_eq!(
             plain,
-            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources,
+            ENTITIES + kept_corner + offset_sources + collar + 18 * linked + array_sources + hinges,
             "{}",
             at("entities")
         );
@@ -197,9 +203,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         };
         // (From 51.1 a dimension across the door's jambs, which holds its width: #777.)
         let door_width = usize::from((version, addition) >= (51, 1));
+        // (From 54.17 two angles about a point.)
+        let angles = if (version, addition) >= (54, 17) {
+            2
+        } else {
+            0
+        };
         assert_eq!(
             doc.constraint_count(),
-            CONSTRAINTS + fixes + sides + collar + on_chair + door_width + linked,
+            CONSTRAINTS + fixes + sides + collar + on_chair + door_width + linked + angles,
             "{}",
             at("constraints")
         );
@@ -390,6 +402,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         } else {
             assert_eq!((masters.len(), follows), (0, None), "{}", at("no masters"));
         }
+        // (54.17) Angles about a point.
+        let want: &[f64] = if (version, addition) >= (54, 17) {
+            &[270.0, 90.0, 0.0]
+        } else {
+            &[]
+        };
+        assert_eq!(point_angles(&doc), want, "{}", at("angles about a point"));
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -1013,7 +1032,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         assert_eq!(doc.underlays().count(), UNDERLAYS, "{}", at("underlays"));
         assert_eq!(
             doc.measurements().count(),
-            MEASUREMENTS,
+            MEASUREMENTS + usize::from((version, addition) >= (54, 17)),
             "{}",
             at("measurements")
         );
@@ -1032,7 +1051,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .constraints()
             .filter(|(id, _)| doc.expression(*id).is_some())
             .count();
-        assert_eq!(exprs, 2, "{}", at("dimension expressions"));
+        // (From 54.17 one on an angle about a point.)
+        let want = 2 + usize::from((version, addition) >= (54, 17));
+        assert_eq!(exprs, want, "{}", at("dimension expressions"));
         // The hatch kept its pattern and the solid its colour.
         assert!(
             doc.fills()
@@ -1105,7 +1126,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         );
         assert_eq!(
             doc.property_dims().count(),
-            usize::from(has_walls) + usize::from(has_offsets),
+            usize::from(has_walls)
+                + usize::from(has_offsets)
+                + 2 * usize::from((version, addition) >= (54, 15)),
             "{}",
             at("property dimensions")
         );
@@ -1191,14 +1214,35 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
                 at(&format!("offsets regenerate: {report:?}"))
             );
         }
-        // Arrays (54.5): a row of four places, one empty, and a ring of four; making them
-        // again changes nothing.
+        // Arrays (54.5): a row of four places, one empty, and a ring of four; from 54.14 the
+        // row has a second, a place of it empty. Making them again changes nothing.
         let made: Vec<usize> = doc
             .arrays()
             .map(|(_, a)| a.made.curves.len() + a.made.blocks.len())
             .collect();
-        let want = if has_arrays { vec![4, 3] } else { vec![] };
+        let want = match has_arrays {
+            true if (version, addition) >= (54, 14) => vec![10, 3],
+            true => vec![4, 3],
+            false => vec![],
+        };
         assert_eq!(made, want, "{}", at("arrays"));
+        // (From 54.15 its rows' dimensions.)
+        let of_rows: Vec<_> = (doc.property_dims())
+            .filter(|(_, d)| d.target.array().is_some())
+            .map(|(_, d)| *d)
+            .collect();
+        let want = match doc.arrays().next() {
+            Some((id, _)) if (version, addition) >= (54, 15) => row_dimensions(id).to_vec(),
+            _ => vec![],
+        };
+        assert_eq!(of_rows, want, "{}", at("the rows' dimensions"));
+        // (From 54.16 the ring goes round a point.)
+        let tied = doc
+            .arrays()
+            .filter(|(_, a)| a.ties.center.is_some())
+            .count();
+        let want = usize::from((version, addition) >= (54, 16));
+        assert_eq!(tied, want, "{}", at("the ring's center"));
         let again = drift_geom::arrays::regenerate(&mut doc.clone());
         assert_eq!(again, Default::default(), "{}", at("arrays made again"));
         if version >= 39 {
@@ -2361,7 +2405,79 @@ fn fixture_drawing() -> Document {
     let master = doc.add_sheet_master(fixture_master(&sheet)).unwrap();
     sheet.master = Some(master);
     doc.set_sheet(id, sheet);
+    // (54.14) The first array has a second row, slanted.
+    add_grid(&mut doc);
+    // (54.17) Angles about a point: past half a turn on three drawn points, and one by a formula
+    // whose first side is a line of the drawing's.
+    let at = doc.add_point(DVec2::new(9000.0, 500.0));
+    let ends = [(9400.0, 500.0), (9000.0, 900.0), (8800.0, 500.0)];
+    let [a, b, c] = ends.map(|(x, y)| doc.add_point(DVec2::new(x, y)));
+    doc.add_line(at, b).unwrap();
+    let angles = [(a, c, 180.0), (b, a, 270.0), (b, c, 90.0)];
+    let angles = angles.map(|(a, b, degrees)| Constraint::PointAngle { at, a, b, degrees });
+    // (One only measured has no value of its own.)
+    doc.add_measurement(angles[0].with_value(1.0)).unwrap();
+    doc.add_constraint(angles[1]).unwrap();
+    let id = doc.add_constraint(angles[2]).unwrap();
+    doc.set_expression(id, Some("45 * 2".into()));
     doc
+}
+
+/// The dimensions of the first array's two rows (54.15).
+fn row_dimensions(array: drift_core::ArrayId) -> [drift_core::PropertyDim; 2] {
+    [(false, -60.0), (true, 75.5)].map(|(across, out)| drift_core::PropertyDim {
+        target: drift_core::PropertyRef::ArrayRow { array, across },
+        seg: 0,
+        along: 0.4,
+        out,
+    })
+}
+
+/// A second direction for the first array (54.14): two rows over a length, at an angle from
+/// an expression, a place of the second left empty.
+fn add_grid(doc: &mut Document) {
+    let (id, mut a) = doc.arrays().next().map(|(id, a)| (id, a.clone())).unwrap();
+    if let drift_core::ArrayLayout::Linear { across, .. } = &mut a.layout {
+        *across = Some(drift_core::Across {
+            angle: drift_core::Amount {
+                value: -75.0,
+                expr: Some("-25 * 3".into()),
+            },
+            sizing: drift_core::Sizing::Length {
+                count: 2.0.into(),
+                length: 700.0.into(),
+            },
+            clear: false,
+        });
+    }
+    a.skip.insert(drift_core::arrays::place_at(1, 1));
+    doc.set_array(id, a).unwrap();
+    for dim in row_dimensions(id) {
+        doc.add_property_dim(dim).unwrap();
+    }
+    // (54.16) The ring's center is the center of the row's circle.
+    let center = (doc.array(id).unwrap().source.iter())
+        .find_map(|c| match doc.get(*c)?.kind {
+            drift_core::EntityKind::Circle { center, .. } => Some(center),
+            _ => None,
+        })
+        .unwrap();
+    let (ring, mut a) = (doc.arrays().nth(1))
+        .map(|(id, a)| (id, a.clone()))
+        .unwrap();
+    a.ties.center = Some(center);
+    doc.set_array(ring, a).unwrap();
+    drift_geom::arrays::regenerate(doc);
+}
+
+/// The angles about a point of a drawing, with their values (0 for one only measured).
+fn point_angles(doc: &Document) -> Vec<f64> {
+    let own = doc
+        .constraints()
+        .map(|(_, c)| (c, c.value().unwrap_or(0.0)));
+    let all = own.chain(doc.measurements().map(|(_, c)| (c, 0.0)));
+    let all = all.filter(|(c, _)| matches!(c, Constraint::PointAngle { .. }));
+    all.map(|(_, degrees)| degrees).collect()
 }
 
 /// Keynotes (54.10): one in a group, and one with no text.
@@ -2566,6 +2682,7 @@ fn add_arrays(doc: &mut Document) {
         blocks,
         layout,
         base,
+        ties: Default::default(),
         skip: Default::default(),
         made: ArrayMade::default(),
     };
@@ -2579,6 +2696,7 @@ fn add_arrays(doc: &mut Document) {
                 length: 1500.0.into(),
             },
             clear: true,
+            across: None,
         },
         ArrayBase::Point(b),
     );

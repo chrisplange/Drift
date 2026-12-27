@@ -19,7 +19,7 @@ Project name: **Drift**. Crates use the `drift-` prefix, and documents use the `
   displayed precision, and what you type is what you get. No drift after repeated edits.
 - **SolidWorks-class constraints.** Geometric relations and driving dimensions, live DOF
   feedback (under-defined, fully defined, over-defined), and constraint-preserving drag.
-- **Lightweight.** Single native binary under 50 MB, WASM bundle under about 6 MB
+- **Lightweight.** Single native binary, WASM bundle under about 6 MB
   compressed, cold start under 300 ms native and under 2 s on the web, idle CPU
   near 0% (redraw only on change).
 - **GPU-accelerated.** 60+ fps pan and zoom with 50k+ entities. Lines, arcs and circles are

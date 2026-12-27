@@ -6,8 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
-    Array, ArrayBase, ArrayId, ArrayMade, DVec2, Document, EntityId, EntityKind, Fill, FillId,
-    FillKind, Instance, InstanceId, Path, PathId, Placement, Shape, Steps, tolerance,
+    Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTie, ArrayTies, DVec2, Document,
+    EntityId, EntityKind, Fill, FillId, FillKind, Instance, InstanceId, Path, PathId, Placement,
+    Shape, Steps, tolerance,
 };
 
 /// What a regeneration did.
@@ -19,6 +20,8 @@ pub struct Report {
     pub rebuilt: usize,
     pub created: usize,
     pub deleted: usize,
+    /// The arrays that couldn't be made.
+    pub unmade: Vec<ArrayId>,
 }
 
 /// Regenerate every array of `doc`, inside its open transaction or outside one.
@@ -30,9 +33,10 @@ pub fn regenerate(doc: &mut Document) -> Report {
 /// [`regenerate`] for the arrays in `ids` only. One that can't be made keeps what it had.
 pub fn regenerate_some(doc: &mut Document, ids: &BTreeSet<ArrayId>) -> Report {
     let mut report = Report::default();
+    let filled = Filled::of(doc, ids);
     for &id in ids {
         if let Some(a) = doc.array(id).cloned() {
-            regenerate_one(doc, id, a, &mut report);
+            regenerate_one(doc, id, a, &filled, &mut report);
         }
     }
     report
@@ -64,10 +68,73 @@ fn extent(shapes: &[Shape], along: DVec2) -> f64 {
     (hi - lo).max(0.0)
 }
 
+/// How far `shapes` go from `from` against the unit direction `way`, and along it.
+pub fn reach(shapes: impl Iterator<Item = Shape>, from: DVec2, way: DVec2) -> (f64, f64) {
+    let turned = Placement::from_axes(DVec2::ZERO, DVec2::new(way.x, -way.y), false);
+    let at = turned.apply(from).x;
+    let (mut back, mut on) = (0.0_f64, 0.0_f64);
+    for s in shapes {
+        let b = turned.shape(&s).bounds();
+        back = back.max(at - b.min.x);
+        on = on.max(b.max.x - at);
+    }
+    (back, on)
+}
+
 /// The array's layout worked out for its source as it is now, or why it can't be made.
 pub fn steps(doc: &Document, a: &Array) -> Result<Steps, String> {
     a.layout
         .steps(|along| extent(&source_shapes(doc, a), along))
+}
+
+/// The array's ties that hold: to points there are, of what its layout has.
+pub fn live_ties(doc: &Document, a: &Array) -> ArrayTies {
+    let (mut ties, mut layout) = (a.ties, a.layout.clone());
+    for (tie, to) in ties.each_mut() {
+        *to = to.filter(|p| doc.point(*p).is_ok() && layout.tied_mut(tie).is_some());
+    }
+    ties
+}
+
+/// The array's layout with what its ties set where their points are now. The numbers are
+/// plain ones: a tie comes instead of an expression.
+pub fn tied_layout(doc: &Document, a: &Array) -> ArrayLayout {
+    let mut layout = a.layout.clone();
+    let mut ties = live_ties(doc, a);
+    if ties == ArrayTies::default() {
+        return layout;
+    }
+    let base = base_point(doc, a);
+    for (tie, to) in ties.each_mut() {
+        let Some(at) = to.and_then(|p| doc.point(p).ok()) else {
+            continue;
+        };
+        // (The second direction's angle is from the first, which is set by now.)
+        let first = match (&layout, tie) {
+            (ArrayLayout::Linear { direction, .. }, ArrayTie::Across) => direction.value,
+            _ => 0.0,
+        };
+        let Some([one, two]) = layout.tied_mut(tie) else {
+            continue;
+        };
+        if tie == ArrayTie::Center {
+            (*one, *two) = (at.x.into(), at.y.into());
+        } else if let Some(way) = base.map(|b| at - b) {
+            one.expr = None;
+            if way != DVec2::ZERO {
+                let degrees =
+                    180.0 - (180.0 - way.to_angle().to_degrees() + first).rem_euclid(360.0);
+                let degrees = (degrees * 1e9).round() / 1e9;
+                // (The same way said otherwise, 270° for -90°, stays.)
+                let off = (degrees - one.value).rem_euclid(360.0);
+                if off.min(360.0 - off) > 1e-8 {
+                    *one = degrees.into();
+                }
+            }
+            *two = way.length().into();
+        }
+    }
+    layout
 }
 
 /// How long the array's source is along the unit direction `along`.
@@ -115,15 +182,45 @@ pub fn base_at(doc: &Document, a: &Array, at: DVec2) -> ArrayBase {
     ArrayBase::Middle(middle(doc, a).map_or(DVec2::ZERO, |m| at - m))
 }
 
-/// The fills that go with `curves`: those whose whole outline is among them.
-fn fills_of(doc: &Document, curves: &BTreeSet<EntityId>) -> Vec<(FillId, Fill)> {
-    doc.fills()
-        .filter(|(_, f)| !f.boundary.is_empty() && f.boundary.iter().all(|c| curves.contains(c)))
-        .map(|(id, f)| (id, f.clone()))
-        .collect()
+/// The fills and paths wholly on the sources of the arrays being made: found once, not by
+/// looking through the drawing's for each array.
+struct Filled {
+    fills: Vec<(FillId, Fill)>,
+    paths: Vec<(PathId, Path)>,
 }
 
-fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Report) {
+impl Filled {
+    fn of(doc: &Document, ids: &BTreeSet<ArrayId>) -> Self {
+        let sources: BTreeSet<EntityId> = (ids.iter())
+            .filter_map(|id| doc.array(*id))
+            .flat_map(|a| a.source.iter().copied())
+            .collect();
+        let on =
+            |curves: &[EntityId]| !curves.is_empty() && curves.iter().all(|c| sources.contains(c));
+        if sources.is_empty() {
+            return Self {
+                fills: Vec::new(),
+                paths: Vec::new(),
+            };
+        }
+        Self {
+            fills: (doc.fills().filter(|(_, f)| on(&f.boundary)))
+                .map(|(id, f)| (id, f.clone()))
+                .collect(),
+            paths: (doc.paths().filter(|(_, p)| on(&p.curves)))
+                .map(|(id, p)| (id, p.clone()))
+                .collect(),
+        }
+    }
+}
+
+fn regenerate_one(
+    doc: &mut Document,
+    id: ArrayId,
+    mut a: Array,
+    filled: &Filled,
+    report: &mut Report,
+) {
     // 1. The source as it is now (nothing left: the prune step takes the record).
     a.source
         .retain(|c| doc.get(*c).is_some_and(|e| !e.kind.is_point()));
@@ -131,21 +228,25 @@ fn regenerate_one(doc: &mut Document, id: ArrayId, mut a: Array, report: &mut Re
     if a.source.is_empty() && a.blocks.is_empty() {
         return;
     }
+    // (Where its ties are now. One whose point is gone lets go, the array as it was.)
+    a.ties = live_ties(doc, &a);
+    a.layout = tied_layout(doc, &a);
     let steps = match steps(doc, &a) {
         Ok(s) => s,
         Err(e) => {
             report
                 .notices
                 .push(format!("The array can't be made: {e}. It stays as it was"));
+            report.unmade.push(id);
             return;
         }
     };
-    let places: Vec<u32> = (1..steps.count).filter(|k| !a.skip.contains(k)).collect();
+    let places: Vec<u32> = steps.places().filter(|k| !a.skip.contains(k)).collect();
     let old = std::mem::take(&mut a.made);
     let mut new = ArrayMade::default();
     let moved = write_curves(doc, &a, &steps, &places, &old, &mut new, report);
     write_blocks(doc, &a, &steps, &places, &old, &mut new, report);
-    report.rebuilt += write_fills(doc, &a, &steps, &places, &old, &mut new, &moved);
+    report.rebuilt += write_fills(doc, &a, &steps, &places, &old, &mut new, &moved, filled);
 
     // 2. The record first (so the prune step sees the copies that are there), then what has
     // gone.
@@ -411,6 +512,7 @@ fn write_blocks(
 }
 
 /// The fills, and the paths they fill, at each place; how many had a look of their own.
+#[allow(clippy::too_many_arguments)]
 fn write_fills(
     doc: &mut Document,
     a: &Array,
@@ -419,21 +521,21 @@ fn write_fills(
     old: &ArrayMade,
     new: &mut ArrayMade,
     moved: &BTreeSet<u32>,
+    filled: &Filled,
 ) -> usize {
     let mut restyled = 0;
     if a.source.is_empty() {
         return restyled;
     }
     let curves: BTreeSet<EntityId> = a.source.iter().copied().collect();
-    let paths: Vec<(PathId, Path)> = doc
-        .paths()
-        .filter(|(_, p)| !p.curves.is_empty() && p.curves.iter().all(|c| curves.contains(c)))
-        .map(|(id, p)| (id, p.clone()))
+    let on = |of: &[EntityId]| of.iter().all(|c| curves.contains(c));
+    let paths = || filled.paths.iter().filter(|(_, p)| on(&p.curves));
+    let fills: Vec<&(FillId, Fill)> = (filled.fills.iter())
+        .filter(|(_, f)| on(&f.boundary))
         .collect();
-    let fills = fills_of(doc, &curves);
     for &k in places {
         let to = |c: &EntityId| new.curves.get(&(k, *c)).copied();
-        for (of, p) in &paths {
+        for (of, p) in paths() {
             let Some(on) = p.curves.iter().map(to).collect::<Option<Vec<_>>>() else {
                 continue;
             };
@@ -457,7 +559,7 @@ fn write_fills(
             }
         }
         let place = steps.placement(k);
-        for (of, f) in &fills {
+        for (of, f) in fills.iter().copied() {
             let Some(mut on) = f.boundary.iter().map(to).collect::<Option<Vec<_>>>() else {
                 continue;
             };
@@ -555,8 +657,10 @@ mod tests {
                     spacing: spacing.into(),
                 },
                 clear: false,
+                across: None,
             },
             base: ArrayBase::default(),
+            ties: ArrayTies::default(),
             skip: BTreeSet::new(),
             made: ArrayMade::default(),
         })

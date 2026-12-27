@@ -430,12 +430,14 @@ pub(crate) fn wall_record(doc: &Document, id: WallId, w: &Wall) -> WallRecord {
     }
 }
 
-pub(crate) fn property_dim_record(id: PropertyDimId, d: &PropertyDim) -> PropertyDimRecord {
+/// (An array's are with it: a build that doesn't know one refuses the file.)
+pub(crate) fn property_dim_record(id: PropertyDimId, d: &PropertyDim) -> Option<PropertyDimRecord> {
     let (of, wall, offset) = match d.target {
         PropertyRef::WallThickness(w) => ("thickness", Some(w.to_string()), None),
         PropertyRef::OffsetDistance(x) => ("distance", None, Some(x.to_string())),
+        PropertyRef::ArrayRow { .. } => return None,
     };
-    PropertyDimRecord {
+    Some(PropertyDimRecord {
         id: id.to_string(),
         of: of.into(),
         wall,
@@ -443,7 +445,7 @@ pub(crate) fn property_dim_record(id: PropertyDimId, d: &PropertyDim) -> Propert
         seg: d.seg,
         along: d.along,
         out: d.out,
-    }
+    })
 }
 
 // ----- Reading --------------------------------------------------------------------------------

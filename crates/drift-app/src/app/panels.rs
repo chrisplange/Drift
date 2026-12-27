@@ -1,5 +1,6 @@
 //! Menu bar, toolbar, inspector (properties) and status bar.
 
+use crate::app::inspector::{Foot, Skeleton};
 use crate::app::palette::{Command, ViewFlag};
 use crate::app::view::ShowRelations;
 use crate::commands::{self, Category};
@@ -1185,7 +1186,14 @@ impl DriftApp {
                 theme::checkbox(ui, &mut self.model_annotations, "Dimensions and notes")
                     .on_hover_text("Model exports include dimensions and notes");
                 ui.separator();
-                self.command_items(ui, &[Some(C::ExportProfiles), Some(C::ExportLibrary)]);
+                self.command_items(
+                    ui,
+                    &[
+                        Some(C::BlenderLink),
+                        Some(C::ExportProfiles),
+                        Some(C::ExportLibrary),
+                    ],
+                );
             });
             self.command_item(ui, C::Print);
         });
@@ -1624,7 +1632,7 @@ impl DriftApp {
 
     /// Several things picked, text or annotations among them: what they are, and where the
     /// annotations show. Returns true if it showed.
-    pub(crate) fn mixed_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn mixed_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let ed = &self.drawing.editor;
         let annotations = self.picked_annotations();
         let n = ed.selection.len()
@@ -1671,13 +1679,8 @@ impl DriftApp {
             count("Text");
         }
         let summary: Vec<String> = counts.iter().map(|(name, n)| plural(*n, name)).collect();
-        title(
-            ui,
-            Some(ToolKind::Select),
-            &format!("{n} selected"),
-            &summary.join(" · "),
-        );
-        self.inspector_layer_row(ui);
+        let (name, summary) = (format!("{n} selected"), summary.join(" · "));
+        sk.head(self, ui, Some(ToolKind::Select), &name, &summary);
         self.multi_text_section(ui);
         self.multi_note_section(ui);
         theme::hint(
@@ -1687,34 +1690,17 @@ impl DriftApp {
         );
         self.visibility_section(ui);
         self.style_section(ui);
-        self.array_panel(ui, ui.input(|i| i.time));
+        sk.foot(Foot {
+            array: true,
+            ..Foot::default()
+        });
         true
     }
 
-    pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
-        // On a sheet, the Inspector shows what is picked there.
-        if self.drawing.view.sheet_preview {
-            self.sheet_inspector(ui);
-            return;
-        }
-        self.block_edit_banner(ui);
-        self.walls_from_lines_report(ui);
-        if self.fill_tool_inspector(ui)
-            || self.room_inspector(ui)
-            || self.opening_inspector(ui)
-            || self.wall_inspector(ui)
-            || self.offset_inspector(ui)
-            || self.array_inspector(ui)
-            || self.mixed_inspector(ui)
-            || self.annotation_inspector(ui)
-            || self.text_inspector(ui)
-            || self.instance_inspector(ui)
-            || self.shape_inspector(ui)
-            || self.fill_inspector(ui)
-            || self.dimension_inspector(ui)
-        {
-            return;
-        }
+    /// The Inspector for whatever no other kind takes: picked curves and points (one, with
+    /// its geometry, or several), a closed region, a midpoint, or nothing, with the sketch's
+    /// totals. Always shows.
+    pub(crate) fn curves_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         if let Some(region) = self.drawing.editor.region() {
             let units = self.drawing.editor.doc.units();
             theme::section(ui, "Region");
@@ -1738,7 +1724,6 @@ impl DriftApp {
             theme::row(ui, "Holes", |ui| mono(ui, region.holes.len().to_string()));
             self.region_fill_buttons(ui);
         }
-        self.group_inspector(ui);
         let ed = &self.drawing.editor;
         let selection: Vec<_> = ed.selection.iter().copied().collect();
         for line in &ed.selected_midpoints {
@@ -1769,7 +1754,7 @@ impl DriftApp {
             [] if ed.selected_region.is_some() => {}
             [] => {
                 // A title saying so, a hint, and the sketch's totals.
-                title(ui, Some(ToolKind::Select), "Nothing selected", "");
+                sk.title(ui, Some(ToolKind::Select), "Nothing selected", "");
                 let hint = if self.drawing.editor.regions_need_fill() {
                     "Click geometry, or a fill or hatch, to inspect it."
                 } else {
@@ -1791,57 +1776,59 @@ impl DriftApp {
             }
             [id] => {
                 let (Some(entity), Some(shape)) = (ed.doc.get(*id), ed.index.shape(*id)) else {
-                    return;
+                    return true;
                 };
-                let mut layer = ed
-                    .doc
-                    .layer(entity.layer)
-                    .map_or(String::new(), |l| format!("On layer {}", l.name));
-                // A kept corner or a fillet's centre says what it is (#501).
-                if let Some(kind) = ed.muted_kind(*id) {
-                    layer = format!("{} · {layer}", kind.label());
-                }
-                title(
-                    ui,
-                    Some(kind_icon(&entity.kind)),
-                    entity.kind.type_name(),
-                    &layer,
-                );
+                // A kept corner or a fillet's centre says what it is (#501). (Its layer is
+                // the row under the title.)
+                let what = ed.muted_kind(*id).map_or("", |kind| kind.label());
+                let (icon, name) = (kind_icon(&entity.kind), entity.kind.type_name());
                 let shape = *shape;
-                self.inspector_layer_row(ui);
+                sk.head(self, ui, Some(icon), name, what);
                 let ed = &self.drawing.editor;
-                theme::section(ui, "Geometry");
-                size_edit = size_rows(ui, ed, *id);
-                property_rows(ui, &shape, ed.doc.units());
+                size_edit = theme::fold(ui, "inspector_geometry", "Geometry", true, |ui| {
+                    let edit = size_rows(ui, ed, *id);
+                    property_rows(ui, &shape, ed.doc.units());
+                    edit
+                })
+                .flatten();
             }
             many => {
                 let n = many.len();
                 let summary = self.drawing.pick_memo.summary(&self.drawing.editor);
-                title(
+                sk.head(
+                    self,
                     ui,
                     Some(ToolKind::Select),
                     &format!("{n} selected"),
                     &summary,
                 );
-                self.inspector_layer_row(ui);
             }
         }
+        // (A group it is all of, under its head.)
+        self.group_inspector(ui);
+
+        // What holds the selection comes before how it looks: only the Inspector lists it.
+        self.constraint_list(ui);
 
         let d = &mut self.drawing;
+        let mut arrange = false;
         if let Some(shown) = d.pick_memo.line_kind(&d.editor) {
-            theme::section(ui, "Appearance");
-            if let Some(style) = theme::segmented(
-                ui,
-                shown,
-                &[
-                    (LineKind::Solid, "Geometry"),
-                    (LineKind::Construction, "Construction"),
-                    (LineKind::Center, "Center line"),
-                ],
-            ) {
-                self.set_selection_style(style);
-            }
-            self.appearance_panel(ui);
+            arrange = true;
+            // Folded until asked for: the bar over the canvas sets the same.
+            theme::fold(ui, "inspector_appearance", "Appearance", false, |ui| {
+                if let Some(style) = theme::segmented(
+                    ui,
+                    shown,
+                    &[
+                        (LineKind::Solid, "Geometry"),
+                        (LineKind::Construction, "Construction"),
+                        (LineKind::Center, "Center line"),
+                    ],
+                ) {
+                    self.set_selection_style(style);
+                }
+                self.appearance_panel(ui);
+            });
             // Filled shapes among the picked curves (a group's, say): their fills too.
             let shapes = self.drawing.editor.shapes_in_selection();
             if !shapes.fills.is_empty() {
@@ -1853,8 +1840,6 @@ impl DriftApp {
                 self.shapes_fill_section(ui, &shapes);
             }
             self.shown_when_section(ui);
-            theme::section(ui, "Arrange");
-            self.arrange_icons(ui);
         }
 
         let now = ui.input(|i| i.time);
@@ -1909,16 +1894,13 @@ impl DriftApp {
         self.centre_mark_button(ui);
         self.grid_line_section(ui);
         self.constraint_buttons(ui);
-        self.array_panel(ui, now);
-        self.constraint_list(ui);
-
-        if !self.drawing.editor.selection.is_empty() {
-            ui.add_space(12.0);
-            if theme::danger_button(ui, "Delete selection").clicked() {
-                self.drawing.editor.delete_selection();
-            }
-        }
-        ui.add_space(10.0);
+        // (Delete is the bar's bin and the Delete key.)
+        sk.foot(Foot {
+            arrange,
+            array: true,
+            ..Foot::default()
+        });
+        true
     }
 
     /// Add a relation or dimension offered for the selection. Returns a new dimension (to
@@ -1987,7 +1969,9 @@ impl DriftApp {
             if options.is_empty() && !switch {
                 continue;
             }
-            theme::section(ui, heading);
+            if !theme::fold_header(ui, ("inspector_add", is_dimension), heading, true) {
+                continue;
+            }
             if switch {
                 let picked =
                     theme::segmented(ui, self.relate_once, &[(false, "Keep"), (true, "Once")]);
@@ -2068,10 +2052,10 @@ impl DriftApp {
         let redundant = ed.analysis().redundant.clone();
         let picked = self.picked_relations().to_vec();
         let everything = ed.selection.is_empty() && ed.selected_midpoints.is_empty();
-        theme::section(
-            ui,
-            &format!("Relations & dimensions · {}", constraints.len()),
-        );
+        let heading = format!("Relations & dimensions · {}", constraints.len());
+        if !theme::fold_header(ui, "inspector_relations", &heading, true) {
+            return;
+        }
         // With nothing selected this lists the whole sketch: folded away unless asked for (or
         // something conflicts).
         if everything && conflicts.is_empty() {

@@ -3042,3 +3042,152 @@ fn a_row_whose_lead_cancelled_still_holds_the_columns_after() {
         vec![false, true, true, true, false, false, true, true, true]
     );
 }
+
+/// A corner at the origin, a side point 10 to the right and one `turn` degrees round from it, 8
+/// out; and the angle between them, asked to be `degrees`.
+fn hinge(turn: f64, degrees: f64) -> (Document, [EntityId; 3], Constraint) {
+    let mut doc = Document::new();
+    let at = doc.add_point(DVec2::ZERO);
+    let a = doc.add_point(v(10.0, 0.0));
+    let b = doc.add_point(DVec2::from_angle(turn.to_radians()) * 8.0);
+    let c = Constraint::PointAngle { at, a, b, degrees };
+    (doc, [at, a, b], c)
+}
+
+/// How far `x` is from `y` round the circle, in degrees.
+fn apart(x: f64, y: f64) -> f64 {
+    let d = (x - y).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
+
+#[test]
+fn a_point_angle_measures_from_0_to_360() {
+    for turn in [0.0, 30.0, 90.0, 180.0, 210.0, 270.0, 359.0] {
+        let (doc, _, c) = hinge(turn, 0.0);
+        let got = measure(&doc, &c).unwrap();
+        assert!(
+            (0.0..360.0).contains(&got) && apart(got, turn) < 1e-9,
+            "{turn}: {got}"
+        );
+    }
+    let (mut doc, [at, a, _], c) = hinge(30.0, 0.0);
+    doc.set_point(a, doc.point(at).unwrap()).unwrap();
+    assert_eq!(measure(&doc, &c), None);
+}
+
+#[test]
+fn a_point_angle_takes_one_freedom_and_repeats_its_lines_angle() {
+    for degrees in [60.0, 180.0, 210.0, 0.0] {
+        let (mut doc, [at, a, b], c) = hinge(degrees + 5.0, degrees);
+        doc.add_constraint(c).unwrap();
+        let report = solved(&mut doc);
+        assert!(report.converged, "{degrees}: {report:?}");
+        assert_eq!(report.dof, Some(5));
+        let now = measure(&doc, &c).unwrap();
+        assert!(apart(now, degrees) < 1e-7, "{degrees}: {now}");
+        let (la, lb) = (doc.add_line(at, a).unwrap(), doc.add_line(at, b).unwrap());
+        let lines = Constraint::Angle {
+            a: la,
+            b: lb,
+            degrees: degrees % 180.0,
+        };
+        doc.add_constraint(lines).unwrap();
+        let report = solved(&mut doc);
+        assert!(
+            report.converged && report.dof == Some(5),
+            "{degrees}: {report:?}"
+        );
+        assert_eq!(report.dependent_equations, 1, "{degrees}: {report:?}");
+    }
+}
+
+/// The sine is as good 180° round, and it is not the angle: a conflict, said at once and not
+/// after every iteration there is (which a drag would pay for).
+#[test]
+fn a_point_angle_met_the_other_way_round_is_not_met() {
+    for degrees in [0.0, 30.0, 90.0, 180.0, 210.0] {
+        let (mut doc, [at, a, b], c) = hinge(degrees + 180.0, degrees);
+        let id = doc.add_constraint(c).unwrap();
+        for p in [at, a, b] {
+            let to = doc.point(p).unwrap();
+            doc.add_constraint(Constraint::Fix { point: p, at: to })
+                .unwrap();
+        }
+        let report = analyze(&doc);
+        assert!(
+            !report.converged && report.conflicts.contains(&id),
+            "{degrees}: {report:?}"
+        );
+        // With a side free, it doesn't get there by itself.
+        let (mut doc, _, c) = hinge(degrees + 180.0, degrees);
+        doc.add_constraint(c).unwrap();
+        let report = solved(&mut doc);
+        assert!(
+            !report.converged && report.iterations <= 3,
+            "{degrees}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_triangles_third_point_angle_is_implied() {
+    let mut doc = Document::new();
+    let p = [v(0.0, 0.0), v(10.0, 1.0), v(3.0, 7.0)].map(|p| doc.add_point(p));
+    let c = |k: usize, degrees| Constraint::PointAngle {
+        at: p[k],
+        a: p[(k + 1) % 3],
+        b: p[(k + 2) % 3],
+        degrees,
+    };
+    for (k, degrees) in [50.0, 60.0, 70.0].into_iter().enumerate() {
+        doc.add_constraint(c(k, degrees)).unwrap();
+    }
+    let report = solved(&mut doc);
+    assert!(report.converged, "{report:?}");
+    assert_eq!((report.dof, report.dependent_equations), (Some(4), 1));
+    // And one that doesn't add up is a conflict.
+    let ids: Vec<_> = doc.constraints().map(|(id, _)| id).collect();
+    doc.set_constraint(ids[2], c(2, 71.0)).unwrap();
+    assert!(!solved(&mut doc).converged);
+}
+
+#[test]
+fn a_point_angle_with_an_arm_of_no_length_has_collapsed() {
+    let (mut doc, [at, a, _], c) = hinge(30.0, 30.0);
+    doc.add_constraint(c).unwrap();
+    assert!(degenerate_entities(&doc).is_empty());
+    doc.set_point(a, doc.point(at).unwrap()).unwrap();
+    assert_eq!(degenerate_entities(&doc), [a]);
+}
+
+/// The side point is swung about the corner, in strides a drag takes; the other side goes with it,
+/// the angle never lets go, and it is never met the other way round.
+#[test]
+fn an_angle_by_three_points_holds_its_value_under_a_drag() {
+    for degrees in [60.0, 180.0, 210.0] {
+        let (mut doc, [at, a, b], c) = hinge(degrees, degrees);
+        doc.add_constraint(c).unwrap();
+        doc.add_constraint(Constraint::Fix {
+            point: at,
+            at: DVec2::ZERO,
+        })
+        .unwrap();
+        for k in 1..=36 {
+            let to = DVec2::from_angle((10.0 * f64::from(k)).to_radians()) * 10.0;
+            doc.set_point(a, to).unwrap();
+            let report = solve(
+                &mut doc,
+                &SolveOptions {
+                    dragged: Param::point(a).to_vec(),
+                    ..Default::default()
+                },
+            );
+            assert!(report.converged, "{degrees} at {k}: {report:?}");
+            assert!(doc.point(a).unwrap().distance(to) < 1e-9);
+            let now = measure(&doc, &c).unwrap();
+            assert!(apart(now, degrees) < 1e-6, "{degrees} at {k}: {now}");
+        }
+        let b = doc.point(b).unwrap();
+        assert!(b.length() > 1.0, "the free side kept some length: {b}");
+    }
+}

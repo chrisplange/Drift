@@ -901,12 +901,76 @@ impl Document {
     /// each is recorded as a change from what it finds.
     pub fn replay(&mut self, tx: &Transaction) {
         self.keep_figures_of(tx);
+        // (What arrays have made meanwhile: `tx`'s records of them don't name it.)
+        let arrays: Vec<(crate::ArrayId, crate::ArrayMade)> = (tx.changes.iter())
+            .filter_map(|(key, ..)| match key {
+                Key::Array(id) => Some((*id, self.arrays.get(id)?.made.clone())),
+                _ => None,
+            })
+            .collect();
         for (key, _, after) in &tx.changes {
             self.record_touch(*key);
             self.restore(*key, after.clone());
         }
         self.structure = next_structure();
         self.make_up = self.structure;
+        for (id, made) in arrays {
+            self.keep_made_between(id, &made);
+        }
+    }
+
+    /// After a [`replay`](Self::replay) over a drawing where array `id` had made `made`: the
+    /// fills and paths it made after the replayed edit was first done, which the record that
+    /// edit left doesn't name, are its again, or go if the edit made its own or took what
+    /// they fill. Those of copies the edit detached stay, as plain ones.
+    fn keep_made_between(&mut self, id: crate::ArrayId, made: &crate::ArrayMade) {
+        let mut array = self.arrays.get(&id).cloned();
+        let copies: BTreeSet<EntityId> = (array.iter())
+            .flat_map(|a| a.made.curves.values().copied())
+            .collect();
+        for (key, fill) in &made.fills {
+            let Some(f) = self.fills.get(fill) else {
+                continue;
+            };
+            let named = |a: &crate::Array| a.made.fills.values().any(|x| x == fill);
+            if array.as_ref().is_some_and(named) {
+                continue;
+            }
+            if !f.boundary.iter().all(|c| self.entities.contains_key(c)) {
+                self.remove_fill(*fill);
+            } else if let Some(a) = &mut array
+                && f.boundary.iter().all(|c| copies.contains(c))
+            {
+                if a.made.fills.contains_key(key) {
+                    self.remove_fill(*fill);
+                } else {
+                    a.made.fills.insert(*key, *fill);
+                }
+            }
+        }
+        for (key, path) in &made.paths {
+            let Some(p) = self.paths.get(path) else {
+                continue;
+            };
+            let named = |a: &crate::Array| a.made.paths.values().any(|x| x == path);
+            if array.as_ref().is_some_and(named) {
+                continue;
+            }
+            if !p.curves.iter().all(|c| self.entities.contains_key(c)) {
+                self.remove_path(*path);
+            } else if let Some(a) = &mut array
+                && p.curves.iter().all(|c| copies.contains(c))
+            {
+                if a.made.paths.contains_key(key) {
+                    self.remove_path(*path);
+                } else {
+                    a.made.paths.insert(*key, *path);
+                }
+            }
+        }
+        if let Some(a) = array {
+            let _ = self.set_array(id, a);
+        }
     }
 
     /// Abandon the open transaction, restoring every touched entity.

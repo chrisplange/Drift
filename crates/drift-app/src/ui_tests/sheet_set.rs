@@ -65,6 +65,9 @@ fn template(text: &str) -> TitleBlockTemplate {
 fn three() -> Option<(Harness<'static, DriftApp>, Vec<SheetId>)> {
     let (mut h, ids) = with_sheets(&THREE)?;
     h.set_size(egui::vec2(1280.0, 1100.0));
+    // (The whole dock for one panel: a dock this tall otherwise keeps the Inspector over
+    // the other panels' tabs.)
+    h.state_mut().layout.top = [None, None];
     h.run();
     Some((h, ids))
 }

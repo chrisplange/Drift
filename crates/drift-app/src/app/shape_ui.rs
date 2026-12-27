@@ -2,6 +2,7 @@
 //! (the outline's colour, weight and line type, or none) and its Fill (none, solid or
 //! hatch). Area fills (bounded by several shapes' lines) keep the fill's own inspector.
 
+use crate::app::inspector::{Delete, Foot, Skeleton};
 use std::collections::BTreeSet;
 
 use drift_core::{EntityId, LineType};
@@ -38,14 +39,14 @@ impl DriftApp {
     }
 
     /// The Inspector for picked filled shapes. Returns whether it showed.
-    pub(crate) fn shape_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn shape_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let Some(shapes) = self.picked_shapes() else {
             return false;
         };
         let first = shapes.fills[0];
-        let Some(fill) = self.drawing.editor.doc.fill(first).cloned() else {
+        if self.drawing.editor.doc.fill(first).is_none() {
             return false;
-        };
+        }
         let (name, detail) = match shapes.fills.len() {
             1 => {
                 // A lone circle or ellipse goes by its name; anything else is a shape.
@@ -58,40 +59,34 @@ impl DriftApp {
                         .map_or("Shape", |e| e.kind.type_name()),
                     _ => "Shape",
                 };
-                let layer = self
-                    .drawing
-                    .editor
-                    .doc
-                    .layer(fill.layer)
-                    .map_or(String::new(), |l| format!("On layer {}", l.name));
-                (name.to_owned(), layer)
+                (name.to_owned(), String::new())
             }
             n => (format!("{n} shapes"), String::new()),
         };
-        app::panels::title(ui, Some(ToolKind::Rectangle), &name, &detail);
-        // A shape picked whole takes its fill, a fill picked on its own goes alone (#266).
-        self.inspector_layer_row(ui);
+        // (The Layer row: a shape picked whole takes its fill, a fill picked on its own goes
+        // alone, #266.)
+        sk.head(self, ui, Some(ToolKind::Rectangle), &name, &detail);
         self.group_inspector(ui);
         self.fill_notices(ui, first);
 
-        theme::section(ui, "Stroke");
-        self.stroke_section(ui, &shapes.curves);
+        if theme::fold_header(ui, "inspector_stroke", "Stroke", true) {
+            self.stroke_section(ui, &shapes.curves);
+        }
 
-        theme::section(ui, "Fill");
-        if self.shapes_fill_section(ui, &shapes) {
+        if theme::fold_header(ui, "inspector_fill", "Fill", true)
+            && self.shapes_fill_section(ui, &shapes)
+        {
             return true;
         }
 
         self.shown_when_section(ui);
-        theme::section(ui, "Arrange");
-        self.arrange_icons(ui);
         if let ([_], Some(shape)) = (
             shapes.fills.as_slice(),
             self.drawing.editor.fill_shapes().get(&first).cloned(),
-        ) {
+        ) && theme::fold_header(ui, "inspector_size", "Size", true)
+        {
             let units = self.drawing.editor.doc.units();
             let r = &shape.region;
-            theme::section(ui, "Size");
             theme::row(ui, "Area", |ui| {
                 ui.label(units.format_area(r.area));
             });
@@ -99,15 +94,12 @@ impl DriftApp {
                 ui.label(units.format_readout(r.perimeter));
             });
         }
-        ui.add_space(12.0);
-        if theme::danger_button(ui, "Delete").clicked() {
-            // The whole shape: its outline, and with it its fill.
-            self.drawing
-                .editor
-                .selection
-                .extend(shapes.curves.iter().copied());
-            self.drawing.editor.delete_selection();
-        }
+        // (Delete takes the whole shape: its outline, and with it its fill.)
+        sk.foot(Foot {
+            arrange: true,
+            delete: Some(Delete::With(shapes.curves.to_vec())),
+            ..Foot::default()
+        });
         true
     }
 

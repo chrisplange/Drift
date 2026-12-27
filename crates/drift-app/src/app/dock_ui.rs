@@ -42,6 +42,12 @@ const BODY_MARGIN: egui::Margin = egui::Margin {
 const DETACH: f32 = 40.0;
 /// Space between stacked panels (it resizes them).
 const DIVIDER: f32 = 7.0;
+/// The least height of a dock that shows its kept panel over its tabs; a shorter one shows
+/// it as a tab like the rest.
+const STACK_HEIGHT: f32 = 760.0;
+/// The least height of either part of such a dock: its kept panel, or what is under its
+/// tabs.
+const MIN_PART: f32 = 160.0;
 /// Space kept between a floating window Drift places itself and the canvas edge.
 const EDGE_GAP: f32 = 14.0;
 /// Space kept between floating windows Drift places itself.
@@ -178,7 +184,12 @@ impl DriftApp {
             && let Place::Dock(side) = self.layout.place(from)
         {
             let to = self.layout.place(p);
-            if to == Place::Hidden || to == Place::Dock(side) {
+            // (A dock that keeps a panel over its tabs shows both: the kept one's click
+            // may bring a tab forward under it, and it needn't come forward itself.)
+            let i = side.index();
+            let kept = self.layout.kept(side).filter(|_| self.layout.stacked[i]);
+            let beside = to == Place::Dock(side) && kept == Some(from);
+            if to == Place::Hidden || (to == Place::Dock(side) && !beside) {
                 return;
             }
         }
@@ -234,15 +245,21 @@ impl DriftApp {
                 .show(ui, |ui| self.rail(ui, side, &panels))
                 .response
         } else {
-            let front = self.layout.active[i]
-                .filter(|p| panels.contains(p))
-                .unwrap_or(panels[0]);
+            let front = self.layout.front(side).unwrap_or(panels[0]);
+            // The panel kept over the tabs, where the dock had the height for both when it
+            // was last drawn, and the tab in front under it.
+            let kept = self.layout.kept(side).filter(|_| self.layout.stacked[i]);
+            let under = self.layout.front_under(side).unwrap_or(front);
             // Never narrower than what the front panel holds. A dock can't measure that
             // before it is drawn, so it learns it from what was cut off: while the edge is
             // held, the least width found holds the edge there (from the next frame); let go,
             // it is forgotten, so contents that have since become narrower can be narrowed
             // to. What was cut off when nothing is held widens the dock to fit.
-            let over = self.dock_view.overflow.get(&front).copied().unwrap_or(0.0);
+            let cut = |p: Panel| self.dock_view.overflow.get(&p).copied().unwrap_or(0.0);
+            let over = match kept {
+                Some(kept) => cut(kept).max(cut(under)),
+                None => cut(front),
+            };
             let needs = &mut self.dock_view.dock_needs[i];
             if !ui.input(|i| i.pointer.primary_down()) {
                 *needs = None;
@@ -259,12 +276,19 @@ impl DriftApp {
                 .min_size(least)
                 .frame(egui::Frame::side_top_panel(&style).inner_margin(egui::Margin::ZERO))
                 .show(ui, |ui| {
-                    if !self.tab_bar(ui, side, &panels, front) {
-                        front_title(ui, front);
+                    let tall = ui.available_height() >= STACK_HEIGHT;
+                    self.layout.stacked[i] = tall;
+                    match self.layout.kept(side).filter(|_| tall) {
+                        Some(kept) => self.stacked_dock(ui, side, kept),
+                        None => {
+                            if !self.tab_bar(ui, side, &panels, front) {
+                                front_title(ui, front);
+                            }
+                            egui::Frame::new()
+                                .inner_margin(BODY_MARGIN)
+                                .show(ui, |ui| self.panel_body(ui, front));
+                        }
                     }
-                    egui::Frame::new()
-                        .inner_margin(BODY_MARGIN)
-                        .show(ui, |ui| self.panel_body(ui, front));
                 })
                 .response
         };
@@ -276,6 +300,101 @@ impl DriftApp {
         theme::pane_edge(ui, response.rect, edge);
         self.dock_view.docks[i] = Some(response.rect);
         self.dock_view.dock_widths[i] = response.rect.width();
+    }
+
+    /// A dock with the height for it: its kept panel under a header of its own, a divider
+    /// to drag, then the other panels' tabs and the one in front of them.
+    fn stacked_dock(&mut self, ui: &mut egui::Ui, side: Side, kept: Panel) {
+        let i = side.index();
+        let tabs = self.layout.tabs_under(side);
+        let Some(under) = self.layout.front_under(side) else {
+            return;
+        };
+        let room = ui.available_height() - DIVIDER;
+        let most = (room - MIN_PART - TAB_BAR).max(MIN_PART);
+        let above = (room * self.layout.share[i]).clamp(MIN_PART, most).floor();
+        let width = ui.available_width();
+        // The kept panel, in its share of the height.
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, above), egui::Sense::hover());
+        let mut part = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("dock_kept", side.name()))
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        part.set_clip_rect(rect.intersect(ui.clip_rect()));
+        self.kept_header(&mut part, kept);
+        egui::Frame::new()
+            .inner_margin(BODY_MARGIN)
+            .show(&mut part, |ui| self.panel_body(ui, kept));
+        // The divider: drag it to share the height, double-click for the usual share.
+        let (bar, response) =
+            ui.allocate_exact_size(egui::vec2(width, DIVIDER), egui::Sense::click_and_drag());
+        let hot = response.hovered() || response.dragged();
+        let color = if hot {
+            theme::accent(ui.visuals().dark_mode)
+        } else {
+            theme::hairline(ui)
+        };
+        ui.painter().hline(
+            bar.x_range(),
+            bar.center().y,
+            egui::Stroke::new(if hot { 2.0 } else { 1.0 }, color),
+        );
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        let response = response.on_hover_text("Drag to resize · double-click to reset");
+        if response.double_clicked() {
+            self.layout.share[i] = crate::dock::TOP_SHARE;
+        } else if response.dragged() && room > 0.0 {
+            let to = (above + response.drag_delta().y).clamp(MIN_PART, most);
+            self.layout.share[i] = to / room;
+        }
+        // The other panels, as tabs.
+        if !self.tab_bar(ui, side, &tabs, under) {
+            front_title(ui, under);
+        }
+        egui::Frame::new()
+            .inner_margin(BODY_MARGIN)
+            .show(ui, |ui| self.panel_body(ui, under));
+    }
+
+    /// The header of a dock's kept panel: its icon and name, and its menu.
+    fn kept_header(&mut self, ui: &mut egui::Ui, p: Panel) {
+        let (row, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), TAB_BAR),
+            egui::Sense::hover(),
+        );
+        let n = theme::neutrals(ui.visuals().dark_mode);
+        ui.painter().hline(
+            row.x_range(),
+            row.bottom(),
+            egui::Stroke::new(1.0, theme::hairline(ui)),
+        );
+        icons::glyph(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(row.left() + 6.0 + 17.0, row.center().y),
+                egui::Vec2::splat(15.0),
+            ),
+            glyph(p),
+            n.text,
+        );
+        ui.painter().text(
+            egui::pos2(row.left() + 6.0 + 30.0, row.center().y),
+            egui::Align2::LEFT_CENTER,
+            p.title(),
+            egui::FontId::new(theme::size::BODY, theme::bold()),
+            n.text,
+        );
+        let more = egui::Rect::from_center_size(
+            egui::pos2(row.right() - 20.0, row.center().y),
+            egui::Vec2::splat(24.0),
+        );
+        let id = ui.id().with(("kept_more", p.key()));
+        let menu = icon_at(ui, more, id, Glyph::More, "Panel options");
+        egui::Popup::menu(&menu).show(|ui| self.panel_menu(ui, p));
     }
 
     /// A panel's contents.
@@ -365,7 +484,7 @@ impl DriftApp {
             }
             response.context_menu(|ui| self.panel_menu(ui, p));
             if response.clicked() {
-                self.layout.active[i] = Some(p);
+                self.layout.bring_front(p);
             }
             let r = match (sliding, pointer) {
                 (Some(d), Some(at)) if d == p => {
@@ -507,6 +626,24 @@ impl DriftApp {
                 ui.close();
             }
         }
+        // Docked with another panel: kept over the dock's tabs, in sight whichever is in
+        // front (where the dock has the height for both).
+        if let Place::Dock(side) = place
+            && self.layout.dock(side).len() > 1
+        {
+            let kept = self.layout.kept(side) == Some(p);
+            if ui
+                .add(egui::Button::selectable(kept, "Keep above the tabs"))
+                .on_hover_text(
+                    "Always in sight over the dock's other panels, where the dock is tall \
+                     enough for both",
+                )
+                .clicked()
+            {
+                self.layout.keep_above(p, !kept);
+                ui.close();
+            }
+        }
         ui.separator();
         let close = if p == Panel::Layers {
             egui::Button::new("Close").shortcut_text(app::panels::shortcut("L", false))
@@ -578,7 +715,7 @@ impl DriftApp {
                     p.title().to_owned()
                 });
                 if response.clicked() {
-                    self.layout.active[i] = Some(p);
+                    self.layout.bring_front(p);
                     self.layout.collapsed[i] = false;
                 }
                 response.context_menu(|ui| self.panel_menu(ui, p));
@@ -1552,12 +1689,19 @@ impl DriftApp {
             .into_iter()
             .find(|(_, r)| r.contains(pos))?;
         let bar = self.dock_view.bars[side.index()];
+        // (The panel a dock keeps over its tabs has no tab in the bar: a place among the
+        // tabs is one further on among the dock's panels from where that one is.)
+        let i = side.index();
+        let kept = self.layout.kept(side).filter(|_| self.layout.stacked[i]);
+        let kept_at = kept.and_then(|k| self.layout.dock(side).iter().position(|p| *p == k));
         let index = bar.filter(|b| in_bar(*b, pos)).map(|_| {
-            self.dock_view
+            let among = self
+                .dock_view
                 .tabs
                 .iter()
                 .filter(|(s, p, r)| *s == side && *p != panel && r.center().x < pos.x)
-                .count()
+                .count();
+            among + usize::from(kept_at.is_some_and(|at| among >= at))
         });
         Some(Drop::Dock { side, index, zone })
     }

@@ -75,6 +75,7 @@ impl DriftApp {
             Command::Panel(p) => self.layout.is_shown(p) && !self.dock_view.hide_all,
             Command::HideAllPanels => self.dock_view.hide_all,
             Command::SheetPreview => self.drawing.view.sheet_preview,
+            Command::BlenderLink => self.drawing.is_blender_linked(),
             _ => return None,
         })
     }
@@ -311,6 +312,7 @@ impl DriftApp {
             Command::ExportSvg => self.export_svg(&painter),
             Command::ExportDxf => self.export_dxf(),
             Command::ExportProfiles => self.export_profiles(),
+            Command::BlenderLink => self.toggle_blender_link(),
             Command::ExportModelSvg => self.export_model(&painter, false),
             Command::ExportModelPdf => self.export_model(&painter, true),
             Command::ExportPng => self.export_png(&painter),

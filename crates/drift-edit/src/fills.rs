@@ -2441,7 +2441,17 @@ impl Editor {
         let [f] = self.selected_fills.iter().copied().collect::<Vec<_>>()[..] else {
             return None;
         };
-        matches!(self.fill_kind(f), Err(NotAShape::Corners(_))).then_some(f)
+        let Err(NotAShape::Corners(pairs)) = self.fill_kind(f) else {
+            return None;
+        };
+        (!self.corners_to_join(pairs).is_empty()).then_some(f)
+    }
+
+    /// The corners among `pairs` that can be joined: not one a wall, an offset or an array
+    /// made, which would be put back on a point of its own.
+    fn corners_to_join(&self, mut pairs: Vec<(EntityId, EntityId)>) -> Vec<(EntityId, EntityId)> {
+        pairs.retain(|(a, b)| !self.is_made(*a) && !self.is_made(*b));
+        pairs
     }
 
     /// Join the corners of fill `id`'s outline that lie on each other but aren't one point
@@ -2450,6 +2460,14 @@ impl Editor {
         let Err(NotAShape::Corners(pairs)) = self.fill_kind(id) else {
             return Err("Its outline has no corners to join".into());
         };
+        let pairs = self.corners_to_join(pairs);
+        if pairs.is_empty() {
+            return Err(
+                "Its corners are of copies or offsets, which follow their source: Detach to join \
+                 them"
+                    .into(),
+            );
+        }
         self.doc.begin();
         for (a, b) in &pairs {
             if let Err(e) = self.doc.join_points(*a, *b) {

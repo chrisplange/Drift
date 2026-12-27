@@ -127,6 +127,7 @@ pub(super) fn describe_constraint(doc: &Document, id: ConstraintId) -> Value {
         | Constraint::VerticalDistance { a, b, .. }
         | Constraint::RadialGap { a, b, .. }
         | Constraint::Angle { a, b, .. } => vec![("a", e(a)), ("b", e(b))],
+        Constraint::PointAngle { at, a, b, .. } => vec![("at", e(at)), ("a", e(a)), ("b", e(b))],
         Constraint::Horizontal { line } | Constraint::Vertical { line } => {
             vec![("line", e(line))]
         }
@@ -214,6 +215,7 @@ pub(super) fn type_name(c: &Constraint) -> &'static str {
         Constraint::VerticalDistance { .. } => "vertical_distance",
         Constraint::RadialGap { .. } => "radial_gap",
         Constraint::Angle { .. } => "angle",
+        Constraint::PointAngle { .. } => "point_angle",
     }
 }
 

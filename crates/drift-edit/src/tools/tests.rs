@@ -11211,6 +11211,63 @@ fn a_quarter_turn_that_bends_one_side_leaves_the_others_on_their_variables() {
     assert!(said.contains("1 dimension(s) no longer go by"), "{said}");
 }
 
+/// A wall turned by quarters keeps its shape where another ends on it, with its length a hair off
+/// its variable's: finding out whether it can have that length bent it (Opus's review of #978).
+#[test]
+fn a_quarter_turn_leaves_a_wall_that_another_ends_on_its_shape() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.doc.begin();
+    let mut wall = |at: &[DVec2]| {
+        let points: Vec<EntityId> = at.iter().map(|at| ed.doc.add_point(*at)).collect();
+        let curves: Vec<EntityId> = points
+            .windows(2)
+            .map(|p| ed.doc.add_line(p[0], p[1]).unwrap())
+            .collect();
+        for &line in &curves {
+            ed.doc.set_style(line, drift_core::LineKind::Construction);
+        }
+        let path = drift_core::Path {
+            curves: curves.clone(),
+            closed: false,
+        };
+        let path = ed.doc.add_path(path).unwrap();
+        let wall = drift_core::Wall::new(path, 100.0, drift_core::LayerId::DEFAULT);
+        (ed.doc.add_wall(wall).unwrap(), points, curves)
+    };
+    let (host, p, run) = wall(&[v(0.0, 0.0), v(4000.0, 0.0), v(4000.0, 3000.0)]);
+    let (branch, _, _) = wall(&[v(2000.0, 0.0), v(2000.0, -2000.0)]);
+    assert!(ed.commit("Walls"));
+    assert!(ed.join_walls(&[host, branch]));
+    let tee = ed.doc.wall(branch).unwrap().ends[0].tee;
+    assert_eq!(tee.map(|t| t.0), Some(host));
+    let wide = Constraint::HorizontalDistance {
+        a: p[0],
+        b: p[1],
+        value: 4000.0,
+    };
+    ed.add_constraints("Relate", &[wide]).unwrap();
+    let dim = ed.doc.constraints().map(|(id, _)| id).last().unwrap();
+    let length = drift_core::Kind::Length;
+    let w = ed.add_variable("w", "4000 mm", length).unwrap();
+    ed.set_dimension_text(dim, "w").unwrap();
+
+    ed.doc.begin();
+    ed.doc.set_point(p[1], v(4000.000_005, 0.0)).unwrap();
+    let ends = ed.doc.defining_points(run.iter().copied());
+    let (ok, removed) = ed.rotate_geometry(&run, &ends, DVec2::ZERO, 90.0);
+    assert!(ok);
+    ed.restore_after_rotation(&removed, 90.0);
+    assert!(ed.commit("Rotate"), "{:?}", ed.out.notice);
+    let at = [0, 1, 2].map(|k| ed.doc.point(p[k]).unwrap());
+    let (first, second) = (at[1] - at[0], at[2] - at[1]);
+    assert!(first.distance(v(0.0, 4000.0)) < 1e-3, "{at:?}");
+    assert!(second.distance(v(-3000.0, 0.0)) < 1e-3, "{at:?}");
+    assert_eq!(ed.doc.expression(dim), Some("w"));
+    assert!(ed.analysis().conflicts.is_empty());
+    assert!(ed.set_variable(w, "4100 mm").is_ok());
+}
+
 /// Random drawings turned by quarters. One turned whole keeps every dimension on its variable:
 /// a size a few of the solver's bars off is where a solve landed, not bent. However one is
 /// turned, a variable that could be changed still can.

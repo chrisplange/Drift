@@ -1422,13 +1422,30 @@ impl Editor {
                 bent.push(id);
             }
         }
-        if !near.is_empty() {
+        let (mut unlinked, mut sizeless) = (0, 0);
+        loop {
+            for id in std::mem::take(&mut bent) {
+                self.doc.set_expression(id, None);
+                let c = self.doc.constraint(id).copied();
+                let now = c.and_then(|c| Some(c.with_value(drift_solver::measure(&self.doc, &c)?)));
+                if now.is_some_and(|c| self.doc.set_constraint(id, c).is_ok()) {
+                    unlinked += 1;
+                } else {
+                    self.doc.remove_constraint(id);
+                    sizeless += 1;
+                }
+            }
+            if near.is_empty() {
+                break;
+            }
             let start = self.geometry_of(&scope);
             // (Not as the commit solves: keeping shapes too, that has coarser bars than the
             // drawing's analysis, which would then show what it leaves as a conflict.)
-            let report = self.solve_in(&[], scope);
+            let report = self.solve_in(&[], scope.clone());
             let conflicts = self.new_conflicts(&report);
-            // (What takes more than a last step, the rest being bent, is the commit's to settle.)
+            // More than a last step is the commit's to take, which keeps shapes: a wall that
+            // ends on what was turned hasn't followed it yet, and this would bend the two to
+            // meet (Opus's review of #978).
             let settled = report.converged
                 && start.points.iter().all(|&(id, was)| {
                     let now = self.doc.point(id);
@@ -1437,20 +1454,15 @@ impl Editor {
             if conflicts || !settled {
                 self.restore_geometry(&start);
             }
-            if conflicts {
-                bent.extend(near);
+            if !conflicts {
+                break;
             }
-        }
-        let (mut unlinked, mut sizeless) = (0, 0);
-        for id in bent {
-            self.doc.set_expression(id, None);
-            let c = self.doc.constraint(id).copied();
-            let now = c.and_then(|c| Some(c.with_value(drift_solver::measure(&self.doc, &c)?)));
-            if now.is_some_and(|c| self.doc.set_constraint(id, c).is_ok()) {
-                unlinked += 1;
-            } else {
-                self.doc.remove_constraint(id);
-                sizeless += 1;
+            // Only those in what conflicts, if it says which; then the others are tried again.
+            bent = near
+                .extract_if(.., |id| report.conflicts.contains(id))
+                .collect();
+            if bent.is_empty() {
+                bent = std::mem::take(&mut near);
             }
         }
         (unlinked, sizeless)

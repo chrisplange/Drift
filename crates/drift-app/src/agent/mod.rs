@@ -31,6 +31,7 @@ pub(crate) mod raster;
 mod render;
 mod schema;
 mod script;
+mod simplify;
 pub(crate) mod sketch;
 mod walls;
 
@@ -335,6 +336,7 @@ impl Session {
                 self.step(&step(label), |s| blocks::blocks(s, a))
             }
             "import_file" => self.step(&step("import"), |s| files::import(s, a)),
+            "simplify" => self.step(&step("simplify"), |s| simplify::simplify(s, a)),
             "batch" => self.step(&step("batch"), |s| {
                 let done = s.holding_files(|s| s.batch(a, image))?;
                 s.write_held()?;

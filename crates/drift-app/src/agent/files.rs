@@ -213,6 +213,9 @@ fn scale_arg(a: &Value) -> Result<f64, String> {
     }
 }
 
+/// The most curves an import lists by id.
+const MOST_IDS: usize = 2000;
+
 pub(super) fn import(s: &mut Session, a: &Value) -> Res {
     let path = resolve(s, args::str_(a, "path")?, true)?;
     let name = path
@@ -317,6 +320,23 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
     if !ed.commit_import("Import") {
         return Err(ed.out.notice.take().unwrap_or("the import failed".into()));
     }
+    // Mended as it comes in, if asked: what the file brought, among itself alone.
+    let simplified = match a.get("simplify") {
+        None | Some(Value::Null | Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => {
+            let brought: std::collections::BTreeSet<_> = made.iter().copied().collect();
+            let (curves, _) = ed.simplify_curves(Some(&brought));
+            let tolerance = match super::simplify::tolerance_arg(a)? {
+                Some(t) => t,
+                None => drift_edit::editor::Editor::repair_tolerance(&curves),
+            };
+            let done = ed.simplify_alone(&brought, &super::simplify::options(tolerance))?;
+            Some(super::simplify::report(ed, &done, tolerance))
+        }
+        Some(_) => return Err("`simplify` must be true or false".into()),
+    };
+    let made: Vec<_> = made.into_iter().filter(|id| ed.doc.contains(*id)).collect();
+    let ed = &mut s.editor;
     let curves = made
         .iter()
         .filter(|id| ed.doc.get(**id).is_some_and(|e| !e.kind.is_point()))
@@ -336,6 +356,13 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
         "skipped": report.skipped.iter().map(|(what, n)| format!("{n} {what}")).collect::<Vec<_>>(),
         "notes": notes,
         "pictures": pictures.map(|id| id.to_string()),
+        "simplified": simplified,
+        "ids": (curves <= MOST_IDS).then(|| {
+            let curve = |id: &&drift_core::EntityId| {
+                ed.doc.get(**id).is_some_and(|e| !e.kind.is_point())
+            };
+            made.iter().filter(curve).map(|id| args::id(*id)).collect::<Vec<_>>()
+        }),
     }))
 }
 

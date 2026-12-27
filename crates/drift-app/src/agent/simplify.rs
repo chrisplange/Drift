@@ -1,0 +1,155 @@
+//! `simplify`: Drift's Simplify on the drawing or on some of its curves, as mending a
+//! drawing made in another program needs it, and what it did.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use drift_core::{EntityId, LineKind};
+use drift_edit::editor::Editor;
+use drift_edit::simplify::Simplified;
+use drift_geom::simplify::{Options, Pass};
+use serde_json::{Value, json};
+
+use super::args::{self, num, pt};
+use super::{Res, Session};
+
+/// The most open ends listed.
+const MOST_ENDS: usize = 40;
+
+/// The ends of solid curves that meet nothing: no other curve ends there, and none passes
+/// through. Each with how far it is from the nearest other curve.
+fn open_ends(ed: &Editor) -> Vec<Value> {
+    let doc = &ed.doc;
+    let mut uses: BTreeMap<EntityId, (usize, EntityId)> = BTreeMap::new();
+    let mut shapes = Vec::new();
+    for (id, e) in doc.iter() {
+        if e.kind.is_point() || e.style != LineKind::Solid {
+            continue;
+        }
+        let Some(shape) = doc.shape(id) else { continue };
+        shapes.push((id, shape));
+        for p in e.kind.ends().into_iter().flatten() {
+            uses.entry(p).or_insert((0, id)).0 += 1;
+        }
+    }
+    let index = drift_geom::BoxIndex::new(shapes.iter().map(|(_, s)| s.bounds()));
+    let mut open = Vec::new();
+    for (p, (n, own)) in uses {
+        let Ok(at) = doc.point(p) else { continue };
+        if n != 1 {
+            continue;
+        }
+        let same = drift_core::tolerance::same(at.abs().max_element());
+        // (The nearest curve by its box first: near enough to say how wide the gap is.)
+        let reach = drift_core::Bounds {
+            min: at - drift_core::DVec2::splat(1.0),
+            max: at + drift_core::DVec2::splat(1.0),
+        };
+        let gap = index
+            .near(&reach)
+            .into_iter()
+            .map(|k| &shapes[k])
+            .filter(|(id, _)| *id != own)
+            .map(|(_, s)| drift_geom::nearest_point(s, at).distance(at))
+            .fold(f64::INFINITY, f64::min);
+        if gap > same {
+            let mut end = json!({ "point": args::id(p), "at": pt(at), "curve": args::id(own) });
+            if gap.is_finite() {
+                end["gap"] = num(gap);
+            }
+            open.push(end);
+        }
+    }
+    open
+}
+
+/// What a Simplify did, for a tool's result.
+pub(super) fn report(ed: &mut Editor, done: &Simplified, tolerance: f64) -> Value {
+    let plan = &done.plan;
+    let units = ed.doc.units();
+    let mut summary = drift_edit::simplify::summary(plan, |mm| units.format_length(mm));
+    if done.strays > 0 && plan.is_empty() {
+        summary = String::from("Simplified:");
+    }
+    if done.strays > 0 {
+        summary += &format!(" {} stray point(s) removed.", done.strays);
+    }
+    let mut v = json!({
+        "summary": summary,
+        "tolerance": num(tolerance),
+        "removed": {
+            "no_length": plan.removed(Pass::Degenerate),
+            "drawn_twice": plan.removed(Pass::Duplicates),
+            "overlapping": plan.removed(Pass::Overlaps),
+            "joined_end_to_end": plan.removed(Pass::Join),
+            "stray_points": done.strays,
+        },
+        "curves_made": {
+            "arcs": plan.made(Pass::Arcs),
+            "smooth": plan.made(Pass::Curves),
+            "from_segments": plan.removed(Pass::Arcs) + plan.made(Pass::Arcs)
+                + plan.removed(Pass::Curves) + plan.made(Pass::Curves),
+        },
+        "ends_joined": plan.removed(Pass::Gaps),
+        "moved": num(plan.moved()),
+        "sag": num(plan.sag()),
+    });
+    if let Some(m) = plan.mirror {
+        v["symmetric_about"] = json!({ if m.level { "y" } else { "x" }: num(m.at) });
+    }
+    v
+}
+
+/// The state of the drawing's outlines: its curves, closed areas and open ends.
+fn state(ed: &mut Editor) -> Value {
+    let curves = ed.doc.iter().filter(|(_, e)| !e.kind.is_point()).count();
+    let regions = ed.regions().len();
+    let open = open_ends(ed);
+    let mut v = json!({ "curves": curves, "regions": regions, "open_ends": open.len() });
+    if !open.is_empty() {
+        v["open_at"] = json!(open.iter().take(MOST_ENDS).collect::<Vec<_>>());
+    }
+    v
+}
+
+/// The options a tool simplifies with: every pass, stray points too, within `tolerance`.
+pub(super) fn options(tolerance: f64) -> Options {
+    Options {
+        strays: true,
+        ..Options::new(tolerance)
+    }
+}
+
+/// `a.tolerance`, if it is given: a length in mm, more than nothing.
+pub(super) fn tolerance_arg(a: &Value) -> Result<Option<f64>, String> {
+    match args::opt_f64(a, "tolerance")? {
+        Some(t) if t > 0.0 => Ok(Some(t)),
+        Some(_) => Err("`tolerance` must be more than 0 (mm)".into()),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn simplify(s: &mut Session, a: &Value) -> Res {
+    let only: Option<BTreeSet<EntityId>> = match a.get("ids") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(
+            args::entities_at(&s.editor.doc, a, "ids")?
+                .into_iter()
+                .collect(),
+        ),
+    };
+    if only.as_ref().is_some_and(BTreeSet::is_empty) {
+        return Err("`ids` is empty (leave it out for the whole drawing)".into());
+    }
+    let ed = &mut s.editor;
+    let (curves, _) = ed.simplify_curves(only.as_ref());
+    let tolerance = match tolerance_arg(a)? {
+        Some(t) => t,
+        None => Editor::repair_tolerance(&curves),
+    };
+    let before = state(ed);
+    let done = ed.simplify(only.as_ref(), &options(tolerance))?;
+    let mut v = report(ed, &done, tolerance);
+    v["before"] = before;
+    v["after"] = state(ed);
+    Ok(v)
+}

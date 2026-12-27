@@ -6,18 +6,30 @@
 //! [`plan`] only works out the changes, from shapes: it changes nothing, has no clock and
 //! knows no document. Whoever applies a [`Plan`] takes its changes in order.
 //!
-//! **How far things move.** Every pass but one keeps what it replaces within the tolerance
-//! of what replaces it ([`Change::moved`] is how far, for each change). Recognising an arc
-//! keeps the *corners* of the segments within the tolerance of the arc; the arc itself
-//! bulges off each chord, as the curve the segments stood for did, by [`Change::sag`]. That
-//! is bounded by the turn a corner may take ([`Options::max_turn`]), not by the tolerance.
+//! **How far things move.** Every pass but the two that make curves of segments keeps what
+//! it replaces within the tolerance of what replaces it ([`Change::moved`] is how far, for
+//! each change). Recognising an arc or a smooth curve keeps the *corners* of the segments
+//! within the tolerance of the curve; the curve itself bulges off each chord, as the curve
+//! the segments stood for did, by [`Change::sag`]. That is bounded by the turn a corner may
+//! take ([`Options::max_turn`]), not by the tolerance. An end that was on such a segment is
+//! put on the curve, so it moves by as much as the curve stands off there ([`Snap::moved`]).
+//! And where the drawing is the same on both sides of a line ([`Mirror`]), a corner one side
+//! has and the other lacks may be a few tolerances off the edge it is taken out of.
 //!
 //! **What is taken for an arc.** Segments of one length whose corners are on one circle,
 //! turning one way by no more than [`MAX_TURN`] a corner, [`MIN_SEGMENTS`] of them or more
-//! and [`MIN_SWEEP`] round or more. A coarse polygon stays a polygon, and a spline or an
-//! ellipse drawn in segments stays segments.
+//! and [`MIN_SWEEP`] round or more. A coarse polygon stays a polygon.
+//!
+//! **What is taken for a smooth curve.** What is left of a run of segments once the arcs
+//! are found: [`MIN_CURVE_SEGMENTS`] or more that turn by no more than [`MAX_TURN`] a
+//! corner, none of them much longer than the ones beside it (that one is a straight line the
+//! curve runs into). Such a run becomes one arc where its corners are on one, else as few
+//! Béziers as pass within the tolerance of every corner, each carrying on in the direction
+//! the last one ended in. A Bézier bulges off its segments as an arc does, by no more than a
+//! curve through those corners would ([`Change::sag`]). Where that takes more than half as
+//! many curves as there were segments, the run was no smooth curve and stays as it is.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
 
 use drift_core::{Bounds, DVec2, EntityId, Shape};
@@ -54,17 +66,20 @@ pub enum Pass {
     Join,
     /// Runs of short segments round a circle.
     Arcs,
+    /// Runs of short segments along a smooth curve.
+    Curves,
     /// Ends that miss each other by a hair.
     Gaps,
 }
 
 impl Pass {
-    pub const ALL: [Pass; 6] = [
+    pub const ALL: [Pass; 7] = [
         Pass::Degenerate,
         Pass::Duplicates,
         Pass::Overlaps,
         Pass::Join,
         Pass::Arcs,
+        Pass::Curves,
         Pass::Gaps,
     ];
 }
@@ -81,6 +96,23 @@ pub const MIN_SWEEP: f64 = TAU / 16.0;
 /// The fewest segments taken for an arc.
 pub const MIN_SEGMENTS: usize = 4;
 
+/// The fewest segments taken for a smooth curve.
+pub const MIN_CURVE_SEGMENTS: usize = 4;
+
+/// A segment this many times longer than the ones beside it is no part of a curve drawn in
+/// segments: it is a straight line the curve runs into.
+const LONG_SIDE: f64 = 4.0;
+
+/// An arc drawn coarsely turns at each corner by up to this many times [`MAX_TURN`] (a
+/// circle in eight segments), where its corners turn alike and its segments are alike in
+/// length: the larger within [`ALIKE`] times the smaller.
+const COARSE: f64 = 2.0;
+
+/// How many tolerances off its edge a corner with no twin may be and still go (see
+/// `lone_corners`).
+const LONE_CORNER: f64 = 4.0;
+const ALIKE: f64 = 1.5;
+
 /// What [`plan`] is asked to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
@@ -91,7 +123,14 @@ pub struct Options {
     pub overlaps: bool,
     pub join: bool,
     pub arcs: bool,
+    pub curves: bool,
     pub gaps: bool,
+    /// Points nothing uses go too. (They are no curves: [`plan`] knows nothing of them, and
+    /// whoever carries the plan out sees to it.) Off unless asked for: a point on its own
+    /// can be meant.
+    pub strays: bool,
+    /// Keep what is the same on both sides of a line the same (see [`Mirror`]).
+    pub symmetry: bool,
     /// See [`MAX_TURN`].
     pub max_turn: f64,
     /// See [`MIN_SWEEP`].
@@ -108,7 +147,10 @@ impl Options {
             overlaps: true,
             join: true,
             arcs: true,
+            curves: true,
             gaps: true,
+            strays: false,
+            symmetry: true,
             max_turn: MAX_TURN,
             min_sweep: MIN_SWEEP,
         }
@@ -122,6 +164,7 @@ impl Options {
             overlaps: false,
             join: false,
             arcs: false,
+            curves: false,
             gaps: false,
             ..Self::new(tolerance)
         }
@@ -134,6 +177,7 @@ impl Options {
             Pass::Overlaps => self.overlaps = on,
             Pass::Join => self.join = on,
             Pass::Arcs => self.arcs = on,
+            Pass::Curves => self.curves = on,
             Pass::Gaps => self.gaps = on,
         }
         self
@@ -176,22 +220,135 @@ pub struct Weld {
     pub moved: f64,
 }
 
-/// What [`plan`] found to do: the changes in the order to make them, then the welds.
+/// An end that stops just short of a curve, or runs just past it, put on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Snap {
+    pub point: EntityId,
+    /// Where on `onto` it goes.
+    pub at: DVec2,
+    /// The curve it is put on; none for an end put on the line the drawing is the same on
+    /// both sides of.
+    pub onto: Option<EntityId>,
+    pub moved: f64,
+}
+
+/// What [`plan`] found to do: the changes in the order to make them, then the welds, then
+/// the ends put on curves.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub changes: Vec<Change>,
     pub welds: Vec<Weld>,
+    pub snaps: Vec<Snap>,
+    /// The line the curves are the same on both sides of, if they are.
+    pub mirror: Option<Mirror>,
+}
+
+/// A line across or up the drawing that it is the same on both sides of: `y = at`
+/// (`level`), or `x = at`.
+///
+/// A drawing is taken to be so where nine in ten of its curves' ends have another end where
+/// they are seen in the line. Then an end within the tolerance of the line is put on it (the
+/// two halves of an outline, drawn a hair apart, meet), and a run of segments becomes the
+/// curve its twin on the other side becomes, seen in the line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mirror {
+    pub level: bool,
+    pub at: f64,
+}
+
+impl Mirror {
+    /// `p` as seen in the line.
+    pub fn of(&self, p: DVec2) -> DVec2 {
+        if self.level {
+            DVec2::new(p.x, 2.0 * self.at - p.y)
+        } else {
+            DVec2::new(2.0 * self.at - p.x, p.y)
+        }
+    }
+
+    /// `p` put on the line.
+    fn onto(&self, p: DVec2) -> DVec2 {
+        (p + self.of(p)) / 2.0
+    }
+
+    fn off(&self, p: DVec2) -> f64 {
+        if self.level {
+            p.y - self.at
+        } else {
+            p.x - self.at
+        }
+    }
+
+    /// The line `places` are the same on both sides of, within `tol`, if there is one.
+    fn find(places: &[DVec2], tol: f64) -> Option<Mirror> {
+        /// Fewer ends than this say nothing.
+        const FEWEST: usize = 12;
+        /// More, and looking is not worth what it costs.
+        const MOST: usize = 50_000;
+        if places.len() < FEWEST || places.len() > MOST || !more(tol, 0.0) {
+            return None;
+        }
+        let mut best: Option<(usize, Mirror)> = None;
+        for level in [true, false] {
+            // (Along and across the line that is looked for.)
+            let split = |p: DVec2| if level { (p.x, p.y) } else { (p.y, p.x) };
+            // The places by how far along they are: twins are as far along as each other.
+            let mut along: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
+            for p in places {
+                let (a, c) = split(*p);
+                along.entry((a / tol).floor() as i64).or_default().push(c);
+            }
+            // Every pair as far along as each other says where the line is: half way.
+            let mut votes: HashMap<i64, (usize, f64)> = HashMap::new();
+            for (cell, here) in &along {
+                let beside = along.get(&(cell + 1)).map_or(&[][..], Vec::as_slice);
+                for (i, c) in here.iter().enumerate() {
+                    for d in here[i + 1..].iter().chain(beside).take(64) {
+                        let mid = (c + d) / 2.0;
+                        let vote = votes.entry((mid / tol).round() as i64).or_default();
+                        vote.0 += 1;
+                        vote.1 += mid;
+                    }
+                }
+            }
+            let Some((_, (n, sum))) = votes
+                .iter()
+                .max_by(|a, b| a.1.0.cmp(&b.1.0).then(b.0.cmp(a.0)))
+            else {
+                continue;
+            };
+            let mirror = Mirror {
+                level,
+                at: sum / *n as f64,
+            };
+            let mut grid = Grid::new(tol);
+            for (i, p) in places.iter().enumerate() {
+                grid.add(*p, i);
+            }
+            let twinned = places
+                .iter()
+                .filter(|p| {
+                    let seen = mirror.of(**p);
+                    grid.near(seen).any(|j| places[j].distance(seen) <= tol)
+                })
+                .count();
+            if twinned * 10 >= places.len() * 9 && best.is_none_or(|(most, _)| twinned > most) {
+                best = Some((twinned, mirror));
+            }
+        }
+        best.map(|(_, mirror)| mirror)
+    }
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.welds.is_empty()
+        self.changes.is_empty() && self.welds.is_empty() && self.snaps.is_empty()
     }
 
     /// How many curves a pass takes away (for [`Pass::Gaps`], how many ends it moves).
     pub fn removed(&self, pass: Pass) -> usize {
         if pass == Pass::Gaps {
-            return self.welds.iter().map(|w| w.points.len()).sum();
+            return self.welds.iter().map(|w| w.points.len()).sum::<usize>() + self.snaps.len();
         }
         self.changes
             .iter()
@@ -204,7 +361,7 @@ impl Plan {
     /// places ends meet.
     pub fn made(&self, pass: Pass) -> usize {
         if pass == Pass::Gaps {
-            return self.welds.len();
+            return self.welds.len() + self.snaps.len();
         }
         self.changes.iter().filter(|c| c.pass == pass).count()
     }
@@ -213,10 +370,11 @@ impl Plan {
     pub fn moved(&self) -> f64 {
         let changes = self.changes.iter().map(|c| c.moved);
         let welds = self.welds.iter().map(|w| w.moved);
-        changes.chain(welds).fold(0.0, f64::max)
+        let snaps = self.snaps.iter().map(|s| s.moved);
+        changes.chain(welds).chain(snaps).fold(0.0, f64::max)
     }
 
-    /// The most a recognised arc bulges off the segments it replaces.
+    /// The most a recognised arc or curve bulges off the segments it replaces.
     pub fn sag(&self) -> f64 {
         self.changes.iter().map(|c| c.sag).fold(0.0, f64::max)
     }
@@ -309,6 +467,8 @@ struct Work {
     class: u32,
     held: bool,
     alive: bool,
+    /// How far it stands off the segments it was made from.
+    slack: f64,
 }
 
 struct State<'a> {
@@ -319,10 +479,13 @@ struct State<'a> {
     node_of: HashMap<EntityId, usize>,
     at: HashMap<EntityId, DVec2>,
     changes: Vec<Change>,
+    mirror: Option<Mirror>,
+    /// Ends put on the mirror line.
+    onto_mirror: Vec<Snap>,
 }
 
 impl<'a> State<'a> {
-    fn new(curves: &[Curve], fixed: &'a HashSet<EntityId>, tol: f64) -> Self {
+    fn new(curves: &[Curve], fixed: &'a HashSet<EntityId>, tol: f64, symmetry: bool) -> Self {
         let mut work: Vec<Work> = curves
             .iter()
             .map(|c| {
@@ -336,6 +499,7 @@ impl<'a> State<'a> {
                     // (A curve that isn't anywhere is none of ours.)
                     held: c.held || !ok,
                     alive: true,
+                    slack: 0.0,
                 }
             })
             .collect();
@@ -357,6 +521,56 @@ impl<'a> State<'a> {
                 let r = if fixed.contains(&p) { 0 } else { r };
                 let e = rank.entry(p).or_insert(r);
                 *e = (*e).min(r);
+            }
+        }
+        // The same on both sides of a line: the ends a hair off that line are put on it.
+        let mirror = if symmetry {
+            let places: Vec<DVec2> = at.values().copied().filter(|p| p.is_finite()).collect();
+            Mirror::find(&places, tol)
+        } else {
+            None
+        };
+        let mut onto_mirror = Vec::new();
+        if let Some(mirror) = mirror {
+            // (Only what may be moved: see `welds`.)
+            let mut may: HashMap<EntityId, bool> = HashMap::new();
+            for w in &work {
+                let kind = matches!(w.shape, Shape::Line { .. } | Shape::Bezier { .. });
+                for p in w.ends.into_iter().flatten() {
+                    let ok = kind && !w.held && !fixed.contains(&p);
+                    let e = may.entry(p).or_insert(true);
+                    *e = *e && ok;
+                }
+            }
+            let mut moved: Vec<(EntityId, DVec2, f64)> = at
+                .iter()
+                .filter(|(p, _)| may.get(*p).copied().unwrap_or(false))
+                .map(|(p, place)| (*p, *place, mirror.off(*place).abs()))
+                .filter(|(_, place, off)| {
+                    *off <= tol && *off > drift_core::tolerance::same(place.abs().max_element())
+                })
+                .collect();
+            moved.sort_unstable_by_key(|m| m.0);
+            for (p, place, off) in moved {
+                let to = mirror.onto(place);
+                at.insert(p, to);
+                onto_mirror.push(Snap {
+                    point: p,
+                    at: to,
+                    onto: None,
+                    moved: off,
+                });
+            }
+            for w in &mut work {
+                let Some([a, b]) = w.ends else { continue };
+                let (Some(&pa), Some(&pb)) = (at.get(&a), at.get(&b)) else {
+                    continue;
+                };
+                match &mut w.shape {
+                    Shape::Line { a, b } if !w.held => (*a, *b) = (pa, pb),
+                    Shape::Bezier { p } if !w.held => (p[0], p[3]) = (pa, pb),
+                    _ => {}
+                }
             }
         }
         let mut order: Vec<(u8, EntityId)> = rank.iter().map(|(p, r)| (*r, *p)).collect();
@@ -397,6 +611,8 @@ impl<'a> State<'a> {
             node_of,
             at,
             changes: Vec::new(),
+            mirror,
+            onto_mirror,
         }
     }
 
@@ -729,6 +945,242 @@ impl<'a> State<'a> {
     // ----- Segments round a circle -----------------------------------------------------------
 
     fn arcs(&mut self, options: &Options) {
+        for (chain, closed) in self.line_chains() {
+            if chain.len() >= MIN_SEGMENTS {
+                self.chain_arcs(&chain, closed, options);
+            }
+        }
+    }
+
+    fn curves(&mut self, options: &Options) {
+        let mut runs: Vec<ChainRuns> = self
+            .line_chains()
+            .iter()
+            .filter_map(|(chain, closed)| self.chain_curves(chain, *closed, options))
+            .collect();
+        if let Some(mirror) = self.mirror {
+            self.twin_curves(&mut runs, mirror);
+        }
+        for run in runs {
+            self.apply_curves(run);
+        }
+    }
+
+    /// Make what a run of segments becomes the same as what its twin on the other side of
+    /// `mirror` becomes: the curves found on the side the line is below (or left of) are
+    /// given, seen in the line, to the corners that are theirs seen in the line, in place
+    /// of whatever was found for those; then what is left on the other side likewise. A
+    /// curve that goes across the line is made the same on both sides of it.
+    fn twin_curves(&self, runs: &mut [ChainRuns], mirror: Mirror) {
+        let tol = self.tol;
+        // Every corner of every chain, by place.
+        let mut grid = Grid::new(tol);
+        let mut corners: Vec<(usize, usize, DVec2)> = Vec::new();
+        for (c, run) in runs.iter().enumerate() {
+            for (k, v) in run.v.iter().enumerate() {
+                grid.add(*v, corners.len());
+                corners.push((c, k, *v));
+            }
+        }
+        let corner_at = |p: DVec2| -> Vec<(usize, usize)> {
+            grid.near(p)
+                .filter(|&i| corners[i].2.distance(p) <= tol)
+                .map(|i| (corners[i].0, corners[i].1))
+                .collect()
+        };
+        let seen = |piece: &Piece| -> Piece {
+            match piece {
+                Piece::Arc(run, left) => Piece::Arc(
+                    Run {
+                        center: mirror.of(run.center),
+                        ..*run
+                    },
+                    !left,
+                ),
+                Piece::Bezier(fit) => Piece::Bezier(Fit {
+                    p: fit.p.map(|q| mirror.of(q)),
+                    ..*fit
+                }),
+            }
+        };
+        for side in [1.0, -1.0] {
+            // The curves on this side, with where their twins would be.
+            let mut wanted: Vec<(usize, usize, usize, Piece)> = Vec::new();
+            for (c, run) in runs.iter().enumerate() {
+                for (x, y, piece) in &run.found {
+                    let off = |k: usize| mirror.off(run.v[k]) * side;
+                    let (lo, hi) = (*x..=*y).fold((f64::MAX, f64::MIN), |(lo, hi), k| {
+                        (lo.min(off(k)), hi.max(off(k)))
+                    });
+                    // (Across the line: its own twin, dealt with below.)
+                    if lo < -tol || hi <= tol {
+                        continue;
+                    }
+                    let (from, to) = (mirror.of(run.v[*x]), mirror.of(run.v[*y]));
+                    for (c2, k0) in corner_at(from) {
+                        for (c3, k1) in corner_at(to) {
+                            let (a, b) = (k0.min(k1), k0.max(k1));
+                            if c2 != c3 || b - a != y - x || (c2 == c && a == *x) {
+                                continue;
+                            }
+                            // Corner for corner.
+                            let twin = |i: usize| if k0 < k1 { k0 + i } else { k0 - i };
+                            let same = (0..=y - x).all(|i| {
+                                runs[c2].v[twin(i)].distance(mirror.of(run.v[x + i])) <= tol
+                            });
+                            if same {
+                                let mut piece = seen(piece);
+                                if k0 > k1 {
+                                    piece.turn_round();
+                                }
+                                wanted.push((c2, a, b, piece));
+                            }
+                        }
+                    }
+                }
+            }
+            for (c, a, b, mut piece) in wanted {
+                let run = &mut runs[c];
+                // (On the corners that are there, a hair off where the twin's are seen.)
+                piece.between(run.v[a], run.v[b]);
+                // (Already given by the other side.)
+                if run.twinned.iter().any(|(x, y)| *x < b && a < *y) {
+                    continue;
+                }
+                run.found.retain(|(x, y, _)| !(*x < b && a < *y));
+                run.found.push((a, b, piece));
+                run.twinned.push((a, b));
+            }
+        }
+        // A curve across the line, the same on both sides of it.
+        for run in runs.iter_mut() {
+            for (x, y, piece) in &mut run.found {
+                let (from, to) = (run.v[*x], run.v[*y]);
+                if mirror.of(from).distance(to) > tol {
+                    continue;
+                }
+                if let Piece::Bezier(fit) = piece {
+                    let h = (fit.p[1] + mirror.of(fit.p[2])) / 2.0;
+                    fit.p[1] = h;
+                    fit.p[2] = mirror.of(h);
+                }
+            }
+        }
+        for run in runs.iter_mut() {
+            run.found.sort_by_key(|f| f.0);
+        }
+    }
+
+    /// A corner between two lines that has no twin on the other side of `mirror`, where the
+    /// line between their far ends is its own twin or has one: the edge was drawn bent on
+    /// one side only, and becomes the one line it is on the other. The corner may be up to
+    /// [`LONE_CORNER`] tolerances off that line.
+    fn lone_corners(&mut self, mirror: Mirror) {
+        let tol = self.tol;
+        let mut ends_at = vec![0u32; self.nodes.len()];
+        let mut lines_at: Vec<[Option<usize>; 2]> = vec![[None; 2]; self.nodes.len()];
+        let mut grid = Grid::new(tol);
+        for (i, w) in self.work.iter().enumerate() {
+            let (true, Some(nodes)) = (w.alive, w.nodes) else {
+                continue;
+            };
+            for n in nodes {
+                if ends_at[n] == 0 {
+                    grid.add(self.nodes[n].at, n);
+                }
+                ends_at[n] += 1;
+                if chains(w)
+                    && let Some(slot) = lines_at[n].iter_mut().find(|s| s.is_none())
+                {
+                    *slot = Some(i);
+                }
+            }
+        }
+        // The lines there are, by the nodes they end at.
+        let mut between: HashSet<(usize, usize)> = HashSet::new();
+        for w in self.work.iter().filter(|w| chains(w)) {
+            if let Some([a, b]) = w.nodes {
+                between.insert((a.min(b), a.max(b)));
+            }
+        }
+        for n in 0..self.nodes.len() {
+            let (2, [Some(i), Some(j)]) = (ends_at[n], lines_at[n]) else {
+                continue;
+            };
+            if i == j
+                || !self.work[i].alive
+                || !self.work[j].alive
+                || self.work[i].class != self.work[j].class
+            {
+                continue;
+            }
+            let at = self.nodes[n].at;
+            let seen = mirror.of(at);
+            if grid
+                .near(seen)
+                .any(|m| self.nodes[m].at.distance(seen) <= tol)
+            {
+                continue;
+            }
+            // Each line's far end: its point and node.
+            let far = |k: usize| -> Option<(EntityId, usize)> {
+                let (ends, nodes) = (self.work[k].ends?, self.work[k].nodes?);
+                let e = usize::from(nodes[0] == n);
+                (nodes[e] != n).then_some((ends[e], nodes[e]))
+            };
+            let (Some((p, pn)), Some((q, qn))) = (far(i), far(j)) else {
+                continue;
+            };
+            let (a, b) = (self.place(p), self.place(q));
+            let off = distance_to_segment(at, a, b);
+            let node_at = |x: DVec2| {
+                grid.near(x)
+                    .filter(|&m| ends_at[m] > 0 && self.nodes[m].at.distance(x) <= tol)
+                    .min_by(|&l, &r| {
+                        let d = |m: usize| self.nodes[m].at.distance(x);
+                        d(l).total_cmp(&d(r)).then(l.cmp(&r))
+                    })
+            };
+            let twinned = mirror.of(a).distance(b) <= tol
+                || node_at(mirror.of(a))
+                    .zip(node_at(mirror.of(b)))
+                    .is_some_and(|(x, y)| between.contains(&(x.min(y), x.max(y))));
+            if pn == qn || !twinned || off > LONE_CORNER * tol {
+                continue;
+            }
+            between.insert((pn.min(qn), pn.max(qn)));
+            let shape = Shape::Line { a, b };
+            self.changes.push(Change {
+                pass: Pass::Join,
+                removed: vec![self.work[j].id],
+                keep: Some(self.work[i].id),
+                becomes: Some(Becomes {
+                    shape,
+                    ends: Some([p, q]),
+                }),
+                moved: off,
+                sag: 0.0,
+            });
+            self.work[j].alive = false;
+            let w = &mut self.work[i];
+            w.shape = shape;
+            w.ends = Some([p, q]);
+            w.nodes = Some([pn, qn]);
+            // (Its neighbours' corners are as they were: only this one is gone.)
+            ends_at[n] = 0;
+            for m in [pn, qn] {
+                for slot in lines_at[m].iter_mut().filter(|s| **s == Some(j)) {
+                    *slot = Some(i);
+                }
+            }
+        }
+    }
+
+    /// The chains of lines that may be changed, each line with whether it runs backwards
+    /// along its chain, and whether the chain comes round to where it began. A chain goes on
+    /// through an end where just two lines end, alike.
+    fn line_chains(&self) -> Vec<(Vec<(usize, bool)>, bool)> {
+        let mut found = Vec::new();
         // How many curves end at each node, and the (first two) free lines among them.
         let mut ends_at = vec![0u32; self.nodes.len()];
         let mut lines_at: Vec<[Option<usize>; 2]> = vec![[None; 2]; self.nodes.len()];
@@ -801,18 +1253,13 @@ impl<'a> State<'a> {
                 cur = next(&self.work, c, leave);
                 enter = Some(leave);
             }
-            if chain.len() >= MIN_SEGMENTS {
-                self.chain_arcs(&chain, closed, options);
-            }
+            found.push((chain, closed));
         }
+        found
     }
 
-    /// Turn the runs of `chain` that go round a circle into arcs (the whole of a closed
-    /// one, into a circle).
-    fn chain_arcs(&mut self, chain: &[(usize, bool)], closed: bool, options: &Options) {
-        let (max_turn, min_sweep) = (options.max_turn, options.min_sweep);
-        let tol = self.tol;
-        // Each line's start and end along the chain: the point and where it is.
+    /// Each line's start and end along `chain`: the point and where it is.
+    fn sides(&self, chain: &[(usize, bool)]) -> Option<Vec<[(EntityId, DVec2); 2]>> {
         let along = |&(i, flipped): &(usize, bool)| -> Option<[(EntityId, DVec2); 2]> {
             let (Shape::Line { a, b }, Some([p, q])) = (self.work[i].shape, self.work[i].ends)
             else {
@@ -824,7 +1271,15 @@ impl<'a> State<'a> {
                 [(p, a), (q, b)]
             })
         };
-        let Some(sides) = chain.iter().map(along).collect::<Option<Vec<_>>>() else {
+        chain.iter().map(along).collect()
+    }
+
+    /// Turn the runs of `chain` that go round a circle into arcs (the whole of a closed
+    /// one, into a circle).
+    fn chain_arcs(&mut self, chain: &[(usize, bool)], closed: bool, options: &Options) {
+        let (max_turn, min_sweep) = (options.max_turn, options.min_sweep);
+        let tol = self.tol;
+        let Some(sides) = self.sides(chain) else {
             return;
         };
         let mut chain: Vec<(usize, bool)> = chain.to_vec();
@@ -870,6 +1325,7 @@ impl<'a> State<'a> {
                     self.work[i].alive = false;
                 }
                 let w = &mut self.work[keep];
+                w.slack = sagitta(radius, longest);
                 w.shape = Shape::Circle { center, radius };
                 w.ends = None;
                 w.nodes = None;
@@ -955,6 +1411,19 @@ impl<'a> State<'a> {
             }
             s = e;
         }
+        // With smooth curves looked for too, only a run that ends where the curve it is part
+        // of does is taken here: at a corner, or at a side much longer than its own. (A few
+        // segments of any smooth curve, alike in length by chance, are near enough to some
+        // circle within a wide tolerance; the whole curve is then made a patchwork of.)
+        if options.curves {
+            let ends_there = |k: usize| {
+                k == 0
+                    || k == n
+                    || turn(v[k - 1], v[k], v[k + 1]).abs() > max_turn
+                    || len[k - 1].max(len[k]) > LONG_SIDE * len[k - 1].min(len[k])
+            };
+            found.retain(|(x, y, ..)| ends_there(*x) && ends_there(*y));
+        }
         for (x, y, left, run) in found {
             // Counter-clockwise from `from` to `to`.
             let (from, to) = if left { (x, y) } else { (y, x) };
@@ -987,6 +1456,337 @@ impl<'a> State<'a> {
             }
             let nodes = [self.node(new_ends[0]), self.node(new_ends[1])];
             let w = &mut self.work[keep];
+            w.slack = run.sag;
+            w.shape = shape;
+            w.ends = Some(new_ends);
+            w.nodes = match nodes {
+                [Some(a), Some(b)] => Some([a, b]),
+                _ => None,
+            };
+        }
+    }
+
+    /// Turn the runs of `chain` that go along a smooth curve into an arc or into Béziers
+    /// (see the module).
+    fn chain_curves(
+        &self,
+        chain: &[(usize, bool)],
+        closed: bool,
+        options: &Options,
+    ) -> Option<ChainRuns> {
+        let max_turn = options.max_turn;
+        let tol = self.tol;
+        let mut sides = self.sides(chain)?;
+        let mut chain: Vec<(usize, bool)> = chain.to_vec();
+        let n = sides.len();
+        if closed {
+            // Gone round from its sharpest corner (or, smooth all round, from the end of
+            // its longest side), so that no curve is cut in two by where the walk began.
+            let at = |k: usize| sides[k % n][0].1;
+            let score = |k: usize| {
+                let t = turn(at(k + n - 1), at(k), at(k + 1)).abs();
+                let len = at(k + n - 1).distance(at(k));
+                (t > max_turn, if t > max_turn { t } else { len })
+            };
+            let first = (0..n)
+                .max_by(|&i, &j| {
+                    let (a, b) = (score(i), score(j));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(j.cmp(&i))
+                })
+                .unwrap_or(0);
+            chain.rotate_left(first);
+            sides.rotate_left(first);
+        }
+        // The corners in order: a chain of n lines has n + 1.
+        let mut v: Vec<DVec2> = sides.iter().map(|s| s[0].1).collect();
+        v.push(sides[n - 1][1].1);
+        let point = |k: usize| {
+            if k == n {
+                sides[n - 1][1].0
+            } else {
+                sides[k][0].0
+            }
+        };
+        let len: Vec<f64> = v.windows(2).map(|w| w[0].distance(w[1])).collect();
+        // The turn at each corner (at the first and last, across the seam of a loop).
+        let turn_at = |k: usize| -> Option<f64> {
+            if k > 0 && k < n {
+                Some(turn(v[k - 1], v[k], v[k + 1]))
+            } else if closed {
+                Some(turn(v[n - 1], v[0], v[1]))
+            } else {
+                None
+            }
+        };
+        let side = |i: isize| -> Option<usize> {
+            if (0..n as isize).contains(&i) {
+                Some(i as usize)
+            } else if closed {
+                Some(i.rem_euclid(n as isize) as usize)
+            } else {
+                None
+            }
+        };
+        // A run ends at a sharp corner, and between two sides one of which is much the
+        // longer: that one is a straight line the curve runs into, no part of it. (But for
+        // a short side at the very end of a run: what was left over when the curve was cut
+        // up.)
+        let sharp: Vec<bool> = (0..=n)
+            .map(|k| turn_at(k).is_none_or(|t| t.abs() > max_turn))
+            .collect();
+        // A corner on the line the drawing is the same on both sides of ends a run too: each
+        // half is then made of its own corners, which are the other's seen in the line, and
+        // the halves come out the same.
+        let on_mirror = |k: usize| self.mirror.is_some_and(|m| m.off(v[k]).abs() <= tol);
+        let breaks: Vec<bool> = (0..=n)
+            .map(|k| {
+                if sharp[k] || k == 0 || k == n || on_mirror(k) {
+                    return true;
+                }
+                let (before, after) = (len[k - 1], len[k]);
+                let left_over = if before < after {
+                    sharp[k - 1]
+                } else {
+                    sharp[k + 1]
+                };
+                before.max(after) > LONG_SIDE * before.min(after) && !left_over
+            })
+            .collect();
+        let mut found: Vec<(usize, usize, Piece)> = Vec::new();
+        // An arc drawn coarsely (a half circle in six segments): corners that turn more
+        // than a curve's may, but all alike, between segments of one length, on one circle.
+        // (Not all the way round: that is a polygon.)
+        let coarse = |k: usize| {
+            turn_at(k)
+                .filter(|t| t.abs() > max_turn && t.abs() <= COARSE * max_turn)
+                .filter(|_| k > 0 && k < n)
+        };
+        let mut taken = vec![false; n];
+        let mut k = 1;
+        while k < n {
+            let Some(first) = coarse(k) else {
+                k += 1;
+                continue;
+            };
+            let from = k;
+            while k < n && coarse(k).is_some_and(|t| t * first > 0.0) {
+                k += 1;
+            }
+            // The corners `from..k` turn so; the segments between them, and one more at
+            // each end where it is no longer than they are (else it is a line the arc
+            // runs into).
+            if k - from < MIN_SEGMENTS - 1 {
+                continue;
+            }
+            let alike = |values: &mut dyn Iterator<Item = f64>| {
+                let (lo, hi) = values.fold((f64::MAX, 0.0_f64), |(lo, hi), x| {
+                    (lo.min(x.abs()), hi.max(x.abs()))
+                });
+                (hi <= ALIKE * lo).then_some(hi)
+            };
+            let Some(longest) = alike(&mut len[from..k - 1].iter().copied()) else {
+                continue;
+            };
+            if alike(&mut (from..k).filter_map(turn_at)).is_none() {
+                continue;
+            }
+            let a = if len[from - 1] <= ALIKE * longest {
+                from - 1
+            } else {
+                from
+            };
+            let b = if len[k - 1] <= ALIKE * longest {
+                k
+            } else {
+                k - 1
+            };
+            if b - a < MIN_SEGMENTS || (closed && b - a == n) {
+                continue;
+            }
+            if let Some(run) = arc_fit(&v[a..=b], 0.0, tol) {
+                found.push((a, b, Piece::Arc(run, first > 0.0)));
+                taken[a..b].fill(true);
+            }
+        }
+        let breaks: Vec<bool> = (0..=n)
+            .map(|k| breaks[k] || (k > 0 && k < n && taken[k - 1] != taken[k]))
+            .collect();
+        let mut a = 0;
+        while a < n {
+            let mut b = a + 1;
+            while b < n && !breaks[b] {
+                b += 1;
+            }
+            let run = (a, b);
+            a = b;
+            let (a, b) = run;
+            if b - a < MIN_CURVE_SEGMENTS || taken[a] {
+                continue;
+            }
+            let pts = &v[a..=b];
+            // (Straight: left to be joined as the line it is.)
+            let chord_off = pts
+                .iter()
+                .map(|p| distance_to_segment(*p, pts[0], pts[b - a]))
+                .fold(0.0, f64::max);
+            if chord_off <= tol {
+                continue;
+            }
+            // How far a curve through these corners stands off each side: about what a
+            // circle turning as the corners at its ends do would.
+            let turns: Vec<f64> = (a..=b)
+                .map(|k| {
+                    let inner = k > a && k < b;
+                    let own = turn_at(k).filter(|t| inner || t.abs() <= max_turn);
+                    own.map_or(f64::NAN, f64::abs)
+                })
+                .collect();
+            let allow: Vec<f64> = (0..b - a)
+                .map(|i| {
+                    let (t0, t1) = (turns[i], turns[i + 1]);
+                    let t = match (t0.is_nan(), t1.is_nan()) {
+                        (false, false) => (t0 + t1) / 2.0,
+                        (true, false) => t1,
+                        (false, true) => t0,
+                        (true, true) => 0.0,
+                    };
+                    tol + 1.5 * len[a + i] * t / 8.0
+                })
+                .collect();
+            if let Some(run) = arc_fit(pts, 0.0, tol)
+                && len[a..b]
+                    .iter()
+                    .all(|l| sagitta(run.radius, *l) <= allow[0].max(tol) * 4.0)
+                && (b - a >= MIN_SEGMENTS || b - a == n)
+            {
+                let left = turn(pts[0], pts[1], pts[2]) > 0.0;
+                found.push((a, b, Piece::Arc(run, left)));
+                continue;
+            }
+            // The direction the curve starts and ends in: that of the straight side it
+            // carries on from, where it does; else what a circle through the first corners
+            // has there.
+            let lean = |from: usize, to: usize, next: usize, beside: Option<usize>| -> DVec2 {
+                let chord = (v[to] - v[from]).normalize_or_zero();
+                let bend = turn(v[from], v[to], v[next]);
+                let round = DVec2::from_angle(-bend / 2.0).rotate(chord);
+                // (Straight across the mirror line, where the curve goes on as its own twin
+                // on the other side.)
+                let across = beside.zip(self.mirror).and_then(|(j, m)| {
+                    let other = if j + 1 == from || j == from {
+                        j + 1 + j - from
+                    } else {
+                        j
+                    };
+                    let twin = on_mirror(from)
+                        && !sharp[from]
+                        && other <= n
+                        && m.of(v[other]).distance(v[to]) <= tol;
+                    let d = if m.level { DVec2::Y } else { DVec2::X };
+                    twin.then_some(if d.dot(chord) < 0.0 { -d } else { d })
+                });
+                if let Some(d) = across {
+                    return d;
+                }
+                let along = beside.map(|j| {
+                    let d = (v[j + 1] - v[j]).normalize_or_zero();
+                    if d.dot(chord) < 0.0 { -d } else { d }
+                });
+                match along {
+                    Some(d) if d.perp_dot(round).abs() <= bend.abs().sin().abs() => d,
+                    _ => round,
+                }
+            };
+            let seam = closed && a == 0 && b == n && !sharp[0];
+            let (t1, t2) = if seam {
+                let d = (v[1] - v[n - 1]).normalize_or_zero();
+                (d, -d)
+            } else {
+                (
+                    lean(a, a + 1, a + 2, side(a as isize - 1)),
+                    lean(b, b - 1, b - 2, side(b as isize)),
+                )
+            };
+            let mut pieces: Vec<(usize, usize, Option<Fit>)> = Vec::new();
+            fit_cubics(pts, &allow, 0, b - a, t1, t2, tol, &mut pieces);
+            let curves = pieces.iter().filter(|p| p.2.is_some()).count();
+            let lines: usize = pieces
+                .iter()
+                .filter(|p| p.2.is_none())
+                .map(|p| p.1 - p.0)
+                .sum();
+            if curves == 0 || (curves + lines) * 2 > b - a {
+                continue;
+            }
+            for (x, y, fit) in pieces {
+                if let Some(fit) = fit {
+                    found.push((a + x, a + y, Piece::Bezier(fit)));
+                }
+            }
+        }
+        let points = (0..=n).map(point).collect();
+        Some(ChainRuns {
+            chain,
+            v,
+            points,
+            found,
+            twinned: Vec::new(),
+        })
+    }
+
+    /// Make the curves found for a chain.
+    fn apply_curves(&mut self, runs: ChainRuns) {
+        let ChainRuns {
+            chain,
+            v,
+            points,
+            found,
+            ..
+        } = runs;
+        let point = |k: usize| points[k];
+        for (x, y, piece) in found {
+            let (shape, new_ends, moved, sag) = match piece {
+                Piece::Arc(run, left) => {
+                    // Counter-clockwise from `from` to `to`.
+                    let (from, to) = if left { (x, y) } else { (y, x) };
+                    let start = (v[from] - run.center).to_angle();
+                    let sweep = ((v[to] - run.center).to_angle() - start).rem_euclid(TAU);
+                    let shape = Shape::Arc {
+                        center: run.center,
+                        radius: run.radius,
+                        start,
+                        sweep,
+                    };
+                    (shape, [point(from), point(to)], run.moved, run.sag)
+                }
+                Piece::Bezier(fit) => (
+                    Shape::Bezier { p: fit.p },
+                    [point(x), point(y)],
+                    fit.moved,
+                    fit.sag,
+                ),
+            };
+            let keep = chain[x].0;
+            self.changes.push(Change {
+                pass: Pass::Curves,
+                removed: chain[x + 1..y]
+                    .iter()
+                    .map(|&(i, _)| self.work[i].id)
+                    .collect(),
+                keep: Some(self.work[keep].id),
+                becomes: Some(Becomes {
+                    shape,
+                    ends: Some(new_ends),
+                }),
+                moved,
+                sag,
+            });
+            for &(i, _) in &chain[x + 1..y] {
+                self.work[i].alive = false;
+            }
+            let nodes = [self.node(new_ends[0]), self.node(new_ends[1])];
+            let w = &mut self.work[keep];
+            w.slack = sag;
             w.shape = shape;
             w.ends = Some(new_ends);
             w.nodes = match nodes {
@@ -1200,7 +2000,7 @@ impl<'a> State<'a> {
             for (p, n) in ends.into_iter().zip(nodes) {
                 let rank = match w.shape {
                     _ if w.held || self.fixed.contains(&p) => 0,
-                    Shape::Line { .. } => 2,
+                    Shape::Line { .. } | Shape::Bezier { .. } => 2,
                     _ => 1,
                 };
                 match at_node[n].iter_mut().find(|(_, q)| *q == p) {
@@ -1245,6 +2045,443 @@ impl<'a> State<'a> {
         }
         welds
     }
+
+    // ----- Ends just short of a curve --------------------------------------------------------
+
+    /// The ends that meet nothing and are within the tolerance of another curve: each is
+    /// put on it. And the ends, met or not, that were on a segment a curve was made of: they
+    /// are as far off that curve as it stands off the segment, and are put on it. Only a
+    /// line's end or a Bézier's is moved (see [`welds`](Self::welds)); where ends meet, all
+    /// of them or none.
+    fn snaps(&self, welds: &[Weld]) -> Vec<Snap> {
+        let tol = self.tol;
+        // The ends at each node: the point, whether it may be moved, and its curve.
+        let mut at_node: Vec<Vec<(EntityId, bool, usize)>> = vec![Vec::new(); self.nodes.len()];
+        for (i, w) in self.work.iter().enumerate().filter(|(_, w)| w.alive) {
+            let (Some(ends), Some(nodes)) = (w.ends, w.nodes) else {
+                continue;
+            };
+            let kind = matches!(w.shape, Shape::Line { .. } | Shape::Bezier { .. });
+            for (p, n) in ends.into_iter().zip(nodes) {
+                let may = kind && !w.held && !self.fixed.contains(&p);
+                at_node[n].push((p, may, i));
+            }
+        }
+        // Where ends that are brought together end up.
+        let mut welded: HashMap<EntityId, DVec2> = HashMap::new();
+        for w in welds {
+            welded.extend(w.points.iter().chain([&w.into]).map(|p| (*p, w.at)));
+        }
+        let alive: Vec<usize> = (0..self.work.len())
+            .filter(|&i| self.work[i].alive && finite(&self.work[i].shape))
+            .collect();
+        // The curves as they are once their ends are where they are brought to: an end is
+        // put on the curve as it will be, not as it was.
+        let mut shapes: Vec<Shape> = self.work.iter().map(|w| w.shape).collect();
+        let put = |shapes: &mut Vec<Shape>, i: usize, end: usize, to: DVec2| match &mut shapes[i] {
+            Shape::Line { a, b } => *(if end == 0 { a } else { b }) = to,
+            Shape::Bezier { p } => p[if end == 0 { 0 } else { 3 }] = to,
+            _ => {}
+        };
+        for (i, w) in self.work.iter().enumerate() {
+            if !self.free(i) {
+                continue;
+            }
+            for (end, p) in w.ends.into_iter().flatten().enumerate() {
+                if let Some(to) = welded.get(&p) {
+                    put(&mut shapes, i, end, *to);
+                }
+            }
+        }
+        let grow = |b: Bounds, by: f64| {
+            let mut out = Bounds::EMPTY;
+            out.include(b.min - DVec2::splat(by));
+            out.include(b.max + DVec2::splat(by));
+            out
+        };
+        let slack = self.work.iter().map(|w| w.slack).fold(0.0, f64::max);
+        // (Moving an end moves its curve by no more than this: the boxes are that much
+        // wider, to find it still.)
+        let index = BoxIndex::new(
+            alive
+                .iter()
+                .map(|&i| grow(shapes[i].bounds(), 2.0 * (tol + slack))),
+        );
+        // Where each node's ends are put, on what, and how far from where they were.
+        let mut moved_to: BTreeMap<usize, (DVec2, Option<EntityId>, f64)> = BTreeMap::new();
+        // Two ends that each stop just short of (or run just past) the other's curve make
+        // a corner: both are put where the two curves cross, or, where they don't, half way
+        // between the ends. (Each put on the other in turn, they would chase each other.)
+        let mut settled: HashSet<usize> = HashSet::new();
+        let lone_end = |n: usize| -> Option<(EntityId, usize)> {
+            match at_node[n][..] {
+                [(p, true, i)] => Some((p, i)),
+                _ => None,
+            }
+        };
+        let near_curve = |shapes: &[Shape], at: DVec2, j: usize| {
+            let q = crate::primitives::nearest_point(&shapes[j], at);
+            q.distance(at) <= tol + self.work[j].slack.min(tol)
+        };
+        for n in 0..at_node.len() {
+            let Some((p, i)) = lone_end(n) else { continue };
+            if settled.contains(&n) {
+                continue;
+            }
+            let at = self.place(p);
+            let reach = grow(
+                {
+                    let mut b = Bounds::EMPTY;
+                    b.include(at);
+                    b
+                },
+                tol + slack,
+            );
+            let other = index
+                .near(&reach)
+                .into_iter()
+                .map(|k| alive[k])
+                .filter(|&j| j != i && near_curve(&shapes, at, j))
+                .find_map(|j| {
+                    let m = self.work[j].nodes?.into_iter().find(|&m| {
+                        m != n
+                            && !settled.contains(&m)
+                            && lone_end(m).is_some_and(|(q, j2)| {
+                                j2 == j && near_curve(&shapes, self.place(q), i)
+                            })
+                    })?;
+                    Some((j, m))
+                });
+            let Some((j, m)) = other else { continue };
+            let Some((q, _)) = lone_end(m) else { continue };
+            let there = self.place(q);
+            let cross = match (shapes[i], shapes[j]) {
+                (Shape::Line { a, b }, Shape::Line { a: c, b: d }) => {
+                    let (u, v) = (b - a, d - c);
+                    let det = u.perp_dot(v);
+                    (det.abs() > drift_core::tolerance::PARALLEL_SINE * u.length() * v.length())
+                        .then(|| a + u * ((c - a).perp_dot(v) / det))
+                }
+                _ => None,
+            };
+            // (Neither is moved farther than the tolerance, and ends that are on the
+            // other's curve already are where they should be.)
+            let same = drift_core::tolerance::same(at.abs().max_element());
+            let on = |x: DVec2, k: usize| {
+                crate::primitives::nearest_point(&shapes[k], x).distance(x) <= same
+            };
+            if on(at, j) && on(there, i) {
+                continue;
+            }
+            let reached = |x: &DVec2| x.distance(at) <= tol && x.distance(there) <= tol;
+            let Some(to) = cross
+                .filter(reached)
+                .or(Some((at + there) / 2.0).filter(reached))
+            else {
+                continue;
+            };
+            for (node, point, curve, was, onto) in [(n, p, i, at, j), (m, q, j, there, i)] {
+                let end = usize::from(self.work[curve].ends.is_some_and(|e| e[0] != point));
+                put(&mut shapes, curve, end, to);
+                moved_to.insert(node, (to, Some(self.work[onto].id), to.distance(was)));
+                settled.insert(node);
+            }
+        }
+        // An end put on a curve whose own end is then moved is a hair off it again: gone
+        // through until nothing moves (a few times at most).
+        for _ in 0..8 {
+            let mut any = false;
+            for (n, ends) in at_node.iter().enumerate().filter(|(_, e)| !e.is_empty()) {
+                if ends.iter().any(|(_, may, _)| !may) || settled.contains(&n) {
+                    continue;
+                }
+                let lone = ends.len() == 1;
+                let (first, _, own) = ends[0];
+                let origin = welded.get(&first).copied().unwrap_or(self.place(first));
+                let again = moved_to.get(&n).copied();
+                let at = again.map_or(origin, |m| m.0);
+                let reach = grow(
+                    {
+                        let mut b = Bounds::EMPTY;
+                        b.include(at);
+                        b
+                    },
+                    tol + slack,
+                );
+                let best = index
+                    .near(&reach)
+                    .into_iter()
+                    .map(|k| alive[k])
+                    .filter(|j| !ends.iter().any(|(_, _, i)| i == j))
+                    .filter_map(|j| {
+                        let w = &self.work[j];
+                        let q = crate::primitives::nearest_point(&shapes[j], at);
+                        let d = q.distance(at);
+                        // (Ends that meet are only moved onto a curve they were on; an end
+                        // already put on a curve only follows that curve.)
+                        let within = match again {
+                            Some((_, onto, _)) if onto != Some(w.id) => return None,
+                            Some(_) => tol,
+                            None if lone => tol + w.slack.min(tol),
+                            None => w.slack * 1.05,
+                        };
+                        (d <= within).then_some((d, w.id, q))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let Some((d, onto, q)) = best else { continue };
+                // (A lone curve is not moved by more than half its length.)
+                let short = self.work[own]
+                    .ends
+                    .map(|[a, b]| self.place(a).distance(self.place(b)));
+                if d <= drift_core::tolerance::same(at.abs().max_element())
+                    || (lone && short.is_some_and(|len| len < 2.0 * d))
+                    || (again.is_some() && q.distance(origin) > 2.0 * tol)
+                {
+                    continue;
+                }
+                any = true;
+                moved_to.insert(n, (q, Some(onto), q.distance(origin)));
+                for &(p, _, i) in ends {
+                    let end = usize::from(self.work[i].ends.is_some_and(|e| e[0] != p));
+                    put(&mut shapes, i, end, q);
+                }
+            }
+            if !any {
+                break;
+            }
+        }
+        let mut snaps = Vec::new();
+        for (n, (at, onto, moved)) in moved_to {
+            let mut points: Vec<EntityId> = at_node[n].iter().map(|e| e.0).collect();
+            points.sort_unstable();
+            points.dedup();
+            snaps.extend(points.into_iter().map(|point| Snap {
+                point,
+                at,
+                onto,
+                moved,
+            }));
+        }
+        snaps
+    }
+}
+
+/// A chain of segments and the curves found for runs of it.
+struct ChainRuns {
+    chain: Vec<(usize, bool)>,
+    /// The chain's corners in order, and the point at each.
+    v: Vec<DVec2>,
+    points: Vec<EntityId>,
+    /// The segments `x..y` and the curve they become.
+    found: Vec<(usize, usize, Piece)>,
+    /// The runs whose curve is their twin's, seen in the mirror line.
+    twinned: Vec<(usize, usize)>,
+}
+
+/// What a run of segments becomes.
+enum Piece {
+    /// An arc, and whether it turns left along the chain.
+    Arc(Run, bool),
+    Bezier(Fit),
+}
+
+impl Piece {
+    /// The same curve gone along the other way.
+    fn turn_round(&mut self) {
+        match self {
+            Piece::Arc(_, left) => *left = !*left,
+            Piece::Bezier(fit) => fit.p.reverse(),
+        }
+    }
+
+    /// Moved the hair it takes to start at `from` and end at `to`.
+    fn between(&mut self, from: DVec2, to: DVec2) {
+        match self {
+            Piece::Arc(run, _) => {
+                // (Its centre on the line every centre of a circle through the two is on.)
+                let mid = (from + to) / 2.0;
+                let across = (to - from).perp().normalize_or_zero();
+                run.center = mid + across * (run.center - mid).dot(across);
+                run.radius = from.distance(run.center);
+            }
+            Piece::Bezier(fit) => {
+                fit.p[1] += from - fit.p[0];
+                fit.p[2] += to - fit.p[3];
+                fit.p[0] = from;
+                fit.p[3] = to;
+            }
+        }
+    }
+}
+
+/// A Bézier fitted to corners.
+#[derive(Clone, Copy)]
+struct Fit {
+    p: [DVec2; 4],
+    /// The farthest a corner is from it.
+    moved: f64,
+    /// The farthest it stands off a segment between corners.
+    sag: f64,
+}
+
+/// The Béziers through the corners `d[first..=last]` that pass within `tol` of each, as few
+/// as do, each starting along `t1` and ending against `t2` (unit directions, both pointing
+/// into the curve), pushed on `out` with the corners they span (Schneider, "An algorithm for
+/// automatically fitting digitized curves", Graphics Gems, 1990). A span no Bézier fits is
+/// pushed as none: its segments stay. `allow` is how far a curve may stand off each segment.
+#[allow(clippy::too_many_arguments)]
+fn fit_cubics(
+    d: &[DVec2],
+    allow: &[f64],
+    first: usize,
+    last: usize,
+    t1: DVec2,
+    t2: DVec2,
+    tol: f64,
+    out: &mut Vec<(usize, usize, Option<Fit>)>,
+) {
+    if last - first < 2 {
+        out.push((first, last, None));
+        return;
+    }
+    let pts = &d[first..=last];
+    let mut u = chord_parameters(pts);
+    let mut split = pts.len() / 2;
+    // (Each try moves every corner's place along the curve to where the curve is nearest.)
+    for _ in 0..6 {
+        let p = cubic_through(pts, &u, t1, t2);
+        let (moved, worst) = farthest(pts, &p, &u);
+        split = worst;
+        if moved <= tol {
+            if let Some(sag) = stands_off(pts, &allow[first..last], &p, &u) {
+                out.push((first, last, Some(Fit { p, moved, sag })));
+                return;
+            }
+            break;
+        }
+        // (Too far off for moving the corners' places to mend.)
+        if moved > 16.0 * tol {
+            break;
+        }
+        u = nearer_parameters(pts, &p, &u);
+    }
+    let split = split.clamp(1, pts.len() - 2);
+    let mid = first + split;
+    let back = (d[mid - 1] - d[mid + 1]).normalize_or_zero();
+    fit_cubics(d, allow, first, mid, t1, back, tol, out);
+    fit_cubics(d, allow, mid, last, -back, t2, tol, out);
+}
+
+/// Each corner's place along its run, 0 to 1, by the length gone.
+fn chord_parameters(pts: &[DVec2]) -> Vec<f64> {
+    let mut u = vec![0.0; pts.len()];
+    for i in 1..pts.len() {
+        u[i] = u[i - 1] + pts[i].distance(pts[i - 1]);
+    }
+    let total = u[pts.len() - 1];
+    if total > 0.0 {
+        u.iter_mut().for_each(|x| *x /= total);
+    }
+    u
+}
+
+/// The Bézier from the first of `pts` to the last, leaving along `t1` and arriving against
+/// `t2`, that is nearest (least squares) the corners at the places `u`.
+fn cubic_through(pts: &[DVec2], u: &[f64], t1: DVec2, t2: DVec2) -> [DVec2; 4] {
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    let (mut c00, mut c01, mut c11, mut x0, mut x1) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for (p, &t) in pts.iter().zip(u) {
+        let s = 1.0 - t;
+        let (b0, b1, b2, b3) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
+        let (a0, a1) = (t1 * b1, t2 * b2);
+        c00 += a0.dot(a0);
+        c01 += a0.dot(a1);
+        c11 += a1.dot(a1);
+        let rest = *p - (first * (b0 + b1) + last * (b2 + b3));
+        x0 += a0.dot(rest);
+        x1 += a1.dot(rest);
+    }
+    let det = c00 * c11 - c01 * c01;
+    let chord = first.distance(last);
+    let (mut l, mut r) = if det.abs() > 1e-12 * c00.max(c11).powi(2) {
+        ((x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det)
+    } else {
+        (0.0, 0.0)
+    };
+    // (Handles of no length or pointing backwards: a third of the way, as for an arc.)
+    let least = 1e-6 * chord;
+    if !(l > least && r > least) || !l.is_finite() || !r.is_finite() {
+        l = chord / 3.0;
+        r = chord / 3.0;
+    }
+    [first, first + t1 * l, last + t2 * r, last]
+}
+
+/// The farthest a corner is from where the curve is at its place, and which corner.
+fn farthest(pts: &[DVec2], p: &[DVec2; 4], u: &[f64]) -> (f64, usize) {
+    let mut worst = (0.0, pts.len() / 2);
+    for (i, (q, &t)) in pts.iter().zip(u).enumerate() {
+        let d = drift_core::shape::bezier_point(p, t).distance(*q);
+        if d > worst.0 {
+            worst = (d, i);
+        }
+    }
+    worst
+}
+
+/// Each corner's place moved towards where the curve is nearest it (one Newton step).
+fn nearer_parameters(pts: &[DVec2], p: &[DVec2; 4], u: &[f64]) -> Vec<f64> {
+    let d1 = [
+        (p[1] - p[0]) * 3.0,
+        (p[2] - p[1]) * 3.0,
+        (p[3] - p[2]) * 3.0,
+    ];
+    let d2 = [(d1[1] - d1[0]) * 2.0, (d1[2] - d1[1]) * 2.0];
+    let mut out: Vec<f64> = pts
+        .iter()
+        .zip(u)
+        .map(|(q, &t)| {
+            let s = 1.0 - t;
+            let at = drift_core::shape::bezier_point(p, t);
+            let v1 = d1[0] * (s * s) + d1[1] * (2.0 * s * t) + d1[2] * (t * t);
+            let v2 = d2[0] * s + d2[1] * t;
+            let (num, den) = ((at - *q).dot(v1), v1.dot(v1) + (at - *q).dot(v2));
+            if den.abs() > 0.0 {
+                (t - num / den).clamp(0.0, 1.0)
+            } else {
+                t
+            }
+        })
+        .collect();
+    // (In order still, from 0 to 1.)
+    let n = out.len();
+    out[0] = 0.0;
+    out[n - 1] = 1.0;
+    for i in 1..n {
+        if out[i] < out[i - 1] {
+            out[i] = out[i - 1];
+        }
+    }
+    out
+}
+
+/// How far the curve stands off the segments between corners, at most; none where that is
+/// farther off one than `allow` has for it (a curve that swings wide between corners it
+/// passes through).
+fn stands_off(pts: &[DVec2], allow: &[f64], p: &[DVec2; 4], u: &[f64]) -> Option<f64> {
+    let mut sag: f64 = 0.0;
+    for i in 0..pts.len() - 1 {
+        for k in 1..4 {
+            let t = u[i] + (u[i + 1] - u[i]) * f64::from(k) / 4.0;
+            let off =
+                distance_to_segment(drift_core::shape::bezier_point(p, t), pts[i], pts[i + 1]);
+            if more(off, allow[i]) || off.is_nan() || allow[i].is_nan() {
+                return None;
+            }
+            sag = sag.max(off);
+        }
+    }
+    Some(sag)
 }
 
 fn node_at(work: &[Work], i: usize, end: usize) -> Option<usize> {
@@ -1344,6 +2581,7 @@ fn fit_circle(points: &[DVec2]) -> Option<(DVec2, f64)> {
     (center.is_finite() && radius.is_finite()).then_some((center, radius))
 }
 
+#[derive(Clone, Copy)]
 struct Run {
     center: DVec2,
     radius: f64,
@@ -1399,18 +2637,35 @@ pub fn plan(curves: &[Curve], fixed: &HashSet<EntityId>, options: &Options) -> P
     if !(tol >= 0.0 && tol.is_finite()) {
         return Plan::default();
     }
-    let mut state = State::new(curves, fixed, tol);
+    let mut state = State::new(curves, fixed, tol, options.symmetry);
     if options.degenerate {
         state.degenerate();
     }
     if options.duplicates {
         state.duplicates();
     }
+    // (Lines that carry straight on are put together after the curves are found: a curve
+    // drawn in fine segments is straight from each to the next, within a wide tolerance.)
+    let late = options.curves && options.join;
     if options.overlaps || options.join {
-        state.lines(options.overlaps, options.join);
+        state.lines(options.overlaps, options.join && !late);
     }
     if options.arcs {
         state.arcs(options);
+    }
+    if options.curves {
+        state.curves(options);
+    }
+    if late {
+        if let Some(mirror) = state.mirror {
+            state.lone_corners(mirror);
+        }
+        state.lines(options.overlaps, true);
+        // (Putting lines together from the longest on can take a corner on one side and
+        // leave its twin.)
+        if let Some(mirror) = state.mirror {
+            state.lone_corners(mirror);
+        }
     }
     if options.overlaps || options.join {
         state.round(options.overlaps, options.join);
@@ -1420,9 +2675,15 @@ pub fn plan(curves: &[Curve], fixed: &HashSet<EntityId>, options: &Options) -> P
     } else {
         Vec::new()
     };
+    let mut snaps = std::mem::take(&mut state.onto_mirror);
+    if options.gaps {
+        snaps.extend(state.snaps(&welds));
+    }
     Plan {
+        mirror: state.mirror,
         changes: state.changes,
         welds,
+        snaps,
     }
 }
 

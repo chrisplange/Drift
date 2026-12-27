@@ -3090,3 +3090,125 @@ fn an_angle_by_three_points_says_what_it_cannot_be_of() {
 fn parsed(id: &str) -> drift_core::EntityId {
     drift_core::EntityId(id[1..].parse().unwrap())
 }
+
+/// A seat as another program might write it, as a DXF: its front edge and a round hole
+/// chopped into short lines (coordinates to three decimals), its back in three pieces, a
+/// side drawn twice, a corner that misses by a hair, a rib that stops just short of the
+/// front edge, a line with no length and a point on its own.
+fn faulty_seat_dxf() -> String {
+    use std::f64::consts::{PI, TAU};
+    use std::fmt::Write as _;
+    let mut dxf = String::from("0\nSECTION\n2\nENTITIES\n");
+    let mut line = |a: (f64, f64), b: (f64, f64)| {
+        let _ = write!(
+            dxf,
+            "0\nLINE\n8\n0\n10\n{:.3}\n20\n{:.3}\n11\n{:.3}\n21\n{:.3}\n",
+            a.0, a.1, b.0, b.1
+        );
+    };
+    // The front edge, bulging forward (down), from the left side to the right.
+    let front = |k: usize| {
+        let t = k as f64 / 80.0;
+        (400.0 * t, -70.0 * (PI * t).sin().powf(1.5))
+    };
+    for k in 0..80 {
+        line(front(k), front(k + 1));
+    }
+    // The right side, drawn twice; the back, in three pieces; the left side, which misses
+    // the front edge's start by a hair.
+    line((400.0, 0.0), (400.0, 300.0));
+    line((400.0, 300.0), (400.0, 0.0));
+    line((400.0, 300.0), (250.0, 300.0));
+    line((250.0, 300.0), (120.0, 300.0));
+    line((120.0, 300.0), (0.0, 300.0));
+    line((0.0, 300.0), (0.05, 0.08));
+    // A rib from the back to the front edge, stopping short of it.
+    line((200.0, 300.0), (200.0, -69.8));
+    // A hole.
+    let round = |k: usize| {
+        let t = TAU * (k % 48) as f64 / 48.0;
+        (100.0 + 30.0 * t.cos(), 150.0 + 30.0 * t.sin())
+    };
+    for k in 0..48 {
+        line(round(k), round(k + 1));
+    }
+    line((300.0, 150.0), (300.0, 150.0));
+    dxf.push_str("0\nPOINT\n8\n0\n10\n520.0\n20\n40.0\n0\nENDSEC\n0\nEOF\n");
+    dxf
+}
+
+/// A faulty block from another program comes in mended, with closed areas to fill, and is
+/// made a block: the workflow the `simplify` tool is for.
+#[test]
+fn a_faulty_cad_block_is_imported_mended_and_made_a_block() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-simplify-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("seat.dxf"), faulty_seat_dxf()).unwrap();
+    // As drawn: well over a hundred curves, and the outline is open.
+    let mut raw = Session::new().with_root(dir.clone());
+    let as_drawn = ok(&mut raw, "import_file", json!({ "path": "seat.dxf" }));
+    assert!(as_drawn["curves"].as_u64().unwrap() > 130, "{as_drawn}");
+    assert!(as_drawn["simplified"].is_null());
+    // The simplify tool on it, as one undo step.
+    let steps = raw.editor.history.recorded();
+    let mended = ok(&mut raw, "simplify", json!({}));
+    assert_eq!(raw.editor.history.recorded(), steps + 1);
+    assert_eq!(mended["before"]["regions"], 1, "{mended}");
+    assert!(
+        mended["before"]["open_ends"].as_u64().unwrap() >= 2,
+        "{mended}"
+    );
+    // The same in one call.
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "import_file",
+        json!({ "path": "seat.dxf", "simplify": true }),
+    );
+    let done = &v["simplified"];
+    assert_eq!(done["tolerance"], 0.4, "{v}");
+    assert_eq!(done["curves_made"]["arcs"], 1, "{v}");
+    assert!(done["curves_made"]["smooth"].as_u64().unwrap() <= 4, "{v}");
+    assert_eq!(done["curves_made"]["from_segments"], 128, "{v}");
+    assert_eq!(done["removed"]["stray_points"], 1, "{v}");
+    assert!(done["moved"].as_f64().unwrap() <= 0.4, "{v}");
+    let ids = v["ids"].as_array().unwrap().clone();
+    // The front edge, three sides (the back cut by the rib or not), the rib and the hole.
+    assert!((6..=10).contains(&ids.len()), "{v}");
+    // Both ways give the same drawing: two halves of the seat and the hole, all closed.
+    for session in [&mut raw, &mut s] {
+        let a = ok(session, "analyze", json!({}));
+        assert_eq!(a["regions"].as_array().map(Vec::len), Some(3), "{a}");
+        assert_eq!(a["overlapping"], json!([]), "{a}");
+        let again = ok(session, "simplify", json!({}));
+        assert_eq!(again["after"]["open_ends"], 0, "{again}");
+        assert_eq!(again["summary"], "Nothing to simplify", "{again}");
+        let stray = session.editor.doc.iter().filter(|(id, e)| {
+            e.kind.is_point() && session.editor.doc.users_of(*id).next().is_none()
+        });
+        assert_eq!(stray.count(), 0);
+    }
+    // And a block is made of it.
+    let block = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "make", "ids": ids, "name": "Seat" }),
+    );
+    assert_eq!(block["name"], "Seat", "{block}");
+    assert_eq!(block["curves"].as_u64(), Some(ids.len() as u64), "{block}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn simplify_refuses_what_it_cannot_use() {
+    let mut s = Session::new();
+    rough_room(&mut s);
+    assert!(err(&mut s, "simplify", json!({ "tolerance": 0 })).contains("more than 0"));
+    assert!(err(&mut s, "simplify", json!({ "ids": [] })).contains("empty"));
+    assert!(err(&mut s, "simplify", json!({ "tol": 1 })).contains("tol"));
+    // Nothing wrong: nothing done, no undo step.
+    let steps = s.editor.history.recorded();
+    let v = ok(&mut s, "simplify", json!({}));
+    assert_eq!(v["summary"], "Nothing to simplify");
+    assert_eq!(s.editor.history.recorded(), steps);
+}

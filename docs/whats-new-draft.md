@@ -93,6 +93,14 @@ update together. Keep a copy of anything you may need in an older version.
 
 ## Pictures, scripts and the AI link
 
+- **Simplify mends faulty files.** A DXF, DWG, PDF or SVG is cleaned up as it is imported, and
+  **Simplify** (command palette) does the same to anything picked: duplicates and overlaps go,
+  pieces join, segments become arcs and smooth curves, ends meet, and a drawing that is the same
+  on both sides of a line stays so. A panel shows what was done and lets you change it.
+- **A faulty CAD block becomes a clean one over the AI link.** `import_file` with `simplify`
+  (or the `simplify` tool) turns a manufacturer's block of hundreds of short lines into a few
+  arcs and curves with closed areas that can be filled, and says what is still open.
+
 - **Export PNG can draw by hand:** felt pen, pencil or watercolor looks, with a live preview, and
   white ink on a clear background for dark slides.
 - **`layers plan`** puts a scripted floor plan on proper layers in one line.

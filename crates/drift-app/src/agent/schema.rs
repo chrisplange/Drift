@@ -41,6 +41,12 @@ For a part that repeats (a fixture, a door leaf, a profile), draw it once, make 
 blocks, and place copies of the block instead of drawing it again. Copies are not solved: each \
 sits where it is placed, at its angle and scale.
 
+A drawing or block from another program (a manufacturer's DWG, an exported PDF) usually comes \
+with faults: curves chopped into short segments, lines drawn twice or over each other, ends that \
+miss by a hair, stray points. import_file with `simplify`: true (or simplify afterwards) mends \
+them; check its `after` for `open_ends`, render to look, then blocks make turns the result into \
+a block.
+
 Every change is one undo step and all or nothing: a failed call changes nothing. Use undo to \
 step back, and batch to make several calls one step. Save with save_drawing.";
 
@@ -664,16 +670,30 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
         },
         ToolSpec {
             name: "import_file",
-            description: "Import an SVG, PDF, Illustrator (.ai), DXF or DWG file as editable geometry or as an underlay to trace over. `scale` is model mm per paper mm (50 or \"1:50\" for a plan drawn at 1:50); for DXF and DWG it multiplies the file's own units.",
+            description: "Import an SVG, PDF, Illustrator (.ai), DXF or DWG file as editable geometry or as an underlay to trace over. `scale` is model mm per paper mm (50 or \"1:50\" for a plan drawn at 1:50); for DXF and DWG it multiplies the file's own units (a file that says no unit is read in the drawing's: check `bounds`, and import a block drawn in inches with `scale`: 25.4). As geometry it returns the `ids` of the curves that came in. With `simplify`: true what came in is mended as the simplify tool does it (segmented curves made arcs and smooth curves, duplicates and stray points removed, gaps closed), within `tolerance`, and `simplified` says what was done.",
             schema: object(
                 json!({
                     "path": { "type": "string" },
                     "scale": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
                     "as": { "type": "string", "enum": ["geometry", "underlay"] },
                     "page": { "type": "integer", "description": "PDF/AI page (default 1)" },
+                    "simplify": { "type": "boolean", "description": "Geometry only: mend what came in (default false)" },
+                    "tolerance": { "type": "number", "description": "With `simplify`: how far apart is the same place, in mm (default: a thousandth of the size of what came in, at most 1)" },
                     "offset": coord(), "layer": layer
                 }),
                 &["path"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "simplify",
+            description: "Mend a drawing made in another program (Drift's Simplify), as one undo step: the curves `ids`, or the whole drawing. Curves with no length, curves drawn twice and points nothing uses go; lines along each other or end to end, and arcs of one circle, become one; runs of short segments become the arc they are on, or a few smooth Bézier curves through their corners; ends within the tolerance of each other meet, and an end that stops just short of a curve (or runs just past it) is put on it, so outlines close and can be filled. Where the drawing is the same on both sides of a horizontal or vertical line (`symmetric_about`), both halves come out the same and meet on that line. `tolerance` (mm) is how far apart is the same place: by default a thousandth of the size of what is simplified, at most 1 mm; a smaller one changes less. Only curves alike in layer, look and line kind merge, and anything a relation, dimension, note, wall or array depends on is left as it is. Returns what was done, the farthest anything moved (`moved`), how far the new curves stand off the segments they replace (`sag`), and the drawing `before` and `after`: its curves, closed areas (`regions`) and the ends that still meet nothing (`open_ends`, each with the `gap` to the nearest curve: close those by hand, or with a larger `tolerance`). To turn a faulty CAD block into a clean one: import_file with `simplify`: true, look (render), then blocks make with the ids it returned.",
+            schema: object(
+                json!({
+                    "ids": ids("The curves to simplify (default: the whole drawing)"),
+                    "tolerance": { "type": "number", "description": "How far apart is the same place, in mm (default: a thousandth of the size of what is simplified, at most 1)" }
+                }),
+                &[],
             ),
             read_only: false,
         },

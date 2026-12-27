@@ -10988,3 +10988,91 @@ fn three_points_picked_offer_the_angle_about_the_last() {
     ed.set_active(None);
     assert!(offered(&ed).is_empty(), "about none in particular");
 }
+
+/// A dimension that a turn by quarters takes off comes back as the same one (#950): with its
+/// variable, its note, where its label and extension lines are and how it looks, and one that
+/// only measures still only measures. The variable goes on driving it.
+#[test]
+#[ignore = "#950"]
+fn quarter_turns_keep_what_dimensions_say() {
+    for degrees in [90.0, 180.0, 270.0, -90.0, 360.0 - 90.0 * 5.0] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let (a, b) = (
+            ed.doc.add_point(v(10.0, 5.0)),
+            ed.doc.add_point(v(40.0, 17.0)),
+        );
+        ed.doc.add_line(a, b).unwrap();
+        let wide = Constraint::HorizontalDistance { a, b, value: 30.0 };
+        let tall = Constraint::VerticalDistance { a, b, value: 12.0 };
+        let [width, height, measures] =
+            [wide, tall, wide].map(|c| ed.doc.add_constraint(c).unwrap());
+        ed.doc.set_driven(measures, true).unwrap();
+        ed.doc.set_placement(width, v(2.0, -6.0)).unwrap();
+        ed.doc.set_placement(measures, v(0.0, 12.0)).unwrap();
+        let note = drift_core::DimNote {
+            suffix: "TYP".into(),
+            ..Default::default()
+        };
+        ed.doc.set_dim_note(height, Some(note.clone()));
+        ed.doc.set_extension_start(height, 1, Some(2.5)).unwrap();
+        let spot = drift_core::LabelSpot {
+            at: v(3.0, 4.0),
+            leader: true,
+        };
+        ed.doc.set_label_spot(measures, Some(spot)).unwrap();
+        let mark = drift_core::AnnotationRef::Dimension(height);
+        let shown = drift_core::Shown {
+            canvas: true,
+            sheets: false,
+        };
+        ed.doc.set_shown(mark, shown);
+        assert!(ed.commit("Draw"));
+        ed.sync();
+        let w = ed
+            .add_variable("w", "10 mm", drift_core::Kind::Length)
+            .unwrap();
+        ed.set_dimension_text(width, "w * 3").unwrap();
+        ed.select_all();
+
+        let mut tool = SelectTool::default();
+        let start = ptr(&ed, &tool, v(90.0, 5.0));
+        assert!(tool.key(ToolKey::R, Some(&start), &mut ed));
+        tool.set_typed([Some(degrees), None]);
+        tool.commit_typed(&start, &mut ed);
+
+        let turn = drift_core::blocks::exact_rotor(degrees);
+        let swapped = turn.x == 0.0;
+        assert_eq!(ed.doc.constraints().count(), 3, "{degrees}");
+        for (id, level) in [(width, true), (height, false), (measures, true)] {
+            let c = ed.doc.constraint(id).expect("the same dimension");
+            let is_level = matches!(c, Constraint::HorizontalDistance { .. });
+            assert_eq!(is_level, level != swapped, "{degrees}: {c:?}");
+            assert_eq!(ed.doc.is_driven(id), id == measures, "{degrees}");
+        }
+        assert_eq!(ed.doc.expression(width), Some("w * 3"), "{degrees}");
+        assert_eq!(ed.doc.expression(height), None);
+        assert_eq!(ed.doc.dim_note(height), Some(&note), "{degrees}");
+        assert_eq!(ed.doc.extension_starts(height), [None, Some(2.5)]);
+        assert_eq!(ed.doc.label_spot(measures), Some(spot), "{degrees}");
+        assert_eq!(ed.doc.shown(mark), shown, "{degrees}");
+        for (id, was) in [(width, v(2.0, -6.0)), (measures, v(0.0, 12.0))] {
+            let label = ed.doc.placement(id).unwrap();
+            assert!(
+                label.distance(turn.rotate(was)) < 1e-9,
+                "{degrees}: {label}"
+            );
+        }
+        ed.set_variable(w, "12 mm").unwrap();
+        let across = (ed.doc.point(b).unwrap() - ed.doc.point(a).unwrap()).abs();
+        let (along, other) = if swapped {
+            (across.y, across.x)
+        } else {
+            (across.x, across.y)
+        };
+        assert!((along - 36.0).abs() < 1e-7, "{degrees}: {across}");
+        assert!((other - 12.0).abs() < 1e-7, "{degrees}: {across}");
+        let read = ed.doc.constraint(measures).unwrap().value().unwrap();
+        assert!((read - 36.0).abs() < 1e-7, "{degrees}: {read}");
+    }
+}

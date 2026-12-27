@@ -3191,3 +3191,52 @@ fn an_angle_by_three_points_holds_its_value_under_a_drag() {
         assert!(b.length() > 1.0, "the free side kept some length: {b}");
     }
 }
+
+/// Relations about radii alone read no point, so where the circles are says nothing of how
+/// close they are held (#951): the same difference is as much a miss a kilometre out as at the
+/// origin.
+#[test]
+#[ignore = "#951"]
+fn radii_are_held_as_closely_wherever_the_circles_are() {
+    type Relate = fn(EntityId, EntityId) -> Constraint;
+    let relations: [(&str, f64, Relate); 4] = [
+        ("equal", 0.0, |a, b| Constraint::Equal { a, b }),
+        ("coradial", 0.0, |a, b| Constraint::Coradial { a, b }),
+        ("radius", 0.0, |_, curve| Constraint::Radius {
+            curve,
+            value: 12.5,
+        }),
+        ("gap", 3.0, |a, b| Constraint::RadialGap {
+            a,
+            b,
+            value: 3.0,
+        }),
+    ];
+    for (name, apart, relate) in relations {
+        for off in [1e-3, 1e-5, 1e-6, 1e-7, 1e-9] {
+            let ran = [0.0, 1e3, 1e5, 1e6].map(|far| {
+                let at = v(far, -far);
+                let mut doc = Document::new();
+                let [a, b] = [
+                    (0.0, 12.5),
+                    (
+                        if name == "coradial" { 0.0 } else { 40.0 },
+                        12.5 + apart + off,
+                    ),
+                ]
+                .map(|(x, r)| {
+                    let c = doc.add_point(at + v(x, 0.0));
+                    doc.add_circle(c, r).unwrap()
+                });
+                doc.add_constraint(relate(a, b)).unwrap();
+                let report = solved(&mut doc);
+                assert!(report.converged, "{name}, {far}: {report:?}");
+                let r = |id| radius_of(&doc, id).unwrap();
+                let miss = (r(b) - r(a) - apart).abs();
+                assert!(miss < 1.5e-8, "{name}, {off:e} at {far}: {miss:e}");
+                (r(a).to_bits(), r(b).to_bits())
+            });
+            assert!(ran.iter().all(|r| *r == ran[0]), "{name}, {off:e}: {ran:?}");
+        }
+    }
+}

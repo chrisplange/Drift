@@ -3012,3 +3012,37 @@ fn an_angle_by_three_points_says_what_it_cannot_be_of() {
 fn parsed(id: &str) -> drift_core::EntityId {
     drift_core::EntityId(id[1..].parse().unwrap())
 }
+
+/// `transform` by a quarter turn leaves a dimension on its variable, and one that only
+/// measures as it was (#950).
+#[test]
+#[ignore = "#950"]
+fn a_quarter_turn_keeps_a_dimensions_variable() {
+    use drift_core::{Constraint, DVec2};
+    for degrees in [90, 180, 270] {
+        let mut s = Session::new();
+        let doc = &mut s.editor.doc;
+        doc.begin();
+        let (a, b) = (
+            doc.add_point(DVec2::new(0.0, 0.0)),
+            doc.add_point(DVec2::new(10.0, 4.0)),
+        );
+        let line = doc.add_line(a, b).unwrap();
+        let wide = Constraint::HorizontalDistance { a, b, value: 10.0 };
+        let tall = Constraint::VerticalDistance { a, b, value: 4.0 };
+        let [width, height] = [wide, tall].map(|c| doc.add_constraint(c).unwrap());
+        doc.set_driven(height, true).unwrap();
+        assert!(s.editor.commit("Draw"));
+        s.editor.sync();
+        s.editor
+            .add_variable("w", "10 mm", drift_core::Kind::Length)
+            .unwrap();
+        s.editor.set_dimension_text(width, "w").unwrap();
+        let turn = json!({ "op": "rotate", "ids": [line.to_string()], "angle": degrees });
+        ok(&mut s, "transform", turn);
+        let doc = &s.editor.doc;
+        assert_eq!(doc.expression(width), Some("w"), "{degrees}");
+        assert!(doc.is_driven(height) && !doc.is_driven(width), "{degrees}");
+        assert_eq!(doc.constraints().count(), 2, "{degrees}");
+    }
+}

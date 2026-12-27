@@ -1290,16 +1290,19 @@ impl Editor {
 
     /// Put back relations removed by [`rotate_geometry`](Self::rotate_geometry) after a turn by
     /// a multiple of 90° (horizontal and vertical swap on a quarter turn), each as the one it
-    /// was, a dimension with all it said (#950). Dimensions take the geometry's current values,
-    /// and leave their variable where that is another (the outbox says so). One with an end on a locked layer, which didn't turn, is put
-    /// back only where what turned still meets it, a dimension at its own value: held to it,
-    /// the rest would leave where the turn put it. The outbox says how many weren't.
+    /// was, a dimension with all it said (#950). Dimensions take the geometry's current values.
+    /// One that goes by a variable keeps it unless something else bent what was turned (see
+    /// [`keep_to_variables`](Self::keep_to_variables)). One with an end on a locked layer, which
+    /// didn't turn, is put back only where what turned still meets it, a dimension at its own
+    /// value: held to it, the rest would leave where the turn put it. (One that only measures
+    /// holds nothing, and always is.) The outbox says what was lost.
     pub fn restore_after_rotation(&mut self, removed: &[Lifted], degrees: f64) {
         let turn = exact_rotor(degrees);
         let quarters = (degrees / 90.0).round() as i64;
         let swap = quarters.rem_euclid(2) == 1;
         let locked = self.doc.held_entities();
-        let (mut left_off, mut unlinked) = (0, 0);
+        let (mut left_off, mut gone) = (0, 0);
+        let mut linked = Vec::new();
         for lifted in removed {
             let c = lifted.constraint;
             let c = if swap {
@@ -1320,17 +1323,30 @@ impl Editor {
                 c
             };
             let turned = |p: &EntityId| !locked.contains(p);
-            if !self.doc.defining_points(c.entities()).iter().all(turned) && !self.drawn_as(&c) {
+            if !lifted.driven
+                && !self.doc.defining_points(c.entities()).iter().all(turned)
+                && !self.drawn_as(&c)
+            {
                 left_off += 1;
                 continue;
             }
+            // (At its variable's size for now: see below.)
+            let by_variable = lifted.expression.is_some() && !lifted.driven;
             let c = match drift_solver::measure(&self.doc, &c) {
-                Some(v) if c.is_dimension() => c.with_value(v),
+                // (Nothing across isn't a size: one that only measures shows it all the same.)
+                Some(v) if c.is_dimension() && !by_variable && !(lifted.driven && v <= 0.0) => {
+                    c.with_value(v)
+                }
                 _ => c,
             };
-            unlinked += usize::from(Self::left_its_variable(lifted, &c));
-            self.put_lifted(lifted, c, turn);
+            if !self.put_lifted(lifted, c, turn) {
+                gone += 1;
+            } else if by_variable {
+                linked.push(lifted.id);
+            }
         }
+        let (unlinked, sizeless) = self.keep_to_variables(linked);
+        gone += sizeless;
         let mut said: Vec<String> = Vec::new();
         if left_off > 0 {
             said.push(format!(
@@ -1344,9 +1360,66 @@ impl Editor {
                  what was turned, which changed their size"
             ));
         }
+        if gone > 0 {
+            said.push(format!(
+                "{gone} dimension(s) came out with no size and were removed: something else holds \
+                 what was turned"
+            ));
+        }
         if !said.is_empty() {
             self.out.inform(said.join(". "));
         }
+    }
+
+    /// Of the dimensions `linked`, put back at their variables' sizes after a turn, let go of the
+    /// variables of those that something else holds at another size, however near: left on it,
+    /// one would conflict at every later change to any variable. They take the size they came
+    /// out at. Gives back how many, and how many had none to take and were removed.
+    fn keep_to_variables(&mut self, mut linked: Vec<ConstraintId>) -> (usize, usize) {
+        /// Off by at most this many of the solver's bars, a size may just be where a solve
+        /// landed (a turn solves without the dimensions it took off, to finer bars): in some
+        /// 6,000 random turns those were within 8, and what was bent over 100. Whether the
+        /// drawing can have it exactly is then tried.
+        const LANDED: f64 = 16.0;
+        let (mut unlinked, mut sizeless) = (0, 0);
+        for bars in [LANDED, 1.0] {
+            if linked.is_empty() {
+                break;
+            }
+            let lowering = self.lowering();
+            let slack = bars * drift_solver::BAR;
+            let unmet = drift_solver::unmet_with(&self.doc, slack, lowering.as_deref());
+            let mut off: Vec<ConstraintId> = Vec::new();
+            linked.retain(|id| {
+                let met = !unmet.contains(id);
+                if !met {
+                    off.push(*id);
+                }
+                met
+            });
+            if bars == 1.0 && !off.is_empty() {
+                let start = self.points_and_circles();
+                // (Not the commit's own solve: keeping shapes too, that has coarser bars than the
+                // drawing's analysis, which would then show what it leaves as a conflict.)
+                let report = self.solve(&[]);
+                if !self.new_conflicts(&report) {
+                    break;
+                }
+                self.restore_geometry(&start);
+            }
+            for id in off {
+                self.doc.set_expression(id, None);
+                let c = self.doc.constraint(id).copied();
+                let now = c.and_then(|c| Some(c.with_value(drift_solver::measure(&self.doc, &c)?)));
+                if now.is_some_and(|c| self.doc.set_constraint(id, c).is_ok()) {
+                    unlinked += 1;
+                } else {
+                    self.doc.remove_constraint(id);
+                    sizeless += 1;
+                }
+            }
+        }
+        (unlinked, sizeless)
     }
 
     /// Whether the drawing meets a horizontal or vertical relation or dimension as it stands.

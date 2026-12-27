@@ -2,6 +2,7 @@
 //! picked dimension's prefix, suffix and tolerance, and the Style section where picked
 //! dimensions and annotations set their own style over the drawing's.
 
+use crate::app::inspector::Skeleton;
 use std::collections::BTreeMap;
 
 use drift_core::{
@@ -226,7 +227,7 @@ impl DriftApp {
 
     /// The inspector for a picked dimension: prefix, suffix and tolerance. Returns true if a
     /// dimension is picked.
-    pub(crate) fn dimension_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn dimension_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let Some(id) = self.drawing.selected_constraint else {
             return false;
         };
@@ -242,7 +243,7 @@ impl DriftApp {
             Some((u, l)) => format!("{} {u} / {l}{}", label.before, label.after),
             None => format!("{}{}", label.before, label.after),
         };
-        crate::app::panels::title(
+        sk.title(
             ui,
             Some(ToolKind::Dimension),
             crate::constraint_label(&self.drawing.editor.doc, &c),

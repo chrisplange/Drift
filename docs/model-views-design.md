@@ -161,9 +161,22 @@ undo step as the views (`add_section_marks` in `model_ui.rs`). No file-format ch
   right, left; front, bottom, back; right, left, back). No such view drawn, no mark.
 - **At the cut**, by the same `Cut::line` the dialog's own line is, and looking the way the
   section looks: a section from the right, marked on the top view, has its flags pointing left.
-- **The line stops short** where the view hasn't the room: a view's crop goes 16% of the model's
-  longest side past what it draws, and a flag is a fixed size on paper. The line goes 4% past the
-  view's lines or, if the flags wouldn't fit, as far as leaves them whole in the crop.
+- **Whole flags.** A flag is a fixed size on paper (`flag_reach` works it out from what
+  `flags.rs` draws, for each of the three mark styles: the ring and wedge, and for the style that
+  writes the sheet's number beside the flag, that too), so it can be larger than the room a view
+  has round what it draws (16% of the model's longest side). The view that carries a mark is
+  widened to hold it, on the sides the flags are: its lines stay where they were on the paper,
+  since a view is placed by its middle. No further than its neighbours allow (their lines must
+  not show in it), nor so far down that its title, which hangs under it, runs into the view
+  below. The sheet's scale allows for the flags at its edges too.
+- **Too small for that**: where the likeliest view hasn't the room, the next that sees the cut
+  edge-on is tried; then the line is drawn shorter, the flags nearer each other, over the view's
+  lines but whole; then the title is let go under. If no view can hold the mark whole even so,
+  the section gets none, and the import's notes say which: a flag cut by its view's edge is
+  worse than a mark to add by hand. Seen only with all ten views on one sheet in the style that
+  writes the sheet number beside each flag. A test holds every drawn mark to be inside its
+  view's crop, in the three styles, for a 30 mm part, the bracket and a 4.8 m one, with seven
+  views and with ten, and each curve to be in one view only.
 - **No sheet**: the marks are in the model all the same, linked, and read "–" until their views are
   put on a sheet (as any mark does whose view is on none).
 - **Another scale**: in a drawing whose notes are set for another scale than the sheet's views

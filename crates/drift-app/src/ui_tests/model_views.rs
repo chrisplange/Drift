@@ -1792,11 +1792,32 @@ fn each_section_gets_its_mark_on_the_sheet() {
     assert_eq!(page.items, made.items);
 
     let doc = &h.state().drawing.editor.doc;
+    // What each view draws, by all of its curves: the model's box as it sees it. (Its crop
+    // is wider where it holds a mark's flags, and not evenly.)
     let crop = |name: &str| {
         let (_, view) = doc.views().find(|(_, v)| v.name == name).expect(name);
         view.crop()
     };
-    let (top, front) = (crop("Top"), crop("Front"));
+    let drawn = |name: &str| {
+        let crop = crop(name);
+        let mut all = drift_core::Bounds::EMPTY;
+        for (id, _) in doc.iter().filter(|(_, e)| !e.kind.is_point()) {
+            let b = doc.shape(id).unwrap().bounds();
+            if b.min.cmpge(crop.min).all() && b.max.cmple(crop.max).all() {
+                all.include(b.min);
+                all.include(b.max);
+            }
+        }
+        all
+    };
+    let (top, front) = (drawn("Top"), drawn("Front"));
+    assert!((top.size() - DVec2::new(120.0, 80.0)).abs().max_element() < 1e-6);
+    assert!(
+        (front.size() - DVec2::new(120.0, 103.0))
+            .abs()
+            .max_element()
+            < 1e-6
+    );
     let marks = section_marks(&h);
     let names: Vec<&str> = marks.iter().map(|m| m.0.as_str()).collect();
     assert_eq!(
@@ -1837,7 +1858,13 @@ fn each_section_gets_its_mark_on_the_sheet() {
             assert!((a.x - at).abs() < 1e-9 && (b.x - at).abs() < 1e-9, "{name}");
         }
         // Whole within the view it is across.
-        let within = |p: &DVec2| p.cmpge(across.min).all() && p.cmple(across.max).all();
+        let _ = across;
+        let held = if name.ends_with("above") {
+            crop("Front")
+        } else {
+            crop("Top")
+        };
+        let within = |p: &DVec2| p.cmpge(held.min).all() && p.cmple(held.max).all();
         assert!(within(a) && within(b), "{name}");
     }
     // One undo takes the marks with the rest.
@@ -2358,5 +2385,148 @@ fn a_heavy_model_is_cut_when_the_drag_ends_by_how_long_it_took_to_draw() {
         assert!(pending(&h).page_shown().expect("a page").items != page.items);
         h.get_by_label("Cancel").click();
         h.run();
+    }
+}
+
+/// All that is drawn of each section mark in the drawing, as a sheet draws it in the view the
+/// mark is across (flags, cutting line, and what is written by them), with that view's crop:
+/// both in the model's millimetres.
+fn marks_drawn(h: &Harness<'_, DriftApp>) -> Vec<(drift_core::Bounds, drift_core::Bounds)> {
+    use crate::notes::Mark;
+    let doc = &h.state().drawing.editor.doc;
+    let painter = h.ctx.debug_painter();
+    let mut out = Vec::new();
+    for (id, a) in doc.annotations() {
+        let drift_core::Annotation::Section { a, b, view, .. } = a else {
+            continue;
+        };
+        // The view it is across: the one its line's middle is in, not the one it is of.
+        let middle = (*a + *b) * 0.5;
+        let holds =
+            |crop: drift_core::Bounds| middle.cmpge(crop.min).all() && middle.cmple(crop.max).all();
+        let mut across = doc
+            .views()
+            .filter(|(v, held)| Some(*v) != *view && holds(held.crop()));
+        let (_, held) = across.next().expect("a view it is across");
+        assert!(held.notes, "which shows its notes");
+        let crop = held.crop();
+        // A page's points for that view, as a sheet lays its marks out.
+        let map = crate::overlay::ScreenMap {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(4000.0, 4000.0)),
+            camera: drift_render::Camera {
+                turn: Default::default(),
+                center: crop.center(),
+                scale: f64::from(crate::annotations::PT_PER_MM) / held.scale,
+            },
+        };
+        let space = crate::annotations::AnnoSpace::sheet(&map, held.scale);
+        let laid = crate::notes::layout_annotations(&painter, doc, &space);
+        let layout = laid.into_iter().find(|l| l.id == id).expect("laid out");
+        let mut drawn = drift_core::Bounds::EMPTY;
+        let mut flags = 0;
+        for mark in &layout.marks {
+            let points: Vec<egui::Pos2> = match mark {
+                Mark::Stroke(p) | Mark::Solid(p) => p.clone(),
+                Mark::Band { outer, .. } => outer.clone(),
+                Mark::Text(t, _) | Mark::PaperText(t, _) => {
+                    vec![
+                        t.rect.min,
+                        t.rect.max,
+                        t.rect.left_bottom(),
+                        t.rect.right_top(),
+                    ]
+                }
+            };
+            flags += usize::from(matches!(mark, Mark::Solid(p) if p.len() > 10))
+                + usize::from(matches!(mark, Mark::Band { .. }));
+            for p in points {
+                drawn.include(map.to_world(p));
+            }
+        }
+        assert_eq!(flags, 2, "a flag at each end");
+        out.push((drawn, crop));
+    }
+    out
+}
+
+/// Every section mark is whole on the sheet: its flags, and what is written by them, are
+/// inside the crop of the view they are across. In each of the three mark styles, for a small
+/// part (drawn larger than life), the bracket and a large one, with every view and section on
+/// and with few. And no view shows anything of another for it.
+#[test]
+fn section_marks_are_whole_within_their_views() {
+    use drift_core::MarkStyle;
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    let few = [Side::Front, Side::Top, Side::Right, Side::Isometric]
+        .into_iter()
+        .chain([Side::SectionFront, Side::SectionSide, Side::SectionPlan]);
+    let few: Vec<Side> = few.collect();
+    for style in MarkStyle::ALL {
+        for (size, sides) in [
+            (0.25, &few[..]),
+            (1.0, &few[..]),
+            (1.0, &Side::ALL[..]),
+            (40.0, &few[..]),
+            (40.0, &Side::ALL[..]),
+        ] {
+            let doc = &mut h.state_mut().drawing.editor.doc;
+            let mut drafting = doc.draft_style();
+            drafting.mark = style;
+            doc.set_draft_style(drafting);
+            dialog(&mut h, size);
+            let options = &mut pending_mut(&mut h).options;
+            options.sides = sides.iter().copied().collect();
+            // (Near the model's sides, where a flag's wedge reaches past it.)
+            options.cuts.insert(Side::SectionFront, 0.04);
+            options.cuts.insert(Side::SectionSide, 0.97);
+            options.cuts.insert(Side::SectionPlan, 0.5);
+            h.run();
+            h.state_mut().drawing.import_report = None;
+            h.get_by_label("Draw views").click();
+            h.run_steps(5);
+            let what = format!("{style:?} at {size} with {} views", sides.len());
+            let scale = h.state().drawing.editor.doc.draft_style().scale;
+            let marks = marks_drawn(&h);
+            // All three, but where the views are too small on the paper for a mark's flags
+            // to be whole in any of them: all ten views on one sheet, in the style that
+            // writes the sheet's number out beside each flag. Those are left out, and the
+            // import says so.
+            let left_out = 3 - marks.len();
+            let notes = h.state().drawing.import_report.as_ref();
+            let said = notes.map_or(0, |r| {
+                let about = |n: &&String| n.contains("its section mark was left out");
+                r.notes.iter().filter(about).count()
+            });
+            assert_eq!(said, left_out, "{what}");
+            let crowded = style == MarkStyle::Caption && sides.len() == Side::ALL.len();
+            assert!(left_out == 0 || crowded, "{what}: {} marks", marks.len());
+            assert!(!marks.is_empty(), "{what}");
+            for (drawn, crop) in &marks {
+                let slack = scale * 1e-3;
+                assert!(
+                    drawn.min.cmpge(crop.min - slack).all()
+                        && drawn.max.cmple(crop.max + slack).all(),
+                    "{what} (1:{scale}): {drawn:?} in {crop:?}"
+                );
+            }
+            // No view's crop reaches what another draws.
+            // (Each curve is in one view's crop and no other's, though some are wider now.)
+            let doc = &h.state().drawing.editor.doc;
+            let crops: Vec<drift_core::Bounds> = doc.views().map(|(_, v)| v.crop()).collect();
+            for (id, e) in doc.iter().filter(|(_, e)| !e.kind.is_point()) {
+                let b = doc.shape(id).unwrap().bounds();
+                let touches =
+                    |c: &&drift_core::Bounds| b.min.cmple(c.max).all() && b.max.cmpge(c.min).all();
+                let _ = e;
+                assert_eq!(crops.iter().filter(touches).count(), 1, "{what}");
+            }
+            if style == MarkStyle::Solid && sides.len() == few.len() && size == 1.0 {
+                save_png("drift_ui_model_marks_sheet.png", &mut h);
+            }
+            h.state_mut().drawing.editor.undo();
+            h.run_steps(2);
+            assert_eq!(h.state().drawing.editor.doc.views().count(), 0, "{what}");
+        }
     }
 }

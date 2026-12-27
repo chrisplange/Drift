@@ -498,10 +498,10 @@ fn is_bare(doc: &Document) -> bool {
         && doc.sheets().all(|(_, s)| s.annotations.is_empty())
 }
 
-/// The view a section's mark is drawn across, of those `set` has: the plain view one would
-/// look for it in (the top view for an upright cut, the front view for a level one), or else
-/// another that sees the cut edge-on. None if none is drawn.
-fn mark_view(set: &ViewSet, section: Side) -> Option<&model::Placed> {
+/// The views a section's mark could be drawn across, of those `set` has, the likeliest first:
+/// the plain view one would look for it in (the top view for an upright cut, the front view
+/// for a level one), then the others that see the cut edge-on. None if none is drawn.
+fn mark_views(set: &ViewSet, section: Side) -> Vec<&model::Placed> {
     let likely: &[Side] = match section {
         Side::SectionFront => &[Side::Top, Side::Bottom, Side::Right, Side::Left],
         Side::SectionSide => &[Side::Top, Side::Front, Side::Bottom, Side::Back],
@@ -509,57 +509,205 @@ fn mark_view(set: &ViewSet, section: Side) -> Option<&model::Placed> {
         _ => &[],
     };
     let drawn = |side: &Side| set.views.iter().find(|v| v.side == *side);
-    likely.iter().find_map(drawn)
+    likely.iter().filter_map(drawn).collect()
 }
 
-/// A section mark for each section of `set`, across the view [`mark_view`] names, at the cut
-/// and looking the way the section does, linked to the section's own view (one of `views`, in
-/// the set's order) so its flags read that view's number and sheet. Inside the caller's
-/// transaction. Which sections got one, and in which view.
+/// How far a section mark's flag reaches from the end of its cutting line, on paper in
+/// millimetres, as [`crate::flags`] draws it in the drawing's style: out along the line, to
+/// the side the mark looks (its wedge), and to the other side. `level` for a line that runs
+/// across the sheet, not up it; `sheet` is how many letters the sheet's number has, which one
+/// style writes beside the flag.
+fn flag_reach(style: &drift_core::DraftStyle, level: bool, sheet: usize) -> [f64; 3] {
+    use crate::annotations::{PT_PER_MM, paper_font};
+    use crate::flags::{TIP, flag_radius, line_gap};
+    // (In the points it is laid out in.)
+    let font = paper_font(style.text_height);
+    let r = flag_radius(font);
+    let mut reach = [2.0 * r + line_gap(r), TIP * r, r];
+    if style.mark == drift_core::MarkStyle::Caption {
+        // Its sheet is written beside the ring, level with it: out past the end of a level
+        // line, or to one side of an upright one. As wide as a long sheet number.
+        let size = (0.5 * r).max(0.72 * font);
+        // (Capitals and figures are under three quarters of their size wide.)
+        let beside = (0.35 * r).max(6.0) + sheet as f32 * 0.75 * size;
+        if level {
+            reach[0] += beside;
+        } else {
+            reach[1] = reach[1].max(r + beside);
+            reach[2] = reach[2].max(r + beside);
+        }
+    }
+    // (And the width of a line, and a hair.)
+    reach.map(|way| f64::from(way / PT_PER_MM) + 0.6)
+}
+
+/// How far the view `across` can be widened each way before it shows something of another
+/// view, or (with `titled`) its title runs into the one under it: to the left, right, down and
+/// up, from what it draws, in the views' millimetres at 1 : `scale`.
+fn room_round(set: &ViewSet, across: &model::Placed, scale: f64, titled: bool) -> [f64; 4] {
+    let longest = set.size.max_element();
+    // (One with no view beside it has the sheet that way. Views in line are this near.)
+    let free = longest * 0.6;
+    let keep = longest * 0.02;
+    let (b, mut room) = (across.bounds, [f64::INFINITY; 4]);
+    for other in set.views.iter().filter(|v| v.side != across.side) {
+        let o = other.bounds;
+        let level = o.min.y < b.max.y + free && o.max.y > b.min.y - free;
+        let upright = o.min.x < b.max.x + free && o.max.x > b.min.x - free;
+        if level && o.max.x <= b.min.x {
+            room[0] = room[0].min(b.min.x - o.max.x - keep);
+        }
+        if level && o.min.x >= b.max.x {
+            room[1] = room[1].min(o.min.x - b.max.x - keep);
+        }
+        if upright && o.max.y <= b.min.y {
+            // (Its own title is under it, and goes down with its foot.)
+            let title = (drift_draft::sheet::VIEW_TITLE_DEPTH + 2.0) * scale;
+            let title = if titled { title } else { 0.0 };
+            room[2] = room[2].min(b.min.y - o.max.y - keep - title);
+        }
+        if upright && o.min.y >= b.max.y {
+            room[3] = room[3].min(o.min.y - b.max.y - keep);
+        }
+    }
+    let least = longest * model::VIEW_MARGIN;
+    room.map(|way| way.max(least))
+}
+
+/// A section's cutting line across a view, with whole flags: its ends, the way to the
+/// section's looker, and how far the view can be widened each way (left, right, down, up).
+struct MarkLine {
+    a: DVec2,
+    b: DVec2,
+    toward: DVec2,
+    room: [f64; 4],
+}
+
+/// The cutting line of `cut` across the view `across`, its flags clear of the view's own lines
+/// where there is the room for that, or else as far apart as leaves them whole: `out` is how
+/// far a flag reaches past an end, and `aside` to the side it looks and the other. None if
+/// there isn't room for the flags whole, with a line between them.
+fn mark_line(
+    set: &ViewSet,
+    (cut, through): (&Cut, f64),
+    across: &model::Placed,
+    ([out, look, back], scale): ([f64; 3], f64),
+    titled: bool,
+) -> Option<MarkLine> {
+    let edge = cut.line(through, across, 0.0)?;
+    let room = room_round(set, across, scale, titled);
+    let [left, right, down, up] = room;
+    let past = |way: DVec2| match (way.x.abs() > way.y.abs(), way.x < 0.0, way.y < 0.0) {
+        (true, true, _) => left,
+        (true, false, _) => right,
+        (false, _, true) => down,
+        (false, _, false) => up,
+    };
+    let along = (edge.b - edge.a).normalize_or_zero();
+    // Each end as far past the view's lines as a flag leaves, a little at most.
+    let most = set.size.max_element() * 0.03;
+    let a = edge.a - along * (past(-along) - out).min(most);
+    let b = edge.b + along * (past(along) - out).min(most);
+    // To each side of the line, a flag's wedge and its back have to be in the view too.
+    let beside = |way: DVec2, reach: f64| {
+        let edge = across.bounds.center() + way * (across.bounds.size() * 0.5).dot(way.abs());
+        (edge - a).dot(way) + past(way) >= reach
+    };
+    let sides = beside(-edge.toward, look) && beside(edge.toward, back);
+    // (And enough of a line between the flags to be one.)
+    (sides && (b - a).dot(along) >= out * 0.25).then_some(MarkLine {
+        a,
+        b,
+        toward: edge.toward,
+        room,
+    })
+}
+
+/// A section mark for each section of `set`, at the cut and looking the way the section does,
+/// linked to the section's own view (one of `views`, in the set's order, at 1 : `scale`) so its
+/// flags read that view's number and sheet. Inside the caller's transaction. Which sections
+/// got one, and in which view.
+///
+/// It goes across the likeliest of [`mark_views`] that has room for it whole: its flags clear
+/// of the view's own lines, or failing that nearer each other, over them. The view is widened
+/// to hold the flags, as far as it can be without showing its neighbours or sending its title
+/// into the view under it. Where no view has that room (they are small on the paper) the title
+/// is let go under, and where even that isn't enough the section gets no mark, rather than one
+/// whose flags the view's edge cuts through: those sections are the second list.
 fn add_section_marks(
     doc: &mut Document,
     set: &ViewSet,
     options: &Options,
     views: &[ViewId],
-    at: DVec2,
-) -> Vec<(Side, Side)> {
+    (at, scale, sheet): (DVec2, f64, usize),
+) -> (Vec<(Side, Side)>, Vec<Side>) {
     let mut marked = Vec::new();
-    // Past the view's own lines, so the flags stand clear of them: but no further than leaves
-    // the flags whole within the view, which has only so much room round what it draws.
+    let mut cramped = Vec::new();
     let style = doc.draft_style();
-    let radius = style.text_height * 1.15 + 1.1;
-    let flag = (radius * 2.4 + 1.0) * style.scale;
-    let longest = set.size.max_element();
-    let over = (longest * model::VIEW_MARGIN - flag).min(longest * 0.04);
     for (section, view) in set.views.iter().zip(views) {
         let side = section.side;
         let Some(cut) = Cut::new(side, set.size) else {
             continue;
         };
-        let Some(across) = mark_view(set, side) else {
-            continue;
+        let cut = (&cut, options.cut(side));
+        let likely = mark_views(set, side);
+        let fits = |titled: bool| {
+            let lines = likely.iter().copied().map(|across| {
+                let level = cut.0.line(cut.1, across, 0.0)?.toward.x == 0.0;
+                let reach = flag_reach(&style, level, sheet).map(|way| way * scale);
+                let line = mark_line(set, cut, across, (reach, scale), titled)?;
+                Some((across, line, reach))
+            });
+            lines.flatten().next()
         };
-        let Some(line) = cut.line(options.cut(side), across, over) else {
+        let Some((across, line, [out, look, back])) = fits(true).or_else(|| fits(false)) else {
+            if !likely.is_empty() {
+                cramped.push(side);
+            }
             continue;
         };
         // Its flags point to the left of a → b unless flipped; the section looks away from
         // its looker.
-        let left = (line.b - line.a).perp();
+        let along = (line.b - line.a).normalize_or_zero();
         let mark = drift_core::Annotation::Section {
             a: line.a + at,
             b: line.b + at,
             via: Vec::new(),
             label: drift_edit::labels::next_mark_label(doc, true),
             sheet: String::new(),
-            flip: left.dot(line.toward) > 0.0,
+            flip: along.perp().dot(line.toward) > 0.0,
             view: Some(*view),
             set: Default::default(),
         };
-        if doc.add_annotation(mark).is_ok() {
-            marked.push((side, across.side));
+        if doc.add_annotation(mark).is_err() {
+            continue;
         }
+        marked.push((side, across.side));
+        // The view it is across, widened to hold all of it: no further any way than there
+        // is room.
+        let k = set.views.iter().position(|v| v.side == across.side);
+        let Some(id) = k.and_then(|k| views.get(k)) else {
+            continue;
+        };
+        let Some(mut held) = doc.view(*id).cloned() else {
+            continue;
+        };
+        let mut crop = held.crop();
+        let [left, right, down, up] = line.room;
+        let most = drift_core::Bounds {
+            min: (across.bounds.min + at - DVec2::new(left, down)).min(crop.min),
+            max: (across.bounds.max + at + DVec2::new(right, up)).max(crop.max),
+        };
+        for end in [line.a - along * out, line.b + along * out] {
+            for aside in [-line.toward * look, line.toward * back, DVec2::ZERO] {
+                crop.include((end + at + aside).clamp(most.min, most.max));
+            }
+        }
+        held.center = crop.center();
+        held.size = crop.size();
+        doc.set_view(*id, held);
     }
-    marked
+    (marked, cramped)
 }
 
 /// Draw `set` in `doc`, moved by `at`, with a view of each on sheet `on` (or none), inside the
@@ -582,10 +730,21 @@ fn place(
     // (Room for the views' titles and dimensions.)
     let margin = DVec2::splat(set.size.max_element() * 0.32);
     let imperial = !doc.units().length.is_metric();
-    let scale = match &area {
+    let fit = |margin: DVec2| match &area {
         Some(area) => drift_core::sheets::fit_scale(all.size() + margin, area.size(), imperial),
         None => style.scale,
     };
+    let mut scale = fit(margin);
+    // And for the sections' marks, whose flags stand out past the views they are across: as
+    // large as they are at the scale that would otherwise fit.
+    if set
+        .views
+        .iter()
+        .any(|v| !mark_views(set, v.side).is_empty())
+    {
+        let flag = flag_reach(&style, false, 0)[0] * scale + set.size.max_element() * 0.03;
+        scale = fit(margin.max(DVec2::splat(2.0 * flag)));
+    }
     if bare {
         // Notes and dimensions on the canvas at the size they will have on the sheet.
         style.scale = scale;
@@ -596,6 +755,23 @@ fn place(
         if let Some(view) = doc.view(*id).cloned() {
             doc.set_view(*id, view.annotated_for(style.scale));
         }
+    }
+    // (Before the views are put on the sheet: a view widened for its mark is placed by where
+    // its middle then is, so what it draws stays where it was.)
+    let mut added = added;
+    // (What a flag reads of the sheet: its number, or a dash.)
+    let number = on
+        .and_then(|id| doc.sheet(id))
+        .map(|s| s.fields.number.trim().chars().count());
+    let sheet = number.unwrap_or(1).max(1);
+    let (mut marked, cramped) =
+        add_section_marks(doc, set, options, &added.views, (at, scale, sheet));
+    for side in cramped {
+        added.report.notes.push(format!(
+            "{}: its section mark was left out, as the views are too small on the paper for \
+             its flags",
+            side.label()
+        ));
     }
     if let (Some(id), Some(area)) = (on, area)
         && let Some(mut sheet) = doc.sheet(id).cloned()
@@ -611,7 +787,6 @@ fn place(
         sheet.viewports.extend(added.views.iter().filter_map(port));
         doc.set_sheet(id, sheet);
     }
-    let mut marked = add_section_marks(doc, set, options, &added.views, at);
     // (A view at another scale than the drawing's notes are set for leaves them out.)
     let shows = |side: Side| {
         let at = set.views.iter().position(|v| v.side == side);

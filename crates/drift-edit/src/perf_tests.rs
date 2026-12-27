@@ -2938,7 +2938,7 @@ fn perf_offset_long_chain() {
 /// Click picks on Whole chain (#924) over a chain of 10,000 lines (an open zigzag, a closed
 /// 10,000-gon) and over the short ones of a 70,000-curve plan, with the same on Single curve to
 /// compare: the hover that finds a chain, the next along it, the frame's items with it lit,
-/// the click, and a drag's start and frames.
+/// the click, and a drag's start (within 100 ms) and frames.
 #[test]
 #[ignore = "torture test: run with --release --ignored --nocapture"]
 fn perf_chain_hover() {
@@ -2970,6 +2970,7 @@ fn perf_chain_hover() {
         f();
         let ms = t.elapsed().as_secs_f64() * 1e3;
         report(label, (ms, ms, ms));
+        ms
     };
     for (name, (doc, at)) in [
         ("zigzag of 10,000", long(false)),
@@ -3016,10 +3017,12 @@ fn perf_chain_hover() {
             ed.selection.clear();
             ed.pick_cycle.reset();
             sel.handle(Input::Hover(p(at[0])), &mut ed);
-            once("  drag start", &mut || {
+            let start = once("  drag start", &mut || {
                 sel.handle(Input::DragStart(p(at[0]), none), &mut ed);
                 ed.sync();
             });
+            // (It went through the drawing for each curve of the chain, #952.)
+            assert!(start < 100.0, "a drag starts in {start:.0} ms");
             let by = |i: usize| at[0] + v(0.1, 0.1) * (i as f64 + 1.0);
             once("  first drag frame", &mut || {
                 sel.handle(Input::Drag(p(by(0))), &mut ed);

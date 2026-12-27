@@ -10993,7 +10993,6 @@ fn three_points_picked_offer_the_angle_about_the_last() {
 /// variable, its note, where its label and extension lines are and how it looks, and one that
 /// only measures still only measures. The variable goes on driving it.
 #[test]
-#[ignore = "#950"]
 fn quarter_turns_keep_what_dimensions_say() {
     for degrees in [90.0, 180.0, 270.0, -90.0, 360.0 - 90.0 * 5.0] {
         let mut ed = Editor::default();

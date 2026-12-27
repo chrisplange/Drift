@@ -3,17 +3,17 @@
 //! turn are; nothing is left tying the two together. The reference never moves, and a target
 //! that can't get all the way there doesn't move at all.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 
 use drift_core::{
-    AnnotationRef, Bounds, Constraint, ConstraintId, DVec2, DimNote, EntityId, EntityKind,
-    Instance, InstanceId, LabelSpot, Layer, Shape, Shown, StyleOverride, ViewId, WallId,
+    Bounds, Constraint, ConstraintId, DVec2, EntityId, EntityKind, Instance, InstanceId, Layer,
+    Shape, WallId,
 };
 use drift_solver::Param;
 
 use crate::arrays::ArrayMotion;
 use crate::build::BuildHit;
-use crate::editor::{Editor, is_quarter_turn};
+use crate::editor::{Editor, Lifted, is_quarter_turn};
 
 pub mod once;
 
@@ -630,46 +630,30 @@ impl Editor {
             self.follow_arrays_live();
             return true;
         }
-        let dims = self.level_dimensions(&plan.ids, &plan.points);
-        let last = self.doc.constraints().map(|(id, _)| id).max();
         let (ok, removed) = self.rotate_geometry(&plan.ids, &plan.points, plan.to, plan.degrees);
         self.place_arrays(&arrays, ArrayMotion::Turn { pivot, degrees });
         if ok {
-            self.put_back_turned(&removed, dims, last, plan.degrees);
+            self.put_back_turned(&removed, plan.degrees);
         }
         ok
     }
 
-    /// Something turned by `degrees` had the relations `removed` taken off, `last` being the
-    /// last relation before that, and `dims` said what its level and plumb dimensions did:
-    /// put them back, or what holds it square instead.
-    fn put_back_turned(
-        &mut self,
-        removed: &[Constraint],
-        mut dims: LevelDims,
-        last: Option<ConstraintId>,
-        degrees: f64,
-    ) {
+    /// Something turned by `degrees` had the relations `removed` taken off: put them back, or
+    /// what holds it square instead.
+    fn put_back_turned(&mut self, removed: &[Lifted], degrees: f64) {
         if is_quarter_turn(degrees) {
             self.restore_after_rotation(removed, degrees);
-            self.say_again(&mut dims, last, degrees);
         } else {
-            self.stay_square(removed, dims, degrees);
+            self.stay_square(removed, degrees);
         }
     }
 
-    /// Something turned by `degrees`, no quarter turn, had the relations `removed` taken off,
-    /// and `dims` said what its level and plumb dimensions did: see
-    /// [`hold_square`](Self::hold_square). Says what came of them.
-    fn stay_square(&mut self, removed: &[Constraint], mut dims: LevelDims, degrees: f64) {
-        if removed.is_empty() {
-            return;
-        }
-        let measuring = |dims: &LevelDims| dims.values().flatten().filter(|d| d.driven).count();
-        let measured = measuring(&dims);
-        let lost = self.hold_square(removed, &mut dims, degrees);
+    /// Something turned by `degrees`, no quarter turn, had the relations `removed` taken off:
+    /// see [`hold_square`](Self::hold_square). Says what came of them.
+    fn stay_square(&mut self, removed: &[Lifted], degrees: f64) {
+        let lost = self.hold_square(removed, degrees);
         // (A dimension that only measures held nothing: nothing to say of it.)
-        if removed.len() == measured - measuring(&dims) {
+        if removed.iter().all(|r| r.driven) {
             return;
         }
         self.out.inform(match lost {
@@ -745,87 +729,16 @@ impl Editor {
         }
     }
 
-    /// What the level and plumb dimensions within a turn say besides their size, which the turn
-    /// takes off with them. In id order where several measure the same.
-    fn level_dimensions(&self, ids: &[EntityId], points: &BTreeSet<EntityId>) -> LevelDims {
-        let mut dims = LevelDims::new();
-        for (id, c) in self.doc.constraints() {
-            if let Some(key) = dimension_key(c)
-                && c.entities()
-                    .all(|e| points.contains(&e) || ids.contains(&e))
-            {
-                dims.entry(key).or_default().push_back(self.says(id));
-            }
-        }
-        dims
-    }
-
-    /// What dimension `id` says besides its size.
-    fn says(&self, id: ConstraintId) -> Says {
-        let mark = AnnotationRef::Dimension(id);
-        Says {
-            driven: self.doc.is_driven(id),
-            expression: self.doc.expression(id).map(str::to_owned),
-            note: self.doc.dim_note(id).cloned(),
-            label: self.doc.placement(id),
-            starts: self.doc.extension_starts(id),
-            spot: self.doc.label_spot(id),
-            shown: self.doc.shown(mark),
-            style: self.doc.style_override(mark),
-            views: self.doc.only_in(mark).cloned().unwrap_or_default(),
-        }
-    }
-
-    /// Have dimension `id` say what one it takes the place of said, its label turned by `turn`.
-    fn say(&mut self, id: ConstraintId, says: Says, turn: DVec2) {
-        let mark = AnnotationRef::Dimension(id);
-        let _ = self.doc.set_driven(id, says.driven);
-        self.doc.set_expression(id, says.expression);
-        self.doc.set_dim_note(id, says.note);
-        if let Some(label) = says.label {
-            let _ = self.doc.set_placement(id, turn.rotate(label));
-        }
-        for (end, start) in says.starts.into_iter().enumerate() {
-            let _ = self.doc.set_extension_start(id, end, start);
-        }
-        // (From its line, along it and across: that turns with it.)
-        let _ = self.doc.set_label_spot(id, says.spot);
-        self.doc.set_shown(mark, says.shown);
-        self.doc.set_style_override(mark, says.style);
-        self.doc.set_only_in(mark, says.views);
-    }
-
-    /// After a quarter turn (or two, or three) put its level and plumb dimensions back
-    /// bare, those after `last`, have them say what they did (#925).
-    fn say_again(&mut self, dims: &mut LevelDims, last: Option<ConstraintId>, degrees: f64) {
-        let turn = drift_core::blocks::exact_rotor(degrees);
-        let swapped = turn.x == 0.0;
-        let put_back: Vec<(ConstraintId, DimKey)> = self
-            .doc
-            .constraints()
-            .filter(|(id, _)| Some(*id) > last)
-            .filter_map(|(id, c)| {
-                let (level, a, b) = dimension_key(c)?;
-                Some((id, (level != swapped, a, b)))
-            })
-            .collect();
-        for (id, was) in put_back {
-            if let Some(says) = dims.get_mut(&was).and_then(VecDeque::pop_front) {
-                self.say(id, says, turn);
-            }
-        }
-    }
-
     /// A shape turned by `degrees` had the relations `removed` taken off: hold its sides
     /// square and parallel to each other instead, and its level and plumb sizes as lengths. A
     /// dimension that only measured goes on doing so. Says how many have nothing to take their
     /// place.
-    fn hold_square(&mut self, removed: &[Constraint], dims: &mut LevelDims, degrees: f64) -> usize {
+    fn hold_square(&mut self, removed: &[Lifted], degrees: f64) -> usize {
         let mut lost = 0;
         // Its sides, and whether each was level.
         let sides: Vec<(EntityId, bool)> = removed
             .iter()
-            .filter_map(|c| match *c {
+            .filter_map(|r| match r.constraint {
                 Constraint::Horizontal { line } => Some((line, true)),
                 Constraint::Vertical { line } => Some((line, false)),
                 _ => None,
@@ -858,8 +771,9 @@ impl Editor {
             drift_core::blocks::exact_rotor(degrees),
             drift_core::blocks::exact_rotor(-degrees),
         );
-        for c in removed {
-            let (a, b, value, across) = match *c {
+        for lifted in removed {
+            let c = lifted.constraint;
+            let (a, b, value, across) = match c {
                 Constraint::HorizontalDistance { a, b, value } => (a, b, value, false),
                 Constraint::VerticalDistance { a, b, value } => (a, b, value, true),
                 Constraint::HorizontalPoints { .. } | Constraint::VerticalPoints { .. } => {
@@ -868,16 +782,9 @@ impl Editor {
                 }
                 _ => continue,
             };
-            let said = dimension_key(c).and_then(|k| dims.get_mut(&k)?.pop_front());
-            let Some(says) = said else {
-                continue;
-            };
-            if says.driven {
-                let now = drift_solver::measure(&self.doc, c).filter(|v| *v > 0.0);
-                let c = now.map_or(*c, |v| c.with_value(v));
-                if let Ok(id) = self.doc.add_constraint(c) {
-                    self.say(id, says, forth);
-                }
+            if lifted.driven {
+                let now = drift_solver::measure(&self.doc, &c).filter(|v| *v > 0.0);
+                self.put_lifted(lifted, now.map_or(c, |v| c.with_value(v)), forth);
                 continue;
             }
             let (Ok(pa), Ok(pb)) = (self.doc.point(a), self.doc.point(b)) else {
@@ -917,10 +824,8 @@ impl Editor {
                         })
                     })
             };
-            match instead.and_then(|c| self.doc.add_constraint(c).ok()) {
-                // (Its label turns with it.)
-                Some(id) => self.say(id, says, forth),
-                None => lost += 1,
+            if !instead.is_some_and(|c| self.put_lifted(lifted, c, forth)) {
+                lost += 1;
             }
         }
         lost
@@ -954,37 +859,6 @@ impl Thing {
                 let curves = ed.wall_curves(hit.wall());
                 !curves.is_empty() && curves.iter().all(|c| self.ids.contains(c))
             })
-    }
-}
-
-/// What a level or plumb dimension says besides its size, which goes with it where a turn
-/// makes it another.
-struct Says {
-    /// It only measures.
-    driven: bool,
-    expression: Option<String>,
-    note: Option<DimNote>,
-    label: Option<DVec2>,
-    starts: [Option<f64>; 2],
-    spot: Option<LabelSpot>,
-    shown: Shown,
-    style: StyleOverride,
-    views: BTreeSet<ViewId>,
-}
-
-/// What a level (true) or plumb dimension measures.
-type DimKey = (bool, EntityId, EntityId);
-
-/// Those of a shape about to turn, by what they measure: one that drives and one that only
-/// measures may both be on the same two points.
-type LevelDims = HashMap<DimKey, VecDeque<Says>>;
-
-/// A level or plumb dimension by what it measures.
-fn dimension_key(c: &Constraint) -> Option<DimKey> {
-    match *c {
-        Constraint::HorizontalDistance { a, b, .. } => Some((true, a, b)),
-        Constraint::VerticalDistance { a, b, .. } => Some((false, a, b)),
-        _ => None,
     }
 }
 

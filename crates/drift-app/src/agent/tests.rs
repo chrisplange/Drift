@@ -3016,7 +3016,6 @@ fn parsed(id: &str) -> drift_core::EntityId {
 /// `transform` by a quarter turn leaves a dimension on its variable, and one that only
 /// measures as it was (#950).
 #[test]
-#[ignore = "#950"]
 fn a_quarter_turn_keeps_a_dimensions_variable() {
     use drift_core::{Constraint, DVec2};
     for degrees in [90, 180, 270] {

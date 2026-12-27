@@ -2967,6 +2967,15 @@ impl DriftApp {
         // until its turn, then fade, the passes one after the other.
         if let Some(from) = self.simplified_from() {
             let now = painter.ctx().input(|i| i.time);
+            // The passes begin to land at the first frame that shows them, with no report
+            // of the import over the canvas.
+            if from.landing
+                && from.landing_from.get().is_none()
+                && self.drawing.import_report.is_none()
+            {
+                from.landing_from.set(Some(now));
+            }
+            let waits = self.simplify_landing_waits();
             let landing = self.simplify_landing(now);
             let color = crate::theme::amber(painter.ctx().global_style().visuals.dark_mode);
             let tol = drift_core::tolerance::FLATTEN_PX / map.camera.scale;
@@ -2977,8 +2986,9 @@ impl DriftApp {
             };
             let mut path = Vec::new();
             let mut flat = Vec::new();
+            let in_view = |shape: &drift_core::Shape| shape.bounds().intersects(&seen);
             let mut draw = |shape: &drift_core::Shape, strength: f32, dashed: bool| {
-                if !shape.bounds().intersects(&seen) {
+                if !in_view(shape) {
                     return;
                 }
                 flat.clear();
@@ -2997,13 +3007,21 @@ impl DriftApp {
                         egui::Stroke::new(1.6, color),
                     ));
                 }
-                if !matches!(shape, drift_core::Shape::Circle { .. }) {
+                // (The joints show once it has settled: while passes land, the lines alone.)
+                if dashed && !matches!(shape, drift_core::Shape::Circle { .. }) {
                     for end in path.first().into_iter().chain(path.last()) {
                         painter.circle_filled(*end, 1.8, color);
                     }
                 }
             };
             match landing {
+                _ if waits => {
+                    for (_, shapes) in &from.stages {
+                        for shape in shapes {
+                            draw(shape, 1.0, false);
+                        }
+                    }
+                }
                 Some((stage, along)) => {
                     for (k, (_, shapes)) in from.stages.iter().enumerate().skip(stage) {
                         // (Eased: quick at first, settling.)
@@ -3018,7 +3036,12 @@ impl DriftApp {
                     }
                     painter.ctx().request_repaint();
                 }
-                None if !from.hidden => {
+                // (Only where few enough are in view to draw every frame.)
+                None if !from.hidden
+                    && (from.before.len() <= crate::app::simplify_ui::MOST_ORIGINALS
+                        || from.before.iter().filter(|s| in_view(s)).count()
+                            <= crate::app::simplify_ui::MOST_ORIGINALS) =>
+                {
                     for shape in &from.before {
                         draw(shape, 1.0, true);
                     }

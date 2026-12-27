@@ -222,7 +222,14 @@ impl Editor {
                 self.sync();
                 return Ok(Simplified::default());
             }
-            if self.commit("Simplify") {
+            // (What a file brought in is still being imported: its fills stay the kind they
+            // came in as, and what it brought on locked layers is its own.)
+            let committed = if alone {
+                self.commit_import("Simplify")
+            } else {
+                self.commit("Simplify")
+            };
+            if committed {
                 let reshaped = done.changes.iter().flat_map(|c| {
                     let keep = c.keep.filter(|_| c.becomes.is_some());
                     c.removed.iter().copied().chain(keep)

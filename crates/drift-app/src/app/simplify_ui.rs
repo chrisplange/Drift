@@ -25,7 +25,10 @@ const LANDING: f64 = 0.45;
 const FADE: f64 = 0.3;
 /// More changed curves than this land all at once: drawing them over the canvas every frame
 /// would be slower than the fade is long.
-const MOST_LANDING: usize = 20_000;
+const MOST_LANDING: usize = 3_000;
+/// The most changed curves shown as they were (dashed) at once: with more in view than
+/// this the canvas would slow under them, so they show once the view is closer.
+pub(crate) const MOST_ORIGINALS: usize = 4_000;
 
 /// The Simplify review panel's state.
 pub(crate) struct Review {
@@ -177,15 +180,32 @@ impl DriftApp {
             && self.animate_solves
             && many <= MOST_LANDING
         {
-            from.landing_from = Some(now);
+            from.landing = true;
         }
+        // The import's own message, then what was done to it. (Its report, if it has one,
+        // counts the curves the file had: it says what became of them too.)
+        if let (Some(mut said), Some(simplified)) = (said, self.status.take()) {
+            if let Some(report) = self.drawing.import_report.as_mut() {
+                report.notes.push(simplified.text.clone());
+            }
+            said.text = format!("{}. {}", said.text, simplified.text);
+            said.until = simplified.until;
+            self.status = Some(said);
+        }
+    }
+
+    /// Whether a file is to be shown being cleaned up and the canvas hasn't shown it yet:
+    /// its passes wait, all standing, until it does.
+    pub(crate) fn simplify_landing_waits(&self) -> bool {
+        self.simplified_from()
+            .is_some_and(|s| s.landing && s.landing_from.get().is_none())
     }
 
     /// Which pass of a file being shown cleaned up is landing at `now`, and how far along it
     /// is (0 to 1): none once all have landed, or where nothing is landing.
     pub(crate) fn simplify_landing(&self, now: f64) -> Option<(usize, f64)> {
-        let from = self.simplified_from()?;
-        let t = now - from.landing_from?;
+        let from = self.simplified_from().filter(|s| s.landing)?;
+        let t = now - from.landing_from.get()?;
         let stage = (t / LANDING).floor();
         (t >= 0.0 && (stage as usize) < from.stages.len()).then(|| {
             (
@@ -274,7 +294,8 @@ impl DriftApp {
                         before: done.before,
                         hidden,
                         stages: done.stages,
-                        landing_from: None,
+                        landing: false,
+                        landing_from: std::cell::Cell::new(None),
                     });
                     format!("{said} The original shows dashed until the next change.")
                 } else if review.only.is_some() {
@@ -368,6 +389,9 @@ impl DriftApp {
         if landing.is_some() {
             ctx.request_repaint();
         }
+        // (Not shown yet: every pass still to come, and nothing turning.)
+        let waits = self.simplify_landing_waits();
+        let many = self.simplified_from().map_or(0, |s| s.before.len());
         let (moved, sag) = (plan.moved(), plan.sag());
         let moved_text = (moved > drift_core::tolerance::SAME).then(|| self.small_length(moved));
         let sag_text = (sag > drift_core::tolerance::SAME).then(|| self.small_length(sag));
@@ -395,6 +419,9 @@ impl DriftApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| match &landing {
+                                        _ if waits && plan.made(pass) > 0 => {
+                                            theme::hint(ui, "…");
+                                        }
                                         Some(to_land) if to_land.first() == Some(&pass) => {
                                             ui.spinner();
                                         }
@@ -462,8 +489,17 @@ impl DriftApp {
                             }
                         }
                         ui.add_enabled_ui(original.is_some(), |ui| {
-                            theme::checkbox(ui, &mut show_original, "Show original");
+                            theme::checkbox(ui, &mut show_original, "Show original").on_hover_text(
+                                "What was changed, as it was: dashed, a dot at each end",
+                            );
                         });
+                        if many > MOST_ORIGINALS {
+                            theme::hint(
+                                ui,
+                                "So much changed that the original shows only where the \
+                                 view is close enough to hold a few thousand of its curves.",
+                            );
+                        }
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
                             as_drawn = ui

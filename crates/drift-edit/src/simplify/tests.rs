@@ -754,3 +754,30 @@ fn imported_curves_are_simplified_among_themselves_alone() {
     assert_eq!(curves(&ed).len(), 3);
     assert_eq!(points(&ed), 6);
 }
+
+/// A hatch a file brought in on an outline in segments is still the hatch it came in as once
+/// the outline is a circle: an area fill, as an import leaves its fills, on the one curve.
+#[test]
+fn an_imported_fill_stays_an_area_fill_when_its_outline_is_simplified() {
+    let mut imported = BTreeSet::new();
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let segments = segmented_circle(&mut ed.doc, v(0.0, 0.0), 20.0, 48);
+    imported.extend(segments.iter().copied());
+    let fill = ed.doc.add_fill(drift_core::Fill::new(
+        segments,
+        v(0.0, 0.0),
+        drift_core::FillKind::Solid,
+    ));
+    assert!(ed.commit_import("Import"));
+    assert!(ed.doc.fill(fill).unwrap().path.is_none());
+    let done = ed.simplify_alone(&imported, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.made(Pass::Arcs), 1);
+    let now = ed.doc.fill(fill).expect("the fill is still there");
+    assert!(now.path.is_none(), "still an area fill");
+    assert_eq!(now.boundary.len(), 1);
+    assert_eq!(ed.doc.paths().count(), 0);
+    let shapes = ed.fill_shapes();
+    assert!(!shapes[&fill].lost);
+    assert!((shapes[&fill].region.area - PI * 400.0).abs() < 0.5);
+}

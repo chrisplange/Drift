@@ -327,14 +327,25 @@ fn an_imported_file_is_simplified_as_it_arrives() {
     let stages: Vec<(Pass, usize)> = from.stages.iter().map(|(p, s)| (*p, s.len())).collect();
     assert_eq!(stages, [(Pass::Join, 3), (Pass::Arcs, 32)]);
     // They are landing now, the first pass first; some frames on, all have landed.
+    // The import's own message, then what was done to it.
+    assert!(
+        status(&h).starts_with("Imported 35 curves")
+            && status(&h).contains(" from file.dxf. Simplified: 2 pieces joined"),
+        "{}",
+        status(&h)
+    );
+    // The passes wait until the canvas has shown them, then land from that frame on: the
+    // clock is not the import's, which may have been at work for seconds.
+    assert!(h.state().simplify_landing_waits());
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::ZoomToFit);
+    h.step();
+    assert!(!h.state().simplify_landing_waits());
     let now = h.ctx.input(|i| i.time);
     assert_eq!(
         h.state().simplify_landing(now).map(|(stage, _)| stage),
         Some(0)
     );
-    let ctx = h.ctx.clone();
-    h.state_mut().run_command(&ctx, Command::ZoomToFit);
-    h.step();
     save_png("drift_ui_simplify_landing.png", &mut h);
     h.run_steps(12);
     let now = h.ctx.input(|i| i.time);

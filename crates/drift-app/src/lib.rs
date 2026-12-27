@@ -353,7 +353,11 @@ struct SimplifiedFrom {
     /// other on the canvas: a file just imported is shown being cleaned up. None: shown
     /// all at once.
     stages: Vec<(drift_geom::simplify::Pass, Vec<drift_core::Shape>)>,
-    landing_from: Option<f64>,
+    /// The passes are to land one after the other, and when the first began to: at the
+    /// first frame the canvas showed them with nothing over it (set while painting), not
+    /// when the file was read, which may have been seconds before anything was drawn.
+    landing: bool,
+    landing_from: std::cell::Cell<Option<f64>>,
 }
 
 #[derive(Default)]

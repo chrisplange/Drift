@@ -24,6 +24,8 @@ pub(crate) const FOLLOWS: &str =
 pub struct MovingArray {
     id: ArrayId,
     layout: ArrayLayout,
+    /// How long its source is along its row, and along a grid's second direction.
+    own: [f64; 2],
     /// The middle of its source, and where its source's points and block copies are.
     middle: DVec2,
     points: Vec<(EntityId, DVec2)>,
@@ -70,6 +72,8 @@ pub enum CanvasSet {
     AcrossLength,
     /// A ring's center.
     Center,
+    /// The path to go along: the curve clicked, with those joined to it.
+    Path,
 }
 
 /// An array being set out on the canvas (the Array tool, [`crate::tools`]).
@@ -256,6 +260,7 @@ impl Editor {
             self.adopt_pieces(id, &touched);
         }
         self.doc.settle_arrays();
+        self.settle_paths_of_arrays(&touched);
         let records: HashSet<ArrayId> = self
             .doc
             .arrays_touched_in_transaction()
@@ -283,6 +288,7 @@ impl Editor {
             let source = sized
                 || records.contains(&id)
                 || a.source.iter().any(hit)
+                || a.layout.path().iter().any(hit)
                 || a.ties.points().any(|p| touched.contains(&p))
                 || a.blocks.iter().any(|i| copies.contains(i))
                 || (!fills.is_empty()
@@ -400,13 +406,58 @@ impl Editor {
                 }
             }
         }
+        let taken = self.taken_over(&a.source, source, touched);
+        if taken != a.source {
+            let a = Array {
+                source: taken,
+                ..a.clone()
+            };
+            let _ = self.doc.set_array(id, a);
+        }
+    }
+
+    /// The arrays along a path an edit cut have what took its place; those whose path is gone
+    /// are detached, their copies where they are.
+    fn settle_paths_of_arrays(&mut self, touched: &HashSet<EntityId>) {
+        let cut: Vec<(ArrayId, Array)> = (self.doc.arrays())
+            .filter(|(_, a)| a.layout.path().iter().any(|c| touched.contains(c)))
+            .map(|(id, a)| (id, a.clone()))
+            .collect();
+        for (id, mut a) in cut {
+            let ArrayLayout::Path { path, .. } = &mut a.layout else {
+                continue;
+            };
+            if !path.iter().any(|c| self.doc.contains(*c)) {
+                self.doc.remove_array(id);
+                self.out.notice.get_or_insert_with(|| {
+                    "The path of an array is gone: its copies are plain now".into()
+                });
+                continue;
+            }
+            let all = self.taken_over(path, path.clone(), touched);
+            if all != *path {
+                *path = drift_geom::arrays::path_with(&self.doc, path, &all);
+                let _ = self.doc.set_array(id, a);
+            }
+        }
+    }
+
+    /// `all`, with the curves that took the place of those of `of` that the open transaction
+    /// cut or rounded (see [`adopt_pieces`](Self::adopt_pieces)).
+    fn taken_over(
+        &self,
+        of: &[EntityId],
+        all: Vec<EntityId>,
+        touched: &HashSet<EntityId>,
+    ) -> Vec<EntityId> {
+        let mut source = all;
         // Of the curves that were cut: every end they had or have (`known`), the ends they
         // gave up (`lost`: a split line's far end is its other half's now), and the centers of
         // the round ones, which their pieces keep.
         let mut known: HashSet<EntityId> = HashSet::new();
         let mut lost: HashSet<EntityId> = HashSet::new();
         let mut centers: HashSet<EntityId> = HashSet::new();
-        for c in a.source.iter().filter(|c| touched.contains(c)) {
+        for c in of.iter().filter(|c| touched.contains(c)) {
             let was = self.doc.entity_before_transaction(*c).map(|e| e.kind);
             let now = self.doc.get(*c).map(|e| e.kind);
             let (Some(was), true) = (was, was != now) else {
@@ -442,13 +493,7 @@ impl Editor {
                 source.push(c);
             }
         }
-        if source != a.source {
-            let a = Array {
-                source,
-                ..a.clone()
-            };
-            let _ = self.doc.set_array(id, a);
-        }
+        source
     }
 
     /// The arrays that move whole when the curves `ids` and block copies `instances` do: all of
@@ -514,6 +559,7 @@ impl Editor {
                 Some(MovingArray {
                     id,
                     layout: a.layout.clone(),
+                    own: self.own_along(a),
                     middle: drift_geom::arrays::middle(&self.doc, a)?,
                     points: points
                         .into_iter()
@@ -540,6 +586,21 @@ impl Editor {
         let went = self.drag(ids, step, dragged);
         self.arrays_going.clear();
         went
+    }
+
+    /// How long the source of `a` is along each of its directions.
+    fn own_along(&self, a: &Array) -> [f64; 2] {
+        let ArrayLayout::Linear {
+            direction, across, ..
+        } = &a.layout
+        else {
+            return [0.0; 2];
+        };
+        let second = across.as_ref().map_or(0.0, |x| x.angle.value);
+        [0.0, second].map(|turn| {
+            let along = drift_core::blocks::exact_rotor(direction.value + turn);
+            drift_geom::arrays::source_extent(&self.doc, a, along)
+        })
     }
 
     /// Whether the source of `was` is where `to` takes it.
@@ -624,6 +685,8 @@ impl Editor {
                         .map(|by| Box::new(move |p| to(p) + by) as Box<dyn Fn(DVec2) -> DVec2>)
                 }
             };
+            let source = a.clone();
+            let own = |along| drift_geom::arrays::source_extent(&self.doc, &source, along);
             if let Some(to) = to_center {
                 match (&mut a.layout, motion) {
                     (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
@@ -635,8 +698,8 @@ impl Editor {
                         ArrayLayout::Linear {
                             direction,
                             sizing,
+                            clear,
                             across,
-                            ..
                         },
                         ArrayMotion::Scale {
                             scale, dimensions, ..
@@ -646,14 +709,30 @@ impl Editor {
                             .as_ref()
                             .map(|x| drift_core::Amount::from(direction.value + x.angle.value));
                         if let (Some(x), Some(to)) = (across.as_mut(), second.as_mut()) {
-                            scale_row(to, &mut x.sizing, scale, dimensions);
+                            let gap = x.clear.then_some((was.own[1], &own as &dyn Fn(_) -> _));
+                            scale_row(to, &mut x.sizing, scale, dimensions, gap);
                         }
-                        scale_row(direction, sizing, scale, dimensions);
+                        let gap = clear.then_some((was.own[0], &own as &dyn Fn(_) -> _));
+                        scale_row(direction, sizing, scale, dimensions, gap);
                         if let (Some(x), Some(to)) = (across, second) {
                             turn_to(&mut x.angle, to.value - direction.value);
                         }
                     }
                     (ArrayLayout::Linear { .. }, _) => {}
+                    // (A path goes its own way; the spacing along it is scaled with the rest.)
+                    (
+                        ArrayLayout::Path { sizing, .. },
+                        ArrayMotion::Scale {
+                            scale, dimensions, ..
+                        },
+                    ) if scale.x.abs() == scale.y.abs() => {
+                        if let Some(v) = sizing.spacing_mut()
+                            && (dimensions || v.expr.is_none())
+                        {
+                            *v = (v.value * scale.x.abs()).into();
+                        }
+                    }
+                    (ArrayLayout::Path { .. }, _) => {}
                     (ArrayLayout::Circular { center, .. }, _) => {
                         let c = to(DVec2::new(center[0].value, center[1].value));
                         // (A coordinate that stays keeps its expression.)
@@ -1074,6 +1153,23 @@ impl Editor {
                 *center = [to.x.into(), to.y.into()];
                 return layout;
             }
+            ArrayLayout::Path {
+                path,
+                reverse,
+                sizing,
+                ..
+            } => {
+                let far = typed.or_else(|| {
+                    let on = drift_geom::arrays::PathWalk::new(&self.doc, path, *reverse)?;
+                    Some(on.between(self.array_base(a)?, to))
+                });
+                if let (Some(v), Some(far)) = (sizing.spacing_mut(), far)
+                    && far > drift_core::tolerance::NONE
+                {
+                    *v = far.into();
+                }
+                return layout;
+            }
             ArrayLayout::Linear {
                 direction,
                 sizing,
@@ -1157,6 +1253,7 @@ impl Editor {
                 CanvasSet::Spacing | CanvasSet::Length => others.ties.end = None,
                 CanvasSet::AcrossSpacing | CanvasSet::AcrossLength => others.ties.across = None,
                 CanvasSet::Center => others.ties.center = None,
+                CanvasSet::Path => {}
             }
         }
         out.layout = drift_geom::arrays::tied_layout(&self.doc, &others);
@@ -1192,7 +1289,7 @@ impl Editor {
             CanvasSet::Center => a.ties.center = Some(point),
             CanvasSet::Length => a.ties.end = Some(point),
             CanvasSet::AcrossLength => a.ties.across = Some(point),
-            CanvasSet::Spacing | CanvasSet::AcrossSpacing => {}
+            CanvasSet::Spacing | CanvasSet::AcrossSpacing | CanvasSet::Path => {}
         }
         a.layout = drift_geom::arrays::tied_layout(&self.doc, a);
     }
@@ -1229,6 +1326,15 @@ impl Editor {
             ArrayLayout::Circular { center: [x, y], .. } => {
                 vec![(DVec2::new(x.value, y.value), CanvasSet::Center)]
             }
+            // (What fits on it sets how far apart they are, but for a spacing.)
+            ArrayLayout::Path { sizing, .. } => {
+                let by = matches!(sizing, drift_core::PathSizing::Spacing { .. });
+                let base = self.array_base(a)?;
+                (steps.count > 1 && by)
+                    .then(|| (steps.point(1, base), CanvasSet::Spacing))
+                    .into_iter()
+                    .collect()
+            }
             ArrayLayout::Linear { .. } => {
                 let base = self.array_base(a)?;
                 let mut out = Vec::new();
@@ -1260,6 +1366,43 @@ impl Editor {
             .filter(|(d, _)| *d <= tolerance)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, set)| (id, set))
+    }
+
+    /// The layout of `a` along the curve `on` and those joined to it, sized as it is along a
+    /// path already, else as many and as far apart as its places are: the way there is more
+    /// path from the source on. An error if it can't go along that.
+    pub fn array_along(&self, a: &Array, on: EntityId) -> Result<ArrayLayout, EditError> {
+        let (chain, _) = drift_geom::offsets::chain_through(&self.doc, on);
+        let path: Vec<EntityId> = chain.into_iter().map(|(c, _)| c).collect();
+        let base = self.array_base(a).unwrap_or(DVec2::ZERO);
+        let room = |reverse| {
+            drift_geom::arrays::PathWalk::new(&self.doc, &path, reverse)
+                .map_or(0.0, |w| w.room(base))
+        };
+        let reverse = room(true) > room(false) * (1.0 + 1e-6);
+        let (sizing, align) = match &a.layout {
+            ArrayLayout::Path { sizing, align, .. } => (sizing.clone(), *align),
+            _ => {
+                let steps = self.array_steps(a).map_err(EditError::Invalid)?;
+                let far = steps.point(1, base).distance(base);
+                let sizing = drift_core::PathSizing::Spacing {
+                    count: f64::from(steps.count).into(),
+                    spacing: far.into(),
+                };
+                (sizing, true)
+            }
+        };
+        let to = Array {
+            layout: ArrayLayout::Path {
+                path,
+                reverse,
+                sizing,
+                align,
+            },
+            ..a.clone()
+        };
+        check(&self.doc, &to)?;
+        Ok(to.layout)
     }
 
     /// Begin setting out on the canvas an array already made.
@@ -1318,23 +1461,35 @@ fn turn_to(angle: &mut drift_core::Amount, degrees: f64) {
     }
 }
 
-/// A row's direction and lengths as `scale` along each axis takes them.
+/// A row's direction and lengths as `scale` along each axis takes them. Where its spacing is a
+/// clear gap, `gap` is how long the source was along it, and how long it is now along any way:
+/// it is the step that stretches, and the gap is what the source leaves of it.
 fn scale_row(
     direction: &mut drift_core::Amount,
     sizing: &mut Sizing,
     scale: DVec2,
     dimensions: bool,
+    gap: Option<(f64, &dyn Fn(DVec2) -> f64)>,
 ) {
     let along = drift_core::blocks::exact_rotor(direction.value) * scale;
     let factor = along.length();
+    // (A length is from first to last, whatever a file says of gaps.)
+    let gap = gap.filter(|_| !matches!(sizing, Sizing::Length { .. }));
     let lengths = match sizing {
         Sizing::Spacing { spacing, .. } => [Some(spacing), None],
         Sizing::Length { length, .. } => [Some(length), None],
         Sizing::Fill { most, length } => [Some(most), Some(length)],
     };
-    for v in lengths.into_iter().flatten() {
+    for (k, v) in lengths.into_iter().flatten().enumerate() {
         if dimensions || v.expr.is_none() {
-            *v = (v.value * factor).into();
+            *v = match (gap, along.try_normalize()) {
+                (Some((was, now)), Some(way)) if k == 0 => {
+                    let left = (v.value + was) * factor - now(way);
+                    (left * 1e9).round() / 1e9
+                }
+                _ => v.value * factor,
+            }
+            .into();
         }
     }
     let degrees = (along.to_angle().to_degrees() * 1e9).round() / 1e9;
@@ -1360,6 +1515,18 @@ fn check(doc: &Document, a: &Array) -> Result<(), EditError> {
     if a.source.is_empty() && a.blocks.is_empty() {
         return Err(EditError::Invalid("select geometry to array first".into()));
     }
+    let path = a.layout.path();
+    if path.iter().any(|c| a.source.contains(c)) {
+        let why = "the path can't be part of what is copied";
+        return Err(EditError::Invalid(why.into()));
+    }
+    if !path.is_empty() {
+        let made = doc.generated();
+        if path.iter().any(|c| made.contains(c)) {
+            let why = "the path can't be something an array, an offset or a wall made";
+            return Err(EditError::Invalid(why.into()));
+        }
+    }
     drift_geom::arrays::steps(doc, a)
         .map(|_| ())
         .map_err(EditError::Invalid)
@@ -1370,5 +1537,6 @@ fn label(l: &ArrayLayout) -> &'static str {
     match l {
         ArrayLayout::Linear { .. } => "Linear array",
         ArrayLayout::Circular { .. } => "Circular array",
+        ArrayLayout::Path { .. } => "Path array",
     }
 }

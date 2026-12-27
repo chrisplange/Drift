@@ -1,5 +1,8 @@
 //! `DriftApp` behaviour, split by area.
 
+/// The least and most of the combs' scale factor (Pen tool bar, and what is read back).
+pub(crate) const COMB_GAIN: (f32, f32) = (0.05, 50.0);
+
 mod align_ui;
 mod arrange_ui;
 pub(crate) mod arrays;
@@ -40,6 +43,7 @@ mod layer_guard;
 pub(crate) mod layer_looks_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
+pub(crate) mod linked_files;
 pub(crate) mod mark_grips;
 pub(crate) mod mark_ui;
 pub(crate) mod mark_views;
@@ -98,6 +102,7 @@ pub(crate) mod smart_guides;
 pub(crate) mod snap_pie;
 pub(crate) mod spot_ui;
 pub(crate) mod start_ui;
+pub(crate) mod style_presets;
 pub(crate) mod tag_ui;
 pub(crate) mod temp_dims_ui;
 pub(crate) mod text_ui;

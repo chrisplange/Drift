@@ -325,7 +325,7 @@ fn perf_selection_breakdown() {
     report(
         "curvature combs",
         time(10, |_| {
-            let _ = ed.curvature_combs(1.0, [0, 0, 0]);
+            let _ = ed.curvature_combs(&crate::combs::CombView::all(1.0));
         }),
     );
     report(

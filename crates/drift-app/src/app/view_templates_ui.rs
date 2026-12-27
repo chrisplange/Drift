@@ -181,7 +181,7 @@ impl DriftApp {
         }
         if edit {
             self.drawing.open_template = first.filter(|_| !mixed);
-            self.open_drawing_settings(ui.ctx());
+            self.open_drawing_settings_at(ui.ctx(), crate::app::start_ui::DrawingPage::Styles);
         }
     }
 
@@ -209,9 +209,9 @@ impl DriftApp {
 
     /// Drawing settings' list of view templates.
     pub(crate) fn view_templates_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "View templates");
-        theme::hint(
+        theme::section_tip(
             ui,
+            "View templates",
             "Settings any number of views share. Give one to a view in the Inspector; what it \
              leaves by view stays each view's own.",
         );
@@ -222,6 +222,7 @@ impl DriftApp {
             });
         }
         let mut new = None;
+        let mut presets = false;
         ui.horizontal_wrapped(|ui| {
             if ui.button("New view template").clicked() {
                 let origin = Bounds {
@@ -243,7 +244,20 @@ impl DriftApp {
                     ..Default::default()
                 });
             }
+            if ui
+                .button("Presets")
+                .on_hover_text(
+                    "Four to start from: Presentation, Working, Linework and Setting out. \
+                     Each sets what a view shows and leaves its layers to the view",
+                )
+                .clicked()
+            {
+                presets = true;
+            }
         });
+        if presets {
+            self.add_studio_view_templates();
+        }
         if let Some(mut template) = new {
             let doc = &mut self.drawing.editor.doc;
             template.name = doc.free_view_template_name(&template.name);

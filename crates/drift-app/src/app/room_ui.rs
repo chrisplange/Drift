@@ -248,33 +248,35 @@ impl DriftApp {
         };
         let shapes = self.drawing.editor.room_shapes();
         let shape = shapes.get(&id);
-        sk.title(ui, Some(ToolKind::Room), "Room", "");
-        theme::section(ui, "Room");
-        self.room_text_row(ui, id, true);
-        self.room_text_row(ui, id, false);
-        let doc = &self.drawing.editor.doc;
-        let area = doc.room_area_text(shape.and_then(|s| s.own()));
-        theme::row(ui, "Area", |ui| {
-            ui.label(area);
-        });
-        match shape {
-            Some(s) if s.area.is_none() => {
-                ui.weak("Nothing closes round its point.");
-            }
-            Some(s) => {
-                if let Some(first) = s.shares.and_then(|r| doc.room(r)) {
-                    ui.weak(format!("{} has this area.", first.title()));
+        // (Its number and name over what it is: the section under is the room's too.)
+        sk.title(ui, Some(ToolKind::Room), &room.title(), "Room");
+        if theme::fold_header(ui, "inspector_room", "Room", true) {
+            self.room_text_row(ui, id, true);
+            self.room_text_row(ui, id, false);
+            let doc = &self.drawing.editor.doc;
+            let area = doc.room_area_text(shape.and_then(|s| s.own()));
+            theme::row(ui, "Area", |ui| {
+                ui.label(area);
+            });
+            match shape {
+                Some(s) if s.area.is_none() => {
+                    ui.weak("Nothing closes round its point.");
                 }
+                Some(s) => {
+                    if let Some(first) = s.shares.and_then(|r| doc.room(r)) {
+                        ui.weak(format!("{} has this area.", first.title()));
+                    }
+                }
+                None => {}
             }
-            None => {}
-        }
-        let mut lines = room.lines;
-        if theme::checkbox(ui, &mut lines, "Drawn lines bound it")
-            .on_hover_text("Walls always do. For an open plan divided by lines.")
-            .changed()
-        {
-            let to = drift_core::Room { lines, ..room };
-            self.drawing.editor.change_room(id, to, "Room bounds");
+            let mut lines = room.lines;
+            if theme::checkbox(ui, &mut lines, "Drawn lines bound it")
+                .on_hover_text("Walls always do. For an open plan divided by lines.")
+                .changed()
+            {
+                let to = drift_core::Room { lines, ..room };
+                self.drawing.editor.change_room(id, to, "Room bounds");
+            }
         }
         let picking = self.drawing.editor.repick_room == Some(id);
         if ui

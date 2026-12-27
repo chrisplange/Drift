@@ -382,7 +382,10 @@ impl DriftApp {
                             .on_hover_text("Drawing settings → Drafting → Annotation scale")
                             .clicked()
                         {
-                            self.open_drawing_settings(ui.ctx());
+                            self.open_drawing_settings_at(
+                                ui.ctx(),
+                                crate::app::start_ui::DrawingPage::Drafting,
+                            );
                             self.drawing.scale_hint_closed = true;
                         }
                         if ui
@@ -444,6 +447,8 @@ impl DriftApp {
                     space.layout_gap(painter, doc, &gap)
                 } else if let Some(gap) = drift_edit::array_dims::row_dimension(doc, d) {
                     space.layout_gap(painter, doc, &gap)
+                } else if let Some(sweep) = drift_edit::array_dims::ring_dimension(doc, d) {
+                    space.layout_sweep(painter, doc, &sweep)
                 } else {
                     None
                 };
@@ -740,9 +745,9 @@ impl DriftApp {
             && let Some(dim) = dim_at(origin).or_else(|| line_at(origin))
             && let Some(q) = dim.property
             && let Some(d) = self.drawing.editor.doc.property_dim(q).copied()
-            && let Some(gap) = drift_edit::array_dims::row_dimension(&self.drawing.editor.doc, &d)
+            && let Some(label) = drift_edit::array_dims::label_at(&self.drawing.editor.doc, &d)
         {
-            self.drawing.array_dim_drag = Some((q, map.to_world(origin) - gap.label));
+            self.drawing.array_dim_drag = Some((q, map.to_world(origin) - label));
             self.drawing.editor.doc.begin();
         }
         if let Some((q, grab)) = self.drawing.array_dim_drag {
@@ -1092,8 +1097,21 @@ impl DriftApp {
                 };
                 (a.expr, a.value)
             }
+            drift_core::PropertyRef::ArrayAngle(array) => {
+                let Some(a) = self.drawing.editor.array_row_amount(array, false) else {
+                    return;
+                };
+                (a.expr, a.value)
+            }
         };
-        let text = expr.unwrap_or_else(|| doc.units().format_length(value));
+        let angle = matches!(d.target, drift_core::PropertyRef::ArrayAngle(_));
+        let text = expr.unwrap_or_else(|| {
+            if angle {
+                doc.units().format_angle(value)
+            } else {
+                doc.units().format_length(value)
+            }
+        });
         self.drawing.property_edit = Some((q, text, true));
     }
 
@@ -1123,6 +1141,9 @@ impl DriftApp {
                 }
                 Some(drift_core::PropertyRef::ArrayRow { array, across }) => {
                     app.drawing.editor.set_array_row(array, across, &text)
+                }
+                Some(drift_core::PropertyRef::ArrayAngle(array)) => {
+                    app.drawing.editor.set_array_row(array, false, &text)
                 }
                 None => Ok(()),
             });
@@ -1495,24 +1516,13 @@ impl DriftApp {
                 lines.extend(g.lines);
             }
         }
-        // Bézier handles around picked curves, and their curvature combs.
+        // Bézier handles around picked curves (their curvature combs are an overlay).
         let handle_grey = if dark {
             [0x8a, 0x90, 0x9a]
         } else {
             [0x8a, 0x8e, 0x96]
         };
         items.extend(self.drawing.editor.handle_lines(handle_grey));
-        if self.show_combs {
-            let comb = if dark {
-                [0xd9, 0x8c, 0xff]
-            } else {
-                [0x9b, 0x3c, 0xc8]
-            };
-            let d = &mut self.drawing;
-            let curves = d.pick_memo.combed(&d.editor);
-            let reach = 28.0 / d.view.camera.scale;
-            items.extend(d.editor.curvature_combs_of(&curves, reach, comb));
-        }
         let construction =
             self.drawing.editor.prefs.draw_construction && self.tool.kind().draws_curves();
         items.extend(
@@ -1649,6 +1659,25 @@ impl DriftApp {
         // Overlays (egui).
         let painter = ui.painter_at(rect);
         let colors = OverlayColors::new(dark);
+        if self.show_combs {
+            let d = &mut self.drawing;
+            let curves = d.pick_memo.combed(&d.editor);
+            if !curves.is_empty() {
+                let corners = [rect.min, rect.max, rect.left_bottom(), rect.right_top()]
+                    .map(|c| map.to_world(c));
+                let view = drift_edit::combs::CombView {
+                    gain: f64::from(self.comb_gain),
+                    normalize: self.comb_normalize,
+                    px: map.camera.scale,
+                    window: Some([
+                        corners.into_iter().reduce(DVec2::min).unwrap_or_default(),
+                        corners.into_iter().reduce(DVec2::max).unwrap_or_default(),
+                    ]),
+                };
+                let comb = d.editor.curvature_combs_of(&curves, &view);
+                overlay::curvature_comb(&painter, &map, &comb, dark);
+            }
+        }
         self.paint_tool_overlay(&painter, &map, &colors);
         self.paint_fill_marks(&painter, &map, &colors, &fill_shapes, &fill_motions);
         self.paint_rooms(&painter, &map, &colors);

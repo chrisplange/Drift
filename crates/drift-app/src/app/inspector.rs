@@ -42,6 +42,10 @@ pub(crate) enum Delete {
     Text(drift_core::TextId),
     /// What is picked, and these curves with it (a shape's outline, with its fill).
     With(Vec<drift_core::EntityId>),
+    /// Openings: their walls close up.
+    Openings(Vec<drift_core::OpeningId>),
+    /// A dimension.
+    Dimension(drift_core::ConstraintId),
 }
 
 /// One inspector as it is drawn: its head goes through here, and its foot is kept until its
@@ -145,6 +149,10 @@ impl DriftApp {
                         ed.selection.extend(curves);
                         ed.delete_selection();
                     }
+                    Delete::Openings(openings) => {
+                        ed.delete_openings(&openings);
+                    }
+                    Delete::Dimension(id) => ed.remove_constraint(id),
                 }
             }
         }

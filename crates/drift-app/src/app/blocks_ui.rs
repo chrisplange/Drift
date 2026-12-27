@@ -685,6 +685,12 @@ impl DriftApp {
         let name = doc
             .block(first.block)
             .map_or("?".to_owned(), |b| b.name.clone());
+        let one_block = picked.iter().all(|(_, i)| i.block == first.block);
+        let follows = doc
+            .block(first.block)
+            .and_then(|b| b.link.clone())
+            .filter(|_| one_block);
+        let linked = follows.is_some();
         let heading = if picked.len() == 1 {
             name.clone()
         } else {
@@ -750,8 +756,39 @@ impl DriftApp {
             if let Some(b) = replace {
                 self.drawing.editor.replace_block(b);
             }
+            // A block that follows a file is changed there: what it follows, and how they
+            // stand.
+            if let Some(link) = &follows {
+                let state = self.drawing.links.state(first.block, link);
+                let dark = ui.visuals().dark_mode;
+                let mut open = false;
+                theme::row(ui, "Follows", |ui| {
+                    use crate::app::linked_files::LinkState;
+                    let color = match state {
+                        LinkState::UpToDate => theme::ok_color(dark),
+                        LinkState::Changed => theme::amber(dark),
+                        LinkState::Missing => theme::error_color(dark),
+                        _ => ui.visuals().weak_text_color(),
+                    };
+                    theme::pill(ui, state.label(), color);
+                    open = ui
+                        .add(egui::Button::new(link.file_name()).truncate())
+                        .on_hover_text(format!(
+                            "{}\nThe block is drawn from this file, and again when it is \
+                             saved again. Click for Linked files\u{2026}: update, relink, \
+                             open or unlink",
+                            link.path
+                        ))
+                        .clicked();
+                });
+                if open {
+                    let ctx = ui.ctx().clone();
+                    self.run_command(&ctx, crate::commands::Command::LinkedFiles);
+                }
+            }
             ui.horizontal_wrapped(|ui| {
                 if picked.len() == 1
+                    && !linked
                     && ui
                         .button("Edit in place")
                         .on_hover_text(
@@ -836,7 +873,7 @@ impl DriftApp {
             };
             length_row(ui, "X", &mut edited.at.x);
             length_row(ui, "Y", &mut edited.at.y);
-            theme::row(ui, "Angle", |ui| {
+            let turned = theme::angle_row(ui, |ui, _| {
                 crate::theme::drag(
                     ui,
                     egui::DragValue::new(&mut edited.angle)
@@ -845,8 +882,8 @@ impl DriftApp {
                         .suffix("°"),
                 );
             });
-            if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-                edited.angle = 90.0 * k as f64;
+            if let Some(by) = turned {
+                edited.angle = (edited.angle + by).rem_euclid(360.0);
             }
             // (A block with values is sized by them: scaled, a copy would measure other
             // than its values say.)
@@ -888,6 +925,9 @@ impl DriftApp {
             return;
         };
         let one_block = picked.iter().all(|(_, i)| i.block == first.block);
+        // (A block that follows a file is changed there.)
+        let doc = &self.drawing.editor.doc;
+        let linked = one_block && doc.block(first.block).is_some_and(|b| b.link.is_some());
         let copies = self
             .drawing
             .editor
@@ -899,6 +939,7 @@ impl DriftApp {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if picked.len() == 1
+                && !linked
                 && ui
                     .button("Set base point")
                     .on_hover_text(
@@ -919,6 +960,7 @@ impl DriftApp {
                 self.start_save_block(first.block, first.set);
             }
             if one_block
+                && !linked
                 && ui
                     .button("Replace from file…")
                     .on_hover_text(

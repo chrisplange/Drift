@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use drift_core::{
     Across, Amount, Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, ArrayTies, DVec2, Document,
-    EntityId, FillId, InstanceId, PathId, PropertyDim, PropertyDimId, PropertyRef, Sizing,
+    EntityId, FillId, InstanceId, PathId, PathSizing, PropertyDim, PropertyDimId, PropertyRef,
+    Sizing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +60,14 @@ pub(crate) struct ArrayRecord {
     base_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<[f64; 2]>,
+    /// The curves of its path (54.21), whether it goes against them, and whether its copies
+    /// stay as the source is instead of turning with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    path: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reverse: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    level: bool,
     /// The points it is tied to (54.16).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ties: Option<TiesRecord>,
@@ -112,6 +121,9 @@ struct RowDimRecord {
     /// Of the second direction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     across: bool,
+    /// Of a ring's angle (54.18).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    angle: bool,
     along: f64,
     out: f64,
 }
@@ -181,6 +193,9 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
         angle: None,
         base_point: None,
         base: None,
+        path: Vec::new(),
+        reverse: false,
+        level: false,
         ties: {
             let t = drift_geom::arrays::live_ties(doc, a);
             let [center, end, across] =
@@ -192,14 +207,13 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
             })
         },
         dims: (doc.property_dims())
-            .filter_map(|(q, d)| match d.target {
-                PropertyRef::ArrayRow { array, across } if array == id => Some(RowDimRecord {
-                    id: q.to_string(),
-                    across,
-                    along: d.along,
-                    out: d.out,
-                }),
-                _ => None,
+            .filter(|(_, d)| d.target.array() == Some(id))
+            .map(|(q, d)| RowDimRecord {
+                id: q.to_string(),
+                across: matches!(d.target, PropertyRef::ArrayRow { across: true, .. }),
+                angle: matches!(d.target, PropertyRef::ArrayAngle(_)),
+                along: d.along,
+                out: d.out,
             })
             .collect(),
         skip: a.skip.clone(),
@@ -235,6 +249,22 @@ pub(crate) fn array_record(doc: &Document, id: ArrayId, a: &Array) -> ArrayRecor
                     clear: x.clear,
                 })
             });
+        }
+        ArrayLayout::Path {
+            path,
+            reverse,
+            sizing,
+            align,
+        } => {
+            r.layout = "path".into();
+            let on = path.iter().filter(|c| doc.contains(**c));
+            r.path = on.map(|c| c.to_string()).collect();
+            (r.reverse, r.level) = (*reverse, !*align);
+            [r.count, r.spacing] = match sizing {
+                PathSizing::Spacing { count, spacing } => [amount(count), amount(spacing)],
+                PathSizing::Even { count } => [amount(count), None],
+                PathSizing::Fill { most } => [None, amount(most)],
+            };
         }
         ArrayLayout::Circular {
             center: [x, y],
@@ -328,6 +358,21 @@ fn read_layout(r: &mut ArrayRecord) -> Result<ArrayLayout, LoadError> {
                 angle: angle.ok_or_else(|| missing(&r.id, "angle"))?,
             })
         }
+        "path" => Ok(ArrayLayout::Path {
+            path: r
+                .path
+                .iter()
+                .map(|c| parse_id(c))
+                .collect::<Result<_, _>>()?,
+            reverse: r.reverse,
+            sizing: match (count, spacing) {
+                (Some(count), Some(spacing)) => PathSizing::Spacing { count, spacing },
+                (Some(count), None) => PathSizing::Even { count },
+                (None, Some(most)) => PathSizing::Fill { most },
+                (None, None) => return Err(missing(&r.id, "count")),
+            },
+            align: !r.level,
+        }),
         _ => Err(missing(&r.id, "layout")),
     }
 }
@@ -348,7 +393,14 @@ pub(crate) fn insert_all(
         if doc.array(id).is_some() {
             return Err(LoadError::DuplicateId(r.id));
         }
-        let layout = read_layout(&mut r)?;
+        let mut layout = read_layout(&mut r)?;
+        if let ArrayLayout::Path { path, .. } = &mut layout {
+            path.retain(|c| doc.get(*c).is_some_and(|e| !e.kind.is_point()));
+            if path.is_empty() {
+                notes.push(format!("array {id} (its path is gone)"));
+                continue;
+            }
+        }
         let finite = |v: &Amount| v.value.is_finite();
         if !layout.amounts().iter().all(finite)
             || r.base.is_some_and(|b| !b.iter().all(|v| v.is_finite()))
@@ -444,7 +496,7 @@ pub(crate) fn insert_all(
             skip: r.skip,
             made,
         };
-        let rows = [false, true].map(|across| array.layout.has_row(across));
+        let layout = array.layout.clone();
         doc.insert_array(id, array).map_err(LoadError::Document)?;
         for d in &r.dims {
             let q = PropertyDimId(parse_prefixed(&d.id, 'q')?);
@@ -454,15 +506,20 @@ pub(crate) fn insert_all(
             if !(d.along.is_finite() && d.out.is_finite()) {
                 return Err(LoadError::NonFinite(d.id.clone()));
             }
-            // (One of a direction the array hasn't got.)
-            if !rows[usize::from(d.across)] {
+            let target = if d.angle {
+                PropertyRef::ArrayAngle(id)
+            } else {
+                PropertyRef::ArrayRow {
+                    array: id,
+                    across: d.across,
+                }
+            };
+            // (One of what the array hasn't got.)
+            if !layout.has(target) {
                 continue;
             }
             let dim = PropertyDim {
-                target: PropertyRef::ArrayRow {
-                    array: id,
-                    across: d.across,
-                },
+                target,
                 seg: 0,
                 along: d.along,
                 out: d.out,
@@ -484,6 +541,22 @@ pub(crate) fn insert_all(
             *to = to.filter(|p| !made.contains(p));
         }
         doc.set_array(id, a).map_err(LoadError::Document)?;
+    }
+    // (Nor along what an array made: such a one is left out, its copies plain.)
+    let made: HashSet<EntityId> = (doc.arrays())
+        .flat_map(|(_, a)| a.made.curves.values().copied())
+        .collect();
+    let own: Vec<ArrayId> = (doc.arrays())
+        .filter(|(_, a)| {
+            let path = a.layout.path();
+            path.iter()
+                .any(|c| made.contains(c) || a.source.contains(c))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in own {
+        doc.remove_array(id);
+        notes.push(format!("array {id} (its path is of an array's copies)"));
     }
     Ok(notes)
 }

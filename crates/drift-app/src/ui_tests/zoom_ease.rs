@@ -164,12 +164,13 @@ fn the_zoom_read_out_goes_with_the_view() {
     let Some(mut h) = opened() else { return };
     h.state_mut().zoom_to_percent(400.0);
     watch(&mut h, model);
-    assert!(h.query_by_label("400%").is_some());
+    assert!(h.query_by_label_contains("Zoom 400%:").is_some());
     h.get_by_label("Zoom in").click();
     let mut last = 400.0;
     for _ in 0..25 {
         h.step();
-        let shown = (400..=500).find(|p| h.query_by_label(&format!("{p}%")).is_some());
+        let shown =
+            (400..=500).find(|p| h.query_by_label_contains(&format!("Zoom {p}%:")).is_some());
         let shown = f64::from(shown.expect("a percentage on the way"));
         // (Never there ahead of the view, and back.)
         assert!(shown >= last, "{shown}% after {last}%");

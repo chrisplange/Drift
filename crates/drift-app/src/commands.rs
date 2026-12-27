@@ -156,6 +156,10 @@ pub(crate) enum Command {
     ReplaceBlock,
     /// A block from a file, to place (#775).
     InsertBlock,
+    /// A drawing, or a block of one, placed as a block that follows its file (an XREF).
+    LinkFile,
+    /// The blocks that follow files, and how they stand.
+    LinkedFiles,
     /// The built-in block library written to a folder (#775).
     ExportLibrary,
     /// Walls along the picked curves.
@@ -188,6 +192,8 @@ pub(crate) enum Command {
     Scale,
     /// The Inspector's array of the selection: linear, or (true) circular.
     Array(bool),
+    /// An array of the selection along a path, picked next.
+    PathArray,
     /// Save the drawing as a new option: the whole sketch, or the values only.
     SaveOption(bool),
     ApplyOption(drift_core::VariantId),
@@ -720,7 +726,7 @@ impl Spec {
             Command::Move => Some(Icon::Glyph(Glyph::Move)),
             Command::Rotate => Some(Icon::Glyph(Glyph::Rotate)),
             Command::Scale => Some(Icon::Glyph(Glyph::Scale)),
-            Command::Array(_) => Some(Icon::Glyph(Glyph::Array)),
+            Command::Array(_) | Command::PathArray => Some(Icon::Glyph(Glyph::Array)),
             Command::LassoSelect => Some(Icon::Glyph(Glyph::Lasso)),
             Command::AngleByPoints => Some(Icon::Tool(ToolKind::Dimension)),
             Command::WallsFromCurves | Command::WallsFromLines => Some(Icon::Tool(ToolKind::Wall)),
@@ -1016,7 +1022,7 @@ pub(crate) const RAIL: &[RailGroup] = {
                 },
                 Slot {
                     head: K::Array(false),
-                    more: &[K::Array(true)],
+                    more: &[K::Array(true), K::PathArray],
                 },
             ],
         },
@@ -1253,7 +1259,7 @@ fn table() -> Vec<Spec> {
             "Bring in a DWG, DXF, SVG, PDF or Illustrator drawing: as curves, fills and text to \
              edit, or as an underlay to trace over",
         )
-        .aliases(&["IMPORT", "XREF", "ATTACH"])
+        .aliases(&["IMPORT", "ATTACH"])
         .words("underlay trace dwg dxf svg pdf illustrator ai drawing"),
         Spec::new(
             "file.export_pdf",
@@ -1830,6 +1836,26 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),
+        Spec::new(
+            "file.link_file",
+            C::File,
+            K::LinkFile,
+            "Link a file…",
+            "Place a Drift, DWG or DXF drawing, or a block it holds, as a block that follows \
+             the file: saved again, its copies here change with it",
+        )
+        .aliases(&["XATTACH", "XA"])
+        .words("xref external reference linked attach follow update dwg dxf block")
+        .when(When::Desktop),
+        Spec::new(
+            "file.linked_files",
+            C::File,
+            K::LinkedFiles,
+            "Linked files…",
+            "The blocks that follow files: update, relink, open or unlink each",
+        )
+        .aliases(&["XREF", "XR", "EXTERNALREFERENCES", "ER"])
+        .words("xref external reference manager links relink reload bind detach missing"),
         Spec::new(
             "file.export_library",
             C::File,
@@ -2705,6 +2731,16 @@ fn table() -> Vec<Spec> {
         .when(When::Selection)
         .aliases(&["ARRAYPOLAR", "AR"])
         .words("pattern polar radial copies repeat"),
+        Spec::new(
+            "modify.path_array",
+            C::Modify,
+            K::PathArray,
+            "Path array…",
+            "Copies of the selection along a line or a curve, which you click next",
+        )
+        .when(When::Selection)
+        .aliases(&["ARRAYPATH", "AR"])
+        .words("pattern along curve divide measure copies repeat follow"),
         tool("modify.offset", C::Modify, ToolKind::Offset)
             .keys(const { &[plain(Key::O)] })
             .aliases(&["OFFSET", "O"]),

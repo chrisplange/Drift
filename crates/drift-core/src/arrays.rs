@@ -74,6 +74,84 @@ pub enum ArrayLayout {
         count: Amount,
         angle: Amount,
     },
+    /// Along a chain of curves: from where the path is nearest the source's base point on,
+    /// each copy lying to the path as the source does. They end where an open path does.
+    Path {
+        path: Vec<EntityId>,
+        /// Against the way the chain is listed.
+        reverse: bool,
+        sizing: PathSizing,
+        /// The copies turn with the path; else they stay as the source is.
+        align: bool,
+    },
+}
+
+/// What an array along a path is sized by.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PathSizing {
+    /// A distance along the path from each to the next, as many as fit up to a count.
+    Spacing { count: Amount, spacing: Amount },
+    /// So many, evenly over what there is of the path.
+    Even { count: Amount },
+    /// As many as it takes for them to be no further apart than this, evenly.
+    Fill { most: Amount },
+}
+
+impl PathSizing {
+    /// How many places there are on `room` of a path from the source on, or all round a
+    /// closed one, and how far along it each is from the last.
+    pub fn places(&self, room: f64, closed: bool) -> Result<(u32, f64), String> {
+        // (By rounding just short of the last place, it has it.)
+        const NEAR: f64 = 1e-6;
+        let none = room <= tolerance::NONE;
+        Ok(match self {
+            PathSizing::Spacing { count, spacing } => {
+                let step = positive(spacing, "spacing")?;
+                let most = places(count)?;
+                let fit = if closed {
+                    (room / step - NEAR).ceil().max(1.0)
+                } else {
+                    (room / step + NEAR).floor() + 1.0
+                };
+                (fit.min(f64::from(most)) as u32, step)
+            }
+            PathSizing::Even { count } => {
+                let n = places(count)?;
+                if none || n == 1 {
+                    (1, 0.0)
+                } else {
+                    (n, room / f64::from(if closed { n } else { n - 1 }))
+                }
+            }
+            PathSizing::Fill { most } => {
+                let most = positive(most, "spacing")?;
+                if none {
+                    return Ok((1, 0.0));
+                }
+                let gaps = (room / most - NEAR).ceil().max(1.0);
+                let n = if closed { gaps } else { gaps + 1.0 };
+                (places(&Amount::new(n))?, room / gaps)
+            }
+        })
+    }
+
+    fn amounts_mut(&mut self) -> Vec<(&mut Amount, crate::Kind)> {
+        use crate::Kind::{Length, Number};
+        match self {
+            PathSizing::Spacing { count, spacing } => vec![(count, Number), (spacing, Length)],
+            PathSizing::Even { count } => vec![(count, Number)],
+            PathSizing::Fill { most } => vec![(most, Length)],
+        }
+    }
+
+    /// The distance it is set by, if it is by one.
+    pub fn spacing_mut(&mut self) -> Option<&mut Amount> {
+        match self {
+            PathSizing::Spacing { spacing, .. } => Some(spacing),
+            PathSizing::Fill { most } => Some(most),
+            PathSizing::Even { .. } => None,
+        }
+    }
 }
 
 /// The second direction of a grid: how its rows are set out.
@@ -194,7 +272,7 @@ pub fn place_of(place: u32) -> (u32, u32) {
 
 /// An array's layout worked out: how many places, and the step from each to the next; and for
 /// a grid, how many rows, and the move from each to the next.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Steps {
     pub count: u32,
     pub step: Step,
@@ -202,7 +280,7 @@ pub struct Steps {
     pub across: DVec2,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Move(DVec2),
     /// Degrees about a center.
@@ -210,6 +288,25 @@ pub enum Step {
         center: DVec2,
         degrees: f64,
     },
+    /// Each somewhere of its own on a path.
+    Path(std::sync::Arc<PathPlaces>),
+}
+
+/// The places along a path: where on it the source is, and for each copy where it is and how
+/// far it is turned from the source (degrees).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathPlaces {
+    pub from: DVec2,
+    pub at: Vec<(DVec2, f64)>,
+}
+
+impl PathPlaces {
+    fn get(&self, k: u32) -> (DVec2, f64) {
+        (k.checked_sub(1)
+            .and_then(|k| self.at.get(k as usize))
+            .copied())
+        .unwrap_or((self.from, 0.0))
+    }
 }
 
 impl Steps {
@@ -246,11 +343,16 @@ impl Steps {
     pub fn placement(&self, k: u32) -> Placement {
         let mut place = Placement::IDENTITY;
         let (k, row) = place_of(k);
-        match self.step {
-            Step::Move(d) => place.at = d * f64::from(k) + self.across * f64::from(row),
+        match &self.step {
+            Step::Move(d) => place.at = *d * f64::from(k) + self.across * f64::from(row),
             Step::Turn { center, degrees } => {
-                place.angle = degrees * f64::from(k);
-                place.at = center - exact_rotor(place.angle).rotate(center);
+                place.angle = *degrees * f64::from(k);
+                place.at = *center - exact_rotor(place.angle).rotate(*center);
+            }
+            Step::Path(p) => {
+                let (at, angle) = p.get(k);
+                place.angle = angle;
+                place.at = at - exact_rotor(angle).rotate(p.from);
             }
         }
         place
@@ -259,10 +361,14 @@ impl Steps {
     /// Where place `k` takes the point `p` (quarter turns exact).
     pub fn point(&self, k: u32, p: DVec2) -> DVec2 {
         let (k, row) = place_of(k);
-        match self.step {
-            Step::Move(d) => p + d * f64::from(k) + self.across * f64::from(row),
+        match &self.step {
+            Step::Move(d) => p + *d * f64::from(k) + self.across * f64::from(row),
             Step::Turn { center, degrees } => {
-                center + exact_rotor(degrees * f64::from(k)).rotate(p - center)
+                *center + exact_rotor(degrees * f64::from(k)).rotate(p - *center)
+            }
+            Step::Path(path) => {
+                let (at, angle) = path.get(k);
+                at + exact_rotor(angle).rotate(p - path.from)
             }
         }
     }
@@ -279,6 +385,10 @@ fn places(count: &Amount) -> Result<u32, String> {
         return Err(format!("the count can't be more than {MOST_PLACES}"));
     }
     Ok(n as u32)
+}
+
+fn full_circle(degrees: f64) -> bool {
+    (degrees.abs() / 90.0 - 4.0).abs() <= tolerance::QUARTER_TURN
 }
 
 fn positive(a: &Amount, what: &str) -> Result<f64, String> {
@@ -355,6 +465,7 @@ impl ArrayLayout {
                 count,
                 angle,
             } => vec![(x, Length), (y, Length), (count, Number), (angle, Angle)],
+            ArrayLayout::Path { sizing, .. } => sizing.amounts_mut(),
         }
     }
 
@@ -395,6 +506,21 @@ impl ArrayLayout {
         }
     }
 
+    /// Whether it has what `target` shows of its array.
+    pub fn has(&self, target: crate::PropertyRef) -> bool {
+        match target {
+            crate::PropertyRef::ArrayRow { across, .. } => self.has_row(across),
+            crate::PropertyRef::ArrayAngle(_) => matches!(self, ArrayLayout::Circular { .. }),
+            _ => false,
+        }
+    }
+
+    /// Whether it is a ring round the full circle, its copies as far from each other all the
+    /// way.
+    pub fn is_full_circle(&self) -> bool {
+        matches!(self, ArrayLayout::Circular { angle, .. } if full_circle(angle.value))
+    }
+
     /// Whether it has a row in its first direction (a ring has none), or its second.
     pub fn has_row(&self, second: bool) -> bool {
         matches!(self, ArrayLayout::Linear { across, .. } if !second || across.is_some())
@@ -406,17 +532,27 @@ impl ArrayLayout {
             ArrayLayout::Linear { clear, across, .. } => {
                 *clear || across.as_ref().is_some_and(|x| x.clear)
             }
-            ArrayLayout::Circular { .. } => false,
+            ArrayLayout::Circular { .. } | ArrayLayout::Path { .. } => false,
+        }
+    }
+
+    /// The curves of the path it goes along (none for any other).
+    pub fn path(&self) -> &[EntityId] {
+        match self {
+            ArrayLayout::Path { path, .. } => path,
+            _ => &[],
         }
     }
 
     /// The layout worked out for a source `extent` long in the direction of the row, or why
-    /// it can't be made. (The extent matters only to clear gaps.)
+    /// it can't be made. (The extent matters only to clear gaps.) One along a path is worked
+    /// out on the path: `drift_geom::arrays::steps`.
     pub fn steps(&self, extent: impl Fn(DVec2) -> f64) -> Result<Steps, String> {
         if self.amounts().iter().any(|a| !a.value.is_finite()) {
             return Err("a value isn't a number".into());
         }
         match self {
+            ArrayLayout::Path { .. } => Err("it has no path".into()),
             ArrayLayout::Linear {
                 direction,
                 sizing,
@@ -454,8 +590,11 @@ impl ArrayLayout {
                 if turn.abs() <= tolerance::NONE {
                     return Err("the angle can't be zero".into());
                 }
-                let full = (turn.abs() / 90.0 - 4.0).abs() <= tolerance::QUARTER_TURN;
-                let gaps = if full { count } else { count.max(2) - 1 };
+                let gaps = if full_circle(turn) {
+                    count
+                } else {
+                    count.max(2) - 1
+                };
                 Ok(Steps::row(
                     count,
                     Step::Turn {
@@ -486,6 +625,7 @@ mod tests {
         match s.step {
             Step::Move(d) => (s.count, d.x),
             Step::Turn { degrees, .. } => (s.count, degrees),
+            Step::Path(_) => panic!("a path"),
         }
     }
 

@@ -526,6 +526,24 @@ each direction.
   or center unties it too.
 - Points on an array's copies can't be tied to.
 
+### Along a path
+
+Pick geometry, choose **Modify → Path array…**, and click a line or a curve. The copies go along it
+and everything joined to it end to end; the preview shows them before you click. The original stays
+where it is. It is matched to the nearest place on the path, and every copy lies to the path as it
+does there, so posts drawn beside a road stay beside it.
+
+- **Spacing** sets a count and how far apart, measured along the path. Copies that don't fit are
+  left off, and come back if the path gets longer.
+- **Evenly** spreads a count over the whole path; **Fill** takes as many as it needs to keep the
+  spacing at or under what you say.
+- **Turn with the path** is on to start with. Off, every copy stays the way the original is.
+- **Other way** goes along the path in the other direction.
+- **Pick path** chooses another path.
+
+The copies follow when you move, reshape, split or round the path. If you delete it, they stay as
+ordinary geometry.
+
 ### Change it afterwards
 
 The copies follow the original: edit it, round its corners, change its fill or its color, and
@@ -540,6 +558,10 @@ one of the first direction's round turns the whole grid (but rows tied to a poin
 Tick **Dimension the spacing** in the **Inspector** to show it on the drawing, beside the row.
 Double-click the dimension to type another value or an expression, and drag it where you want it.
 For a row set by its length it shows the length, and a grid has one for each direction.
+
+A circular array has **Dimension the angle**, which shows the whole angle it covers. Round the full
+circle it is **Dimension the angle between copies**: type 45° for eight copies. An angle that doesn't
+come round evenly is refused.
 
 To move, turn or scale the whole array, pick the original with the copies. Moving the original
 alone moves a row with it, but a circular array keeps its center, and an end tied to a point stays there. Copies can't be edited or

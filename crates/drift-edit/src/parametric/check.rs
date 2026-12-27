@@ -282,6 +282,7 @@ impl Editor {
         text: &str,
     ) -> Result<usize, EditError> {
         let (mut b, sketch) = self.parametric(block)?;
+        self.not_linked(block)?;
         let value = limit_value(&sketch, variable, limit, text)?;
         let mut limits = b.limits.get(&variable).copied().unwrap_or_default();
         match limit {

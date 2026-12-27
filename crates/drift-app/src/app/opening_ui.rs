@@ -1,7 +1,7 @@
 //! The Opening tool's bar (size set, family, type, width, the way it opens) and the
 //! Inspector for picked openings.
 
-use crate::app::inspector::Skeleton;
+use crate::app::inspector::{Delete, Foot, Skeleton};
 use drift_core::{Hand, OpeningAt, OpeningId, Symbol, WallFace};
 
 use crate::*;
@@ -238,62 +238,26 @@ impl DriftApp {
             &name,
             &format!("In wall {}", op.wall),
         );
-        theme::section(ui, "Opening");
-        if openings.len() == 1 {
-            self.opening_mark_row(ui, first, op.mark.as_deref().unwrap_or(""));
-            let offset_now = self
-                .drawing
-                .editor
-                .opening_offsets(first)
-                .zip(self.drawing.editor.opening_span(first))
-                .map(|((a, b, start), (u0, u1))| if start { u0 - a } else { b - u1 });
-            let width_now = op
-                .width_expr
-                .clone()
-                .unwrap_or_else(|| units.format_readout(op.width));
-            for (field, label, current) in [
-                (0u8, "Offset", offset_now.map(|v| units.format_readout(v))),
-                (1, "Width", Some(width_now)),
-            ] {
-                let Some(current) = current else {
-                    continue;
-                };
-                let mut text = match &self.drawing.opening_text {
-                    Some((o, f, t)) if *o == first && *f == field => t.clone(),
-                    _ => current.clone(),
-                };
-                let mut commit = None;
-                theme::row(ui, label, |ui| {
-                    let r = crate::theme::field(
-                        ui,
-                        egui::TextEdit::singleline(&mut text).desired_width(ui.available_width()),
-                    );
-                    if r.changed() {
-                        self.drawing.opening_text = Some((first, field, text.clone()));
-                    }
-                    if r.lost_focus() && text != current {
-                        commit = Some(text.clone());
-                    }
-                });
-                if let Some(t) = commit {
-                    self.drawing.opening_text = None;
-                    let done = if field == 0 {
-                        self.drawing.editor.set_opening_offset(first, &t)
-                    } else {
-                        self.drawing.editor.set_opening_width(first, &t)
+        if theme::fold_header(ui, "inspector_opening", "Opening", true) {
+            if openings.len() == 1 {
+                self.opening_mark_row(ui, first, op.mark.as_deref().unwrap_or(""));
+                let offset_now = self
+                    .drawing
+                    .editor
+                    .opening_offsets(first)
+                    .zip(self.drawing.editor.opening_span(first))
+                    .map(|((a, b, start), (u0, u1))| if start { u0 - a } else { b - u1 });
+                let width_now = op
+                    .width_expr
+                    .clone()
+                    .unwrap_or_else(|| units.format_readout(op.width));
+                for (field, label, current) in [
+                    (0u8, "Offset", offset_now.map(|v| units.format_readout(v))),
+                    (1, "Width", Some(width_now)),
+                ] {
+                    let Some(current) = current else {
+                        continue;
                     };
-                    if let Err(e) = done {
-                        self.drawing.editor.out.notice = Some(e.to_string());
-                    }
-                }
-            }
-            let door = matches!(&op.symbol, Symbol::Library { family, .. }
-                if hosted::family(family).is_some_and(|f| f.kind == hosted::FamilyKind::Door));
-            if door && let Some(((jw, _), (jd, _))) = self.drawing.editor.opening_jamb(first) {
-                for (field, label, value, depth) in
-                    [(2u8, "Jamb width", jw, false), (3, "Jamb depth", jd, true)]
-                {
-                    let current = units.format_readout(value);
                     let mut text = match &self.drawing.opening_text {
                         Some((o, f, t)) if *o == first && *f == field => t.clone(),
                         _ => current.clone(),
@@ -304,12 +268,7 @@ impl DriftApp {
                             ui,
                             egui::TextEdit::singleline(&mut text)
                                 .desired_width(ui.available_width()),
-                        )
-                        .on_hover_text(if depth {
-                            "The frame across the wall; clear it for the wall's thickness"
-                        } else {
-                            "The frame's face beside the leaf; clear it to fill the space between the cut and the leaf, 0 for none"
-                        });
+                        );
                         if r.changed() {
                             self.drawing.opening_text = Some((first, field, text.clone()));
                         }
@@ -319,86 +278,130 @@ impl DriftApp {
                     });
                     if let Some(t) = commit {
                         self.drawing.opening_text = None;
-                        if let Err(e) = self.drawing.editor.set_opening_jamb(first, depth, &t) {
+                        let done = if field == 0 {
+                            self.drawing.editor.set_opening_offset(first, &t)
+                        } else {
+                            self.drawing.editor.set_opening_width(first, &t)
+                        };
+                        if let Err(e) = done {
                             self.drawing.editor.out.notice = Some(e.to_string());
                         }
                     }
                 }
-            }
-            if op.height > 0.0 {
-                theme::row(ui, "Height", |ui| {
-                    ui.label(units.format_readout(op.height));
-                });
-            }
-            if op.leaf != op.width && matches!(op.symbol, Symbol::Library { .. }) {
-                theme::row(ui, "Leaf", |ui| {
-                    ui.label(units.format_readout(op.leaf));
-                });
-            }
-        }
-        let swing = (op.hand, op.facing);
-        theme::row(ui, "Opens", |ui| {
-            egui::ComboBox::from_id_salt("opening_swing")
-                .icon(crate::theme::combo_icon)
-                .width(ui.available_width())
-                .selected_text(
-                    SWINGS
-                        .iter()
-                        .find(|(s, _)| *s == swing)
-                        .map_or("", |(_, l)| l),
-                )
-                .show_ui(ui, |ui| {
-                    for ((h, f), label) in SWINGS {
-                        if ui.selectable_label((h, f) == swing, label).clicked() {
-                            self.drawing
-                                .editor
-                                .edit_openings(&openings, "Opening swing", |o| {
-                                    o.hand = h;
-                                    o.facing = f;
-                                });
+                let door = matches!(&op.symbol, Symbol::Library { family, .. }
+                if hosted::family(family).is_some_and(|f| f.kind == hosted::FamilyKind::Door));
+                if door && let Some(((jw, _), (jd, _))) = self.drawing.editor.opening_jamb(first) {
+                    for (field, label, value, depth) in
+                        [(2u8, "Jamb width", jw, false), (3, "Jamb depth", jd, true)]
+                    {
+                        let current = units.format_readout(value);
+                        let mut text = match &self.drawing.opening_text {
+                            Some((o, f, t)) if *o == first && *f == field => t.clone(),
+                            _ => current.clone(),
+                        };
+                        let mut commit = None;
+                        theme::row(ui, label, |ui| {
+                            let r = crate::theme::field(
+                            ui,
+                            egui::TextEdit::singleline(&mut text)
+                                .desired_width(ui.available_width()),
+                        )
+                        .on_hover_text(if depth {
+                            "The frame across the wall; clear it for the wall's thickness"
+                        } else {
+                            "The frame's face beside the leaf; clear it to fill the space between the cut and the leaf, 0 for none"
+                        });
+                            if r.changed() {
+                                self.drawing.opening_text = Some((first, field, text.clone()));
+                            }
+                            if r.lost_focus() && text != current {
+                                commit = Some(text.clone());
+                            }
+                        });
+                        if let Some(t) = commit {
+                            self.drawing.opening_text = None;
+                            if let Err(e) = self.drawing.editor.set_opening_jamb(first, depth, &t) {
+                                self.drawing.editor.out.notice = Some(e.to_string());
+                            }
                         }
                     }
-                });
-        });
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Flip hinge")
-                .on_hover_text("Hinged at the other jamb")
-                .clicked()
-            {
-                self.drawing.editor.flip_openings(&openings, Flip::Hand);
+                }
+                if op.height > 0.0 {
+                    theme::row(ui, "Height", |ui| {
+                        ui.label(units.format_readout(op.height));
+                    });
+                }
+                if op.leaf != op.width && matches!(op.symbol, Symbol::Library { .. }) {
+                    theme::row(ui, "Leaf", |ui| {
+                        ui.label(units.format_readout(op.leaf));
+                    });
+                }
             }
-            if ui
-                .button("Flip side")
-                .on_hover_text("Opens to the wall's other face")
-                .clicked()
-            {
-                self.drawing.editor.flip_openings(&openings, Flip::Facing);
-            }
-            let centred = openings.iter().all(|o| {
-                matches!(
-                    self.drawing.editor.doc.opening(*o).map(|x| &x.at),
-                    Some(OpeningAt::Centred)
-                )
+            let swing = (op.hand, op.facing);
+            theme::row(ui, "Opens", |ui| {
+                egui::ComboBox::from_id_salt("opening_swing")
+                    .icon(crate::theme::combo_icon)
+                    .width(ui.available_width())
+                    .selected_text(
+                        SWINGS
+                            .iter()
+                            .find(|(s, _)| *s == swing)
+                            .map_or("", |(_, l)| l),
+                    )
+                    .show_ui(ui, |ui| {
+                        for ((h, f), label) in SWINGS {
+                            if ui.selectable_label((h, f) == swing, label).clicked() {
+                                self.drawing.editor.edit_openings(
+                                    &openings,
+                                    "Opening swing",
+                                    |o| {
+                                        o.hand = h;
+                                        o.facing = f;
+                                    },
+                                );
+                            }
+                        }
+                    });
             });
-            if !centred
-                && ui
-                    .button("Center")
-                    .on_hover_text("In the middle of its wall segment")
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Flip hinge")
+                    .on_hover_text("Hinged at the other jamb")
                     .clicked()
-            {
-                self.drawing.editor.centre_openings(&openings);
-            }
-            if ui
-                .button("Delete")
-                .on_hover_text("The wall closes up")
-                .clicked()
-            {
-                self.drawing.editor.delete_openings(&openings);
-            }
+                {
+                    self.drawing.editor.flip_openings(&openings, Flip::Hand);
+                }
+                if ui
+                    .button("Flip side")
+                    .on_hover_text("Opens to the wall's other face")
+                    .clicked()
+                {
+                    self.drawing.editor.flip_openings(&openings, Flip::Facing);
+                }
+                let centred = openings.iter().all(|o| {
+                    matches!(
+                        self.drawing.editor.doc.opening(*o).map(|x| &x.at),
+                        Some(OpeningAt::Centred)
+                    )
+                });
+                if !centred
+                    && ui
+                        .button("Center")
+                        .on_hover_text("In the middle of its wall segment")
+                        .clicked()
+                {
+                    self.drawing.editor.centre_openings(&openings);
+                }
+            });
+        }
+        if theme::fold_header(ui, "inspector_size_set", "Size set", true) {
+            self.size_set_picker(ui, "inspector_size_set");
+        }
+        // (Delete: the wall closes up.)
+        sk.foot(Foot {
+            delete: Some(Delete::Openings(openings)),
+            ..Foot::default()
         });
-        theme::section(ui, "Size set");
-        self.size_set_picker(ui, "inspector_size_set");
         true
     }
 }

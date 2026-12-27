@@ -128,7 +128,7 @@ says in the status bar what it just did.
 | **Dimensions and notes** | Alt+D | No: shown again at each start |
 | **Hidden things (faded)** | Alt+H | Yes |
 | **Relations** (**Off**, **Picked only**: the relations of what is picked, on everything each one holds, or **All**) | Alt+R steps through them | Yes |
-| **Curvature combs** (on picked Bézier curves, while 50 or fewer are picked) | | Yes |
+| **Curvature combs** (on picked pen curves, arcs, circles and ellipses, while 50 or fewer are picked; **Normalize** and **Comb scale** are on the Pen tool's bar) | | Yes, with Normalize and Comb scale |
 | **View crops** | Shift+Alt+B | Yes |
 | **Sheet guides** (the guide lines of title block masters, on sheets) | | Yes |
 | **Wall centrelines** (every wall's centreline, not only a picked or hovered wall's; command palette) | | Yes |
@@ -152,7 +152,10 @@ Also in the menus:
 ## Drawing settings
 
 **File → Drawing settings…** (also in the command palette) holds what is saved in the open
-drawing rather than as a preference:
+drawing rather than as a preference. Its pages are down the left: **Project** and **Sheets**
+(title block masters, revisions, keynotes); **Units**, **Drafting** and **Areas and fills**;
+and **Styles** (named styles and view templates). Point at a section's heading (the **ⓘ** at
+its right) for what it is.
 
 - **Title block masters:** the title blocks sheets share, each with its **Style** or template and
   its **Vertical** and **Horizontal guides** (places from the paper's left and bottom edges, with
@@ -164,7 +167,9 @@ drawing rather than as a preference:
 - **Units:** **Metric** or **Imperial**, the **Format**, **Decimals** or the fraction to
   **Round to**, and **Angles** decimals. See [Units and length formats](units.md).
 - **Closed areas and fills:** see [below](#closed-areas-and-fills).
-- **Drafting:** **ISO 129** or **ASME Y14.5**, then **Annotation scale** (the scale the
+- **Drafting:** **ISO 129**, **ASME Y14.5** or **Architectural** (ticks and smaller text,
+  2.5 mm or 3/32" by the drawing's units; a new drawing in feet and inches starts on it),
+  then **Annotation scale** (the scale the
   model's dimensions and notes are laid out for, from the shared scale menu or typed), text height, **Arrows**, **Arrow size**, **Marks** (section
   and elevation marks: **Teardrop ring**, **Solid teardrop** or **Ring with caption**),
   **Ext. gap**, **Ext. past**, **Ext. lines**, **Ext. length**, **Dim. lines**, **Value**,
@@ -181,11 +186,11 @@ drawing rather than as a preference:
 | **Fills cover what is beneath them** | On (the default): each solid fill or hatch is drawn over everything below it, with its outline on top, as a drawing program stacks shapes; fills higher in the order (**Arrange**, higher layers) cover lower ones and their outlines. Printing, PDF and SVG follow the same order. Off: every fill is drawn under every curve, on screen and on paper. |
 | **When an edit divides a filled area** | What happens when an edit cuts a filled area's outline so that it bounds several areas (a side split where a line crosses it, a fillet that makes a junction). **Keep whole and flag** (the default): the fill or hatch keeps covering the whole area and is marked *Covers 2 areas*; pick it to fit it to one area, split it into one per area, or keep it whole. **Follow where it was first clicked**: it takes the area where it was first clicked, and a notice says so. A curve merely drawn across a fill never changes it: the fill keeps its whole area, marked *Covers 2 areas*, whichever is chosen. |
 
-Under **Check sketch**, **Gaps up to**: Check sketch takes ends closer than this to be meant
+On **Areas and fills**, **Gaps up to**: Check sketch takes ends closer than this to be meant
 to meet. It is the same setting as in the **Check sketch** window.
 
 Changing one is an undo step (dragging or typing a value is one step).
-**Use these area and fill rules for new drawings** makes the open drawing's rules and gap
+**Use these rules for new drawings** (there when they differ) makes the open drawing's rules and gap
 tolerance the ones new drawings start with on this computer: File → New, a file opened as
 a new drawing, and a new drawing an assistant starts. A drawing saved before these were kept
 in the file (file version 38 or older) opens with the ones new drawings start with, which

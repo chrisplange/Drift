@@ -27,6 +27,8 @@ mod chain_dims;
 mod colour_picker;
 /// Combining closed shapes: Add, Subtract, Intersect and Divide (#754).
 mod combine;
+/// Curvature combs on picked curves.
+mod combs;
 /// The command registry: palette, menus, repeat-last.
 mod commands;
 /// Detail views called out on a sheet.
@@ -80,6 +82,8 @@ mod library_types;
 /// The live link: assistants editing the open drawing.
 #[cfg(not(target_arch = "wasm32"))]
 mod link;
+/// Linked files: blocks that follow the file they were read from.
+mod linked_files;
 /// Section and elevation mark styles: chosen, undone, picked, and rendered for review.
 mod mark_styles;
 /// Jogged sections and elevations that look several ways (#805).
@@ -220,6 +224,16 @@ fn harness_tabs_only(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
     harness.state_mut().layout.top = [None, None];
     harness.run();
     Some(harness)
+}
+
+/// Open Drawing settings on one of its pages.
+fn open_drawing_settings_on(
+    h: &mut Harness<'_, DriftApp>,
+    page: crate::app::start_ui::DrawingPage,
+) {
+    let key = egui::Id::new(crate::app::start_ui::DrawingPage::KEY);
+    h.ctx.data_mut(|d| d.insert_temp(key, page));
+    h.state_mut().show_drawing_settings = true;
 }
 
 /// A harness whose frames are 20 ms apart: several to what eases into place.
@@ -11708,7 +11722,7 @@ fn drawing_rules_are_the_drawings_and_older_files_get_this_computers() {
     );
 
     // Drawing settings changes them as an undo step, and saves them with the drawing.
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Areas);
     h.run();
     h.run();
     // (Below the project and its revisions.)
@@ -11729,12 +11743,11 @@ fn drawing_rules_are_the_drawings_and_older_files_get_this_computers() {
     );
     let (loaded, _) = drift_io::load(&text).unwrap();
     assert!(loaded.rules().regions_by_layer);
-    h.get_by_label("Use these area and fill rules for new drawings")
+    h.get_by_label("Use these rules for new drawings")
         .scroll_to_me();
     h.run();
     h.run();
-    h.get_by_label("Use these area and fill rules for new drawings")
-        .click();
+    h.get_by_label("Use these rules for new drawings").click();
     h.run();
     assert_eq!(h.state().new_rules, h.state().drawing.editor.doc.rules());
     assert!(h.state().view_prefs().contains("rlayer=1"));
@@ -11822,6 +11835,8 @@ fn saved_preferences_read_back_unchanged() {
         .replace("chainpick=0;", "")
         .replace("paper=white;", "")
         .replace("sheetguides=1;", "")
+        // (And the combs' Normalize and scale since: on and 1, their defaults.)
+        .replace("combnorm=1;combscale=1;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,

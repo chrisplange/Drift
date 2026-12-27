@@ -1168,6 +1168,8 @@ impl DriftApp {
                     None,
                     Some(C::Import),
                     Some(C::InsertBlock),
+                    Some(C::LinkFile),
+                    Some(C::LinkedFiles),
                 ],
             );
             ui.menu_button("Export", |ui| {
@@ -2389,13 +2391,13 @@ impl DriftApp {
             )
             .clicked()
         {
-            self.open_drawing_settings(ui.ctx());
+            self.open_drawing_settings_at(ui.ctx(), crate::app::start_ui::DrawingPage::Drafting);
         }
         theme::bar_divider(ui);
     }
 
-    /// The status bar's zoom: out, the percentage (which opens the zoom menu) and in. Laid
-    /// out from the right.
+    /// The status bar's zoom: out, how big things are (which opens the zoom menu) and in.
+    /// Laid out from the right.
     fn zoom_control(&mut self, ui: &mut egui::Ui) {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
@@ -2408,21 +2410,8 @@ impl DriftApp {
             {
                 self.zoom_by(step);
             }
-            // Zoom as a percentage of real size on a 96 dpi screen.
-            let scale = self.shown_scale();
-            let zoom = scale * drift_core::units::MM_PER_INCH / 96.0 * 100.0;
-            let button = ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new(format!("{zoom:.0}%"))
-                            .size(theme::size::LABEL)
-                            .color(ui.visuals().weak_text_color()),
-                    )
-                    .frame_when_inactive(false)
-                    .min_size(egui::vec2(48.0, 22.0)),
-                )
-                .on_hover_text("Zoom: click for fit, selection and fixed sizes");
-            egui::Popup::menu(&button).show(|ui| self.zoom_menu(ui));
+            let readout = self.zoom_readout(ui);
+            egui::Popup::menu(&readout).show(|ui| self.zoom_menu(ui));
             if icons::button(ui, 22.0, false, "Zoom out", |p, r, c| {
                 icons::glyph(p, r, Glyph::Minus, c)
             })
@@ -2432,6 +2421,84 @@ impl DriftApp {
                 self.zoom_by(1.0 / step);
             }
         });
+    }
+
+    /// How big things are at this zoom, between the zoom buttons. On the model a scale bar: a
+    /// round length of the drawing, in its units, and how long that is on screen (a
+    /// percentage of life size says little about a building at 0.8%). On a sheet, where it
+    /// is paper that is shown, the percentage of its real size on a 96 dpi screen.
+    fn zoom_readout(&self, ui: &mut egui::Ui) -> egui::Response {
+        const LABEL: f32 = 48.0;
+        const GAP: f32 = 6.0;
+        const BAR: f32 = 60.0;
+        const PAD: f32 = 5.0;
+        let scale = self.shown_scale();
+        let percent = scale * drift_core::units::MM_PER_INCH / 96.0 * 100.0;
+        let percent = if percent < 9.95 {
+            format!("{percent:.1}%")
+        } else {
+            format!("{percent:.0}%")
+        };
+        let bar = (!self.paper_shown())
+            .then(|| {
+                let units = self.drawing.editor.doc.units();
+                crate::scale_bar::scale_bar(f64::from(BAR) / scale, units.length)
+            })
+            .flatten();
+        let Some(bar) = bar else {
+            return ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(&percent)
+                            .size(theme::size::LABEL)
+                            .color(ui.visuals().weak_text_color()),
+                    )
+                    .frame_when_inactive(false)
+                    .min_size(egui::vec2(48.0, 22.0)),
+                )
+                .on_hover_text(
+                    "Zoom, of the paper's real size. Click for fit, selection and fixed sizes",
+                );
+        };
+        let size = egui::vec2(PAD + LABEL + GAP + BAR + PAD, 22.0);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        if ui.is_rect_visible(rect) {
+            let visuals = ui.style().interact(&response);
+            if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
+                ui.painter()
+                    .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+            }
+            let n = theme::neutrals(ui.visuals().dark_mode);
+            let painter = ui.painter_at(rect);
+            // The length ends where the bar starts, and the bar grows to the right: neither
+            // moves as the other changes.
+            let left = rect.left() + PAD + LABEL + GAP;
+            painter.text(
+                egui::pos2(left - GAP, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                &bar.label,
+                egui::FontId::proportional(theme::size::LABEL),
+                n.secondary,
+            );
+            // Whole pixels, so the ends are crisp.
+            let ppp = ui.pixels_per_point();
+            let snap = |v: f32| ((v * ppp).round() + 0.5) / ppp;
+            let (x0, x1) = (snap(left), snap(left + (bar.mm * scale) as f32));
+            let y = snap(rect.center().y + 3.0);
+            let stroke = egui::Stroke::new(1.0, n.secondary);
+            painter.hline(x0..=x1, y, stroke);
+            for x in [x0, x1] {
+                painter.vline(x, (y - 5.0)..=y, stroke);
+            }
+        }
+        // Read out with the zoom, which the bar leaves out.
+        let text = format!("Zoom {percent}: the bar is {}", bar.label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+        response.on_hover_text(format!(
+            "The bar is {} of the drawing ({percent} of life size). \
+             Click for fit, selection and fixed sizes",
+            bar.label
+        ))
     }
 
     /// Where the pointer is on the drawing: X and Y, each a label and 70 pt of value,

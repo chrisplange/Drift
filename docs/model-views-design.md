@@ -87,7 +87,8 @@ turns it into the three things the dialog shows, and back.
   section looks, across every plain view that sees the plane edge-on (the height of the section
   from above shows on the front and side views). The whole line is dragged, within 6 points. A
   cut no plain view shows is drawn across the other sections instead. The line is an overlay of
-  the dialog, not part of the sheet: the sheet that is made still has no section marks.
+  the dialog; where the sheet has the section's own mark (below) it is drawn only while held or
+  pointed at, so the two don't read as one line doubled.
 - **Which one**: each cut has its own line and handle, so the one pointed at is the one had.
   Where two lines cross, the current one. Current is the last pointed at, dragged, ticked, or
   whose number got the keyboard; it is drawn strongest in both pictures.
@@ -135,6 +136,30 @@ turns it into the three things the dialog shows, and back.
   as an expression; ↑ and ↓ in it step by a round amount. It is the same value, so it and the
   pictures never disagree.
 - **Undo** takes back a moved cut as it does a turn: one step for a whole drag or a typed number.
+
+## Section marks on the sheet
+
+Each section that is drawn gets one of Drift's section marks (`Annotation::Section`), in the same
+undo step as the views (`add_section_marks` in `model_ui.rs`). No file-format change.
+
+- **Linked** to the section's own view, as Make view links a mark: its flags read that view's
+  number and its sheet's, and follow if either changes.
+- **Where**: across one plain view that sees the cut edge-on. The top view for a section from the
+  front or the right, the front view for one from above; failing that the next likeliest (bottom,
+  right, left; front, bottom, back; right, left, back). No such view drawn, no mark.
+- **At the cut**, by the same `Cut::line` the dialog's own line is, and looking the way the
+  section looks: a section from the right, marked on the top view, has its flags pointing left.
+- **The line stops short** where the view hasn't the room: a view's crop goes 16% of the model's
+  longest side past what it draws, and a flag is a fixed size on paper. The line goes 4% past the
+  view's lines or, if the flags wouldn't fit, as far as leaves them whole in the crop.
+- **No sheet**: the marks are in the model all the same, linked, and read "–" until their views are
+  put on a sheet (as any mark does whose view is on none).
+- **Another scale**: in a drawing whose notes are set for another scale than the sheet's views
+  come at, those views leave notes out (#426), and so the marks: they show on the canvas only. The
+  preview, being the sheet, shows just what will be.
+
+Not done: an off switch (none seemed needed), jogged lines, letters for names (the views keep
+"Section, from the front"; the flags read the view's number).
 
 Turned down:
 
@@ -194,7 +219,7 @@ a part filed askew.
   corners are, so it can be narrower than the real one by up to r·(1 − cos(π/n)): 0.06 mm for
   r = 50 at 64 steps. The circle seen end-on is right.
 - **Lines where parts pass through each other** without being joined in the modeller.
-- **Section marks, center lines and center marks**, or sections that jog.
+- **Center lines and center marks**, or sections that jog.
 - **Keep the drawing true.** The curves are free: a driving dimension put on one would change it.
   Dimensions on the sheet only measure.
 - **Work in the background.** Views are drawn on the UI thread, so a mesh of several hundred

@@ -95,7 +95,9 @@ impl Cut {
         let toward = camera.flat(toward).normalize_or_zero();
         let along = toward.perp();
         let half = view.bounds.size() * 0.5;
-        let reach = along.x.abs() * half.x + along.y.abs() * half.y + over;
+        // (`over` may be less than nothing, for a line that stops short: never to nothing.)
+        let across = along.x.abs() * half.x + along.y.abs() * half.y;
+        let reach = (across + over).max(across * 0.25);
         let middle = view.bounds.center() + toward * self.offset(through);
         Some(CutLine {
             a: middle - along * reach,

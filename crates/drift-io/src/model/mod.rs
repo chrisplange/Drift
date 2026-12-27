@@ -411,6 +411,10 @@ pub const CUT_LAYER: &str = "Model cut";
 pub const HATCH_LAYER: &str = "Model hatch";
 pub const LAYERS: [&str; 4] = [VISIBLE_LAYER, HIDDEN_LAYER, CUT_LAYER, HATCH_LAYER];
 
+/// How much room a view has round what it draws, of the model's longest side: what is further
+/// out isn't in it.
+pub const VIEW_MARGIN: f64 = 0.16;
+
 /// What [`add_to_document`] added.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Placement {
@@ -494,7 +498,7 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
         }
     }
     // Room round each for its dimensions, short of the next one's.
-    let margin = set.size.max_element() * 0.16;
+    let margin = set.size.max_element() * VIEW_MARGIN;
     let views = set
         .views
         .iter()

@@ -99,6 +99,8 @@ pub(crate) struct SheetCut {
     pub toward: egui::Vec2,
     /// How large its arrows and dashes are drawn, 1 at most: less across a view shown small.
     size: f32,
+    /// The sheet has the section's own mark here: this is drawn only as what is held.
+    pub marked: bool,
 }
 
 impl SheetCut {
@@ -130,6 +132,8 @@ struct Page {
     drawing: Drawing,
     paper: bool,
     names: Vec<(DVec2, &'static str)>,
+    /// The sections whose marks it shows, each with the view its mark is across.
+    marks: Vec<(Side, Side)>,
     /// Where the middle of the views is on it, and their scale (1 : `scale`).
     middle: DVec2,
     scale: f64,
@@ -471,15 +475,82 @@ fn is_bare(doc: &Document) -> bool {
         && doc.sheets().all(|(_, s)| s.annotations.is_empty())
 }
 
+/// The view a section's mark is drawn across, of those `set` has: the plain view one would
+/// look for it in (the top view for an upright cut, the front view for a level one), or else
+/// another that sees the cut edge-on. None if none is drawn.
+fn mark_view(set: &ViewSet, section: Side) -> Option<&model::Placed> {
+    let likely: &[Side] = match section {
+        Side::SectionFront => &[Side::Top, Side::Bottom, Side::Right, Side::Left],
+        Side::SectionSide => &[Side::Top, Side::Front, Side::Bottom, Side::Back],
+        Side::SectionPlan => &[Side::Front, Side::Right, Side::Left, Side::Back],
+        _ => &[],
+    };
+    let drawn = |side: &Side| set.views.iter().find(|v| v.side == *side);
+    likely.iter().find_map(drawn)
+}
+
+/// A section mark for each section of `set`, across the view [`mark_view`] names, at the cut
+/// and looking the way the section does, linked to the section's own view (one of `views`, in
+/// the set's order) so its flags read that view's number and sheet. Inside the caller's
+/// transaction. Which sections got one, and in which view.
+fn add_section_marks(
+    doc: &mut Document,
+    set: &ViewSet,
+    options: &Options,
+    views: &[ViewId],
+    at: DVec2,
+) -> Vec<(Side, Side)> {
+    let mut marked = Vec::new();
+    // Past the view's own lines, so the flags stand clear of them: but no further than leaves
+    // the flags whole within the view, which has only so much room round what it draws.
+    let style = doc.draft_style();
+    let radius = style.text_height * 1.15 + 1.1;
+    let flag = (radius * 2.4 + 1.0) * style.scale;
+    let longest = set.size.max_element();
+    let over = (longest * model::VIEW_MARGIN - flag).min(longest * 0.04);
+    for (section, view) in set.views.iter().zip(views) {
+        let side = section.side;
+        let Some(cut) = Cut::new(side, set.size) else {
+            continue;
+        };
+        let Some(across) = mark_view(set, side) else {
+            continue;
+        };
+        let Some(line) = cut.line(options.cut(side), across, over) else {
+            continue;
+        };
+        // Its flags point to the left of a → b unless flipped; the section looks away from
+        // its looker.
+        let left = (line.b - line.a).perp();
+        let mark = drift_core::Annotation::Section {
+            a: line.a + at,
+            b: line.b + at,
+            via: Vec::new(),
+            label: drift_edit::labels::next_mark_label(doc, true),
+            sheet: String::new(),
+            flip: left.dot(line.toward) > 0.0,
+            view: Some(*view),
+            set: Default::default(),
+        };
+        if doc.add_annotation(mark).is_ok() {
+            marked.push((side, across.side));
+        }
+    }
+    marked
+}
+
 /// Draw `set` in `doc`, moved by `at`, with a view of each on sheet `on` (or none), inside the
-/// caller's transaction. In a `bare` drawing they set its scale. The views made, and theirs.
+/// caller's transaction. In a `bare` drawing they set its scale. Each section gets its mark
+/// (see [`add_section_marks`]). The views made, and theirs; and the sections whose marks show
+/// in a view on the sheet, with which.
 fn place(
     doc: &mut Document,
     set: &ViewSet,
+    options: &Options,
     on: Option<SheetId>,
     at: DVec2,
     bare: bool,
-) -> model::Placement {
+) -> (model::Placement, Vec<(Side, Side)>) {
     let all = set.bounds();
     let mut style = doc.draft_style();
     let area = on
@@ -517,7 +588,15 @@ fn place(
         sheet.viewports.extend(added.views.iter().filter_map(port));
         doc.set_sheet(id, sheet);
     }
-    added
+    let mut marked = add_section_marks(doc, set, options, &added.views, at);
+    // (A view at another scale than the drawing's notes are set for leaves them out.)
+    let shows = |side: Side| {
+        let at = set.views.iter().position(|v| v.side == side);
+        let view = at.and_then(|k| doc.view(*added.views.get(k)?));
+        view.is_some_and(|v| v.notes)
+    };
+    marked.retain(|(_, across)| shows(*across));
+    (added, marked)
 }
 
 /// What a 3D model says while they are off.
@@ -707,7 +786,7 @@ impl DriftApp {
         }
         doc.begin();
         let id = doc.add_sheet(sheet);
-        let added = place(&mut doc, set, Some(id), DVec2::ZERO, bare);
+        let (added, marks) = place(&mut doc, set, &pending.options, Some(id), DVec2::ZERO, bare);
         doc.commit("Views");
         let mut ed = Editor::new(doc);
         let mut sheet = ed.doc.sheet(id).cloned().unwrap_or_else(|| Sheet::new(""));
@@ -736,6 +815,7 @@ impl DriftApp {
             drawing,
             paper: pending.sheet,
             names,
+            marks,
             middle,
             scale: added.scale,
         }
@@ -880,7 +960,8 @@ impl DriftApp {
         };
         self.drawing.editor.doc.begin();
         let sheet = pending.sheet.then(|| self.push_sheet());
-        let added = place(&mut self.drawing.editor.doc, &set, sheet, at, bare);
+        let doc = &mut self.drawing.editor.doc;
+        let (added, _) = place(doc, &set, &pending.options, sheet, at, bare);
         self.model_unit = Some(pending.options.unit_mm);
         if !self.drawing.editor.commit_import("Import 3D model views") {
             // (Taken back, with a notice of its own.)
@@ -1409,6 +1490,7 @@ fn sheet_cuts(pending: &mut PendingModel, shown: &Shown) -> Vec<SheetCut> {
                     b: b + over,
                     toward: egui::vec2(toward.x as f32, -toward.y as f32),
                     size,
+                    marked: false,
                 });
             }
             if out.len() > before {
@@ -1519,7 +1601,18 @@ fn preview(
         let paper = matches!(&pending.page, Some((.., Some(page))) if page.paper);
         let accent = theme::accent(dark && !paper);
         // A drag that begins on a cut's line moves the cut.
-        let mut lines = sheet_cuts(pending, &shown);
+        let marks = match &pending.page {
+            Some((.., Some(page))) => page.marks.clone(),
+            _ => Vec::new(),
+        };
+        let cuts = |pending: &mut PendingModel| {
+            let mut lines = sheet_cuts(pending, &shown);
+            for line in &mut lines {
+                line.marked = marks.contains(&(line.cut.side, line.view));
+            }
+            lines
+        };
+        let mut lines = cuts(pending);
         let nearest = |lines: &[SheetCut], p: egui::Pos2, current: Option<Side>| {
             // (Where two cross, the one the dialog is about already.)
             let by = |c: &SheetCut| c.distance(p) - f32::from(current == Some(c.cut.side));
@@ -1551,7 +1644,7 @@ fn preview(
                     let through = settled(&cut, raw, &levels, (reach, step), free);
                     pending.hold_cut(cut.side, through);
                     // (Drawn where it has got to in this same frame.)
-                    lines = sheet_cuts(pending, &shown);
+                    lines = cuts(pending);
                 }
             } else {
                 pending.drop_cut();
@@ -1569,7 +1662,13 @@ fn preview(
         cut_over = hot.map(|c| c.cut.side);
         let current = cut_over.or(pending.current_cut());
         for line in &lines {
-            paint_cut(&painter, line, current == Some(line.cut.side), accent);
+            // (Not over the section's own mark, which says the same: but for the one held,
+            // and one whose mark is yet to catch up with it.)
+            let held = hot.is_some_and(|h| (h.cut.side, h.view) == (line.cut.side, line.view));
+            let behind = pending.options.cut(line.cut.side) != line.through;
+            if !line.marked || held || behind {
+                paint_cut(&painter, line, current == Some(line.cut.side), accent);
+            }
         }
         // What a cut that is held, or has the keyboard, is on: its corners or centres marked
         // in the views its line is across, as a snap is on the canvas.

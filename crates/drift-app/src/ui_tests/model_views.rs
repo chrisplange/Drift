@@ -87,11 +87,17 @@ fn a_model_becomes_a_sheet_of_views_in_one_undo_step() {
     h.state_mut().show_sheet(None);
     h.run_steps(3);
     save_png("drift_ui_model_canvas.png", &mut h);
+    assert_eq!(h.state().drawing.editor.doc.annotations().count(), 1);
     h.state_mut().drawing.editor.undo();
     h.run_steps(2);
     assert_eq!(curves(&h), 0);
     let doc = &h.state().drawing.editor.doc;
     assert_eq!((doc.sheets().count(), doc.views().count()), (0, 0));
+    assert_eq!(
+        doc.annotations().count(),
+        0,
+        "the section's mark went with it"
+    );
     let _ = std::fs::remove_file(path);
 }
 
@@ -1712,4 +1718,170 @@ fn a_cut_steps_to_the_next_feature_by_keyboard() {
         h.state().pending_model.is_some(),
         "Enter was for the number"
     );
+}
+
+/// The section marks in the drawing: for each, the name of the view it is linked to, its ends,
+/// the way it looks, and what its flags read.
+fn section_marks(
+    h: &Harness<'_, DriftApp>,
+) -> Vec<(String, DVec2, DVec2, DVec2, (String, String))> {
+    let doc = &h.state().drawing.editor.doc;
+    let mut marks = Vec::new();
+    for (_, a) in doc.annotations() {
+        let drift_core::Annotation::Section {
+            a: from,
+            b: to,
+            flip,
+            view,
+            ..
+        } = a
+        else {
+            continue;
+        };
+        let name = doc.view(view.expect("linked")).unwrap().name.clone();
+        let look = (*to - *from).normalize().perp() * if *flip { -1.0 } else { 1.0 };
+        let reads = crate::notes::mark_reference(doc, a).unwrap();
+        marks.push((name, *from, *to, look, reads));
+    }
+    marks.sort_by(|a, b| a.0.cmp(&b.0));
+    marks
+}
+
+/// Each section gets a real section mark on the sheet that is made: across the view one would
+/// look for it in, at the cut, looking the way the section does, and reading the section's own
+/// view's number and sheet. All in the one undo step.
+#[test]
+fn each_section_gets_its_mark_on_the_sheet() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    for label in ["From the front", "From the right", "From above"] {
+        tick(&mut h, label);
+    }
+    // Cut somewhere that isn't the middle, so which way is which shows: 20 in from the front,
+    // 30 in from the right, 14 up.
+    let options = &mut pending_mut(&mut h).options;
+    options.cuts.insert(Side::SectionFront, 20.0 / 80.0);
+    options.cuts.insert(Side::SectionSide, 30.0 / 120.0);
+    options.cuts.insert(Side::SectionPlan, 1.0 - 14.0 / 103.0);
+    h.hover_at(egui::pos2(2.0, 2.0));
+    h.run();
+    // In the dialog the mark's own view has no second line over it, and the others have theirs.
+    let shown = |h: &Harness<'_, DriftApp>, side, view| pending(h).cut_shown(side, view).unwrap();
+    assert!(shown(&h, Side::SectionPlan, Side::Front).marked);
+    assert!(!shown(&h, Side::SectionPlan, Side::Right).marked);
+    assert!(shown(&h, Side::SectionFront, Side::Top).marked);
+    assert!(shown(&h, Side::SectionSide, Side::Top).marked);
+    assert!(!shown(&h, Side::SectionSide, Side::Front).marked);
+    save_png("drift_ui_model_marks_dialog.png", &mut h);
+    let page = pending(&h).page_shown().expect("a page").clone();
+    h.get_by_label("Draw views").click();
+    h.run_steps(5);
+    save_png("drift_ui_model_marks_sheet.png", &mut h);
+    // What is made is what was shown, marks and all.
+    let (id, sheet) = h.state().drawing.editor.doc.sheets().next().unwrap();
+    let sheet = sheet.clone();
+    let painter = h.ctx.debug_painter();
+    let made = h.state_mut().sheet_page(&painter, id, &sheet);
+    assert_eq!(page.items, made.items);
+
+    let doc = &h.state().drawing.editor.doc;
+    let crop = |name: &str| {
+        let (_, view) = doc.views().find(|(_, v)| v.name == name).expect(name);
+        view.crop()
+    };
+    let (top, front) = (crop("Top"), crop("Front"));
+    let marks = section_marks(&h);
+    let names: Vec<&str> = marks.iter().map(|m| m.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Section, from above",
+            "Section, from the front",
+            "Section, from the right"
+        ]
+    );
+    for (name, a, b, look, reads) in &marks {
+        // Each reads its own view's number, and the sheet's.
+        let (id, _) = doc.views().find(|(_, v)| &v.name == name).unwrap();
+        assert_eq!(
+            Some(reads.clone()),
+            doc.view_reference_at(id, None),
+            "{name}"
+        );
+        assert_eq!(reads.1, "A-101");
+        let (across, at, level) = match name.as_str() {
+            // 14 above the foot of the front view, level, looking down.
+            "Section, from above" => (front, front.center().y - 51.5 + 14.0, true),
+            // The top view has the model's front at its foot: 20 up from it, looking up the
+            // sheet, to the back.
+            "Section, from the front" => (top, top.center().y - 40.0 + 20.0, true),
+            // And its right on the right: 30 in from that, looking left.
+            _ => (top, top.center().x + 60.0 - 30.0, false),
+        };
+        let want = match name.as_str() {
+            "Section, from above" => DVec2::NEG_Y,
+            "Section, from the front" => DVec2::Y,
+            _ => DVec2::NEG_X,
+        };
+        assert!(look.distance(want) < 1e-9, "{name} looks {look}");
+        if level {
+            assert!((a.y - at).abs() < 1e-9 && (b.y - at).abs() < 1e-9, "{name}");
+        } else {
+            assert!((a.x - at).abs() < 1e-9 && (b.x - at).abs() < 1e-9, "{name}");
+        }
+        // Whole within the view it is across.
+        let within = |p: &DVec2| p.cmpge(across.min).all() && p.cmple(across.max).all();
+        assert!(within(a) && within(b), "{name}");
+    }
+    // One undo takes the marks with the rest.
+    h.state_mut().drawing.editor.undo();
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.editor.doc.annotations().count(), 0);
+}
+
+/// The mark goes in another view that sees the cut edge-on where the likeliest isn't drawn, and
+/// nowhere if none does. With no sheet the marks are in the model all the same, linked, and
+/// read as any mark does whose view is on no sheet yet.
+#[test]
+fn a_sections_mark_goes_where_there_is_a_view_for_it() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    let draw = |h: &mut Harness<'_, DriftApp>, sides: &[Side], sheet: bool| {
+        dialog(h, 1.0);
+        let model = pending_mut(h);
+        model.options.sides = sides.iter().copied().collect();
+        model.sheet = sheet;
+        h.run();
+        h.get_by_label("Draw views").click();
+        h.run_steps(5);
+        let marks = section_marks(h);
+        h.state_mut().drawing.editor.undo();
+        h.run_steps(2);
+        assert_eq!(h.state().drawing.editor.doc.annotations().count(), 0);
+        marks
+    };
+    // No top view: the section from the front is marked on the right view, upright.
+    let marks = draw(
+        &mut h,
+        &[Side::Front, Side::Right, Side::SectionFront],
+        true,
+    );
+    assert_eq!(marks.len(), 1);
+    let (_, a, b, look, _) = &marks[0];
+    assert!((a.x - b.x).abs() < 1e-9, "upright");
+    // (Seen from the right the front is on the left: it looks to the right, to the back.)
+    assert!(look.distance(DVec2::X) < 1e-9, "{look}");
+    // Only views that see it flat on, or none: no mark.
+    for sides in [
+        &[Side::Front, Side::Isometric, Side::SectionFront][..],
+        &[Side::SectionPlan][..],
+        &[Side::SectionPlan, Side::SectionFront][..],
+    ] {
+        assert!(draw(&mut h, sides, true).is_empty(), "{sides:?}");
+    }
+    // No sheet: the mark is drawn in the model, linked to its view, which is on no sheet.
+    let marks = draw(&mut h, &[Side::Front, Side::SectionPlan], false);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].4, ("–".to_owned(), "–".to_owned()));
 }

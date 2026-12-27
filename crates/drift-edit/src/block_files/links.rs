@@ -22,6 +22,43 @@ pub struct LinkedBlock {
 }
 
 impl BlockFile {
+    /// The file as a drawing links it: the whole drawing as its plain shape, as it is drawn
+    /// there. Its relations, dimensions and variables are the file's own, to change there;
+    /// what its values hide isn't part of it. A block the file holds keeps its types and
+    /// values.
+    pub fn as_linked(mut self) -> Self {
+        if let Some(whole) = self.blocks.first_mut().filter(|_| self.whole) {
+            let b = &mut whole.block;
+            if b.is_parametric() {
+                let keep: Vec<bool> = b.items.iter().map(|i| !i.hidden).collect();
+                let kept = |of: &mut Vec<u16>, keep: &[bool]| {
+                    if of.len() == keep.len() {
+                        let mut k = keep.iter();
+                        of.retain(|_| k.next().copied().unwrap_or(true));
+                    }
+                };
+                kept(&mut b.item_layers, &keep);
+                if b.curve_ids.len() == keep.len() {
+                    let mut k = keep.iter();
+                    b.curve_ids.retain(|_| k.next().copied().unwrap_or(true));
+                }
+                b.items.retain(|i| !i.hidden);
+                let keep: Vec<bool> = b.fills.iter().map(|f| !f.hidden).collect();
+                kept(&mut b.fill_layers, &keep);
+                b.fills.retain(|f| !f.hidden);
+                for fill in &mut b.fills {
+                    fill.shown = None;
+                }
+                b.sketch = None;
+                b.sets.clear();
+                b.limits.clear();
+                whole.set = AS_DRAWN;
+            }
+            b.apply_layers();
+        }
+        self
+    }
+
     /// What a link says to follow the file's `which`th block: nothing for its first (the
     /// whole drawing, or the only block of a block's own file), else the block's name.
     pub fn link_name(&self, which: usize) -> String {
@@ -149,6 +186,29 @@ impl Editor {
         self.replace_block_as(plan, "Update linked file")
     }
 
+    /// Show or hide what was on the layer `name` of the drawing block `id` was made of, in
+    /// every copy (one undo step). Returns whether anything changed.
+    pub fn show_block_layer(&mut self, id: BlockId, name: &str, shown: bool) -> bool {
+        let Some(mut block) = self.doc.block(id).filter(|b| b.has_layers()).cloned() else {
+            return false;
+        };
+        let Some(layer) = block.layers.iter_mut().find(|l| l.name == name) else {
+            return false;
+        };
+        if layer.shown == shown {
+            return false;
+        }
+        layer.shown = shown;
+        block.apply_layers();
+        self.doc.begin();
+        self.doc.set_block(id, block);
+        self.commit(if shown {
+            "Show linked layer"
+        } else {
+            "Hide linked layer"
+        })
+    }
+
     /// Have block `id` follow `link`, or no file (`None`: it is then a block like any
     /// other, with what it last read). One undo step. Returns whether anything changed.
     pub fn set_block_link(&mut self, id: BlockId, link: Option<BlockLink>) -> bool {
@@ -164,6 +224,11 @@ impl Editor {
             _ => "Relink file",
         };
         block.link = link;
+        // (A block of the drawing's own can be changed here, which its layers wouldn't
+        // follow: it shows all it holds, and has none.)
+        if block.link.is_none() {
+            block.clear_layers();
+        }
         self.doc.begin();
         self.doc.set_block(id, block);
         self.commit(label)

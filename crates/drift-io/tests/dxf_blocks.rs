@@ -376,8 +376,11 @@ fn an_external_reference_is_named_in_a_note() {
         &[
             (0, "INSERT"),
             (2, "SITE"),
-            (10, "0"),
-            (20, "0"),
+            (10, "100"),
+            (20, "50"),
+            (41, "2"),
+            (42, "2"),
+            (50, "90"),
             (0, "LINE"),
             (10, "0"),
             (20, "0"),
@@ -399,6 +402,21 @@ fn an_external_reference_is_named_in_a_note() {
         back.notes
     );
     assert_eq!(back.entities.len(), 1, "the rest still comes in");
+    // Where it is placed is kept, for the file to be linked there.
+    let [site] = &back.xrefs[..] else {
+        panic!("{:?}", back.xrefs)
+    };
+    assert_eq!(
+        (site.name.as_str(), site.path.as_str()),
+        ("SITE", "..\\survey\\site.dwg")
+    );
+    let [at] = &site.inserts[..] else {
+        panic!("{:?}", site.inserts)
+    };
+    assert_eq!(
+        (at.at, at.angle, at.scale, at.mirror),
+        (DVec2::new(100.0, 50.0), 90.0, 2.0, false)
+    );
 }
 
 /// A layer table entry: name, colour index, line type and weight (hundredths of a mm).

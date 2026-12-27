@@ -532,6 +532,12 @@ impl Editor {
         // (A block that follows a file still does: which version it holds is the caller's
         // to say, see `BlockReplacement::linked`.)
         block.link.clone_from(&old.link);
+        // (Its layers are shown or not as they were, by name; one it didn't have is shown.)
+        for layer in &mut block.layers {
+            let was = old.layers.iter().find(|l| l.name == layer.name);
+            layer.shown = was.is_none_or(|l| l.shown);
+        }
+        block.apply_layers();
         let copies: Vec<(InstanceId, u32)> = self
             .doc
             .instances()

@@ -430,6 +430,9 @@ fn what_changed_is_given_back_as_it_was() {
         .map(|(_, s)| *s)
         .collect();
     assert_eq!(done.before, expected);
+    // By pass: the two pieces under joining, the moved line under ends that miss.
+    let by_pass: Vec<(Pass, usize)> = done.stages.iter().map(|(p, s)| (*p, s.len())).collect();
+    assert_eq!(by_pass, [(Pass::Join, 2), (Pass::Gaps, 1)]);
     assert_eq!(curves(&ed).len(), 3);
 }
 
@@ -718,4 +721,63 @@ fn an_end_that_cannot_all_be_brought_over_stays_whole() {
     assert_eq!(done.before.len(), 1, "only the short line changed");
     assert!(ed.undo());
     assert_eq!(state(&ed), was);
+}
+
+/// What a file brought in is simplified as the file it was: a curve of it drawn over one the
+/// drawing had already stays (seen against the whole drawing, it would go as drawn twice),
+/// and its own faults are still mended.
+#[test]
+fn imported_curves_are_simplified_among_themselves_alone() {
+    let mut imported = BTreeSet::new();
+    let mut ed = drawn(|doc| {
+        // The drawing's own line; then, as from a file: the same line again, and a line in
+        // two pieces.
+        let (a, b) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(10.0, 0.0)));
+        doc.add_line(a, b).unwrap();
+        let (c, d) = (doc.add_point(v(0.0, 0.0)), doc.add_point(v(10.0, 0.0)));
+        imported.insert(doc.add_line(c, d).unwrap());
+        let (e, f, g) = (
+            doc.add_point(v(0.0, 20.0)),
+            doc.add_point(v(5.0, 20.0)),
+            doc.add_point(v(10.0, 20.0)),
+        );
+        imported.insert(doc.add_line(e, f).unwrap());
+        imported.insert(doc.add_line(f, g).unwrap());
+    });
+    // Against the drawing, the line drawn again would go too.
+    let against = ed.simplify_plan(Some(&imported), &Options::new(TOL));
+    assert_eq!(against.removed(Pass::Duplicates), 1);
+    let done = ed.simplify_alone(&imported, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.removed(Pass::Duplicates), 0);
+    assert_eq!(done.plan.removed(Pass::Join), 1);
+    assert!(done.plan.welds.is_empty());
+    assert_eq!(curves(&ed).len(), 3);
+    assert_eq!(points(&ed), 6);
+}
+
+/// A hatch a file brought in on an outline in segments is still the hatch it came in as once
+/// the outline is a circle: an area fill, as an import leaves its fills, on the one curve.
+#[test]
+fn an_imported_fill_stays_an_area_fill_when_its_outline_is_simplified() {
+    let mut imported = BTreeSet::new();
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let segments = segmented_circle(&mut ed.doc, v(0.0, 0.0), 20.0, 48);
+    imported.extend(segments.iter().copied());
+    let fill = ed.doc.add_fill(drift_core::Fill::new(
+        segments,
+        v(0.0, 0.0),
+        drift_core::FillKind::Solid,
+    ));
+    assert!(ed.commit_import("Import"));
+    assert!(ed.doc.fill(fill).unwrap().path.is_none());
+    let done = ed.simplify_alone(&imported, &Options::new(TOL)).unwrap();
+    assert_eq!(done.plan.made(Pass::Arcs), 1);
+    let now = ed.doc.fill(fill).expect("the fill is still there");
+    assert!(now.path.is_none(), "still an area fill");
+    assert_eq!(now.boundary.len(), 1);
+    assert_eq!(ed.doc.paths().count(), 0);
+    let shapes = ed.fill_shapes();
+    assert!(!shapes[&fill].lost);
+    assert!((shapes[&fill].region.area - PI * 400.0).abs() < 0.5);
 }

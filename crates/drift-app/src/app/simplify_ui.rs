@@ -19,10 +19,24 @@ use crate::*;
 /// millimetre, past which Simplify changes what was meant.
 const TOLERANCE: std::ops::RangeInclusive<f64> = 1e-6..=1.0;
 
+/// How long each pass takes to land on the canvas when a file is shown being cleaned up
+/// (seconds), and how much of that its originals take to fade.
+const LANDING: f64 = 0.45;
+const FADE: f64 = 0.3;
+/// More changed curves than this land all at once: drawing them over the canvas every frame
+/// would be slower than the fade is long.
+const MOST_LANDING: usize = 3_000;
+/// The most changed curves shown as they were (dashed) at once: with more in view than
+/// this the canvas would slow under them, so they show once the view is closer.
+pub(crate) const MOST_ORIGINALS: usize = 4_000;
+
 /// The Simplify review panel's state.
 pub(crate) struct Review {
     /// The curves it is of (none: the whole drawing).
     only: Option<BTreeSet<EntityId>>,
+    /// They are what a file just brought in: simplified among themselves, the rest of the
+    /// drawing not looked at.
+    alone: bool,
     pub(crate) options: Options,
     /// The tolerance Simplify chose for these curves.
     default_tolerance: f64,
@@ -127,11 +141,89 @@ impl DriftApp {
             .filter(|id| ed.doc.get(*id).is_some_and(|e| !e.kind.is_point()))
             .collect();
         let only = (!picked.is_empty()).then_some(picked);
+        self.simplify_these(only, false, now);
+    }
+
+    /// Simplify what an import just brought in (`entities`), as a step of its own after the
+    /// import's: Undo gives the file as drawn. Where something was wrong with it the passes
+    /// land on the canvas one after the other and the review panel opens; a file with
+    /// nothing wrong shows nothing, and its import's own message stays.
+    pub(crate) fn simplify_imported(&mut self, entities: &[EntityId], now: f64) {
+        let doc = &self.drawing.editor.doc;
+        let curves: BTreeSet<EntityId> = entities
+            .iter()
+            .copied()
+            .filter(|id| doc.get(*id).is_some_and(|e| !e.kind.is_point()))
+            .collect();
+        if curves.is_empty() {
+            return;
+        }
+        let said = self.status.take();
+        self.simplify_these(Some(curves), true, now);
+        let applied = self
+            .drawing
+            .simplify_review
+            .as_ref()
+            .is_some_and(|r| r.applied);
+        if !applied {
+            // Nothing wrong with it: no panel, and the import's message as it was.
+            self.drawing.simplify_review = None;
+            self.status = said;
+            return;
+        }
+        let many: usize = self
+            .drawing
+            .simplified_from
+            .as_ref()
+            .map_or(0, |s| s.before.len());
+        if let Some(from) = self.drawing.simplified_from.as_mut()
+            && self.animate_solves
+            && many <= MOST_LANDING
+        {
+            from.landing = true;
+        }
+        // The import's own message, then what was done to it. (Its report, if it has one,
+        // counts the curves the file had: it says what became of them too.)
+        if let (Some(mut said), Some(simplified)) = (said, self.status.take()) {
+            if let Some(report) = self.drawing.import_report.as_mut() {
+                report.notes.push(simplified.text.clone());
+            }
+            said.text = format!("{}. {}", said.text, simplified.text);
+            said.until = simplified.until;
+            self.status = Some(said);
+        }
+    }
+
+    /// Whether a file is to be shown being cleaned up and the canvas hasn't shown it yet:
+    /// its passes wait, all standing, until it does.
+    pub(crate) fn simplify_landing_waits(&self) -> bool {
+        self.simplified_from()
+            .is_some_and(|s| s.landing && s.landing_from.get().is_none())
+    }
+
+    /// Which pass of a file being shown cleaned up is landing at `now`, and how far along it
+    /// is (0 to 1): none once all have landed, or where nothing is landing.
+    pub(crate) fn simplify_landing(&self, now: f64) -> Option<(usize, f64)> {
+        let from = self.simplified_from().filter(|s| s.landing)?;
+        let t = now - from.landing_from.get()?;
+        let stage = (t / LANDING).floor();
+        (t >= 0.0 && (stage as usize) < from.stages.len()).then(|| {
+            (
+                stage as usize,
+                ((t - stage * LANDING) / FADE).clamp(0.0, 1.0),
+            )
+        })
+    }
+
+    /// Simplify the curves of `only` (all, if none), and open the review panel.
+    fn simplify_these(&mut self, only: Option<BTreeSet<EntityId>>, alone: bool, now: f64) {
+        let ed = &self.drawing.editor;
         let (curves, _) = ed.simplify_curves(only.as_ref());
         let tolerance =
             Editor::simplify_tolerance(&curves).clamp(*TOLERANCE.start(), *TOLERANCE.end());
         self.drawing.simplify_review = Some(Review {
             only,
+            alone,
             options: Options::new(tolerance),
             default_tolerance: tolerance,
             sliding: tolerance,
@@ -186,7 +278,12 @@ impl DriftApp {
             .as_ref()
             .is_some_and(|s| s.hidden);
         self.drawing.simplified_from = None;
-        match self.drawing.editor.simplify(review.only.as_ref(), &options) {
+        let ed = &mut self.drawing.editor;
+        let done = match (&review.only, review.alone) {
+            (Some(only), true) => ed.simplify_alone(only, &options),
+            (only, _) => ed.simplify(only.as_ref(), &options),
+        };
+        match done {
             Ok(done) => {
                 review.applied = !done.plan.is_empty();
                 let text = if review.applied {
@@ -196,6 +293,9 @@ impl DriftApp {
                         mark: self.history_mark(),
                         before: done.before,
                         hidden,
+                        stages: done.stages,
+                        landing: false,
+                        landing_from: std::cell::Cell::new(None),
                     });
                     format!("{said} The original shows dashed until the next change.")
                 } else if review.only.is_some() {
@@ -275,6 +375,23 @@ impl DriftApp {
         let mut sliding = review.sliding;
         let default_tolerance = review.default_tolerance;
         let plan = review.plan.clone();
+        // While a file is shown being cleaned up, the passes still to land say nothing yet.
+        let landing = self.simplify_landing(now).and_then(|(stage, _)| {
+            let from = self.simplified_from()?;
+            Some(
+                from.stages
+                    .get(stage..)?
+                    .iter()
+                    .map(|(p, _)| *p)
+                    .collect::<Vec<Pass>>(),
+            )
+        });
+        if landing.is_some() {
+            ctx.request_repaint();
+        }
+        // (Not shown yet: every pass still to come, and nothing turning.)
+        let waits = self.simplify_landing_waits();
+        let many = self.simplified_from().map_or(0, |s| s.before.len());
         let (moved, sag) = (plan.moved(), plan.sag());
         let moved_text = (moved > drift_core::tolerance::SAME).then(|| self.small_length(moved));
         let sag_text = (sag > drift_core::tolerance::SAME).then(|| self.small_length(sag));
@@ -301,7 +418,20 @@ impl DriftApp {
                                 theme::checkbox(ui, pass_on(&mut options, pass), pass_label(pass));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| theme::hint(ui, &pass_count(&plan, pass)),
+                                    |ui| match &landing {
+                                        _ if waits && plan.made(pass) > 0 => {
+                                            theme::hint(ui, "…");
+                                        }
+                                        Some(to_land) if to_land.first() == Some(&pass) => {
+                                            ui.spinner();
+                                        }
+                                        Some(to_land) if to_land.contains(&pass) => {
+                                            theme::hint(ui, "…");
+                                        }
+                                        _ => {
+                                            theme::hint(ui, &pass_count(&plan, pass));
+                                        }
+                                    },
                                 );
                             });
                         }
@@ -359,8 +489,17 @@ impl DriftApp {
                             }
                         }
                         ui.add_enabled_ui(original.is_some(), |ui| {
-                            theme::checkbox(ui, &mut show_original, "Show original");
+                            theme::checkbox(ui, &mut show_original, "Show original").on_hover_text(
+                                "What was changed, as it was: dashed, a dot at each end",
+                            );
                         });
+                        if many > MOST_ORIGINALS {
+                            theme::hint(
+                                ui,
+                                "So much changed that the original shows only where the \
+                                 view is close enough to hold a few thousand of its curves.",
+                            );
+                        }
                         theme::dialog_buttons(ui, |ui| {
                             keep |= ui.button("Keep").clicked();
                             as_drawn = ui

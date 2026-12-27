@@ -116,6 +116,12 @@ fill's corners that touch but aren't one point), **Edit fill** (a shape's fill o
 **Detach offset** (an offset as plain curves that no longer follow), and **Join walls**,
 **Unjoin walls** and **Explode walls**.
 
+A DXF, DWG, PDF or SVG imported as geometry is simplified as it arrives, as an undo step of its
+own after the import's (so **Undo** gives the file as drawn): each kind of fault is mended in
+turn on the canvas, its originals fading out, and the panel described below opens. A file with
+nothing wrong shows nothing. **Preferences → Editing → Simplify files as they are imported**
+turns this off.
+
 **Simplify** (command palette) cleans up the picked curves, or the whole drawing when nothing
 is picked, in one undo step: a curve with no length or drawn twice goes; lines along each
 other, lines that carry straight on end to end, and arcs of one circle become one; a run of

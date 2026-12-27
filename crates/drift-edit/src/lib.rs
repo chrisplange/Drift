@@ -37,6 +37,7 @@ pub mod build;
 pub mod checker;
 pub mod clipboard;
 pub mod combine;
+pub mod combs;
 pub mod curves;
 pub mod dimension_rows;
 pub mod distribute;

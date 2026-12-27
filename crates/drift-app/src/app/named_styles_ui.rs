@@ -27,11 +27,55 @@ impl DriftApp {
         }
     }
 
+    /// A note style for each of the usual text heights, named by its height: 2.5, 3.5, 5
+    /// and 7 mm, or 3/32", 1/8", 3/16" and 1/4" in a drawing in feet and inches. One undo
+    /// step; a height that has its style already is passed over.
+    pub(crate) fn add_text_size_styles(&mut self) {
+        const INCH: f64 = 25.4;
+        let sizes: [(&str, f64); 4] = if self.imperial() {
+            [
+                ("Text 3/32\"", INCH * 3.0 / 32.0),
+                ("Text 1/8\"", INCH / 8.0),
+                ("Text 3/16\"", INCH * 3.0 / 16.0),
+                ("Text 1/4\"", INCH / 4.0),
+            ]
+        } else {
+            [
+                ("Text 2.5 mm", 2.5),
+                ("Text 3.5 mm", 3.5),
+                ("Text 5 mm", 5.0),
+                ("Text 7 mm", 7.0),
+            ]
+        };
+        let doc = &mut self.drawing.editor.doc;
+        let have: Vec<String> = doc
+            .named_styles_shared()
+            .values()
+            .map(|s| s.name.clone())
+            .collect();
+        doc.begin();
+        for (name, height) in sizes {
+            if have.iter().any(|n| n == name) {
+                continue;
+            }
+            let style = NamedStyle {
+                name: name.to_owned(),
+                look: StyleOverride::default(),
+                note: Some(NoteStyle {
+                    height: Some(height),
+                    ..NoteStyle::default()
+                }),
+            };
+            let _ = doc.add_named_style(style);
+        }
+        self.drawing.editor.commit("Add text sizes");
+    }
+
     /// Drawing settings' list of named styles.
     pub(crate) fn named_styles_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Named styles");
-        theme::hint(
+        theme::section_tip(
             ui,
+            "Named styles",
             "Pick one for a dimension or a note in the Inspector. A change here changes \
              everything that follows it.",
         );
@@ -42,6 +86,7 @@ impl DriftApp {
             });
         }
         let mut new = None;
+        let (mut sizes, mut studio, mut classic) = (false, false, false);
         ui.horizontal_wrapped(|ui| {
             if ui.button("New dimension style").clicked() {
                 new = Some(false);
@@ -49,7 +94,55 @@ impl DriftApp {
             if ui.button("New note style").clicked() {
                 new = Some(true);
             }
+            // Sets to start from, in place of an empty list.
+            ui.menu_button("Presets", |ui| {
+                if ui
+                    .button("Studio styles")
+                    .on_hover_text(
+                        "One quiet look: fine tick, dot and arrow dimensions and a grey \
+                         reference one; Title, Heading, Subheading, Label, Body and Caption \
+                         for notes",
+                    )
+                    .clicked()
+                {
+                    studio = true;
+                    ui.close();
+                }
+                if ui
+                    .button("Classic styles")
+                    .on_hover_text(
+                        "As a drawing was inked and lettered by hand: values in a break in \
+                         the line, open arrows, dots and heavy ticks, a red-ink dimension; \
+                         centred underlined titles, a boxed label, a typewritten body, a \
+                         hexagon key and a red stamp",
+                    )
+                    .clicked()
+                {
+                    classic = true;
+                    ui.close();
+                }
+                if ui
+                    .button("Text sizes")
+                    .on_hover_text(
+                        "A note style for each of the usual text heights, in the drawing's \
+                         units",
+                    )
+                    .clicked()
+                {
+                    sizes = true;
+                    ui.close();
+                }
+            });
         });
+        if studio {
+            self.add_studio_styles();
+        }
+        if classic {
+            self.add_classic_styles();
+        }
+        if sizes {
+            self.add_text_size_styles();
+        }
         if let Some(notes) = new {
             let doc = &mut self.drawing.editor.doc;
             let name = if notes {

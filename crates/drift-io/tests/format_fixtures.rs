@@ -390,9 +390,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
-        // (54.22) The layers a block was made of.
+        // (54.23) The layers a block was made of.
         let made_of: Vec<_> = doc.blocks().flat_map(|(_, b)| b.layers.clone()).collect();
-        if (version, addition) >= (54, 22) {
+        if (version, addition) >= (54, 23) {
             assert_eq!(made_of, fixture_block_layers(), "{}", at("block layers"));
             let bench = doc.block_named("Bench").and_then(|id| doc.block(id));
             let bench = bench.expect("the bench");
@@ -437,6 +437,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             &[]
         };
         assert_eq!(point_angles(&doc), want, "{}", at("angles about a point"));
+        // (54.22) What the drawing is drawn by: architectural practice; before, ISO.
+        let want = if (version, addition) >= (54, 22) {
+            drift_core::Standard::Architectural
+        } else {
+            drift_core::Standard::Iso
+        };
+        if version >= 1 {
+            assert_eq!(doc.draft_style().standard, want, "{}", at("the standard"));
+        }
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -1388,7 +1397,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
-/// The layers the fixture's bench was made of (54.22).
+/// The layers the fixture's bench was made of (54.23).
 fn fixture_block_layers() -> Vec<drift_core::BlockLayer> {
     vec![
         drift_core::BlockLayer {
@@ -2103,7 +2112,7 @@ fn fixture_drawing() -> Document {
         }],
         // (54.20) With text of its own.
         texts: vec![fixture_block_text()],
-        // (54.22) From a drawing of two layers, the text's hidden.
+        // (54.23) From a drawing of two layers, the text's hidden.
         layers: fixture_block_layers(),
         item_layers: vec![0],
         text_layers: vec![1],
@@ -2552,6 +2561,11 @@ fn fixture_drawing() -> Document {
     })
     .unwrap();
     drift_geom::arrays::regenerate(&mut doc);
+    // (54.22) Drawn by architectural practice, not a mechanical standard: its sizes are its own.
+    doc.set_draft_style(drift_core::DraftStyle {
+        standard: drift_core::Standard::Architectural,
+        ..doc.draft_style()
+    });
     doc
 }
 

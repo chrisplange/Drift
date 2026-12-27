@@ -96,7 +96,7 @@ pub(crate) struct BlockRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     texts: Vec<crate::texts::TextRecord>,
     /// The layers of the drawing the block was made of (an addition at 54: fixture
-    /// v54.22), and which of them each of `items`, `fills` and `texts` was on (its place
+    /// v54.23), and which of them each of `items`, `fills` and `texts` was on (its place
     /// in `layers`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     layers: Vec<BlockLayerRecord>,

@@ -72,16 +72,12 @@ impl DriftApp {
 
     /// Drawing settings → Revisions: the list, a line each, one open at a time.
     pub(crate) fn revisions_list(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Revisions");
-        ui.label(
-            egui::RichText::new(
-                "One list for the drawing. Each can be on any of its sheets, and a change here \
-                 changes it on them all.",
-            )
-            .small()
-            .weak(),
+        theme::section_tip(
+            ui,
+            "Revisions",
+            "One list for the drawing. Each can be on any of its sheets, and a change here \
+             changes it on them all.",
         );
-        ui.add_space(2.0);
         let issues = self.drawing.editor.doc.issues().to_vec();
         for (k, (id, was)) in issues.iter().enumerate() {
             ui.push_id(("issue", id.0), |ui| {

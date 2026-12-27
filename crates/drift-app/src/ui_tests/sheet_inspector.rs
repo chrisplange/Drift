@@ -948,7 +948,7 @@ fn a_style_is_renamed_changed_and_deleted_in_drawing_settings() {
         .editor
         .doc
         .named_style_called("Sizes", false);
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Styles);
     h.run();
     h.run();
     h.get_by_label("Delete style").scroll_to_me();
@@ -1242,7 +1242,7 @@ fn decimals_are_offered_where_any_picked_one_has_them() {
         .doc
         .named_style_called("Sizes", false);
     h.state_mut().drawing.open_style = id;
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Styles);
     h.run();
     h.run();
     h.get_by_label("Delete style").scroll_to_me();

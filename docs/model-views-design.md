@@ -67,6 +67,143 @@ no view shows. The choice of Z or Y as up is gone: the file's type still sets ho
   triangles.
 - **Sections can't be clicked**: what they show is mostly the inside.
 
+## Placing a section's cut
+
+*Owner: "Section cut positioning needs to be graphical and interactive on the model / sheet view
+itself."* A cut is one number (how far through the model, 0 to 1, in `Options::cuts`); `cut.rs`
+turns it into the three things the dialog shows, and back.
+
+- **On the model** it is a pane through the solid, a little larger than the model's box. The 3D
+  picture's own depth is used (`Shot::veiled`): the pane is tinted where it is in front of the
+  solid, gone where it is behind, with the line it cuts traced where it goes in. Only the current
+  section has the tint, the rim and a full handle; the others are a faint line where they cut and
+  a small ring to point at, so three at once don't crowd the model.
+- **The handle** is a knob at one corner of the pane (each section a corner of its own, on the
+  side the model is first looked at from), 14 points across with an arrowhead each way it moves,
+  had from 16 points off (26 for a finger). **The rim** of the current pane has hold of the cut
+  too, within 5 points (12 for a finger), wherever it shows clear of the model: a far longer
+  thing to grab. The pane's inside, and anything over the model, is left alone: there a drag
+  turns the model and a click picks a face, and those had to stay. A drag follows the pointer
+  along the way the cut moves on the screen. Seen flat on (under 16 points of travel) the handle
+  goes hollow and says to turn the model.
+- **On the sheet** it is a cutting-plane line, long dashes and short, with arrows the way the
+  section looks, across every plain view that sees the plane edge-on (the height of the section
+  from above shows on the front and side views). The whole line is dragged, within 6 points (14
+  for a finger): each line is a thing of its own on top of the sheet, which itself is only
+  clicked, so a finger dragged over the sheet anywhere else scrolls the dialog. A
+  cut no plain view shows is drawn across the other sections instead. The line is an overlay of
+  the dialog; where the sheet has the section's own mark (below) it is drawn only while held or
+  pointed at, so the two don't read as one line doubled.
+- **Which one**: each cut has its own line and handle, so the one pointed at is the one had.
+  Where two lines cross, the current one. Current is the last pointed at, dragged, ticked, or
+  whose number got the keyboard; it is drawn strongest in both pictures.
+- **Live**: the views are drawn again at each move, so the section follows the drag, while that
+  keeps up: if drawing the views and their page last took over 0.12 s (`LIVE_SECONDS`; under
+  eight frames a second), only the line, pane and length follow, and the views are drawn when it
+  is let go of. Decided from the time the last drawing really took, not from the model's size:
+  hidden lines and the number of views count as much as triangles. Measured (release build,
+  4-core cloud machine, five views with one section, `heavy_model_redraw_times`): 14 ms at 3,072
+  triangles, 0.22 s at 40,960, 1.9 s at 245,760, 4.1 s at 491,520. So on that machine a model is
+  followed live up to some 20,000 triangles. (The first guess, a fixed 60,000 triangles, would
+  have dragged at three frames a second.) Not done: drawing only the section that moved, which
+  would be some five times quicker.
+- **Round lengths**: a drag stops at steps of 1, 2 or 5 of a power of ten of the drawing's unit
+  (halvings and doublings of an inch for fractions), no finer than a point on the screen. The
+  ends of the model are always reached.
+- **Caught by the model** (`snap.rs`; owner: "Snapping a section cut to a vertex or face is a
+  required ability"). Found once for a model: its flat faces, its corners, and the middles of its
+  circles. A *corner* is where sharp edges meet other than two by two, where one turns by 31° or
+  more (the same angle that makes an edge, and a circle's facets), or where an arc ends: the 96
+  points round a turned shaft's rim are none of them corners. A *centre* is that of a circle half
+  or more of which is there. For a cut, each is a level along its way: a face only if it is square
+  to that. Several at one level are one, said as the surest (face, then centre, then corner).
+  A drag within 4 points of a level is put on it, before the round step; Alt leaves it where it is
+  dragged. The bracket from above has five: its foot, the counterbores' floors, the top of its
+  base, the two corners where the rib meets the upright, and the middle of the bore.
+- **Exactly.** A level is where the slicer itself has the feature: the vertex, placed as `views`
+  places it, measured along the camera's `toward`. Through the 0 to 1 the options keep and back
+  it is within a few parts in 10¹⁶ of the model's depth, and the slicer takes a billionth of the
+  model's size for "on". A test holds that for four models, six turns (two askew), three units,
+  and a model a kilometre from its file's origin. A *centre* is only as sure as the file: the two
+  rims of one hole in a 32-bit STL come out a millionth of a millimetre apart, so centres within a
+  millionth of the model's size are one level, at their mean.
+- **A cut exactly on a face** takes the face for behind it, as the slicer always has a vertex on
+  the cut: what stands on the face towards the looker is cut, and the rest of the face is seen; a
+  face that looks away is the underside of what is cut. One thing was wrong there and is put
+  right: the sides of such an underside, lying in the cut itself, were drawn through the hatch.
+  (`project.rs`: an edge in the cut is hidden where it is clear inside the cut's outline.)
+- **Aiming, on the model.** With the handle held, the pointer right at a corner that shows
+  (within 9 points), a centre, or a flat face the cut can lie in, puts the cut there. Only once
+  the pointer is 24 points off the line the handle moves along: on that line a drag is a drag.
+- **What caught it shows**: a face is lit on the model; corners and centres get the canvas's own
+  snap marks, on the model and in the views the line is across; and it is named after the length:
+  "14 mm above the bottom, on a face", "at a corner", "through a center".
+- **From the keyboard**: Page Up and Page Down in a section's number go to the next level that
+  way (the number's tooltip says so). A number typed that is a level's, to a billionth of the
+  depth, is put on it exactly.
+- **Feedback**: resize cursors along the way it moves, over it and while held; the length at the
+  pointer ("26 mm above the bottom"); the line under the pictures ("Drag to move the section from
+  above", then "Section from above: 26 mm above the bottom"); the number beside the tick follows.
+- **Exact, keyboard, screen reader**: the number beside each ticked section, typed in any unit or
+  as an expression; ↑ and ↓ in it step by a round amount. It is the same value, so it and the
+  pictures never disagree.
+- **Undo** takes back a moved cut as it does a turn: one step for a whole drag or a typed number.
+
+## Section marks on the sheet
+
+Each section that is drawn gets one of Drift's section marks (`Annotation::Section`), in the same
+undo step as the views (`add_section_marks` in `model_ui.rs`). No file-format change.
+
+- **Linked** to the section's own view, as Make view links a mark: its flags read that view's
+  number and its sheet's, and follow if either changes.
+- **Where**: across one plain view that sees the cut edge-on. The top view for a section from the
+  front or the right, the front view for one from above; failing that the next likeliest (bottom,
+  right, left; front, bottom, back; right, left, back). No such view drawn, no mark.
+- **At the cut**, by the same `Cut::line` the dialog's own line is, and looking the way the
+  section looks: a section from the right, marked on the top view, has its flags pointing left.
+- **Whole flags.** A flag is a fixed size on paper (`flag_reach` works it out from what
+  `flags.rs` draws, for each of the three mark styles: the ring and wedge, and for the style that
+  writes the sheet's number beside the flag, that too), so it can be larger than the room a view
+  has round what it draws (16% of the model's longest side). The view that carries a mark is
+  widened to hold it, on the sides the flags are: its lines stay where they were on the paper,
+  since a view is placed by its middle. No further than its neighbours allow (their lines must
+  not show in it), nor so far down that its title, which hangs under it, runs into the view
+  below. The sheet's scale allows for the flags at its edges too.
+- **Too small for that**: where the likeliest view hasn't the room, the next that sees the cut
+  edge-on is tried; then the line is drawn shorter, the flags nearer each other, over the view's
+  lines but whole; then the title is let go under. If no view can hold the mark whole even so,
+  the section gets none, and the import's notes say which: a flag cut by its view's edge is
+  worse than a mark to add by hand. Seen only with all ten views on one sheet in the style that
+  writes the sheet number beside each flag. A test holds every drawn mark to be inside its
+  view's crop, in the three styles, for a 30 mm part, the bracket and a 4.8 m one, with seven
+  views and with ten, and each curve to be in one view only.
+- **No sheet**: the marks are in the model all the same, linked, and read "–" until their views are
+  put on a sheet (as any mark does whose view is on none).
+- **Another scale**: in a drawing whose notes are set for another scale than the sheet's views
+  come at, those views leave notes out (#426), and so the marks: they show on the canvas only. The
+  preview, being the sheet, shows just what will be.
+
+Not done: an off switch (none seemed needed), jogged lines, letters for names (the views keep
+"Section, from the front"; the flags read the view's number).
+
+Turned down:
+
+- **Dragging the pane itself.** It is the larger target, but it lies over the model.
+- **A modifier to drag the cut** (Alt-drag anywhere). Not discoverable, and no use on a touchscreen.
+- **Cutting the 3D picture open** at the pane. It would show the section best, but hides the faces
+  one clicks to choose the front.
+
+## The panel
+
+*Owner: "The panel is visually cluttered and needs an apple-HIG review."* What was one column of
+nine rows is four groups under Drift's section headers, each under the picture it is about:
+**Model** (size, file's unit, make front) and **Sheet** (new sheet, third or first angle as a
+segmented control) under the model; **Views** (with hidden lines) and **Sections** (tick, number,
+what it is from, in columns) under the sheet. Under 620 points wide they are one column. What needs
+looking at first (an unlikely size and what would put it right, gaps in a cut, a layer that is off)
+is one line above the groups, and isn't there otherwise. The pictures have the room that saves: up
+to 420 points high.
+
 Turned down:
 
 - **The sheet alone, clicked.** Built first. It works, but only the isometric view shows what shape
@@ -107,7 +244,7 @@ a part filed askew.
   corners are, so it can be narrower than the real one by up to r·(1 − cos(π/n)): 0.06 mm for
   r = 50 at 64 steps. The circle seen end-on is right.
 - **Lines where parts pass through each other** without being joined in the modeller.
-- **Section marks, center lines and center marks**, or sections that jog.
+- **Center lines and center marks**, or sections that jog.
 - **Keep the drawing true.** The curves are free: a driving dimension put on one would change it.
   Dimensions on the sheet only measure.
 - **Work in the background.** Views are drawn on the UI thread, so a mesh of several hundred

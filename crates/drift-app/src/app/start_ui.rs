@@ -681,48 +681,101 @@ impl DriftApp {
         self.show_settings = open && !close;
     }
 
-    /// File → Drawing settings: what is saved with this drawing (its units, how its areas
-    /// and fills behave, its drafting style), apart from Preferences, which are the app's.
+    /// File → Drawing settings: what is saved with this drawing (who it is for, its units,
+    /// its drafting style, how its areas and fills behave, and the lists its sheets share),
+    /// apart from Preferences, which are the app's. Pages down the left, as Preferences has.
     pub(crate) fn drawing_settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_drawing_settings {
             return;
         }
         let mut open = true;
         let mut close = false;
+        // The page shown, kept while the app runs.
+        let key = egui::Id::new(DrawingPage::KEY);
+        let mut page = ctx
+            .data(|d| d.get_temp::<DrawingPage>(key))
+            .unwrap_or_default();
         theme::dialog(ctx, "Drawing settings")
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.set_width(360.0);
+                ui.set_width(560.0);
                 close = theme::dialog_title(ui, "Drawing settings", true);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Saved with {}. A picked dimension or note can set its own style in \
-                         the Inspector.",
-                        self.drawing.file.name
-                    ))
-                    .small()
-                    .weak(),
-                );
-                let room = (ctx.content_rect().height() - 160.0).max(200.0);
-                egui::ScrollArea::vertical()
-                    .max_height(room)
-                    .min_scrolled_height(room.min(560.0))
-                    .show(ui, |ui| {
-                        ui.push_id("drawing_settings", |ui| {
-                            ui.set_max_width(ui.available_width() - 10.0);
-                            self.project_section(ui);
-                            self.sheet_masters_section(ui);
-                            self.revisions_list(ui);
-                            self.keynotes_section(ui);
-                            self.units_section(ui);
-                            self.rules_section(ui);
-                            self.drafting_section(ui);
-                            self.named_styles_section(ui);
-                            self.view_templates_section(ui);
-                        });
-                    });
+                let room = (ctx.content_rect().height() - 140.0).clamp(200.0, 520.0);
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(140.0, room),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_size(egui::vec2(140.0, room));
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for (k, group) in DrawingPage::GROUPS.iter().enumerate() {
+                                if k > 0 {
+                                    ui.add_space(10.0);
+                                }
+                                for &p in *group {
+                                    if theme::list_row(ui, page == p, p.label()).clicked() {
+                                        page = p;
+                                    }
+                                }
+                            }
+                            // What these are saved with, at the foot.
+                            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&self.drawing.file.name).small().weak(),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(
+                                    "These are saved with the drawing. How Drift works on \
+                                     this computer is in Edit → Preferences",
+                                );
+                            });
+                        },
+                    );
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    let width = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, room),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt(("drawing_settings", page))
+                                .max_height(room)
+                                .min_scrolled_height(room)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.push_id("drawing_settings", |ui| {
+                                        ui.set_max_width(ui.available_width() - 10.0);
+                                        self.drawing_settings_page(ui, page);
+                                    });
+                                });
+                        },
+                    );
+                });
             });
+        ctx.data_mut(|d| d.insert_temp(key, page));
         self.show_drawing_settings = open && !close;
+    }
+
+    fn drawing_settings_page(&mut self, ui: &mut egui::Ui, page: DrawingPage) {
+        match page {
+            DrawingPage::Project => self.project_section(ui),
+            DrawingPage::Sheets => {
+                self.sheet_masters_section(ui);
+                self.revisions_list(ui);
+                self.keynotes_section(ui);
+            }
+            DrawingPage::Units => self.units_section(ui),
+            DrawingPage::Drafting => self.drafting_section(ui),
+            DrawingPage::Areas => self.rules_section(ui),
+            DrawingPage::Styles => {
+                self.named_styles_section(ui);
+                self.view_templates_section(ui);
+            }
+        }
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, page: PrefsPage) {
@@ -1130,7 +1183,9 @@ impl DriftApp {
                  outline on top, as a drawing program stacks shapes. Off: every fill is drawn \
                  under every curve",
         );
-        ui.label("When an edit divides a filled area");
+        ui.add_space(4.0);
+        ui.label("When an edit divides a filled area")
+            .on_hover_text(DIVIDED_TIP);
         let options = [
             (false, "Keep whole and flag"),
             (true, "Follow where it was first clicked"),
@@ -1138,39 +1193,75 @@ impl DriftApp {
         if let Some(follow) = theme::segmented(ui, rules.follow_divided_fills, &options) {
             rules.follow_divided_fills = follow;
         }
-        ui.label(
-            egui::RichText::new(if rules.follow_divided_fills {
-                "When its outline is cut, the fill or hatch takes the area its seed is in \
-                 (where it was first clicked); the rest is left empty, and a notice says so. A \
-                 curve drawn across it leaves it whole."
-            } else {
-                "The fill or hatch keeps covering the whole area and is marked \"Covers 2 \
-                 areas\". Pick it to fit it to one area, split it into one per area, or keep it \
-                 whole."
-            })
-            .small()
-            .weak(),
-        );
         self.drawing.editor.change_rules(|r| *r = rules);
-        theme::section(ui, "Check sketch");
-        self.gap_tolerance_row(ui);
+        // What counts as closed (Check sketch finds the gaps wider than this).
         ui.add_space(4.0);
+        self.gap_tolerance_row(ui);
+        ui.add_space(8.0);
         let rules = self.drawing.editor.doc.rules();
-        let same = rules == self.new_rules;
-        if ui
-            .add_enabled(
-                !same,
-                egui::Button::new("Use these area and fill rules for new drawings"),
-            )
-            .on_hover_text(if same {
-                "New drawings start with these rules and this gap tolerance"
-            } else {
+        if rules == self.new_rules {
+            // (Nothing to press: said, not a greyed button with no reason on it.)
+            theme::hint(ui, "New drawings on this computer start with these rules.");
+        } else if ui
+            .button("Use these rules for new drawings")
+            .on_hover_text(
                 "Start new drawings (and older files) with these rules and this gap tolerance, \
-                 on this computer"
-            })
+                 on this computer",
+            )
             .clicked()
         {
             self.new_rules = rules;
+        }
+    }
+}
+
+/// What each way of dividing a filled area does: the choice's tooltip.
+const DIVIDED_TIP: &str = "Keep whole and flag: the fill or hatch keeps covering the whole area \
+     and is marked \"Covers 2 areas\"; pick it to fit it to one area, split it, or keep it \
+     whole.\nFollow where it was first clicked: it takes the area its seed is in; the rest is \
+     left empty, and a notice says so. A curve drawn across it leaves it whole.";
+
+/// The pages of Drawing settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum DrawingPage {
+    /// Who the drawing is for, and what its title blocks say.
+    #[default]
+    Project,
+    /// What its sheets share: title block masters, revisions and keynotes.
+    Sheets,
+    Units,
+    /// How its dimensions and notes are drawn.
+    Drafting,
+    /// Closed areas and fills.
+    Areas,
+    /// Named styles and view templates.
+    Styles,
+}
+
+impl DrawingPage {
+    /// Where the page shown is kept while the app runs.
+    pub(crate) const KEY: &'static str = "drawing_settings_page";
+
+    /// The pages in the sidebar, in groups: the project and its sheets, how the drawing is
+    /// drawn, and the styles its things follow.
+    const GROUPS: &[&[DrawingPage]] = &[
+        &[DrawingPage::Project, DrawingPage::Sheets],
+        &[
+            DrawingPage::Units,
+            DrawingPage::Drafting,
+            DrawingPage::Areas,
+        ],
+        &[DrawingPage::Styles],
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            DrawingPage::Project => "Project",
+            DrawingPage::Sheets => "Sheets",
+            DrawingPage::Units => "Units",
+            DrawingPage::Drafting => "Drafting",
+            DrawingPage::Areas => "Areas and fills",
+            DrawingPage::Styles => "Styles",
         }
     }
 }

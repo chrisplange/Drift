@@ -107,7 +107,7 @@ fn flag_centre(h: &Harness<'_, DriftApp>, label: &str) -> Pos2 {
 fn mark_style_is_chosen_in_drawing_settings_and_undoes() {
     let Some(mut h) = harness() else { return };
     room_with_marks(&mut h, MarkStyle::Solid);
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Drafting);
     h.run();
     h.run();
     // The combo shows the drawing's style; choosing another sets it, as one undo step.

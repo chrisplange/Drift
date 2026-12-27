@@ -168,7 +168,9 @@ impl DriftApp {
         let count = |f: fn(Shown) -> bool| refs.iter().filter(|r| f(doc.shown(**r))).count();
         let (canvas, sheets) = (count(|s| s.canvas), count(|s| s.sheets));
         let now = ui.input(|i| i.time);
-        theme::section(ui, "Show");
+        if !theme::fold_header(ui, "inspector_show", "Show", true) {
+            return;
+        }
         if refs.len() > 1 {
             ui.label(
                 egui::RichText::new(format!("For the {} picked", refs.len()))

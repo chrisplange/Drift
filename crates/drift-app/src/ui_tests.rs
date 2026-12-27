@@ -224,6 +224,16 @@ fn harness_tabs_only(w: f32, h: f32) -> Option<Harness<'static, DriftApp>> {
     Some(harness)
 }
 
+/// Open Drawing settings on one of its pages.
+fn open_drawing_settings_on(
+    h: &mut Harness<'_, DriftApp>,
+    page: crate::app::start_ui::DrawingPage,
+) {
+    let key = egui::Id::new(crate::app::start_ui::DrawingPage::KEY);
+    h.ctx.data_mut(|d| d.insert_temp(key, page));
+    h.state_mut().show_drawing_settings = true;
+}
+
 /// A harness whose frames are 20 ms apart: several to what eases into place.
 fn easing_harness() -> Option<Harness<'static, DriftApp>> {
     if !crate::test_gpu::available() {
@@ -11710,7 +11720,7 @@ fn drawing_rules_are_the_drawings_and_older_files_get_this_computers() {
     );
 
     // Drawing settings changes them as an undo step, and saves them with the drawing.
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Areas);
     h.run();
     h.run();
     // (Below the project and its revisions.)
@@ -11731,12 +11741,11 @@ fn drawing_rules_are_the_drawings_and_older_files_get_this_computers() {
     );
     let (loaded, _) = drift_io::load(&text).unwrap();
     assert!(loaded.rules().regions_by_layer);
-    h.get_by_label("Use these area and fill rules for new drawings")
+    h.get_by_label("Use these rules for new drawings")
         .scroll_to_me();
     h.run();
     h.run();
-    h.get_by_label("Use these area and fill rules for new drawings")
-        .click();
+    h.get_by_label("Use these rules for new drawings").click();
     h.run();
     assert_eq!(h.state().new_rules, h.state().drawing.editor.doc.rules());
     assert!(h.state().view_prefs().contains("rlayer=1"));

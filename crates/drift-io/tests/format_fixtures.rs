@@ -423,6 +423,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             &[]
         };
         assert_eq!(point_angles(&doc), want, "{}", at("angles about a point"));
+        // (54.22) What the drawing is drawn by: architectural practice; before, ISO.
+        let want = if (version, addition) >= (54, 22) {
+            drift_core::Standard::Architectural
+        } else {
+            drift_core::Standard::Iso
+        };
+        if version >= 1 {
+            assert_eq!(doc.draft_style().standard, want, "{}", at("the standard"));
+        }
         // (54.10) Keynotes, and a note that writes the first.
         let keynotes: Vec<_> = doc.keynotes().map(|(_, k)| k.clone()).collect();
         let on_sheets = doc.sheets().flat_map(|(_, s)| s.annotations.values());
@@ -2520,6 +2529,11 @@ fn fixture_drawing() -> Document {
     })
     .unwrap();
     drift_geom::arrays::regenerate(&mut doc);
+    // (54.22) Drawn by architectural practice, not a mechanical standard: its sizes are its own.
+    doc.set_draft_style(drift_core::DraftStyle {
+        standard: drift_core::Standard::Architectural,
+        ..doc.draft_style()
+    });
     doc
 }
 

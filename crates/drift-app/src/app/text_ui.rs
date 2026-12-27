@@ -605,154 +605,158 @@ impl DriftApp {
         // (Its layer is the row under the title.)
         let font = t.font.label();
         sk.head(self, ui, Some(ToolKind::Text), "Text", &font);
-        ui.add_space(4.0);
-        let mut words = t.text.clone();
-        let rows = words.lines().count().clamp(1, 8);
-        let edit = crate::theme::field(
-            ui,
-            egui::TextEdit::multiline(&mut words)
-                .hint_text("Type the text")
-                .char_limit(drift_edit::texts::MAX_TEXT_CHARS)
-                .desired_rows(rows)
-                .desired_width(f32::INFINITY),
-        );
-        if edit.changed() {
-            // Typing is one undo step per visit to the field.
-            let continuing = self.drawing.text_typing == Some(id);
-            self.drawing.editor.type_text(id, &words, continuing);
-            self.drawing.text_typing = Some(id);
-        }
-        if edit.lost_focus() {
-            self.drawing.text_typing = None;
-        }
         let unit = units.length.mm_per_unit();
         let mut edited = t.clone();
-        theme::row(ui, "Height", |ui| {
-            let mut shown = t.height / unit;
-            if crate::theme::drag(
+        if theme::fold_header(ui, "inspector_text", "Text", true) {
+            ui.add_space(4.0);
+            let mut words = t.text.clone();
+            let rows = words.lines().count().clamp(1, 8);
+            let edit = crate::theme::field(
                 ui,
-                egui::DragValue::new(&mut shown)
-                    .speed(0.1)
-                    .range(0.001..=1e6)
-                    .max_decimals(4)
-                    .suffix(format!(" {}", units.length.symbol())),
-            )
-            .on_hover_text("Height of capital letters")
-            .changed()
-            {
-                edited.height = shown * unit;
+                egui::TextEdit::multiline(&mut words)
+                    .hint_text("Type the text")
+                    .char_limit(drift_edit::texts::MAX_TEXT_CHARS)
+                    .desired_rows(rows)
+                    .desired_width(f32::INFINITY),
+            );
+            if edit.changed() {
+                // Typing is one undo step per visit to the field.
+                let continuing = self.drawing.text_typing == Some(id);
+                self.drawing.editor.type_text(id, &words, continuing);
+                self.drawing.text_typing = Some(id);
             }
-        });
-        theme::row(ui, "Angle", |ui| {
-            let mut a = t.angle;
-            if crate::theme::drag(ui, egui::DragValue::new(&mut a).suffix("°").speed(0.5)).changed()
-            {
-                edited.angle = a.rem_euclid(360.0);
+            if edit.lost_focus() {
+                self.drawing.text_typing = None;
             }
-        });
-        // On its own row, so a narrow dock isn't pushed wider.
-        if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-            edited.angle = 90.0 * k as f64;
-        }
-        theme::row(ui, "Align", |ui| {
-            let options: Vec<(TextAlign, &str)> = TextAlign::ALL
-                .iter()
-                .map(|a| (*a, theme::us(a.label())))
-                .collect();
-            if let Some(align) = theme::segmented(ui, t.align, &options) {
-                let moved = realigned(&t, align);
-                edited.at = moved.at;
-                edited.align = align;
-            }
-        });
-        theme::row(ui, "Spacing", |ui| {
-            let mut spacing = t.spacing;
-            if crate::theme::drag(
-                ui,
-                egui::DragValue::new(&mut spacing)
-                    .speed(0.02)
-                    .range(0.5..=10.0)
-                    .max_decimals(2)
-                    .prefix("× "),
-            )
-            .on_hover_text("From one line to the next, in letter heights")
-            .changed()
-            {
-                edited.spacing = spacing;
-            }
-        });
-        theme::row(ui, "Wrap", |ui| {
-            let mut wraps = t.wrap.is_some();
-            if crate::theme::checkbox(ui, &mut wraps, "")
-                .on_hover_text("Break lines at spaces to keep within a width")
-                .changed()
-            {
-                // Start at the width it has now, so nothing moves until it is narrowed.
-                let widest = drift_draft::outline::styled_paragraph_lines(
-                    &t.text, &t.font, t.bold, t.height, None,
-                )
-                .iter()
-                .map(|l| line_width(&t, l))
-                .fold(t.height, f64::max);
-                edited.wrap = wraps.then_some(widest);
-            }
-            if let Some(width) = t.wrap {
-                let mut shown = width / unit;
+            theme::row(ui, "Height", |ui| {
+                let mut shown = t.height / unit;
                 if crate::theme::drag(
                     ui,
                     egui::DragValue::new(&mut shown)
-                        .speed(0.5)
+                        .speed(0.1)
                         .range(0.001..=1e6)
-                        .max_decimals(3)
+                        .max_decimals(4)
                         .suffix(format!(" {}", units.length.symbol())),
                 )
+                .on_hover_text("Height of capital letters")
                 .changed()
                 {
-                    edited.wrap = Some(shown * unit);
+                    edited.height = shown * unit;
                 }
-            }
-        });
-        let mut picked = None;
-        theme::row(ui, "Font", |ui| {
-            picked = self.font_menu(
-                ui,
-                ("text_font", id.0),
-                &t.font.label(),
-                FontsFor::Text(Some(&t.font)),
-            );
-        });
-        theme::row(ui, "Type", |ui| {
-            ui.toggle_value(&mut edited.bold, egui::RichText::new("B").strong())
-                .on_hover_text(format!("Bold ({})", app::panels::shortcut("B", false)));
-            ui.toggle_value(&mut edited.italic, egui::RichText::new("I").italics())
-                .on_hover_text(format!("Italic ({})", app::panels::shortcut("I", false)));
-        });
-        match picked {
-            Some(FontPick::BuiltIn(font)) => edited.font = font,
-            Some(FontPick::Family(family)) => {
-                // Kept in the drawing where its licence and size allow, so it travels.
-                if let Err(why) = self.drawing.editor.embed_font(&family)
-                    && drift_platform::fonts::load(&family).is_some()
+            });
+            let turned = theme::angle_row(ui, |ui, _| {
+                let mut a = t.angle;
+                if crate::theme::drag(ui, egui::DragValue::new(&mut a).suffix("°").speed(0.5))
+                    .changed()
                 {
-                    let now = ui.input(|i| i.time);
-                    self.set_status(why, false, now);
+                    edited.angle = a.rem_euclid(360.0);
                 }
-                edited.font = TextFont::System(family);
+            });
+            if let Some(by) = turned {
+                edited.angle = (t.angle + by).rem_euclid(360.0);
             }
-            Some(FontPick::AddFile) => self.pick_file(crate::app::document::Picking::Font),
-            Some(FontPick::Standard) | None => {}
         }
-        if let TextFont::System(family) = &t.font
-            && drift_draft::outline::font_known(family) == Some(false)
-        {
-            ui.label(
-                egui::RichText::new(format!(
-                    "{family} isn't in this drawing or on this computer: shown in Sans. The \
+        if theme::fold_header(ui, "inspector_text_style", "Style", true) {
+            theme::row(ui, "Align", |ui| {
+                let options: Vec<(TextAlign, &str)> = TextAlign::ALL
+                    .iter()
+                    .map(|a| (*a, theme::us(a.label())))
+                    .collect();
+                if let Some(align) = theme::segmented(ui, t.align, &options) {
+                    let moved = realigned(&t, align);
+                    edited.at = moved.at;
+                    edited.align = align;
+                }
+            });
+            theme::row(ui, "Spacing", |ui| {
+                let mut spacing = t.spacing;
+                if crate::theme::drag(
+                    ui,
+                    egui::DragValue::new(&mut spacing)
+                        .speed(0.02)
+                        .range(0.5..=10.0)
+                        .max_decimals(2)
+                        .prefix("× "),
+                )
+                .on_hover_text("From one line to the next, in letter heights")
+                .changed()
+                {
+                    edited.spacing = spacing;
+                }
+            });
+            theme::row(ui, "Wrap", |ui| {
+                let mut wraps = t.wrap.is_some();
+                if crate::theme::checkbox(ui, &mut wraps, "")
+                    .on_hover_text("Break lines at spaces to keep within a width")
+                    .changed()
+                {
+                    // Start at the width it has now, so nothing moves until it is narrowed.
+                    let widest = drift_draft::outline::styled_paragraph_lines(
+                        &t.text, &t.font, t.bold, t.height, None,
+                    )
+                    .iter()
+                    .map(|l| line_width(&t, l))
+                    .fold(t.height, f64::max);
+                    edited.wrap = wraps.then_some(widest);
+                }
+                if let Some(width) = t.wrap {
+                    let mut shown = width / unit;
+                    if crate::theme::drag(
+                        ui,
+                        egui::DragValue::new(&mut shown)
+                            .speed(0.5)
+                            .range(0.001..=1e6)
+                            .max_decimals(3)
+                            .suffix(format!(" {}", units.length.symbol())),
+                    )
+                    .changed()
+                    {
+                        edited.wrap = Some(shown * unit);
+                    }
+                }
+            });
+            let mut picked = None;
+            theme::row(ui, "Font", |ui| {
+                picked = self.font_menu(
+                    ui,
+                    ("text_font", id.0),
+                    &t.font.label(),
+                    FontsFor::Text(Some(&t.font)),
+                );
+            });
+            theme::row(ui, "Type", |ui| {
+                ui.toggle_value(&mut edited.bold, egui::RichText::new("B").strong())
+                    .on_hover_text(format!("Bold ({})", app::panels::shortcut("B", false)));
+                ui.toggle_value(&mut edited.italic, egui::RichText::new("I").italics())
+                    .on_hover_text(format!("Italic ({})", app::panels::shortcut("I", false)));
+            });
+            match picked {
+                Some(FontPick::BuiltIn(font)) => edited.font = font,
+                Some(FontPick::Family(family)) => {
+                    // Kept in the drawing where its licence and size allow, so it travels.
+                    if let Err(why) = self.drawing.editor.embed_font(&family)
+                        && drift_platform::fonts::load(&family).is_some()
+                    {
+                        let now = ui.input(|i| i.time);
+                        self.set_status(why, false, now);
+                    }
+                    edited.font = TextFont::System(family);
+                }
+                Some(FontPick::AddFile) => self.pick_file(crate::app::document::Picking::Font),
+                Some(FontPick::Standard) | None => {}
+            }
+            if let TextFont::System(family) = &t.font
+                && drift_draft::outline::font_known(family) == Some(false)
+            {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{family} isn't in this drawing or on this computer: shown in Sans. The \
                      text keeps the font's name, and uses it where it is found."
-                ))
-                .small()
-                .color(crate::theme::amber(ui.visuals().dark_mode)),
-            );
+                    ))
+                    .small()
+                    .color(crate::theme::amber(ui.visuals().dark_mode)),
+                );
+            }
         }
         if edited != t
             && self
@@ -830,7 +834,7 @@ impl DriftApp {
             }
         });
         let angle = shared(texts.iter().map(|t| t.angle));
-        theme::row(ui, "Angle", |ui| {
+        let turned = theme::angle_row(ui, |ui, _| {
             let mut a = angle.unwrap_or(texts[0].angle);
             let value = egui::DragValue::new(&mut a).speed(0.5);
             let value = match angle {
@@ -842,9 +846,12 @@ impl DriftApp {
                 change = Some(("angle", Box::new(move |t| t.angle = a)));
             }
         });
-        if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-            let a = 90.0 * k as f64;
-            change = Some(("angle", Box::new(move |t| t.angle = a)));
+        // (Each from where it is: texts at different angles stay so.)
+        if let Some(by) = turned {
+            change = Some((
+                "angle",
+                Box::new(move |t| t.angle = (t.angle + by).rem_euclid(360.0)),
+            ));
         }
         let align = shared(texts.iter().map(|t| t.align));
         theme::row(ui, "Align", |ui| {

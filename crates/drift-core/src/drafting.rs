@@ -1205,6 +1205,9 @@ pub enum Standard {
     #[default]
     Iso,
     Asme,
+    /// Architectural practice rather than a mechanical standard: ticks for arrowheads and
+    /// smaller text ([`DraftStyle::architectural`]).
+    Architectural,
 }
 
 impl Standard {
@@ -1212,6 +1215,7 @@ impl Standard {
         match self {
             Standard::Iso => "ISO 129",
             Standard::Asme => "ASME Y14.5",
+            Standard::Architectural => "Architectural",
         }
     }
 }
@@ -1556,10 +1560,48 @@ impl DraftStyle {
         self.text_height * self.scale
     }
 
+    /// How architectural drawings are commonly dimensioned: ticks, text over the line, and
+    /// the smallest text that prints clearly. In round millimetres, or (`imperial`) in the
+    /// fractions of an inch an imperial office draws by: text 2.5 mm or 3/32", ticks 2.5 mm
+    /// or 1/8", a gap of 1.5 mm or 1/16" at the geometry, and extension lines 2.5 mm or
+    /// 3/32" past the dimension line.
+    pub fn architectural(imperial: bool) -> Self {
+        const INCH: f64 = 25.4;
+        let (text, tick, gap, past) = if imperial {
+            (
+                INCH * 3.0 / 32.0,
+                INCH / 8.0,
+                INCH / 16.0,
+                INCH * 3.0 / 32.0,
+            )
+        } else {
+            (2.5, 2.5, 1.5, 2.5)
+        };
+        Self {
+            standard: Standard::Architectural,
+            text_height: text,
+            arrow: ArrowStyle::Tick,
+            arrow_size: tick,
+            extension_gap: gap,
+            extension_overshoot: past,
+            text_at: DimTextAt::Above,
+            ..Self::iso()
+        }
+    }
+
+    /// A standard's preset. The architectural one comes in millimetres here: see
+    /// [`Self::preset_in`] for a drawing in feet and inches.
     pub fn preset(standard: Standard) -> Self {
+        Self::preset_in(standard, false)
+    }
+
+    /// A standard's preset, for a drawing in millimetres or (`imperial`) in feet and inches:
+    /// only the architectural one differs by it.
+    pub fn preset_in(standard: Standard, imperial: bool) -> Self {
         match standard {
             Standard::Iso => Self::iso(),
             Standard::Asme => Self::asme(),
+            Standard::Architectural => Self::architectural(imperial),
         }
     }
 }
@@ -1934,6 +1976,24 @@ mod tests {
         (0..4)
             .map(|i| doc.add_line(p[i], p[(i + 1) % 4]).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn the_architectural_preset_is_ticks_and_small_text_in_either_units() {
+        let (mm, inch) = (
+            DraftStyle::architectural(false),
+            DraftStyle::architectural(true),
+        );
+        for s in [mm, inch] {
+            assert_eq!(s.standard, Standard::Architectural);
+            assert_eq!((s.arrow, s.text_at), (ArrowStyle::Tick, DimTextAt::Above));
+        }
+        assert_eq!((mm.text_height, mm.arrow_size), (2.5, 2.5));
+        // 3/32" text and 1/8" ticks.
+        assert_eq!(inch.text_height, 25.4 * 3.0 / 32.0);
+        assert_eq!(inch.arrow_size, 25.4 / 8.0);
+        assert_eq!(DraftStyle::preset_in(Standard::Architectural, true), inch);
+        assert_eq!(DraftStyle::preset(Standard::Iso), DraftStyle::iso());
     }
 
     #[test]

@@ -620,8 +620,8 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
     );
 }
 
-/// A [`section`] header that says more when pointed at: `tip` is its tooltip, and a small
-/// mark at the header's right says there is one. For what a section is, said once, rather
+/// A [`section`] header that says more when pointed at: `tip` is its tooltip, and an info
+/// icon at the header's right says there is one. For what a section is, said once, rather
 /// than a paragraph under every heading.
 pub fn section_tip(ui: &mut egui::Ui, title: &str, tip: &str) {
     let color = ui.visuals().weak_text_color();
@@ -635,15 +635,14 @@ pub fn section_tip(ui: &mut egui::Ui, title: &str, tip: &str) {
     let mark = if response.hovered() {
         ui.visuals().text_color()
     } else {
-        color.gamma_multiply(0.7)
+        color
     };
-    ui.painter().text(
-        egui::pos2(row.right() - 2.0, row.center().y),
-        egui::Align2::RIGHT_CENTER,
-        "?",
-        FontId::proportional(size::CAPTION),
-        mark,
+    // An "i" in a circle, as wide as the title is tall.
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(row.right() - 8.0, row.center().y),
+        Vec2::splat(14.0),
     );
+    crate::icons::glyph(ui.painter(), icon, crate::icons::Glyph::Inspector, mark);
     response.on_hover_text(tip);
 }
 

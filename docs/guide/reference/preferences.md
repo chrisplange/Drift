@@ -153,7 +153,7 @@ Also in the menus:
 **File → Drawing settings…** (also in the command palette) holds what is saved in the open
 drawing rather than as a preference. Its pages are down the left: **Project** and **Sheets**
 (title block masters, revisions, keynotes); **Units**, **Drafting** and **Areas and fills**;
-and **Styles** (named styles and view templates). Point at a section's heading (the **?** at
+and **Styles** (named styles and view templates). Point at a section's heading (the **ⓘ** at
 its right) for what it is.
 
 - **Title block masters:** the title blocks sheets share, each with its **Style** or template and

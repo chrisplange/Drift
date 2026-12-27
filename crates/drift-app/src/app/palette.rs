@@ -502,6 +502,10 @@ impl DriftApp {
                 self.arrays.open(circular);
                 self.show_panel(Panel::Inspector);
             }
+            Command::PathArray => {
+                self.show_panel(Panel::Inspector);
+                self.start_path_array(now);
+            }
             Command::SaveOption(whole) => {
                 let n = self.drawing.editor.doc.variants().count() + 1;
                 self.drawing

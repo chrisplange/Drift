@@ -423,8 +423,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             &[]
         };
         assert_eq!(point_angles(&doc), want, "{}", at("angles about a point"));
-        // (54.21) What the drawing is drawn by: architectural practice; before, ISO.
-        let want = if (version, addition) >= (54, 21) {
+        // (54.22) What the drawing is drawn by: architectural practice; before, ISO.
+        let want = if (version, addition) >= (54, 22) {
             drift_core::Standard::Architectural
         } else {
             drift_core::Standard::Iso
@@ -579,7 +579,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("blocks")
         );
-        let array_copies = if has_arrays { 3 } else { 0 };
+        let along = if (version, addition) >= (54, 21) {
+            2
+        } else {
+            0
+        };
+        let array_copies = if has_arrays { 3 + along } else { 0 };
         assert_eq!(
             doc.instances().count(),
             INSTANCES + array_copies + parametric,
@@ -1247,6 +1252,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .map(|(_, a)| a.made.curves.len() + a.made.blocks.len())
             .collect();
         let want = match has_arrays {
+            // (From 54.21 one along a line, two places of it.)
+            true if (version, addition) >= (54, 21) => vec![10, 3, 2],
             true if (version, addition) >= (54, 14) => vec![10, 3],
             true => vec![4, 3],
             false => vec![],
@@ -2496,7 +2503,33 @@ fn fixture_drawing() -> Document {
     doc.add_constraint(angles[1]).unwrap();
     let id = doc.add_constraint(angles[2]).unwrap();
     doc.set_expression(id, Some("45 * 2".into()));
-    // (54.21) Drawn by architectural practice, not a mechanical standard: its sizes are its own.
+    // (54.21) The first block copy again, along the line of the last angle, the other way and
+    // not turned.
+    let path = (doc.iter())
+        .find(|(_, e)| matches!(e.kind, drift_core::EntityKind::Line { a, .. } if a == at))
+        .unwrap()
+        .0;
+    let chair = doc.instances().next().unwrap().0;
+    doc.add_array(drift_core::Array {
+        source: Vec::new(),
+        blocks: vec![chair],
+        layout: drift_core::ArrayLayout::Path {
+            path: vec![path],
+            reverse: true,
+            sizing: drift_core::PathSizing::Spacing {
+                count: 3.0.into(),
+                spacing: 150.0.into(),
+            },
+            align: false,
+        },
+        base: Default::default(),
+        ties: Default::default(),
+        skip: Default::default(),
+        made: Default::default(),
+    })
+    .unwrap();
+    drift_geom::arrays::regenerate(&mut doc);
+    // (54.22) Drawn by architectural practice, not a mechanical standard: its sizes are its own.
     doc.set_draft_style(drift_core::DraftStyle {
         standard: drift_core::Standard::Architectural,
         ..doc.draft_style()

@@ -1663,7 +1663,7 @@ pub(crate) struct DraftRecord {
     extension_length: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text_mask: Option<bool>,
-    /// What the drawing is drawn by, where that is no standard an older build knows (54.21):
+    /// What the drawing is drawn by, where that is no standard an older build knows (54.22):
     /// `architectural`. `standard` is then `iso`, which such a build reads it as; every size
     /// is written as it is, so the drawing looks the same there. A value this build doesn't
     /// know is read as absent.

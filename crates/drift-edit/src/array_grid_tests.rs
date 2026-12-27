@@ -34,7 +34,7 @@ fn grid(count: f64, rows: f64) -> ArrayLayout {
 fn second(layout: &mut ArrayLayout) -> &mut Option<Across> {
     match layout {
         ArrayLayout::Linear { across, .. } => across,
-        ArrayLayout::Circular { .. } => panic!("a ring"),
+        _ => panic!("a ring"),
     }
 }
 

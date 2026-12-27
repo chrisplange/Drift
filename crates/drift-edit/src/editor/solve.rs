@@ -1205,7 +1205,7 @@ impl Editor {
     /// constraints move the rest.
     ///
     /// Horizontal / vertical relations and dimensions entirely within the rotated set are
-    /// removed (they can't hold at an arbitrary angle) and returned, so a quarter-turn can put
+    /// lifted (they can't hold at an arbitrary angle) and returned, so a quarter-turn can put
     /// them back; fixed points are re-fixed where they land. Returns false if the solve
     /// conflicts.
     pub fn rotate_geometry(
@@ -1214,7 +1214,7 @@ impl Editor {
         points: &BTreeSet<EntityId>,
         pivot: DVec2,
         degrees: f64,
-    ) -> (bool, Vec<Constraint>) {
+    ) -> (bool, Vec<Lifted>) {
         let rotor = exact_rotor(degrees);
         let turn = |p: DVec2| pivot + rotor.rotate(p - pivot);
         let inside: BTreeSet<EntityId> =
@@ -1249,8 +1249,7 @@ impl Editor {
                 | Constraint::VerticalPoints { .. }
                 | Constraint::HorizontalDistance { .. }
                 | Constraint::VerticalDistance { .. } => {
-                    self.doc.remove_constraint(id);
-                    removed.push(c);
+                    removed.extend(self.lift(id));
                 }
                 Constraint::Fix { point, at } => {
                     let _ = self.doc.set_constraint(
@@ -1290,18 +1289,21 @@ impl Editor {
     }
 
     /// Put back relations removed by [`rotate_geometry`](Self::rotate_geometry) after a turn by
-    /// a multiple of 90° (horizontal and vertical swap on a quarter turn). Dimensions take the
-    /// geometry's current values. One with an end on a locked layer, which didn't turn, is put
+    /// a multiple of 90° (horizontal and vertical swap on a quarter turn), each as the one it
+    /// was, a dimension with all it said (#950). Dimensions take the geometry's current values,
+    /// and leave their variable where that is another (the outbox says so). One with an end on a locked layer, which didn't turn, is put
     /// back only where what turned still meets it, a dimension at its own value: held to it,
     /// the rest would leave where the turn put it. The outbox says how many weren't.
-    pub fn restore_after_rotation(&mut self, removed: &[Constraint], degrees: f64) {
+    pub fn restore_after_rotation(&mut self, removed: &[Lifted], degrees: f64) {
+        let turn = exact_rotor(degrees);
         let quarters = (degrees / 90.0).round() as i64;
         let swap = quarters.rem_euclid(2) == 1;
         let locked = self.doc.held_entities();
-        let mut left_off = 0;
-        for c in removed {
+        let (mut left_off, mut unlinked) = (0, 0);
+        for lifted in removed {
+            let c = lifted.constraint;
             let c = if swap {
-                match *c {
+                match c {
                     Constraint::Horizontal { line } => Constraint::Vertical { line },
                     Constraint::Vertical { line } => Constraint::Horizontal { line },
                     Constraint::HorizontalPoints { a, b } => Constraint::VerticalPoints { a, b },
@@ -1315,7 +1317,7 @@ impl Editor {
                     other => other,
                 }
             } else {
-                *c
+                c
             };
             let turned = |p: &EntityId| !locked.contains(p);
             if !self.doc.defining_points(c.entities()).iter().all(turned) && !self.drawn_as(&c) {
@@ -1326,13 +1328,24 @@ impl Editor {
                 Some(v) if c.is_dimension() => c.with_value(v),
                 _ => c,
             };
-            let _ = self.doc.add_constraint(c);
+            unlinked += usize::from(Self::left_its_variable(lifted, &c));
+            self.put_lifted(lifted, c, turn);
         }
+        let mut said: Vec<String> = Vec::new();
         if left_off > 0 {
-            self.out.inform(format!(
+            said.push(format!(
                 "{left_off} horizontal / vertical relation(s) to locked geometry or a guide no \
                  longer applied and were removed"
             ));
+        }
+        if unlinked > 0 {
+            said.push(format!(
+                "{unlinked} dimension(s) no longer go by their variable: something else holds \
+                 what was turned, which changed their size"
+            ));
+        }
+        if !said.is_empty() {
+            self.out.inform(said.join(". "));
         }
     }
 

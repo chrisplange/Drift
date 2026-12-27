@@ -316,9 +316,9 @@ While dragging:
 
 Without Alt, dimensions and relations hold: a dimensioned width stays as it is while a free
 height stretches. With Alt, every driving length entirely inside the selection takes its
-new, scaled value. The width and height then step through round sizes, finer as you zoom
-in; turn that off with **Edit → Preferences… → Drawing aids → Round sizes when scaling with dimensions
-(Alt)**. Each scale is one undo step.
+new, scaled value; one that was an expression becomes a plain value. The width and height then
+step through round sizes, finer as you zoom in; turn that off with **Edit → Preferences… →
+Drawing aids → Round sizes when scaling with dimensions (Alt)**. Each scale is one undo step.
 
 One picked circle:
 

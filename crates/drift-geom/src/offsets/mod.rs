@@ -53,6 +53,22 @@ fn tol_for(shape: &Shape) -> f64 {
     intersect::tolerance(b.min.abs().max(b.max.abs()).max_element())
 }
 
+/// How many joints of a chain are looked up by going through the drawing. (Listing it costs
+/// about five of them; a long chain would go through it for every curve it has.)
+const FEW_JOINTS: usize = 8;
+
+/// Each point and each curve with ends that is on it (an arc's centre too, as
+/// [`Document::users_of`] has it), in order.
+fn curves_on_points(doc: &Document) -> Vec<(EntityId, EntityId)> {
+    let curves = doc.iter().filter(|(_, e)| e.kind.ends().is_some());
+    let mut on: Vec<(EntityId, EntityId)> = curves
+        .flat_map(|(id, e)| e.kind.points().map(move |p| (p, id)))
+        .collect();
+    on.sort_unstable();
+    on.dedup();
+    on
+}
+
 /// The connected chain of curves through `id` (lines, arcs, elliptical arcs and pen
 /// curves joined end to end, stopping where more than two meet), in order, with each
 /// curve's direction (true = as stored), and whether it closes.
@@ -68,16 +84,23 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
         );
     };
     // The other curve at `point` (with its ends) when exactly two meet there.
-    let next_from = |point: EntityId, from: EntityId| -> Option<(EntityId, (EntityId, EntityId))> {
-        let users: Vec<(EntityId, (EntityId, EntityId))> = doc
-            .users_of(point)
-            .filter_map(|u| Some((u, ends(u)?)))
-            .collect();
-        if users.len() == 2 {
-            users.into_iter().find(|(u, _)| *u != from)
+    let (mut joints, mut on) = (0, None);
+    let mut next_from = |point: EntityId, from: EntityId| {
+        joints += 1;
+        let users: Vec<EntityId> = if joints > FEW_JOINTS {
+            let on = on.get_or_insert_with(|| curves_on_points(doc));
+            let first = on.partition_point(|(p, _)| *p < point);
+            let its = on[first..].iter().take_while(|(p, _)| *p == point);
+            its.map(|(_, c)| *c).collect()
         } else {
-            None
+            let curves = doc.users_of(point);
+            curves.filter(|u| ends(*u).is_some()).collect()
+        };
+        if users.len() != 2 {
+            return None;
         }
+        let next = users.into_iter().find(|u| *u != from)?;
+        Some((next, ends(next)?))
     };
     // Walk backwards from the start to find the chain's first curve.
     let mut first = (id, true);
@@ -97,6 +120,7 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
     }
     // Walk forward from the first curve.
     let mut out = vec![first];
+    let mut seen = BTreeSet::from([first.0]);
     let (fa, fb) = first_ends;
     let mut point = if first.1 { fb } else { fa };
     let mut last = first.0;
@@ -106,7 +130,7 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
             closed = true;
             break;
         }
-        if out.iter().any(|(c, _)| *c == next) {
+        if !seen.insert(next) {
             break;
         }
         let forward = na == point;

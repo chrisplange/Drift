@@ -436,6 +436,15 @@ impl Quills<'_> {
     }
 }
 
+/// How many even steps to cut a curve `n` gaps long into. From 8 up, a whole number from 8
+/// to 16 doubled over and over, so that twice `n` gives exactly twice the steps and quills
+/// stay where they are as the view zooms; within a sixteenth of `n`, so that curves picked
+/// together have quills about as dense as each other's.
+fn quill_steps(n: f64) -> f64 {
+    let doubled = (n / 8.0).log2().floor().max(0.0).exp2();
+    ((n / doubled).round() * doubled).max(2.0)
+}
+
 /// The comb of `curves` (pen curves, arcs, circles and ellipses; other kinds have none) as
 /// `view` sees it. Empty where there is nothing to show: no curves, no length, or no curvature at all.
 pub fn comb(curves: &[Shape], view: &CombView) -> Comb {
@@ -456,8 +465,8 @@ pub fn comb(curves: &[Shape], view: &CombView) -> Comb {
         min: a.min(b),
         max: a.max(b),
     });
-    // Quills about a power of two apart (evenly, so not exactly): zooming in doubles them,
-    // or nearly.
+    // Quills about a power of two apart: zooming in halves the gap, and `quill_steps` then
+    // stands new ones between those already there.
     let gap = (QUILL_PX / view.px).log2().ceil().exp2();
     for c in &measured {
         let length = c.length();
@@ -469,7 +478,7 @@ pub fn comb(curves: &[Shape], view: &CombView) -> Comb {
             // As good as straight: no comb to see.
             continue;
         }
-        let mut count = (length / gap).round().max(2.0);
+        let mut count = quill_steps(length / gap);
         if window.is_none() {
             count = count.min(MOST_QUILLS);
         }
@@ -598,6 +607,31 @@ mod tests {
         // The user's factor is a plain factor.
         let doubled = tallest(1.0, 2.0);
         assert!((doubled - 2.0 * far).abs() < 0.01 * far, "{doubled}");
+    }
+
+    #[test]
+    fn zooming_in_leaves_the_quills_there_where_they_are() {
+        // Curves of many lengths, so of many remainders over the gap.
+        for size in 0..40 {
+            let curve = b(wave().map(|q| q * (1.0 + 0.05 * f64::from(size))));
+            for px in [1.0, 2.0, 4.0, 8.0] {
+                let far = comb(&[curve], &CombView::all(px));
+                let near = comb(&[curve], &CombView::all(px * 2.0));
+                assert!(near.quills.len() > far.quills.len());
+                for q in &far.quills {
+                    assert!(
+                        near.quills.iter().any(|r| r[0].distance(q[0]) < 1e-9),
+                        "{size}, {px}: the quill at {} went",
+                        q[0]
+                    );
+                }
+            }
+        }
+        // And their number is close to what was asked for, whatever the length.
+        for i in 0..4000 {
+            let n = 8.0 + f64::from(i) * 0.37;
+            assert!((quill_steps(n) / n - 1.0).abs() <= 1.0 / 16.0, "{n}");
+        }
     }
 
     #[test]

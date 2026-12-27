@@ -392,6 +392,108 @@ fn alt_with_a_typed_factor_scales_the_dimensions_too() {
     assert_eq!(ed.doc.constraint(width).unwrap().value(), Some(20.0));
 }
 
+/// The rectangle with its width linked to the variable `W` (10 mm) and its height to `H`
+/// (6 mm), and an unrelated variable: the corners, and the two dimensions.
+fn linked_rectangle(ed: &mut Editor) -> ([EntityId; 4], [drift_core::ConstraintId; 2]) {
+    let (c, _) = rectangle(ed);
+    for (name, value) in [("W", "10"), ("H", "6"), ("Other", "3")] {
+        ed.add_variable(name, value, drift_core::Kind::Length)
+            .unwrap();
+    }
+    ed.doc.begin();
+    let dims = [(c[0], c[1], 10.0), (c[1], c[2], 6.0)]
+        .map(|(a, b, value)| Constraint::Distance { a, b, value })
+        .map(|d| ed.doc.add_constraint(d).unwrap());
+    ed.commit("Dimensions");
+    for (d, name) in dims.iter().zip(["W", "H"]) {
+        ed.set_dimension_text(*d, name).unwrap();
+    }
+    (c, dims)
+}
+
+/// Every dimension linked to an expression has the value it works out to.
+fn expressions_agree(ed: &Editor) -> bool {
+    let eval = drift_core::params::evaluate(&ed.doc);
+    eval.dimensions
+        .iter()
+        .all(|(id, v)| ed.doc.constraint(*id).unwrap().value() == v.clone().ok())
+}
+
+/// A dimension that Alt scales is no longer what its expression says: it becomes a plain
+/// value, in the scale's own undo step, so nothing puts the old size back later.
+#[test]
+fn a_dimension_alt_scales_lets_go_of_its_expression() {
+    let mut ed = Editor::default();
+    let (c, dims) = linked_rectangle(&mut ed);
+    let read = |ed: &Editor| {
+        dims.map(|d| {
+            let value = ed.doc.constraint(d).unwrap().value().unwrap();
+            (value, ed.doc.expression(d).map(str::to_owned))
+        })
+    };
+    let linked = [(10.0, Some("W".into())), (6.0, Some("H".into()))];
+    assert_eq!(read(&ed), linked);
+    let before = placed(&ed, &c);
+
+    let mut sel = start(&mut ed, v(30.0, 30.0));
+    sel.set_typed([Some(2.0), None]);
+    let mut alt = at(v(30.0, 30.0));
+    alt.alt = true;
+    sel.commit_typed(&alt, &mut ed);
+    let scaled = [(20.0, None), (12.0, None)];
+    assert_eq!(read(&ed), scaled);
+    assert!(expressions_agree(&ed));
+    let after = placed(&ed, &c);
+    assert!(close(after.1, v(20.0, 12.0)));
+
+    // One undo gives both back, and redo takes both again.
+    ed.undo();
+    assert_eq!(read(&ed), linked);
+    assert_eq!(placed(&ed, &c), before);
+    ed.redo();
+    assert_eq!(read(&ed), scaled);
+
+    // Saved and opened again, it is the same.
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let mut again = Editor::new(drift_io::load(&text).unwrap().0);
+    assert_eq!(drift_io::save(&again.doc, &Default::default()), text);
+    assert_eq!(read(&again), scaled);
+    assert_eq!(placed(&again, &c), after);
+
+    // Another variable, or the one it was linked to, moves nothing now.
+    for ed in [&mut ed, &mut again] {
+        for name in ["Other", "W"] {
+            let id = ed.doc.variable_named(name).unwrap();
+            ed.set_variable(id, "7").unwrap();
+            assert_eq!(read(ed), scaled, "{name}");
+            let (lo, size) = placed(ed, &c);
+            assert!(close(lo, after.0) && close(size, after.1), "{name}");
+        }
+    }
+}
+
+/// Stretched one way with its dimensions, only the ones that way change: the rest keep
+/// their expressions, and still follow them.
+#[test]
+fn a_dimension_the_stretch_leaves_alone_keeps_its_expression() {
+    let mut ed = Editor::default();
+    let (c, [width, height]) = linked_rectangle(&mut ed);
+    let ids: Vec<EntityId> = ed.selection.iter().copied().collect();
+    ed.doc.begin();
+    let by = v(1.7, 1.0);
+    assert!(ed.scale_geometry(&ids, &c.into(), v(0.3, 0.7), by, true, &[]));
+    ed.commit("Scale");
+    assert_eq!(ed.doc.expression(width), None);
+    assert_eq!(ed.doc.expression(height), Some("H"));
+    assert_eq!(ed.doc.constraint(height).unwrap().value(), Some(6.0));
+    assert!(expressions_agree(&ed));
+    assert!(close(placed(&ed, &c).1, v(17.0, 6.0)));
+
+    let h = ed.doc.variable_named("H").unwrap();
+    ed.set_variable(h, "8").unwrap();
+    assert!(close(placed(&ed, &c).1, v(17.0, 8.0)));
+}
+
 #[test]
 fn what_is_placed_is_what_was_shown_when_constraints_stop_it() {
     let mut ed = Editor::default();

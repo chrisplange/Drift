@@ -1398,17 +1398,22 @@ impl Editor {
         let Some(EntityKind::Line { a, b }) = self.doc.get(line).map(|e| e.kind) else {
             return None;
         };
+        // (Most lines have no such distance at either end: the chain needn't be found.)
+        let from_an_end = |(_, c): (ConstraintId, &Constraint)| matches!(c, Constraint::PointLineDistance { point, .. } if *point == a || *point == b);
+        if !self.doc.constraints().any(from_an_end) {
+            return None;
+        }
         let (chain, _) = self.chain(line);
         let sides: BTreeSet<EntityId> = chain.iter().map(|(c, _)| *c).collect();
         let points = self.doc.defining_points(sides.iter().copied());
-        let dims: BTreeSet<ConstraintId> = points
-            .iter()
-            .flat_map(|p| self.doc.constraints_on(*p))
-            .filter(|c| {
-                matches!(self.doc.constraint(*c),
-                    Some(Constraint::PointLineDistance { point, line, .. })
-                        if points.contains(point) && !sides.contains(line))
+        let dims: BTreeSet<ConstraintId> = self
+            .doc
+            .constraints()
+            .filter(|(_, c)| {
+                matches!(c, Constraint::PointLineDistance { point, line, .. }
+                    if points.contains(point) && !sides.contains(line))
             })
+            .map(|(id, _)| id)
             .collect();
         let value = self.doc.constraint(*dims.first()?)?.value()?;
         let shown = dims

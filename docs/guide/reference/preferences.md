@@ -151,7 +151,10 @@ Also in the menus:
 ## Drawing settings
 
 **File → Drawing settings…** (also in the command palette) holds what is saved in the open
-drawing rather than as a preference:
+drawing rather than as a preference. Its pages are down the left: **Project** and **Sheets**
+(title block masters, revisions, keynotes); **Units**, **Drafting** and **Areas and fills**;
+and **Styles** (named styles and view templates). Point at a section's heading (the **?** at
+its right) for what it is.
 
 - **Title block masters:** the title blocks sheets share, each with its **Style** or template and
   its **Vertical** and **Horizontal guides** (places from the paper's left and bottom edges, with
@@ -182,11 +185,11 @@ drawing rather than as a preference:
 | **Fills cover what is beneath them** | On (the default): each solid fill or hatch is drawn over everything below it, with its outline on top, as a drawing program stacks shapes; fills higher in the order (**Arrange**, higher layers) cover lower ones and their outlines. Printing, PDF and SVG follow the same order. Off: every fill is drawn under every curve, on screen and on paper. |
 | **When an edit divides a filled area** | What happens when an edit cuts a filled area's outline so that it bounds several areas (a side split where a line crosses it, a fillet that makes a junction). **Keep whole and flag** (the default): the fill or hatch keeps covering the whole area and is marked *Covers 2 areas*; pick it to fit it to one area, split it into one per area, or keep it whole. **Follow where it was first clicked**: it takes the area where it was first clicked, and a notice says so. A curve merely drawn across a fill never changes it: the fill keeps its whole area, marked *Covers 2 areas*, whichever is chosen. |
 
-Under **Check sketch**, **Gaps up to**: Check sketch takes ends closer than this to be meant
+On **Areas and fills**, **Gaps up to**: Check sketch takes ends closer than this to be meant
 to meet. It is the same setting as in the **Check sketch** window.
 
 Changing one is an undo step (dragging or typing a value is one step).
-**Use these area and fill rules for new drawings** makes the open drawing's rules and gap
+**Use these rules for new drawings** (there when they differ) makes the open drawing's rules and gap
 tolerance the ones new drawings start with on this computer: File → New, a file opened as
 a new drawing, and a new drawing an assistant starts. A drawing saved before these were kept
 in the file (file version 38 or older) opens with the ones new drawings start with, which

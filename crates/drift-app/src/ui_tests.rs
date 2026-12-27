@@ -11734,12 +11734,11 @@ fn drawing_rules_are_the_drawings_and_older_files_get_this_computers() {
     );
     let (loaded, _) = drift_io::load(&text).unwrap();
     assert!(loaded.rules().regions_by_layer);
-    h.get_by_label("Use these area and fill rules for new drawings")
+    h.get_by_label("Use these rules for new drawings")
         .scroll_to_me();
     h.run();
     h.run();
-    h.get_by_label("Use these area and fill rules for new drawings")
-        .click();
+    h.get_by_label("Use these rules for new drawings").click();
     h.run();
     assert_eq!(h.state().new_rules, h.state().drawing.editor.doc.rules());
     assert!(h.state().view_prefs().contains("rlayer=1"));

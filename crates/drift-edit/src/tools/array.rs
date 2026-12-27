@@ -19,6 +19,8 @@ pub struct ArrayTool {
     to: Option<DVec2>,
     picking_base: bool,
     typed: Option<f64>,
+    /// It goes along a path already: there is no direction to it, nor a length.
+    has_path: bool,
     /// The value being set, for the readout and the typed field.
     set: Option<CanvasSet>,
     readout: String,
@@ -72,6 +74,7 @@ impl ArrayTool {
         }
         self.from = ed.array_base(&on.array);
         self.tie = None;
+        self.has_path = !on.array.layout.path().is_empty();
         if on.set == CanvasSet::Path {
             self.along(&mut on, p, ed);
             ed.array_on_canvas = Some(on);
@@ -115,16 +118,16 @@ impl ArrayTool {
         let curve = ed.index.pick(p.raw, p.tolerance, |id| {
             doc.get(id).is_some_and(|e| !e.kind.is_point())
                 && !a.source.contains(&id)
+                // (Not its own copies, which are over the path as it is shown along another.)
+                && (on.id.is_none() || ed.array_of(id) != on.id)
                 && ed.can_stay_picked(id)
         });
-        // (Not its own copies, which are over the path as it is shown along another.)
-        let curve = curve.filter(|c| on.id.is_none() || ed.array_of(*c) != on.id);
         ed.hovered = curve;
         ed.highlight.clear();
         self.why_not = None;
         self.readout.clear();
         if let Some(c) = curve {
-            match ed.array_along(&on.array, c) {
+            match ed.array_along(&on.array, c, on.other_way) {
                 Ok(layout) => {
                     ed.highlight.extend(layout.path());
                     on.array.layout = layout;
@@ -251,6 +254,10 @@ impl Tool for ArrayTool {
             Some(CanvasSet::Path) => {
                 "Click a line or a curve to array along, with those joined to it · Esc cancels"
             }
+            _ if self.has_path => {
+                "Click where on the path the next copy goes, or type the spacing · B: base \
+                 point · Esc cancels"
+            }
             Some(CanvasSet::Center) => "Click the center to array round · Esc cancels",
             Some(CanvasSet::Length | CanvasSet::AcrossLength) => {
                 "Click where the last copy goes, or type the length · Tab: the spacing · B: \
@@ -272,8 +279,10 @@ impl Tool for ArrayTool {
         self.set != Some(CanvasSet::Path)
     }
 
+    /// (The pointer isn't held on the canvas while a path is picked: it is free to go to the
+    /// panel and back.)
     fn is_modal(&self) -> bool {
-        true
+        !matches!(self.set, None | Some(CanvasSet::Path))
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {

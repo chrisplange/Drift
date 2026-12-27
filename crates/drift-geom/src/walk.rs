@@ -118,6 +118,58 @@ impl Piece {
         self.slope(beside).normalize_or_zero()
     }
 
+    /// The fraction of the shape's parameter of its point nearest `to`.
+    fn nearest(&self, to: DVec2) -> f64 {
+        if self.table.is_empty() {
+            let on = crate::nearest_point(&self.shape, to);
+            return (crate::param_of(&self.shape, on) / self.range()).clamp(0.0, 1.0);
+        }
+        // Every place it comes near to, from a look at so many; then the nearest of those.
+        const LOOKS: usize = 4 * CELLS;
+        let at = |k: usize| k as f64 / LOOKS as f64;
+        let off = |f: f64| self.point(f).distance(to);
+        let looks: Vec<f64> = (0..=LOOKS).map(|k| off(at(k))).collect();
+        let least = looks.iter().copied().fold(f64::INFINITY, f64::min);
+        // (No nearer between two looks than half of what is between them.)
+        let mut best = (f64::INFINITY, 0.0);
+        for k in 0..=LOOKS {
+            let (before, after) = (k.saturating_sub(1), (k + 1).min(LOOKS));
+            let step = self.point(at(before)).distance(self.point(at(after)));
+            if looks[k] > looks[before] || looks[k] > looks[after] || looks[k] > least + step {
+                continue;
+            }
+            let (mut lo, mut hi) = (at(before), at(after));
+            for _ in 0..60 {
+                let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                if off(a) <= off(b) {
+                    hi = b;
+                } else {
+                    lo = a;
+                }
+            }
+            // (The distance is flat about its least: where it is square on says more.)
+            let mut f = (lo + hi) * 0.5;
+            for _ in 0..8 {
+                let slope = self.slope(f);
+                let (near, h) = (self.point(f) - to, 1e-6);
+                let bend = (self.slope((f + h).min(1.0)) - self.slope((f - h).max(0.0)))
+                    / ((f + h).min(1.0) - (f - h).max(0.0));
+                let step = near.dot(slope) / (slope.length_squared() + near.dot(bend));
+                let next = (f - step).clamp(at(before), at(after));
+                if !step.is_finite() || off(next) > off(f) {
+                    break;
+                }
+                f = next;
+            }
+            for f in [f, at(before), at(k), at(after)] {
+                if off(f) < best.0 - 1e-12 * self.length {
+                    best = (off(f), f);
+                }
+            }
+        }
+        best.1
+    }
+
     /// How long it is up to `f`, as stored.
     fn up_to(&self, f: f64) -> f64 {
         if self.table.is_empty() {
@@ -222,11 +274,10 @@ impl Walk {
     pub fn nearest(&self, to: DVec2) -> f64 {
         let mut best = (f64::INFINITY, 0.0);
         for p in self.pieces.iter().filter(|p| p.length > 0.0) {
-            let on = crate::nearest_point(&p.shape, to);
-            let off = on.distance(to);
+            let f = p.nearest(to);
+            let off = p.point(f).distance(to);
             // (Of two as near, as at a corner, the first.)
             if off < best.0 - 1e-9 * self.length {
-                let f = (crate::param_of(&p.shape, on) / p.range()).clamp(0.0, 1.0);
                 let own = p.up_to(f);
                 let own = if p.forward { own } else { p.length - own };
                 best = (off, p.from + own);

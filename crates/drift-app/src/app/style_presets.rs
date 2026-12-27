@@ -16,9 +16,9 @@
 //! in the early twentieth century (the Prairie houses' sheets are the picture in mind; it
 //! copies none of them). Dimension values sit in a break in their line, between open arrows,
 //! dots or heavy ticks; one dimension is in red ink, as dimension lines were. Titles are
-//! centred and underlined, a label is boxed, the body is typewritten (the monospaced font),
-//! a key sits in a hexagon and a stamp is a red box. Drift has no hand-lettering font of its
-//! own, so the lettering is the drawing's font.
+//! centred and underlined, a label is boxed, the body is typewritten (Geist Mono), a key
+//! sits in a hexagon and a stamp is a red box. The lettering is Architects Daughter, a hand
+//! that comes with Drift.
 //!
 //! Sizes are millimetres on paper; a drawing in feet and inches gets the nearest fractions
 //! of an inch an imperial office draws by.
@@ -137,9 +137,12 @@ pub(crate) fn classic_styles(imperial: bool) -> Vec<NamedStyle> {
         color: Some(Some(RED)),
         ..StyleOverride::default()
     };
+    // Lettered by hand (a font that comes with Drift).
+    let hand = || Some(TextFont::System("Architects Daughter".to_owned()));
     let centred = |height: f64| NoteStyle {
         height: Some(height),
         align: TextAlign::Center,
+        font: hand(),
         ..NoteStyle::default()
     };
     vec![
@@ -185,7 +188,7 @@ pub(crate) fn classic_styles(imperial: bool) -> Vec<NamedStyle> {
             ink(),
             NoteStyle {
                 height: Some(s(2.5, 6.0)),
-                font: Some(TextFont::Mono),
+                font: Some(TextFont::System("Geist Mono".to_owned())),
                 spacing: Some(1.3),
                 mask: true,
                 ..NoteStyle::default()
@@ -196,7 +199,7 @@ pub(crate) fn classic_styles(imperial: bool) -> Vec<NamedStyle> {
             ink(),
             NoteStyle {
                 height: Some(s(2.0, 5.0)),
-                italic: true,
+                font: hand(),
                 ..NoteStyle::default()
             },
         ),

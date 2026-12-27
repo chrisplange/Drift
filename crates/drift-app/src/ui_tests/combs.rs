@@ -65,6 +65,19 @@ fn tallest_px(h: &Harness<'_, DriftApp>) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// How many pixels of the canvas are the comb's own colour on the dark theme (its tip line;
+/// nothing else on the canvas is that purple).
+fn comb_pixels(h: &mut Harness<'_, DriftApp>) -> usize {
+    let image = h.render().expect("render");
+    image
+        .pixels()
+        .filter(|p| {
+            let [r, g, b, _] = p.0;
+            r.abs_diff(0xd9) < 24 && g.abs_diff(0x8c) < 24 && b.abs_diff(0xff) < 24
+        })
+        .count()
+}
+
 #[test]
 fn combs_zoom_with_their_curves() {
     let Some(mut h) = harness() else { return };
@@ -72,6 +85,14 @@ fn combs_zoom_with_their_curves() {
     let v = DVec2::new;
     fit(&mut h, v(-40.0, -90.0), v(280.0, 110.0));
     save_png("drift_ui_combs.png", &mut h);
+    // They are painted: there with the switch on, gone with it off.
+    let painted = comb_pixels(&mut h);
+    assert!(painted > 400, "{painted} pixels of comb");
+    h.state_mut().show_combs = false;
+    h.run();
+    assert_eq!(comb_pixels(&mut h), 0);
+    h.state_mut().show_combs = true;
+    h.run();
     let (far, scale) = (tallest_px(&h), h.state().drawing.view.camera.scale);
     assert!(far > 20.0, "a comb to see: {far} px");
     // Closer in, the comb is bigger by as much as its curve is.
@@ -88,6 +109,8 @@ fn combs_zoom_with_their_curves() {
     fit(&mut h, v(-40.0, -90.0), v(280.0, 110.0));
     h.state_mut().comb_gain = 2.0;
     h.run();
+    let taller = comb_pixels(&mut h);
+    assert!(taller > painted + painted / 5, "{painted} to {taller}");
     h.ctx.set_theme(egui::Theme::Light);
     h.run();
     save_png("drift_ui_combs_light.png", &mut h);

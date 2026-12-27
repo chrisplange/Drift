@@ -82,6 +82,7 @@ fn curvature(d1: DVec2, d2: DVec2) -> f64 {
     d1.perp_dot(d2) / (len * len * len)
 }
 
+#[cfg(test)]
 fn curvature_at(shape: &Shape, t: f64) -> f64 {
     let [_, d1, d2] = at(shape, t);
     curvature(d1, d2)
@@ -92,8 +93,9 @@ fn curvature_at(shape: &Shape, t: f64) -> f64 {
 pub struct CombView {
     /// The user's own factor on the automatic length (1 = as [`comb_scale`] has it).
     pub gain: f64,
-    /// Hold the tallest quill to [`TALLEST`] of the mean curve's length: where a sharp spot
-    /// would send one off the screen, the whole comb is scaled down to keep it in.
+    /// Hold every quill to [`TALLEST`] of the curves' mean length (times `gain`): a sharp
+    /// spot, or a small fillet picked with long curves, stops there, flat-topped, and the
+    /// rest of the comb is as it would be without it.
     pub normalize: bool,
     /// Screen pixels to one drawing unit.
     pub px: f64,
@@ -136,8 +138,8 @@ pub const QUILL_PX: f64 = 5.0;
 pub const FLAT_PX: f64 = 0.1;
 /// The mean quill, as a share of the mean curve's length.
 const MEAN_HEIGHT: f64 = 0.16;
-/// Normalized, the tallest quill is at most this share of the mean curve's length (before
-/// the user's factor).
+/// Normalized, a quill is at most this share of the curves' mean length (before the
+/// user's factor).
 pub const TALLEST: f64 = 0.5;
 /// Curves turning less than this in all (radians) are combed as if they turned this much:
 /// a line that is straight but for rounding grows no comb.
@@ -156,9 +158,6 @@ struct Measured {
     along: [f64; SPANS + 1],
     /// How far the curve's direction turns in all (radians, unsigned).
     turn: f64,
-    /// The greatest curvature found (unsigned), at four places a span. A sharper spot
-    /// between them is held by the cap on each quill ([`Scale::cap`]).
-    peak: f64,
 }
 
 impl Measured {
@@ -168,15 +167,11 @@ impl Measured {
         let h = 1.0 / SPANS as f64;
         let mut turn = 0.0;
         let mut before: Option<DVec2> = None;
-        let mut peak = curvature_at(&p, 1.0).abs();
         for i in 0..SPANS {
             let t = i as f64 * h;
             // Simpson's rule on the speed.
             along[i + 1] =
                 along[i] + h / 6.0 * (speed(t) + 4.0 * speed(t + h / 2.0) + speed(t + h));
-            for quarter in 0..4 {
-                peak = peak.max(curvature_at(&p, t + h * f64::from(quarter) / 4.0).abs());
-            }
             // Turning, by half spans (a place with no direction, as an end can be, is
             // passed over).
             let last = if i + 1 == SPANS { 1.0 } else { f64::NAN };
@@ -194,12 +189,7 @@ impl Measured {
                 }
             }
         }
-        Self {
-            p,
-            along,
-            turn,
-            peak,
-        }
+        Self { p, along, turn }
     }
 
     fn length(&self) -> f64 {
@@ -226,8 +216,7 @@ pub fn comb_scale(curves: &[Shape]) -> Option<f64> {
 struct Scale {
     /// The length of a quill where the curvature is 1.
     per: f64,
-    /// The longest a quill is drawn (without end, unless normalized): a spot sharper than
-    /// any the peak was measured at stops here.
+    /// The longest a quill is drawn (without end, unless normalized).
     cap: f64,
 }
 
@@ -245,21 +234,16 @@ fn scale_of(curves: &[Measured], normalize: bool) -> Option<Scale> {
         return None;
     }
     // Mean curvature is turn / length; the mean quill is to be MEAN_HEIGHT × mean length.
-    let mean = length / curves.len() as f64;
-    let per = MEAN_HEIGHT * mean * length / turn.max(LEAST_TURN);
-    let peak = curves.iter().map(|c| c.peak).fold(0.0, f64::max);
-    if normalize {
-        let cap = TALLEST * mean;
-        let per = if positive(peak) {
-            per.min(cap / peak)
-        } else {
-            per
-        };
-        return Some(Scale { per, cap });
-    }
+    // The mean length is weighted by length (the length of the curve a point taken along
+    // them at random is on), so a small fillet picked with long curves barely moves it.
+    let mean = curves.iter().map(|c| c.length() * c.length()).sum::<f64>() / length;
     Some(Scale {
-        per,
-        cap: f64::INFINITY,
+        per: MEAN_HEIGHT * mean * length / turn.max(LEAST_TURN),
+        cap: if normalize {
+            TALLEST * mean
+        } else {
+            f64::INFINITY
+        },
     })
 }
 
@@ -876,6 +860,46 @@ mod tests {
         let view = CombView::all(4.0);
         assert_eq!(comb(&[b(wave()), b(bad)], &view), comb(&[b(wave())], &view));
         assert!(comb(&[b(bad)], &view).is_empty());
+    }
+
+    #[test]
+    fn a_small_fillet_picked_with_a_long_curve_leaves_its_comb_readable() {
+        let fillet = Shape::Arc {
+            center: v(300.0, 0.0),
+            radius: 2.0,
+            start: 0.0,
+            sweep: std::f64::consts::FRAC_PI_2,
+        };
+        let tallest_on_wave = |curves: &[Shape], normalize: bool| {
+            let view = CombView {
+                normalize,
+                ..CombView::all(4.0)
+            };
+            comb(curves, &view).strips[0]
+                .iter()
+                .map(|[base, tip]| base.distance(*tip))
+                .fold(0.0, f64::max)
+        };
+        let alone = tallest_on_wave(&[b(wave())], false);
+        for normalize in [false, true] {
+            let with = tallest_on_wave(&[b(wave()), fillet], normalize);
+            assert!(with > 0.4 * alone, "{normalize}: {alone} to {with}");
+        }
+        // Normalized, the fillet's own comb is flat at the cap: half the mean length.
+        let view = CombView {
+            normalize: true,
+            ..CombView::all(4.0)
+        };
+        let both = comb(&[b(wave()), fillet], &view);
+        let cap = both.strips[1]
+            .iter()
+            .map(|[base, tip]| base.distance(*tip))
+            .fold(0.0, f64::max);
+        let length = Measured::new(b(wave())).length();
+        assert!(
+            cap < TALLEST * length && cap > 0.9 * TALLEST * length,
+            "{cap}"
+        );
     }
 
     #[test]

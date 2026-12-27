@@ -699,8 +699,8 @@ impl DriftApp {
                 if self.show_combs {
                     crate::theme::checkbox(ui, &mut self.comb_normalize, "Normalize")
                         .on_hover_text(
-                            "Keep the tallest quill to half a curve's length, so a sharp \
-                             spot can't run off the screen",
+                            "Stop every quill at half the curves' usual length, so a sharp \
+                             spot or a small fillet can't run off the screen",
                         );
                     ui.add(
                         egui::DragValue::new(&mut self.comb_gain)

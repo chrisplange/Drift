@@ -87,11 +87,17 @@ fn a_model_becomes_a_sheet_of_views_in_one_undo_step() {
     h.state_mut().show_sheet(None);
     h.run_steps(3);
     save_png("drift_ui_model_canvas.png", &mut h);
+    assert_eq!(h.state().drawing.editor.doc.annotations().count(), 1);
     h.state_mut().drawing.editor.undo();
     h.run_steps(2);
     assert_eq!(curves(&h), 0);
     let doc = &h.state().drawing.editor.doc;
     assert_eq!((doc.sheets().count(), doc.views().count()), (0, 0));
+    assert_eq!(
+        doc.annotations().count(),
+        0,
+        "the section's mark went with it"
+    );
     let _ = std::fs::remove_file(path);
 }
 
@@ -180,19 +186,32 @@ fn the_projection_angle_is_kept_for_the_next_model() {
     use drift_io::model::Angle;
     let Some(mut h) = harness() else { return };
     dialog(&mut h, 1.0);
-    h.get_by_label("Use first angle").click();
+    h.get_by_label("First angle").click();
     h.run();
+    let angle = |h: &Harness<'_, DriftApp>| h.state().pending_model.as_ref().unwrap().options.angle;
+    assert_eq!(angle(&h), Angle::First);
     h.get_by_label("Cancel").click();
     h.run();
     assert_eq!(h.state().new_drawing.projection, Angle::Third, "cancelled");
     dialog(&mut h, 1.0);
-    h.get_by_label("Use first angle").click();
+    assert_eq!(angle(&h), Angle::Third);
+    h.get_by_label("First angle").click();
     h.run();
     h.get_by_label("Draw views").click();
     h.run();
     assert_eq!(h.state().new_drawing.projection, Angle::First);
     dialog(&mut h, 1.0);
-    assert!(h.query_by_label("Use third angle").is_some());
+    assert_eq!(
+        angle(&h),
+        Angle::First,
+        "the next model starts as the last was laid out"
+    );
+    // And back.
+    h.get_by_label("Third angle").click();
+    h.run();
+    assert_eq!(angle(&h), Angle::Third);
+    h.get_by_label("First angle").click();
+    h.run();
     let mut storage = MemoryStorage::default();
     h.state().new_drawing.save(&mut storage);
     let kept = crate::app::new_drawing::NewDrawing::load(&storage);
@@ -469,7 +488,7 @@ fn a_face_clicked_in_the_preview_becomes_the_front() {
         h.run();
         assert!(size_said(&h, "120 × 80 × 103"));
         // (A reset can be taken back too.)
-        h.get_by_label("Undo turn").click();
+        h.get_by_label("Undo turn or cut").click();
         h.run();
         assert!(size_said(&h, "80 × 120 × 103"));
         // What is drawn is what was shown.
@@ -909,4 +928,1616 @@ fn a_house_from_blender_comes_in_in_meters_and_the_unit_is_kept() {
     };
     next.state_mut().apply_view_prefs(&kept);
     assert_eq!(next.state().model_unit, Some(1000.0));
+}
+
+#[test]
+fn each_section_has_its_own_cut_typed_as_a_length() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    const HEIGHT: &str = "Height of the section from above";
+    const DEPTH: &str = "Depth of the section from the front";
+    assert!(h.query_by_label(HEIGHT).is_none());
+    for label in ["From the front", "From above"] {
+        let tick = h.get_by_label(label);
+        tick.scroll_to_me();
+        h.run();
+        h.get_by_label(label).click();
+        h.run();
+    }
+    assert!(h.query_by_label(DEPTH).is_some());
+    assert!(
+        h.query_by_label("Depth of the section from the right")
+            .is_none()
+    );
+    // The bracket is 103 high. (Typed with a unit, so not taken for the drawing's.)
+    let field = h.get_by_label(HEIGHT).rect().center();
+    super::sheets_panel::click_at(&mut h, field);
+    h.run();
+    h.event(egui::Event::Text("2.5 cm".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    save_png("drift_ui_model_cuts.png", &mut h);
+    let options = &h.state().pending_model.as_ref().unwrap().options;
+    let through = options.cut(Side::SectionPlan);
+    assert!((through - (1.0 - 25.0 / 103.0)).abs() < 1e-3, "{through}");
+    assert_eq!(options.cut(Side::SectionFront), 0.5);
+    // A typed cut is one step to undo, and to redo.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z);
+    h.run();
+    assert_eq!(cut_of(&h, Side::SectionPlan), through);
+    // Enter was for the number; the next one draws the views.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().pending_model.is_none());
+    assert_eq!(h.state().drawing.editor.doc.views().count(), 6);
+}
+
+fn pending<'a>(h: &'a Harness<'_, DriftApp>) -> &'a crate::app::model_ui::PendingModel {
+    h.state().pending_model.as_ref().unwrap()
+}
+
+fn reset_is_off(h: &Harness<'_, DriftApp>) -> bool {
+    egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Reset")).is_disabled()
+}
+
+/// Tick a section in the dialog.
+fn tick(h: &mut Harness<'_, DriftApp>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run();
+    h.get_by_label(label).click();
+    h.run();
+}
+
+fn cut_of(h: &Harness<'_, DriftApp>, side: drift_io::model::Side) -> f64 {
+    h.state().pending_model.as_ref().unwrap().options.cut(side)
+}
+
+/// Press at `from` and drag `by`, in ten steps, without letting go.
+fn drag_from(h: &mut Harness<'_, DriftApp>, from: egui::Pos2, by: egui::Vec2) {
+    h.hover_at(from);
+    h.run();
+    button(h, from, true);
+    for k in 1..=10 {
+        h.hover_at(from + by * (k as f32 / 10.0));
+        h.run_steps(1);
+    }
+}
+
+fn cursor(h: &Harness<'_, DriftApp>) -> egui::CursorIcon {
+    h.output().platform_output.cursor_icon
+}
+
+/// The bracket is 103 high and 80 deep.
+const HIGH: f64 = 103.0;
+
+/// A section's cut is a line across the views that see it edge-on, dragged there: the section
+/// follows, the length is said as it goes, and Ctrl+Z puts it back.
+#[test]
+fn a_cut_is_dragged_by_its_line_on_the_sheet() {
+    use drift_io::model::Side;
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        dialog(&mut h, 1.0);
+        assert!(
+            pending(&h)
+                .cut_shown(Side::SectionPlan, Side::Front)
+                .is_none()
+        );
+        tick(&mut h, "From above");
+        save_png(&format!("drift_ui_model_section_on_{dark}.png"), &mut h);
+        // Level across the front view and the right one; not the top, which sees it flat on,
+        // nor the isometric, nor its own.
+        let line = pending(&h)
+            .cut_shown(Side::SectionPlan, Side::Front)
+            .expect("a line across the front view");
+        assert!((line.a.y - line.b.y).abs() < 0.01);
+        let front = pending(&h).view_shown(Side::Front).unwrap();
+        assert!(
+            (line.a.y - front.center().y).abs() < 0.6,
+            "through the middle"
+        );
+        assert!(line.a.x.min(line.b.x) < front.left() && line.a.x.max(line.b.x) > front.right());
+        assert!(
+            pending(&h)
+                .cut_shown(Side::SectionPlan, Side::Right)
+                .is_some()
+        );
+        for view in [Side::Top, Side::Isometric, Side::SectionPlan] {
+            assert!(pending(&h).cut_shown(Side::SectionPlan, view).is_none());
+        }
+        // Over it: the cursor for moving it up and down, and what a drag does.
+        let from = line.a.lerp(line.b, 0.3);
+        h.hover_at(from);
+        h.run();
+        assert_eq!(cursor(&h), egui::CursorIcon::ResizeVertical);
+        assert!(
+            h.query_by_label("Drag to move the section from above")
+                .is_some()
+        );
+        save_png(&format!("drift_ui_model_cut_hover_{dark}.png"), &mut h);
+        let page = pending(&h).page_shown().expect("a page").clone();
+        // Dragged down the sheet by a quarter of the view's height: a quarter lower.
+        let by = egui::vec2(7.0, front.height() * 0.25);
+        drag_from(&mut h, from, by);
+        assert_eq!(cursor(&h), egui::CursorIcon::ResizeVertical);
+        let through = cut_of(&h, Side::SectionPlan);
+        // (To a round length: the nearest step is within a point's worth.)
+        let per_point = 1.0 / f64::from(line.toward.length());
+        let height = HIGH * (1.0 - through);
+        assert!(
+            (height - HIGH * 0.25).abs() <= per_point.max(1.0),
+            "{height}"
+        );
+        assert_eq!(height, height.round(), "a round length");
+        // Said under the pictures as it goes, and the line is where the pointer is.
+        let said = format!("Section from above: {height} mm above the bottom");
+        assert!(h.query_by_label(&said).is_some(), "{said}");
+        let now = pending(&h)
+            .cut_shown(Side::SectionPlan, Side::Front)
+            .unwrap();
+        assert!((now.a.y - (from.y + by.y)).abs() < 1.5);
+        // The section is drawn again while it is held, and the number follows.
+        assert!(pending(&h).page_shown().expect("a page").items != page.items);
+        let field = h.get_by_label("Height of the section from above");
+        assert_eq!(field.value().as_deref(), Some(format!("{height}").as_str()));
+        save_png(&format!("drift_ui_model_cut_drag_{dark}.png"), &mut h);
+        button(&h, from + by, false);
+        h.run();
+        assert_eq!(cut_of(&h, Side::SectionPlan), through);
+        assert!(pending(&h).options.turn == drift_io::model::Turn::NONE);
+        // One undo for the whole drag, and redo.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z);
+        h.run();
+        assert_eq!(cut_of(&h, Side::SectionPlan), through);
+        // It stops at the model's top however far it is dragged.
+        let line = pending(&h)
+            .cut_shown(Side::SectionPlan, Side::Right)
+            .unwrap();
+        let from = line.a.lerp(line.b, 0.5);
+        drag_from(&mut h, from, egui::vec2(0.0, -300.0));
+        button(&h, from + egui::vec2(0.0, -300.0), false);
+        h.run();
+        assert_eq!(cut_of(&h, Side::SectionPlan), 0.0);
+        // A click on a face beside the line still makes it the front.
+        let p = on_view(&h, Side::Right, egui::vec2(0.2, 0.47));
+        h.hover_at(p);
+        h.run();
+        assert!(
+            h.query_by_label("Click to make the right side the front")
+                .is_some()
+        );
+        assert_eq!(cursor(&h), egui::CursorIcon::PointingHand);
+        h.drag_at(p);
+        h.drop_at(p);
+        h.run();
+        assert!(size_said(&h, "80 × 120 × 103"));
+        // What is drawn is what was shown.
+        let shown = pending(&h).page_shown().expect("a page").clone();
+        h.get_by_label("Draw views").click();
+        h.run();
+        let (id, sheet) = h.state().drawing.editor.doc.sheets().next().unwrap();
+        let sheet = sheet.clone();
+        let painter = h.ctx.debug_painter();
+        let made = h.state_mut().sheet_page(&painter, id, &sheet);
+        assert_eq!(shown.items, made.items);
+    }
+}
+
+/// On the model in 3D the cut is a pane through it with a handle at a corner. The handle moves
+/// the cut; a drag anywhere else still turns the model, and a click still picks a face.
+#[test]
+fn a_cut_is_dragged_by_its_handle_on_the_model_and_a_drag_off_it_turns_the_model() {
+    use drift_io::model::{Side, Turn};
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        dialog(&mut h, 1.0);
+        assert!(pending(&h).handle_shown(Side::SectionPlan).is_none());
+        tick(&mut h, "From above");
+        let (at, toward) = pending(&h)
+            .handle_shown(Side::SectionPlan)
+            .expect("a handle");
+        assert!(pending(&h).solid_shown().contains(at));
+        // Seen from above the front, up the model is up the screen.
+        assert!(toward.y < 0.0 && toward.x.abs() < 0.01, "{toward:?}");
+        h.hover_at(at);
+        h.run();
+        assert_eq!(cursor(&h), egui::CursorIcon::ResizeVertical);
+        assert!(
+            h.query_by_label("Drag to move the section from above")
+                .is_some()
+        );
+        save_png(&format!("drift_ui_model_plane_hover_{dark}.png"), &mut h);
+        let before = h.render().unwrap();
+        // Up the screen by what 20 mm of the model is there (and some sideways, which is
+        // nothing to it): 20 mm higher than the middle.
+        let by = egui::vec2(11.0, toward.y * 20.0);
+        drag_from(&mut h, at, by);
+        assert_eq!(cursor(&h), egui::CursorIcon::ResizeVertical);
+        let height = HIGH * (1.0 - cut_of(&h, Side::SectionPlan));
+        let per_point = 1.0 / f64::from(toward.length());
+        assert!(
+            (height - (HIGH * 0.5 + 20.0)).abs() <= per_point.max(1.0),
+            "{height}"
+        );
+        let said = format!("Section from above: {height} mm above the bottom");
+        assert!(h.query_by_label(&said).is_some(), "{said}");
+        // The handle went with the pointer, and the line on the sheet with it.
+        let (now, _) = pending(&h).handle_shown(Side::SectionPlan).unwrap();
+        assert!((now.y - (at.y + by.y)).abs() < 1.5 && (now.x - at.x).abs() < 0.01);
+        let line = pending(&h)
+            .cut_shown(Side::SectionPlan, Side::Front)
+            .unwrap();
+        let front = pending(&h).view_shown(Side::Front).unwrap();
+        assert!(line.a.y < front.center().y - 1.0, "above the middle");
+        save_png(&format!("drift_ui_model_plane_drag_{dark}.png"), &mut h);
+        button(&h, at + by, false);
+        h.run();
+        // The model wasn't turned by it, to look at or for the views.
+        assert!(pending(&h).options.turn == Turn::NONE);
+        assert!(reset_is_off(&h));
+        assert!(before != h.render().unwrap());
+        let cut = cut_of(&h, Side::SectionPlan);
+
+        // A drag that starts off the handle turns the model, and leaves the cut alone.
+        drag_model(&mut h, egui::vec2(120.0, -20.0));
+        assert_eq!(cut_of(&h, Side::SectionPlan), cut);
+        assert!(pending(&h).options.turn == Turn::NONE);
+        assert!(!reset_is_off(&h));
+        let (turned, _) = pending(&h).handle_shown(Side::SectionPlan).unwrap();
+        assert!(turned.distance(now) > 20.0, "the handle went round with it");
+        save_png(&format!("drift_ui_model_plane_turned_{dark}.png"), &mut h);
+        h.get_by_label("Reset").click();
+        h.run();
+        // A click on a face still makes it the front; the cut stays with the section.
+        let p = on_model(&mut h, "Click to make the right side the front");
+        button(&h, p, true);
+        h.run_steps(1);
+        button(&h, p, false);
+        h.run();
+        assert!(size_said(&h, "80 × 120 × 103"));
+        assert_eq!(cut_of(&h, Side::SectionPlan), cut);
+        // Undo takes the turn back, then the cut.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert!(size_said(&h, "120 × 80 × 103"));
+        assert_eq!(cut_of(&h, Side::SectionPlan), cut);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+    }
+}
+
+/// With several sections on, each has its own line and handle: the one pointed at, or whose
+/// number has the keyboard, is the current one, and only it moves.
+#[test]
+fn the_cut_pointed_at_or_typed_is_the_one_that_moves() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    for label in ["From the front", "From the right", "From above"] {
+        tick(&mut h, label);
+    }
+    h.hover_at(egui::pos2(2.0, 2.0));
+    h.run();
+    assert_eq!(
+        pending(&h).cut_current(),
+        Some(Side::SectionPlan),
+        "the last ticked"
+    );
+    save_png("drift_ui_model_three_cuts.png", &mut h);
+    // The front view shows two: from above (level) and from the right (upright).
+    let level = pending(&h)
+        .cut_shown(Side::SectionPlan, Side::Front)
+        .unwrap();
+    let upright = pending(&h)
+        .cut_shown(Side::SectionSide, Side::Front)
+        .unwrap();
+    assert!((upright.a.x - upright.b.x).abs() < 0.01);
+    assert!(
+        pending(&h)
+            .cut_shown(Side::SectionFront, Side::Front)
+            .is_none()
+    );
+    assert!(
+        pending(&h)
+            .cut_shown(Side::SectionFront, Side::Top)
+            .is_some()
+    );
+    // Each handle on the model is somewhere of its own.
+    let handle = |h: &Harness<'_, DriftApp>, side| pending(h).handle_shown(side).unwrap().0;
+    let sides = [Side::SectionFront, Side::SectionSide, Side::SectionPlan];
+    for (i, a) in sides.iter().enumerate() {
+        for b in &sides[..i] {
+            assert!(
+                handle(&h, *a).distance(handle(&h, *b)) > 30.0,
+                "{a:?} {b:?}"
+            );
+        }
+    }
+    // Pointing at the upright one makes it the current one; dragging it moves it alone.
+    let from = upright.a.lerp(upright.b, 0.2);
+    h.hover_at(from);
+    h.run();
+    assert_eq!(cursor(&h), egui::CursorIcon::ResizeHorizontal);
+    assert_eq!(pending(&h).cut_current(), Some(Side::SectionSide));
+    assert!(
+        h.query_by_label("Drag to move the section from the right")
+            .is_some()
+    );
+    let by = egui::vec2(-10.0, 4.0);
+    drag_from(&mut h, from, by);
+    save_png("drift_ui_model_three_cuts_drag.png", &mut h);
+    button(&h, from + by, false);
+    h.run();
+    // (Seen from the front the right side is on the right: to the left is further in.)
+    assert!(cut_of(&h, Side::SectionSide) > 0.55);
+    assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+    assert_eq!(cut_of(&h, Side::SectionFront), 0.5);
+    // Where two cross, the current one is had.
+    let cross = egui::pos2(
+        pending(&h)
+            .cut_shown(Side::SectionSide, Side::Front)
+            .unwrap()
+            .a
+            .x,
+        level.a.y,
+    );
+    h.hover_at(cross);
+    h.run();
+    assert_eq!(pending(&h).cut_current(), Some(Side::SectionSide));
+    // The handle of another on the model makes that one current.
+    h.hover_at(handle(&h, Side::SectionFront));
+    h.run();
+    assert_eq!(pending(&h).cut_current(), Some(Side::SectionFront));
+    // The keyboard: Tab to a section's number, and the arrows move its cut by round steps.
+    h.hover_at(egui::pos2(2.0, 2.0));
+    h.run();
+    const HEIGHT: &str = "Height of the section from above";
+    for _ in 0..60 {
+        if h.get_by_label(HEIGHT).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    assert!(h.get_by_label(HEIGHT).is_focused());
+    assert_eq!(pending(&h).cut_current(), Some(Side::SectionPlan));
+    h.key_press(Key::ArrowUp);
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    let height = HIGH * (1.0 - cut_of(&h, Side::SectionPlan));
+    assert!(
+        (height - 52.5).abs() < 1e-6,
+        "two steps of half a millimetre up: {height}"
+    );
+    h.key_press(Key::ArrowDown);
+    h.run();
+    let height = HIGH * (1.0 - cut_of(&h, Side::SectionPlan));
+    assert!((height - 52.0).abs() < 1e-6, "{height}");
+    // Unticked, its line and handle go.
+    tick(&mut h, "From above");
+    assert!(
+        pending(&h)
+            .cut_shown(Side::SectionPlan, Side::Front)
+            .is_none()
+    );
+    assert!(pending(&h).handle_shown(Side::SectionPlan).is_none());
+    assert_ne!(pending(&h).cut_current(), Some(Side::SectionPlan));
+}
+
+/// In the smallest window the cut is still in reach: the pictures stay, with the line and the
+/// handle on them, and the number is scrolled to.
+#[test]
+fn a_cut_is_moved_in_the_smallest_window() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness_sized(480.0, 360.0) else {
+        return;
+    };
+    dialog(&mut h, 1.0);
+    let options = &mut h.state_mut().pending_model.as_mut().unwrap().options;
+    options.sides.insert(Side::SectionPlan);
+    h.run();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 360.0));
+    let (at, toward) = pending(&h).handle_shown(Side::SectionPlan).unwrap();
+    assert!(window.contains(at));
+    // (Up by 15: by 20 it would be in reach of the middle of the bore, at 75, and caught.)
+    let by = egui::vec2(0.0, toward.y * 15.0);
+    drag_from(&mut h, at, by);
+    save_png("drift_ui_model_cut_small.png", &mut h);
+    button(&h, at + by, false);
+    h.run();
+    let height = HIGH * (1.0 - cut_of(&h, Side::SectionPlan));
+    assert!(
+        (height - 66.5).abs() <= 2.0 / f64::from(toward.length()),
+        "{height}"
+    );
+    let line = pending(&h)
+        .cut_shown(Side::SectionPlan, Side::Front)
+        .unwrap();
+    assert!(window.contains(line.a) && window.contains(line.b));
+    const HEIGHT: &str = "Height of the section from above";
+    for _ in 0..60 {
+        if h.get_by_label(HEIGHT).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    h.run();
+    assert!(window.contains_rect(h.get_by_label(HEIGHT).rect()));
+}
+
+/// A model whose views take long to draw isn't drawn again at each move of the drag: the line
+/// and the length follow the pointer, and the section is cut once it is let go of.
+#[test]
+fn a_heavy_models_section_is_cut_when_the_drag_ends() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    // (By a clock that says each drawing took a second, whatever it took.)
+    let model = h.state_mut().pending_model.as_mut().unwrap();
+    let ticks = std::cell::Cell::new(0.0);
+    model.set_clock(move || {
+        ticks.set(ticks.get() + 1.0);
+        ticks.get()
+    });
+    assert!(model.is_live(), "until it has been seen to be slow");
+    tick(&mut h, "From above");
+    let line = pending(&h)
+        .cut_shown(Side::SectionPlan, Side::Front)
+        .unwrap();
+    let page = pending(&h).page_shown().expect("a page").clone();
+    let from = line.a.lerp(line.b, 0.5);
+    let by = egui::vec2(0.0, 14.0);
+    drag_from(&mut h, from, by);
+    // Held: the line has moved and the length is said; the views are as they were.
+    let now = pending(&h)
+        .cut_shown(Side::SectionPlan, Side::Front)
+        .unwrap();
+    assert!((now.a.y - (from.y + by.y)).abs() < 1.5);
+    assert!(
+        h.query_by_label_contains("Section from above: ").is_some()
+            && h.query_by_label_contains("51.5 mm").is_none()
+    );
+    assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+    assert!(pending(&h).page_shown().expect("a page").items == page.items);
+    button(&h, from + by, false);
+    h.run();
+    assert!(cut_of(&h, Side::SectionPlan) > 0.55);
+    assert!(pending(&h).page_shown().expect("a page").items != page.items);
+    // And one undo takes it back.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+}
+
+fn pending_mut<'a>(h: &'a mut Harness<'_, DriftApp>) -> &'a mut crate::app::model_ui::PendingModel {
+    h.state_mut().pending_model.as_mut().unwrap()
+}
+
+/// The level of the bracket, by its height, that a cut from above can be caught on.
+fn level_at(h: &mut Harness<'_, DriftApp>, height: f64) -> drift_io::model::Level {
+    let levels = pending_mut(h).cut_levels(drift_io::model::Side::SectionPlan);
+    let found = levels
+        .into_iter()
+        .find(|l| (HIGH * (1.0 - l.through) - height).abs() < 1e-3);
+    found.unwrap_or_else(|| panic!("nothing at {height}"))
+}
+
+/// Move the pointer to `p` with Alt held, for the frame that takes.
+fn hover_with_alt(h: &mut Harness<'_, DriftApp>, p: egui::Pos2) {
+    h.event(Event::ModifiersChanged(EguiModifiers::ALT));
+    h.hover_at(p);
+    h.run_steps(1);
+}
+
+/// A cut dragged near a face, a corner or the middle of a hole is caught by it, exactly, and
+/// says so; Alt lets it by. The bracket, from above: the top of its base is a face at 14, the
+/// rib meets the upright in two corners at 46, and the bore's middle is at 75.
+#[test]
+fn a_dragged_cut_is_caught_by_a_face_a_corner_and_a_hole() {
+    use drift_io::model::{Caught, Side};
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        dialog(&mut h, 1.0);
+        tick(&mut h, "From above");
+        let plan = Side::SectionPlan;
+        let said = |h: &Harness<'_, DriftApp>, text: &str| {
+            let said = format!("Section from above: {text}");
+            assert!(h.query_by_label(&said).is_some(), "{said}");
+        };
+
+        // On the sheet. The line is let go of a few points off each: within reach. (Above the
+        // top of the base, for the counterbores' floors are just under it.)
+        for (height, off, kind, words, png) in [
+            (
+                46.0,
+                3.0,
+                Caught::Corner,
+                "46 mm above the bottom, at a corner",
+                "corner",
+            ),
+            (
+                75.0,
+                3.0,
+                Caught::Center,
+                "75 mm above the bottom, through a center",
+                "center",
+            ),
+            (
+                14.0,
+                -1.5,
+                Caught::Face,
+                "14 mm above the bottom, on a face",
+                "face",
+            ),
+        ] {
+            let level = level_at(&mut h, height);
+            assert_eq!(level.kind, kind);
+            let line = pending(&h).cut_shown(plan, Side::Front).unwrap();
+            let from = line.a.lerp(line.b, 0.35);
+            let now = HIGH * (1.0 - cut_of(&h, plan));
+            // (Up the model is up the sheet.)
+            let by = egui::vec2(0.0, (now - height) as f32 * line.toward.length() + off);
+            drag_from(&mut h, from, by);
+            assert_eq!(cut_of(&h, plan), level.through, "exactly on it");
+            assert_eq!(pending_mut(&mut h).cut_caught(plan), Some(kind));
+            said(&h, words);
+            save_png(&format!("drift_ui_model_caught_{png}_{dark}.png"), &mut h);
+            button(&h, from + by, false);
+            h.run();
+            assert_eq!(cut_of(&h, plan), level.through);
+        }
+        // With Alt held it goes by: where the pointer is, on nothing.
+        let face = level_at(&mut h, 14.0);
+        let line = pending(&h).cut_shown(plan, Side::Front).unwrap();
+        let from = line.a.lerp(line.b, 0.35);
+        let by = egui::vec2(0.0, -3.0);
+        // (Out and back, so it is a drag: a press that hardly moves is a click.)
+        drag_from(&mut h, from, egui::vec2(0.0, -30.0));
+        assert_ne!(cut_of(&h, plan), face.through);
+        h.hover_at(from + by);
+        h.run_steps(1);
+        assert_eq!(cut_of(&h, plan), face.through, "caught again, coming back");
+        hover_with_alt(&mut h, from + by);
+        let free = cut_of(&h, plan);
+        assert!(
+            free != face.through && (free - face.through).abs() < 0.1,
+            "{free}"
+        );
+        assert_eq!(pending_mut(&mut h).cut_caught(plan), None);
+        // Alt let go of, it is caught again in the same drag.
+        h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+        h.hover_at(from + by);
+        h.run_steps(1);
+        assert_eq!(cut_of(&h, plan), face.through);
+        button(&h, from + by, false);
+        h.run();
+
+        // On the model: the handle, let go of 3 points short of the corners' height.
+        let corner = level_at(&mut h, 46.0);
+        let (at, toward) = pending(&h).handle_shown(plan).unwrap();
+        let by = egui::vec2(0.0, toward.y * (46.0 - 14.0) + 3.0);
+        drag_from(&mut h, at, by);
+        assert_eq!(cut_of(&h, plan), corner.through);
+        said(&h, "46 mm above the bottom, at a corner");
+        save_png(&format!("drift_ui_model_caught_3d_{dark}.png"), &mut h);
+        button(&h, at + by, false);
+        h.run();
+        // One undo a drag, as ever.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(cut_of(&h, plan), face.through);
+    }
+}
+
+/// With the handle held, pointing right at a corner, or at a flat face the cut can lie in, puts
+/// the cut there: but only with the pointer well off the handle's own path, so a plain drag
+/// along it never jumps.
+#[test]
+fn a_held_cut_is_aimed_at_a_corner_or_a_face_off_its_path() {
+    use drift_io::model::{Caught, Side};
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    tick(&mut h, "From above");
+    let plan = Side::SectionPlan;
+    let corner = level_at(&mut h, 46.0);
+    let top = level_at(&mut h, 14.0);
+    let (at, toward) = pending(&h).handle_shown(plan).unwrap();
+    // The corners where the rib meets the upright, one each side of the rib: the one that
+    // shows from here can be aimed at, the one behind the rib can't.
+    let corners: Vec<egui::Pos2> = corner
+        .points
+        .iter()
+        .filter_map(|p| pending(&h).pictured(*p))
+        .collect();
+    assert_eq!(corners.len(), 2);
+    let mut caught = Vec::new();
+    for aim in corners {
+        assert!((aim.x - at.x).abs() > 40.0, "{aim:?} {at:?}");
+        h.hover_at(at);
+        h.run();
+        button(&h, at, true);
+        // First straight up the handle's path to the corner's height on the screen: that is a
+        // plain drag, and it goes where the pointer is, not to the corner.
+        let level = egui::pos2(at.x, aim.y);
+        for k in 1..=8 {
+            h.hover_at(at.lerp(level, k as f32 / 8.0));
+            h.run_steps(1);
+        }
+        let dragged = HIGH * (1.0 - cut_of(&h, plan));
+        let plain = 51.5 + f64::from((aim.y - at.y) / toward.y);
+        assert!(
+            (dragged - plain).abs() < 1.0 && (dragged - 46.0).abs() > 4.0,
+            "{dragged} {plain}"
+        );
+        // Then across to the corner itself.
+        for k in 1..=8 {
+            h.hover_at(level.lerp(aim, k as f32 / 8.0));
+            h.run_steps(1);
+        }
+        let there = cut_of(&h, plan) == corner.through;
+        if there {
+            let said = "Section from above: 46 mm above the bottom, at a corner";
+            assert!(h.query_by_label(said).is_some());
+            save_png("drift_ui_model_aim_corner.png", &mut h);
+        }
+        caught.push(there);
+        button(&h, aim, false);
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(cut_of(&h, plan), 0.5);
+    }
+    caught.sort();
+    assert_eq!(
+        caught,
+        [false, true],
+        "the one that shows, and not the hidden one"
+    );
+    // On to the top of the base, a flat face the cut can lie in: a point of it that shows,
+    // found by what the model says of it when nothing is held.
+    let rect = pending(&h).solid_shown();
+    // (The first place that is the model's top, from the picture's foot up, is the base's.)
+    let mut face = None;
+    'found: for j in (1..40).rev() {
+        for i in 1..12 {
+            let p = rect.min + rect.size() * egui::vec2(i as f32 / 40.0 + 0.1, j as f32 / 40.0);
+            h.hover_at(p);
+            h.run();
+            if h.query_by_label("Click to make the top the front")
+                .is_some()
+            {
+                face = Some(p);
+                break 'found;
+            }
+        }
+    }
+    let face = face.expect("the base's top") + egui::vec2(0.0, -3.0);
+    let (at, _) = pending(&h).handle_shown(plan).unwrap();
+    h.hover_at(at);
+    h.run();
+    button(&h, at, true);
+    for k in 1..=8 {
+        h.hover_at(at.lerp(face, k as f32 / 8.0));
+        h.run_steps(1);
+    }
+    assert_eq!(cut_of(&h, plan), top.through);
+    assert_eq!(pending_mut(&mut h).cut_caught(plan), Some(Caught::Face));
+    assert!(
+        h.query_by_label("Section from above: 14 mm above the bottom, on a face")
+            .is_some()
+    );
+    save_png("drift_ui_model_aim_face.png", &mut h);
+    // With Alt it follows the pointer along its way only.
+    hover_with_alt(&mut h, face);
+    assert_ne!(cut_of(&h, plan), top.through);
+    h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+    button(&h, face, false);
+    h.run();
+    // It was a drag of the cut all along: the model wasn't turned.
+    assert!(reset_is_off(&h));
+}
+
+/// From the keyboard: Page Up and Page Down in a section's number go to the next thing there
+/// is to cut at, and a number typed that is a face's is on the face.
+#[test]
+fn a_cut_steps_to_the_next_feature_by_keyboard() {
+    use drift_io::model::{Caught, Side};
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    tick(&mut h, "From above");
+    let plan = Side::SectionPlan;
+    const HEIGHT: &str = "Height of the section from above";
+    h.hover_at(egui::pos2(2.0, 2.0));
+    for _ in 0..60 {
+        if h.get_by_label(HEIGHT).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    assert!(h.get_by_label(HEIGHT).is_focused());
+    // From the middle (51.5) up: the bore's middle, then nothing more; down again by each.
+    for (key, height, kind) in [
+        (Key::PageUp, 75.0, Caught::Center),
+        (Key::PageUp, 75.0, Caught::Center),
+        (Key::PageDown, 46.0, Caught::Corner),
+        (Key::PageDown, 14.0, Caught::Face),
+        (Key::PageDown, 9.0, Caught::Face),
+        (Key::PageDown, 0.0, Caught::Face),
+        (Key::PageDown, 0.0, Caught::Face),
+        (Key::PageUp, 9.0, Caught::Face),
+    ] {
+        h.key_press(key);
+        h.run();
+        let level = level_at(&mut h, height);
+        assert_eq!(cut_of(&h, plan), level.through, "{key:?} to {height}");
+        assert_eq!(pending_mut(&mut h).cut_caught(plan), Some(kind));
+        let field = h.get_by_label(HEIGHT);
+        assert!(field.is_focused());
+        assert_eq!(field.value().as_deref(), Some(format!("{height}").as_str()));
+    }
+    save_png("drift_ui_model_caught_keyboard.png", &mut h);
+    // The arrows still step by round amounts from there.
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert!((HIGH * (1.0 - cut_of(&h, plan)) - 9.5).abs() < 1e-9);
+    assert_eq!(pending_mut(&mut h).cut_caught(plan), None);
+    // Typed: 14 is the top of the base, to the last bit.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text("1.4 cm".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(cut_of(&h, plan), level_at(&mut h, 14.0).through);
+    assert!(
+        h.state().pending_model.is_some(),
+        "Enter was for the number"
+    );
+}
+
+/// A section mark as [`section_marks`] says it.
+type MarkSeen = (String, DVec2, DVec2, DVec2, (String, String));
+
+/// The section marks in the drawing: for each, the name of the view it is linked to, its ends,
+/// the way it looks, and what its flags read.
+fn section_marks(h: &Harness<'_, DriftApp>) -> Vec<MarkSeen> {
+    let doc = &h.state().drawing.editor.doc;
+    let mut marks = Vec::new();
+    for (_, a) in doc.annotations() {
+        let drift_core::Annotation::Section {
+            a: from,
+            b: to,
+            flip,
+            view,
+            ..
+        } = a
+        else {
+            continue;
+        };
+        let name = doc.view(view.expect("linked")).unwrap().name.clone();
+        let look = (*to - *from).normalize().perp() * if *flip { -1.0 } else { 1.0 };
+        let reads = crate::notes::mark_reference(doc, a).unwrap();
+        marks.push((name, *from, *to, look, reads));
+    }
+    marks.sort_by(|a, b| a.0.cmp(&b.0));
+    marks
+}
+
+/// Each section gets a real section mark on the sheet that is made: across the view one would
+/// look for it in, at the cut, looking the way the section does, and reading the section's own
+/// view's number and sheet. All in the one undo step.
+#[test]
+fn each_section_gets_its_mark_on_the_sheet() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    for label in ["From the front", "From the right", "From above"] {
+        tick(&mut h, label);
+    }
+    // Cut somewhere that isn't the middle, so which way is which shows: 20 in from the front,
+    // 30 in from the right, 14 up.
+    let options = &mut pending_mut(&mut h).options;
+    options.cuts.insert(Side::SectionFront, 20.0 / 80.0);
+    options.cuts.insert(Side::SectionSide, 30.0 / 120.0);
+    options.cuts.insert(Side::SectionPlan, 1.0 - 14.0 / 103.0);
+    h.hover_at(egui::pos2(2.0, 2.0));
+    h.run();
+    // In the dialog the mark's own view has no second line over it, and the others have theirs.
+    let shown = |h: &Harness<'_, DriftApp>, side, view| pending(h).cut_shown(side, view).unwrap();
+    assert!(shown(&h, Side::SectionPlan, Side::Front).marked);
+    assert!(!shown(&h, Side::SectionPlan, Side::Right).marked);
+    assert!(shown(&h, Side::SectionFront, Side::Top).marked);
+    assert!(shown(&h, Side::SectionSide, Side::Top).marked);
+    assert!(!shown(&h, Side::SectionSide, Side::Front).marked);
+    save_png("drift_ui_model_marks_dialog.png", &mut h);
+    let page = pending(&h).page_shown().expect("a page").clone();
+    h.get_by_label("Draw views").click();
+    h.run_steps(5);
+    save_png("drift_ui_model_marks_sheet.png", &mut h);
+    // What is made is what was shown, marks and all.
+    let (id, sheet) = h.state().drawing.editor.doc.sheets().next().unwrap();
+    let sheet = sheet.clone();
+    let painter = h.ctx.debug_painter();
+    let made = h.state_mut().sheet_page(&painter, id, &sheet);
+    assert_eq!(page.items, made.items);
+
+    let doc = &h.state().drawing.editor.doc;
+    // What each view draws, by all of its curves: the model's box as it sees it. (Its crop
+    // is wider where it holds a mark's flags, and not evenly.)
+    let crop = |name: &str| {
+        let (_, view) = doc.views().find(|(_, v)| v.name == name).expect(name);
+        view.crop()
+    };
+    let drawn = |name: &str| {
+        let crop = crop(name);
+        let mut all = drift_core::Bounds::EMPTY;
+        for (id, _) in doc.iter().filter(|(_, e)| !e.kind.is_point()) {
+            let b = doc.shape(id).unwrap().bounds();
+            if b.min.cmpge(crop.min).all() && b.max.cmple(crop.max).all() {
+                all.include(b.min);
+                all.include(b.max);
+            }
+        }
+        all
+    };
+    let (top, front) = (drawn("Top"), drawn("Front"));
+    assert!((top.size() - DVec2::new(120.0, 80.0)).abs().max_element() < 1e-6);
+    assert!(
+        (front.size() - DVec2::new(120.0, 103.0))
+            .abs()
+            .max_element()
+            < 1e-6
+    );
+    let marks = section_marks(&h);
+    let names: Vec<&str> = marks.iter().map(|m| m.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Section, from above",
+            "Section, from the front",
+            "Section, from the right"
+        ]
+    );
+    for (name, a, b, look, reads) in &marks {
+        // Each reads its own view's number, and the sheet's.
+        let (id, _) = doc.views().find(|(_, v)| &v.name == name).unwrap();
+        assert_eq!(
+            Some(reads.clone()),
+            doc.view_reference_at(id, None),
+            "{name}"
+        );
+        assert_eq!(reads.1, "A-101");
+        let (across, at, level) = match name.as_str() {
+            // 14 above the foot of the front view, level, looking down.
+            "Section, from above" => (front, front.center().y - 51.5 + 14.0, true),
+            // The top view has the model's front at its foot: 20 up from it, looking up the
+            // sheet, to the back.
+            "Section, from the front" => (top, top.center().y - 40.0 + 20.0, true),
+            // And its right on the right: 30 in from that, looking left.
+            _ => (top, top.center().x + 60.0 - 30.0, false),
+        };
+        let want = match name.as_str() {
+            "Section, from above" => DVec2::NEG_Y,
+            "Section, from the front" => DVec2::Y,
+            _ => DVec2::NEG_X,
+        };
+        assert!(look.distance(want) < 1e-9, "{name} looks {look}");
+        if level {
+            assert!((a.y - at).abs() < 1e-9 && (b.y - at).abs() < 1e-9, "{name}");
+        } else {
+            assert!((a.x - at).abs() < 1e-9 && (b.x - at).abs() < 1e-9, "{name}");
+        }
+        // Whole within the view it is across.
+        let _ = across;
+        let held = if name.ends_with("above") {
+            crop("Front")
+        } else {
+            crop("Top")
+        };
+        let within = |p: &DVec2| p.cmpge(held.min).all() && p.cmple(held.max).all();
+        assert!(within(a) && within(b), "{name}");
+    }
+    // One undo takes the marks with the rest.
+    h.state_mut().drawing.editor.undo();
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.editor.doc.annotations().count(), 0);
+}
+
+/// The mark goes in another view that sees the cut edge-on where the likeliest isn't drawn, and
+/// nowhere if none does. With no sheet the marks are in the model all the same, linked, and
+/// read as any mark does whose view is on no sheet yet.
+#[test]
+fn a_sections_mark_goes_where_there_is_a_view_for_it() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    let draw = |h: &mut Harness<'_, DriftApp>, sides: &[Side], sheet: bool| {
+        dialog(h, 1.0);
+        let model = pending_mut(h);
+        model.options.sides = sides.iter().copied().collect();
+        model.sheet = sheet;
+        h.run();
+        h.get_by_label("Draw views").click();
+        h.run_steps(5);
+        let marks = section_marks(h);
+        h.state_mut().drawing.editor.undo();
+        h.run_steps(2);
+        assert_eq!(h.state().drawing.editor.doc.annotations().count(), 0);
+        marks
+    };
+    // No top view: the section from the front is marked on the right view, upright.
+    let marks = draw(
+        &mut h,
+        &[Side::Front, Side::Right, Side::SectionFront],
+        true,
+    );
+    assert_eq!(marks.len(), 1);
+    let (_, a, b, look, _) = &marks[0];
+    assert!((a.x - b.x).abs() < 1e-9, "upright");
+    // (Seen from the right the front is on the left: it looks to the right, to the back.)
+    assert!(look.distance(DVec2::X) < 1e-9, "{look}");
+    // Only views that see it flat on, or none: no mark.
+    for sides in [
+        &[Side::Front, Side::Isometric, Side::SectionFront][..],
+        &[Side::SectionPlan][..],
+        &[Side::SectionPlan, Side::SectionFront][..],
+    ] {
+        assert!(draw(&mut h, sides, true).is_empty(), "{sides:?}");
+    }
+    // No sheet: the mark is drawn in the model, linked to its view, which is on no sheet.
+    let marks = draw(&mut h, &[Side::Front, Side::SectionPlan], false);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].4, ("–".to_owned(), "–".to_owned()));
+}
+
+/// A finger down at `at`: what a touchscreen sends.
+fn touch(h: &Harness<'_, DriftApp>, phase: egui::TouchPhase, at: egui::Pos2) {
+    h.event(Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(1),
+        phase,
+        pos: at,
+        force: None,
+    });
+}
+
+/// A finger put down at `from` and dragged `by`, in ten steps, and still down.
+fn finger_drag(h: &mut Harness<'_, DriftApp>, from: egui::Pos2, by: egui::Vec2) {
+    touch(h, egui::TouchPhase::Start, from);
+    h.hover_at(from);
+    button(h, from, true);
+    h.run_steps(1);
+    for k in 1..=10 {
+        let p = from + by * (k as f32 / 10.0);
+        touch(h, egui::TouchPhase::Move, p);
+        h.hover_at(p);
+        h.run_steps(1);
+    }
+}
+
+/// And lifted, at `at`.
+fn finger_up(h: &mut Harness<'_, DriftApp>, at: egui::Pos2) {
+    touch(h, egui::TouchPhase::End, at);
+    h.input_mut().events.extend([
+        Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: EguiModifiers::NONE,
+        },
+        Event::PointerGone,
+    ]);
+    h.run();
+}
+
+/// A finger moves a cut as a mouse does, and reaches it from further off: the handle on the
+/// model from 22 points away, the line on the sheet from 11. A mouse that far off turns the
+/// model, or does nothing.
+#[test]
+fn a_cut_is_dragged_by_a_finger_from_further_off() {
+    use drift_io::model::Side;
+    let plan = Side::SectionPlan;
+    for finger in [false, true] {
+        let Some(mut h) = harness() else { return };
+        dialog(&mut h, 1.0);
+        tick(&mut h, "From above");
+        h.event(Event::PointerGone);
+        h.run();
+        if finger {
+            // (Reaches are for the screen it is: known for one that is touched once touched.)
+            let off = egui::pos2(3.0, 3.0);
+            touch(&h, egui::TouchPhase::Start, off);
+            touch(&h, egui::TouchPhase::End, off);
+            h.run();
+        }
+        let drag = |h: &mut Harness<'_, DriftApp>, from: egui::Pos2, by: egui::Vec2| {
+            if finger {
+                finger_drag(h, from, by);
+                finger_up(h, from + by);
+            } else {
+                drag_from(h, from, by);
+                button(h, from + by, false);
+                h.run();
+            }
+        };
+        // The handle, from 22 points to its right: up by what 20 mm is.
+        let (at, toward) = pending(&h).handle_shown(plan).unwrap();
+        drag(
+            &mut h,
+            at + egui::vec2(22.0, 0.0),
+            egui::vec2(0.0, toward.y * 20.0),
+        );
+        let height = HIGH * (1.0 - cut_of(&h, plan));
+        if finger {
+            assert!((height - 71.5).abs() <= 1.0, "{height}");
+            assert!(reset_is_off(&h), "the model wasn't turned");
+        } else {
+            assert_eq!(height, 51.5, "a mouse isn't on it from there");
+            assert!(!reset_is_off(&h), "and turned the model");
+            h.get_by_label("Reset").click();
+            h.run();
+        }
+        // The line on the sheet, from 11 points under it: down by 20 points.
+        let before = cut_of(&h, plan);
+        let line = pending(&h).cut_shown(plan, Side::Right).unwrap();
+        let from = line.a.lerp(line.b, 0.5) + egui::vec2(0.0, 11.0);
+        drag(&mut h, from, egui::vec2(0.0, 20.0));
+        if finger {
+            assert!(cut_of(&h, plan) > before + 0.1, "lower");
+            save_png("drift_ui_model_touch.png", &mut h);
+        } else {
+            assert_eq!(cut_of(&h, plan), before);
+        }
+        assert!(size_said(&h, "120 × 80 × 103"), "no face was clicked by it");
+    }
+}
+
+/// A finger dragged over the sheet, away from any cut's line, scrolls the dialog, as it does
+/// over the options: the sheet doesn't hold on to it.
+#[test]
+fn a_finger_dragged_on_the_sheet_scrolls_the_dialog() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness_sized(480.0, 360.0) else {
+        return;
+    };
+    dialog(&mut h, 1.0);
+    pending_mut(&mut h).options.sides.insert(Side::SectionPlan);
+    h.run();
+    let sheet = pending(&h).view_shown(Side::Isometric).unwrap();
+    let line = pending(&h)
+        .cut_shown(Side::SectionPlan, Side::Front)
+        .unwrap();
+    // (Clear of the line: over the isometric view, which has none.)
+    let from = sheet.center();
+    assert!((from.y - line.a.y).abs() > 20.0 || (from.x - line.a.x).abs() > 20.0);
+    let top = |h: &Harness<'_, DriftApp>| pending(h).solid_shown().top();
+    let before = top(&h);
+    finger_drag(&mut h, from, egui::vec2(0.0, -60.0));
+    finger_up(&mut h, from + egui::vec2(0.0, -60.0));
+    h.run();
+    assert!(top(&h) < before - 30.0, "{} from {before}", top(&h));
+    assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+    assert!(size_said(&h, "120 × 80 × 103"));
+}
+
+/// The rim of the current cut's pane, where it shows clear of the model, has hold of the cut
+/// too: a far larger thing to grab than the handle. Inside the pane, and over the model, a
+/// drag still turns the model.
+#[test]
+fn the_rim_of_the_pane_moves_the_cut_and_inside_it_the_model_turns() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    tick(&mut h, "From above");
+    let plan = Side::SectionPlan;
+    let (at, toward) = pending(&h).handle_shown(plan).unwrap();
+    h.hover_at(egui::pos2(2.0, 2.0));
+    h.run();
+    let rim = pending(&h).rim_shown();
+    // A place on it well away from the handle.
+    let far = rim.iter().copied().filter(|p| p.distance(at) > 80.0);
+    let from = far
+        .max_by(|a, b| a.distance(at).total_cmp(&b.distance(at)))
+        .expect("a rim that shows");
+    h.hover_at(from);
+    h.run();
+    assert_eq!(cursor(&h), egui::CursorIcon::ResizeVertical);
+    assert!(
+        h.query_by_label("Drag to move the section from above")
+            .is_some()
+    );
+    save_png("drift_ui_model_rim_hover.png", &mut h);
+    let by = egui::vec2(0.0, toward.y * 20.0);
+    drag_from(&mut h, from, by);
+    let height = HIGH * (1.0 - cut_of(&h, plan));
+    assert!((height - 71.5).abs() <= 1.0, "{height}");
+    button(&h, from + by, false);
+    h.run();
+    assert!(reset_is_off(&h), "the model wasn't turned");
+    // Over the model's own middle, though the pane goes through there, a drag turns it.
+    let cut = cut_of(&h, plan);
+    drag_model(&mut h, egui::vec2(60.0, 10.0));
+    assert_eq!(cut_of(&h, plan), cut);
+    assert!(!reset_is_off(&h));
+}
+
+/// In feet and inches: lengths are said that way, a drag stops at round ones of them, and a
+/// face still catches it. The bracket as a file in inches: 10 ft long, 8 ft 7 in high.
+#[test]
+fn a_cut_is_dragged_and_caught_in_feet_and_inches() {
+    use drift_core::Units;
+    use drift_io::model::{Caught, Side};
+    let Some(mut h) = harness() else { return };
+    let doc = &mut h.state_mut().drawing.editor.doc;
+    doc.set_units(Units::architectural());
+    dialog(&mut h, 25.4);
+    let size = h.get_by_label_contains("(wide × deep × high)");
+    let size = egui_kittest::kittest::NodeT::accesskit_node(&size);
+    let size = size.label().or(size.value());
+    assert_eq!(
+        size.as_deref(),
+        Some("10'-0\" × 6'-8\" × 8'-7\" (wide × deep × high)")
+    );
+    tick(&mut h, "From above");
+    let plan = Side::SectionPlan;
+    let high = HIGH * 25.4;
+    let line = pending(&h).cut_shown(plan, Side::Front).unwrap();
+    let from = line.a.lerp(line.b, 0.35);
+    // Up the sheet by what 9 in is: about 5 ft, between the rib's corners and the bore's
+    // middle and in reach of neither.
+    let by = egui::vec2(0.0, -9.0 * 25.4 * line.toward.length());
+    drag_from(&mut h, from, by);
+    let height = high * (1.0 - cut_of(&h, plan));
+    assert_eq!(pending_mut(&mut h).cut_caught(plan), None);
+    // A whole number of inches, said in feet and inches.
+    let inches = height / 25.4;
+    // (To what the file's 32-bit numbers make of the model's height.)
+    assert!((inches - inches.round()).abs() < 1e-5, "{inches} in");
+    assert!((56.0..65.0).contains(&inches), "{inches} in");
+    let length = format!("{}'-{}\"", (inches / 12.0).floor(), inches.round() % 12.0);
+    assert_eq!(length, Units::architectural().format_length(height));
+    let said = format!("Section from above: {length} above the bottom");
+    assert!(h.query_by_label(&said).is_some(), "{said}");
+    save_png("drift_ui_model_feet.png", &mut h);
+    button(&h, from + by, false);
+    h.run();
+    // Down to near the top of the base, 14 in up: caught, and said so.
+    let level = level_at_of(&mut h, plan, 14.0 * 25.4, high);
+    let line = pending(&h).cut_shown(plan, Side::Front).unwrap();
+    let from = line.a.lerp(line.b, 0.35);
+    let by = egui::vec2(
+        0.0,
+        (height - 14.0 * 25.4) as f32 * line.toward.length() - 1.5,
+    );
+    drag_from(&mut h, from, by);
+    assert_eq!(cut_of(&h, plan), level.through);
+    assert_eq!(level.kind, Caught::Face);
+    let said = "Section from above: 1'-2\" above the bottom, on a face";
+    assert!(h.query_by_label(said).is_some());
+    button(&h, from + by, false);
+    h.run();
+    let field = h.get_by_label("Height of the section from above");
+    assert_eq!(field.value().as_deref(), Some("1'-2\""));
+}
+
+/// The level at a length of the way a section moves, in a model `whole` deep that way.
+fn level_at_of(
+    h: &mut Harness<'_, DriftApp>,
+    side: drift_io::model::Side,
+    length: f64,
+    whole: f64,
+) -> drift_io::model::Level {
+    let levels = pending_mut(h).cut_levels(side);
+    let plan = side == drift_io::model::Side::SectionPlan;
+    let of = |l: &drift_io::model::Level| whole * if plan { 1.0 - l.through } else { l.through };
+    let found = levels.into_iter().find(|l| (of(l) - length).abs() < 1e-3);
+    found.unwrap_or_else(|| panic!("nothing at {length}"))
+}
+
+/// A model turned askew, by making its rib's slope the front: the cut is dragged in both
+/// pictures as it is in one that stands square, is caught by what is square to its way now,
+/// and what is drawn is what was shown.
+#[test]
+fn a_cut_is_dragged_on_a_model_turned_to_a_slant() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    let options = &mut pending_mut(&mut h).options;
+    options.sides = [Side::Top].into();
+    h.run();
+    // The rib's slope, found in the top view as it is elsewhere, and made the front.
+    let mut slope = None;
+    'found: for i in 0..20 {
+        for j in 0..20 {
+            let by = egui::vec2(i as f32 / 20.0 - 0.475, j as f32 / 20.0 - 0.475);
+            let p = on_view(&h, Side::Top, by);
+            h.hover_at(p);
+            h.run();
+            if h.query_by_label("Click to make this slanted face the front")
+                .is_some()
+            {
+                slope = Some(p);
+                break 'found;
+            }
+        }
+    }
+    let p = slope.expect("the rib's slope");
+    h.drag_at(p);
+    h.drop_at(p);
+    h.run();
+    let model = pending_mut(&mut h);
+    assert!(!model.options.turn.is_square(), "askew");
+    model.options.sides = [Side::Front, Side::Top, Side::Right, Side::SectionFront].into();
+    h.run_steps(12);
+    h.run();
+    let front = Side::SectionFront;
+    let size = pending_mut(&mut h).views().as_ref().unwrap().size;
+    // The slope is the front now: a face square to the way the section from the front moves,
+    // and the nearest thing to the looker bar the corners of the base.
+    let levels = pending_mut(&mut h).cut_levels(front);
+    let faces: Vec<f64> = levels
+        .iter()
+        .filter(|l| l.kind == drift_io::model::Caught::Face)
+        .map(|l| size.y * l.through)
+        .collect();
+    assert!(!faces.is_empty(), "the slope itself: {levels:?}");
+    // On the model: the handle moves along the way to the looker as that is on the screen now.
+    let (at, toward) = pending(&h).handle_shown(front).expect("a handle");
+    let way = toward.normalized();
+    assert!(
+        way.x.abs() > 0.05 && way.y.abs() > 0.05,
+        "askew on the screen: {way:?}"
+    );
+    assert!(matches!(
+        {
+            h.hover_at(at);
+            h.run();
+            cursor(&h)
+        },
+        egui::CursorIcon::ResizeNeSw | egui::CursorIcon::ResizeNwSe
+    ));
+    let before = cut_of(&h, front);
+    // 15 mm further in: away from the looker. (With Alt, to see the mapping by itself.)
+    let by = -toward * 15.0;
+    h.hover_at(at);
+    h.run();
+    button(&h, at, true);
+    for k in 1..=10 {
+        hover_with_alt(&mut h, at + by * (k as f32 / 10.0));
+    }
+    let moved = (cut_of(&h, front) - before) * size.y;
+    assert!((moved - 15.0).abs() < 0.2, "{moved}");
+    let (now, _) = pending(&h).handle_shown(front).unwrap();
+    assert!(
+        now.distance(at + by) < 1.5,
+        "the handle went with the pointer"
+    );
+    save_png("drift_ui_model_slanted_cut.png", &mut h);
+    h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+    button(&h, at + by, false);
+    h.run();
+    // On the sheet: its line across the top view, level; dragged up the sheet it goes further
+    // in, by as much.
+    let line = pending(&h).cut_shown(front, Side::Top).expect("a line");
+    assert!((line.a.y - line.b.y).abs() < 0.01);
+    let from = line.a.lerp(line.b, 0.4);
+    let before = cut_of(&h, front);
+    let by = egui::vec2(0.0, -12.0);
+    h.hover_at(from);
+    h.run();
+    button(&h, from, true);
+    for k in 1..=10 {
+        hover_with_alt(&mut h, from + by * (k as f32 / 10.0));
+    }
+    let moved = (cut_of(&h, front) - before) * size.y;
+    let want = 12.0 / f64::from(line.toward.length());
+    assert!(
+        (moved - want).abs() < want * 0.02 + 0.05,
+        "{moved} for {want}"
+    );
+    h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+    button(&h, from + by, false);
+    h.run();
+    // Page Down from there is on a level, to the last bit, in a frame that is askew.
+    const DEPTH: &str = "Depth of the section from the front";
+    h.hover_at(egui::pos2(2.0, 2.0));
+    for _ in 0..60 {
+        if h.get_by_label(DEPTH).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    h.key_press(Key::PageDown);
+    h.run();
+    assert!(pending_mut(&mut h).cut_caught(front).is_some());
+    // What is drawn is what was shown.
+    let shown = pending(&h).page_shown().expect("a page").clone();
+    h.get_by_label("Draw views").click();
+    h.run();
+    let (id, sheet) = h.state().drawing.editor.doc.sheets().next().unwrap();
+    let sheet = sheet.clone();
+    let painter = h.ctx.debug_painter();
+    let made = h.state_mut().sheet_page(&painter, id, &sheet);
+    assert_eq!(shown.items, made.items);
+    assert_eq!(section_marks(&h).len(), 1);
+}
+
+/// A turned part of 22 steps, 1,200 points round, as an STL file: 108,000 triangles and more,
+/// every one on a curved wall or a ring.
+fn heavy_stl() -> Vec<u8> {
+    let (steps, round) = (22u32, 1200u32);
+    let radius = |k: u32| 30.0 + 12.0 * (f64::from(k) * 0.9).sin();
+    // Its profile, up one side: out along the foot, up each step, in along the top.
+    let mut profile = vec![(0.0, 0.0)];
+    for k in 0..steps {
+        profile.push((radius(k), f64::from(k) * 5.0));
+        profile.push((radius(k), f64::from(k + 1) * 5.0));
+    }
+    profile.push((0.0, f64::from(steps) * 5.0));
+    let at = |(r, z): (f64, f64), i: u32| {
+        let turn = std::f64::consts::TAU * f64::from(i % round) / f64::from(round);
+        [(r * turn.cos()) as f32, (r * turn.sin()) as f32, z as f32]
+    };
+    let mut triangles: Vec<[[f32; 3]; 3]> = Vec::new();
+    for w in profile.windows(2) {
+        for i in 0..round {
+            let (a, b, c, d) = (at(w[0], i), at(w[0], i + 1), at(w[1], i + 1), at(w[1], i));
+            if w[0].0 > 0.0 {
+                triangles.push([a, b, c]);
+            }
+            if w[1].0 > 0.0 {
+                triangles.push([a, c, d]);
+            }
+        }
+    }
+    let mut stl = vec![0u8; 80];
+    stl.extend((triangles.len() as u32).to_le_bytes());
+    for t in &triangles {
+        stl.extend([0u8; 12]);
+        for v in t.iter().flatten() {
+            stl.extend(v.to_le_bytes());
+        }
+        stl.extend([0u8; 2]);
+    }
+    assert!(triangles.len() > 100_000, "{}", triangles.len());
+    stl
+}
+
+/// A really heavy model (over 100,000 triangles, all curved), by a clock that says what a
+/// slow machine's would: each drawing of its views takes half a second. Dragged, its cut's line
+/// and length follow the pointer and its views wait; let go of, they are drawn once. And by a
+/// clock that says they are quick, the same model is cut afresh as it is dragged.
+#[test]
+fn a_heavy_model_is_cut_when_the_drag_ends_by_how_long_it_took_to_draw() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    let stl = heavy_stl();
+    let plan = Side::SectionPlan;
+    for slow in [true, false] {
+        h.state_mut().begin_model("turned.stl", &stl, None, 0.0);
+        let model = pending_mut(&mut h);
+        model.options.sides = [Side::Front, plan].into();
+        model.options.hidden = false;
+        // Each reading of the clock is a quarter of a second after the last: a drawing, timed
+        // by two of them, took that. Or no time at all.
+        let ticks = std::cell::Cell::new(0.0);
+        model.set_clock(move || {
+            ticks.set(ticks.get() + if slow { 0.25 } else { 0.0 });
+            ticks.get()
+        });
+        h.run();
+        assert_eq!(pending(&h).is_live(), !slow);
+        let page = pending(&h).page_shown().expect("a page").clone();
+        let line = pending(&h).cut_shown(plan, Side::Front).expect("a line");
+        let from = line.a.lerp(line.b, 0.5);
+        // (With Alt, so nothing catches it: this is about when it is drawn.)
+        let by = egui::vec2(0.0, 17.0);
+        h.hover_at(from);
+        h.run();
+        button(&h, from, true);
+        for k in 1..=4 {
+            hover_with_alt(&mut h, from + by * (k as f32 / 4.0));
+        }
+        // The line is with the pointer and the length is said, either way.
+        let now = pending(&h).cut_shown(plan, Side::Front).unwrap();
+        assert!((now.a.y - (from.y + by.y)).abs() < 1.5);
+        assert!(h.query_by_label_contains("Section from above: ").is_some());
+        let drawn = pending(&h).page_shown().expect("a page").items != page.items;
+        assert_eq!(drawn, !slow, "drawn again while held");
+        assert_eq!(cut_of(&h, plan) != 0.5, !slow);
+        if slow {
+            save_png("drift_ui_model_heavy_held.png", &mut h);
+        }
+        h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+        button(&h, from + by, false);
+        h.run();
+        assert!(cut_of(&h, plan) > 0.5);
+        assert!(pending(&h).page_shown().expect("a page").items != page.items);
+        h.get_by_label("Cancel").click();
+        h.run();
+    }
+}
+
+/// All that is drawn of each section mark in the drawing, as a sheet draws it in the view the
+/// mark is across (flags, cutting line, and what is written by them), with that view's crop:
+/// both in the model's millimetres.
+fn marks_drawn(h: &Harness<'_, DriftApp>) -> Vec<(drift_core::Bounds, drift_core::Bounds)> {
+    use crate::notes::Mark;
+    let doc = &h.state().drawing.editor.doc;
+    let painter = h.ctx.debug_painter();
+    let mut out = Vec::new();
+    for (id, a) in doc.annotations() {
+        let drift_core::Annotation::Section { a, b, view, .. } = a else {
+            continue;
+        };
+        // The view it is across: the one its line's middle is in, not the one it is of.
+        let middle = (*a + *b) * 0.5;
+        let holds =
+            |crop: drift_core::Bounds| middle.cmpge(crop.min).all() && middle.cmple(crop.max).all();
+        let mut across = doc
+            .views()
+            .filter(|(v, held)| Some(*v) != *view && holds(held.crop()));
+        let (_, held) = across.next().expect("a view it is across");
+        assert!(held.notes, "which shows its notes");
+        let crop = held.crop();
+        // A page's points for that view, as a sheet lays its marks out.
+        let map = crate::overlay::ScreenMap {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(4000.0, 4000.0)),
+            camera: drift_render::Camera {
+                turn: Default::default(),
+                center: crop.center(),
+                scale: f64::from(crate::annotations::PT_PER_MM) / held.scale,
+            },
+        };
+        let space = crate::annotations::AnnoSpace::sheet(&map, held.scale);
+        let laid = crate::notes::layout_annotations(&painter, doc, &space);
+        let layout = laid.into_iter().find(|l| l.id == id).expect("laid out");
+        let mut drawn = drift_core::Bounds::EMPTY;
+        let mut flags = 0;
+        for mark in &layout.marks {
+            let points: Vec<egui::Pos2> = match mark {
+                Mark::Stroke(p) | Mark::Solid(p) => p.clone(),
+                Mark::Band { outer, .. } => outer.clone(),
+                Mark::Text(t, _) | Mark::PaperText(t, _) => {
+                    vec![
+                        t.rect.min,
+                        t.rect.max,
+                        t.rect.left_bottom(),
+                        t.rect.right_top(),
+                    ]
+                }
+            };
+            flags += usize::from(matches!(mark, Mark::Solid(p) if p.len() > 10))
+                + usize::from(matches!(mark, Mark::Band { .. }));
+            for p in points {
+                drawn.include(map.to_world(p));
+            }
+        }
+        assert_eq!(flags, 2, "a flag at each end");
+        out.push((drawn, crop));
+    }
+    out
+}
+
+/// Every section mark is whole on the sheet: its flags, and what is written by them, are
+/// inside the crop of the view they are across. In each of the three mark styles, for a small
+/// part (drawn larger than life), the bracket and a large one, with every view and section on
+/// and with few. And no view shows anything of another for it.
+#[test]
+fn section_marks_are_whole_within_their_views() {
+    use drift_core::MarkStyle;
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    let few = [Side::Front, Side::Top, Side::Right, Side::Isometric]
+        .into_iter()
+        .chain([Side::SectionFront, Side::SectionSide, Side::SectionPlan]);
+    let few: Vec<Side> = few.collect();
+    for style in MarkStyle::ALL {
+        for (size, sides) in [
+            (0.25, &few[..]),
+            (1.0, &few[..]),
+            (1.0, &Side::ALL[..]),
+            (40.0, &few[..]),
+            (40.0, &Side::ALL[..]),
+        ] {
+            let doc = &mut h.state_mut().drawing.editor.doc;
+            let mut drafting = doc.draft_style();
+            drafting.mark = style;
+            doc.set_draft_style(drafting);
+            dialog(&mut h, size);
+            let options = &mut pending_mut(&mut h).options;
+            options.sides = sides.iter().copied().collect();
+            // (Near the model's sides, where a flag's wedge reaches past it.)
+            options.cuts.insert(Side::SectionFront, 0.04);
+            options.cuts.insert(Side::SectionSide, 0.97);
+            options.cuts.insert(Side::SectionPlan, 0.5);
+            h.run();
+            h.state_mut().drawing.import_report = None;
+            h.get_by_label("Draw views").click();
+            h.run_steps(5);
+            let what = format!("{style:?} at {size} with {} views", sides.len());
+            let scale = h.state().drawing.editor.doc.draft_style().scale;
+            let marks = marks_drawn(&h);
+            // All three, but where the views are too small on the paper for a mark's flags
+            // to be whole in any of them: all ten views on one sheet, in the style that
+            // writes the sheet's number out beside each flag. Those are left out, and the
+            // import says so.
+            let left_out = 3 - marks.len();
+            let notes = h.state().drawing.import_report.as_ref();
+            let said = notes.map_or(0, |r| {
+                let about = |n: &&String| n.contains("its section mark was left out");
+                r.notes.iter().filter(about).count()
+            });
+            assert_eq!(said, left_out, "{what}");
+            let crowded = style == MarkStyle::Caption && sides.len() == Side::ALL.len();
+            assert!(left_out == 0 || crowded, "{what}: {} marks", marks.len());
+            assert!(!marks.is_empty(), "{what}");
+            for (drawn, crop) in &marks {
+                let slack = scale * 1e-3;
+                assert!(
+                    drawn.min.cmpge(crop.min - slack).all()
+                        && drawn.max.cmple(crop.max + slack).all(),
+                    "{what} (1:{scale}): {drawn:?} in {crop:?}"
+                );
+            }
+            // No view's crop reaches what another draws.
+            // (Each curve is in one view's crop and no other's, though some are wider now.)
+            let doc = &h.state().drawing.editor.doc;
+            let crops: Vec<drift_core::Bounds> = doc.views().map(|(_, v)| v.crop()).collect();
+            for (id, e) in doc.iter().filter(|(_, e)| !e.kind.is_point()) {
+                let b = doc.shape(id).unwrap().bounds();
+                let touches =
+                    |c: &&drift_core::Bounds| b.min.cmple(c.max).all() && b.max.cmpge(c.min).all();
+                let _ = e;
+                assert_eq!(crops.iter().filter(touches).count(), 1, "{what}");
+            }
+            // Nor any of a mark across another, which would go with it when it is moved.
+            for (drawn, own) in &marks {
+                let slack = scale * 1e-3;
+                for crop in crops.iter().filter(|c| *c != own) {
+                    let shared = drawn.max.min(crop.max) - drawn.min.max(crop.min);
+                    assert!(
+                        shared.min_element() <= slack,
+                        "{what}: {drawn:?} shows in {crop:?} too"
+                    );
+                }
+            }
+            if style == MarkStyle::Solid && sides.len() == few.len() && size == 1.0 {
+                save_png("drift_ui_model_marks_sheet.png", &mut h);
+            }
+            h.state_mut().drawing.editor.undo();
+            h.run_steps(2);
+            assert_eq!(h.state().drawing.editor.doc.views().count(), 0, "{what}");
+        }
+    }
 }

@@ -108,6 +108,18 @@ to end)
 is highlighted, as in Revit. Click to pick the chain; Shift+click adds it, Ctrl+click takes
 it away. Press Tab again to go back to the single curve.
 
+To have every click take the whole chain, set **Preferences → Editing → Click picks** to **Whole
+chain**. The chain lights up as you point at any curve of it, and a click, Shift+click, Ctrl+click or
+right-click there takes all of it. A corner, or the middle of a line, is still picked on its own.
+For the one curve, press Tab and click, or double-click it. Dragging a side then moves the whole
+shape: to stretch the shape by a side, or to re-size a fillet by its arc, take that one curve
+first, then drag it. A line's [temporary dimensions](05-temporary-dimensions.md) show when it is
+picked on its own, so take the one curve for those too. Take it before you add a relation as well:
+with the switch on **Keep**, a relation goes on every line of a chain you picked, so Parallel would
+flatten a rectangle. **Once** turns the shape whole instead (see
+[Keep or Once](02-constraints-and-dimensions.md#keep-or-once)). Walls, offsets, arrays and closed
+groups pick as they always do.
+
 With nothing under the pointer, Tab widens the current selection to whole chains.
 
 ## Move with G
@@ -256,8 +268,11 @@ in the tool's bar moves only the side you click, stretching the shape. **P** swi
 through edges lying on each other. Ctrl+Z takes the last one back and keeps the edge you're
 lining up with. Esc lets go of it, and Esc again leaves the tool.
 
-With things already picked, and a line picked last, **Flush** and **Parallel** after **Once** on
-the quick bar do the same in one click: the last one stays.
+With things already picked, pick the line that stays last, switch the quick bar to **Once**, and
+click **Collinear** to put the others flush with it, or **Parallel**. Pick whole shapes with Tab and
+a click: a side clicked on its own moves alone, and stretches its shape. (See
+[Keep or Once](02-constraints-and-dimensions.md#keep-or-once). Block copies take no relations:
+use Align for those.)
 
 ## Space things evenly with Distribute
 
@@ -525,6 +540,10 @@ one of the first direction's round turns the whole grid (but rows tied to a poin
 Tick **Dimension the spacing** in the **Inspector** to show it on the drawing, beside the row.
 Double-click the dimension to type another value or an expression, and drag it where you want it.
 For a row set by its length it shows the length, and a grid has one for each direction.
+
+A circular array has **Dimension the angle**, which shows the whole angle it covers. Round the full
+circle it is **Dimension the angle between copies**: type 45° for eight copies. An angle that doesn't
+come round evenly is refused.
 
 To move, turn or scale the whole array, pick the original with the copies. Moving the original
 alone moves a row with it, but a circular array keeps its center, and an end tied to a point stays there. Copies can't be edited or

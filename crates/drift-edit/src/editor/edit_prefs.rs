@@ -18,6 +18,9 @@ pub struct EditPrefs {
     /// The select tool is Lasso: a drag from nothing draws a lasso, not a box (Alt
     /// swaps the two either way).
     pub select_lasso: bool,
+    /// A click (and the hover, a drag, a right-click) takes a curve's whole chain, not the one
+    /// curve; Tab or a double-click takes the one (#924). Off by default.
+    pub pick_chains: bool,
     /// Which kinds of target the pointer snaps to (the snap pie, Shift+S).
     pub snap_kinds: drift_geom::SnapKinds,
     /// Drawing tools draw construction geometry (Alt+C with a drawing tool in hand).

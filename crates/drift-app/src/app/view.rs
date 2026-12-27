@@ -447,6 +447,8 @@ impl DriftApp {
                     space.layout_gap(painter, doc, &gap)
                 } else if let Some(gap) = drift_edit::array_dims::row_dimension(doc, d) {
                     space.layout_gap(painter, doc, &gap)
+                } else if let Some(sweep) = drift_edit::array_dims::ring_dimension(doc, d) {
+                    space.layout_sweep(painter, doc, &sweep)
                 } else {
                     None
                 };
@@ -743,9 +745,9 @@ impl DriftApp {
             && let Some(dim) = dim_at(origin).or_else(|| line_at(origin))
             && let Some(q) = dim.property
             && let Some(d) = self.drawing.editor.doc.property_dim(q).copied()
-            && let Some(gap) = drift_edit::array_dims::row_dimension(&self.drawing.editor.doc, &d)
+            && let Some(label) = drift_edit::array_dims::label_at(&self.drawing.editor.doc, &d)
         {
-            self.drawing.array_dim_drag = Some((q, map.to_world(origin) - gap.label));
+            self.drawing.array_dim_drag = Some((q, map.to_world(origin) - label));
             self.drawing.editor.doc.begin();
         }
         if let Some((q, grab)) = self.drawing.array_dim_drag {
@@ -1095,8 +1097,21 @@ impl DriftApp {
                 };
                 (a.expr, a.value)
             }
+            drift_core::PropertyRef::ArrayAngle(array) => {
+                let Some(a) = self.drawing.editor.array_row_amount(array, false) else {
+                    return;
+                };
+                (a.expr, a.value)
+            }
         };
-        let text = expr.unwrap_or_else(|| doc.units().format_length(value));
+        let angle = matches!(d.target, drift_core::PropertyRef::ArrayAngle(_));
+        let text = expr.unwrap_or_else(|| {
+            if angle {
+                doc.units().format_angle(value)
+            } else {
+                doc.units().format_length(value)
+            }
+        });
         self.drawing.property_edit = Some((q, text, true));
     }
 
@@ -1126,6 +1141,9 @@ impl DriftApp {
                 }
                 Some(drift_core::PropertyRef::ArrayRow { array, across }) => {
                     app.drawing.editor.set_array_row(array, across, &text)
+                }
+                Some(drift_core::PropertyRef::ArrayAngle(array)) => {
+                    app.drawing.editor.set_array_row(array, false, &text)
                 }
                 None => Ok(()),
             });
@@ -1420,6 +1438,8 @@ impl DriftApp {
             .editor
             .text_items_tagged(self.status_colors, dark);
         let stack = stacked.then(|| self.drawing.editor.stack());
+        // (What stays is drawn heavier, as the relations' switch has it.)
+        self.drawing.editor.marks_once = self.relate_once;
         // The sketch's items, kept from frame to frame: one list per stack group (or one),
         // and what is lit up, over everything.
         let lit = self.drawing.sketch_items.prepare(
@@ -1885,6 +1905,9 @@ impl DriftApp {
         mods: Modifiers,
         laid: &CanvasAnnotations,
     ) -> Option<egui::Pos2> {
+        // (The hover lights the chain under the pointer again, if it gets this frame's input.)
+        self.drawing.editor.clear_chain_hover();
+        self.drawing.editor.pointer_down = ui.input(|i| i.pointer.primary_down());
         let snap = !mods.alt; // hold Alt to place freely
         let picks = self.annotation_picks(laid);
         let dragging = response.dragged_by(PointerButton::Primary);
@@ -2062,6 +2085,9 @@ impl DriftApp {
         } else {
             self.drawing.editor.hovered = None;
             self.drawing.editor.reach = None;
+            if !self.drawing.editor.pointer_down {
+                self.drawing.editor.forget_chain_hover();
+            }
             // A drag released off the canvas (e.g. over a side panel) still ends, where the
             // button came up, so a selection box or move doesn't stay stuck.
             if response.drag_stopped_by(PointerButton::Primary)
@@ -2098,7 +2124,7 @@ impl DriftApp {
                 if !set.is_subset(&ed.selection) {
                     ed.selection = set;
                 }
-            } else {
+            } else if !ed.pick_chain_at(h) {
                 ed.selection = [h].into_iter().collect();
             }
         }
@@ -2927,6 +2953,35 @@ impl DriftApp {
         if let Some(at) = ed.hovered_midpoint.and_then(midpoint_at) {
             annotations::paint_midpoint_marker(painter, at, colors.hovered, false);
         }
+        // What the last Simplify changed, as it was: dashed, with a dot at each end, so a
+        // curve that moved shows beside itself and pieces that became one show their joints.
+        if let Some(from) = self.simplified_from().filter(|s| !s.hidden) {
+            let color = crate::theme::amber(painter.ctx().global_style().visuals.dark_mode);
+            let stroke = egui::Stroke::new(1.0, color);
+            let tol = drift_core::tolerance::FLATTEN_PX / map.camera.scale;
+            let (a, b) = (map.to_world(map.rect.min), map.to_world(map.rect.max));
+            let seen = drift_core::Bounds {
+                min: a.min(b),
+                max: a.max(b),
+            };
+            let mut path = Vec::new();
+            let mut flat = Vec::new();
+            for shape in from.before.iter().filter(|s| s.bounds().intersects(&seen)) {
+                flat.clear();
+                match *shape {
+                    drift_core::Shape::Line { a, b } => flat.extend([a, b]),
+                    _ => shape.flatten_into(tol, &mut flat),
+                }
+                path.clear();
+                path.extend(flat.iter().map(|p| map.to_screen(*p)));
+                overlay::dashed(painter, &path, stroke, 5.0, 4.0);
+                if !matches!(shape, drift_core::Shape::Circle { .. }) {
+                    for end in path.first().into_iter().chain(path.last()) {
+                        painter.circle_filled(*end, 1.8, color);
+                    }
+                }
+            }
+        }
         // Preferences → Editing → Show where a move, rotate or scale began.
         if self.show_began {
             let faint = egui::Stroke::new(1.2, colors.selected.gamma_multiply(0.45));
@@ -3103,8 +3158,8 @@ impl DriftApp {
     fn fillet_cursor(&self) -> Option<egui::CursorIcon> {
         let ed = &self.drawing.editor;
         let arc = ed.hovered?;
-        let alone = ed.selection.len() == 1 || !ed.selection.contains(&arc);
-        let f = ed.fillet_at(arc).filter(|_| alone)?;
+        // (Not one a drag would pick with its whole chain.)
+        let f = ed.fillet_at(arc).filter(|_| ed.drags_alone(arc))?;
         let Some(drift_core::Shape::Arc { center, .. }) = ed.doc.shape(arc) else {
             return None;
         };

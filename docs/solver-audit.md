@@ -263,7 +263,8 @@ and in the solver, per solve: `land` (pin the dragged, then the carried, and sol
   two rank things differently.
 - **(f) An equation with a spurious root (#344).** `Equation::Angle`'s residual sin(θ − φ) has
   roots at φ and φ + π and a zero gradient at φ ± 90°. Parallel, Perpendicular and Angle all use
-  it. The drag works around it with orientation checks and carries.
+  it. The drag works around it with orientation checks and carries. (Since #805 an angle about a
+  point uses it too, directed: met only at φ. The three between lines are as they were.)
 - **(g) Frames and floors re-derived by hand outside the solver.** `Yardstick::scale` floors at
   1 mm absolute (`c.max(1.0)`). The editor's `landed()` uses `tolerance::same(|c|)`,
   `breaks_held_shape` uses 1e-9 × offset or 64 ε × |c|, `length_slack` re-derives the quarter

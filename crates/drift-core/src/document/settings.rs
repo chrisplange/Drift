@@ -69,7 +69,11 @@ impl Document {
     pub fn fonts_in_use(&self) -> BTreeSet<String> {
         let mut used: BTreeSet<String> = self.fonts.drawing.iter().cloned().collect();
         let texts = self.texts.values().map(|t| &t.font);
-        for font in texts.chain(self.note_fonts()) {
+        let in_blocks = self
+            .blocks
+            .values()
+            .flat_map(|b| b.texts.iter().map(|t| &t.font));
+        for font in texts.chain(in_blocks).chain(self.note_fonts()) {
             if let crate::texts::TextFont::System(family) = font {
                 used.insert(family.clone());
             }

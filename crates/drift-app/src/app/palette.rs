@@ -241,6 +241,10 @@ impl DriftApp {
                 }
                 self.switch_tool(kind);
             }
+            Command::AngleByPoints => {
+                self.drawing.editor.prefs.dim_mode = drift_edit::editor::DimMode::Angle;
+                self.switch_tool(ToolKind::Dimension);
+            }
             Command::LassoSelect => {
                 self.drawing.editor.prefs.select_lasso = true;
                 self.switch_tool(ToolKind::Select);
@@ -327,6 +331,8 @@ impl DriftApp {
                 self.drawing.editor.select_all();
             }
             Command::SelectOverlapping => self.select_overlapping(now),
+            Command::Simplify => self.simplify(now),
+            Command::SimplifyOriginal => self.toggle_simplify_original(now),
             Command::SelectSimilar => self.select_similar(now),
             Command::FindReplace => self.open_find_replace(ctx),
             Command::MatchProperties => self.start_match_properties(now),
@@ -344,6 +350,7 @@ impl DriftApp {
             Command::AddChainPoint => self.aim_chain_point(false, now),
             Command::RemoveChainPoint => self.aim_chain_point(true, now),
             Command::ChainEq => self.toggle_chain_eq(ctx, now),
+            Command::OtherAngle => self.dimension_other_angle(now),
             Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
             Command::DistributeGap => self.open_distribute(),
             Command::GridSystem => self.open_grid_system(),
@@ -420,6 +427,12 @@ impl DriftApp {
             Command::SaveBlock => self.start_save_picked_block(),
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
+            Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
+            Command::LinkedFiles => {
+                self.show_linked_files = true;
+                self.drawing.links.look_soon();
+                crate::app::dialogs::bring_to_front(ctx, "linked_files");
+            }
             Command::ExportLibrary => self.pick_folder(crate::app::document::FolderFor::Library),
             Command::BlockFromGroup => {
                 if let Some(g) = self.drawing.editor.convertible_group() {

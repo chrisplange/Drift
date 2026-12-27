@@ -14,6 +14,21 @@ impl Editor {
     pub fn relation_options(&self) -> Vec<ConstraintOption> {
         let picks = self.constraint_picks();
         let sel = self.classify(&picks);
+        let mut out = self.options_for(&sel);
+        if sel.midpoints.is_empty() && !picks.is_empty() {
+            let constraints = self.fix_constraints(&picks);
+            if !constraints.is_empty() {
+                out.push(ConstraintOption {
+                    label: "Fix",
+                    constraints,
+                });
+            }
+        }
+        out
+    }
+
+    /// Relations between these, whatever is picked. (Not Fix, which is of each on its own.)
+    pub(super) fn options_for(&self, sel: &SelectionKinds) -> Vec<ConstraintOption> {
         let mut out = Vec::new();
         let opt = |label, constraints: Vec<Constraint>| ConstraintOption { label, constraints };
         if let ([point], [line], [], []) | ([point], [], [], [line]) = (
@@ -203,12 +218,6 @@ impl Editor {
         }
         // A relation that already holds across the whole selection isn't offered again.
         out.retain(|o| !o.constraints.is_empty());
-        if !picks.is_empty() {
-            let fixes = self.fix_constraints(&picks);
-            if !fixes.is_empty() {
-                out.push(opt("Fix", fixes));
-            }
-        }
         out
     }
 
@@ -353,7 +362,7 @@ impl Editor {
     pub fn dimension_options(&self) -> Vec<ConstraintOption> {
         // (No dimension is of more than two things: a big pick isn't sorted by kind to find
         // that out, every frame, #253.)
-        const MOST: usize = 2;
+        const MOST: usize = 3;
         let picks = self.constraint_picks();
         let measurable = picks.iter().filter(|id| {
             self.doc.get(**id).is_some_and(|e| match e.kind {
@@ -405,6 +414,26 @@ impl Editor {
                     "Vertical distance",
                     Constraint::VerticalDistance { a, b, value: 0.0 },
                 );
+            }
+            // Three: the angle about the one picked last, the shorter way round.
+            ([_, _, _], [], []) if sel.midpoints.is_empty() => {
+                let corner = self.active().filter(|p| refs.contains(p));
+                let sides: Vec<EntityId> = (refs.iter().copied())
+                    .filter(|p| Some(*p) != corner)
+                    .collect();
+                if let (Some(at), &[a, b]) = (corner, &sides[..]) {
+                    let angle = |a, b| Constraint::PointAngle {
+                        at,
+                        a,
+                        b,
+                        degrees: 0.0,
+                    };
+                    let c = angle(a, b);
+                    if self.no_point_angle(&c).is_none() {
+                        let over = drift_solver::measure(&self.doc, &c).is_some_and(|v| v > 180.0);
+                        push("Angle", if over { angle(b, a) } else { c });
+                    }
+                }
             }
             ([point], [line], []) => push(
                 "Distance",
@@ -469,8 +498,17 @@ impl Editor {
     /// The picks relations and dimensions are offered for
     /// ([`constraint_picks`](Self::constraint_picks)), by kind.
     fn classify(&self, picks: &BTreeSet<EntityId>) -> SelectionKinds {
+        self.kinds_of(picks, self.selected_midpoints.iter().copied().collect())
+    }
+
+    /// `picks`, and the lines whose midpoints are picked, by kind.
+    pub(super) fn kinds_of(
+        &self,
+        picks: &BTreeSet<EntityId>,
+        midpoints: Vec<EntityId>,
+    ) -> SelectionKinds {
         let mut kinds = SelectionKinds {
-            midpoints: self.selected_midpoints.iter().copied().collect(),
+            midpoints,
             ..Default::default()
         };
         for id in picks {
@@ -499,4 +537,16 @@ pub(super) struct SelectionKinds {
     circulars: Vec<EntityId>,
     /// Elliptical arcs and Béziers (only tangency at an end so far).
     open_curves: Vec<EntityId>,
+}
+
+impl SelectionKinds {
+    /// Points and nothing else.
+    pub(super) fn is_points(&self) -> bool {
+        !self.points.is_empty() && self.lines.is_empty() && self.circulars.is_empty()
+    }
+
+    /// Circles and arcs, and nothing else.
+    pub(super) fn is_rounds(&self) -> bool {
+        !self.circulars.is_empty() && self.lines.is_empty() && self.points.is_empty()
+    }
 }

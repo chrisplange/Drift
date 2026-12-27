@@ -250,6 +250,7 @@ dim p to grid.A = 1200                     # a point to a line
 dim r col = 225
 dim d col = 450
 dim angle w1.left w2.left = 90°
+dim angle p to q at o = 60°                # about o, counterclockwise from p to q, 0 to 360°
 dim bed.north ref                          # shows the size; doesn't drive it
 ```
 
@@ -396,6 +397,7 @@ save chair to "chair.drift"                 # or .dwg, .dxf: its plain shape
 save bed to "queen.dxf" type "Queen"        # as one of its types
 insert sofa from "sofa.drift"               # the whole drawing, or its one block
 insert stool from "bar.drift" block "Stool" # a block the file has
+insert site from "site.drift" linked        # a block that follows its file
 place s1 sofa at 0,0
 ```
 

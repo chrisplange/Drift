@@ -203,7 +203,10 @@ impl Editor {
         if !on {
             self.selection.remove(&line);
         } else if self.can_stay_picked(line) {
+            let was = self.selection.clone();
             self.selection.insert(line);
+            // (By its name: the line itself wasn't clicked.)
+            self.note_several(&was);
         }
     }
 

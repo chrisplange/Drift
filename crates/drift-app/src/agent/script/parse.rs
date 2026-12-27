@@ -273,6 +273,8 @@ pub(super) enum Stmt {
         kind: DimKind,
         a: Path,
         b: Option<Path>,
+        /// An angle's corner, where it is about a point.
+        at: Option<Path>,
         dir: Option<Dir>,
         value: Option<Expr>,
         reference: bool,
@@ -346,12 +348,15 @@ pub(super) enum Stmt {
         copy: Path,
         values: Vec<(String, Expr)>,
     },
-    /// `insert chair from "chair.drift" [block "Dining chair"]`: a block from a file.
+    /// `insert chair from "chair.drift" [block "Dining chair"] [linked]`: a block from a
+    /// file.
     Insert {
         name: String,
         path: String,
         /// Which of the file's blocks (none: what the file is as one block).
         block: Option<String>,
+        /// The block follows the file (a linked file).
+        linked: bool,
     },
     /// `save chair to "chair.drift" [type "Wide"]`: a block to a file, once the script is
     /// done.
@@ -1484,9 +1489,14 @@ fn statement(line: &Line) -> R<Statement> {
             let a = p.path("what to dimension")?;
             let b = if kind == DimKind::Angle {
                 p.eat("to");
-                Some(p.path("a second line")?)
+                Some(p.path("a second line or point")?)
             } else if p.eat("to") {
                 Some(p.path("what to measure to")?)
+            } else {
+                None
+            };
+            let at = if kind == DimKind::Angle && p.eat("at") {
+                Some(p.path("the point the angle is about")?)
             } else {
                 None
             };
@@ -1507,7 +1517,7 @@ fn statement(line: &Line) -> R<Statement> {
             };
             dir = dir.or_else(|| direction(&mut p));
             let reference = p.eat("ref");
-            p.done("write it as: dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim angle a b = 30° | dim bed.south ref")?;
+            p.done("write it as: dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim angle a b = 30° | dim angle a to b at p = 60° | dim bed.south ref")?;
             if value.is_none() && !reference {
                 return Err(p
                     .err("a dimension needs `= <value>`, or `ref` to show it only")
@@ -1517,6 +1527,7 @@ fn statement(line: &Line) -> R<Statement> {
                 kind,
                 a,
                 b,
+                at,
                 dir,
                 value,
                 reference,
@@ -1753,7 +1764,8 @@ fn statement(line: &Line) -> R<Statement> {
             Stmt::Values { copy, values }
         }
         "insert" => {
-            let how = "write it as: insert chair from \"chair.drift\" [block \"Dining chair\"]";
+            let how =
+                "write it as: insert chair from \"chair.drift\" [block \"Dining chair\"] [linked]";
             let name = p.name("a name for the block")?;
             p.expect("from", "`from` and a file in quotes")?;
             let path = p.text("a file in quotes, like `\"chair.drift\"`")?;
@@ -1762,8 +1774,14 @@ fn statement(line: &Line) -> R<Statement> {
             } else {
                 None
             };
+            let linked = p.eat("linked");
             p.done(how)?;
-            Stmt::Insert { name, path, block }
+            Stmt::Insert {
+                name,
+                path,
+                block,
+                linked,
+            }
         }
         "save" => {
             let how = "write it as: save chair to \"chair.drift\" [type \"Wide\"]";

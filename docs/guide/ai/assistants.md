@@ -147,7 +147,7 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | `list_entities`, `list_constraints`, `measure` | Reading the drawing: ids, coordinates, lengths, relations, dimensions, and where each block copy is. |
 | `add_geometry` | Points, lines, polylines, rectangles, regular polygons, circles, arcs, ellipses and Bézier curves. Shapes that share a point are joined. |
 | `add_relations` | Horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, coradial, collinear, coincident, symmetric, midpoint, point on curve and fix. |
-| `add_dimensions`, `set_dimension`, `set_variables`, `remove_constraints` | Driving (or reference) dimensions, with values such as `3600`, `"3.6 m"`, `"12'6\""` or expressions of variables like `"W/2"`. `hidden` keeps one from being drawn; it still drives. |
+| `add_dimensions`, `set_dimension`, `set_variables`, `remove_constraints` | Driving (or reference) dimensions, with values such as `3600`, `"3.6 m"`, `"12'6\""` or expressions of variables like `"W/2"`. An angle is between two lines, or about a point. `hidden` keeps one from being drawn; it still drives. |
 | `add_walls`, `set_walls`, `add_openings` | [Walls](../tutorials/14-walls.md) with their joins and fills, and the doors, windows and openings in them. Drift scripts use these for `room`, `wall`, `door` and `window`. |
 | `move_point`, `transform`, `offset`, `trim_extend_split`, `fillet_chamfer`, `delete`, `set_construction` | Editing: move, rotate, scale, mirror, arrays; offsets that follow their source; trim (also one shape by another), extend, split; fillets and chamfers, on several corners at once. |
 | `layers`, `add_fill`, `add_text` | Layers, solid fills and hatches, and text. |
@@ -184,7 +184,9 @@ makes it a block, as you would with **Make block**. The `blocks` tool does these
 | `explode` | Turns copies back into ordinary curves. With `to_group` each copy becomes a group named after its block, as **Explode to group** does. |
 | `from_group` | Turns a group into a block named after it, with one copy in its place, as **Make block from group** does. |
 | `save_file` | Saves a block as a `.drift`, DWG or DXF file, as **Save block as…** does. Over a file that is there, a `.drift` keeps the old one as `.bak`. |
-| `insert_file` | Brings in a `.drift`, DWG or DXF file as a block: the whole drawing, or the block in it that `name` gives. It then places copies with `place`. |
+| `insert_file` | Brings in a `.drift`, DWG or DXF file as a block: the whole drawing, or the block in it that `name` gives. It then places copies with `place`. With `link`, the block follows the file (a linked file). |
+| `update_link` | Draws a block that follows a file again from the file as it is now, every copy in place. Refused, saying why, when something of the drawing's would be lost, unless `force` is given. |
+| `unlink` | The block stops following its file and keeps what it has. |
 
 `drawing_info` lists the drawing's blocks (with how many copies each has) and its groups.
 `list_entities` lists the copies: each one's block, position, angle, scale, mirror, layer

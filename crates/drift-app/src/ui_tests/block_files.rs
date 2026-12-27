@@ -14,7 +14,7 @@ use drift_io::Metadata;
 use std::path::{Path, PathBuf};
 
 /// A folder of this test's own, empty.
-fn folder(test: &str) -> PathBuf {
+pub(super) fn folder(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("drift-block-files-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -23,7 +23,7 @@ fn folder(test: &str) -> PathBuf {
 
 /// A drawing with the parametric block `trestle` (600 × 400, `W` its width, a type "Wide"
 /// of 900), its first copy and one more.
-fn trestle() -> Document {
+pub(super) fn trestle() -> Document {
     let mut s = Session::new();
     let script = "let W = 600 mm\n\
         line ta from 0,0 to 600,0\nline tb from 600,0 to 600,400\n\
@@ -38,7 +38,7 @@ fn trestle() -> Document {
 }
 
 /// `trestle`'s block as a file in `format`, showing the block as drawn.
-fn trestle_file(format: BlockFormat) -> Vec<u8> {
+pub(super) fn trestle_file(format: BlockFormat) -> Vec<u8> {
     let doc = trestle();
     let id = doc.block_named("trestle").unwrap();
     let ctx = egui::Context::default();
@@ -49,14 +49,14 @@ fn trestle_file(format: BlockFormat) -> Vec<u8> {
     block_bytes(&doc, id, drift_core::blocks::AS_DRAWN, format, &painter).unwrap()
 }
 
-fn write(path: PathBuf, contents: &[u8]) -> PathBuf {
+pub(super) fn write(path: PathBuf, contents: &[u8]) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, contents).unwrap();
     path
 }
 
 /// The sizes of the drawing's copies.
-fn copies(h: &Harness<'_, DriftApp>) -> Vec<(i64, i64)> {
+pub(super) fn copies(h: &Harness<'_, DriftApp>) -> Vec<(i64, i64)> {
     let ed = &h.state().drawing.editor;
     ed.doc
         .instances()
@@ -69,7 +69,7 @@ fn copies(h: &Harness<'_, DriftApp>) -> Vec<(i64, i64)> {
 }
 
 /// Click on the canvas with the block being placed, and put the tool down.
-fn place(h: &mut Harness<'static, DriftApp>, at: DVec2) {
+pub(super) fn place(h: &mut Harness<'static, DriftApp>, at: DVec2) {
     assert_eq!(h.state().tool.kind(), ToolKind::Block);
     click_world(h, at);
     h.run();
@@ -606,5 +606,42 @@ fn where_a_new_version_goes_is_asked() {
         h.state_mut().drawing.editor.undo();
         h.run();
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A 3D model picked for Insert block from file… asks which of its views: plan, front or
+/// side, each a block at the model's size.
+#[test]
+fn a_3d_model_asks_which_view_and_places_it() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("model");
+    // A shelf 400 wide, 300 deep and 900 high, as an OBJ (Y is up in it).
+    let obj = "\
+v 0 0 0\nv 400 0 0\nv 400 900 0\nv 0 900 0\n\
+v 0 0 300\nv 400 0 300\nv 400 900 300\nv 0 900 300\n\
+f 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 4 8 7 3\nf 1 5 8 4\nf 2 3 7 6\n";
+    let path = write(dir.join("Shelf.obj"), obj.as_bytes());
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::InsertBlock);
+    picked(&mut h, &path);
+    let names: Vec<String> = h
+        .state()
+        .insert_block
+        .as_ref()
+        .map(|i| i.file.blocks.iter().map(|b| b.block.name.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(names, ["Shelf (plan)", "Shelf (front)", "Shelf (side)"]);
+    save_png("drift_ui_insert_model.png", &mut h);
+    h.get_by_label("Shelf (front)").click();
+    h.run();
+    let status = h.state().status.as_ref().map(|s| s.text.clone());
+    assert_eq!(
+        status.as_deref(),
+        Some(
+            "Click to place \u{201c}Shelf (front)\u{201d}: 400 × 300 × 900 mm (wide × deep × high)"
+        )
+    );
+    place(&mut h, DVec2::ZERO);
+    assert_eq!(copies(&h), [(400, 900)]);
     let _ = std::fs::remove_dir_all(dir);
 }

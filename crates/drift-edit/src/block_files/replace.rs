@@ -529,6 +529,9 @@ impl Editor {
         let patterns = self.bring_patterns(&mut block, &file.patterns);
         block.name.clone_from(&old.name);
         block.profile = old.profile;
+        // (A block that follows a file still does: which version it holds is the caller's
+        // to say, see `BlockReplacement::linked`.)
+        block.link.clone_from(&old.link);
         let copies: Vec<(InstanceId, u32)> = self
             .doc
             .instances()
@@ -706,6 +709,16 @@ impl Editor {
     /// Put a file's block in a block's place, as `plan` has it (one undo step). Refused when
     /// the drawing has changed since. Returns whether anything did change.
     pub fn replace_block_from_file(&mut self, plan: &BlockReplacement) -> Result<bool, String> {
+        self.replace_block_as(plan, "Replace block from file")
+    }
+
+    /// [`replace_block_from_file`](Self::replace_block_from_file), the undo step called
+    /// `label`.
+    pub(super) fn replace_block_as(
+        &mut self,
+        plan: &BlockReplacement,
+        label: &str,
+    ) -> Result<bool, String> {
         if self.doc.revision() != plan.revision || self.block_edit.is_some() {
             return Err("the drawing has changed since the file was read".into());
         }
@@ -717,7 +730,7 @@ impl Editor {
         }
         self.doc.begin();
         plan.write(&mut self.doc);
-        if !self.commit("Replace block from file") {
+        if !self.commit(label) {
             let why = self.out.notice.take();
             return Err(why.unwrap_or_else(|| "the block could not be replaced".into()));
         }
@@ -726,6 +739,24 @@ impl Editor {
 }
 
 impl BlockReplacement {
+    /// The same, the block following `link` afterwards (the file it was read from, and the
+    /// version of it that was).
+    pub fn linked(mut self, link: drift_core::BlockLink) -> Self {
+        self.block.link = Some(link);
+        self
+    }
+
+    /// Whether it changes what the block draws, and not only which version of its file the
+    /// block is said to hold.
+    pub fn redraws(&self, doc: &Document) -> bool {
+        let Some(has) = doc.block(self.id) else {
+            return true;
+        };
+        let mut plain = self.block.clone();
+        plain.link.clone_from(&has.link);
+        self.patterns.is_some() || !self.sets.is_empty() || *has != plain
+    }
+
     /// Make the change in `doc` (inside the caller's transaction).
     fn write(&self, doc: &mut Document) {
         if let Some(patterns) = &self.patterns {

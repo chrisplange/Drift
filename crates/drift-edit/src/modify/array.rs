@@ -269,7 +269,7 @@ impl Editor {
         riders: &crate::picks::Riders,
         steps: &Steps,
     ) -> Result<Arrayed, EditError> {
-        let s = *steps;
+        let s = steps.clone();
         let places: Vec<u32> = s.places().collect();
         let linear = matches!(s.step, Step::Move(_));
         self.array(
@@ -280,10 +280,10 @@ impl Editor {
             |k, p| s.point(places[k - 1], p),
             |k| s.placement(places[k - 1]).angle,
             linear,
-            if linear {
-                "Linear array"
-            } else {
-                "Circular array"
+            match s.step {
+                Step::Move(_) => "Linear array",
+                Step::Turn { .. } => "Circular array",
+                Step::Path(_) => "Path array",
             },
         )
     }

@@ -18,6 +18,7 @@ pub mod fonts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod log_file;
 pub mod memory;
+pub mod relative;
 mod touchpad;
 pub mod version;
 pub use touchpad::no_touchpad;

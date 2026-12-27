@@ -56,6 +56,7 @@ mod perf_big;
 #[cfg(test)]
 mod perf_tests;
 mod picks;
+mod scale_bar;
 mod sheet_clouds;
 mod sheet_lines;
 mod sheet_notes;
@@ -339,10 +340,10 @@ struct Status {
 /// What the last Simplify changed, as it was (#918): drawn over the drawing, so whatever
 /// differs can be seen, until the drawing changes again.
 struct SimplifiedFrom {
-    /// How many steps there were to undo once it was simplified: the Simplify is the last
-    /// of them for as long as the drawing is as it left it. (Not the drawing's revision:
-    /// fills that follow an edit a frame later move that, within the same step.)
-    depth: usize,
+    /// The undo history as the Simplify left it: the drawing is as it left it for as long
+    /// as the history reads the same. (Fills that follow an edit a frame later are part of
+    /// the same step, and don't change it.)
+    mark: app::simplify_ui::Mark,
     before: Vec<drift_core::Shape>,
     /// Put out of sight (Show original geometry).
     hidden: bool,
@@ -373,6 +374,8 @@ struct Drawing {
     rested: bool,
     /// The files for Blender beside the drawing, kept up to date as it changes.
     blender: app::blender_link::LiveFiles,
+    /// The files its blocks follow, as seen since it was opened here.
+    links: app::linked_files::Links,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -1111,6 +1114,10 @@ pub struct DriftApp {
     insert_block: Option<app::block_files_ui::InsertBlock>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
+    /// File → Linked files… is open.
+    show_linked_files: bool,
+    /// An update of a linked block that loses something, waiting to be told to go ahead.
+    link_review: Option<app::linked_files::LinkReview>,
     /// The library folders the Blocks tab lists (#775).
     #[cfg(not(target_arch = "wasm32"))]
     block_folders: app::block_folders::BlockFolders,
@@ -1356,6 +1363,8 @@ impl DriftApp {
             block_format: Default::default(),
             insert_block: None,
             replace_block: None,
+            show_linked_files: false,
+            link_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             block_folders: Default::default(),
             maximize: false,
@@ -1644,6 +1653,8 @@ impl eframe::App for DriftApp {
         hand_off::tick(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_in_blender(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_linked_files(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

@@ -150,6 +150,17 @@ impl Document {
         items
     }
 
+    /// The text a copy shows, in the world (see [`Instance::apply_text`]).
+    pub fn instance_texts(&self, id: InstanceId) -> Vec<crate::SketchText> {
+        let Some(i) = self.instances.get(&id) else {
+            return Vec::new();
+        };
+        let Some(b) = self.blocks.get(&i.block) else {
+            return Vec::new();
+        };
+        b.texts.iter().map(|t| i.apply_text(t)).collect()
+    }
+
     /// A copy's curves in the world, with their style and look, curve for curve with its
     /// block's (those its values hide are marked [`hidden`](BlockItem::hidden)).
     pub fn instance_items(&self, id: InstanceId) -> Vec<BlockItem> {

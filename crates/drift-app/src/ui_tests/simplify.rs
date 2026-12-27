@@ -180,3 +180,78 @@ fn the_review_panel_changes_what_simplify_does() {
     assert!(h.state().simplify_review().is_none());
     assert_eq!(curves(&h), 32 + 3);
 }
+
+/// With the undo history full (each new step forgets the oldest, so it gets no longer), the
+/// panel still opens, its switches still work and Use as drawn still puts the drawing back.
+#[test]
+fn the_review_panel_works_when_the_history_is_full() {
+    let Some(mut h) = harness() else { return };
+    rounded_circle_and_pieces(&mut h);
+    {
+        let ed = &mut h.state_mut().drawing.editor;
+        for k in 0..drift_core::History::MAX_STEPS + 3 {
+            ed.doc.begin();
+            ed.doc.add_point(DVec2::new(500.0 + k as f64, 500.0));
+            assert!(ed.commit("Point"));
+        }
+        assert_eq!(ed.history.undo_depth(), drift_core::History::MAX_STEPS);
+    }
+    run(&mut h, Command::Simplify);
+    h.run();
+    assert!(h.state().simplify_review().is_some(), "the panel is open");
+    assert!(h.state().simplified_from().is_some(), "the original shows");
+    assert_eq!(curves(&h), 32 + 1);
+    h.get_by_label("Pieces end to end").click();
+    h.run();
+    assert_eq!(curves(&h), 32 + 3);
+    assert!(h.state().simplify_review().is_some());
+    h.get_by_label("Pieces end to end").click();
+    h.run();
+    assert_eq!(curves(&h), 32 + 1);
+    // (A Simplify taken back is not there to redo: another took its place.)
+    assert!(!h.state().drawing.editor.history.can_redo());
+    h.get_by_label("Use as drawn").click();
+    h.run();
+    assert_eq!(curves(&h), 32 + 3);
+    assert!(!h.state().drawing.editor.history.can_redo());
+}
+
+/// Simplify with a group open is of that group's curves. Once the group is closed the panel
+/// goes: its switches would simplify the whole drawing instead.
+#[test]
+fn the_review_panel_closes_when_another_group_is_open() {
+    let Some(mut h) = harness() else { return };
+    rounded_circle_and_pieces(&mut h);
+    let group = {
+        let ed = &mut h.state_mut().drawing.editor;
+        // The line's three pieces as a group; the circle's segments outside it.
+        let pieces: Vec<EntityId> = ed
+            .doc
+            .iter()
+            .filter(|(_, e)| !e.kind.is_point())
+            .map(|(id, _)| id)
+            .skip(32)
+            .collect();
+        ed.doc.begin();
+        let group = ed
+            .doc
+            .add_group(drift_core::Group {
+                name: "Pieces".into(),
+                members: pieces.into_iter().collect(),
+            })
+            .unwrap();
+        assert!(ed.commit("Group"));
+        ed.open_group = Some(group);
+        group
+    };
+    run(&mut h, Command::Simplify);
+    h.run();
+    assert_eq!(curves(&h), 32 + 1);
+    assert!(h.state().simplify_review().is_some());
+    assert_eq!(h.state().drawing.editor.edit_group(), Some(group));
+    h.state_mut().drawing.editor.open_group = None;
+    h.run();
+    assert!(h.state().simplify_review().is_none());
+    // The group's Simplify stands, as a step to undo.
+    assert_eq!(curves(&h), 32 + 1);
+}

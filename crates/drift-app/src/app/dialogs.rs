@@ -17,6 +17,7 @@ const WINDOWS: &[&str] = &[
     "save_block",
     "insert_block",
     "replace_block",
+    "linked_files",
     "png_export",
     "pdf_placement",
     "import_report",
@@ -174,6 +175,7 @@ impl DriftApp {
             "save_block" => self.save_block.is_some(),
             "insert_block" => self.insert_block.is_some(),
             "replace_block" => self.replace_block.is_some(),
+            "linked_files" => self.show_linked_files,
             "png_export" => self.png_dialog.is_some(),
             "pdf_placement" => self.pdf_place_dialog.is_some(),
             "import_report" => self.drawing.import_report.is_some(),
@@ -201,6 +203,10 @@ impl DriftApp {
             "save_block" => self.save_block = None,
             "insert_block" => self.insert_block = None,
             "replace_block" => self.replace_block = None,
+            "linked_files" => {
+                self.show_linked_files = false;
+                self.link_review = None;
+            }
             "png_export" => self.png_dialog = None,
             "pdf_placement" => self.pdf_place_dialog = None,
             "import_report" => self.drawing.import_report = None,
@@ -365,6 +371,7 @@ impl DriftApp {
         self.save_block_window(ctx);
         self.insert_block_window(ctx);
         self.replace_block_window(ctx);
+        self.linked_files_window(ctx);
         self.png_window(ctx);
         self.pdf_place_window(ctx);
         self.sketch_check_window(ctx);

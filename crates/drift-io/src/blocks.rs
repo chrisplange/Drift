@@ -95,9 +95,29 @@ pub(crate) struct BlockRecord {
     /// written as a text of the drawing is, its id its place among them (`t1`, `t2`, …).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     texts: Vec<crate::texts::TextRecord>,
+    /// The layers of the drawing the block was made of (an addition at 54: fixture
+    /// v54.23), and which of them each of `items`, `fills` and `texts` was on (its place
+    /// in `layers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layers: Vec<BlockLayerRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    item_layers: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fill_layers: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    text_layers: Vec<u16>,
     /// The file the block follows (an addition at 54: fixture v54.19).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<LinkRecord>,
+}
+
+/// A layer of the drawing a block was made of.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct BlockLayerRecord {
+    name: String,
+    /// Its things aren't shown in the block's copies.
+    #[serde(default, skip_serializing_if = "is_false")]
+    hidden: bool,
 }
 
 /// The file a block follows. The block's own curves are in the drawing all the same, as the
@@ -411,6 +431,17 @@ pub(crate) fn block_record(id: BlockId, b: &Block) -> BlockRecord {
                 crate::texts::text_record(drift_core::TextId(k as u32 + 1), &t)
             })
             .collect(),
+        layers: b
+            .layers
+            .iter()
+            .map(|l| BlockLayerRecord {
+                name: l.name.clone(),
+                hidden: !l.shown,
+            })
+            .collect(),
+        item_layers: b.item_layers.clone(),
+        fill_layers: b.fill_layers.clone(),
+        text_layers: b.text_layers.clone(),
         link: None,
     };
     if let Some(link) = &b.link {
@@ -505,6 +536,13 @@ pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<Str
         let drawn = drawn_sum(&r);
         parse_link(link, drawn)
     });
+    let layers: Vec<drift_core::BlockLayer> = std::mem::take(&mut r.layers)
+        .into_iter()
+        .map(|l| drift_core::BlockLayer {
+            name: l.name,
+            shown: !l.hidden,
+        })
+        .collect();
     // (One that can't be read is passed over: rule 3.)
     let texts: Vec<drift_core::SketchText> = std::mem::take(&mut r.texts)
         .into_iter()
@@ -597,22 +635,29 @@ pub(crate) fn parse_block(mut r: BlockRecord) -> Result<(BlockId, Block, Vec<Str
         Some(sketch) => parse_limits(r.limits, sketch)?,
         None => BTreeMap::new(),
     };
-    Ok((
-        BlockId(parse_prefixed(&r.id, 'b')?),
-        Block {
-            name: r.name,
-            items,
-            fills,
-            profile: r.profile,
-            sketch: sketch.map(Into::into),
-            sets,
-            curve_ids,
-            limits,
-            texts,
-            link,
-        },
-        notes,
-    ))
+    let mut block = Block {
+        name: r.name,
+        items,
+        fills,
+        profile: r.profile,
+        sketch: sketch.map(Into::into),
+        sets,
+        curve_ids,
+        limits,
+        texts,
+        layers,
+        item_layers: std::mem::take(&mut r.item_layers),
+        fill_layers: std::mem::take(&mut r.fill_layers),
+        text_layers: std::mem::take(&mut r.text_layers),
+        link,
+    };
+    // (Layers that don't say where each thing is are none: rule 3.)
+    if block.has_layers() {
+        block.apply_layers();
+    } else {
+        block.clear_layers();
+    }
+    Ok((BlockId(parse_prefixed(&r.id, 'b')?), block, notes))
 }
 
 pub(crate) fn instance_record(id: InstanceId, i: &Instance) -> InstanceRecord {

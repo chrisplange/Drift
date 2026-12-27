@@ -243,10 +243,30 @@ pub struct Block {
     /// place). Its `layer` isn't used (a copy's text is on the copy's layer), and with no
     /// colour of its own it takes that layer's. The same whatever values a copy shows.
     pub texts: Vec<crate::texts::SketchText>,
+    /// The layers of the drawing the block was made of (a whole drawing placed as a block),
+    /// each shown or not in the block's copies. What is on one that isn't shown is
+    /// [hidden](BlockItem::hidden): kept, and not drawn, picked, snapped to, printed or
+    /// exported. Only a block without a sketch has any.
+    pub layers: Vec<BlockLayer>,
+    /// The layer each curve is of, curve for curve with `items`: its place in `layers`.
+    /// Likewise `fill_layers` for `fills` and `text_layers` for `texts`. A block whose
+    /// lists don't match what it holds has no layers to show or hide
+    /// ([`has_layers`](Block::has_layers)).
+    pub item_layers: Vec<u16>,
+    pub fill_layers: Vec<u16>,
+    pub text_layers: Vec<u16>,
     /// The file the block follows (a linked file, as an XREF is): what it is drawn from, and
     /// drawn again from when the file changes. The block holds the file's curves as it last
     /// read them, so the drawing needs nothing but itself to open.
     pub link: Option<BlockLink>,
+}
+
+/// A layer of the drawing a block was made of: its name there, and whether the block's
+/// copies show what was on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockLayer {
+    pub name: String,
+    pub shown: bool,
 }
 
 /// The file a block follows, and which of its versions the block holds.
@@ -290,6 +310,67 @@ impl BlockLink {
 }
 
 impl Block {
+    /// Whether the block says which layer each thing it holds was on, so they can be shown
+    /// and hidden layer by layer.
+    pub fn has_layers(&self) -> bool {
+        let known = |of: &[u16]| of.iter().all(|k| usize::from(*k) < self.layers.len());
+        !self.layers.is_empty()
+            && self.sketch.is_none()
+            && self.item_layers.len() == self.items.len()
+            && self.fill_layers.len() == self.fills.len()
+            && self.text_layers.len() == self.texts.len()
+            && known(&self.item_layers)
+            && known(&self.fill_layers)
+            && known(&self.text_layers)
+    }
+
+    /// Hide what is on the layers that aren't shown, and show the rest: after a layer's
+    /// switch changes, and whenever the block is read or made. Nothing for a block
+    /// without layers.
+    pub fn apply_layers(&mut self) {
+        if !self.has_layers() {
+            return;
+        }
+        let shown: Vec<bool> = self.layers.iter().map(|l| l.shown).collect();
+        for (item, layer) in self.items.iter_mut().zip(&self.item_layers) {
+            item.hidden = !shown[usize::from(*layer)];
+        }
+        for (fill, layer) in self.fills.iter_mut().zip(&self.fill_layers) {
+            fill.hidden = !shown[usize::from(*layer)];
+        }
+    }
+
+    /// Whether the block's `k`th text is shown (its layer is, or the block has no layers).
+    pub fn text_shown(&self, k: usize) -> bool {
+        if !self.has_layers() {
+            return true;
+        }
+        self.text_layers
+            .get(k)
+            .is_none_or(|layer| self.layers[usize::from(*layer)].shown)
+    }
+
+    /// The texts the block's copies show, each with its place among the block's texts.
+    pub fn shown_texts(&self) -> impl Iterator<Item = (usize, &crate::texts::SketchText)> {
+        let texts = self.texts.iter().enumerate();
+        texts.filter(|(k, _)| self.text_shown(*k))
+    }
+
+    /// Show all the block holds and forget which layer each thing was on: a block that is
+    /// changed here has none.
+    pub fn clear_layers(&mut self) {
+        if self.has_layers() {
+            for layer in &mut self.layers {
+                layer.shown = true;
+            }
+            self.apply_layers();
+        }
+        self.layers.clear();
+        self.item_layers.clear();
+        self.fill_layers.clear();
+        self.text_layers.clear();
+    }
+
     /// Whether the block keeps relations and dimensions, so its copies can take values.
     pub fn is_parametric(&self) -> bool {
         self.sketch.is_some()

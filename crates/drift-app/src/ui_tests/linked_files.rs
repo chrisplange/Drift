@@ -465,3 +465,149 @@ fn a_linked_drawing_shows_its_text() {
     assert_eq!(texts(&h), ["Pantry"]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A plan of two layers, as a `.drift` file's text: a 600 × 400 outline on "Walls" and a
+/// 100 × 100 square far to the right on "Furniture".
+fn layered_plan() -> Vec<u8> {
+    let mut s = Session::new();
+    let script = "layer Walls\nlayer Furniture\n\
+        line a from 0,0 to 600,0 on Walls\nline b from 600,0 to 600,400 on Walls\n\
+        line c from 600,400 to 0,400 on Walls\nline d from 0,400 to 0,0 on Walls\n\
+        line e from 2000,0 to 2100,0 on Furniture\nline f from 2100,0 to 2100,100 on Furniture\n\
+        line g from 2100,100 to 2000,100 on Furniture\nline h from 2000,100 to 2000,0 on Furniture";
+    let out = s.call("run_script", &serde_json::json!({ "script": script }));
+    assert!(!out.is_error, "{}", out.json);
+    drift_io::save(&s.editor.doc, &Default::default()).into_bytes()
+}
+
+/// Linked files… shows a linked drawing's layers, each to tick off.
+#[test]
+fn a_linked_files_layers_are_ticked_in_the_window() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-layers");
+    let file = write(dir.join("plan.drift"), &layered_plan());
+    link(&mut h, &file);
+    assert_eq!(copies(&h), [(2100, 400)]);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::LinkedFiles);
+    h.run();
+    let names: Vec<String> = {
+        let doc = &h.state().drawing.editor.doc;
+        let mut blocks = doc.blocks();
+        let (_, block) = blocks.next().unwrap();
+        block.layers.iter().map(|l| l.name.clone()).collect()
+    };
+    assert_eq!(names, ["Walls", "Furniture"]);
+    save_png("drift_ui_linked_layers.png", &mut h);
+    assert!(h.query_by_label("Walls").is_some());
+    h.get_by_label("Furniture").click();
+    h.run_steps(3);
+    assert_eq!(copies(&h), [(600, 400)]);
+    h.state_mut().drawing.editor.undo();
+    assert_eq!(copies(&h), [(2100, 400)]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A linked drawing's dimensions come with it, as the lines and text they are drawn with,
+/// on a layer of their own to show or hide.
+#[test]
+fn a_linked_drawing_shows_its_dimensions() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-dims");
+    let dimensioned = |w: f64| {
+        let mut s = Session::new();
+        let script = format!(
+            "line a from 0,0 to {w},0\nline b from {w},0 to {w},400\n\\
+             line c from {w},400 to 0,400\nline d from 0,400 to 0,0\ndim a = {w}"
+        );
+        let out = s.call("run_script", &serde_json::json!({ "script": script }));
+        assert!(!out.is_error, "{}", out.json);
+        drift_io::save(&s.editor.doc, &Default::default()).into_bytes()
+    };
+    let file = write(dir.join("plan.drift"), &dimensioned(600.0));
+    let id = link(&mut h, &file);
+    let said = |h: &Harness<'_, DriftApp>| -> Vec<String> {
+        let doc = &h.state().drawing.editor.doc;
+        let copy = doc.instances().next().unwrap().0;
+        doc.instance_texts(copy)
+            .into_iter()
+            .map(|t| t.text)
+            .collect()
+    };
+    let block = h.state().drawing.editor.doc.block(id).unwrap().clone();
+    let names: Vec<&str> = block.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Drawing", "Dimensions and notes"]);
+    assert!(
+        block.items.len() > 4,
+        "its lines too: {}",
+        block.items.len()
+    );
+    assert!(said(&h).iter().any(|t| t.contains("600")), "{:?}", said(&h));
+    assert_eq!(
+        h.state().drawing.editor.doc.constraint_count(),
+        0,
+        "not this drawing's"
+    );
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::ZoomToFit);
+    h.run();
+    save_png("drift_ui_linked_dimensions.png", &mut h);
+
+    // The file's dimension changed: so is what is shown here.
+    save_again(&file, &dimensioned(750.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert!(said(&h).iter().any(|t| t.contains("750")), "{:?}", said(&h));
+
+    // Hidden as a layer, they are gone and the drawing stays.
+    let ed = &mut h.state_mut().drawing.editor;
+    assert!(ed.show_block_layer(id, "Dimensions and notes", false));
+    assert!(said(&h).is_empty());
+    assert_eq!(copies(&h), [(750, 400)]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An imported DXF's external reference is linked where the drawing places it, when its
+/// file is found from the drawing's folder.
+#[test]
+fn an_imported_drawings_xref_is_linked() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-xref");
+    let site = write(dir.join("survey").join("site.drift"), &plan(600.0, 400.0));
+    // A drawing in mm with a line of its own, and the site referenced from its folder,
+    // placed at 1000,500 and turned a quarter.
+    let host = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+        0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nSITE\n70\n4\n10\n0\n20\n0\n1\nsurvey\\site.drift\n0\nENDBLK\n0\nENDSEC\n\
+        0\nSECTION\n2\nENTITIES\n\
+        0\nINSERT\n8\n0\n2\nSITE\n10\n1000\n20\n500\n50\n90\n\
+        0\nLINE\n8\n0\n10\n0\n20\n0\n11\n250\n21\n0\n\
+        0\nENDSEC\n0\nEOF\n";
+    let path = write(dir.join("house.dxf"), host.as_bytes());
+    h.state_mut().import_path = Some(path);
+    h.state_mut()
+        .import_now("house.dxf", host.as_bytes().to_vec(), 0.0);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    let linked = ed.linked_blocks();
+    assert_eq!(
+        linked.len(),
+        1,
+        "{:?}",
+        h.state().status.as_ref().map(|s| &s.text)
+    );
+    assert_eq!(PathBuf::from(&linked[0].link.path), site);
+    let (_, copy) = ed.doc.instances().next().unwrap();
+    assert_eq!(
+        (copy.at, copy.angle, copy.scale),
+        (DVec2::new(1000.0, 500.0), 90.0, 1.0)
+    );
+    assert_eq!(copies(&h), [(400, 600)], "turned a quarter");
+    assert_eq!(state(&h, linked[0].id), LinkState::UpToDate);
+
+    // It follows its file like any link.
+    save_again(&site, &plan(600.0, 900.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(900, 600)]);
+    let _ = std::fs::remove_dir_all(dir);
+}

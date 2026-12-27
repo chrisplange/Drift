@@ -97,7 +97,8 @@ fn smoke_relations_made_once_store_nothing() {
                 all.map(|n| n.rect().center()).collect()
             };
             let chip = named(&h);
-            h.get_by_label_contains("Relate once").hover();
+            // (With its arrow: the Inspector's heading has the name too.)
+            h.get_by_label("Relate once ⏵").hover();
             h.run();
             h.run();
             save_png("drift_smoke_relations_once_menu.png", &mut h);
@@ -135,8 +136,12 @@ fn smoke_relations_made_once_store_nothing() {
             all.map(|n| n.rect().center()).collect()
         };
         let chip = named(&h);
-        let menu = if once { "Relate once" } else { "Add relation" };
-        h.get_by_label_contains(menu).hover();
+        let menu = if once {
+            "Relate once ⏵"
+        } else {
+            "Add relation ⏵"
+        };
+        h.get_by_label(menu).hover();
         h.run();
         h.run();
         let at = named(&h).into_iter().find(|p| !chip.contains(p));

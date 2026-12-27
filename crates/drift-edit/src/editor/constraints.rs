@@ -505,7 +505,7 @@ impl Editor {
     /// Whether a line or an arc's or circle's radius is now under a thousandth of what it was
     /// in `start` (and not already nothing there): left a sliver. A side of an angle about a
     /// point too ([`shut_a_side`](Self::shut_a_side)).
-    fn left_a_sliver(&self, start: &Geometry) -> bool {
+    pub(crate) fn left_a_sliver(&self, start: &Geometry) -> bool {
         let was: HashMap<EntityId, DVec2> = start.points.iter().copied().collect();
         let radius_was: HashMap<EntityId, f64> = start.circles.iter().copied().collect();
         let shrunk = |before: f64, now: f64| before > 0.0 && now < 1e-3 * before;

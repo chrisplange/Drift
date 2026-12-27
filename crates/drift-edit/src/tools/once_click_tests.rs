@@ -912,6 +912,7 @@ fn an_array_clicked_last_stays() {
             spacing: 50.0.into(),
         },
         clear: false,
+        across: None,
     };
     let draft = ed.array_draft(&source, &[], row, ArrayBase::default());
     ed.make_array(draft).unwrap();

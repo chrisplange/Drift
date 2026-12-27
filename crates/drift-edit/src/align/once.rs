@@ -7,7 +7,7 @@
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use drift_core::blocks::exact_rotor;
@@ -402,6 +402,19 @@ fn mid_sentence(why: &str) -> String {
     first.into_iter().chain(rest).collect()
 }
 
+/// Whether it reads level or plumb, so that a turn takes it off.
+fn is_level(c: &Constraint) -> bool {
+    matches!(
+        c,
+        Constraint::Horizontal { .. }
+            | Constraint::Vertical { .. }
+            | Constraint::HorizontalPoints { .. }
+            | Constraint::VerticalPoints { .. }
+            | Constraint::HorizontalDistance { .. }
+            | Constraint::VerticalDistance { .. }
+    )
+}
+
 /// The turn from direction `e` to `v`.
 fn turn_to(e: DVec2, v: DVec2) -> DVec2 {
     DVec2::new(e.dot(v), e.perp_dot(v)).normalize_or(DVec2::X)
@@ -440,20 +453,15 @@ impl Editor {
         let groups = self.groups(how, &picks, &joined);
         // Those tied to one another go at once: each gets there from where it was, and none
         // pulls the next out of shape. Where they can't, one by one: one may turn the next
-        // with it, as a side turns its rectangle. One alone that turns, and something with it,
-        // goes the same way first: a bit of the turn at a time, which doesn't stretch the rest.
-        let turns_more = |g: &Group| {
-            let [link] = &g.runs[0][..] else {
-                return false;
-            };
-            let job = &picks.jobs[link.job];
-            let path = self.path(how, &picks, job, &joined);
+        // with it, as a side turns its rectangle. One alone that turns goes the same way first,
+        // which takes what is tied to it along.
+        let turns = |g: &Group| {
+            let path = self.path(how, &picks, &picks.jobs[g.runs[0][0].job], &joined);
             path.is_ok_and(|path| path.is_some_and(|path| path.clearly_turns()))
-                && g.parts.iter().any(|part| self.follows(part, &job.points))
         };
         let mut at_once: Vec<bool> = groups
             .iter()
-            .map(|g| g.at_once > 1 || g.at_once == 1 && turns_more(g))
+            .map(|g| g.at_once > 1 || g.at_once == 1 && turns(g))
             .collect();
         loop {
             let stopped = match self.relate_in(label, how, &picks, &joined, &groups, &at_once) {
@@ -816,6 +824,7 @@ impl Editor {
             .map(|j| self.places(j.thing.ids.iter().copied()))
             .collect();
         let degenerate = drift_solver::degenerate_entities(&self.doc);
+        let start = self.points_and_circles();
         let mut placed: Vec<Vec<Places>> = Vec::new();
         let mut stopped = Stopped::new();
         for (k, group) in groups.iter().enumerate() {
@@ -866,7 +875,9 @@ impl Editor {
         }
         let mut collapsed = drift_solver::degenerate_entities(&self.doc);
         collapsed.retain(|id| !degenerate.contains(id));
-        if !collapsed.is_empty() {
+        // (A size may be asked to be next to nothing.)
+        let sized = matches!(how, How::Equal | How::Coradial);
+        if !collapsed.is_empty() || !sized && self.left_a_sliver(&start) {
             let why = "it would leave a curve with no length".into();
             return Err(stopped_at(groups, &collapsed, &why));
         }
@@ -1443,7 +1454,6 @@ impl Editor {
         let scope = self.drag_scope(&ids);
         let locked = self.doc.held_entities_in(&scope);
         let mut paths: Vec<Path> = Vec::new();
-        let mut was: Vec<Vec<(EntityId, DVec2)>> = Vec::new();
         let mut placed: Vec<Places> = Vec::new();
         let mut at: HashMap<EntityId, DVec2> = HashMap::new();
         for run in runs {
@@ -1458,7 +1468,6 @@ impl Editor {
                     self.may_turn(job, path)?;
                 }
                 let mut there = self.places(job.thing.ids.iter().copied());
-                was.push(there.points.clone());
                 for (p, place) in &mut there.points {
                     let to = path.lands(*place);
                     if to != *place && locked.contains(p) {
@@ -1495,31 +1504,9 @@ impl Editor {
             radii: placed.iter().flat_map(|p| p.radii.clone()).collect(),
             bar: 0.0,
         };
-        // A bit of the turn at a time where something is to follow: in one go it could be
-        // left stretched to many times its size. (All of the turn before any slide, which
-        // stretches what doesn't go along.)
-        let moved: BTreeSet<EntityId> = all.points.iter().map(|(p, _)| *p).collect();
-        let steps = if self.follows(&scope, &moved) {
-            /// Degrees.
-            const STEP: f64 = 5.0;
-            let most = paths.iter().map(|p| p.degrees().abs());
-            (most.fold(0.0, f64::max) / STEP).ceil() as usize
-        } else {
-            0
-        };
-        for step in 1..=steps {
-            let part = part_way(runs, &paths, step as f64 / steps as f64);
-            let there = was.iter().zip(&part).flat_map(|(points, path)| {
-                let lands = |(p, at): &(EntityId, DVec2)| (*p, path.lands(*at));
-                points.iter().map(lands)
-            });
-            let there = Places {
-                points: there.collect(),
-                radii: all.radii.clone(),
-                bar: 0.0,
-            };
-            self.close_in(&there, &scope);
-        }
+        // What the relations tie to them starts from where the turns alone take it: from where
+        // it is, it could end many times its size, or next to nothing.
+        self.put_places(&self.carried(picks, runs, &paths, &scope, joined));
         self.close_in(&all, &scope);
         // (The solve lands to a bar of all that is tied, coarser than a pick's own: one more
         // from there closes the last hair.)
@@ -1539,10 +1526,106 @@ impl Editor {
         Ok(placed)
     }
 
-    /// Whether a point in `scope` is to follow those that are `moved`.
-    fn follows(&self, scope: &HashSet<EntityId>, moved: &BTreeSet<EntityId>) -> bool {
-        let follows = |id: &EntityId| self.kind_of(*id) == Kind::Point && !moved.contains(id);
-        scope.iter().any(follows)
+    /// Where the points that relations tie to `runs`, but aren't picked, go with the turns in
+    /// their `paths` (not the slides): those of one shape with a pick as it does, others tied
+    /// to its direction about their own middle.
+    fn carried(
+        &self,
+        picks: &Picks,
+        runs: &[Run],
+        paths: &[Path],
+        scope: &HashSet<EntityId>,
+        joined: &Joined,
+    ) -> Places {
+        use Constraint as C;
+        if !paths.iter().any(Path::turns) {
+            return Places::default();
+        }
+        // The points each relation ties (a level or plumb one says nothing of what turns), and
+        // whether by direction alone.
+        let mut ties: Vec<(BTreeSet<EntityId>, bool)> = Vec::new();
+        // One shape: what is joined, and what is held to touch it or to lie along it.
+        let mut shapes = joined.clone();
+        for id in scope {
+            shapes.join_all(&self.doc.defining_points([*id]));
+        }
+        for (id, c) in self.doc.constraints() {
+            let inside = c.entities().all(|e| scope.contains(&e));
+            if self.doc.is_driven(id) || is_level(c) || !inside {
+                continue;
+            }
+            let points = self.doc.defining_points(c.entities());
+            if matches!(
+                c,
+                C::Tangent { .. }
+                    | C::Collinear { .. }
+                    | C::Concentric { .. }
+                    | C::Coradial { .. }
+                    | C::PointOnCurve { .. }
+                    | C::Midpoint { .. }
+                    | C::PointAngle { .. }
+            ) {
+                shapes.join_all(&points);
+            }
+            let way = matches!(
+                c,
+                C::Parallel { .. } | C::Perpendicular { .. } | C::Angle { .. }
+            );
+            ties.push((points, way));
+        }
+        // (Between two shapes, only a direction counts.)
+        ties.retain(|(points, way)| *way || shapes.are_one(points));
+        let mut on: HashMap<EntityId, Vec<&BTreeSet<EntityId>>> = HashMap::new();
+        for (points, _) in &ties {
+            for p in points {
+                on.entry(*p).or_default().push(points);
+            }
+        }
+        // From the picks on, each with the turn of the one it is reached from.
+        let links: Vec<&Link> = runs.iter().flatten().collect();
+        let picked = |k: usize| &picks.jobs[links[k].job].points;
+        let mut held = self.doc.held_entities_in(scope);
+        let stays = picks.stays.iter().flat_map(|s| s.ids.iter().copied());
+        held.extend(self.doc.defining_points(stays));
+        let mut left: VecDeque<(EntityId, usize)> = (0..links.len())
+            .flat_map(|k| picked(k).iter().map(move |p| (*p, k)))
+            .collect();
+        held.extend(left.iter().map(|(p, _)| *p));
+        let mut reached: Vec<(EntityId, usize)> = Vec::new();
+        while let Some((p, k)) = left.pop_front() {
+            for q in on.remove(&p).into_iter().flatten().flatten() {
+                if held.insert(*q) {
+                    reached.push((*q, k));
+                    left.push_back((*q, k));
+                }
+            }
+        }
+        let is_of = |shape: EntityId, k: usize| {
+            let first = picked(k).first();
+            first.is_some_and(|p| shapes.top(*p) == shape)
+        };
+        let turn = |k: usize| match links[k].on {
+            None => Path::about(paths[k].from, paths[k].turn),
+            Some(_) => paths[k],
+        };
+        let at = |p: EntityId| self.doc.point(p).unwrap_or_default();
+        let mut there = Places::default();
+        let mut apart: BTreeMap<EntityId, (usize, Vec<EntityId>)> = BTreeMap::new();
+        for (p, k) in reached {
+            let shape = shapes.top(p);
+            let mut its = std::iter::once(k).chain(0..links.len());
+            match its.find(|k| is_of(shape, *k)) {
+                Some(k) => there.points.push((p, turn(k).lands(at(p)))),
+                None => apart.entry(shape).or_insert((k, Vec::new())).1.push(p),
+            }
+        }
+        for (k, points) in apart.into_values() {
+            let middle = points.iter().map(|p| at(*p)).sum::<DVec2>() / points.len() as f64;
+            let path = Path::about(middle, paths[k].turn);
+            let lands = |p: EntityId| (p, path.lands(at(p)));
+            there.points.extend(points.into_iter().map(lands));
+        }
+        there
     }
 
     /// Where each of a run goes, as things are now.
@@ -1725,17 +1808,7 @@ impl Editor {
         let within = |e: EntityId| job.thing.ids.contains(&e) || job.points.contains(&e);
         self.doc
             .constraints()
-            .filter(|(_, c)| {
-                matches!(
-                    c,
-                    Constraint::Horizontal { .. }
-                        | Constraint::Vertical { .. }
-                        | Constraint::HorizontalPoints { .. }
-                        | Constraint::VerticalPoints { .. }
-                        | Constraint::HorizontalDistance { .. }
-                        | Constraint::VerticalDistance { .. }
-                ) && c.entities().all(within)
-            })
+            .filter(|(_, c)| is_level(c) && c.entities().all(within))
             .map(|(id, c)| (id, *c))
             .collect()
     }
@@ -1893,14 +1966,19 @@ impl Editor {
                             .constraints()
                             .any(|(_, c)| matches!(c, Constraint::Fix { point, .. } if *point == p))
                 };
+                // (An angle about a point lets the far end of a side go along it.)
+                let along = |p: EntityId, id: ConstraintId| {
+                    let c = self.doc.constraint(id);
+                    matches!(c, Some(Constraint::PointAngle { at, .. }) if *at != p)
+                };
+                let hangs = |p: EntityId| {
+                    self.index.users_of(p).count() == 1
+                        && self.doc.constraints_on(p).all(|id| along(p, id))
+                };
                 let keep = met
                     .and_then(|m| m.mine)
                     .or_else(|| [a, b].into_iter().find(|p| held(*p)))
-                    .unwrap_or(if self.hangs(a) && !self.hangs(b) {
-                        b
-                    } else {
-                        a
-                    });
+                    .unwrap_or(if hangs(a) && !hangs(b) { b } else { a });
                 let c = Constraint::Distance {
                     a: keep,
                     b: if keep == a { b } else { a },
@@ -2433,24 +2511,6 @@ impl Job {
             why: Some(why),
         }
     }
-}
-
-/// Where each of `runs` is with `part` of its turn behind it, those joined still joined.
-fn part_way(runs: &[Run], paths: &[Path], part: f64) -> Vec<Path> {
-    let mut out: Vec<Path> = Vec::new();
-    for run in runs {
-        let first = out.len();
-        for link in run {
-            let path = paths[out.len()];
-            let to = match link.on {
-                Some((other, ..)) => out[first + other].lands(path.from),
-                None => path.from,
-            };
-            let turn = DVec2::from_angle((path.degrees() * part).to_radians());
-            out.push(Path { to, turn, ..path });
-        }
-    }
-    out
 }
 
 /// The groups stopped by what is wrong with `ids`: those that can move one of them, or, with

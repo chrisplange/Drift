@@ -988,13 +988,17 @@ fn dimension_key(c: &Constraint) -> Option<DimKey> {
     }
 }
 
-/// Lines joined up, however many steps apart.
-#[derive(Default)]
-pub(crate) struct Joined(HashMap<EntityId, EntityId>);
+/// Things joined up, however many steps apart: what each is joined under, and how many are
+/// under one that is on top.
+#[derive(Clone, Default)]
+pub(crate) struct Joined {
+    up: HashMap<EntityId, EntityId>,
+    under: HashMap<EntityId, usize>,
+}
 
 impl Joined {
     fn top(&self, mut id: EntityId) -> EntityId {
-        while let Some(&up) = self.0.get(&id) {
+        while let Some(&up) = self.up.get(&id) {
             id = up;
         }
         id
@@ -1007,8 +1011,25 @@ impl Joined {
     fn join(&mut self, a: EntityId, b: EntityId) {
         let (a, b) = (self.top(a), self.top(b));
         if a != b {
-            self.0.insert(a, b);
+            // (The smaller goes under the bigger, so that the top is never far.)
+            let many = |id| self.under.get(&id).copied().unwrap_or(1);
+            let all = many(a) + many(b);
+            let (a, b) = if many(a) > many(b) { (b, a) } else { (a, b) };
+            self.up.insert(a, b);
+            self.under.insert(b, all);
         }
+    }
+
+    fn join_all(&mut self, ids: &BTreeSet<EntityId>) {
+        for id in ids {
+            self.join(*id, *ids.first().unwrap_or(id));
+        }
+    }
+
+    fn are_one(&self, ids: &BTreeSet<EntityId>) -> bool {
+        ids.iter()
+            .zip(ids.iter().skip(1))
+            .all(|(a, b)| self.same(*a, *b))
     }
 }
 

@@ -162,7 +162,7 @@ takes the rest back:
 - A whole chain, picked by Tab and a click, moves as one shape and keeps its size. It goes by the
   edge you clicked. A closed group or a wall does the same.
 - One curve, or one side of a shape, moves alone, and what it joins stretches. If the side turns and
-  relations hold the shape square, or as a slot, the shape turns with it.
+  relations hold the shape square, or as a slot, the shape turns with it and keeps its size.
 - **Horizontal** and **Vertical** turn every line you picked, the last one too. Each keeps its
   length, and joined lines stay joined: a run that carries on becomes one straight run.
 - **Coincident** puts points in the same place, but doesn't join them.

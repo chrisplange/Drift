@@ -11253,7 +11253,7 @@ fn a_quarter_turn_leaves_a_wall_that_another_ends_on_its_shape() {
     ed.set_dimension_text(dim, "w").unwrap();
 
     ed.doc.begin();
-    ed.doc.set_point(p[1], v(4000.000_005, 0.0)).unwrap();
+    ed.doc.set_point(p[1], v(4_000.000_005, 0.0)).unwrap();
     let ends = ed.doc.defining_points(run.iter().copied());
     let (ok, removed) = ed.rotate_geometry(&run, &ends, DVec2::ZERO, 90.0);
     assert!(ok);

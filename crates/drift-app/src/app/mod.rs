@@ -40,6 +40,7 @@ mod layer_guard;
 pub(crate) mod layer_looks_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod link_ui;
+pub(crate) mod linked_files;
 pub(crate) mod mark_grips;
 pub(crate) mod mark_ui;
 pub(crate) mod mark_views;
@@ -92,6 +93,8 @@ pub(crate) mod sheet_setup;
 pub(crate) mod sheet_table_ui;
 pub(crate) mod sheet_trace;
 pub(crate) mod sheets_ui;
+/// Simplify (#918): the command, its review panel and the original shown over the result.
+pub(crate) mod simplify_ui;
 pub(crate) mod smart_guides;
 pub(crate) mod snap_pie;
 pub(crate) mod spot_ui;

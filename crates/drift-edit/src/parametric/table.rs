@@ -207,6 +207,7 @@ impl Editor {
     /// names the row.
     pub fn paste_types(&mut self, block: BlockId, text: &str) -> Result<Pasted, EditError> {
         let (mut b, sketch) = self.parametric(block)?;
+        self.not_linked(block)?;
         let rows = pasted_rows(&sketch, text)?;
         let mut out = Pasted::default();
         for (name, cells) in rows {

@@ -93,6 +93,9 @@ fn placed(ed: &mut Editor, block: BlockId, set: u32) -> InstanceId {
 #[path = "replace_tests.rs"]
 mod replace_tests;
 
+#[path = "links_tests.rs"]
+mod links_tests;
+
 /// The issue's round trip: relations, dimensions, variables, types and limits.
 #[test]
 fn a_parametric_block_goes_through_a_file_whole() {
@@ -256,7 +259,8 @@ fn a_whole_drawing_is_one_block_and_offers_the_blocks_in_it() {
     let file = through_a_file(&from.doc, "Table");
     assert!(file.whole);
     assert_eq!(file.blocks.len(), 2);
-    assert_eq!(file.left_out, ["1 text", "4 objects on hidden layers"]);
+    assert_eq!(file.left_out, ["4 objects on hidden layers"]);
+    assert_eq!(file.blocks[0].block.texts.len(), 1, "its text goes in");
     let whole = &file.blocks[0].block;
     assert_eq!(whole.name, "Table");
     assert_eq!(

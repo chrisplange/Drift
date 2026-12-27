@@ -25,12 +25,16 @@ pub struct TextOutline {
 #[derive(Default)]
 pub struct TextCache {
     outlines: HashMap<TextId, TextOutline>,
+    /// The outlines of blocks' texts, in block coordinates: by block and place among its
+    /// texts.
+    in_blocks: HashMap<(drift_core::BlockId, usize), TextOutline>,
 }
 
 impl TextCache {
     /// Forget every outline (a font arrived or changed).
     pub fn clear(&mut self) {
         self.outlines.clear();
+        self.in_blocks.clear();
     }
 }
 
@@ -64,6 +68,58 @@ impl Editor {
             cache.outlines.retain(|id, _| self.doc.text(*id).is_some());
         }
         Some(o)
+    }
+
+    /// The outlines of the text a copy of a block shows, in the world, each with the text
+    /// as the copy places it. An upright copy's are its block's own, laid out once for all
+    /// its copies and placed; a mirrored copy's text reads forwards, so it is laid out
+    /// where it is.
+    pub fn instance_text_outlines(
+        &self,
+        id: drift_core::InstanceId,
+    ) -> Vec<(SketchText, Vec<Shape>)> {
+        let Some(copy) = self.doc.instance(id) else {
+            return Vec::new();
+        };
+        let Some(block) = self.doc.block(copy.block) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(block.texts.len());
+        for (k, text) in block.texts.iter().enumerate() {
+            let placed = copy.apply_text(text);
+            if copy.mirror {
+                self.ensure_text_font(&placed.font, placed.bold);
+                let contours = drift_draft::outline::sketch_paragraph(&placed).contours();
+                out.push((placed, contours.into_iter().flatten().collect()));
+                continue;
+            }
+            let key = (copy.block, k);
+            let kept = self.text_cache.borrow().in_blocks.get(&key).cloned();
+            let outline = match kept.filter(|o| o.source == *text) {
+                Some(o) => o,
+                None => {
+                    self.ensure_text_font(&text.font, text.bold);
+                    let contours = drift_draft::outline::sketch_paragraph(text).contours();
+                    let o = TextOutline {
+                        source: text.clone(),
+                        bounds: contours.iter().flatten().map(Shape::bounds).collect(),
+                        contours: Rc::new(contours),
+                    };
+                    let mut cache = self.text_cache.borrow_mut();
+                    // (Blocks that are gone, or have fewer texts now, are forgotten.)
+                    if cache.in_blocks.len() > 4096 {
+                        cache.in_blocks.retain(|(b, k), _| {
+                            self.doc.block(*b).is_some_and(|b| *k < b.texts.len())
+                        });
+                    }
+                    cache.in_blocks.insert(key, o.clone());
+                    o
+                }
+            };
+            let shapes = outline.contours.iter().flatten();
+            out.push((placed, shapes.map(|s| copy.apply_shape(s)).collect()));
+        }
+        out
     }
 
     /// The text under `p` (inside its bounds, with `tol` to spare), smallest first.

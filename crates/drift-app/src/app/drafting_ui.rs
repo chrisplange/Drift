@@ -74,7 +74,14 @@ fn restandard_in(style: DraftStyle, standard: Standard, imperial: bool) -> Draft
 impl DriftApp {
     /// Preferences' Drafting section: the drawing's dimension standard and its settings.
     pub(crate) fn drafting_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Drafting");
+        theme::section_tip(
+            ui,
+            "Drafting",
+            "How the drawing's dimensions and notes are drawn. ISO 129 and ASME Y14.5 are \
+             mechanical standards, with filled arrowheads; Architectural is ticks and smaller \
+             text, in the drawing's units. Picking another sets its sizes. A picked dimension \
+             or note can set its own in the Inspector.",
+        );
         let mut style = self.drawing.editor.doc.draft_style();
         let before = style;
         let imperial = self.imperial();
@@ -90,20 +97,11 @@ impl DriftApp {
         {
             style = restandard_in(style, standard, imperial);
         }
-        theme::hint(
-            ui,
-            match style.standard {
-                Standard::Iso | Standard::Asme => {
-                    "A mechanical standard: filled arrowheads. Picking another sets its sizes."
-                }
-                Standard::Architectural => {
-                    "Architectural practice: ticks and smaller text, in the drawing's units. \
-                     Picking another sets its sizes."
-                }
-            },
-        );
         ui.add_space(4.0);
-        theme::row(ui, "Annotation scale", |ui| {
+        // (Its whole name, which the rows' label column would cut short.)
+        ui.horizontal(|ui| {
+            ui.set_min_height(theme::ROW_HEIGHT);
+            ui.label(egui::RichText::new("Annotation scale").color(ui.visuals().weak_text_color()));
             crate::app::scale_menu::scale_menu(
                 ui,
                 "drawing_scale",
@@ -119,128 +117,135 @@ impl DriftApp {
              show them on sheets (views at other scales get the sheet's own), and new text, \
              drafting hatches and new views follow it",
         );
-        let unit = self.drawing.editor.doc.units().text_size_unit();
-        theme::row(ui, "Text height", |ui| {
-            let w = ui.available_width();
-            crate::theme::text_size(ui, w, &mut style.text_height, unit, 1.0..=20.0, false);
-        });
-        self.drawing_font_row(ui);
-        self.kept_fonts_note(ui);
-        theme::row(ui, "Arrows", |ui| {
-            egui::ComboBox::from_id_salt("arrow_style")
-                .icon(crate::theme::combo_icon)
-                .selected_text(style.arrow.label())
-                .width(ui.available_width())
-                .height(crate::theme::HEADS_MENU)
-                .show_ui(ui, |ui| {
-                    for a in ArrowStyle::ALL {
-                        ui.selectable_value(&mut style.arrow, a, a.label());
-                    }
-                });
-        });
-        theme::row(ui, "Arrow size", |ui| {
-            mm_field(ui, &mut style.arrow_size, 0.5..=20.0);
-        });
-        theme::row(ui, "Marks", |ui| {
-            let paper = ui.visuals().window_fill;
-            egui::ComboBox::from_id_salt("mark_style")
-                .icon(crate::theme::combo_icon)
-                .selected_text(style.mark.label())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for m in MarkStyle::ALL {
-                        ui.horizontal(|ui| {
-                            crate::flags::preview(ui, m, paper);
-                            ui.selectable_value(&mut style.mark, m, m.label())
-                        })
-                        .inner
-                        .on_hover_text(m.description());
-                    }
-                });
-        })
-        .response
-        .on_hover_text(
-            "How section and elevation marks are drawn: a ring with a solid pointer, one \
+        if theme::fold_header(ui, "drafting_text", "Text", true) {
+            let unit = self.drawing.editor.doc.units().text_size_unit();
+            theme::row(ui, "Text height", |ui| {
+                let w = ui.available_width();
+                crate::theme::text_size(ui, w, &mut style.text_height, unit, 1.0..=20.0, false);
+            });
+            self.drawing_font_row(ui);
+            self.kept_fonts_note(ui);
+        }
+        if theme::fold_header(ui, "drafting_arrows", "Arrows and marks", true) {
+            theme::row(ui, "Arrows", |ui| {
+                egui::ComboBox::from_id_salt("arrow_style")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(style.arrow.label())
+                    .width(ui.available_width())
+                    .height(crate::theme::HEADS_MENU)
+                    .show_ui(ui, |ui| {
+                        for a in ArrowStyle::ALL {
+                            ui.selectable_value(&mut style.arrow, a, a.label());
+                        }
+                    });
+            });
+            theme::row(ui, "Arrow size", |ui| {
+                mm_field(ui, &mut style.arrow_size, 0.5..=20.0);
+            });
+            theme::row(ui, "Marks", |ui| {
+                let paper = ui.visuals().window_fill;
+                egui::ComboBox::from_id_salt("mark_style")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(style.mark.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for m in MarkStyle::ALL {
+                            ui.horizontal(|ui| {
+                                crate::flags::preview(ui, m, paper);
+                                ui.selectable_value(&mut style.mark, m, m.label())
+                            })
+                            .inner
+                            .on_hover_text(m.description());
+                        }
+                    });
+            })
+            .response
+            .on_hover_text(
+                "How section and elevation marks are drawn: a ring with a solid pointer, one \
              solid teardrop with the text cut out, or a ring with the sheet beside it",
-        );
-        theme::row(ui, "Ext. gap", |ui| {
-            mm_field(ui, &mut style.extension_gap, 0.0..=10.0);
-        })
-        .response
-        .on_hover_text("Gap between the geometry and an extension line");
-        theme::row(ui, "Ext. past", |ui| {
-            mm_field(ui, &mut style.extension_overshoot, 0.0..=10.0);
-        })
-        .response
-        .on_hover_text("How far extension lines run past the dimension line");
-        theme::row(ui, "Ext. lines", |ui| {
-            let w = ui.available_width();
-            if let Some(e) = extensions_menu(ui, w, &[style.extensions]) {
-                style.extensions = e;
-            }
-        });
-        theme::row(ui, "Ext. length", |ui| {
-            let w = ui.available_width();
-            if let Some(mm) = extension_length_field(ui, w, &[style.extension_length]) {
-                style.extension_length = mm;
-            }
-        });
-        theme::row(ui, "Dim. lines", |ui| {
-            let w = ui.available_width();
-            if let Some(v) = line_weight_menu(ui, w, &[style.line_weight]) {
-                style.line_weight = v;
-            }
-        });
-        theme::row(ui, "Value", |ui| {
-            let w = ui.available_width();
-            if let Some(at) = text_at_menu(ui, w, &[style.text_at]) {
-                style.text_at = at;
-            }
-        });
-        theme::row(ui, "Background", |ui| {
-            crate::theme::checkbox(ui, &mut style.text_mask, "Fill background")
-                .on_hover_text(MASK_HINT);
-        });
-        theme::row(ui, "Zeros", |ui| {
-            crate::theme::checkbox(ui, &mut style.trailing_zeros, "Trailing")
-                .on_hover_text("Pad decimals to the display precision: 1.500");
-            crate::theme::checkbox(ui, &mut style.leading_zero, "Leading")
-                .on_hover_text("Write 0.5 rather than .5");
-        });
-        theme::row(ui, "Dual units", |ui| {
-            let text = style.alt_units.map_or("None", LengthFormat::label);
-            egui::ComboBox::from_id_salt("alt_units")
-                .icon(crate::theme::combo_icon)
-                .selected_text(text)
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut style.alt_units, None, "None");
-                    for f in LengthFormat::METRIC
-                        .into_iter()
-                        .chain(LengthFormat::IMPERIAL)
-                    {
-                        ui.selectable_value(&mut style.alt_units, Some(f), f.label());
-                    }
-                });
-        });
-        let dark = ui.visuals().dark_mode;
-        theme::row(ui, "Color", |ui| {
-            if let Some(color) = crate::layers_ui::color_choice(
-                ui,
-                "Dimension color",
-                style.color,
-                "Default",
-                Some(crate::colour::Follows::Ink),
-                dark,
-            ) {
-                style.color = color;
-            }
-        })
-        .response
-        .on_hover_text(
-            "What dimensions and notes are drawn in on the canvas. Default: white on the \
+            );
+        }
+        if theme::fold_header(ui, "drafting_extensions", "Extension lines", false) {
+            theme::row(ui, "Ext. gap", |ui| {
+                mm_field(ui, &mut style.extension_gap, 0.0..=10.0);
+            })
+            .response
+            .on_hover_text("Gap between the geometry and an extension line");
+            theme::row(ui, "Ext. past", |ui| {
+                mm_field(ui, &mut style.extension_overshoot, 0.0..=10.0);
+            })
+            .response
+            .on_hover_text("How far extension lines run past the dimension line");
+            theme::row(ui, "Ext. lines", |ui| {
+                let w = ui.available_width();
+                if let Some(e) = extensions_menu(ui, w, &[style.extensions]) {
+                    style.extensions = e;
+                }
+            });
+            theme::row(ui, "Ext. length", |ui| {
+                let w = ui.available_width();
+                if let Some(mm) = extension_length_field(ui, w, &[style.extension_length]) {
+                    style.extension_length = mm;
+                }
+            });
+            theme::row(ui, "Dim. lines", |ui| {
+                let w = ui.available_width();
+                if let Some(v) = line_weight_menu(ui, w, &[style.line_weight]) {
+                    style.line_weight = v;
+                }
+            });
+        }
+        if theme::fold_header(ui, "drafting_values", "Values", false) {
+            theme::row(ui, "Value", |ui| {
+                let w = ui.available_width();
+                if let Some(at) = text_at_menu(ui, w, &[style.text_at]) {
+                    style.text_at = at;
+                }
+            });
+            theme::row(ui, "Background", |ui| {
+                crate::theme::checkbox(ui, &mut style.text_mask, "Filled").on_hover_text(MASK_HINT);
+            });
+            theme::row(ui, "Zeros", |ui| {
+                crate::theme::checkbox(ui, &mut style.trailing_zeros, "Trailing")
+                    .on_hover_text("Pad decimals to the display precision: 1.500");
+                crate::theme::checkbox(ui, &mut style.leading_zero, "Leading")
+                    .on_hover_text("Write 0.5 rather than .5");
+            });
+            theme::row(ui, "Dual units", |ui| {
+                let text = style.alt_units.map_or("None", LengthFormat::label);
+                egui::ComboBox::from_id_salt("alt_units")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(text)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut style.alt_units, None, "None");
+                        for f in LengthFormat::METRIC
+                            .into_iter()
+                            .chain(LengthFormat::IMPERIAL)
+                        {
+                            ui.selectable_value(&mut style.alt_units, Some(f), f.label());
+                        }
+                    });
+            });
+            let dark = ui.visuals().dark_mode;
+            theme::row(ui, "Color", |ui| {
+                if let Some(color) = crate::layers_ui::color_choice(
+                    ui,
+                    "Dimension color",
+                    style.color,
+                    "Default",
+                    Some(crate::colour::Follows::Ink),
+                    dark,
+                ) {
+                    style.color = color;
+                }
+            })
+            .response
+            .on_hover_text(
+                "What dimensions and notes are drawn in on the canvas. Default: white on the \
              dark canvas, charcoal on the light one",
-        );
+            );
+        }
         if style != before {
             self.drawing.editor.doc.begin();
             self.drawing.editor.doc.set_draft_style(style);
@@ -1118,8 +1123,7 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
         let mut mask = shown.text_mask && !mixed;
         let own_mask = set(|o, b| o.text_mask != b.text_mask);
         if style_row(ui, "Background", own_mask, |ui| {
-            let tick =
-                crate::theme::Checkbox::new(&mut mask, "Fill background").indeterminate(mixed);
+            let tick = crate::theme::Checkbox::new(&mut mask, "Filled").indeterminate(mixed);
             if ui.add(tick).on_hover_text(MASK_HINT).changed() {
                 *edit = Some(Box::new(move |o| o.text_mask = Some(mask)));
             }
@@ -1549,7 +1553,7 @@ impl DriftApp {
             self.pick_named_style(ui.ctx(), &picked, &pick);
         }
         if change.open_settings {
-            self.open_drawing_settings(ui.ctx());
+            self.open_drawing_settings_at(ui.ctx(), crate::app::start_ui::DrawingPage::Drafting);
         }
     }
 }

@@ -350,6 +350,13 @@ impl NewDrawing {
             scale: was.scale,
             ..style
         });
+        // And its title blocks have the fields of the same trade.
+        let mut project = doc.project().clone();
+        project.fields = match self.units {
+            NewUnits::Imperial => drift_core::FieldSet::Architectural,
+            NewUnits::Metric => drift_core::FieldSet::Mechanical,
+        };
+        doc.set_project(project);
         doc.set_logo(self.logo.clone());
     }
 }

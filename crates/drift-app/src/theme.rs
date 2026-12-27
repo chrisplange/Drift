@@ -620,6 +620,33 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
     );
 }
 
+/// A [`section`] header that says more when pointed at: `tip` is its tooltip, and a small
+/// mark at the header's right says there is one. For what a section is, said once, rather
+/// than a paragraph under every heading.
+pub fn section_tip(ui: &mut egui::Ui, title: &str, tip: &str) {
+    let color = ui.visuals().weak_text_color();
+    let (row, response) = section_row(ui, egui::Sense::hover());
+    let galley = title_galley(ui, title, color);
+    ui.painter().galley(
+        egui::pos2(row.left(), row.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    let mark = if response.hovered() {
+        ui.visuals().text_color()
+    } else {
+        color.gamma_multiply(0.7)
+    };
+    ui.painter().text(
+        egui::pos2(row.right() - 2.0, row.center().y),
+        egui::Align2::RIGHT_CENTER,
+        "?",
+        FontId::proportional(size::CAPTION),
+        mark,
+    );
+    response.on_hover_text(tip);
+}
+
 /// A section that folds away: the section's rule, a chevron and the title. Whether it is
 /// open is remembered (across runs). Returns the body's result when open.
 pub fn fold<R>(

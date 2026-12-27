@@ -181,7 +181,7 @@ impl DriftApp {
         }
         if edit {
             self.drawing.open_template = first.filter(|_| !mixed);
-            self.open_drawing_settings(ui.ctx());
+            self.open_drawing_settings_at(ui.ctx(), crate::app::start_ui::DrawingPage::Styles);
         }
     }
 
@@ -209,9 +209,9 @@ impl DriftApp {
 
     /// Drawing settings' list of view templates.
     pub(crate) fn view_templates_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "View templates");
-        theme::hint(
+        theme::section_tip(
             ui,
+            "View templates",
             "Settings any number of views share. Give one to a view in the Inspector; what it \
              leaves by view stays each view's own.",
         );

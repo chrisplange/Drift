@@ -656,7 +656,7 @@ impl DriftApp {
             self.pick_named_style(ui.ctx(), &picked, pick);
         }
         if change.open_settings {
-            self.open_drawing_settings(ui.ctx());
+            self.open_drawing_settings_at(ui.ctx(), crate::app::start_ui::DrawingPage::Drafting);
         }
         ui.add_space(10.0);
     }

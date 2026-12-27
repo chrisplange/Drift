@@ -73,9 +73,9 @@ impl DriftApp {
 
     /// Drawing settings' list of named styles.
     pub(crate) fn named_styles_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Named styles");
-        theme::hint(
+        theme::section_tip(
             ui,
+            "Named styles",
             "Pick one for a dimension or a note in the Inspector. A change here changes \
              everything that follows it.",
         );
@@ -95,7 +95,7 @@ impl DriftApp {
                 new = Some(true);
             }
             if ui
-                .button("Add text sizes")
+                .button("Text sizes")
                 .on_hover_text(
                     "A note style for each of the usual text heights, in the drawing's units: \
                      notes, labels, titles and headings",

@@ -259,6 +259,17 @@ impl DriftApp {
         bring_to_front(ctx, "Drawing settings");
     }
 
+    /// Open Drawing settings on one of its pages.
+    pub(crate) fn open_drawing_settings_at(
+        &mut self,
+        ctx: &egui::Context,
+        page: crate::app::start_ui::DrawingPage,
+    ) {
+        use crate::app::start_ui::DrawingPage;
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(DrawingPage::KEY), page));
+        self.open_drawing_settings(ctx);
+    }
+
     /// Open Sheet setup for the sheet on the canvas, in front of any other window.
     pub(crate) fn open_shown_sheet_setup(&mut self, ctx: &egui::Context) {
         self.show_sheet_setup = true;

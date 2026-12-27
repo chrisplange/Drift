@@ -382,7 +382,10 @@ impl DriftApp {
                             .on_hover_text("Drawing settings → Drafting → Annotation scale")
                             .clicked()
                         {
-                            self.open_drawing_settings(ui.ctx());
+                            self.open_drawing_settings_at(
+                                ui.ctx(),
+                                crate::app::start_ui::DrawingPage::Drafting,
+                            );
                             self.drawing.scale_hint_closed = true;
                         }
                         if ui

@@ -3331,16 +3331,12 @@ impl DriftApp {
     /// Drawing settings → Project: what every sheet's title block shares. Typing merges into
     /// one undo step.
     pub(crate) fn project_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Project");
-        ui.label(
-            egui::RichText::new(
-                "Shared by every sheet's title block. A sheet's own title or company, set in \
-                 Sheet setup, wins.",
-            )
-            .small()
-            .weak(),
+        theme::section_tip(
+            ui,
+            "Project",
+            "Shared by every sheet's title block. A sheet's own title or company, set in \
+             Sheet setup, wins.",
         );
-        ui.add_space(2.0);
         let before = self.drawing.editor.doc.project().clone();
         let mut p = before.clone();
         let mut typing = false;
@@ -3389,21 +3385,14 @@ impl DriftApp {
             }
         });
         ui.add_space(4.0);
-        ui.label("Title block fields");
+        ui.label("Title block fields").on_hover_text(
+            "Mechanical, for parts: each sheet's material.\nArchitectural, for buildings: \
+             client, address, project number, and each sheet's status.",
+        );
         let sets = drift_core::FieldSet::ALL.map(|f| (f, f.label()));
         if let Some(f) = theme::segmented(ui, p.fields, &sets) {
             p.fields = f;
         }
-        ui.label(
-            egui::RichText::new(match p.fields {
-                drift_core::FieldSet::Mechanical => "For parts: each sheet's material.",
-                drift_core::FieldSet::Architectural => {
-                    "For buildings: client, address, project number, and each sheet's status."
-                }
-            })
-            .small()
-            .weak(),
-        );
         typing |= self.custom_fields_rows(ui, &mut p.custom);
         // (Adding and removing a field are steps of their own, done by now.)
         let before = drift_core::Project {

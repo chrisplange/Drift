@@ -694,3 +694,84 @@ fn no_curve_with_no_length_gives_a_point_that_is_not_a_number() {
         }
     }
 }
+
+/// The chain through a curve, found the plain way: at each end the one other curve there.
+fn plain_chain(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bool) {
+    let ends = |c: EntityId| doc.get(c).and_then(|e| e.kind.ends()).unwrap();
+    let next = |at: EntityId, from: EntityId| {
+        let on = doc.users_of(at);
+        let on: Vec<EntityId> = on
+            .filter(|c| doc.get(*c).is_some_and(|e| e.kind.ends().is_some()))
+            .collect();
+        (on.len() == 2)
+            .then(|| on.into_iter().find(|c| *c != from))
+            .flatten()
+    };
+    // From `c`, leaving by its second end where it is taken forward.
+    let walk = |c: EntityId, forward: bool| {
+        let mut out = vec![(c, forward)];
+        loop {
+            let (last, forward) = out[out.len() - 1];
+            let at = ends(last)[usize::from(forward)];
+            let Some(c) = next(at, last) else {
+                return (out, false);
+            };
+            if out.iter().any(|(o, _)| *o == c) {
+                let closed = c == out[0].0;
+                return (out, closed);
+            }
+            out.push((c, ends(c)[0] == at));
+        }
+    };
+    let &(first, back) = walk(id, false).0.last().unwrap();
+    walk(first, !back)
+}
+
+/// A chain is the same however long it is and whatever else is drawn: tees, forks, loops,
+/// arcs, and curves drawn either way round.
+#[test]
+fn a_chain_is_found_the_same_however_long_it_is() {
+    let mut seed = 7u64;
+    let mut below = |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    for round in 0..60u64 {
+        let n = [1, 2, 3, 7, 40, 150][round as usize % 6];
+        let mut doc = Document::default();
+        let ps: Vec<EntityId> = (0..=n)
+            .map(|k| doc.add_point(v(k as f64 * 10.0, (k % 3) as f64)))
+            .collect();
+        let closed = n > 2 && round % 4 == 0;
+        let mut ids = Vec::new();
+        for k in 0..n as usize {
+            let (a, mut b) = (ps[k], ps[k + 1]);
+            if closed && k + 1 == n as usize {
+                b = ps[0];
+            }
+            let (a, b) = if below(2) == 0 { (a, b) } else { (b, a) };
+            ids.push(if below(5) == 0 {
+                let c = doc.add_point(v(k as f64 * 10.0, 400.0));
+                doc.add_arc(c, a, b).unwrap()
+            } else {
+                doc.add_line(a, b).unwrap()
+            });
+        }
+        // Tees, and curves drawn elsewhere.
+        for _ in 0..below(4) {
+            let far = doc.add_point(v(5.0, 900.0));
+            let at = if below(2) == 0 {
+                ps[below(n + 1) as usize]
+            } else {
+                doc.add_point(v(9.0, 700.0))
+            };
+            ids.push(doc.add_line(at, far).unwrap());
+        }
+        // (Every curve of a short one; a few of a long one, its ends and tees among them.)
+        for id in ids.iter().rev().step_by(1 + ids.len() / 12).copied() {
+            assert_eq!(chain_through(&doc, id), plain_chain(&doc, id), "{round}");
+        }
+    }
+}

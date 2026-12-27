@@ -58,14 +58,16 @@ FONTS = [
     ),
 ]
 
-# Fonts Drift bundles itself (crates/drift-draft/assets/fonts), with their licence files.
-BUNDLED_FONTS_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "crates",
-    "drift-draft",
-    "assets",
-    "fonts",
-)
+# Fonts Drift bundles itself, with their licence files: the standard font
+# (crates/drift-draft/assets/fonts) and the ones offered for text
+# (crates/drift-platform/assets/fonts).
+def _assets(crate):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "crates", crate, "assets", "fonts")
+
+
+BUNDLED_FONTS_DIR = _assets("drift-draft")
+TEXT_FONTS_DIR = _assets("drift-platform")
 BUNDLED_FONTS = [
     (
         "Liberation Sans Regular and Bold",
@@ -75,6 +77,19 @@ BUNDLED_FONTS = [
         "the standard font of dimensions, notes and sheets, on screen and in exported PDFs and "
         "SVGs. (Liberation Sans is metric-compatible with Arial and Helvetica.)",
     ),
+]
+_TEXT_USE = "text, notes and the drawing's font where it is chosen, on screen and in exports."
+TEXT_FONTS = [
+    (name, ttf, "SIL Open Font License 1.1", licence, _TEXT_USE)
+    for name, ttf, licence in [
+        ("Architects Daughter", "ArchitectsDaughter-Regular.ttf", "OFL-ArchitectsDaughter.txt"),
+        ("Geist Regular and Bold", "Geist-Regular.ttf", "OFL-Geist.txt"),
+        ("Geist Mono Regular and Bold", "GeistMono-Regular.ttf", "OFL-GeistMono.txt"),
+        ("Hubot Sans Regular and Bold", "HubotSans-Regular.ttf", "OFL-HubotSans.txt"),
+        ("Inter Regular and Bold", "Inter-Regular.ttf", "OFL-Inter.txt"),
+        ("Mona Sans Regular and Bold", "MonaSans-Regular.ttf", "OFL-MonaSans.txt"),
+        ("Shantell Sans Regular and Bold", "ShantellSans-Regular.ttf", "OFL-ShantellSans.txt"),
+    ]
 ]
 
 # Crates ported from other projects whose licences ask for their notices to be kept, though
@@ -301,7 +316,11 @@ def generate():
 
     # Part 1: fonts.
     out.append(heading("1. Fonts"))
-    listed = [(f, fonts_dir) for f in FONTS] + [(f, BUNDLED_FONTS_DIR) for f in BUNDLED_FONTS]
+    listed = (
+        [(f, fonts_dir) for f in FONTS]
+        + [(f, BUNDLED_FONTS_DIR) for f in BUNDLED_FONTS]
+        + [(f, TEXT_FONTS_DIR) for f in TEXT_FONTS]
+    )
     for (name, ttf, licence, licence_file, use), directory in listed:
         ttf_path = os.path.join(directory, ttf)
         licence_path = os.path.join(directory, licence_file)

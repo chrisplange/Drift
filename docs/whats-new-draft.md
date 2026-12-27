@@ -53,7 +53,8 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 
 - **Simplify** (command palette) cleans up faulty curves: doubles, overlaps, lines in pieces, circles made
   of segments, and ends that just miss. A panel switches each kind of repair and sets the tolerance,
-  with the original shown over the result.
+  with the original shown over the result. It also runs on files as you import them; one **Undo** gives the
+  file as it was drawn, and Preferences › Editing turns it off.
 - **A relation made once.** The new **Keep / Once** switch on the quick bar and in the Inspector: Once
   moves what is picked into place and stores no relation. It takes over from **Flush once** and
   **Parallel once**.
@@ -91,6 +92,7 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Architectural drafting preset:** ticks, with text over the line. New drawings in feet and inches start
   on it.
 - **Preset styles** for dimensions, notes and view templates, to start from.
+- **Seven fonts come with Drift**, two of them hand-drawn. Three are in the browser version.
 
 ## Panels and settings
 
@@ -128,17 +130,18 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Center and phantom lines** show their real dashes in the sheet preview.
 - **Walls in a closed ring far from the origin** (about 500 km, survey coordinates) keep their inside.
 - **Views from a 3D model** (experimental) no longer lose the outline of rounded edges, and OBJ files
-  from Blender come in at the right size.
+  from Blender come in at the right size. Each section's cut can be dragged into place.
 - **A wall's thickness and an offset's distance** show on the canvas when you ask for them.
 - **PNG export writes notes and dimensions in the drawing's font**, as the PDF does.
 - **A narrow Inspector** keeps its right margin.
+- **Quarter turns keep what dimensions say.** Rotating by 90° or 180° unlinked X and Y dimensions from their
+  variables and made reference dimensions drive.
+- **Scaling with dimensions** makes a changed dimension a plain value. Before, its old expression could put
+  the old size back later.
+- **Circles far from the origin** keep equal radii as closely as those near it.
+- **Dragging a line in a very long chain** starts at once.
 
-## Known issues
-
-- Rotating by 90° or 180° unlinks X and Y dimensions from their variables, and makes reference dimensions
-  drive. Check them after a quarter turn; a fix is on its way.
-
-<!-- PRs: #880 #890 to #922 #927 to #936 #939 #943 to #949 #953 to #958 (#253, #285, #370, #425, #689, #758, #766, #805, #871, #872, #874, #885, #886, #918, #924, #925, #940) -->
+<!-- PRs: #880 #890 to #922 #927 to #936 #939 #943 to #949 #953 to #958 #960 #961 #971 to #976 (#253, #285, #370, #425, #689, #758, #766, #805, #871, #872, #874, #885, #886, #918, #916, #924, #925, #940, #941, #950 to #952) -->
 
 # What's new in Beta 2.0.7
 

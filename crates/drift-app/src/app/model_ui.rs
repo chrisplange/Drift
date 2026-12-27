@@ -1,20 +1,25 @@
 //! Drawing views from a 3D model (drift-releases#35, a prototype): File → Import of an OBJ or
 //! STL file asks which views to draw, shows the sheet they make, and brings them in as curves
 //! with a view of each, on that sheet if wanted, all in one undo step. Beside the sheet is the
-//! model in 3D; clicking a face in either makes it the front.
+//! model in 3D; clicking a face in either makes it the front, and a section's cut is dragged in
+//! either: a pane through the model, a line across the views that see it edge-on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{Document, Sheet, SheetId, TitleBlock, ViewId, Viewport};
 use drift_draft::page::Drawing;
 use drift_io::model::{
-    self, Angle, Faces, Ink, Mesh, Options, Seen, Side, Solid, Target, Turn, ViewSet,
+    self, Angle, Cut, Faces, Features, Ink, Level, Mesh, Options, Seen, Side, Solid, Target, Turn,
+    ViewSet,
 };
 
 use eframe::egui::Color32;
 
 use crate::app::import_ui::{ImportAs, reading};
-use crate::app::model_3d::{Model3d, Subject, pointed_at};
+use crate::app::model_3d::{
+    Model3d, Plane, SNAP_REACH, Subject, caught_mark, caught_said, cut_from, cut_length, cut_said,
+    cut_step, on_level, pointed_at, resize_cursor, section_name, settled, tag,
+};
 use crate::app::sheets_ui::ImportSummary;
 use crate::icons::Glyph;
 use crate::*;
@@ -38,10 +43,30 @@ pub(crate) struct PendingModel {
     /// Which of them is seen where, and what that was made with: the options, and how much of
     /// the views is a pixel.
     seen: Option<(Options, f64, Seen)>,
-    /// How the model was turned before each change to that, the latest last.
-    turns: Vec<Turn>,
+    /// How the model was turned and cut before each change to that, the latest last.
+    turns: Vec<Step>,
     /// And before each of those was undone, for redoing.
-    undone: Vec<Turn>,
+    undone: Vec<Step>,
+    /// The cuts as they were when last left alone: what a change to them is taken back to.
+    settled: Cuts,
+    /// The section the dialog is about just now: the one last pointed at, dragged or typed.
+    cut_on: Option<Side>,
+    /// The cut being dragged, and how far through the model it has got.
+    held: Option<(Side, f64)>,
+    /// The line being dragged on the sheet.
+    grab: Option<Grab>,
+    /// What the model has for a cut to be caught on, found when a section is first there.
+    features: Option<Features>,
+    /// Where those are along each section's way, and how the model was turned and sized when
+    /// that was worked out.
+    levels: Option<((Turn, f64), BTreeMap<Side, Levels>)>,
+    /// The section whose number has the keyboard.
+    typing: Option<Side>,
+    /// How long it took to draw the views last, and the page of them, in seconds: a model
+    /// whose take too long isn't drawn again at each move of a dragged cut.
+    took: (f64, f64),
+    /// What tells the time, in seconds.
+    clock: Clock,
     /// The model in 3D.
     solid: Model3d,
     /// What the pointer was over in the sheet, for the model to light up too.
@@ -49,9 +74,57 @@ pub(crate) struct PendingModel {
     /// Where the preview was drawn last.
     #[cfg(test)]
     shown: Option<Shown>,
+    /// And the cuts' lines on it.
+    #[cfg(test)]
+    lines: Vec<SheetCut>,
     /// How tall the dialog was drawn last.
     tall: f32,
 }
+
+/// What tells the time, in seconds from whenever.
+type Clock = Box<dyn Fn() -> f64>;
+/// What there is along a section's way to catch its cut.
+type Levels = std::rc::Rc<Vec<Level>>;
+/// Where each section cuts, as [`Options::cuts`] has it.
+type Cuts = BTreeMap<Side, f64>;
+/// What Undo takes back to.
+type Step = (Turn, Cuts);
+
+/// A cut as a view on the sheet shows it, on the screen.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SheetCut {
+    pub cut: Cut,
+    pub through: f64,
+    /// The view it is across.
+    pub view: Side,
+    pub a: egui::Pos2,
+    pub b: egui::Pos2,
+    /// How far a millimetre towards its looker goes on the screen, in points.
+    pub toward: egui::Vec2,
+    /// How large its arrows and dashes are drawn, 1 at most: less across a view shown small.
+    size: f32,
+    /// The sheet has the section's own mark here: this is drawn only as what is held.
+    pub marked: bool,
+}
+
+/// A cut's line being dragged on the sheet: as it was when that began, and where the pointer was.
+#[derive(Clone, Copy)]
+struct Grab {
+    line: SheetCut,
+    origin: egui::Pos2,
+}
+
+/// How near the pointer has to be to a cut's line on the sheet to have it, in points.
+const LINE_REACH: f32 = 6.0;
+/// And a finger.
+const LINE_REACH_TOUCH: f32 = 14.0;
+/// How far a cut's line stands out past its view at each end, in points.
+const LINE_OVER: f32 = 9.0;
+/// A model whose views and page took longer than this to draw last, in seconds, isn't cut
+/// afresh at each move of a drag, only when the cut is let go of: at under eight frames a
+/// second the drag would lag the pointer. (Measured, not guessed from the model's size: what
+/// takes long is hidden lines and many views as much as many triangles.)
+const LIVE_SECONDS: f64 = 0.12;
 
 /// What the preview shows: the views as they will be on the sheet, or (with no sheet) as they
 /// lie in the drawing, with their names and where those go.
@@ -59,6 +132,8 @@ struct Page {
     drawing: Drawing,
     paper: bool,
     names: Vec<(DVec2, &'static str)>,
+    /// The sections whose marks it shows, each with the view its mark is across.
+    marks: Vec<(Side, Side)>,
     /// Where the middle of the views is on it, and their scale (1 : `scale`).
     middle: DVec2,
     scale: f64,
@@ -89,7 +164,12 @@ impl PendingModel {
     pub fn views(&mut self) -> &Result<ViewSet, String> {
         let views = match self.drawn.take() {
             Some((options, views)) if options == self.options => views,
-            _ => reading(|| model::views(&self.mesh, &self.options)),
+            _ => {
+                let from = (self.clock)();
+                let views = reading(|| model::views(&self.mesh, &self.options));
+                self.took.0 = (self.clock)() - from;
+                views
+            }
         };
         &self.drawn.insert((self.options.clone(), views)).1
     }
@@ -97,24 +177,143 @@ impl PendingModel {
     /// Turn the model another way, which can be undone.
     fn turn_to(&mut self, turn: Turn) {
         if turn != self.options.turn {
-            self.turns.push(self.options.turn);
+            self.turns.push((self.options.turn, self.settled.clone()));
             self.undone.clear();
             self.options.turn = turn;
         }
     }
 
+    /// Note a cut that was moved and then left alone, so it can be undone: one step for a whole
+    /// drag, or a number typed.
+    fn settle_cuts(&mut self, busy: bool) {
+        if !busy && self.held.is_none() && self.options.cuts != self.settled {
+            let before = std::mem::replace(&mut self.settled, self.options.cuts.clone());
+            self.turns.push((self.options.turn, before));
+            self.undone.clear();
+        }
+    }
+
     fn undo_turn(&mut self) {
-        if let Some(turn) = self.turns.pop() {
-            self.undone.push(self.options.turn);
-            self.options.turn = turn;
+        if let Some((turn, cuts)) = self.turns.pop() {
+            self.undone
+                .push((self.options.turn, self.options.cuts.clone()));
+            self.restore(turn, cuts);
         }
     }
 
     fn redo_turn(&mut self) {
-        if let Some(turn) = self.undone.pop() {
-            self.turns.push(self.options.turn);
-            self.options.turn = turn;
+        if let Some((turn, cuts)) = self.undone.pop() {
+            self.turns
+                .push((self.options.turn, self.options.cuts.clone()));
+            self.restore(turn, cuts);
         }
+    }
+
+    fn restore(&mut self, turn: Turn, cuts: Cuts) {
+        self.options.turn = turn;
+        self.options.cuts.clone_from(&cuts);
+        self.settled = cuts;
+        (self.held, self.grab) = (None, None);
+    }
+
+    /// How far through the model the section `side` cuts, as it is being dragged if it is.
+    fn through(&self, side: Side) -> f64 {
+        match self.held {
+            Some((held, through)) if held == side => through,
+            _ => self.options.cut(side),
+        }
+    }
+
+    /// The sections that are on.
+    fn sections(&self) -> impl Iterator<Item = Side> + '_ {
+        let on = |side: &Side| self.options.sides.contains(side);
+        SECTIONS.into_iter().map(|(side, _)| side).filter(on)
+    }
+
+    /// The section the dialog is about just now: the one last touched, or the first there is.
+    fn current_cut(&self) -> Option<Side> {
+        let on = self.cut_on.filter(|side| self.options.sides.contains(side));
+        on.or_else(|| self.sections().next())
+    }
+
+    /// What there is along the way of the section `side` to catch its cut.
+    fn levels(&mut self, side: Side) -> Levels {
+        let key = (self.options.turn, self.options.unit_mm);
+        if self.levels.as_ref().is_none_or(|(of, _)| *of != key) {
+            self.levels = Some((key, BTreeMap::new()));
+        }
+        if let Some(levels) = self.levels.as_ref().and_then(|(_, l)| l.get(&side)) {
+            return levels.clone();
+        }
+        let framing = self.views().as_ref().ok().map(ViewSet::framing);
+        let found = framing.and_then(|framing| {
+            let cut = Cut::new(side, framing.size())?;
+            if self.features.is_none() {
+                let found = reading(|| Ok(Features::new(&self.mesh, &self.faces)));
+                self.features = Some(found.unwrap_or_default());
+            }
+            Some(self.features.as_ref()?.levels(&framing, &cut))
+        });
+        let found = Levels::new(found.unwrap_or_default());
+        if let Some((_, levels)) = &mut self.levels {
+            levels.insert(side, found.clone());
+        }
+        found
+    }
+
+    /// What there is to catch the cut of the section `side`.
+    #[cfg(test)]
+    pub(crate) fn cut_levels(&mut self, side: Side) -> Vec<Level> {
+        self.levels(side).to_vec()
+    }
+
+    /// Places along the rim of the current cut's pane, in the 3D picture, clear of the model.
+    #[cfg(test)]
+    pub(crate) fn rim_shown(&self) -> Vec<egui::Pos2> {
+        self.solid.rim_shown(1.0)
+    }
+
+    /// Where a point of the model, as its file has it, is in the 3D picture.
+    #[cfg(test)]
+    pub(crate) fn pictured(&self, p: drift_core::DVec3) -> Option<egui::Pos2> {
+        self.solid.pictured(p, 1.0)
+    }
+
+    /// What the cut of the section `side` is on, if it is on something.
+    #[cfg(test)]
+    pub(crate) fn cut_caught(&mut self, side: Side) -> Option<model::Caught> {
+        let through = self.through(side);
+        on_level(&self.levels(side), through).map(|level| level.kind)
+    }
+
+    /// Whether the views are drawn again at each move of a dragged cut, not only once it is let
+    /// go of: while drawing them is quick enough to keep up.
+    pub(crate) fn is_live(&self) -> bool {
+        self.took.0 + self.took.1 <= LIVE_SECONDS
+    }
+
+    /// Tell the time by `clock` from now on.
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: impl Fn() -> f64 + 'static) {
+        self.clock = Box::new(clock);
+    }
+
+    /// A cut dragged to `through`: shown there at once, and the section drawn again unless that
+    /// would hold the drag up.
+    fn hold_cut(&mut self, side: Side, through: f64) {
+        self.held = Some((side, through));
+        self.cut_on = Some(side);
+        if self.is_live() {
+            self.options.cuts.insert(side, through);
+        }
+    }
+
+    /// The cut being dragged, let go of where it is.
+    fn drop_cut(&mut self) {
+        if let Some((side, through)) = self.held.take() {
+            self.options.cuts.insert(side, through);
+        }
+        self.grab = None;
     }
 
     /// The face seen at `p` in the views, and where it shows. `step` is a pixel's worth of them.
@@ -145,6 +344,26 @@ impl PendingModel {
         Some(egui::Rect::from_two_pos(shown.place(min), shown.place(max)))
     }
 
+    /// Where the cut of the section `side` is drawn across the view `view`.
+    #[cfg(test)]
+    pub(crate) fn cut_shown(&self, side: Side, view: Side) -> Option<SheetCut> {
+        let found = |c: &&SheetCut| (c.cut.side, c.view) == (side, view);
+        self.lines.iter().find(found).copied()
+    }
+
+    /// Where a section's handle is on the model in 3D, and how far a millimetre towards its
+    /// looker goes there.
+    #[cfg(test)]
+    pub(crate) fn handle_shown(&self, side: Side) -> Option<(egui::Pos2, egui::Vec2)> {
+        self.solid.handle_shown(side)
+    }
+
+    /// The section the dialog is about just now.
+    #[cfg(test)]
+    pub(crate) fn cut_current(&self) -> Option<Side> {
+        self.current_cut()
+    }
+
     /// Where the model is shown in 3D.
     #[cfg(test)]
     pub(crate) fn solid_shown(&self) -> egui::Rect {
@@ -172,6 +391,13 @@ const UNITS: [(&str, &str, f64); 5] = [
 ];
 const METRE: f64 = 1000.0;
 const INCH: f64 = 25.4;
+
+/// The sections, as the dialog lists them.
+const SECTIONS: [(Side, &str); 3] = [
+    (Side::SectionFront, "From the front"),
+    (Side::SectionSide, "From the right"),
+    (Side::SectionPlan, "From above"),
+];
 
 /// Over this many curves, the mesh is more likely a sculpt than a part.
 const MANY_CURVES: usize = 20_000;
@@ -272,15 +498,287 @@ fn is_bare(doc: &Document) -> bool {
         && doc.sheets().all(|(_, s)| s.annotations.is_empty())
 }
 
+/// The views a section's mark could be drawn across, of those `set` has, the likeliest first:
+/// the plain view one would look for it in (the top view for an upright cut, the front view
+/// for a level one), then the others that see the cut edge-on. None if none is drawn.
+fn mark_views(set: &ViewSet, section: Side) -> Vec<&model::Placed> {
+    let likely: &[Side] = match section {
+        Side::SectionFront => &[Side::Top, Side::Bottom, Side::Right, Side::Left],
+        Side::SectionSide => &[Side::Top, Side::Front, Side::Bottom, Side::Back],
+        Side::SectionPlan => &[Side::Front, Side::Right, Side::Left, Side::Back],
+        _ => &[],
+    };
+    let drawn = |side: &Side| set.views.iter().find(|v| v.side == *side);
+    likely.iter().filter_map(drawn).collect()
+}
+
+/// How far a section mark's flag reaches from the end of its cutting line, on paper in
+/// millimetres, as [`crate::flags`] draws it in the drawing's style: out along the line, to
+/// the side the mark looks (its wedge), and to the other side. `level` for a line that runs
+/// across the sheet, not up it; `sheet` is how many letters the sheet's number has, which one
+/// style writes beside the flag.
+fn flag_reach(style: &drift_core::DraftStyle, level: bool, sheet: usize) -> [f64; 3] {
+    use crate::annotations::{PT_PER_MM, paper_font};
+    use crate::flags::{TIP, flag_radius, line_gap};
+    // (In the points it is laid out in.)
+    let font = paper_font(style.text_height);
+    let r = flag_radius(font);
+    let mut reach = [2.0 * r + line_gap(r), TIP * r, r];
+    if style.mark == drift_core::MarkStyle::Caption {
+        // Its sheet is written beside the ring, level with it: out past the end of a level
+        // line, or to one side of an upright one. As wide as a long sheet number.
+        let size = (0.5 * r).max(0.72 * font);
+        // (Capitals and figures are under three quarters of their size wide.)
+        let beside = (0.35 * r).max(6.0) + sheet as f32 * 0.75 * size;
+        if level {
+            reach[0] += beside;
+        } else {
+            reach[1] = reach[1].max(r + beside);
+            reach[2] = reach[2].max(r + beside);
+        }
+    }
+    // (And the width of a line, and a hair.)
+    reach.map(|way| f64::from(way / PT_PER_MM) + 0.6)
+}
+
+/// How far the view `across` can be widened each way before it shows something of another
+/// view, or (with `titled`) its title runs into the one under it: to the left, right, down and
+/// up, from what it draws, in the views' millimetres at 1 : `scale`.
+fn room_round(set: &ViewSet, across: &model::Placed, scale: f64, titled: bool) -> [f64; 4] {
+    let longest = set.size.max_element();
+    // (One with no view beside it has the sheet that way. Views in line are this near.)
+    let free = longest * 0.6;
+    let keep = longest * 0.02;
+    let (b, mut room) = (across.bounds, [f64::INFINITY; 4]);
+    for other in set.views.iter().filter(|v| v.side != across.side) {
+        let o = other.bounds;
+        let level = o.min.y < b.max.y + free && o.max.y > b.min.y - free;
+        let upright = o.min.x < b.max.x + free && o.max.x > b.min.x - free;
+        if level && o.max.x <= b.min.x {
+            room[0] = room[0].min(b.min.x - o.max.x - keep);
+        }
+        if level && o.min.x >= b.max.x {
+            room[1] = room[1].min(o.min.x - b.max.x - keep);
+        }
+        if upright && o.max.y <= b.min.y {
+            // (Its own title is under it, and goes down with its foot.)
+            let title = (drift_draft::sheet::VIEW_TITLE_DEPTH + 2.0) * scale;
+            let title = if titled { title } else { 0.0 };
+            room[2] = room[2].min(b.min.y - o.max.y - keep - title);
+        }
+        if upright && o.min.y >= b.max.y {
+            room[3] = room[3].min(o.min.y - b.max.y - keep);
+        }
+    }
+    let least = longest * model::VIEW_MARGIN;
+    room.map(|way| way.max(least))
+}
+
+/// A section's cutting line across a view, with whole flags: its ends, the way to the
+/// section's looker, and how far the view can be widened each way (left, right, down, up).
+struct MarkLine {
+    a: DVec2,
+    b: DVec2,
+    toward: DVec2,
+    room: [f64; 4],
+}
+
+/// The cutting line of `cut` across the view `across`, its flags clear of the view's own lines
+/// where there is the room for that, or else as far apart as leaves them whole: `out` is how
+/// far a flag reaches past an end, and `aside` to the side it looks and the other. None if
+/// there isn't room for the flags whole, with a line between them.
+fn mark_line(
+    set: &ViewSet,
+    (cut, through): (&Cut, f64),
+    across: &model::Placed,
+    ([out, look, back], scale): ([f64; 3], f64),
+    titled: bool,
+) -> Option<MarkLine> {
+    let edge = cut.line(through, across, 0.0)?;
+    let room = room_round(set, across, scale, titled);
+    let [left, right, down, up] = room;
+    let past = |way: DVec2| match (way.x.abs() > way.y.abs(), way.x < 0.0, way.y < 0.0) {
+        (true, true, _) => left,
+        (true, false, _) => right,
+        (false, _, true) => down,
+        (false, _, false) => up,
+    };
+    let along = (edge.b - edge.a).normalize_or_zero();
+    // Each end as far past the view's lines as a flag leaves, a little at most.
+    let most = set.size.max_element() * 0.03;
+    let a = edge.a - along * (past(-along) - out).min(most);
+    let b = edge.b + along * (past(along) - out).min(most);
+    // To each side of the line, a flag's wedge and its back have to be in the view too.
+    let beside = |way: DVec2, reach: f64| {
+        let edge = across.bounds.center() + way * (across.bounds.size() * 0.5).dot(way.abs());
+        (edge - a).dot(way) + past(way) >= reach
+    };
+    let sides = beside(-edge.toward, look) && beside(edge.toward, back);
+    // (And enough of a line between the flags to be one.)
+    (sides && (b - a).dot(along) >= out * 0.25).then_some(MarkLine {
+        a,
+        b,
+        toward: edge.toward,
+        room,
+    })
+}
+
+/// A section mark for each section of `set`, at the cut and looking the way the section does,
+/// linked to the section's own view (one of `views`, in the set's order, at 1 : `scale`) so its
+/// flags read that view's number and sheet. Inside the caller's transaction. Which sections
+/// got one, and in which view.
+///
+/// It goes across the likeliest of [`mark_views`] that has room for it whole: its flags clear
+/// of the view's own lines, or failing that nearer each other, over them. The view is widened
+/// to hold the flags, as far as it can be without showing its neighbours or sending its title
+/// into the view under it. Where no view has that room (they are small on the paper) the title
+/// is let go under, and where even that isn't enough the section gets no mark, rather than one
+/// whose flags the view's edge cuts through: those sections are the second list.
+fn add_section_marks(
+    doc: &mut Document,
+    set: &ViewSet,
+    options: &Options,
+    views: &[ViewId],
+    (at, scale, sheet): (DVec2, f64, usize),
+) -> (Vec<(Side, Side)>, Vec<Side>) {
+    let mut marked = Vec::new();
+    let mut cramped = Vec::new();
+    // What each view has to show: what it draws, and the flags across it.
+    let mut needs: Vec<drift_core::Bounds> = set
+        .views
+        .iter()
+        .map(|v| drift_core::Bounds {
+            min: v.bounds.min + at,
+            max: v.bounds.max + at,
+        })
+        .collect();
+    let style = doc.draft_style();
+    for (section, view) in set.views.iter().zip(views) {
+        let side = section.side;
+        let Some(cut) = Cut::new(side, set.size) else {
+            continue;
+        };
+        let cut = (&cut, options.cut(side));
+        let likely = mark_views(set, side);
+        let fits = |titled: bool| {
+            let lines = likely.iter().copied().map(|across| {
+                let level = cut.0.line(cut.1, across, 0.0)?.toward.x == 0.0;
+                let reach = flag_reach(&style, level, sheet).map(|way| way * scale);
+                let line = mark_line(set, cut, across, (reach, scale), titled)?;
+                Some((across, line, reach))
+            });
+            lines.flatten().next()
+        };
+        let Some((across, line, [out, look, back])) = fits(true).or_else(|| fits(false)) else {
+            if !likely.is_empty() {
+                cramped.push(side);
+            }
+            continue;
+        };
+        // Its flags point to the left of a → b unless flipped; the section looks away from
+        // its looker.
+        let along = (line.b - line.a).normalize_or_zero();
+        let mark = drift_core::Annotation::Section {
+            a: line.a + at,
+            b: line.b + at,
+            via: Vec::new(),
+            label: drift_edit::labels::next_mark_label(doc, true),
+            sheet: String::new(),
+            flip: along.perp().dot(line.toward) > 0.0,
+            view: Some(*view),
+            set: Default::default(),
+        };
+        if doc.add_annotation(mark).is_err() {
+            continue;
+        }
+        marked.push((side, across.side));
+        // The view it is across, widened to hold all of it: no further any way than there
+        // is room.
+        let k = set.views.iter().position(|v| v.side == across.side);
+        let Some((id, need)) = k.and_then(|k| Some((views.get(k)?, needs.get_mut(k)?))) else {
+            continue;
+        };
+        let Some(mut held) = doc.view(*id).cloned() else {
+            continue;
+        };
+        let mut crop = held.crop();
+        let [left, right, down, up] = line.room;
+        let most = drift_core::Bounds {
+            min: (across.bounds.min + at - DVec2::new(left, down)).min(crop.min),
+            max: (across.bounds.max + at + DVec2::new(right, up)).max(crop.max),
+        };
+        for end in [line.a - along * out, line.b + along * out] {
+            for aside in [-line.toward * look, line.toward * back, DVec2::ZERO] {
+                let p = (end + at + aside).clamp(most.min, most.max);
+                crop.include(p);
+                need.include(p);
+            }
+        }
+        held.center = crop.center();
+        held.size = crop.size();
+        doc.set_view(*id, held);
+    }
+    if !marked.is_empty() {
+        let mut crops: Vec<drift_core::Bounds> = views
+            .iter()
+            .zip(&needs)
+            .map(|(id, need)| doc.view(*id).map_or(*need, |v| v.crop()))
+            .collect();
+        part_crops(&mut crops, &needs);
+        for (id, crop) in views.iter().zip(crops) {
+            if let Some(mut view) = doc.view(*id).cloned()
+                && view.crop() != crop
+            {
+                view.center = crop.center();
+                view.size = crop.size();
+                doc.set_view(*id, view);
+            }
+        }
+    }
+    (marked, cramped)
+}
+
+/// Take in the crops that overlap, so each view shows only what is its own (one widened for a
+/// mark would have its neighbour show some of the mark too): to a line between them, clear of
+/// what each `needs` to show. Two whose needs no such line parts are left as they are.
+fn part_crops(crops: &mut [drift_core::Bounds], needs: &[drift_core::Bounds]) {
+    for i in 0..crops.len() {
+        for j in i + 1..crops.len() {
+            // Each way they could be parted: how much of them overlaps that way, and which is
+            // on the low side.
+            let parted = [(0, i, j), (0, j, i), (1, i, j), (1, j, i)]
+                .into_iter()
+                .filter(|&(way, low, high)| needs[low].max[way] <= needs[high].min[way])
+                .map(|(way, low, high)| {
+                    let over = crops[low].max[way] - crops[high].min[way];
+                    (over, way, low, high)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let apart = (0..2).any(|way| {
+                crops[i].max[way] <= crops[j].min[way] || crops[j].max[way] <= crops[i].min[way]
+            });
+            if let Some((_, way, low, high)) = parted.filter(|_| !apart) {
+                let between = (crops[low].max[way] + crops[high].min[way]) * 0.5;
+                let between = between.clamp(needs[low].max[way], needs[high].min[way]);
+                crops[low].max[way] = between;
+                crops[high].min[way] = between;
+            }
+        }
+    }
+}
+
 /// Draw `set` in `doc`, moved by `at`, with a view of each on sheet `on` (or none), inside the
-/// caller's transaction. In a `bare` drawing they set its scale. The views made, and theirs.
+/// caller's transaction. In a `bare` drawing they set its scale. Each section gets its mark
+/// (see [`add_section_marks`]). The views made, and theirs; and the sections whose marks show
+/// in a view on the sheet, with which.
 fn place(
     doc: &mut Document,
     set: &ViewSet,
+    options: &Options,
     on: Option<SheetId>,
     at: DVec2,
     bare: bool,
-) -> model::Placement {
+) -> (model::Placement, Vec<(Side, Side)>) {
     let all = set.bounds();
     let mut style = doc.draft_style();
     let area = on
@@ -289,10 +787,21 @@ fn place(
     // (Room for the views' titles and dimensions.)
     let margin = DVec2::splat(set.size.max_element() * 0.32);
     let imperial = !doc.units().length.is_metric();
-    let scale = match &area {
+    let fit = |margin: DVec2| match &area {
         Some(area) => drift_core::sheets::fit_scale(all.size() + margin, area.size(), imperial),
         None => style.scale,
     };
+    let mut scale = fit(margin);
+    // And for the sections' marks, whose flags stand out past the views they are across: as
+    // large as they are at the scale that would otherwise fit.
+    if set
+        .views
+        .iter()
+        .any(|v| !mark_views(set, v.side).is_empty())
+    {
+        let flag = flag_reach(&style, false, 0)[0] * scale + set.size.max_element() * 0.03;
+        scale = fit(margin.max(DVec2::splat(2.0 * flag)));
+    }
     if bare {
         // Notes and dimensions on the canvas at the size they will have on the sheet.
         style.scale = scale;
@@ -303,6 +812,23 @@ fn place(
         if let Some(view) = doc.view(*id).cloned() {
             doc.set_view(*id, view.annotated_for(style.scale));
         }
+    }
+    // (Before the views are put on the sheet: a view widened for its mark is placed by where
+    // its middle then is, so what it draws stays where it was.)
+    let mut added = added;
+    // (What a flag reads of the sheet: its number, or a dash.)
+    let number = on
+        .and_then(|id| doc.sheet(id))
+        .map(|s| s.fields.number.trim().chars().count());
+    let sheet = number.unwrap_or(1).max(1);
+    let (mut marked, cramped) =
+        add_section_marks(doc, set, options, &added.views, (at, scale, sheet));
+    for side in cramped {
+        added.report.notes.push(format!(
+            "{}: its section mark was left out, as the views are too small on the paper for \
+             its flags",
+            side.label()
+        ));
     }
     if let (Some(id), Some(area)) = (on, area)
         && let Some(mut sheet) = doc.sheet(id).cloned()
@@ -318,7 +844,14 @@ fn place(
         sheet.viewports.extend(added.views.iter().filter_map(port));
         doc.set_sheet(id, sheet);
     }
-    added
+    // (A view at another scale than the drawing's notes are set for leaves them out.)
+    let shows = |side: Side| {
+        let at = set.views.iter().position(|v| v.side == side);
+        let view = at.and_then(|k| doc.view(*added.views.get(k)?));
+        view.is_some_and(|v| v.notes)
+    };
+    marked.retain(|(_, across)| shows(*across));
+    (added, marked)
 }
 
 /// What a 3D model says while they are off.
@@ -401,6 +934,15 @@ impl DriftApp {
                 let blender = from_blender(name, bytes);
                 let (lo, hi) = mesh.bounds();
                 options.unit_mm = starting_unit((hi - lo).max_element(), blender, self.model_unit);
+                // (In tests time stands still but where one sets a clock going: how long a
+                // drawing takes there is no matter of theirs.)
+                #[cfg(not(test))]
+                let clock: Clock = {
+                    let started = web_time::Instant::now();
+                    Box::new(move || started.elapsed().as_secs_f64())
+                };
+                #[cfg(test)]
+                let clock: Clock = Box::new(|| 0.0);
                 self.pending_model = Some(PendingModel {
                     name: name.to_owned(),
                     mesh,
@@ -414,10 +956,21 @@ impl DriftApp {
                     seen: None,
                     turns: Vec::new(),
                     undone: Vec::new(),
+                    settled: Cuts::new(),
+                    cut_on: None,
+                    held: None,
+                    grab: None,
+                    features: None,
+                    levels: None,
+                    typing: None,
+                    took: (0.0, 0.0),
+                    clock,
                     solid: Model3d::new(solid),
                     over: None,
                     #[cfg(test)]
                     shown: None,
+                    #[cfg(test)]
+                    lines: Vec::new(),
                     tall: 0.0,
                 });
             }
@@ -441,9 +994,12 @@ impl DriftApp {
             .as_ref()
             .ok()
             .filter(|set| !set.views.is_empty() && set.curve_count() <= TOO_MANY_TO_PREVIEW);
-        let page = set.cloned().and_then(|set| {
+        let set = set.cloned();
+        let from = (pending.clock)();
+        let page = set.and_then(|set| {
             reading(|| Ok(self.draw_model_page(pending, &set, stem, painter))).ok()
         });
+        pending.took.1 = (pending.clock)() - from;
         // (The page was set in the scratch drawing's font.)
         drift_draft::font::set_drawing_font(self.drawing.editor.drawing_font());
         pending.page = Some((pending.options.clone(), pending.sheet, page));
@@ -497,7 +1053,7 @@ impl DriftApp {
         }
         doc.begin();
         let id = doc.add_sheet(sheet);
-        let added = place(&mut doc, set, Some(id), DVec2::ZERO, bare);
+        let (added, marks) = place(&mut doc, set, &pending.options, Some(id), DVec2::ZERO, bare);
         doc.commit("Views");
         let mut ed = Editor::new(doc);
         let mut sheet = ed.doc.sheet(id).cloned().unwrap_or_else(|| Sheet::new(""));
@@ -526,6 +1082,7 @@ impl DriftApp {
             drawing,
             paper: pending.sheet,
             names,
+            marks,
             middle,
             scale: added.scale,
         }
@@ -552,6 +1109,8 @@ impl DriftApp {
                 .collect()
         };
         let animate = self.animates();
+        // (Asked before the dialog is drawn: a number field lets go of the keyboard at Enter.)
+        let keyboard_free = ctx.memory(|m| m.focused().is_none());
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();
@@ -573,19 +1132,13 @@ impl DriftApp {
                     // to its height bit by bit.)
                     .min_scrolled_height(most)
                     .show(ui, |ui| {
-                        let tall = (window.y - 480.0).clamp(140.0, 380.0);
-                        ready = previews(ui, &mut pending, tall, animate);
-                        ui.add_space(6.0);
-                        about(ui, &mut pending, units);
-                        for name in &off {
-                            let amber = theme::amber(ui.visuals().dark_mode);
-                            ui.colored_label(
-                                amber,
-                                format!("The layer {name} is off or not printed"),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        choices(ui, &mut pending);
+                        // (Side by side the options are short, and the pictures get the room.)
+                        let wide = ui.available_width() >= TWO_COLUMNS;
+                        let options = if wide { 420.0 } else { 480.0 };
+                        let tall = (window.y - options).clamp(140.0, 420.0);
+                        ready = previews(ui, &mut pending, tall, animate, units);
+                        about(ui, &mut pending, units, &off);
+                        choices(ui, &mut pending, units, wide);
                     });
                 theme::fade_bottom(ui, &output, frame.fill);
                 theme::dialog_buttons(ui, |ui| {
@@ -594,8 +1147,7 @@ impl DriftApp {
                     }
                     let go = theme::primary_button("Draw views", ui.visuals().dark_mode);
                     // (Enter draws them, unless it is for the control with the keyboard.)
-                    let enter = ui.memory(|m| m.focused().is_none())
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = keyboard_free && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.add_enabled(ready, go).clicked() || (ready && enter) {
                         choice = Some(true);
                     }
@@ -615,6 +1167,9 @@ impl DriftApp {
                 pending.undo_turn();
             }
         }
+        // (A cut is one step however far it was dragged: noted once the pointer lets go.)
+        // (Nor while a number is being typed, which changes it at each key.)
+        pending.settle_cuts(ctx.input(|i| i.pointer.any_down()) || ctx.text_edit_focused());
         // It takes a few frames to find its height: drawn until it has, or its buttons would
         // move from under the first click.
         let tall = modal.response.rect.height();
@@ -672,7 +1227,8 @@ impl DriftApp {
         };
         self.drawing.editor.doc.begin();
         let sheet = pending.sheet.then(|| self.push_sheet());
-        let added = place(&mut self.drawing.editor.doc, &set, sheet, at, bare);
+        let doc = &mut self.drawing.editor.doc;
+        let (added, _) = place(doc, &set, &pending.options, sheet, at, bare);
         self.model_unit = Some(pending.options.unit_mm);
         if !self.drawing.editor.commit_import("Import 3D model views") {
             // (Taken back, with a notice of its own.)
@@ -709,8 +1265,25 @@ impl DriftApp {
     }
 }
 
-/// How large the model is, a question if that looks wrong, and what else to know.
-fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units) {
+/// Under this width the options are in one column.
+const TWO_COLUMNS: f32 = 620.0;
+/// The width of the labels before the options' controls.
+const LABEL: f32 = 72.0;
+
+/// The model's size, as the drawing's units say it.
+fn size_said(size: drift_core::DVec3, units: drift_core::Units) -> String {
+    let [w, d, h] = size.to_array().map(|v| units.format_length(v));
+    let unit = if units.length.is_metric() {
+        format!(" {}", units.length.symbol())
+    } else {
+        String::new()
+    };
+    format!("{w} × {d} × {h}{unit} (wide × deep × high)")
+}
+
+/// What needs looking at before drawing, if anything does: a size that looks wrong, with what
+/// would put it right, and what the views will lack.
+fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units, off: &[String]) {
     let Ok(set) = pending.views() else {
         return;
     };
@@ -719,25 +1292,17 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
     let imperial = !units.length.is_metric();
     let longest = size.max_element();
     let likelier = likelier_units(longest, pending.options.unit_mm, imperial, pending.blender);
-    if likelier.is_empty() {
-        let [w, d, h] = size.to_array().map(|v| units.format_length(v));
-        let unit = if imperial {
-            String::new()
-        } else {
-            format!(" {}", units.length.symbol())
-        };
-        ui.label(format!("{w} × {d} × {h}{unit} (wide × deep × high)"));
-    } else {
+    if !likelier.is_empty() {
         let names: Vec<&str> = likelier.iter().map(|(name, _)| *name).collect();
-        ui.colored_label(
-            amber,
-            format!(
-                "That is {} across. Is the file in {}?",
-                rough_length(longest, imperial),
-                names.join(" or ")
-            ),
-        );
         ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                amber,
+                format!(
+                    "That is {} across. Is the file in {}?",
+                    rough_length(longest, imperial),
+                    names.join(" or ")
+                ),
+            );
             for (name, mm) in &likelier {
                 let size = rough_length(longest / pending.options.unit_mm * mm, imperial);
                 let button = followed(ui.button(format!("Use {name} ({size})")));
@@ -756,95 +1321,251 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
             "It has a great many edges: the drawing will be slow to work in",
         );
     }
+    for name in off {
+        ui.colored_label(amber, format!("The layer {name} is off or not printed"));
+    }
 }
 
-fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
-    egui::Grid::new("model_options")
-        .num_columns(2)
-        .spacing([14.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Make front");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for side in [Side::Top, Side::Right, Side::Left, Side::Bottom, Side::Back] {
-                    let button = followed(ui.button(side.label()));
-                    let name = format!("Make {} the front", side_name(side));
-                    button.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
-                    });
-                    if button.on_hover_text(&name).clicked() {
-                        pending.turn_to(pending.options.turn.from_side(side));
-                    }
-                }
+/// The options, each group under the picture it is about where there is the width: the model's
+/// own and the sheet's under the model, what is drawn under the sheet.
+fn choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units, wide: bool) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    if !wide {
+        model_choices(ui, pending, units);
+        view_choices(ui, pending, units);
+        sheet_choices(ui, pending);
+        return;
+    }
+    // (As wide as the pictures above them.)
+    let left = (ui.available_width() * 0.4).round();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let column = |ui: &mut egui::Ui, width: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(egui::vec2(width, 0.0), layout, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                add(ui);
             });
-            ui.end_row();
-            ui.spacing_mut().item_spacing.x = 14.0;
-            let options = &mut pending.options;
-            ui.label("Views");
-            ui.horizontal_wrapped(|ui| {
-                for side in Side::ALL.into_iter().filter(|s| !s.is_section()) {
-                    side_box(ui, &mut options.sides, side, side.label());
-                }
-            });
-            ui.end_row();
-            ui.label("Sections");
-            ui.horizontal_wrapped(|ui| {
-                side_box(ui, &mut options.sides, Side::SectionFront, "From the front");
-                side_box(ui, &mut options.sides, Side::SectionSide, "From the right");
-                side_box(ui, &mut options.sides, Side::SectionPlan, "From above");
-                if options.sides.iter().any(|s| s.is_section()) {
-                    let mut through = options.cut * 100.0;
-                    ui.label("cut at");
-                    let field = egui::DragValue::new(&mut through)
-                        .range(0.0..=100.0)
-                        .max_decimals(1)
-                        .suffix(" %");
-                    let field = followed(theme::drag_sized(ui, 60.0, field))
-                        .on_hover_text("How far through the model, from the near side");
-                    if field.changed() {
-                        options.cut = through / 100.0;
-                    }
-                }
-            });
-            ui.end_row();
-            ui.label("File's unit");
-            let named = |name: &str| format!("{}{}", name[..1].to_uppercase(), &name[1..]);
-            let now = UNITS.iter().find(|(.., mm)| *mm == options.unit_mm);
-            let menu = egui::ComboBox::from_id_salt("model_unit")
-                .icon(theme::combo_icon)
-                .selected_text(now.map_or_else(String::new, |(_, name, _)| named(name)))
-                .show_ui(ui, |ui| {
-                    for (symbol, name, mm) in UNITS {
-                        let label = format!("{} ({symbol})", named(name));
-                        ui.selectable_value(&mut options.unit_mm, mm, label);
-                    }
-                });
-            followed(menu.response)
-                .on_hover_text("OBJ and STL files don't say what unit they are in");
-            ui.end_row();
+        };
+        column(ui, left - 12.0, &mut |ui| {
+            // (The first in a column has a rule too, as the second column's does beside it.)
+            ui.add_space(1.0);
+            model_choices(ui, pending, units);
+            sheet_choices(ui, pending);
         });
-    ui.add_space(4.0);
+        ui.add_space(20.0);
+        let rest = ui.available_width();
+        column(ui, rest, &mut |ui| {
+            ui.add_space(1.0);
+            view_choices(ui, pending, units);
+        });
+    });
+}
+
+/// A label and what it is for, the label in a column of its own.
+fn labelled(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        let size = egui::vec2(LABEL, theme::ROW_HEIGHT);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_width(LABEL);
+            let text = egui::RichText::new(label).color(ui.visuals().weak_text_color());
+            ui.add(egui::Label::new(text).truncate());
+        });
+        add(ui);
+    });
+}
+
+/// About the model itself: how large it is, in what unit, and which side is its front.
+fn model_choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units) {
+    theme::section(ui, "Model");
+    if let Ok(set) = pending.views() {
+        let size = size_said(set.size, units);
+        ui.add(egui::Label::new(size).truncate());
+    }
+    labelled(ui, "File's unit", |ui| {
+        let options = &mut pending.options;
+        let named = |name: &str| format!("{}{}", name[..1].to_uppercase(), &name[1..]);
+        let now = UNITS.iter().find(|(.., mm)| *mm == options.unit_mm);
+        let menu = egui::ComboBox::from_id_salt("model_unit")
+            .icon(theme::combo_icon)
+            .selected_text(now.map_or_else(String::new, |(_, name, _)| named(name)))
+            .show_ui(ui, |ui| {
+                for (symbol, name, mm) in UNITS {
+                    let label = format!("{} ({symbol})", named(name));
+                    ui.selectable_value(&mut options.unit_mm, mm, label);
+                }
+            });
+        followed(menu.response).on_hover_text("OBJ and STL files don't say what unit they are in");
+    });
+    labelled(ui, "Make front", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for side in [Side::Top, Side::Right, Side::Left, Side::Bottom, Side::Back] {
+                let name = format!("Make {} the front", side_name(side));
+                let button = followed(theme::chip(ui, side.label()));
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
+                });
+                if button.on_hover_text(&name).clicked() {
+                    pending.turn_to(pending.options.turn.from_side(side));
+                }
+            }
+        });
+    });
+}
+
+/// About the sheet: whether there is one, and how the views are set out on it.
+fn sheet_choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
+    theme::section(ui, "Sheet");
+    let sheet = "Put the views on a new sheet";
+    followed(theme::checkbox(ui, &mut pending.sheet, sheet));
+    labelled(ui, "Layout", |ui| {
+        let angles = [(Angle::Third, "Third angle"), (Angle::First, "First angle")];
+        ui.allocate_ui(egui::vec2(220.0, theme::ROW_HEIGHT), |ui| {
+            if let Some(angle) = theme::segmented(ui, pending.options.angle, &angles) {
+                pending.options.angle = angle;
+            }
+        })
+        .response
+        .on_hover_text(
+            "Third angle (ASME) puts the top view above the front one, first angle (ISO) \
+             below. Kept for next time (also in Preferences → Experimental)",
+        );
+    });
+}
+
+/// What is drawn: the views, and the sections with where each cuts.
+fn view_choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units) {
+    theme::section(ui, "Views");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for side in Side::ALL.into_iter().filter(|s| !s.is_section()) {
+            side_box(ui, &mut pending.options.sides, side, side.label());
+        }
+    });
     followed(theme::checkbox(
         ui,
         &mut pending.options.hidden,
         "Hidden lines",
     ))
     .on_hover_text("Dashed, in all but the sections and the isometric view");
-    let sheet = "Put the views on a new sheet";
-    followed(theme::checkbox(ui, &mut pending.sheet, sheet));
-    ui.horizontal_wrapped(|ui| {
-        let (now, other, to) = match pending.options.angle {
-            Angle::Third => ("Laid out in third angle.", Angle::First, "Use first angle"),
-            Angle::First => ("Laid out in first angle.", Angle::Third, "Use third angle"),
-        };
-        ui.label(egui::RichText::new(now).weak());
-        if followed(ui.link(to))
-            .on_hover_text("Kept for next time (also in Preferences → Experimental)")
-            .clicked()
-        {
-            pending.options.angle = other;
-        }
+
+    theme::section(ui, "Sections");
+    let size = pending.views().as_ref().ok().map(|set| set.size);
+    // (One column for the ticks, so the numbers line up.)
+    let ticks = SECTIONS
+        .iter()
+        .map(|(_, label)| theme::button_width(ui, label) + 14.0)
+        .fold(0.0, f32::max);
+    for (side, label) in SECTIONS {
+        ui.horizontal(|ui| {
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            let tick = ui
+                .allocate_ui_with_layout(egui::vec2(ticks, theme::ROW_HEIGHT), layout, |ui| {
+                    ui.set_min_width(ticks);
+                    side_box(ui, &mut pending.options.sides, side, label)
+                })
+                .inner;
+            if tick {
+                pending.cut_on = Some(side);
+            }
+            if let Some(cut) = size.and_then(|size| Cut::new(side, size))
+                && pending.options.sides.contains(&side)
+            {
+                cut_field(ui, pending, cut, units);
+            }
+        });
+    }
+}
+
+/// Where a section cuts, as a length in the drawing's units: a level one by its height, the
+/// others by how far in from the side they are seen from. The exact way to say what dragging
+/// the cut in the pictures says roughly.
+fn cut_field(ui: &mut egui::Ui, pending: &mut PendingModel, cut: Cut, units: drift_core::Units) {
+    let side = cut.side;
+    let mut at = cut.length(pending.through(side));
+    let (name, hover) = match side {
+        Side::SectionPlan => (
+            "Height of the section from above",
+            "How high it cuts, from the lowest point of the model",
+        ),
+        Side::SectionSide => (
+            "Depth of the section from the right",
+            "How far in it cuts, from the model's right side",
+        ),
+        _ => (
+            "Depth of the section from the front",
+            "How far in it cuts, from the model's front",
+        ),
+    };
+    let value = egui::DragValue::new(&mut at)
+        .range(0.0..=cut.depth)
+        // (Also what ↑ and ↓ step by.)
+        .speed(cut_step(cut.depth / 250.0, units))
+        .custom_formatter(move |mm, _| units.format_length(mm))
+        .custom_parser(move |text| {
+            let none = |_: &str| None;
+            drift_core::expr::evaluate_input(text, drift_core::Kind::Length, units.length, &none)
+                .ok()
+                .map(|r| r.value)
+                .filter(|mm| mm.is_finite())
+        });
+    let field = followed(theme::drag_sized(ui, 80.0, value));
+    // (Its value in millimetres would be read out otherwise, whatever the units.)
+    field.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name);
+        info.current_text_value = Some(units.format_length(at));
+        info
     });
+    // (Not for as long as it has the keyboard: the pointer may go on to another's handle.)
+    if field.gained_focus() || field.hovered() || field.changed() {
+        pending.cut_on = Some(side);
+    }
+    if field.has_focus() {
+        pending.typing = Some(side);
+    } else if pending.typing == Some(side) {
+        pending.typing = None;
+    }
+    let levels = pending.levels(side);
+    // Page Up and Page Down go to the next thing there is to cut at, that way.
+    let pages = if field.has_focus() {
+        ui.input_mut(|i| {
+            let none = egui::Modifiers::NONE;
+            i.count_and_consume_key(none, egui::Key::PageUp) as i32
+                - i.count_and_consume_key(none, egui::Key::PageDown) as i32
+        })
+    } else {
+        0
+    };
+    let mut through = pending.through(side);
+    for _ in 0..pages.abs() {
+        if let Some(next) = cut.next_level(through, &levels, pages > 0) {
+            through = levels[next].through;
+        }
+    }
+    if through != pending.through(side) {
+        pending.options.cuts.insert(side, through);
+        pending.cut_on = Some(side);
+        // (What was being typed is the old number.)
+        ui.data_mut(|d| d.remove::<String>(field.id));
+        ui.ctx().request_repaint();
+    }
+    let hover = format!(
+        "{hover}. Page Up and Page Down go to the next face, corner or center of a hole. Or \
+         drag the cut on the model or the sheet, where those catch it (not with Alt held)"
+    );
+    if field.on_hover_text(hover).changed() {
+        // (A number that is a face's, a corner's or a centre's is on it exactly.)
+        let typed = cut.through(at);
+        let on = cut.caught(typed, &levels, cut.depth * 1e-9);
+        pending
+            .options
+            .cuts
+            .insert(side, on.map_or(typed, |level| levels[level].through));
+    }
+    ui.label(egui::RichText::new(cut_from(side)).weak());
 }
 
 /// Scrolled to when the keyboard gets to it.
@@ -855,7 +1576,8 @@ fn followed(response: egui::Response) -> egui::Response {
     response
 }
 
-fn side_box(ui: &mut egui::Ui, sides: &mut BTreeSet<Side>, side: Side, label: &str) {
+/// A tick for a view. Whether it was ticked on just now.
+fn side_box(ui: &mut egui::Ui, sides: &mut BTreeSet<Side>, side: Side, label: &str) -> bool {
     let mut on = sides.contains(&side);
     if followed(theme::checkbox(ui, &mut on, label)).changed() {
         if on {
@@ -863,7 +1585,9 @@ fn side_box(ui: &mut egui::Ui, sides: &mut BTreeSet<Side>, side: Side, label: &s
         } else {
             sides.remove(&side);
         }
+        return on;
     }
+    false
 }
 
 /// What a side of the model is called in a sentence.
@@ -878,11 +1602,53 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
+/// The sections that are on, as panes through the model.
+fn planes(pending: &mut PendingModel) -> Vec<Plane> {
+    let Ok(set) = pending.views() else {
+        return Vec::new();
+    };
+    let framing = set.framing();
+    let current = pending.current_cut();
+    let sections: Vec<Side> = pending.sections().collect();
+    let plane = |side: Side| {
+        let cut = Cut::new(side, framing.size())?;
+        let through = pending.through(side);
+        Some(Plane {
+            levels: pending.levels(side),
+            // (Held on the sheet, or with the keyboard: what it is on shows here too.)
+            marked: pending.typing == Some(side)
+                || pending.held.is_some_and(|(held, _)| held == side),
+            cut,
+            through,
+            // (A little past the model all round, so its rim shows clear of it.)
+            pane: framing.pane(&cut, through, 1.14),
+            // Each at a corner of its own, towards where the model is first looked at from.
+            corner: match side {
+                Side::SectionPlan => [1.0, -1.0],
+                Side::SectionSide => [-1.0, 1.0],
+                _ => [1.0, 1.0],
+            },
+            current: current == Some(side),
+        })
+    };
+    sections.into_iter().filter_map(plane).collect()
+}
+
 /// The model in 3D and the views as they will be, side by side, and what turns it under them.
 /// Whether there is anything to bring in.
-fn previews(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32, animate: bool) -> bool {
+fn previews(
+    ui: &mut egui::Ui,
+    pending: &mut PendingModel,
+    height: f32,
+    animate: bool,
+    units: drift_core::Units,
+) -> bool {
     let mut ready = false;
     let mut over = None;
+    // The cut the pointer is over or has hold of, in either picture, and whether it can't be
+    // moved as it is seen.
+    let mut cut_over = None;
+    let mut stuck = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let size = egui::vec2((ui.available_width() * 0.4).round(), height);
@@ -892,6 +1658,7 @@ fn previews(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32, animate:
             .views()
             .as_ref()
             .map_or(drift_core::DVec3::ZERO, |set| set.size * 0.5 / unit);
+        let cuts = planes(pending);
         let subject = Subject {
             mesh: &pending.mesh,
             faces: &pending.faces,
@@ -899,11 +1666,23 @@ fn previews(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32, animate:
             half,
             lit: pending.over,
             animate,
+            cuts: &cuts,
+            units,
         };
         let pointed = pending.solid.show(ui, size, &subject);
         over = pointed.over;
-        let on_sheet;
-        (ready, on_sheet) = preview(ui, pending, height);
+        (cut_over, stuck) = (pointed.cut_over, pointed.cut_stuck);
+        if let Some((side, through)) = pointed.cut_moved {
+            pending.hold_cut(side, through);
+            ui.ctx().request_repaint();
+        }
+        if pointed.cut_dropped {
+            pending.drop_cut();
+            ui.ctx().request_repaint();
+        }
+        let (on_sheet, cut_on_sheet);
+        (ready, on_sheet, cut_on_sheet) = preview(ui, pending, height, units);
+        cut_over = cut_over.or(cut_on_sheet);
         if pending.over != on_sheet {
             pending.over = on_sheet;
             ui.ctx().request_repaint();
@@ -916,22 +1695,131 @@ fn previews(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32, animate:
         }
         over = over.or(on_sheet);
     });
-    let said = match over.map(|target| target.side) {
-        Some(Some(Side::Front)) => "This is the front".to_owned(),
-        Some(Some(side)) => format!("Click to make {} the front", side_name(side)),
-        Some(None) => "Click to make this slanted face the front".to_owned(),
-        None => "Click a face to make it the front".to_owned(),
+    if let Some(side) = cut_over
+        && pending.cut_on != Some(side)
+    {
+        pending.cut_on = Some(side);
+        ui.ctx().request_repaint();
+    }
+    let size = pending.views().as_ref().ok().map(|set| set.size);
+    let cut = |side: Side| size.and_then(|size| Cut::new(side, size));
+    // The most particular thing first: a cut being dragged, one that could be, a face.
+    let said = match (pending.held, cut_over, over.map(|target| target.side)) {
+        (Some((side, through)), ..) => {
+            let name = section_name(side).trim_start_matches("the ");
+            let mut at = cut(side).map_or_else(String::new, |cut| cut_said(&cut, through, units));
+            if let Some(level) = on_level(&pending.levels(side), through) {
+                at.push_str(caught_said(level.kind));
+            }
+            format!("S{}: {at}", &name[1..])
+        }
+        (None, Some(_), _) if stuck => "Turn the model to move this cut".to_owned(),
+        (None, Some(side), _) => format!("Drag to move {}", section_name(side)),
+        (.., Some(Some(Side::Front))) => "This is the front".to_owned(),
+        (.., Some(Some(side))) => format!("Click to make {} the front", side_name(side)),
+        (.., Some(None)) => "Click to make this slanted face the front".to_owned(),
+        (.., None) => "Click a face to make it the front".to_owned(),
     };
     ui.add_space(4.0);
     turning(ui, pending, &said, animate);
     ready
 }
 
+/// The cuts of the sections that are on, as lines across the views that see them edge-on: the
+/// plain views, or for a cut none of those shows, the other sections.
+fn sheet_cuts(pending: &mut PendingModel, shown: &Shown) -> Vec<SheetCut> {
+    let sections: Vec<Side> = pending.sections().collect();
+    let through: Vec<f64> = sections.iter().map(|s| pending.through(*s)).collect();
+    let Ok(set) = pending.views() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (side, through) in sections.into_iter().zip(through) {
+        let Some(cut) = Cut::new(side, set.size) else {
+            continue;
+        };
+        for plain in [true, false] {
+            let before = out.len();
+            for view in set.views.iter().filter(|v| v.side.is_section() != plain) {
+                let Some(line) = cut.line(through, view, 0.0) else {
+                    continue;
+                };
+                let toward = line.toward * shown.px;
+                let (a, b) = (shown.place(line.a), shown.place(line.b));
+                // (Not to swamp a view that is shown small.)
+                let size = (a.distance(b) / 70.0).clamp(0.3, 1.0);
+                let over = (b - a).normalized() * LINE_OVER * size;
+                out.push(SheetCut {
+                    cut,
+                    through,
+                    view: view.side,
+                    a: a - over,
+                    b: b + over,
+                    toward: egui::vec2(toward.x as f32, -toward.y as f32),
+                    size,
+                    marked: false,
+                });
+            }
+            if out.len() > before {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// A cut's line across a view: long dashes and short, as a cutting plane is drawn, with an
+/// arrow at each end the way the section looks.
+fn paint_cut(painter: &egui::Painter, line: &SheetCut, strong: bool, color: Color32) {
+    let color = if strong {
+        color
+    } else {
+        color.gamma_multiply(0.45)
+    };
+    let size = line.size;
+    let stroke = egui::Stroke::new(if strong { 1.6 } else { 1.0 }, color);
+    painter.extend(egui::Shape::dashed_line_with_offset(
+        &[line.a, line.b],
+        stroke,
+        &[9.0 * size, 2.0],
+        &[3.0 * size.max(0.6), 3.0 * size.max(0.6)],
+        0.0,
+    ));
+    // (Too small for arrows to say anything.)
+    if size < 0.5 {
+        return;
+    }
+    // (The looker is on the side that is cut away, looking back at the rest.)
+    let look = -line.toward.normalized();
+    let along = (line.b - line.a).normalized();
+    let long = if strong { 9.0 } else { 7.0 } * size;
+    for end in [line.a, line.b] {
+        let tip = end + look * long;
+        painter.line_segment([end, tip], egui::Stroke::new(stroke.width + 0.6, color));
+        let foot = tip - look * 4.5 * size;
+        let head = vec![
+            tip + look * 1.5,
+            foot + along * 3.0 * size.max(0.75),
+            foot - along * 3.0 * size.max(0.75),
+        ];
+        painter.add(egui::Shape::convex_polygon(head, color, egui::Stroke::NONE));
+    }
+}
+
 /// The views as they will be: on their sheet, or as they lie in the drawing. A face clicked in
 /// one becomes the front. Whether there is anything to bring in, and what the pointer is over.
-fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool, Option<Target>) {
+/// A section's cut is dragged by its line across a view. Also the section whose cut the pointer
+/// is over, or has hold of.
+fn preview(
+    ui: &mut egui::Ui,
+    pending: &mut PendingModel,
+    height: f32,
+    units: drift_core::Units,
+) -> (bool, Option<Target>, Option<Side>) {
     let size = egui::vec2(ui.available_width(), height);
-    // (The keyboard has the buttons for it: a stop here would do nothing.)
+    // (The keyboard has the buttons and the numbers for it: a stop here would do nothing. And
+    // only clicked: a finger dragged over it scrolls the dialog, but on a cut's line, which
+    // is something of its own on top of it.)
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::CLICK);
     let dark = ui.visuals().dark_mode;
     let ink = ui.visuals().text_color();
@@ -960,6 +1848,7 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool,
         }
     };
     let mut over = None;
+    let mut cut_over = None;
     if ready {
         let middle = pending
             .views()
@@ -970,12 +1859,150 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool,
         } else if let Ok(set) = pending.views() {
             sketch(&painter, rect, set, ink, faint)
         } else {
-            return (false, None);
+            return (false, None, None);
         };
         #[cfg(test)]
         {
             pending.shown = Some(shown);
         }
+        // (On the paper it is on white, whatever the theme.)
+        let paper = matches!(&pending.page, Some((.., Some(page))) if page.paper);
+        let accent = theme::accent(dark && !paper);
+        // A drag that begins on a cut's line moves the cut.
+        let marks = match &pending.page {
+            Some((.., Some(page))) => page.marks.clone(),
+            _ => Vec::new(),
+        };
+        let cuts = |pending: &mut PendingModel| {
+            let mut lines = sheet_cuts(pending, &shown);
+            for line in &mut lines {
+                line.marked = marks.contains(&(line.cut.side, line.view));
+            }
+            lines
+        };
+        let mut lines = cuts(pending);
+        // Each line is something to drag, as far round it as it can be reached from: the
+        // current cut's last, so that where two cross it is the one had.
+        let touch = ui.input(|i| i.has_touch_screen());
+        let reach = if touch { LINE_REACH_TOUCH } else { LINE_REACH };
+        let current = pending.current_cut();
+        let mut order: Vec<usize> = (0..lines.len()).collect();
+        order.sort_by_key(|i| current == Some(lines[*i].cut.side));
+        let mut pointed = None;
+        let mut held = None;
+        for i in order {
+            let line = lines[i];
+            let key = (line.cut.side.label(), line.view.label());
+            let around = egui::Rect::from_two_pos(line.a, line.b).expand(reach);
+            let on = ui.interact(
+                around.intersect(rect),
+                response.id.with(key),
+                egui::Sense::drag(),
+            );
+            if on.drag_started() {
+                let origin = ui.input(|i| i.pointer.press_origin());
+                pending.grab = origin
+                    .or(on.interact_pointer_pos())
+                    .map(|origin| Grab { line, origin });
+            }
+            let grabbed = pending
+                .grab
+                .is_some_and(|g| (g.line.cut.side, g.line.view) == (line.cut.side, line.view));
+            if grabbed && on.dragged() {
+                held = on.interact_pointer_pos();
+            }
+            if on.hovered() || on.contains_pointer() && pointed_at(&on).is_some() {
+                pointed = Some((i, pointed_at(&on)));
+            }
+        }
+        if let Some(Grab { line, origin }) = pending.grab {
+            let on = pending.options.sides.contains(&line.cut.side);
+            if let Some(p) = held.filter(|_| on) {
+                let way = |v: egui::Vec2| DVec2::new(f64::from(v.x), f64::from(v.y));
+                let per_point = 1.0 / f64::from(line.toward.length());
+                let step = cut_step(per_point, units);
+                let (toward, by) = (way(line.toward), way(p - origin));
+                let cut = line.cut;
+                if let Some(raw) = cut.moved(line.through, toward, by) {
+                    // Caught by a face, a corner or a centre near where it has got to along
+                    // its way. (Alt places it freely, as on the canvas.)
+                    let free = ui.input(|i| i.modifiers.alt);
+                    let reach = f64::from(SNAP_REACH) * per_point;
+                    let levels = pending.levels(cut.side);
+                    let through = settled(&cut, raw, &levels, (reach, step), free);
+                    pending.hold_cut(cut.side, through);
+                    // (Drawn where it has got to in this same frame.)
+                    lines = cuts(pending);
+                }
+            } else {
+                pending.drop_cut();
+            }
+            ui.ctx().request_repaint();
+        }
+        let hot = match pending.grab {
+            Some(grab) => {
+                let held =
+                    |c: &&SheetCut| (c.cut.side, c.view) == (grab.line.cut.side, grab.line.view);
+                lines.iter().find(held).copied()
+            }
+            None => pointed.and_then(|(i, _)| lines.get(i).copied()),
+        };
+        let pointer = held.or(pointed.and_then(|(_, p)| p));
+        cut_over = hot.map(|c| c.cut.side);
+        let current = cut_over.or(pending.current_cut());
+        for line in &lines {
+            // (Not over the section's own mark, which says the same: but for the one held,
+            // and one whose mark is yet to catch up with it.)
+            let held = hot.is_some_and(|h| (h.cut.side, h.view) == (line.cut.side, line.view));
+            let behind = pending.options.cut(line.cut.side) != line.through;
+            if !line.marked || held || behind {
+                paint_cut(&painter, line, current == Some(line.cut.side), accent);
+            }
+        }
+        // What a cut that is held, or has the keyboard, is on: its corners or centres marked
+        // in the views its line is across, as a snap is on the canvas.
+        for line in &lines {
+            let side = line.cut.side;
+            if cut_over != Some(side) && pending.typing != Some(side) {
+                continue;
+            }
+            let levels = pending.levels(side);
+            let Some(level) = on_level(&levels, line.through) else {
+                continue;
+            };
+            let Ok(set) = pending.views() else {
+                continue;
+            };
+            let Some(view) = set.views.iter().find(|v| v.side == line.view) else {
+                continue;
+            };
+            let (framing, camera) = (set.framing(), view.side.camera());
+            let color = crate::overlay::OverlayColors::new(dark && !paper).snap;
+            for p in &level.points {
+                let at = view.bounds.center() + camera.flat(framing.placed(*p));
+                caught_mark(&painter, shown.place(at), level.kind, color);
+            }
+        }
+        if let Some(line) = hot {
+            ui.ctx().set_cursor_icon(resize_cursor(line.toward));
+            let mut said = cut_said(&line.cut, line.through, units);
+            let short = cut_length(&said, line.cut.side).to_owned();
+            if let Some(level) = on_level(&pending.levels(line.cut.side), line.through) {
+                said.push_str(caught_said(level.kind));
+            }
+            tag(
+                &painter,
+                rect,
+                pointer.unwrap_or(line.b),
+                (&said, &short),
+                ui.visuals(),
+            );
+        }
+        #[cfg(test)]
+        {
+            pending.lines.clone_from(&lines);
+        }
+        let clickable = clickable && hot.is_none();
         if let Some(p) = pointed_at(&response).filter(|_| clickable) {
             let step = 1.0 / (shown.px * f64::from(ui.ctx().pixels_per_point()));
             over = pending.pointed(shown.found(p), step);
@@ -983,10 +2010,7 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool,
         if let Some((target, boxes)) = &over
             && target.side != Some(Side::Front)
         {
-            // (On the paper it is on white, whatever the theme.)
-            let paper = matches!(&pending.page, Some((.., Some(page))) if page.paper);
-            let color = theme::accent(dark && !paper).gamma_multiply(0.35);
-            painter.add(highlight(boxes, &shown, color));
+            painter.add(highlight(boxes, &shown, accent.gamma_multiply(0.35)));
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 pending.face(target);
@@ -1006,7 +2030,7 @@ fn preview(ui: &mut egui::Ui, pending: &mut PendingModel, height: f32) -> (bool,
         };
         painter.rect_filled(page, 0.0, color.gamma_multiply(1.0 - shows));
     }
-    (ready, over.map(|(target, _)| target))
+    (ready, over.map(|(target, _)| target), cut_over)
 }
 
 /// Under the preview: what a click there does, and the buttons that turn the front upright and
@@ -1040,10 +2064,10 @@ fn turning(ui: &mut egui::Ui, pending: &mut PendingModel, said: &str, animate: b
             let undo = ui.add_enabled(!pending.turns.is_empty(), egui::Button::new("Undo"));
             undo.widget_info(|| {
                 let on = !pending.turns.is_empty();
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, on, "Undo turn")
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, on, "Undo turn or cut")
             });
             if followed(undo)
-                .on_hover_text(format!("Take back the last turn ({keys})"))
+                .on_hover_text(format!("Take back the last turn or moved cut ({keys})"))
                 .clicked()
             {
                 pending.undo_turn();

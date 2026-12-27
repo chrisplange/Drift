@@ -332,8 +332,20 @@ impl Bar {
 /// middle, a circle counting as far as it reaches (its centre's distance from the middle
 /// plus its radius). The same however the geometry is turned or wherever it is. Zero for a
 /// single point.
+///
+/// Circles with no point beside them are there for their radii alone (Equal, a radius, a gap):
+/// no relation reads where they are, so that says nothing of their size, which is the largest
+/// across. Measured from the points' middle, of which there is none, a circle's own distance
+/// from the origin was its reach, and an Equal a kilometre out let the radii differ by 0.0007 mm
+/// (#951).
 fn extent(points: &[DVec2], circles: &[(Option<DVec2>, f64)]) -> (DVec2, f64) {
-    let middle = points.iter().sum::<DVec2>() / points.len().max(1) as f64;
+    if points.is_empty() {
+        let size = circles.iter().map(|(_, r)| r.abs()).fold(0.0, f64::max);
+        let centres: Vec<DVec2> = circles.iter().filter_map(|(c, _)| *c).collect();
+        let middle = centres.iter().sum::<DVec2>() / centres.len().max(1) as f64;
+        return (middle, 2.0 * size);
+    }
+    let middle = points.iter().sum::<DVec2>() / points.len() as f64;
     let mut size = points
         .iter()
         .map(|p| p.distance(middle))

@@ -50,6 +50,7 @@ mod items;
 #[cfg(test)]
 mod kept_shapes_tests;
 mod layers;
+mod lifted;
 mod links;
 #[cfg(test)]
 mod point_angle_tests;
@@ -92,6 +93,7 @@ pub use items::TaggedItem;
 pub use items::contrast;
 pub use layers::PickedShapes;
 pub use layers::{LayerFlag, LayerMove, point_layers, point_on_layer, points_share_layer};
+pub use lifted::Lifted;
 pub use options::ConstraintOption;
 pub use outbox::{FilteredOut, Outbox, Stuck};
 pub use pointer::{Anchor, Guide, GuideKind, Pointer, Steer};

@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use drift_core::{DVec2, DVec3};
 
+use super::cut::Pane;
 use super::faces::Faces;
 use super::mesh::Mesh;
 use super::project::{CREASE, Camera, normals};
@@ -118,7 +119,7 @@ impl Solid {
     }
 
     /// Where a point is in a picture, and how near: from its top left corner, in pixels.
-    fn place(&self, lens: &Lens, p: DVec3) -> DVec3 {
+    pub fn place(&self, lens: &Lens, p: DVec3) -> DVec3 {
         let p = p - self.middle;
         self.placed(lens, p)
             .extend(p.dot(lens.camera.toward) * lens.px)
@@ -142,6 +143,28 @@ pub struct Lens {
     pub middle: DVec2,
     /// Pixels across and down.
     pub size: [usize; 2],
+}
+
+/// How wide the rim of a pane is drawn, in pixels.
+const RIM: f64 = 1.5;
+/// A pane this near the solid's face, in pixels of depth, on either side of it from one pixel
+/// to the next, goes into it there.
+const NEAR: f32 = 8.0;
+
+/// How a pane through the model shows at a pixel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Veil {
+    /// It isn't there.
+    #[default]
+    None,
+    /// It is, behind the solid.
+    Behind,
+    /// It is, in front of whatever else is.
+    Clear,
+    /// Its rim, likewise.
+    Rim,
+    /// Where it goes into the solid.
+    Cut,
 }
 
 /// A picture of the model, by rows from the top.
@@ -222,6 +245,72 @@ impl Shot {
         self.faces[p.y as usize * w + p.x as usize].checked_sub(1)
     }
 
+    /// Where a pane through the model shows in the picture, pixel by pixel: in front of all that
+    /// is there, not behind any of the solid.
+    pub fn veiled(&self, solid: &Solid, lens: &Lens, pane: &Pane) -> Vec<Veil> {
+        let [w, h] = self.size;
+        let mut out = vec![Veil::None; w * h];
+        let flat = |v: DVec3| {
+            let v = lens.camera.flat(v) * lens.px;
+            DVec2::new(v.x, -v.y)
+        };
+        let deep = |v: DVec3| v.dot(lens.camera.toward) * lens.px;
+        let middle = solid.placed(lens, pane.middle);
+        let [u, v] = pane.half.map(flat);
+        let twice = u.perp_dot(v);
+        // (Seen edge-on it is under a pixel wide.)
+        if twice.abs() < 1.0 || !twice.is_finite() {
+            return out;
+        }
+        let reach = u.abs() + v.abs();
+        let columns = covered(middle.x - reach.x, middle.x + reach.x, w);
+        let rows = covered(middle.y - reach.y, middle.y + reach.y, h);
+        // How much of each side a rim's width is.
+        let rim = DVec2::new(RIM / u.length().max(RIM), RIM / v.length().max(RIM));
+        let (z, zu, zv) = (deep(pane.middle), deep(pane.half[0]), deep(pane.half[1]));
+        // How far in front of the solid it is at each pixel it covers.
+        let mut before = vec![f32::NAN; w * h];
+        for y in rows.clone() {
+            for x in columns.clone() {
+                let d = DVec2::new(x as f64 + 0.5, y as f64 + 0.5) - middle;
+                let (a, b) = (d.perp_dot(v) / twice, u.perp_dot(d) / twice);
+                if a.abs() > 1.0 || b.abs() > 1.0 {
+                    continue;
+                }
+                let k = y * w + x;
+                before[k] = (z + a * zu + b * zv) as f32 - self.depth[k];
+                out[k] = if before[k] < 0.0 {
+                    Veil::Behind
+                } else if a.abs() > 1.0 - rim.x || b.abs() > 1.0 - rim.y {
+                    Veil::Rim
+                } else {
+                    Veil::Clear
+                };
+            }
+        }
+        // Where it goes into the solid: just in front of it, beside where it is just behind.
+        // (Not where a nearer part of the solid only hides it.)
+        for y in rows {
+            for x in columns.clone() {
+                let k = y * w + x;
+                if !(0.0..=NEAR).contains(&before[k]) {
+                    continue;
+                }
+                let beside = [
+                    (x > 0).then(|| k - 1),
+                    (x + 1 < w).then(|| k + 1),
+                    (y > 0).then(|| k - w),
+                    (y + 1 < h).then(|| k + w),
+                ];
+                let near = |n: usize| (-NEAR..0.0).contains(&before[n]);
+                if beside.into_iter().flatten().any(near) {
+                    out[k] = Veil::Cut;
+                }
+            }
+        }
+        out
+    }
+
     /// The edges and outlines that show, in pixels, run together where one goes on from another.
     pub fn lines(&self, mesh: &Mesh, solid: &Solid, lens: &Lens) -> Vec<Vec<DVec2>> {
         strung(&self.pieces(mesh, solid, lens))
@@ -266,8 +355,9 @@ impl Shot {
     }
 
     /// Whether a point on an edge is in front of what is round it. (One right behind it is its
-    /// own faces, which may be steep: some of what is beside it has to be behind.)
-    fn shows(&self, p: DVec3) -> bool {
+    /// own faces, which may be steep: some of what is beside it has to be behind.) `p` is as
+    /// [`Solid::place`] has it.
+    pub fn shows(&self, p: DVec3) -> bool {
         let [w, h] = self.size;
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f64 && p.y < h as f64) {
             return false;

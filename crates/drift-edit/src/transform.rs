@@ -306,8 +306,8 @@ impl Editor {
     /// takes them, then the solver settles: driving dimensions and relations hold, so what
     /// they fix keeps its size. With `dimensions`, each driving length entirely within the
     /// geometry first takes the value it measures once scaled, so it changes only as far as
-    /// the stretch runs along it (angles are left alone). Returns false if the solve
-    /// conflicts.
+    /// the stretch runs along it (angles are left alone); one linked to an expression whose
+    /// value that changes is a plain value from then on. Returns false if the solve conflicts.
     ///
     /// The arrays `arrays` scale whole ([`arrays_moving`](Self::arrays_moving), taken before
     /// the transaction).
@@ -403,10 +403,23 @@ impl Editor {
                 })
                 .map(|(id, c)| (id, *c))
                 .collect();
+            // How far off a length measured here can be, from rounding alone.
+            let noise = tolerance::same(extent(self).map_or(0.0, |b| {
+                b.min.abs().max_element().max(b.max.abs().max_element())
+            }));
             for (id, c) in lengths {
                 if let Some(v) = drift_solver::measure(&self.doc, &c)
                     && c.with_value(v).value_is_valid()
                 {
+                    // One linked to an expression keeps it where the scale left its value
+                    // alone. Else it is a plain value now, as an array's lengths are: the
+                    // expression would put the old size back at the next parameter edit.
+                    if self.doc.expression(id).is_some() {
+                        if c.value().is_some_and(|was| (v - was).abs() <= noise) {
+                            continue;
+                        }
+                        self.doc.set_expression(id, None);
+                    }
                     let _ = self.doc.set_constraint(id, c.with_value(v));
                 }
             }

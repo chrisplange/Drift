@@ -156,18 +156,8 @@ impl DriftApp {
                 {
                     picked = Some(FontPick::AddFile);
                 }
-                // The computer's fonts, found the first time a font menu is opened.
-                let families = self
-                    .font_families
-                    .get_or_insert_with(drift_platform::fonts::families);
-                if families.is_empty() {
-                    if picked.is_some() {
-                        ui.close();
-                    }
-                    return;
-                }
+                // One field finds among the fonts that come with Drift and the computer's.
                 ui.separator();
-                ui.label(egui::RichText::new("On this computer").small().weak());
                 crate::theme::field(
                     ui,
                     egui::TextEdit::singleline(&mut self.font_filter)
@@ -175,13 +165,34 @@ impl DriftApp {
                         .desired_width(f32::INFINITY),
                 );
                 let wanted = self.font_filter.trim().to_lowercase();
-                for family in families
-                    .iter()
-                    .filter(|f| wanted.is_empty() || f.to_lowercase().contains(&wanted))
-                    .filter(|f| !own.contains(f))
-                {
-                    if ui.selectable_label(is(family), family).clicked() {
-                        picked = Some(FontPick::Family(family.clone()));
+                let found = |f: &str| wanted.is_empty() || f.to_lowercase().contains(&wanted);
+                // The fonts that come with Drift: the same on every computer.
+                let bundled: Vec<&str> = drift_platform::fonts::bundled_families()
+                    .into_iter()
+                    .filter(|f| found(f) && !own.iter().any(|o| o == f))
+                    .collect();
+                if !bundled.is_empty() {
+                    ui.label(egui::RichText::new("With Drift").small().weak());
+                    for family in bundled {
+                        if ui.selectable_label(is(family), family).clicked() {
+                            picked = Some(FontPick::Family(family.to_owned()));
+                        }
+                    }
+                }
+                // The computer's fonts, found the first time a font menu is opened.
+                let families = self
+                    .font_families
+                    .get_or_insert_with(drift_platform::fonts::families);
+                if !families.is_empty() {
+                    ui.label(egui::RichText::new("On this computer").small().weak());
+                    for family in families
+                        .iter()
+                        .filter(|f| found(f))
+                        .filter(|f| !own.contains(f) && !drift_platform::fonts::is_bundled(f))
+                    {
+                        if ui.selectable_label(is(family), family).clicked() {
+                            picked = Some(FontPick::Family(family.clone()));
+                        }
                     }
                 }
                 if picked.is_some() {

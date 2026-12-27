@@ -316,9 +316,9 @@ While dragging:
 
 Without Alt, dimensions and relations hold: a dimensioned width stays as it is while a free
 height stretches. With Alt, every driving length entirely inside the selection takes its
-new, scaled value. The width and height then step through round sizes, finer as you zoom
-in; turn that off with **Edit → Preferences… → Drawing aids → Round sizes when scaling with dimensions
-(Alt)**. Each scale is one undo step.
+new, scaled value; one that was an expression becomes a plain value. The width and height then
+step through round sizes, finer as you zoom in; turn that off with **Edit → Preferences… →
+Drawing aids → Round sizes when scaling with dimensions (Alt)**. Each scale is one undo step.
 
 One picked circle:
 
@@ -529,7 +529,7 @@ each direction.
 ### Along a path
 
 Pick geometry, choose **Modify → Path array…**, and click a line or a curve. The copies go along it
-and everything joined to it end to end; the preview shows them before you click. The original stays
+and the curves that share its end points, as far as there is one way to go; the preview shows them before you click. The original stays
 where it is. It is matched to the nearest place on the path, and every copy lies to the path as it
 does there, so posts drawn beside a road stay beside it.
 
@@ -541,8 +541,9 @@ does there, so posts drawn beside a road stay beside it.
 - **Other way** goes along the path in the other direction.
 - **Pick path** chooses another path.
 
-The copies follow when you move, reshape, split or round the path. If you delete it, they stay as
-ordinary geometry.
+The copies follow when you move, reshape, split or round the path. Lines you join to it later aren't
+part of it: use **Pick path** to take them in. If you delete part of it, the copies go on along the
+part the original is at; if you delete all of it, they stay as ordinary geometry.
 
 ### Change it afterwards
 

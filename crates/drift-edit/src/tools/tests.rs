@@ -11075,3 +11075,89 @@ fn quarter_turns_keep_what_dimensions_say() {
         assert!((read - 36.0).abs() < 1e-7, "{degrees}: {read}");
     }
 }
+
+/// Where something else holds what is turned, a turn by quarters may bend it: a dimension that
+/// comes out another size than its variable leaves it, and says so. (On it still, the drawing
+/// would move when next opened, and refuse every change to a variable.)
+#[test]
+fn a_quarter_turn_that_bends_leaves_the_variable() {
+    for between in [false, true] {
+        let mut ed = Editor::default();
+        ed.doc.begin();
+        let mut p = |x, y| ed.doc.add_point(v(x, y));
+        let (a, b) = (p(0.0, 0.0), p(10.0, if between { 6.0 } else { 0.0 }));
+        let (c, d) = if between {
+            (p(-50.0, 0.0), p(50.0, 6.0))
+        } else {
+            (p(-50.0, 0.0), p(50.0, 0.0))
+        };
+        let line = ed.doc.add_line(a, b).unwrap();
+        let mut add = |c| ed.doc.add_constraint(c).unwrap();
+        let dim = if between {
+            add(Constraint::HorizontalDistance {
+                a: c,
+                b: a,
+                value: 50.0,
+            });
+            add(Constraint::HorizontalDistance {
+                a: b,
+                b: d,
+                value: 40.0,
+            });
+            add(Constraint::VerticalDistance { a, b, value: 6.0 })
+        } else {
+            add(Constraint::HorizontalDistance { a, b, value: 10.0 })
+        };
+        for point in [c, d] {
+            let at = ed.doc.point(point).unwrap();
+            ed.doc
+                .add_constraint(Constraint::Fix { point, at })
+                .unwrap();
+        }
+        if !between {
+            let rail = ed.doc.add_line(c, d).unwrap();
+            let on = Constraint::PointOnCurve {
+                point: b,
+                curve: rail,
+            };
+            ed.doc.add_constraint(on).unwrap();
+        }
+        assert!(ed.commit("Draw"));
+        ed.sync();
+        let size = if between { "6 mm" } else { "10 mm" };
+        let w = ed
+            .add_variable("w", size, drift_core::Kind::Length)
+            .unwrap();
+        ed.set_dimension_text(dim, "w").unwrap();
+        ed.selection = [line].into();
+
+        let mut tool = SelectTool::default();
+        let start = ptr(&ed, &tool, v(90.0, 5.0));
+        assert!(tool.key(ToolKey::R, Some(&start), &mut ed));
+        tool.set_typed([Some(90.0), None]);
+        tool.commit_typed(&start, &mut ed);
+
+        let value = ed.doc.constraint(dim).and_then(Constraint::value).unwrap();
+        assert!(
+            (value - if between { 6.0 } else { 10.0 }).abs() > 1.0,
+            "{value}"
+        );
+        assert_eq!(ed.doc.expression(dim), None, "{between}");
+        let said = ed.out.info.take().unwrap_or_default();
+        assert!(said.contains("variable"), "{between}: {said}");
+        // Nothing moves when it is opened again, and variables can be changed.
+        let turned = [a, b].map(|p| ed.doc.point(p).unwrap());
+        let again = Editor::new(ed.doc.clone());
+        for (p, was) in [a, b].into_iter().zip(turned) {
+            assert!(
+                again.doc.point(p).unwrap().distance(was) < 1e-6,
+                "{between}"
+            );
+        }
+        assert!(
+            ed.add_variable("z", "1 mm", drift_core::Kind::Length)
+                .is_ok()
+        );
+        assert!(ed.set_variable(w, "7 mm").is_ok(), "{between}");
+    }
+}

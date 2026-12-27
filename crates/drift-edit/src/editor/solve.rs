@@ -1290,7 +1290,8 @@ impl Editor {
 
     /// Put back relations removed by [`rotate_geometry`](Self::rotate_geometry) after a turn by
     /// a multiple of 90° (horizontal and vertical swap on a quarter turn), each as the one it
-    /// was, a dimension with all it said (#950). Dimensions take the geometry's current values. One with an end on a locked layer, which didn't turn, is put
+    /// was, a dimension with all it said (#950). Dimensions take the geometry's current values,
+    /// and leave their variable where that is another (the outbox says so). One with an end on a locked layer, which didn't turn, is put
     /// back only where what turned still meets it, a dimension at its own value: held to it,
     /// the rest would leave where the turn put it. The outbox says how many weren't.
     pub fn restore_after_rotation(&mut self, removed: &[Lifted], degrees: f64) {
@@ -1298,7 +1299,7 @@ impl Editor {
         let quarters = (degrees / 90.0).round() as i64;
         let swap = quarters.rem_euclid(2) == 1;
         let locked = self.doc.held_entities();
-        let mut left_off = 0;
+        let (mut left_off, mut unlinked) = (0, 0);
         for lifted in removed {
             let c = lifted.constraint;
             let c = if swap {
@@ -1327,13 +1328,24 @@ impl Editor {
                 Some(v) if c.is_dimension() => c.with_value(v),
                 _ => c,
             };
+            unlinked += usize::from(Self::left_its_variable(lifted, &c));
             self.put_lifted(lifted, c, turn);
         }
+        let mut said: Vec<String> = Vec::new();
         if left_off > 0 {
-            self.out.inform(format!(
+            said.push(format!(
                 "{left_off} horizontal / vertical relation(s) to locked geometry or a guide no \
                  longer applied and were removed"
             ));
+        }
+        if unlinked > 0 {
+            said.push(format!(
+                "{unlinked} dimension(s) no longer go by their variable: something else holds \
+                 what was turned, which changed their size"
+            ));
+        }
+        if !said.is_empty() {
+            self.out.inform(said.join(". "));
         }
     }
 

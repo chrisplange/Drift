@@ -4,7 +4,7 @@
 //! on. `Editor::offset` turns the pieces into entities; the record and its regeneration
 //! (#247) build on the same pieces.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use drift_core::{DVec2, Document, EntityId, EntityKind, Shape, Side, tolerance};
@@ -53,22 +53,19 @@ fn tol_for(shape: &Shape) -> f64 {
     intersect::tolerance(b.min.abs().max(b.max.abs()).max_element())
 }
 
-/// How many joints of a chain are looked up by going through the drawing. (A few cost less than
-/// the map of it; a long chain would go through it for every curve it has.)
+/// How many joints of a chain are looked up by going through the drawing. (Listing it costs
+/// about five of them; a long chain would go through it for every curve it has.)
 const FEW_JOINTS: usize = 8;
 
-/// The curves with ends on each point that is on any (an arc's centre too, as
-/// [`Document::users_of`] has it).
-fn curves_on_points(doc: &Document) -> HashMap<EntityId, Vec<EntityId>> {
-    let mut on: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
-    for (id, e) in doc.iter().filter(|(_, e)| e.kind.ends().is_some()) {
-        for p in e.kind.points() {
-            let its = on.entry(p).or_default();
-            if its.last() != Some(&id) {
-                its.push(id);
-            }
-        }
-    }
+/// Each point and each curve with ends that is on it (an arc's centre too, as
+/// [`Document::users_of`] has it), in order.
+fn curves_on_points(doc: &Document) -> Vec<(EntityId, EntityId)> {
+    let curves = doc.iter().filter(|(_, e)| e.kind.ends().is_some());
+    let mut on: Vec<(EntityId, EntityId)> = curves
+        .flat_map(|(id, e)| e.kind.points().map(move |p| (p, id)))
+        .collect();
+    on.sort_unstable();
+    on.dedup();
     on
 }
 
@@ -92,7 +89,9 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
         joints += 1;
         let users: Vec<EntityId> = if joints > FEW_JOINTS {
             let on = on.get_or_insert_with(|| curves_on_points(doc));
-            on.get(&point).cloned().unwrap_or_default()
+            let first = on.partition_point(|(p, _)| *p < point);
+            let its = on[first..].iter().take_while(|(p, _)| *p == point);
+            its.map(|(_, c)| *c).collect()
         } else {
             let curves = doc.users_of(point);
             curves.filter(|u| ends(*u).is_some()).collect()

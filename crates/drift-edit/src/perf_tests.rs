@@ -3296,3 +3296,35 @@ fn perf_drag_tagged_copies() {
         t.elapsed().as_secs_f64() * 1e3
     );
 }
+
+/// Finding the chain through a side of a small closed shape in a drawing of 70,000 lines, as
+/// every regeneration of its offset does (#952: a long chain is found from a list of the whole
+/// drawing, which a short one shouldn't pay much for).
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_small_chains_in_a_big_drawing() {
+    println!();
+    let mut doc = Document::new();
+    for i in 0..70_000 {
+        let at = v((i % 500) as f64 * 10.0, (i / 500) as f64 * 10.0);
+        let (a, b) = (doc.add_point(at), doc.add_point(at + v(6.0, 3.0)));
+        doc.add_line(a, b).unwrap();
+    }
+    for sides in [3, 4, 5, 6, 8, 12, 40] {
+        let corner = |k: usize| {
+            let a = std::f64::consts::TAU * k as f64 / sides as f64;
+            v(-100.0, -100.0) + v(a.cos(), a.sin()) * 40.0
+        };
+        let ps: Vec<EntityId> = (0..sides).map(|k| doc.add_point(corner(k))).collect();
+        let ids: Vec<EntityId> = (0..sides)
+            .map(|k| doc.add_line(ps[k], ps[(k + 1) % sides]).unwrap())
+            .collect();
+        report(
+            &format!("chain through one of {sides} sides"),
+            time(15, |_| {
+                let found = drift_geom::offsets::chain_through(&doc, ids[0]);
+                assert_eq!((found.0.len(), found.1), (sides, true));
+            }),
+        );
+    }
+}

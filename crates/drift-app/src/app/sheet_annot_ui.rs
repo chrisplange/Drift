@@ -1253,6 +1253,16 @@ impl DriftApp {
         let busy = self.tool.is_busy();
         let text = match self.tool.kind() {
             ToolKind::Measure => format!("Measure · {} · Esc for Select", self.tool.hint()),
+            ToolKind::Dimension
+                if self.drawing.editor.prefs.dim_mode == drift_edit::editor::DimMode::Angle =>
+            {
+                let esc = if busy {
+                    "Esc cancels"
+                } else {
+                    "Esc for Select"
+                };
+                format!("{} · {esc}", self.tool.hint())
+            }
             ToolKind::Dimension if busy => {
                 "Click where the dimension goes, or another point or line · Esc cancels".to_owned()
             }

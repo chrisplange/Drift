@@ -158,6 +158,10 @@ fn dimension(ed: &Editor, d: &Value) -> Result<Constraint, String> {
     let doc = &ed.doc;
     let t = args::str_(d, "type")?;
     let e = |k: &str| args::entity_at(doc, d, k);
+    let about = d.get("at").is_some_and(|at| !at.is_null());
+    if about && t != "angle" {
+        return Err(format!("`at` is an angle's corner: {t} has none"));
+    }
     // Ends of a distance: points, or lines (their midpoints); `line` alone measures its
     // ends.
     let ends = || -> Result<(EntityId, EntityId), String> {
@@ -224,11 +228,29 @@ fn dimension(ed: &Editor, d: &Value) -> Result<Constraint, String> {
             }
             Constraint::RadialGap { a, b, value: 1.0 }
         }
-        "angle" => Constraint::Angle {
-            a: e("a")?,
-            b: e("b")?,
-            degrees: 1.0,
-        },
+        "angle" if about => {
+            let p = |k: &str| args::point_at(doc, d, k);
+            let c = Constraint::PointAngle {
+                at: p("at")?,
+                a: p("a")?,
+                b: p("b")?,
+                degrees: 0.0,
+            };
+            if let Some(why) = ed.no_point_angle(&c) {
+                return Err(why);
+            }
+            c
+        }
+        "angle" => {
+            let (a, b) = (e("a")?, e("b")?);
+            if [a, b]
+                .iter()
+                .all(|p| doc.get(*p).is_some_and(|e| e.kind.is_point()))
+            {
+                return Err("an angle between points needs its corner: `at`".into());
+            }
+            Constraint::Angle { a, b, degrees: 1.0 }
+        }
         other => return Err(format!("unknown dimension `{other}`")),
     })
 }
@@ -255,6 +277,11 @@ fn set_value(s: &mut Session, id: ConstraintId, w: &Wanted) -> Result<(), String
     match w {
         Wanted::Text(t) => ed.set_dimension_text(id, t).map_err(|e| e.to_string()),
         Wanted::Number(v) => {
+            // (As typed: a number out of its range is a mistake, not a turn more.)
+            let about = matches!(ed.doc.constraint(id), Some(Constraint::PointAngle { .. }));
+            if about && !(0.0..=360.0).contains(v) {
+                return Err(drift_edit::editor::ANGLE_RANGE.into());
+            }
             if ed.doc.expression(id).is_some() {
                 ed.doc.begin();
                 ed.doc.set_expression(id, None);

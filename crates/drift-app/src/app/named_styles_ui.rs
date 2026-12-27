@@ -86,7 +86,7 @@ impl DriftApp {
             });
         }
         let mut new = None;
-        let mut sizes = false;
+        let (mut sizes, mut studio) = (false, false);
         ui.horizontal_wrapped(|ui| {
             if ui.button("New dimension style").clicked() {
                 new = Some(false);
@@ -94,17 +94,36 @@ impl DriftApp {
             if ui.button("New note style").clicked() {
                 new = Some(true);
             }
-            if ui
-                .button("Text sizes")
-                .on_hover_text(
-                    "A note style for each of the usual text heights, in the drawing's units: \
-                     notes, labels, titles and headings",
-                )
-                .clicked()
-            {
-                sizes = true;
-            }
+            // Sets to start from, in place of an empty list.
+            ui.menu_button("Presets", |ui| {
+                if ui
+                    .button("Studio styles")
+                    .on_hover_text(
+                        "One quiet look: fine tick, dot and arrow dimensions and a grey \
+                         reference one; Title, Heading, Subheading, Label, Body and Caption \
+                         for notes",
+                    )
+                    .clicked()
+                {
+                    studio = true;
+                    ui.close();
+                }
+                if ui
+                    .button("Text sizes")
+                    .on_hover_text(
+                        "A note style for each of the usual text heights, in the drawing's \
+                         units",
+                    )
+                    .clicked()
+                {
+                    sizes = true;
+                    ui.close();
+                }
+            });
         });
+        if studio {
+            self.add_studio_styles();
+        }
         if sizes {
             self.add_text_size_styles();
         }

@@ -222,6 +222,7 @@ impl DriftApp {
             });
         }
         let mut new = None;
+        let mut presets = false;
         ui.horizontal_wrapped(|ui| {
             if ui.button("New view template").clicked() {
                 let origin = Bounds {
@@ -243,7 +244,20 @@ impl DriftApp {
                     ..Default::default()
                 });
             }
+            if ui
+                .button("Presets")
+                .on_hover_text(
+                    "Four to start from: Presentation, Working, Linework and Setting out. \
+                     Each sets what a view shows and leaves its layers to the view",
+                )
+                .clicked()
+            {
+                presets = true;
+            }
         });
+        if presets {
+            self.add_studio_view_templates();
+        }
         if let Some(mut template) = new {
             let doc = &mut self.drawing.editor.doc;
             template.name = doc.free_view_template_name(&template.name);

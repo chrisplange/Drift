@@ -923,15 +923,31 @@ fn placed_prim(t: &Transform, prim: &Prim) -> Prim {
             text,
             style,
             font,
-        } => Prim::Text {
-            at: t.apply(*at),
-            height: height * t.scale,
-            angle: angle + t.radians(),
-            align: *align,
-            text: text.clone(),
-            style: *style,
-            font: font.clone(),
-        },
+        } => {
+            // Mirrored, text still reads forwards, over the place its mirror image would
+            // take: it runs back along the mirrored line, so what was its start is its end.
+            let (at, angle) = if t.mirror {
+                let width = line_width_in(text, *height, *style, font.as_ref());
+                let along = DVec2::from_angle(*angle) * width;
+                let end = match align {
+                    Align::Left => *at + along,
+                    Align::Center => *at,
+                    Align::Right => *at - along,
+                };
+                (t.apply(end), t.radians() - angle)
+            } else {
+                (t.apply(*at), angle + t.radians())
+            };
+            Prim::Text {
+                at,
+                height: height * t.scale,
+                angle,
+                align: *align,
+                text: text.clone(),
+                style: *style,
+                font: font.clone(),
+            }
+        }
         Prim::Insert { .. } => prim.clone(),
         Prim::Hatch(h) => Prim::Hatch(Box::new(h.placed(t))),
     }

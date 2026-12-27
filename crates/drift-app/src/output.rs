@@ -371,28 +371,37 @@ fn texts(ed: &Editor, s: &Space, on: Option<LayerId>, d: &mut Drawing) {
         {
             continue;
         }
-        ed.ensure_text_font(&t.font, t.bold);
         let pen = s.on_layer(t.layer, pen_for(LineKind::Solid, t.appearance, layer));
         let pen = restyled(s.thing(|l| l.texts.get(&id)), pen);
-        let paragraph = drift_draft::outline::sketch_paragraph(t);
         let on = s.layer_name(t.layer, &layer.name, |o| o.texts.contains(&id));
-        for (line, start) in paragraph.lines() {
-            let line = line.trim_end().to_owned();
-            if line.is_empty() {
-                continue;
-            }
-            let prim = Prim::Text {
-                at: s.at(start),
-                height: t.height * s.k,
-                angle: t.angle.to_radians() + s.turn.radians(),
-                align: Align::Left,
-                text: line,
-                style: paragraph.style,
-                font: Some(t.font.clone()),
-            };
+        for prim in text_prims(ed, s, t) {
             d.items.push(item(on, pen, prim, s.clip));
         }
     }
+}
+
+/// A text as it is written to a page: a line of text for each of its lines, each from its
+/// own start.
+fn text_prims(ed: &Editor, s: &Space, t: &drift_core::SketchText) -> Vec<Prim> {
+    ed.ensure_text_font(&t.font, t.bold);
+    let paragraph = drift_draft::outline::sketch_paragraph(t);
+    let mut prims = Vec::new();
+    for (line, start) in paragraph.lines() {
+        let line = line.trim_end().to_owned();
+        if line.is_empty() {
+            continue;
+        }
+        prims.push(Prim::Text {
+            at: s.at(start),
+            height: t.height * s.k,
+            angle: t.angle.to_radians() + s.turn.radians(),
+            align: Align::Left,
+            text: line,
+            style: paragraph.style,
+            font: Some(t.font.clone()),
+        });
+    }
+    prims
 }
 
 /// Copies of blocks (all of them, or `on` one layer): their curves (sheets), or block
@@ -445,6 +454,7 @@ fn copies(
                     patterns,
                     &local,
                     (drawn_items, drawn_fills),
+                    &block.texts,
                     (copy.layer, layer),
                 );
                 d.blocks.push(drift_draft::page::BlockDef {
@@ -479,6 +489,7 @@ fn block_items(
     patterns: &PatternLibrary,
     local: &Space,
     (drawn, fills): (&[drift_core::BlockItem], &[drift_core::Fill]),
+    texts: &[drift_core::SketchText],
     on: (LayerId, &drift_core::Layer),
 ) -> Vec<Item> {
     let curves = |under: bool| {
@@ -509,6 +520,17 @@ fn block_items(
     items.extend(curves(true));
     items.extend(fills(false));
     items.extend(curves(false));
+    // Its text, over the rest: in the copy's colour unless it has its own.
+    if local.texts {
+        for t in texts {
+            let pen = Pen {
+                by_block: by_block(LineKind::Solid, t.appearance),
+                ..pen_for(LineKind::Solid, t.appearance, on.1)
+            };
+            let prims = text_prims(ed, local, t);
+            items.extend(prims.into_iter().map(|prim| item("0", pen, prim, None)));
+        }
+    }
     items
 }
 
@@ -540,6 +562,7 @@ fn block_symbol(
         patterns,
         &local,
         (drawn, &fills),
+        &b.texts,
         (LayerId::DEFAULT, on),
     );
     for it in &mut items {
@@ -687,6 +710,16 @@ fn copy_curves(
             let pen = s.on_layer(copy.layer, pen_for(it.style, it.appearance, layer));
             let pen = restyled(s.thing(|l| l.copies.get(&id)), pen);
             d.items.push(item(&layer.name, pen, prim, s.clip));
+        }
+    }
+    // Its block's text, where the copy shows it, over its curves.
+    if !under && s.texts {
+        for t in ed.doc.instance_texts(id) {
+            let pen = s.on_layer(copy.layer, pen_for(LineKind::Solid, t.appearance, layer));
+            let pen = restyled(s.thing(|l| l.copies.get(&id)), pen);
+            for prim in text_prims(ed, s, &t) {
+                d.items.push(item(&layer.name, pen, prim, s.clip));
+            }
         }
     }
 }

@@ -138,7 +138,8 @@ What comes in:
   - If the drawing already has a block of the same name, it's used only when it's the same.
     Otherwise the new block gets a name of its own, such as **Door (2)**.
   - External references (xrefs) are other files, so they don't come in. The report names
-    each one and where it is: bind them in AutoCAD first, or import those files too.
+    each one and where it is: bind them in AutoCAD first, import those files too, or
+    [link them](07-blocks.md#link-a-file-so-the-block-follows-it) so they follow their files.
 - Dimensions, as the lines and text they're drawn with. They look the same but no longer
   measure.
 - Paper-space layouts, as sheets, with their viewports as views.

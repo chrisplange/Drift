@@ -541,7 +541,7 @@ impl Editor {
         others: &[OncePick],
     ) -> Result<Picks, Refusal> {
         let kind = |p: &OncePick| match p.go_by {
-            GoBy::Entity(id) | GoBy::Midpoint(id) => Some(self.kind_of(id)),
+            GoBy::Entity(id) | GoBy::Midpoint(id) => Some(self.pick_kind(id)),
             GoBy::Unknown => None,
         };
         let middles = |p: &OncePick| matches!(p.go_by, GoBy::Midpoint(_));
@@ -625,8 +625,8 @@ impl Editor {
         let (mut points, mut axis) = (Vec::new(), None);
         for p in others.iter().chain([last]) {
             match p.go_by {
-                GoBy::Entity(id) if self.kind_of(id) == Kind::Point => points.push(p),
-                GoBy::Entity(id) if self.kind_of(id) == Kind::Line && axis.is_none() => {
+                GoBy::Entity(id) if self.pick_kind(id) == Kind::Point => points.push(p),
+                GoBy::Entity(id) if self.pick_kind(id) == Kind::Line && axis.is_none() => {
                     axis = Some(p);
                 }
                 // (A line of it may be meant.)
@@ -646,7 +646,7 @@ impl Editor {
         })
     }
 
-    fn kind_of(&self, id: EntityId) -> Kind {
+    fn pick_kind(&self, id: EntityId) -> Kind {
         match self.doc.get(id).map(|e| e.kind) {
             Some(EntityKind::Point(_)) => Kind::Point,
             Some(EntityKind::Line { .. }) => Kind::Line,
@@ -668,7 +668,7 @@ impl Editor {
         let id = match pick.go_by {
             GoBy::Entity(id) | GoBy::Midpoint(id) => id,
             GoBy::Unknown => {
-                let fits = |id: &EntityId| how.reads(self.kind_of(*id), partner);
+                let fits = |id: &EntityId| how.reads(self.pick_kind(*id), partner);
                 let mut found: Vec<EntityId> = pick.moves.iter().copied().filter(fits).collect();
                 if let Some((at, u)) = line {
                     let off = |id: &EntityId| {
@@ -703,7 +703,9 @@ impl Editor {
                 );
                 self.seg_curve(wall, seg)
                     .filter(|c| {
-                        takes && self.kind_of(id) != Kind::Point && self.kind_of(*c) == Kind::Line
+                        takes
+                            && self.pick_kind(id) != Kind::Point
+                            && self.pick_kind(*c) == Kind::Line
                     })
                     .ok_or_else(|| WALLS.into())
             }
@@ -721,7 +723,7 @@ impl Editor {
         };
         Ok(Stay {
             by,
-            kind: self.kind_of(by),
+            kind: self.pick_kind(by),
             ids,
         })
     }
@@ -734,7 +736,7 @@ impl Editor {
         line: Option<(DVec2, DVec2)>,
     ) -> Result<Job, Refusal> {
         let by = self.gone_by(how, pick, partner, line)?;
-        let kind = self.kind_of(by);
+        let kind = self.pick_kind(by);
         if self.doc.is_constant(by) {
             return Err("a guide stays where it is".into());
         }
@@ -1085,7 +1087,7 @@ impl Editor {
     fn tangent_path(&self, stay: &Stay, job: &Job, joined: &Joined) -> Result<Path, Stop> {
         if let Some(c) = self.contact(stay, job, joined)? {
             // It turns there until the two run the same way.
-            let way = |id: EntityId, end: Option<EntityId>| match (end, self.kind_of(id)) {
+            let way = |id: EntityId, end: Option<EntityId>| match (end, self.pick_kind(id)) {
                 (Some(end), _) => self.doc.end_direction(id, end),
                 (None, Kind::Line) => self.along(id).ok().map(|(_, u)| u),
                 (None, _) => {
@@ -1151,7 +1153,7 @@ impl Editor {
             ends.into_iter().flatten().filter_map(at).collect()
         };
         let (mine, its) = (ends(job.by), ends(stay.by));
-        let straight = |id: EntityId| self.kind_of(id) == Kind::Line;
+        let straight = |id: EntityId| self.pick_kind(id) == Kind::Line;
         let mut found: Vec<Contact> = Vec::new();
         let offer = |found: &mut Vec<Contact>, c: Contact, points: &[DVec2]| {
             if !found.iter().any(|f| near(f.at.distance(c.at), points)) {
@@ -1222,7 +1224,7 @@ impl Editor {
 
     /// Whether `p` lies on a line, or on a round's whole circle.
     fn lies_on(&self, p: DVec2, curve: EntityId) -> bool {
-        match self.kind_of(curve) {
+        match self.pick_kind(curve) {
             Kind::Line => self.along(curve).is_ok_and(|(a, u)| {
                 let b = a + u * self.length(curve);
                 let t = (p - a).dot(u);
@@ -1542,8 +1544,8 @@ impl Editor {
         if !paths.iter().any(Path::turns) {
             return Places::default();
         }
-        // The points of each thing a relation ties, and whether by direction alone.
-        let mut ties: Vec<(Vec<BTreeSet<EntityId>>, bool)> = Vec::new();
+        // The points of each thing a relation ties, and whether by direction or by length alone.
+        let mut ties: Vec<(Vec<BTreeSet<EntityId>>, bool, bool)> = Vec::new();
         // The points each level or plumb one is about.
         let mut level: Vec<BTreeSet<EntityId>> = Vec::new();
         // Those that stay.
@@ -1586,7 +1588,7 @@ impl Editor {
                 C::Parallel { .. } | C::Perpendicular { .. } | C::Angle { .. }
             );
             let each = c.entities().map(|e| self.doc.defining_points([e]));
-            ties.push((each.collect(), way));
+            ties.push((each.collect(), way, matches!(c, C::Equal { .. })));
         }
         // From the picks on, each with the turn of the one it is reached from.
         let links: Vec<&Link> = runs.iter().flatten().collect();
@@ -1598,28 +1600,47 @@ impl Editor {
         // (Between two shapes, only a direction counts: they can turn on their own, also where
         // they are held level with each other.)
         level.retain(|points| shapes.are_one(points));
-        ties.retain_mut(|(each, way)| {
-            let all: BTreeSet<EntityId> = each.iter().flatten().copied().collect();
-            let one = shapes.are_one(&all);
-            if one {
-                *each = vec![all];
-            }
-            one || *way
-        });
         // The parts that can't turn: with something level in them, or two points that stay.
         // (About a single one, they can; and so can what hangs from them by one point.)
         if held.len() > 1 {
             level.push(held.clone());
         }
-        let tied = ties.iter().flat_map(|(each, _)| each);
+        let all = |each: &[BTreeSet<EntityId>]| -> BTreeSet<EntityId> {
+            each.iter().flatten().copied().collect()
+        };
+        // Lines as long as each other are one part only where something else makes them so: a
+        // line hanging from a side it is as long as can still turn on its own.
+        let mut bound: BTreeSet<BTreeSet<EntityId>> = BTreeSet::new();
+        if ties.iter().any(|(.., long)| *long) {
+            bound.extend(scope.iter().map(|id| self.doc.defining_points([*id])));
+            bound.extend(level.iter().cloned());
+            for (each, _, long) in &ties {
+                if *long {
+                    bound.extend(each.iter().cloned());
+                } else {
+                    bound.extend(Some(all(each)).filter(|all| shapes.are_one(all)));
+                }
+            }
+        }
+        let bound = Parts::of(&bound.iter().collect::<Vec<_>>());
+        ties.retain_mut(|(each, way, long)| {
+            let all = all(each);
+            let one = shapes.are_one(&all);
+            let apart = *long && bound.part(&each[0]) != bound.part(&each[1]);
+            if one && !apart {
+                *each = vec![all];
+            }
+            one || *way
+        });
+        let tied = ties.iter().flat_map(|(each, ..)| each);
         let parts = Parts::of(&tied.chain(&level).collect::<Vec<_>>());
         let still: HashSet<Option<EntityId>> = level.iter().map(|l| parts.part(l)).collect();
         let goes = |points: &BTreeSet<EntityId>| {
             points.is_subset(&moved) || !still.contains(&parts.part(points))
         };
-        ties.retain(|(each, _)| each.iter().all(goes));
+        ties.retain(|(each, ..)| each.iter().all(goes));
         let mut on: HashMap<EntityId, Vec<&Vec<BTreeSet<EntityId>>>> = HashMap::new();
-        for (each, _) in &ties {
+        for (each, ..) in &ties {
             for p in each.iter().flatten() {
                 on.entry(*p).or_default().push(each);
             }
@@ -2098,7 +2119,7 @@ impl Editor {
         let Constraint::Distance { a, b, value } = *c else {
             return None;
         };
-        let is_line = |id: EntityId| self.kind_of(id) == Kind::Line;
+        let is_line = |id: EntityId| self.pick_kind(id) == Kind::Line;
         if !self.index.users_of(b).all(|id| id == line || is_line(id)) {
             return None;
         }
@@ -2263,7 +2284,7 @@ impl Editor {
             Constraint::VerticalPoints { a, b } => within(between(a, b).map(|d| d.x)),
             Constraint::Horizontal { line } => within(along(line).map(|d| d.y)),
             Constraint::Vertical { line } => within(along(line).map(|d| d.x)),
-            Constraint::Equal { a, b } if self.kind_of(a) == Kind::Round => within(sizes(a, b)),
+            Constraint::Equal { a, b } if self.pick_kind(a) == Kind::Round => within(sizes(a, b)),
             Constraint::Coradial { a, b } => {
                 within(between(a, b).map(DVec2::length)) && within(sizes(a, b))
             }
@@ -2314,7 +2335,7 @@ impl Editor {
     fn once_bar(&self, ids: &[EntityId]) -> f64 {
         let mut all: BTreeSet<EntityId> = ids.iter().copied().collect();
         for id in ids {
-            if self.kind_of(*id) == Kind::Point {
+            if self.pick_kind(*id) == Kind::Point {
                 all.extend(self.index.users_of(*id));
             }
         }
@@ -2514,7 +2535,7 @@ impl Editor {
     /// How far and which way from `p` to the nearest place on a line or a round, extended, as
     /// On curve reads them.
     fn to_curve(&self, p: DVec2, curve: EntityId) -> Result<DVec2, Refusal> {
-        if self.kind_of(curve) == Kind::Line {
+        if self.pick_kind(curve) == Kind::Line {
             let (a, u) = self.along(curve)?;
             return Ok(u.perp() * -u.perp_dot(p - a));
         }
@@ -2545,6 +2566,8 @@ impl Parts {
             }
         }
         let mut up: HashMap<EntityId, (EntityId, usize)> = HashMap::new();
+        // (Each tie is walked once: the first of its points reaches all the others.)
+        let mut walked: HashSet<*const BTreeSet<EntityId>> = HashSet::new();
         for first in ties.iter().copied().flatten() {
             if up.contains_key(first) {
                 continue;
@@ -2553,7 +2576,9 @@ impl Parts {
             let mut left = VecDeque::from([*first]);
             while let Some(p) = left.pop_front() {
                 let steps = up[&p].1 + 1;
-                for q in on.remove(&p).into_iter().flatten().flatten() {
+                let mut its = on.remove(&p).unwrap_or_default();
+                its.retain(|tie| walked.insert(std::ptr::from_ref(*tie)));
+                for q in its.into_iter().flatten() {
                     up.entry(*q).or_insert_with(|| {
                         left.push_back(*q);
                         (p, steps)

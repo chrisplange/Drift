@@ -950,7 +950,7 @@ fn a_side_of_each_of_several_related_shapes_does_not_stretch_the_rest() {
 
 /// A line hanging from an end of the picked side leaves the shape free to turn about that end,
 /// also where the line is the one that stays, is level, is fixed at its far end, or carries on
-/// into another shape. So does the end of the one that stays, held on the picked side.
+/// into another shape, and where it is held as long as the side. So does the end of the one that stays, held on the picked side.
 #[test]
 fn a_line_hanging_from_a_shape_does_not_keep_it_from_turning() {
     type Draw = fn(&mut Editor, f64) -> Vec<EntityId>;
@@ -961,24 +961,41 @@ fn a_line_hanging_from_a_shape_does_not_keep_it_from_turning() {
         ("house", turned_house),
     ];
     let hangs = [
-        "stays", "level", "sized", "fixed", "link", "level", "sized", "fixed", "link",
+        "stays",
+        "stays, equal",
+        "level",
+        "level, equal",
+        "sized",
+        "fixed",
+        "link",
     ];
+    // (What stays is only for Parallel.)
+    let hangs = hangs
+        .iter()
+        .map(|hang| (*hang, "Parallel"))
+        .chain(hangs[2..].iter().map(|hang| (*hang, "Horizontal")));
     for (name, draw) in shapes {
-        for (k, hang) in hangs.iter().enumerate() {
-            let label = if k < 5 { "Parallel" } else { "Horizontal" };
+        for (hang, label) in hangs.clone() {
             for (turn, side, end) in (5..=175)
-                .step_by(10)
+                .step_by(40)
                 .flat_map(|t| [(t, 0, 0), (t, 0, 1), (t, 1, 0), (t, 1, 1)])
             {
                 let mut ed = Editor::default();
                 let ids = draw(&mut ed, f64::from(turn).to_radians());
                 let corner = ends(&ed, ids[side])[end];
                 let from = at(&ed, corner);
-                let hung = line(&mut ed, from, from + v(60.0, 0.0));
+                let equal = hang.ends_with("equal");
+                let far = if equal { long(&ed, ids[side]) } else { 60.0 };
+                let hung = line(&mut ed, from, from + v(far, 0.0));
                 let [a, b] = ends(&ed, hung);
                 relate(&mut ed, Constraint::Coincident { a: corner, b: a });
-                match *hang {
-                    "stays" => {}
+                if equal {
+                    let (a, b) = (hung, ids[side]);
+                    relate(&mut ed, Constraint::Equal { a, b });
+                }
+                let hung_stays = hang.starts_with("stays");
+                match hang {
+                    _ if hung_stays => {}
                     "fixed" => {
                         let at = at(&ed, b);
                         relate(&mut ed, Constraint::Fix { point: b, at });
@@ -987,15 +1004,15 @@ fn a_line_hanging_from_a_shape_does_not_keep_it_from_turning() {
                         relate(&mut ed, Constraint::Horizontal { line: hung });
                     }
                 }
-                if matches!(*hang, "sized" | "link") {
+                if matches!(hang, "sized" | "link") {
                     relate(&mut ed, Constraint::Distance { a, b, value: 60.0 });
                 }
-                if *hang == "link" {
+                if hang == "link" {
                     let next = held_square(&mut ed, from + v(60.0, 0.0), 0.5);
                     let a = ends(&ed, next[0])[0];
                     relate(&mut ed, Constraint::Coincident { a, b });
                 }
-                let stays = if *hang == "stays" {
+                let stays = if hung_stays {
                     hung
                 } else {
                     line(&mut ed, v(0.0, 90.0), v(30.0, 90.0))

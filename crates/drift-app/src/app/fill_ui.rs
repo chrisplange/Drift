@@ -1,5 +1,6 @@
 //! The inspector for fills and hatches, and the Fill tool's settings.
 
+use crate::app::inspector::{Delete, Foot, Skeleton};
 use drift_core::{FillId, FillKind, Hatch};
 use drift_draft::{Pattern, Placement};
 
@@ -438,7 +439,7 @@ impl DriftApp {
         }
     }
 
-    pub(crate) fn fill_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn fill_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let dark = ui.visuals().dark_mode;
         self.hatch_patterns
             .update(self.drawing.editor.doc.custom_patterns());
@@ -484,7 +485,7 @@ impl DriftApp {
                 Some(Err(why)) => format!("Not a shape: {}", why.reason()),
                 _ => String::new(),
             };
-            self.inspector_head(ui, Some(ToolKind::Fill), &title, &why);
+            sk.head(self, ui, Some(ToolKind::Fill), &title, &why);
             if let Some(Err(drift_edit::fills::NotAShape::Corners(_))) = kind
                 && ui
                     .button("Join corners")
@@ -529,7 +530,6 @@ impl DriftApp {
                 }
             }
             self.shown_when_section(ui);
-            self.inspector_arrange(ui);
             if let Some(shape) = shape
                 && theme::fold_header(ui, "inspector_area", "Area", true)
             {
@@ -549,9 +549,11 @@ impl DriftApp {
                     ));
                 });
             }
-            if app::inspector::delete(ui) {
-                self.drawing.editor.delete_selection();
-            }
+            sk.foot(Foot {
+                arrange: true,
+                delete: Some(Delete::Selection),
+                ..Foot::default()
+            });
             return true;
         }
         false
@@ -559,14 +561,14 @@ impl DriftApp {
 
     /// The Fill tool's inspector: the style the next fill gets, whatever is selected (a
     /// fill just made is selected; clicking it again gives it this style).
-    pub(crate) fn fill_tool_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn fill_tool_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         if self.tool.kind() != ToolKind::Fill {
             return false;
         }
         let dark = ui.visuals().dark_mode;
         self.hatch_patterns
             .update(self.drawing.editor.doc.custom_patterns());
-        app::panels::title(ui, Some(ToolKind::Fill), "Fill / hatch", "New fills");
+        sk.title(ui, Some(ToolKind::Fill), "Fill / hatch", "New fills");
         theme::hint(
             ui,
             if self.drawing.editor.repick_fill.is_some() {

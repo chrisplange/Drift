@@ -566,6 +566,14 @@ impl DriftApp {
         let first = fields.size_by != was.size_by;
         let second = fields.grid && was.grid && fields.across.size_by != was.across.size_by;
         let along = fields.mode == ArrayMode::Path;
+        if along && was.mode == ArrayMode::Path && first {
+            // (What was typed just before, then the same places sized the other way.)
+            let mut typed = fields.clone();
+            typed.size_by = was.size_by;
+            let mut a = a.clone();
+            a.layout = self.array_layout(&typed, Some(shown), a.layout.path())?;
+            return self.path_sized_by(&a, fields.size_by);
+        }
         if fields.mode != was.mode || along || !(first || second) {
             return self.array_layout(fields, Some(shown), a.layout.path());
         }
@@ -584,6 +592,37 @@ impl DriftApp {
             a.layout = ed.array_sized_by(&a, true, row_by(fields.across.size_by))?;
         }
         Ok(a.layout)
+    }
+
+    /// The layout of array `a`, along a path, sized `by` something else: the same places. What
+    /// means the same either way keeps its expression.
+    fn path_sized_by(&self, a: &Array, by: SizeBy) -> Result<ArrayLayout, String> {
+        let ed = &self.drawing.editor;
+        let mut layout = a.layout.clone();
+        let places = f64::from(ed.array_steps(a)?.count);
+        let step = drift_geom::arrays::path_step(&ed.doc, a).unwrap_or(0.0);
+        let step = (step * 1e9).round() / 1e9;
+        if let ArrayLayout::Path { sizing, .. } = &mut layout {
+            // (A count that all fit, by its floor, is the count.)
+            let count = match &*sizing {
+                PathSizing::Spacing { count, .. } | PathSizing::Even { count }
+                    if (count.value + 1e-6).floor() == places =>
+                {
+                    count.clone()
+                }
+                _ => places.into(),
+            };
+            let spacing = match &*sizing {
+                PathSizing::Spacing { spacing, .. } => spacing.clone(),
+                _ => step.into(),
+            };
+            *sizing = match by {
+                SizeBy::Spacing => PathSizing::Spacing { count, spacing },
+                SizeBy::Length => PathSizing::Even { count },
+                SizeBy::Fill => PathSizing::Fill { most: spacing },
+            };
+        }
+        Ok(layout)
     }
 
     /// The fields that say array `a`'s layout, and the values they show. What the layout
@@ -715,6 +754,12 @@ impl DriftApp {
     /// Make the array, as one undo step, and end the preview. What can't be an array that
     /// follows its source (walls, texts) is copied, and says so.
     pub(crate) fn apply_array(&mut self, now: f64) {
+        // (A path is only said by a click on it.)
+        let on = self.drawing.editor.array_on_canvas.as_ref();
+        if self.tool.kind() == ToolKind::Array && on.is_some_and(|on| on.set == CanvasSet::Path) {
+            self.set_status("Click a line or a curve to array along".into(), false, now);
+            return;
+        }
         // (Being set on the canvas: this is instead of the click there.)
         if self.tool.kind() == ToolKind::Array {
             self.set_tool(ToolKind::Select);
@@ -1072,6 +1117,8 @@ impl DriftApp {
     pub(crate) fn start_path_array(&mut self, now: f64) {
         self.arrays.fields.mode = ArrayMode::Path;
         self.arrays.last_good = None;
+        self.arrays.fields.reverse = false;
+        self.arrays.reveal = true;
         let picks = self.array_picks();
         self.new_array_on_canvas(picks, now);
     }
@@ -1264,6 +1311,7 @@ impl DriftApp {
         }
         if changed {
             self.arrays.active = true;
+            self.fields_to_canvas();
         }
         if cancel {
             self.arrays.cancel();
@@ -1325,6 +1373,35 @@ impl DriftApp {
         }
     }
 
+    /// What is typed or chosen while a new array is set out on the canvas goes into it: the
+    /// pointer sets the rest.
+    fn fields_to_canvas(&mut self) {
+        let on = self.drawing.editor.array_on_canvas.as_ref();
+        let Some(on) = on.filter(|on| on.id.is_none() && !on.done) else {
+            return;
+        };
+        let path = on.array.layout.path().to_vec();
+        let Ok(mut layout) = self.array_layout(&self.arrays.fields, None, &path) else {
+            return;
+        };
+        let along = |l: &ArrayLayout| matches!(l, ArrayLayout::Path { .. });
+        if let (ArrayLayout::Path { reverse, .. }, ArrayLayout::Path { reverse: is, .. }) =
+            (&mut layout, &on.array.layout)
+        {
+            *reverse = *is;
+        }
+        let set = match &layout {
+            _ if along(&layout) => CanvasSet::Path,
+            ArrayLayout::Circular { .. } => CanvasSet::Center,
+            _ if matches!(on.set, CanvasSet::Path | CanvasSet::Center) => CanvasSet::Spacing,
+            _ => on.set,
+        };
+        let other_way = self.arrays.fields.reverse;
+        if let Some(on) = &mut self.drawing.editor.array_on_canvas {
+            (on.array.layout, on.set, on.other_way) = (layout, set, other_way);
+        }
+    }
+
     /// Set out a new array of the picks on the canvas, from the fields as they are.
     fn new_array_on_canvas(&mut self, (ids, instances, riders): Picks, now: f64) {
         let layout = match self.array_layout(&self.arrays.fields, None, &[]) {
@@ -1353,6 +1430,7 @@ impl DriftApp {
             id: None,
             riders,
             set,
+            other_way: self.arrays.fields.reverse,
             dragged: false,
             done: false,
         });

@@ -1331,3 +1331,127 @@ fn smoke_an_array_goes_along_a_path() {
     h.run();
     assert_eq!(steps(&h).placement(6).angle, 0.0, "{}", status(&h));
 }
+
+/// What is set in the panel while a path, or a row's spacing, is being picked goes into what is
+/// made; Apply there says what is still to be done. (The review of #954.)
+#[test]
+fn smoke_a_path_array_takes_what_the_panel_says() {
+    use drift_core::{ArrayLayout, PathSizing, Sizing};
+    for what in [
+        "Count",
+        "Evenly",
+        "Turn with the path",
+        "Other way",
+        "Apply",
+        "row",
+    ] {
+        let Some(mut h) = harness() else { return };
+        h.state_mut().grid_snap = false;
+        view(&mut h, DVec2::new(-30.0, -50.0), DVec2::new(170.0, 90.0));
+        let (from, to) = (DVec2::new(26.0, 4.0), DVec2::new(34.0, 10.0));
+        let (sides, _) = rectangle(&mut h, from, to, Fill::No);
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.doc.begin();
+        let p = [0.0, 120.0].map(|x| ed.doc.add_point(DVec2::new(x, 0.0)));
+        ed.doc.add_line(p[0], p[1]).unwrap();
+        ed.commit("Path");
+        ed.selection = sides.iter().copied().collect();
+        h.run();
+        let ctx = h.ctx.clone();
+        let command = if what == "row" {
+            crate::commands::Command::Array(false)
+        } else {
+            crate::commands::Command::PathArray
+        };
+        h.state_mut().run_command(&ctx, command);
+        h.run();
+        h.run();
+        if what == "row" {
+            h.get_by_label("Set on canvas").click();
+            h.run();
+        } else {
+            // (Over the path, then off to the panel.)
+            h.hover_at(screen(&h, DVec2::new(100.0, 0.0)));
+            h.run();
+        }
+        match what {
+            "Count" | "row" => {
+                h.get_by_label("Count").click();
+                h.run();
+                h.key_press_modifiers(EguiModifiers::COMMAND, Key::A);
+                type_text(&mut h, "4");
+            }
+            "Turn with the path" | "Other way" => {
+                h.get_by_role_and_label(egui::accesskit::Role::CheckBox, what)
+                    .click();
+            }
+            _ => h.get_by_label(what).click(),
+        }
+        h.run();
+        h.run();
+        assert_eq!(h.state().tool.kind(), ToolKind::Array, "{what}");
+        if what == "Apply" {
+            assert!(status(&h).contains("Click a line"), "{}", status(&h));
+        }
+        click_world(
+            &mut h,
+            DVec2::new(100.0, if what == "row" { 7.0 } else { 0.0 }),
+        );
+        h.run();
+        h.run();
+        let ed = &h.state().drawing.editor;
+        let (_, a) = ed
+            .doc
+            .arrays()
+            .next()
+            .unwrap_or_else(|| panic!("{what}: none; {}", status(&h)));
+        let (by, other, turned) = match &a.layout {
+            ArrayLayout::Path {
+                sizing,
+                reverse,
+                align,
+                ..
+            } => (sizing.clone(), *reverse, *align),
+            ArrayLayout::Linear {
+                sizing: Sizing::Spacing { count, .. },
+                ..
+            } if what == "row" => {
+                assert_eq!(count.value, 4.0);
+                continue;
+            }
+            l => panic!("{what}: {l:?}"),
+        };
+        let count = match by {
+            PathSizing::Spacing { ref count, .. } | PathSizing::Even { ref count } => count.value,
+            PathSizing::Fill { .. } => panic!("{what}"),
+        };
+        assert_eq!(count, if what == "Count" { 4.0 } else { 3.0 }, "{what}");
+        assert_eq!(matches!(by, PathSizing::Even { .. }), what == "Evenly");
+        assert_eq!(other, what == "Other way");
+        assert_eq!(turned, what != "Turn with the path");
+        // Sized another way, the places stay.
+        let places = |h: &Harness<'_, DriftApp>| {
+            let ed = &h.state().drawing.editor;
+            let a = ed.doc.arrays().next().unwrap().1;
+            let s = ed.array_steps(a).unwrap();
+            (1..s.count)
+                .map(|k| s.point(k, DVec2::ZERO))
+                .collect::<Vec<_>>()
+        };
+        if what == "Evenly" {
+            let was = places(&h);
+            for by in ["Fill", "Spacing", "Evenly"] {
+                // (There is a Fill in the bar above the canvas too.)
+                h.get_all_by_label(by)
+                    .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+                    .unwrap()
+                    .click();
+                h.run();
+                h.run();
+                let now = places(&h);
+                assert_eq!(now.len(), was.len(), "{by}: {}", status(&h));
+                assert!(now.iter().zip(&was).all(|(a, b)| a.distance(*b) < 1e-3));
+            }
+        }
+    }
+}

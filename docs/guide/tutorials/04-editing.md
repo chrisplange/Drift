@@ -541,8 +541,9 @@ does there, so posts drawn beside a road stay beside it.
 - **Other way** goes along the path in the other direction.
 - **Pick path** chooses another path.
 
-The copies follow when you move, reshape, split or round the path. If you delete it, they stay as
-ordinary geometry.
+The copies follow when you move, reshape, split or round the path. Lines you join to it later aren't
+part of it: use **Pick path** to take them in. If you delete part of it, the copies go on along the
+part the original is at; if you delete all of it, they stay as ordinary geometry.
 
 ### Change it afterwards
 

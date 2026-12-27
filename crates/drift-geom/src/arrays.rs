@@ -90,8 +90,8 @@ pub fn steps(doc: &Document, a: &Array) -> Result<Steps, String> {
         align,
     } = &a.layout
     {
-        let on = PathWalk::new(doc, path, *reverse).ok_or("it has no path")?;
         let base = base_point(doc, a).ok_or("it has nothing to copy")?;
+        let on = PathWalk::new(doc, path, *reverse, base).ok_or("it has no path")?;
         return on.steps(base, sizing, *align);
     }
     a.layout
@@ -152,9 +152,13 @@ pub fn tied_layout(doc: &Document, a: &Array) -> ArrayLayout {
 pub struct PathWalk(crate::walk::Walk);
 
 impl PathWalk {
-    /// The walk along the curves `path` as they are now, or None if none is left.
-    pub fn new(doc: &Document, path: &[EntityId], reverse: bool) -> Option<Self> {
-        let (mut chain, closed) = crate::offsets::rechain(doc, path)?;
+    /// The walk along the curves `path` as they are now (see [`path_run`]), or None if none is
+    /// left.
+    pub fn new(doc: &Document, path: &[EntityId], reverse: bool, base: DVec2) -> Option<Self> {
+        let Run {
+            curves: mut chain,
+            closed,
+        } = path_run(doc, path, base)?;
         if reverse {
             chain.reverse();
             for (_, forward) in &mut chain {
@@ -216,26 +220,124 @@ pub fn path_step(doc: &Document, a: &Array) -> Option<f64> {
     else {
         return None;
     };
-    let on = PathWalk::new(doc, path, *reverse)?;
-    let room = on.room(base_point(doc, a)?);
+    let base = base_point(doc, a)?;
+    let on = PathWalk::new(doc, path, *reverse, base)?;
+    let room = on.room(base);
     let (_, step) = sizing.places(room, on.0.is_closed()).ok()?;
     Some(step)
 }
 
-/// The curves of an array's path after an edit that gave it `more` in place of what it cut of
-/// `path`: all of them that join up, in the order they come.
-pub fn path_with(doc: &Document, path: &[EntityId], more: &[EntityId]) -> Vec<EntityId> {
-    let Some((run, _)) = crate::offsets::rechain(doc, path) else {
-        return Vec::new();
-    };
-    let (first, forward) = run[0];
-    let (mut walk, _) = crate::offsets::chain_through(doc, first);
-    if walk.iter().any(|(c, f)| *c == first && *f != forward) {
-        walk.reverse();
+/// Curves joined end to end, each with whether it is walked as stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub curves: Vec<(EntityId, bool)>,
+    pub closed: bool,
+}
+
+/// The runs that the curves of `list` make, joined where they share an end, whatever else in
+/// the drawing is joined to them; `kind` says what each is (none: it is gone). A list in the
+/// order its curves come is one run, walked in that order.
+pub fn runs(list: &[EntityId], kind: impl Fn(EntityId) -> Option<EntityKind>) -> Vec<Run> {
+    let list: Vec<(EntityId, Option<[EntityId; 2]>)> = (list.iter())
+        .filter_map(|c| kind(*c).filter(|k| !k.is_point()).map(|k| (*c, k.ends())))
+        .collect();
+    let mut used = BTreeSet::new();
+    let mut out = Vec::new();
+    for (i, &(seed, ends)) in list.iter().enumerate() {
+        if !used.insert(seed) {
+            continue;
+        }
+        let Some([a, b]) = ends else {
+            out.push(Run {
+                curves: vec![(seed, true)],
+                closed: true,
+            });
+            continue;
+        };
+        // (Towards the next one listed.)
+        let next = list.get(i + 1).and_then(|(_, ends)| *ends);
+        let forward = !next.is_some_and(|n| n.contains(&a) && !n.contains(&b));
+        let (mut front, mut back) = if forward { (a, b) } else { (b, a) };
+        let mut curves = std::collections::VecDeque::from([(seed, forward)]);
+        // The next curve at `at`, whether it starts there, and its other end.
+        let mut on = |at: EntityId| {
+            let (c, [a, b]) = (list.iter())
+                .filter_map(|(c, ends)| Some((*c, (*ends)?)))
+                .find(|(c, ends)| ends.contains(&at) && !used.contains(c))?;
+            used.insert(c);
+            Some((c, a == at, if a == at { b } else { a }))
+        };
+        while front != back
+            && let Some((c, starts, end)) = on(back)
+        {
+            curves.push_back((c, starts));
+            back = end;
+        }
+        while front != back
+            && let Some((c, starts, end)) = on(front)
+        {
+            curves.push_front((c, !starts));
+            front = end;
+        }
+        out.push(Run {
+            closed: front == back,
+            curves: curves.into(),
+        });
     }
-    let of = |c: &EntityId| path.contains(c) || more.contains(c);
-    let on: Vec<EntityId> = walk.into_iter().map(|(c, _)| c).filter(|c| of(c)).collect();
-    on
+    out
+}
+
+/// Of the runs an array's path makes (one, but for a file made by hand or in the middle of an
+/// edit), the one nearest its base point.
+pub fn path_run(doc: &Document, path: &[EntityId], base: DVec2) -> Option<Run> {
+    let off = |r: &Run| {
+        (r.curves.iter())
+            .filter_map(|(c, _)| doc.shape(*c))
+            .map(|s| crate::nearest_point(&s, base).distance(base))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut best: Option<(f64, Run)> = None;
+    for r in runs(path, |c| doc.get(c).map(|e| e.kind)) {
+        let off = off(&r);
+        if best
+            .as_ref()
+            .is_none_or(|(b, _)| off < b - tolerance::same(*b))
+        {
+            best = Some((off, r));
+        }
+    }
+    best.map(|(_, r)| r)
+}
+
+/// The curves joined end to end with `on`, in order, as far as there is one way to go: not to
+/// those `skip` says, which are as if they weren't there.
+pub fn path_through(
+    doc: &Document,
+    on: EntityId,
+    skip: impl Fn(EntityId) -> bool,
+) -> Vec<EntityId> {
+    let mut out = std::collections::VecDeque::from([on]);
+    let Some([first, last]) = doc.get(on).and_then(|e| e.kind.ends()) else {
+        return vec![on];
+    };
+    for (mut at, ahead) in [(last, true), (first, false)] {
+        loop {
+            let mut next = (doc.users_of(at))
+                .filter(|c| !out.contains(c) && !skip(*c))
+                .filter_map(|c| Some((c, doc.get(c)?.kind.ends()?)))
+                .filter(|(_, ends)| ends.contains(&at));
+            let (Some((c, [a, b])), None) = (next.next(), next.next()) else {
+                break;
+            };
+            at = if a == at { b } else { a };
+            if ahead {
+                out.push_back(c);
+            } else {
+                out.push_front(c);
+            }
+        }
+    }
+    out.into()
 }
 
 /// How long the array's source is along the unit direction `along`.
@@ -328,12 +430,6 @@ fn regenerate_one(
     a.blocks.retain(|i| doc.instance(*i).is_some());
     if a.source.is_empty() && a.blocks.is_empty() {
         return;
-    }
-    // (Its path as it is now: with what an edit put between its curves.)
-    if let ArrayLayout::Path { path, .. } = &mut a.layout
-        && let Some((chain, _)) = crate::offsets::rechain(doc, path)
-    {
-        *path = chain.into_iter().map(|(c, _)| c).collect();
     }
     // (Where its ties are now. One whose point is gone lets go, the array as it was.)
     a.ties = live_ties(doc, &a);

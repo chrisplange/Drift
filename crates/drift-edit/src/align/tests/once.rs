@@ -944,6 +944,118 @@ fn a_side_of_each_of_several_related_shapes_does_not_stretch_the_rest() {
     }
 }
 
+/// A trapezoid on a level base, its legs as long as each other.
+fn level_trapezoid(ed: &mut Editor) -> Vec<EntityId> {
+    let at = [v(0.0, 0.0), v(40.0, 0.0), v(34.0, 20.0), v(6.0, 20.0)];
+    let sides = ring(ed, &at, false);
+    relate(ed, Constraint::Horizontal { line: sides[0] });
+    let (a, b) = (sides[1], sides[3]);
+    relate(ed, Constraint::Equal { a, b });
+    sides
+}
+
+/// Four sides that all keep their lengths, on a base that is fixed or else level.
+fn four_bars(ed: &mut Editor, fixed: bool) -> Vec<EntityId> {
+    let at = [v(0.0, 0.0), v(40.0, 0.0), v(45.0, 17.5), v(5.0, 20.0)];
+    let sides = ring(ed, &at, false);
+    if fixed {
+        for point in ends(ed, sides[0]) {
+            let at = self::at(ed, point);
+            relate(ed, Constraint::Fix { point, at });
+        }
+    } else {
+        relate(ed, Constraint::Horizontal { line: sides[0] });
+    }
+    for id in &sides[usize::from(fixed)..] {
+        let ([a, b], value) = (ends(ed, *id), long(ed, *id));
+        relate(ed, Constraint::Distance { a, b, value });
+    }
+    sides
+}
+
+/// A shape on a base that is level, or fixed at both ends, can't turn with another of its
+/// sides: it bends to that side from where it is. No side ends far from its size, no corner
+/// turns inside out where the turn is a small one, and what is tied to the base stays.
+#[test]
+fn a_side_of_a_shape_that_cannot_turn_bends_it_from_where_it_is() {
+    type Draw = fn(&mut Editor) -> Vec<EntityId>;
+    type Case = (&'static str, Draw, &'static [usize], i32, i32, f64);
+    // Which way each corner turns.
+    let corners = |ed: &Editor, sides: &[EntityId]| -> Vec<bool> {
+        let along = sides.iter().map(|id| line_of(ed, *id));
+        let along: Vec<DVec2> = along.map(|(a, b)| b - a).collect();
+        let next = along.iter().cycle().skip(1);
+        let turns = along.iter().zip(next);
+        turns.map(|(a, b)| a.perp_dot(*b) > 0.0).collect()
+    };
+    // The sides that are picked, the most they turn, the most that keeps the corners, and how
+    // much a side may grow or shrink.
+    let cases: [Case; 3] = [
+        ("trapezoid", level_trapezoid, &[1, 2, 3], 85, 25, 0.6),
+        (
+            "level bars",
+            |ed| four_bars(ed, false),
+            &[1, 3],
+            50,
+            50,
+            1e-6,
+        ),
+        (
+            "fixed bars",
+            |ed| four_bars(ed, true),
+            &[1, 3],
+            50,
+            50,
+            1e-6,
+        ),
+    ];
+    for (name, draw, picks, most, keeps, slack) in cases {
+        for (turn, side) in (-most..=most)
+            .step_by(5)
+            .flat_map(|turn| picks.iter().map(move |side| (turn, *side)))
+        {
+            // (A side of the fixed one turns, but can't be slid along as well.)
+            let labels = ["Parallel", "Collinear"];
+            for label in &labels[..if name == "fixed bars" { 1 } else { 2 }] {
+                let mut ed = Editor::default();
+                let sides = draw(&mut ed);
+                let tied = turned_l(&mut ed, v(150.0, 0.0), 0.0);
+                let (a, b) = (sides[0], tied[0]);
+                relate(&mut ed, Constraint::Parallel { a, b });
+                let (a, b) = line_of(&ed, sides[side]);
+                let u = DVec2::from_angle(f64::from(turn).to_radians());
+                let u = u.rotate((b - a).normalize());
+                let from = if *label == "Collinear" {
+                    a.midpoint(b)
+                } else {
+                    v(0.0, 300.0)
+                };
+                let stays = line(&mut ed, from + u * 200.0, from + u * 230.0);
+                let was: Vec<f64> = sides.iter().map(|id| long(&ed, *id)).collect();
+                let turned = corners(&ed, &sides);
+                let of_tied = |ed: &Editor| tied.iter().map(|id| line_of(ed, *id).0).collect();
+                let there: Vec<DVec2> = of_tied(&ed);
+                let picks = [alone(sides[side])];
+                let what = format!("{name}, {label}, {turn}, side {side}");
+                let done = ed.relate_once_with(label, Some(&alone(stays)), &picks);
+                assert!(done.is_ok(), "{what}: {done:?}");
+                for (id, was) in sides.iter().zip(&was) {
+                    let now = long(&ed, *id);
+                    let grown = (now / was).max(was / now);
+                    assert!(grown < 1.0 + slack, "{what}: {was} is now {now}");
+                }
+                assert!(
+                    turn.abs() > keeps || corners(&ed, &sides) == turned,
+                    "{what}"
+                );
+                for (now, was) in of_tied(&ed).iter().zip(&there) {
+                    assert!(now.distance(*was) < 1e-6, "{what}: {was} is now {now}");
+                }
+            }
+        }
+    }
+}
+
 /// A shape picked whole with a line that runs on from it: both turn, the shape keeping its size
 /// and what holds it square, and the line its length, still joined.
 #[test]

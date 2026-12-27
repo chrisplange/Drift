@@ -1528,7 +1528,8 @@ impl Editor {
 
     /// Where the points that relations tie to `runs`, but aren't picked, go with the turns in
     /// their `paths` (not the slides): those of one shape with a pick as it does, others tied
-    /// to its direction about their own middle.
+    /// to its direction about their own middle. Not those of a shape that can't turn whole: a
+    /// side held level, or a point that stays, would have to come all the way back.
     fn carried(
         &self,
         picks: &Picks,
@@ -1541,9 +1542,14 @@ impl Editor {
         if !paths.iter().any(Path::turns) {
             return Places::default();
         }
-        // The points each relation ties (a level or plumb one says nothing of what turns), and
-        // whether by direction alone.
+        // The points each relation ties, and whether by direction alone.
         let mut ties: Vec<(BTreeSet<EntityId>, bool)> = Vec::new();
+        // The points each level or plumb one is about.
+        let mut level: Vec<BTreeSet<EntityId>> = Vec::new();
+        // Those that stay.
+        let mut held = self.doc.held_entities_in(scope);
+        let stays = picks.stays.iter().flat_map(|s| s.ids.iter().copied());
+        held.extend(self.doc.defining_points(stays));
         // One shape: what is joined, and what is held to touch it or to lie along it.
         let mut shapes = joined.clone();
         for id in scope {
@@ -1551,10 +1557,18 @@ impl Editor {
         }
         for (id, c) in self.doc.constraints() {
             let inside = c.entities().all(|e| scope.contains(&e));
-            if self.doc.is_driven(id) || is_level(c) || !inside {
+            if self.doc.is_driven(id) || !inside {
                 continue;
             }
             let points = self.doc.defining_points(c.entities());
+            if is_level(c) {
+                level.push(points);
+                continue;
+            }
+            if c.is_point_fix() {
+                held.extend(points);
+                continue;
+            }
             if matches!(
                 c,
                 C::Tangent { .. }
@@ -1573,24 +1587,28 @@ impl Editor {
             );
             ties.push((points, way));
         }
+        // From the picks on, each with the turn of the one it is reached from.
+        let links: Vec<&Link> = runs.iter().flatten().collect();
+        let picked = |k: usize| &picks.jobs[links[k].job].points;
+        let mut left: VecDeque<(EntityId, usize)> = (0..links.len())
+            .flat_map(|k| picked(k).iter().map(move |p| (*p, k)))
+            .collect();
+        // The shapes that can't turn whole. (About a picked point that is fixed, they can; and
+        // two shapes held level with each other can each turn.)
+        let moved: BTreeSet<EntityId> = left.iter().map(|(p, _)| *p).collect();
+        level.retain(|points| shapes.are_one(points));
+        let still = held.difference(&moved).chain(level.iter().flatten());
+        let still: BTreeSet<EntityId> = still.map(|p| shapes.top(*p)).collect();
+        let goes = |p: &EntityId| moved.contains(p) || !still.contains(&shapes.top(*p));
         // (Between two shapes, only a direction counts.)
-        ties.retain(|(points, way)| *way || shapes.are_one(points));
+        ties.retain(|(points, way)| (*way || shapes.are_one(points)) && points.iter().all(goes));
         let mut on: HashMap<EntityId, Vec<&BTreeSet<EntityId>>> = HashMap::new();
         for (points, _) in &ties {
             for p in points {
                 on.entry(*p).or_default().push(points);
             }
         }
-        // From the picks on, each with the turn of the one it is reached from.
-        let links: Vec<&Link> = runs.iter().flatten().collect();
-        let picked = |k: usize| &picks.jobs[links[k].job].points;
-        let mut held = self.doc.held_entities_in(scope);
-        let stays = picks.stays.iter().flat_map(|s| s.ids.iter().copied());
-        held.extend(self.doc.defining_points(stays));
-        let mut left: VecDeque<(EntityId, usize)> = (0..links.len())
-            .flat_map(|k| picked(k).iter().map(move |p| (*p, k)))
-            .collect();
-        held.extend(left.iter().map(|(p, _)| *p));
+        held.extend(&moved);
         let mut reached: Vec<(EntityId, usize)> = Vec::new();
         while let Some((p, k)) = left.pop_front() {
             for q in on.remove(&p).into_iter().flatten().flatten() {

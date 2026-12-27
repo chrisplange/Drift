@@ -163,6 +163,7 @@ takes the rest back:
   edge you clicked. A closed group or a wall does the same.
 - One curve, or one side of a shape, moves alone, and what it joins stretches. If the side turns and
   relations hold the shape square, or as a slot, the shape turns with it and keeps its size.
+  Where another side is held level or fixed, the shape can't turn: it bends instead.
 - **Horizontal** and **Vertical** turn every line you picked, the last one too. Each keeps its
   length, and joined lines stay joined: a run that carries on becomes one straight run.
 - **Coincident** puts points in the same place, but doesn't join them.

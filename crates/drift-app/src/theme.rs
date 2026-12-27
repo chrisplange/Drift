@@ -620,6 +620,32 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
     );
 }
 
+/// A [`section`] header that says more when pointed at: `tip` is its tooltip, and an info
+/// icon at the header's right says there is one. For what a section is, said once, rather
+/// than a paragraph under every heading.
+pub fn section_tip(ui: &mut egui::Ui, title: &str, tip: &str) {
+    let color = ui.visuals().weak_text_color();
+    let (row, response) = section_row(ui, egui::Sense::hover());
+    let galley = title_galley(ui, title, color);
+    ui.painter().galley(
+        egui::pos2(row.left(), row.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    let mark = if response.hovered() {
+        ui.visuals().text_color()
+    } else {
+        color
+    };
+    // An "i" in a circle, as wide as the title is tall.
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(row.right() - 8.0, row.center().y),
+        Vec2::splat(14.0),
+    );
+    crate::icons::glyph(ui.painter(), icon, crate::icons::Glyph::Inspector, mark);
+    response.on_hover_text(tip);
+}
+
 /// A section that folds away: the section's rule, a chevron and the title. Whether it is
 /// open is remembered (across runs). Returns the body's result when open.
 pub fn fold<R>(
@@ -1943,7 +1969,41 @@ pub fn search_field(
     response
 }
 
-/// The presets of the field above them (an angle's 0 / 90 / 180 / 270), as a row of buttons
+/// An Angle row: its field, drawn by `field` in the width it is given, and at the row's
+/// right two buttons that turn it a quarter turn, counterclockwise and clockwise. Returns
+/// the degrees a clicked button turns by (counterclockwise is positive).
+pub fn angle_row(ui: &mut egui::Ui, field: impl FnOnce(&mut egui::Ui, f32)) -> Option<f64> {
+    let mut turned = None;
+    row(ui, "Angle", |ui| {
+        let size = ui.spacing().interact_size.y;
+        let gap = ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - 2.0 * (size + gap)).max(40.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| field(ui, width),
+        );
+        for (by, tip, glyph) in [
+            (
+                90.0,
+                "Turn 90° counterclockwise",
+                crate::icons::Glyph::TurnCcw,
+            ),
+            (-90.0, "Turn 90° clockwise", crate::icons::Glyph::TurnCw),
+        ] {
+            let draw = |p: &egui::Painter, r, c| crate::icons::glyph(p, r, glyph, c);
+            if crate::icons::button(ui, size, false, tip, draw)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                turned = Some(by);
+            }
+        }
+    });
+    turned
+}
+
+/// The presets of the field above them, as a row of buttons
 /// of one width under it, in the value column. Returns the one clicked.
 pub fn preset_row(ui: &mut egui::Ui, labels: &[&str]) -> Option<usize> {
     let mut clicked = None;

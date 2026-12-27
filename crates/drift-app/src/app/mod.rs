@@ -102,6 +102,7 @@ pub(crate) mod smart_guides;
 pub(crate) mod snap_pie;
 pub(crate) mod spot_ui;
 pub(crate) mod start_ui;
+pub(crate) mod style_presets;
 pub(crate) mod tag_ui;
 pub(crate) mod temp_dims_ui;
 pub(crate) mod text_ui;

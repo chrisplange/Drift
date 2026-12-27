@@ -126,7 +126,7 @@ fn a_template_is_made_changed_and_deleted_in_drawing_settings() {
     let id = ground_plan(&mut h);
     h.state_mut().follow_view_template(&[p.view], Some(id));
     h.state_mut().drawing.open_template = Some(id);
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Styles);
     h.run();
     h.run();
     let scroll = |h: &mut Harness<'_, DriftApp>, label: &str| {

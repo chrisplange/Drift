@@ -1,5 +1,8 @@
 //! `DriftApp` behaviour, split by area.
 
+/// The least and most of the combs' scale factor (Pen tool bar, and what is read back).
+pub(crate) const COMB_GAIN: (f32, f32) = (0.05, 50.0);
+
 mod align_ui;
 mod arrange_ui;
 pub(crate) mod arrays;

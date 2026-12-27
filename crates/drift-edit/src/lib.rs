@@ -24,6 +24,8 @@ mod array_dims_tests;
 #[cfg(test)]
 mod array_grid_tests;
 #[cfg(test)]
+mod array_path_tests;
+#[cfg(test)]
 mod array_ties_tests;
 pub mod arrays;
 #[cfg(test)]
@@ -35,6 +37,7 @@ pub mod build;
 pub mod checker;
 pub mod clipboard;
 pub mod combine;
+pub mod combs;
 pub mod curves;
 pub mod dimension_rows;
 pub mod distribute;

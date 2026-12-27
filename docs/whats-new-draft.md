@@ -20,6 +20,8 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Copies follow their source** after Apply: its shape, fillets, look and fills. Change the count,
   spacing, length or angle in the Inspector or by handles on the canvas, with units and expressions.
 - **Grids:** give a row a second direction, with its own count, spacing and angle.
+- **Arrays along a path:** copies follow lines, arcs, ellipses and pen curves, turned with them or not.
+  Reshape the path and the copies move with it.
 - **Spacing, length and angle as dimensions** on the drawing. Double-click one to type a value.
 - **Tie** a ring's center or a row's end to a point, and the array follows it.
 - **One copy by itself:** double-click to open an array, then leave a copy out, put it back, or
@@ -54,6 +56,8 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Click picks: Whole chain** (Preferences › Editing) lights and picks all the curves joined end to end
   at once; Tab takes the one curve. Single curve stays the default.
 - **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
+- **Curvature combs** are smooth, zoom with their curves, and work on arcs, circles and ellipses. The Pen
+  tool's bar sets their scale.
 
 ## Sheets
 
@@ -80,12 +84,17 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
   underline on part of the text.
 - **Dimensions** can have their own line weight, extension lines and text placement, and text over the
   line as well as under it.
+- **Architectural drafting preset:** ticks, with text over the line. New drawings in feet and inches start
+  on it.
+- **Preset styles** for dimensions, notes and view templates, to start from.
 
-## The panels
+## Panels and settings
 
 - **The Inspector stays in view** above Layers, Sheets, Blocks and Parameters on a tall window. Drag the
   line between them, or change it with **Keep above the tabs** in a panel's menu.
 - **Inspector sections fold** and stay as you leave them, in the same order for every kind of thing.
+- **Drawing settings** has pages down the side, as Preferences does.
+- **A scale bar** in the status bar takes the place of the zoom percentage on the model.
 
 ## CAD files and pictures
 
@@ -120,7 +129,12 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **PNG export writes notes and dimensions in the drawing's font**, as the PDF does.
 - **A narrow Inspector** keeps its right margin.
 
-<!-- PRs: #880 #890 to #922 #927 to #936 #939 #943 to #949 (#253, #285, #370, #425, #689, #766, #805, #871, #872, #874, #885, #886, #918, #924, #925, #940). Add what merges after #949 before the tag. -->
+## Known issues
+
+- Rotating by 90° or 180° unlinks X and Y dimensions from their variables, and makes reference dimensions
+  drive. Check them after a quarter turn; a fix is on its way.
+
+<!-- PRs: #880 #890 to #922 #927 to #936 #939 #943 to #949 #953 #954 #956 to #958 (#253, #285, #370, #425, #689, #758, #766, #805, #871, #872, #874, #885, #886, #918, #924, #925, #940) -->
 
 # What's new in Beta 2.0.7
 

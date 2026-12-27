@@ -245,7 +245,7 @@ fn moved_whole_it_takes_its_center_along_and_alone_the_source_doesnt() {
     let id = array(&mut ed, &ids, ring(4.0, 50.0, 0.0));
     let center = |ed: &Editor| match &ed.doc.array(id).unwrap().layout {
         ArrayLayout::Circular { center, .. } => v(center[0].value, center[1].value),
-        ArrayLayout::Linear { .. } => panic!(),
+        _ => panic!(),
     };
     // Only the source.
     ed.selection = ids.iter().copied().collect();
@@ -517,7 +517,7 @@ pub(crate) fn hole(ed: &mut Editor, at: DVec2) -> (EntityId, EntityId) {
 pub(crate) fn ring_center(ed: &Editor, id: ArrayId) -> DVec2 {
     match &ed.doc.array(id).unwrap().layout {
         ArrayLayout::Circular { center, .. } => v(center[0].value, center[1].value),
-        ArrayLayout::Linear { .. } => panic!("a row"),
+        _ => panic!("no ring"),
     }
 }
 

@@ -263,7 +263,8 @@ fn guides_typed_in_a_list_are_one_undo_step() {
     let id = master(&mut h, TitleBlock::Iso, &[30.0], &ids[..1]);
     h.state_mut().drawing.open_master = Some(id);
     let ctx = h.ctx.clone();
-    h.state_mut().open_drawing_settings(&ctx);
+    h.state_mut()
+        .open_drawing_settings_at(&ctx, crate::app::start_ui::DrawingPage::Sheets);
     h.run();
     h.run();
     let steps = depth(&h);

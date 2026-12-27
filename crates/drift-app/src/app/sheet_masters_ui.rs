@@ -216,7 +216,7 @@ impl DriftApp {
             MasterChoice::Edit => {
                 let first = sheets.first().and_then(|s| doc.sheet(*s));
                 self.drawing.open_master = first.and_then(|s| s.master);
-                self.open_drawing_settings(ctx);
+                self.open_drawing_settings_at(ctx, crate::app::start_ui::DrawingPage::Sheets);
                 return;
             }
             MasterChoice::Follow(id) => {
@@ -253,9 +253,9 @@ impl DriftApp {
 
     /// Drawing settings' list of title block masters.
     pub(crate) fn sheet_masters_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Title block masters");
-        theme::hint(
+        theme::section_tip(
             ui,
+            "Title block masters",
             "A title block and guide lines that sheets share. Choose one for a sheet in Sheet \
              setup.",
         );

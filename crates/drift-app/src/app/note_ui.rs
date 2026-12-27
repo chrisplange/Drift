@@ -1540,8 +1540,7 @@ impl DriftApp {
                             );
                         }
                     });
-                    theme::row(ui, "Angle", |ui| {
-                        let w = ui.available_width();
+                    let turned = theme::angle_row(ui, |ui, w| {
                         if let Some(edit) = angle_field(ui, w, &all) {
                             set = Some(edit);
                         }
@@ -1549,8 +1548,8 @@ impl DriftApp {
                     if let Some(edit) = set {
                         (edit.set)(style);
                     }
-                    if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-                        style.angle = 90.0 * k as f64;
+                    if let Some(by) = turned {
+                        style.angle = (style.angle + by).rem_euclid(360.0);
                     }
                     theme::row(ui, "Frame", |ui| {
                         egui::ComboBox::from_id_salt("note-frame")
@@ -1676,8 +1675,9 @@ impl DriftApp {
                     if ui
                         .button("Add leader")
                         .on_hover_text(
-                            "Then click what it points to. Or drag from a + beside the picked \
-                         note's text",
+                            "Then click what it points to, or drag from a + beside the text.\n\
+                             On the canvas: drag a leader's end to re-attach it, its circle to \
+                             bend it; click it and press Delete to remove it.",
                         )
                         .clicked()
                     {
@@ -1689,16 +1689,6 @@ impl DriftApp {
                             now,
                         );
                     }
-                    ui.label(
-                        egui::RichText::new(
-                            "On the canvas: drag a + beside the text to add one, a leader's square \
-                         end to re-attach it, a bend's or a curve's circle to shape it, the \
-                         diamond to lengthen its shoulder; click a leader and press Delete to \
-                         remove it.",
-                        )
-                        .small()
-                        .weak(),
-                    );
                 }
             }
             Annotation::HoleCallout { curve, suffix, .. } => {

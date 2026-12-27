@@ -508,6 +508,53 @@ pub fn selection_lasso(
     }
 }
 
+/// A curvature comb ([`drift_edit::combs`]): a soft band between the curve and the line
+/// through the quills' tips, hairline quills, and that line itself, crisp on top.
+pub fn curvature_comb(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    comb: &drift_edit::combs::Comb,
+    dark: bool,
+) {
+    let ink = if dark {
+        Color32::from_rgb(0xd9, 0x8c, 0xff)
+    } else {
+        Color32::from_rgb(0x9b, 0x3c, 0xc8)
+    };
+    let clip = painter.clip_rect().expand(2.0);
+    // The band: faint at the curve, fuller at the tips, so depth reads at a glance.
+    let (low, high) = (ink.gamma_multiply(0.03), ink.gamma_multiply(0.20));
+    for strip in &comb.strips {
+        // (in pieces that share an end, to keep each mesh small)
+        const PIECE: usize = 2048;
+        for start in (0..strip.len().saturating_sub(1)).step_by(PIECE - 1) {
+            let part = &strip[start..(start + PIECE).min(strip.len())];
+            let mut mesh = egui::Mesh::default();
+            for [base, tip] in part {
+                mesh.colored_vertex(map.to_screen(*base), low);
+                mesh.colored_vertex(map.to_screen(*tip), high);
+            }
+            for k in 0..part.len().saturating_sub(1) as u32 {
+                let i = 2 * k;
+                mesh.add_triangle(i, i + 1, i + 2);
+                mesh.add_triangle(i + 1, i + 3, i + 2);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+        }
+    }
+    let quill = Stroke::new(1.0, ink.gamma_multiply(0.42));
+    painter.extend(comb.quills.iter().filter_map(|[base, tip]| {
+        let (a, b) = (map.to_screen(*base), map.to_screen(*tip));
+        clip.intersects(Rect::from_two_pos(a, b))
+            .then(|| egui::Shape::line_segment([a, b], quill))
+    }));
+    let line = Stroke::new(1.5, ink);
+    for strip in &comb.strips {
+        let tips: Vec<Pos2> = strip.iter().map(|[_, tip]| map.to_screen(*tip)).collect();
+        painter.add(egui::Shape::line(tips, line));
+    }
+}
+
 /// The most corners a lasso's fill is cut into triangles for (past that, its outline alone).
 const LASSO_FILL_MOST: usize = 600;
 

@@ -486,7 +486,7 @@ fn smoke_annotation_scale_custom_scale_field_keeps_the_menu_open_to_type() {
             ..style
         });
     }
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Drafting);
     h.run();
     h.run();
     // The drawing scale menu, scrolled into view.
@@ -591,7 +591,10 @@ fn smoke_annotation_scale_custom_field_is_empty_after_esc_or_click_outside() {
                 ..style
             });
         }
-        h.state_mut().show_drawing_settings = true;
+        crate::ui_tests::open_drawing_settings_on(
+            &mut h,
+            crate::app::start_ui::DrawingPage::Drafting,
+        );
         h.run();
         h.run();
         // A bad scale typed and entered: the field keeps it and shows an error.
@@ -615,7 +618,10 @@ fn smoke_annotation_scale_custom_field_is_empty_after_esc_or_click_outside() {
         assert!(custom_field_state(&h).is_none(), "the menu closed");
         assert_eq!(h.state().drawing.editor.doc.draft_style().scale, 25.0);
         // Reopened (Esc may have closed the settings window too): empty field, no error.
-        h.state_mut().show_drawing_settings = true;
+        crate::ui_tests::open_drawing_settings_on(
+            &mut h,
+            crate::app::start_ui::DrawingPage::Drafting,
+        );
         h.run();
         h.run();
         h.get_by_value("1:25").scroll_to_me();

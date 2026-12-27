@@ -56,6 +56,7 @@ mod perf_big;
 #[cfg(test)]
 mod perf_tests;
 mod picks;
+mod scale_bar;
 mod sheet_clouds;
 mod sheet_lines;
 mod sheet_notes;
@@ -339,10 +340,10 @@ struct Status {
 /// What the last Simplify changed, as it was (#918): drawn over the drawing, so whatever
 /// differs can be seen, until the drawing changes again.
 struct SimplifiedFrom {
-    /// How many steps there were to undo once it was simplified: the Simplify is the last
-    /// of them for as long as the drawing is as it left it. (Not the drawing's revision:
-    /// fills that follow an edit a frame later move that, within the same step.)
-    depth: usize,
+    /// The undo history as the Simplify left it: the drawing is as it left it for as long
+    /// as the history reads the same. (Fills that follow an edit a frame later are part of
+    /// the same step, and don't change it.)
+    mark: app::simplify_ui::Mark,
     before: Vec<drift_core::Shape>,
     /// Put out of sight (Show original geometry).
     hidden: bool,
@@ -1068,6 +1069,10 @@ pub struct DriftApp {
     library_category: Option<library::Category>,
     /// Curvature combs on picked curves.
     show_combs: bool,
+    /// The user's factor on the combs' automatic length (Pen tool bar; 1 at the start).
+    comb_gain: f32,
+    /// Whether the combs' tallest quill is held to a share of the curves' length.
+    comb_normalize: bool,
     /// Every wall's centreline is shown (View → Wall centrelines).
     show_wall_centrelines: bool,
     /// The drawing crosshair's size and weight.
@@ -1337,6 +1342,8 @@ impl DriftApp {
             block_search: String::new(),
             library_category: Some(library::Category::Doors),
             show_combs: true,
+            comb_gain: 1.0,
+            comb_normalize: true,
             show_wall_centrelines: false,
             crosshair: Default::default(),
             round_scale: true,

@@ -24,7 +24,7 @@ pub mod test_models;
 mod tests;
 mod turn;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{
     Bounds, DVec2, DVec3, Document, FillId, FillKind, Hatch, LineType, LineWeight, Shape, View,
@@ -161,8 +161,9 @@ pub struct Options {
     /// Draw what is behind the model as hidden lines (never in sections or the isometric view,
     /// as is usual).
     pub hidden: bool,
-    /// Where sections cut: 0 to 1 through the model, away from the looker.
-    pub cut: f64,
+    /// Where each section cuts: 0 to 1 through the model, away from the looker. One that isn't
+    /// here cuts through the middle.
+    pub cuts: BTreeMap<Side, f64>,
 }
 
 impl Options {
@@ -173,8 +174,15 @@ impl Options {
             angle: Angle::default(),
             sides: BTreeSet::from([Side::Front, Side::Top, Side::Right, Side::Isometric]),
             hidden: true,
-            cut: 0.5,
+            cuts: BTreeMap::new(),
         }
+    }
+
+    /// Where the section `side` cuts: 0 to 1 through the model, away from the looker.
+    pub fn cut(&self, side: Side) -> f64 {
+        self.cuts
+            .get(&side)
+            .map_or(0.5, |through| through.clamp(0.0, 1.0))
     }
 }
 
@@ -276,9 +284,7 @@ pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
     for &side in &options.sides {
         let camera = side.camera();
         let depth = size.dot(camera.toward.abs());
-        let cut = side
-            .is_section()
-            .then(|| depth * (0.5 - options.cut.clamp(0.0, 1.0)));
+        let cut = side.is_section().then(|| depth * (0.5 - options.cut(side)));
         let hidden = options.hidden && !side.is_section() && side != Side::Isometric;
         let d = project::draw(&mesh, &camera, cut, hidden);
         if d.open_cut {

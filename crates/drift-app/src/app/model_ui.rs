@@ -552,6 +552,8 @@ impl DriftApp {
                 .collect()
         };
         let animate = self.animates();
+        // (Asked before the dialog is drawn: a number field lets go of the keyboard at Enter.)
+        let keyboard_free = ctx.memory(|m| m.focused().is_none());
         let mut choice = None;
         let frame = theme::dialog_frame(&ctx.style_of(ctx.theme()));
         let window = ctx.content_rect().size();
@@ -585,7 +587,7 @@ impl DriftApp {
                             );
                         }
                         ui.add_space(6.0);
-                        choices(ui, &mut pending);
+                        choices(ui, &mut pending, units);
                     });
                 theme::fade_bottom(ui, &output, frame.fill);
                 theme::dialog_buttons(ui, |ui| {
@@ -594,8 +596,7 @@ impl DriftApp {
                     }
                     let go = theme::primary_button("Draw views", ui.visuals().dark_mode);
                     // (Enter draws them, unless it is for the control with the keyboard.)
-                    let enter = ui.memory(|m| m.focused().is_none())
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = keyboard_free && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.add_enabled(ready, go).clicked() || (ready && enter) {
                         choice = Some(true);
                     }
@@ -758,7 +759,8 @@ fn about(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units
     }
 }
 
-fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
+fn choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Units) {
+    let size = pending.views().as_ref().ok().map(|set| set.size);
     egui::Grid::new("model_options")
         .num_columns(2)
         .spacing([14.0, 8.0])
@@ -788,22 +790,20 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
             });
             ui.end_row();
             ui.label("Sections");
-            ui.horizontal_wrapped(|ui| {
-                side_box(ui, &mut options.sides, Side::SectionFront, "From the front");
-                side_box(ui, &mut options.sides, Side::SectionSide, "From the right");
-                side_box(ui, &mut options.sides, Side::SectionPlan, "From above");
-                if options.sides.iter().any(|s| s.is_section()) {
-                    let mut through = options.cut * 100.0;
-                    ui.label("cut at");
-                    let field = egui::DragValue::new(&mut through)
-                        .range(0.0..=100.0)
-                        .max_decimals(1)
-                        .suffix(" %");
-                    let field = followed(theme::drag_sized(ui, 60.0, field))
-                        .on_hover_text("How far through the model, from the near side");
-                    if field.changed() {
-                        options.cut = through / 100.0;
-                    }
+            ui.vertical(|ui| {
+                for (side, label) in [
+                    (Side::SectionFront, "From the front"),
+                    (Side::SectionSide, "From the right"),
+                    (Side::SectionPlan, "From above"),
+                ] {
+                    ui.horizontal(|ui| {
+                        side_box(ui, &mut options.sides, side, label);
+                        if let Some(size) = size
+                            && options.sides.contains(&side)
+                        {
+                            cut_field(ui, options, side, size, units);
+                        }
+                    });
                 }
             });
             ui.end_row();
@@ -845,6 +845,66 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
             pending.options.angle = other;
         }
     });
+}
+
+/// Where the section `side` cuts, as a length in the drawing's units: a level one by its height,
+/// the others by how far in from the side they are seen from. `size` is the model's.
+fn cut_field(
+    ui: &mut egui::Ui,
+    options: &mut Options,
+    side: Side,
+    size: drift_core::DVec3,
+    units: drift_core::Units,
+) {
+    let depth = size.dot(side.camera().toward.abs());
+    if depth <= 0.0 {
+        return;
+    }
+    let level = side == Side::SectionPlan;
+    let through = options.cut(side);
+    let mut at = depth * if level { 1.0 - through } else { through };
+    let (name, after, hover) = match side {
+        Side::SectionPlan => (
+            "Height of the section from above",
+            "above the bottom",
+            "How high it cuts, from the lowest point of the model",
+        ),
+        Side::SectionSide => (
+            "Depth of the section from the right",
+            "from the right side",
+            "How far in it cuts, from the model's right side",
+        ),
+        _ => (
+            "Depth of the section from the front",
+            "from the front side",
+            "How far in it cuts, from the model's front",
+        ),
+    };
+    let value = egui::DragValue::new(&mut at)
+        .range(0.0..=depth)
+        .speed(depth / 300.0)
+        .custom_formatter(move |mm, _| units.format_length(mm))
+        .custom_parser(move |text| {
+            let none = |_: &str| None;
+            drift_core::expr::evaluate_input(text, drift_core::Kind::Length, units.length, &none)
+                .ok()
+                .map(|r| r.value)
+                .filter(|mm| mm.is_finite())
+        });
+    ui.label("cut at");
+    let field = followed(theme::drag_sized(ui, 80.0, value));
+    // (Its value in millimetres would be read out otherwise, whatever the units.)
+    field.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name);
+        info.current_text_value = Some(units.format_length(at));
+        info
+    });
+    if field.on_hover_text(hover).changed() {
+        let through = at / depth;
+        let through = if level { 1.0 - through } else { through };
+        options.cuts.insert(side, through);
+    }
+    ui.label(egui::RichText::new(after).weak());
 }
 
 /// Scrolled to when the keyboard gets to it.

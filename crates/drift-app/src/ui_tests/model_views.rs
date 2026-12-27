@@ -910,3 +910,43 @@ fn a_house_from_blender_comes_in_in_meters_and_the_unit_is_kept() {
     next.state_mut().apply_view_prefs(&kept);
     assert_eq!(next.state().model_unit, Some(1000.0));
 }
+
+#[test]
+fn each_section_has_its_own_cut_typed_as_a_length() {
+    use drift_io::model::Side;
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    const HEIGHT: &str = "Height of the section from above";
+    const DEPTH: &str = "Depth of the section from the front";
+    assert!(h.query_by_label(HEIGHT).is_none());
+    for label in ["From the front", "From above"] {
+        let tick = h.get_by_label(label);
+        tick.scroll_to_me();
+        h.run();
+        h.get_by_label(label).click();
+        h.run();
+    }
+    assert!(h.query_by_label(DEPTH).is_some());
+    assert!(
+        h.query_by_label("Depth of the section from the right")
+            .is_none()
+    );
+    // The bracket is 103 high. (Typed with a unit, so not taken for the drawing's.)
+    let field = h.get_by_label(HEIGHT).rect().center();
+    super::sheets_panel::click_at(&mut h, field);
+    h.run();
+    h.event(egui::Event::Text("2.5 cm".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    save_png("drift_ui_model_cuts.png", &mut h);
+    let options = &h.state().pending_model.as_ref().unwrap().options;
+    let through = options.cut(Side::SectionPlan);
+    assert!((through - (1.0 - 25.0 / 103.0)).abs() < 1e-3, "{through}");
+    assert_eq!(options.cut(Side::SectionFront), 0.5);
+    // Enter was for the number; the next one draws the views.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().pending_model.is_none());
+    assert_eq!(h.state().drawing.editor.doc.views().count(), 6);
+}

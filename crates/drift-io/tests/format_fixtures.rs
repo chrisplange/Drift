@@ -390,6 +390,20 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.23) The layers a block was made of.
+        let made_of: Vec<_> = doc.blocks().flat_map(|(_, b)| b.layers.clone()).collect();
+        if (version, addition) >= (54, 23) {
+            assert_eq!(made_of, fixture_block_layers(), "{}", at("block layers"));
+            let bench = doc.block_named("Bench").and_then(|id| doc.block(id));
+            let bench = bench.expect("the bench");
+            assert!(
+                bench.has_layers() && !bench.text_shown(0),
+                "{}",
+                at("hidden")
+            );
+        } else {
+            assert_eq!(made_of, [], "{}", at("no block layers"));
+        }
         // (54.20) A block's text.
         let in_blocks: Vec<_> = doc.blocks().flat_map(|(_, b)| b.texts.clone()).collect();
         if (version, addition) >= (54, 20) {
@@ -1383,6 +1397,20 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
+/// The layers the fixture's bench was made of (54.23).
+fn fixture_block_layers() -> Vec<drift_core::BlockLayer> {
+    vec![
+        drift_core::BlockLayer {
+            name: "Furniture".into(),
+            shown: true,
+        },
+        drift_core::BlockLayer {
+            name: "Labels".into(),
+            shown: false,
+        },
+    ]
+}
+
 /// The text of the fixture's bench (54.20).
 fn fixture_block_text() -> drift_core::SketchText {
     drift_core::SketchText {
@@ -2084,6 +2112,10 @@ fn fixture_drawing() -> Document {
         }],
         // (54.20) With text of its own.
         texts: vec![fixture_block_text()],
+        // (54.23) From a drawing of two layers, the text's hidden.
+        layers: fixture_block_layers(),
+        item_layers: vec![0],
+        text_layers: vec![1],
         link: Some(fixture_link()),
         ..Default::default()
     });

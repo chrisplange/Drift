@@ -163,7 +163,9 @@ drawing rather than as a preference:
 - **Units:** **Metric** or **Imperial**, the **Format**, **Decimals** or the fraction to
   **Round to**, and **Angles** decimals. See [Units and length formats](units.md).
 - **Closed areas and fills:** see [below](#closed-areas-and-fills).
-- **Drafting:** **ISO 129** or **ASME Y14.5**, then **Annotation scale** (the scale the
+- **Drafting:** **ISO 129**, **ASME Y14.5** or **Architectural** (ticks and smaller text,
+  2.5 mm or 3/32" by the drawing's units; a new drawing in feet and inches starts on it),
+  then **Annotation scale** (the scale the
   model's dimensions and notes are laid out for, from the shared scale menu or typed), text height, **Arrows**, **Arrow size**, **Marks** (section
   and elevation marks: **Teardrop ring**, **Solid teardrop** or **Ring with caption**),
   **Ext. gap**, **Ext. past**, **Ext. lines**, **Ext. length**, **Dim. lines**, **Value**,

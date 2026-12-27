@@ -1663,6 +1663,12 @@ pub(crate) struct DraftRecord {
     extension_length: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text_mask: Option<bool>,
+    /// What the drawing is drawn by, where that is no standard an older build knows (54.18):
+    /// `architectural`. `standard` is then `iso`, which such a build reads it as; every size
+    /// is written as it is, so the drawing looks the same there. A value this build doesn't
+    /// know is read as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    practice: Option<String>,
 }
 
 pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
@@ -1673,10 +1679,12 @@ pub(crate) fn draft_record(s: &DraftStyle) -> Option<DraftRecord> {
     let text_at = text_at.filter(|_| !plain);
     (*s != DraftStyle::default()).then(|| DraftRecord {
         standard: match s.standard {
-            Standard::Iso => "iso",
+            // (As an older build reads it: see `practice`.)
+            Standard::Iso | Standard::Architectural => "iso",
             Standard::Asme => "asme",
         }
         .into(),
+        practice: (s.standard == Standard::Architectural).then(|| "architectural".into()),
         text_height: s.text_height,
         arrow: s.arrow.key().into(),
         arrow_size: s.arrow_size,
@@ -1722,9 +1730,10 @@ pub(crate) fn parse_draft(r: DraftRecord) -> Result<DraftStyle, LoadError> {
         }
     };
     Ok(DraftStyle {
-        standard: match r.standard.as_str() {
-            "iso" => Standard::Iso,
-            "asme" => Standard::Asme,
+        standard: match (r.standard.as_str(), r.practice.as_deref()) {
+            ("iso" | "asme", Some("architectural")) => Standard::Architectural,
+            ("iso", _) => Standard::Iso,
+            ("asme", _) => Standard::Asme,
             _ => return Err(bad("standard")),
         },
         text_height: positive(r.text_height, "text_height")?,

@@ -49,7 +49,14 @@ pub(crate) fn mm_field_mixed(
 /// `style` under a new dimension `standard`: the standard's preset, keeping what belongs to
 /// the drawing rather than to the standard (its scale, alternate units, colour and mark
 /// style).
+#[cfg(test)]
 fn restandard(style: DraftStyle, standard: Standard) -> DraftStyle {
+    restandard_in(style, standard, false)
+}
+
+/// [`restandard`] for a drawing in millimetres or (`imperial`) in feet and inches: the
+/// architectural preset comes in each.
+fn restandard_in(style: DraftStyle, standard: Standard, imperial: bool) -> DraftStyle {
     DraftStyle {
         scale: style.scale,
         alt_units: style.alt_units,
@@ -60,7 +67,7 @@ fn restandard(style: DraftStyle, standard: Standard) -> DraftStyle {
         extensions: style.extensions,
         extension_length: style.extension_length,
         text_mask: style.text_mask,
-        ..DraftStyle::preset(standard)
+        ..DraftStyle::preset_in(standard, imperial)
     }
 }
 
@@ -70,16 +77,32 @@ impl DriftApp {
         theme::section(ui, "Drafting");
         let mut style = self.drawing.editor.doc.draft_style();
         let before = style;
+        let imperial = self.imperial();
         if let Some(standard) = theme::segmented(
             ui,
             style.standard,
-            &[(Standard::Iso, "ISO 129"), (Standard::Asme, "ASME Y14.5")],
+            &[
+                (Standard::Iso, "ISO 129"),
+                (Standard::Asme, "ASME Y14.5"),
+                (Standard::Architectural, "Architectural"),
+            ],
         ) && standard != style.standard
         {
-            style = restandard(style, standard);
+            style = restandard_in(style, standard, imperial);
         }
+        theme::hint(
+            ui,
+            match style.standard {
+                Standard::Iso | Standard::Asme => {
+                    "A mechanical standard: filled arrowheads. Picking another sets its sizes."
+                }
+                Standard::Architectural => {
+                    "Architectural practice: ticks and smaller text, in the drawing's units. \
+                     Picking another sets its sizes."
+                }
+            },
+        );
         ui.add_space(4.0);
-        let imperial = self.imperial();
         theme::row(ui, "Annotation scale", |ui| {
             crate::app::scale_menu::scale_menu(
                 ui,
@@ -931,10 +954,7 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
         })
         .max()
         .unwrap_or(0);
-    let standard = match drawing.standard {
-        Standard::Iso => "ISO 129",
-        Standard::Asme => "ASME Y14.5",
-    };
+    let standard = drawing.standard.label();
     // (In an Inspector, a section that folds; a named style's own rows have no heading.)
     if !rows.of_style && !theme::fold_header(ui, "inspector_drafting_style", "Drafting style", true)
     {

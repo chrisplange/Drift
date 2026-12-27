@@ -199,18 +199,28 @@ impl Editor {
     }
 
     /// Forget the clicks on what isn't picked any more; one on a shape some of which was let
-    /// go is on that curve alone.
+    /// go is on that curve alone. (Not where some of it is gone from the drawing, two pieces
+    /// made one say: the rest is still a shape picked whole.)
     fn drop_dead_clicks(&mut self) {
         let mut list = std::mem::take(&mut self.clicks.list);
-        list.retain(|c| self.click_holds(c));
-        for c in &mut list {
-            if let On::Part(id) = c.on
-                && c.set.len() > 1
-                && !c.set.is_subset(&self.selection)
-            {
-                c.set = Rc::new([id].into());
+        list.retain_mut(|c| {
+            let whole = c.set.len() > 1 && matches!(c.on, On::Part(_) | On::Inside);
+            if whole && !c.set.is_subset(&self.selection) {
+                let mut left = (*c.set).clone();
+                left.retain(|id| self.doc.get(*id).is_some());
+                match (c.on, left.first()) {
+                    (_, None) => return false,
+                    (_, Some(only)) if left.len() == 1 => c.on = On::Part(*only),
+                    (On::Part(id), _) if !left.contains(&id) => c.on = On::Inside,
+                    _ => {}
+                }
+                c.set = match c.on {
+                    On::Part(id) if !left.is_subset(&self.selection) => Rc::new([id].into()),
+                    _ => Rc::new(left),
+                };
             }
-        }
+            self.click_holds(c)
+        });
         self.clicks.list = list;
     }
 

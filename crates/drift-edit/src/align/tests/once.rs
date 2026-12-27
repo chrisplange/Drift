@@ -1045,6 +1045,54 @@ fn a_line_hanging_from_a_shape_does_not_keep_it_from_turning() {
     }
 }
 
+/// Two squares that share a corner, with something as large as the other's on each (a hole, or
+/// a line hanging from it): a side of one at that corner turns to one of the other, which stays.
+#[test]
+fn a_turn_does_not_go_by_equal_to_the_shape_that_stays() {
+    for hole in [true, false] {
+        for turn in [20, 65, 110, 155] {
+            for (side, other, label) in [
+                (0, 0, "Parallel"),
+                (0, 3, "Perpendicular"),
+                (3, 0, "Perpendicular"),
+                (3, 3, "Parallel"),
+            ] {
+                let mut ed = Editor::default();
+                let mine = held_square(&mut ed, DVec2::ZERO, f64::from(turn).to_radians());
+                let its = held_square(&mut ed, DVec2::ZERO, 3.4);
+                let corner = |ed: &Editor, sides: &[EntityId], k: usize| ends(ed, sides[k])[0];
+                let (a, b) = (corner(&ed, &mine, 0), corner(&ed, &its, 0));
+                relate(&mut ed, Constraint::Coincident { a, b });
+                let mut on = |sides: &[EntityId]| {
+                    let corner = corner(&ed, sides, 2);
+                    let from = at(&ed, corner);
+                    let (id, b) = if hole {
+                        let id = circle(&mut ed, from, 3.0);
+                        let mut points = ed.doc.defining_points([id]).into_iter();
+                        (id, points.next().expect("its centre"))
+                    } else {
+                        let id = line(&mut ed, from, from + v(0.0, 25.0));
+                        (id, ends(&ed, id)[0])
+                    };
+                    relate(&mut ed, Constraint::Coincident { a: corner, b });
+                    id
+                };
+                let (a, b) = (on(&mine), on(&its));
+                relate(&mut ed, Constraint::Equal { a, b });
+                let was: Vec<_> = its.iter().map(|id| line_of(&ed, *id)).collect();
+                made(&mut ed, label, &alone(its[other]), &[alone(mine[side])]);
+                let what = format!("hole {hole}, {turn}, {side}, {other}, {label}");
+                for (id, was) in its.iter().zip(&was) {
+                    assert_eq!(line_of(&ed, *id), *was, "{what}");
+                }
+                for (id, was) in mine.iter().zip([40.0, 20.0, 40.0, 20.0]) {
+                    assert!((long(&ed, *id) - was).abs() < 1e-6, "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// A trapezoid on a level base, its legs as long as each other.
 fn level_trapezoid(ed: &mut Editor) -> Vec<EntityId> {
     let at = [v(0.0, 0.0), v(40.0, 0.0), v(34.0, 20.0), v(6.0, 20.0)];

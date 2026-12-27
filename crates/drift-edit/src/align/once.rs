@@ -1623,24 +1623,27 @@ impl Editor {
             }
         }
         let bound = Parts::of(&bound.iter().collect::<Vec<_>>());
-        ties.retain_mut(|(each, way, long)| {
-            let all = all(each);
-            let one = shapes.are_one(&all);
-            let apart = *long && bound.part(&each[0]) != bound.part(&each[1]);
-            if one && !apart {
-                *each = vec![all];
+        let ties = ties.into_iter().flat_map(|(each, way, long)| {
+            let all = all(&each);
+            if !shapes.are_one(&all) {
+                return if way { vec![each] } else { Vec::new() };
             }
-            one || *way
+            // (Then a turn doesn't go from one to the other by it, either.)
+            if long && bound.part(&each[0]) != bound.part(&each[1]) {
+                return each.into_iter().map(|one| vec![one]).collect();
+            }
+            vec![vec![all]]
         });
-        let tied = ties.iter().flat_map(|(each, ..)| each);
+        let mut ties: Vec<Vec<BTreeSet<EntityId>>> = ties.collect();
+        let tied = ties.iter().flatten();
         let parts = Parts::of(&tied.chain(&level).collect::<Vec<_>>());
         let still: HashSet<Option<EntityId>> = level.iter().map(|l| parts.part(l)).collect();
         let goes = |points: &BTreeSet<EntityId>| {
             points.is_subset(&moved) || !still.contains(&parts.part(points))
         };
-        ties.retain(|(each, ..)| each.iter().all(goes));
+        ties.retain(|each| each.iter().all(goes));
         let mut on: HashMap<EntityId, Vec<&Vec<BTreeSet<EntityId>>>> = HashMap::new();
-        for (each, ..) in &ties {
+        for each in &ties {
             for p in each.iter().flatten() {
                 on.entry(*p).or_default().push(each);
             }
@@ -2587,18 +2590,22 @@ impl Parts {
             }
         }
         // A tie closes a ring with the ways its points are reached by: all of that is one part.
+        // (What was climbed is one part up to where the two ways met: the next climb skips it.)
         let mut joined = Joined::default();
+        let mut skip: HashMap<EntityId, EntityId> = up.iter().map(|(p, (q, _))| (*p, *q)).collect();
+        let mut climbed: Vec<EntityId> = Vec::new();
         for tie in ties {
             for (a, b) in tie.iter().zip(tie.iter().cycle().skip(1)) {
                 let (mut a, mut b) = (*a, *b);
-                let mut below = None;
                 while a != b {
                     if up[&a].1 < up[&b].1 {
                         std::mem::swap(&mut a, &mut b);
                     }
-                    joined.join(a, *below.get_or_insert(a));
-                    a = up[&a].0;
+                    joined.join(a, *climbed.first().unwrap_or(&a));
+                    climbed.push(a);
+                    a = skip[&a];
                 }
+                skip.extend(climbed.drain(..).map(|p| (p, a)));
             }
         }
         Self { up, joined }

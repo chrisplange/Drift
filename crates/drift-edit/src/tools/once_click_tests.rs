@@ -421,6 +421,41 @@ fn an_l_is_one_shape_or_two_lines_by_how_it_was_picked() {
     }
 }
 
+/// A shape taken whole by a click is still one where two pieces of a side of it became one.
+#[test]
+fn a_shape_picked_whole_is_still_one_with_a_curve_of_it_gone() {
+    let corners = [v(0.0, 0.0), v(25.0, 0.0), v(40.0, 0.0), v(48.0, 30.0)];
+    for clicked in 0..3 {
+        let (mut ed, mut sel) = editor(true);
+        let l = lines(&mut ed, &corners, false);
+        let there = on(&ed, l[clicked]);
+        click_chain(&mut ed, &mut sel, there, PLAIN);
+        assert_eq!(ed.selection, set(&l));
+        let options = drift_geom::simplify::Options::new(1e-3);
+        assert!(ed.simplify(None, &options).is_ok());
+        let left: Vec<EntityId> = l
+            .iter()
+            .copied()
+            .filter(|id| ed.doc.get(*id).is_some())
+            .collect();
+        assert_eq!(left.len(), 2, "the two pieces are one line");
+        assert_eq!(ed.selection, set(&left));
+        assert_eq!(ed.once_options(), ["Horizontal", "Vertical"], "{clicked}");
+        let sizes = left
+            .iter()
+            .map(|id| ends(&ed, *id))
+            .map(|[a, b]| a.distance(b));
+        let sizes: Vec<f64> = sizes.collect();
+        assert_eq!(ed.relate_once("Vertical"), Ok(Aligned::Moved));
+        let (a, b) = (way(&ed, left[0]), way(&ed, left[1]));
+        assert!(a.perp_dot(b).abs() > 0.5, "{clicked}: it turned whole");
+        for (id, was) in left.iter().zip(sizes) {
+            let [a, b] = ends(&ed, *id);
+            assert!((a.distance(b) - was).abs() < 1e-9);
+        }
+    }
+}
+
 /// Two shapes in a box, then a Shift-click on an edge of one: that shape stays, by that edge,
 /// and the other goes whole.
 #[test]

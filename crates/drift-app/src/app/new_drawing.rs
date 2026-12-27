@@ -339,6 +339,24 @@ impl NewDrawing {
     /// Give `doc`, a new drawing, what new drawings start with.
     pub(crate) fn apply(&self, doc: &mut Document) {
         doc.set_units(self.units.units());
+        // A drawing in feet and inches is dimensioned as architects do (ticks, 3/32" text);
+        // one in millimetres by ISO 129, as it may as well be a part as a plan.
+        let was = doc.draft_style();
+        let style = match self.units {
+            NewUnits::Imperial => drift_core::DraftStyle::architectural(true),
+            NewUnits::Metric => drift_core::DraftStyle::iso(),
+        };
+        doc.set_draft_style(drift_core::DraftStyle {
+            scale: was.scale,
+            ..style
+        });
+        // And its title blocks have the fields of the same trade.
+        let mut project = doc.project().clone();
+        project.fields = match self.units {
+            NewUnits::Imperial => drift_core::FieldSet::Architectural,
+            NewUnits::Metric => drift_core::FieldSet::Mechanical,
+        };
+        doc.set_project(project);
         doc.set_logo(self.logo.clone());
     }
 }

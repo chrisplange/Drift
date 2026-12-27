@@ -200,7 +200,7 @@ fn undo_and_redo_work_with_the_dialog_open() {
     // With another window open too, they wait.
     let field = h.ctx.memory(|m| m.focused()).expect("the field");
     h.ctx.memory_mut(|m| m.surrender_focus(field));
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Sheets);
     h.run();
     h.run();
     let now = depth(&h);
@@ -484,7 +484,7 @@ fn descriptions(h: &Harness<'_, DriftApp>, id: SheetId) -> Vec<String> {
 }
 
 fn drawing_settings(h: &mut Harness<'_, DriftApp>) {
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(h, crate::app::start_ui::DrawingPage::Sheets);
     h.run();
     h.run();
 }

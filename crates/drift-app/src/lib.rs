@@ -1066,6 +1066,8 @@ pub struct DriftApp {
     library_category: Option<library::Category>,
     /// Curvature combs on picked curves.
     show_combs: bool,
+    /// The user's factor on the combs' automatic length (Pen tool bar; 1 at the start).
+    comb_gain: f32,
     /// Every wall's centreline is shown (View → Wall centrelines).
     show_wall_centrelines: bool,
     /// The drawing crosshair's size and weight.
@@ -1331,6 +1333,7 @@ impl DriftApp {
             block_search: String::new(),
             library_category: Some(library::Category::Doors),
             show_combs: true,
+            comb_gain: 1.0,
             show_wall_centrelines: false,
             crosshair: Default::default(),
             round_scale: true,

@@ -694,7 +694,21 @@ impl DriftApp {
                     .on_hover_text("Walls always do. For an open plan divided by lines.");
             }
             ToolKind::Pen => {
-                crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs");
+                crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs")
+                    .on_hover_text("On picked curves: quills as long as the curve is tight");
+                if self.show_combs {
+                    ui.add(
+                        egui::DragValue::new(&mut self.comb_gain)
+                            .range(0.05..=50.0)
+                            .speed(0.02)
+                            .max_decimals(2)
+                            .prefix("Comb scale ×"),
+                    )
+                    .on_hover_text(
+                        "How tall the combs stand. They keep their size in the drawing, \
+                         so they zoom with the curve.",
+                    );
+                }
             }
             ToolKind::Dimension | ToolKind::Ordinate | ToolKind::Note | ToolKind::Callout => {
                 if kind == ToolKind::Dimension {

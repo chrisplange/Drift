@@ -5,9 +5,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use drift_core::shape::{bezier_curvature, bezier_point, bezier_tangent};
 use drift_core::{Constraint, DVec2, EntityId, EntityKind, Shape, SketchItem};
 
+use crate::combs::{Comb, CombView};
 use crate::editor::Editor;
 
 /// Handle point → (its curve, the anchor it belongs to).
@@ -213,11 +213,10 @@ impl Editor {
         Ok(true)
     }
 
-    /// Curvature combs for the picked curves: spikes along the normal, as long as the
-    /// curvature (scaled so the longest is `reach` world units), and the line joining their
-    /// tips. None with more than [`MAX_COMBED_CURVES`] Béziers picked.
-    pub fn curvature_combs(&self, reach: f64, color: [u8; 3]) -> Vec<SketchItem> {
-        self.curvature_combs_of(&self.combed_curves(), reach, color)
+    /// The curvature comb of the picked curves as `view` sees it ([`crate::combs`]). None
+    /// with more than [`MAX_COMBED_CURVES`] Béziers picked.
+    pub fn curvature_combs(&self, view: &CombView) -> Comb {
+        self.curvature_combs_of(&self.combed_curves(), view)
     }
 
     /// The picked Béziers, as many as it takes to tell there are too many to comb: what
@@ -238,12 +237,7 @@ impl Editor {
 
     /// [`curvature_combs`](Self::curvature_combs) for `curves`
     /// ([`combed_curves`](Self::combed_curves)).
-    pub fn curvature_combs_of(
-        &self,
-        curves: &[EntityId],
-        reach: f64,
-        color: [u8; 3],
-    ) -> Vec<SketchItem> {
+    pub fn curvature_combs_of(&self, curves: &[EntityId], view: &CombView) -> Comb {
         let curves: Vec<[DVec2; 4]> = curves
             .iter()
             .filter_map(|id| match self.doc.shape(*id)? {
@@ -251,49 +245,10 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        if curves.is_empty() || curves.len() > MAX_COMBED_CURVES {
-            return Vec::new();
+        if curves.len() > MAX_COMBED_CURVES {
+            return Comb::default();
         }
-        const SAMPLES: usize = 40;
-        let samples: Vec<Vec<(DVec2, DVec2, f64)>> = curves
-            .iter()
-            .map(|p| {
-                (0..=SAMPLES)
-                    .map(|i| {
-                        let t = i as f64 / SAMPLES as f64;
-                        let n = bezier_tangent(p, t).normalize_or_zero().perp();
-                        (bezier_point(p, t), n, bezier_curvature(p, t))
-                    })
-                    .collect()
-            })
-            .collect();
-        let peak = samples
-            .iter()
-            .flatten()
-            .map(|(_, _, k)| k.abs())
-            .fold(0.0, f64::max);
-        if peak < 1e-12 {
-            return Vec::new();
-        }
-        let scale = reach / peak;
-        let look = |s: Shape| {
-            SketchItem::new(s).with_look(Some(color), 0, drift_core::LineType::Continuous)
-        };
-        let mut items = Vec::new();
-        for curve in samples {
-            // Spikes point away from the centre of curvature, as in CAD combs.
-            let tips: Vec<DVec2> = curve
-                .iter()
-                .map(|(q, n, k)| *q - *n * (k * scale))
-                .collect();
-            for ((q, ..), tip) in curve.iter().zip(&tips) {
-                items.push(look(Shape::Line { a: *q, b: *tip }));
-            }
-            for w in tips.windows(2) {
-                items.push(look(Shape::Line { a: w[0], b: w[1] }));
-            }
-        }
-        items
+        crate::combs::comb(&curves, view)
     }
 }
 
@@ -364,7 +319,9 @@ mod tests {
         assert!(ed.toggle_smooth(p[0]).is_err(), "an end has one curve");
         // A comb for the picked curve.
         ed.selection = [c1].into();
-        assert_eq!(ed.curvature_combs(5.0, [0, 0, 0]).len(), 41 + 40);
+        let comb = ed.curvature_combs(&CombView::all(4.0));
+        assert_eq!(comb.strips.len(), 1);
+        assert!(comb.quills.len() > 8);
     }
 
     #[test]
@@ -387,25 +344,22 @@ mod tests {
             })
             .collect();
         ed.commit("Curves");
-        let per_curve = 41 + 40;
+        let view = CombView::all(4.0);
         ed.selection = beziers[..MAX_COMBED_CURVES]
             .iter()
             .chain(&lines)
             .copied()
             .collect();
         assert_eq!(
-            ed.curvature_combs(5.0, [0, 0, 0]).len(),
-            MAX_COMBED_CURVES * per_curve,
+            ed.curvature_combs(&view).strips.len(),
+            MAX_COMBED_CURVES,
             "50 picked"
         );
         ed.selection = beziers.iter().copied().collect();
-        assert!(ed.curvature_combs(5.0, [0, 0, 0]).is_empty(), "51 picked");
+        assert!(ed.curvature_combs(&view).is_empty(), "51 picked");
         // Back to 50: the combs are back.
         ed.selection.remove(&beziers[0]);
-        assert_eq!(
-            ed.curvature_combs(5.0, [0, 0, 0]).len(),
-            MAX_COMBED_CURVES * per_curve
-        );
+        assert_eq!(ed.curvature_combs(&view).strips.len(), MAX_COMBED_CURVES);
     }
 
     /// As a drawing program does it: dragging one handle of a smooth anchor swings the other

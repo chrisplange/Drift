@@ -1513,24 +1513,13 @@ impl DriftApp {
                 lines.extend(g.lines);
             }
         }
-        // Bézier handles around picked curves, and their curvature combs.
+        // Bézier handles around picked curves (their curvature combs are an overlay).
         let handle_grey = if dark {
             [0x8a, 0x90, 0x9a]
         } else {
             [0x8a, 0x8e, 0x96]
         };
         items.extend(self.drawing.editor.handle_lines(handle_grey));
-        if self.show_combs {
-            let comb = if dark {
-                [0xd9, 0x8c, 0xff]
-            } else {
-                [0x9b, 0x3c, 0xc8]
-            };
-            let d = &mut self.drawing;
-            let curves = d.pick_memo.combed(&d.editor);
-            let reach = 28.0 / d.view.camera.scale;
-            items.extend(d.editor.curvature_combs_of(&curves, reach, comb));
-        }
         let construction =
             self.drawing.editor.prefs.draw_construction && self.tool.kind().draws_curves();
         items.extend(
@@ -1667,6 +1656,24 @@ impl DriftApp {
         // Overlays (egui).
         let painter = ui.painter_at(rect);
         let colors = OverlayColors::new(dark);
+        if self.show_combs {
+            let d = &mut self.drawing;
+            let curves = d.pick_memo.combed(&d.editor);
+            if !curves.is_empty() {
+                let corners = [rect.min, rect.max, rect.left_bottom(), rect.right_top()]
+                    .map(|c| map.to_world(c));
+                let view = drift_edit::combs::CombView {
+                    gain: f64::from(self.comb_gain),
+                    px: map.camera.scale,
+                    window: Some([
+                        corners.into_iter().reduce(DVec2::min).unwrap_or_default(),
+                        corners.into_iter().reduce(DVec2::max).unwrap_or_default(),
+                    ]),
+                };
+                let comb = d.editor.curvature_combs_of(&curves, &view);
+                overlay::curvature_comb(&painter, &map, &comb, dark);
+            }
+        }
         self.paint_tool_overlay(&painter, &map, &colors);
         self.paint_fill_marks(&painter, &map, &colors, &fill_shapes, &fill_motions);
         self.paint_rooms(&painter, &map, &colors);

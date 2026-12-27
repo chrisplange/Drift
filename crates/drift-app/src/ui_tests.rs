@@ -27,6 +27,8 @@ mod chain_dims;
 mod colour_picker;
 /// Combining closed shapes: Add, Subtract, Intersect and Divide (#754).
 mod combine;
+/// Curvature combs on picked curves.
+mod combs;
 /// The command registry: palette, menus, repeat-last.
 mod commands;
 /// Detail views called out on a sheet.

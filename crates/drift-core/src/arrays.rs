@@ -281,6 +281,10 @@ fn places(count: &Amount) -> Result<u32, String> {
     Ok(n as u32)
 }
 
+fn full_circle(degrees: f64) -> bool {
+    (degrees.abs() / 90.0 - 4.0).abs() <= tolerance::QUARTER_TURN
+}
+
 fn positive(a: &Amount, what: &str) -> Result<f64, String> {
     if a.value.is_finite() && a.value > tolerance::NONE {
         Ok(a.value)
@@ -395,6 +399,21 @@ impl ArrayLayout {
         }
     }
 
+    /// Whether it has what `target` shows of its array.
+    pub fn has(&self, target: crate::PropertyRef) -> bool {
+        match target {
+            crate::PropertyRef::ArrayRow { across, .. } => self.has_row(across),
+            crate::PropertyRef::ArrayAngle(_) => matches!(self, ArrayLayout::Circular { .. }),
+            _ => false,
+        }
+    }
+
+    /// Whether it is a ring round the full circle, its copies as far from each other all the
+    /// way.
+    pub fn is_full_circle(&self) -> bool {
+        matches!(self, ArrayLayout::Circular { angle, .. } if full_circle(angle.value))
+    }
+
     /// Whether it has a row in its first direction (a ring has none), or its second.
     pub fn has_row(&self, second: bool) -> bool {
         matches!(self, ArrayLayout::Linear { across, .. } if !second || across.is_some())
@@ -454,8 +473,11 @@ impl ArrayLayout {
                 if turn.abs() <= tolerance::NONE {
                     return Err("the angle can't be zero".into());
                 }
-                let full = (turn.abs() / 90.0 - 4.0).abs() <= tolerance::QUARTER_TURN;
-                let gaps = if full { count } else { count.max(2) - 1 };
+                let gaps = if full_circle(turn) {
+                    count
+                } else {
+                    count.max(2) - 1
+                };
                 Ok(Steps::row(
                     count,
                     Step::Turn {

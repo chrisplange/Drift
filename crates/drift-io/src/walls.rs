@@ -435,7 +435,7 @@ pub(crate) fn property_dim_record(id: PropertyDimId, d: &PropertyDim) -> Option<
     let (of, wall, offset) = match d.target {
         PropertyRef::WallThickness(w) => ("thickness", Some(w.to_string()), None),
         PropertyRef::OffsetDistance(x) => ("distance", None, Some(x.to_string())),
-        PropertyRef::ArrayRow { .. } => return None,
+        PropertyRef::ArrayRow { .. } | PropertyRef::ArrayAngle(_) => return None,
     };
     Some(PropertyDimRecord {
         id: id.to_string(),

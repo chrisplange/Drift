@@ -444,6 +444,8 @@ impl DriftApp {
                     space.layout_gap(painter, doc, &gap)
                 } else if let Some(gap) = drift_edit::array_dims::row_dimension(doc, d) {
                     space.layout_gap(painter, doc, &gap)
+                } else if let Some(sweep) = drift_edit::array_dims::ring_dimension(doc, d) {
+                    space.layout_sweep(painter, doc, &sweep)
                 } else {
                     None
                 };
@@ -740,9 +742,9 @@ impl DriftApp {
             && let Some(dim) = dim_at(origin).or_else(|| line_at(origin))
             && let Some(q) = dim.property
             && let Some(d) = self.drawing.editor.doc.property_dim(q).copied()
-            && let Some(gap) = drift_edit::array_dims::row_dimension(&self.drawing.editor.doc, &d)
+            && let Some(label) = drift_edit::array_dims::label_at(&self.drawing.editor.doc, &d)
         {
-            self.drawing.array_dim_drag = Some((q, map.to_world(origin) - gap.label));
+            self.drawing.array_dim_drag = Some((q, map.to_world(origin) - label));
             self.drawing.editor.doc.begin();
         }
         if let Some((q, grab)) = self.drawing.array_dim_drag {
@@ -1092,8 +1094,21 @@ impl DriftApp {
                 };
                 (a.expr, a.value)
             }
+            drift_core::PropertyRef::ArrayAngle(array) => {
+                let Some(a) = self.drawing.editor.array_row_amount(array, false) else {
+                    return;
+                };
+                (a.expr, a.value)
+            }
         };
-        let text = expr.unwrap_or_else(|| doc.units().format_length(value));
+        let angle = matches!(d.target, drift_core::PropertyRef::ArrayAngle(_));
+        let text = expr.unwrap_or_else(|| {
+            if angle {
+                doc.units().format_angle(value)
+            } else {
+                doc.units().format_length(value)
+            }
+        });
         self.drawing.property_edit = Some((q, text, true));
     }
 
@@ -1123,6 +1138,9 @@ impl DriftApp {
                 }
                 Some(drift_core::PropertyRef::ArrayRow { array, across }) => {
                     app.drawing.editor.set_array_row(array, across, &text)
+                }
+                Some(drift_core::PropertyRef::ArrayAngle(array)) => {
+                    app.drawing.editor.set_array_row(array, false, &text)
                 }
                 None => Ok(()),
             });

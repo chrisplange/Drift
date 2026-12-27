@@ -390,9 +390,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
-        // (54.18) A block that follows a file.
+        // (54.19) A block that follows a file.
         let follows: Vec<_> = doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
-        if (version, addition) >= (54, 18) {
+        if (version, addition) >= (54, 19) {
             assert_eq!(follows, [fixture_link()], "{}", at("the linked block"));
         } else {
             assert_eq!(follows, [], "{}", at("no linked blocks"));
@@ -555,8 +555,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let parametric = usize::from(version >= 48);
         // (From 49.2 a counter with a stool tucked under its top.)
         let tucked = usize::from((version, addition) >= (49, 2));
-        // (From 54.18 a bench that follows a file.)
-        let following = usize::from((version, addition) >= (54, 18));
+        // (From 54.19 a bench that follows a file.)
+        let following = usize::from((version, addition) >= (54, 19));
         assert_eq!(
             doc.blocks().count(),
             BLOCKS + parametric + tucked + following,
@@ -1137,7 +1137,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             doc.property_dims().count(),
             usize::from(has_walls)
                 + usize::from(has_offsets)
-                + 2 * usize::from((version, addition) >= (54, 15)),
+                + 2 * usize::from((version, addition) >= (54, 15))
+                + usize::from((version, addition) >= (54, 18)),
             "{}",
             at("property dimensions")
         );
@@ -1241,7 +1242,16 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .map(|(_, d)| *d)
             .collect();
         let want = match doc.arrays().next() {
-            Some((id, _)) if (version, addition) >= (54, 15) => row_dimensions(id).to_vec(),
+            Some((id, _)) if (version, addition) >= (54, 15) => {
+                let mut dims = row_dimensions(id).to_vec();
+                // (From 54.18 the ring's angle.)
+                let ring = doc
+                    .arrays()
+                    .nth(1)
+                    .filter(|_| (version, addition) >= (54, 18));
+                dims.extend(ring.map(|(id, _)| ring_dimension(id)));
+                dims
+            }
             _ => vec![],
         };
         assert_eq!(of_rows, want, "{}", at("the rows' dimensions"));
@@ -1350,7 +1360,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
-/// The file the fixture's bench follows (54.18).
+/// The file the fixture's bench follows (54.19).
 fn fixture_link() -> drift_core::BlockLink {
     drift_core::BlockLink {
         path: "C:\\Work\\House\\blocks\\bench.drift".into(),
@@ -2468,6 +2478,16 @@ fn row_dimensions(array: drift_core::ArrayId) -> [drift_core::PropertyDim; 2] {
     })
 }
 
+/// The dimension of the second array's angle (54.18).
+fn ring_dimension(array: drift_core::ArrayId) -> drift_core::PropertyDim {
+    drift_core::PropertyDim {
+        target: drift_core::PropertyRef::ArrayAngle(array),
+        seg: 0,
+        along: 0.25,
+        out: 900.0,
+    }
+}
+
 /// A second direction for the first array (54.14): two rows over a length, at an angle from
 /// an expression, a place of the second left empty.
 fn add_grid(doc: &mut Document) {
@@ -2502,6 +2522,7 @@ fn add_grid(doc: &mut Document) {
         .unwrap();
     a.ties.center = Some(center);
     doc.set_array(ring, a).unwrap();
+    doc.add_property_dim(ring_dimension(ring)).unwrap();
     drift_geom::arrays::regenerate(doc);
 }
 

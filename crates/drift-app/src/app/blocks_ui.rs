@@ -833,7 +833,7 @@ impl DriftApp {
             };
             length_row(ui, "X", &mut edited.at.x);
             length_row(ui, "Y", &mut edited.at.y);
-            theme::row(ui, "Angle", |ui| {
+            let turned = theme::angle_row(ui, |ui, _| {
                 crate::theme::drag(
                     ui,
                     egui::DragValue::new(&mut edited.angle)
@@ -842,8 +842,8 @@ impl DriftApp {
                         .suffix("°"),
                 );
             });
-            if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-                edited.angle = 90.0 * k as f64;
+            if let Some(by) = turned {
+                edited.angle = (edited.angle + by).rem_euclid(360.0);
             }
             // (A block with values is sized by them: scaled, a copy would measure other
             // than its values say.)

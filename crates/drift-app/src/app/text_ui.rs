@@ -644,7 +644,7 @@ impl DriftApp {
                     edited.height = shown * unit;
                 }
             });
-            theme::row(ui, "Angle", |ui| {
+            let turned = theme::angle_row(ui, |ui, _| {
                 let mut a = t.angle;
                 if crate::theme::drag(ui, egui::DragValue::new(&mut a).suffix("°").speed(0.5))
                     .changed()
@@ -652,9 +652,8 @@ impl DriftApp {
                     edited.angle = a.rem_euclid(360.0);
                 }
             });
-            // On its own row, so a narrow dock isn't pushed wider.
-            if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-                edited.angle = 90.0 * k as f64;
+            if let Some(by) = turned {
+                edited.angle = (t.angle + by).rem_euclid(360.0);
             }
         }
         if theme::fold_header(ui, "inspector_text_style", "Style", true) {
@@ -835,7 +834,7 @@ impl DriftApp {
             }
         });
         let angle = shared(texts.iter().map(|t| t.angle));
-        theme::row(ui, "Angle", |ui| {
+        let turned = theme::angle_row(ui, |ui, _| {
             let mut a = angle.unwrap_or(texts[0].angle);
             let value = egui::DragValue::new(&mut a).speed(0.5);
             let value = match angle {
@@ -847,9 +846,12 @@ impl DriftApp {
                 change = Some(("angle", Box::new(move |t| t.angle = a)));
             }
         });
-        if let Some(k) = theme::preset_row(ui, &["0", "90", "180", "270"]) {
-            let a = 90.0 * k as f64;
-            change = Some(("angle", Box::new(move |t| t.angle = a)));
+        // (Each from where it is: texts at different angles stay so.)
+        if let Some(by) = turned {
+            change = Some((
+                "angle",
+                Box::new(move |t| t.angle = (t.angle + by).rem_euclid(360.0)),
+            ));
         }
         let align = shared(texts.iter().map(|t| t.align));
         theme::row(ui, "Align", |ui| {

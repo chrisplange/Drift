@@ -1943,7 +1943,41 @@ pub fn search_field(
     response
 }
 
-/// The presets of the field above them (an angle's 0 / 90 / 180 / 270), as a row of buttons
+/// An Angle row: its field, drawn by `field` in the width it is given, and at the row's
+/// right two buttons that turn it a quarter turn, counterclockwise and clockwise. Returns
+/// the degrees a clicked button turns by (counterclockwise is positive).
+pub fn angle_row(ui: &mut egui::Ui, field: impl FnOnce(&mut egui::Ui, f32)) -> Option<f64> {
+    let mut turned = None;
+    row(ui, "Angle", |ui| {
+        let size = ui.spacing().interact_size.y;
+        let gap = ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - 2.0 * (size + gap)).max(40.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| field(ui, width),
+        );
+        for (by, tip, glyph) in [
+            (
+                90.0,
+                "Turn 90° counterclockwise",
+                crate::icons::Glyph::TurnCcw,
+            ),
+            (-90.0, "Turn 90° clockwise", crate::icons::Glyph::TurnCw),
+        ] {
+            let draw = |p: &egui::Painter, r, c| crate::icons::glyph(p, r, glyph, c);
+            if crate::icons::button(ui, size, false, tip, draw)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                turned = Some(by);
+            }
+        }
+    });
+    turned
+}
+
+/// The presets of the field above them, as a row of buttons
 /// of one width under it, in the value column. Returns the one clicked.
 pub fn preset_row(ui: &mut egui::Ui, labels: &[&str]) -> Option<usize> {
     let mut clicked = None;

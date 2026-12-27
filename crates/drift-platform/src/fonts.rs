@@ -7,10 +7,11 @@
 //! subsetting or renaming: two of them reserve their names for the unmodified fonts), with
 //! its licence beside it. All are under the SIL Open Font License 1.1.
 //!
-//! They come with the desktop app only. The browser build is held under a size its host
-//! takes (see the Web build job's limits), and 2.3 MB of fonts would put it over: there a
-//! text in one of them shows in the built-in sans and keeps the font's name, as any font
-//! the computer hasn't does.
+//! All seven come with the desktop app. The browser build is held under a size its host
+//! takes (see the Web build job's limits), and 2.3 MB of fonts would put it over, so it has
+//! three of them (0.6 MB): Geist, Geist Mono and Architects Daughter, which the preset
+//! styles are set in. A text in one of the others shows there in the built-in sans and
+//! keeps the font's name, as any font the computer hasn't does.
 
 /// A family that comes with Drift: its regular face, and its bold one if it has one.
 struct Bundled {
@@ -19,16 +20,31 @@ struct Bundled {
     bold: Option<&'static [u8]>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 macro_rules! font {
     ($file:literal) => {
         include_bytes!(concat!("../assets/fonts/", $file))
     };
 }
 
-/// None in the browser build (see the top of this file).
+/// The browser build's: three of them (see the top of this file).
 #[cfg(target_arch = "wasm32")]
-static BUNDLED: [Bundled; 0] = [];
+static BUNDLED: [Bundled; 3] = [
+    Bundled {
+        family: "Architects Daughter",
+        regular: font!("ArchitectsDaughter-Regular.ttf"),
+        bold: None,
+    },
+    Bundled {
+        family: "Geist",
+        regular: font!("Geist-Regular.ttf"),
+        bold: Some(font!("Geist-Bold.ttf")),
+    },
+    Bundled {
+        family: "Geist Mono",
+        regular: font!("GeistMono-Regular.ttf"),
+        bold: Some(font!("GeistMono-Bold.ttf")),
+    },
+];
 
 /// The families that come with Drift, by name. Clean sans faces, a monospaced one, and two
 /// drawn by hand.
@@ -77,8 +93,8 @@ fn bundled(family: &str) -> Option<&'static Bundled> {
         .find(|b| b.family.eq_ignore_ascii_case(family.trim()))
 }
 
-/// The families that come with Drift, sorted by name: there on every computer (none in the
-/// browser build).
+/// The families that come with Drift, sorted by name: there on every computer (three of
+/// them in the browser build).
 pub fn bundled_families() -> Vec<&'static str> {
     BUNDLED.iter().map(|b| b.family).collect()
 }

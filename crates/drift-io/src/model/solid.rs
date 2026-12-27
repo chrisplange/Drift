@@ -119,7 +119,7 @@ impl Solid {
     }
 
     /// Where a point is in a picture, and how near: from its top left corner, in pixels.
-    fn place(&self, lens: &Lens, p: DVec3) -> DVec3 {
+    pub fn place(&self, lens: &Lens, p: DVec3) -> DVec3 {
         let p = p - self.middle;
         self.placed(lens, p)
             .extend(p.dot(lens.camera.toward) * lens.px)
@@ -355,8 +355,9 @@ impl Shot {
     }
 
     /// Whether a point on an edge is in front of what is round it. (One right behind it is its
-    /// own faces, which may be steep: some of what is beside it has to be behind.)
-    fn shows(&self, p: DVec3) -> bool {
+    /// own faces, which may be steep: some of what is beside it has to be behind.) `p` is as
+    /// [`Solid::place`] has it.
+    pub fn shows(&self, p: DVec3) -> bool {
         let [w, h] = self.size;
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f64 && p.y < h as f64) {
             return false;

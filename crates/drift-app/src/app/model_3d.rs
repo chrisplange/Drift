@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use drift_core::DVec3;
 use drift_io::model::{
-    Camera, Cut, Faces, Lens, Mesh, Pane, Shot, Side, Solid, Target, Turn, Veil,
+    Camera, Caught, Cut, Faces, Lens, Level, Mesh, Pane, Shot, Side, Solid, Target, Turn, Veil,
 };
 use eframe::egui::Color32;
 use glam::{DMat3, DQuat};
@@ -25,6 +25,14 @@ const CLOSEST: f64 = 12.0;
 const HANDLE_REACH: f32 = 13.0;
 /// A cut whose whole way is under this many points on the screen is seen too flat on to drag.
 const LEAST_WAY: f32 = 16.0;
+/// How near a dragged cut has to come to a face, corner or centre to be caught by it, in points
+/// along its way.
+pub(super) const SNAP_REACH: f32 = 4.0;
+/// With a cut held, the pointer this far off the handle's own path, in points, is aiming: at a
+/// corner or a face it is over.
+const AIM_OFF: f32 = 24.0;
+/// And this near a corner or a centre is at it.
+const AIM_REACH: f32 = 9.0;
 
 /// How the model is looked at, over how it is turned.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,7 +84,7 @@ struct Drawn {
 }
 
 /// A section's cut, to show through the model.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Plane {
     pub cut: Cut,
     /// How far through the model it is, and the pane that is.
@@ -86,15 +94,59 @@ pub(super) struct Plane {
     pub corner: [f64; 2],
     /// The one the dialog is about just now.
     pub current: bool,
+    /// What there is along its way to catch it.
+    pub levels: std::rc::Rc<Vec<Level>>,
+    /// What it is on is to be shown, though the pointer isn't at it: it has the keyboard.
+    pub marked: bool,
 }
 
 impl Plane {
     /// As it is with the cut somewhere else.
-    fn at(mut self, through: f64) -> Self {
+    fn at(&self, through: f64) -> Self {
+        let mut plane = self.clone();
         let by = self.cut.offset(through) - self.cut.offset(self.through);
-        self.pane.middle += self.pane.toward * by;
-        self.through = through;
-        self
+        plane.pane.middle += self.pane.toward * by;
+        plane.through = through;
+        plane
+    }
+
+    /// The level the cut is on, if it is on one.
+    pub(super) fn caught(&self) -> Option<&Level> {
+        on_level(&self.levels, self.through)
+    }
+}
+
+/// The level a cut `through` the model is on, if it is on one.
+pub(super) fn on_level(levels: &[Level], through: f64) -> Option<&Level> {
+    levels.iter().find(|l| l.through == through)
+}
+
+/// What is said after a cut's length when it is on something: ", on a face".
+pub(super) fn caught_said(kind: Caught) -> &'static str {
+    match kind {
+        Caught::Face => ", on a face",
+        Caught::Center => ", through a center",
+        Caught::Corner => ", at a corner",
+    }
+}
+
+/// Where a cut dragged to `raw` through the model is put: on what is within `reach`
+/// millimetres along its way, or else at the nearest `step` of its length. `free` leaves it
+/// where it was dragged to.
+pub(super) fn settled(
+    cut: &Cut,
+    raw: f64,
+    levels: &[Level],
+    (reach, step): (f64, f64),
+    free: bool,
+) -> f64 {
+    if free || raw <= 0.0 || raw >= 1.0 {
+        return raw;
+    }
+    match cut.caught(raw, levels, reach) {
+        Some(level) => levels[level].through,
+        None if step > 0.0 => cut.through((cut.length(raw) / step).round() * step),
+        None => raw,
     }
 }
 
@@ -138,6 +190,8 @@ pub(super) struct Model3d {
     /// The cuts' handles as last drawn, and the one being dragged.
     handles: Vec<Handle>,
     grab: Option<Grab>,
+    /// Where the picture's corner was on the screen.
+    rect_min: egui::Pos2,
     drawn: Option<Drawn>,
     #[cfg(test)]
     pub(super) rect: egui::Rect,
@@ -157,6 +211,7 @@ impl Model3d {
             dragged: false,
             handles: Vec::new(),
             grab: None,
+            rect_min: egui::Pos2::ZERO,
             drawn: None,
             #[cfg(test)]
             rect: egui::Rect::NOTHING,
@@ -231,6 +286,7 @@ impl Model3d {
         {
             self.rect = rect;
         }
+        self.rect_min = rect.min;
         if self.turn != Some(of.turn) {
             if self.turn.is_some() {
                 self.go_home(now, of.animate);
@@ -248,19 +304,21 @@ impl Model3d {
         }
         let mut cut_moved = None;
         let mut cut_dropped = false;
-        if let Some(Grab { handle, origin }) = self.grab {
-            let on = of.cuts.iter().any(|c| c.cut.side == handle.cut.side);
-            if response.dragged() && on {
-                if let Some(p) = response.interact_pointer_pos() {
-                    let way = |v: egui::Vec2| DVec2::new(f64::from(v.x), f64::from(v.y));
-                    let step = cut_step(1.0 / f64::from(handle.toward.length()), of.units);
-                    let (toward, by) = (way(handle.toward), way(p - origin));
-                    let through = handle.cut.moved_by_steps(handle.through, toward, by, step);
-                    cut_moved = through.map(|through| (handle.cut.side, through));
+        if let Some(grab) = self.grab {
+            let plane = of.cuts.iter().find(|c| c.cut.side == grab.handle.cut.side);
+            match (plane, response.interact_pointer_pos()) {
+                (Some(plane), Some(p)) if response.dragged() => {
+                    // (Alt places it freely, as on the canvas.)
+                    let free = ui.input(|i| i.modifiers.alt);
+                    let ppp = ui.ctx().pixels_per_point();
+                    let through = self.dragged_to(&grab, p, plane, of.units, free, ppp);
+                    cut_moved = through.map(|through| (plane.cut.side, through));
                 }
-            } else {
-                self.grab = None;
-                cut_dropped = true;
+                (Some(_), _) if response.dragged() => {}
+                _ => {
+                    self.grab = None;
+                    cut_dropped = true;
+                }
             }
         }
         // (Shown where it has got to in this same frame.)
@@ -269,7 +327,7 @@ impl Model3d {
             .iter()
             .map(|c| match cut_moved {
                 Some((side, through)) if side == c.cut.side => c.at(through),
-                _ => *c,
+                _ => c.clone(),
             })
             .collect();
         self.moved(ui, rect, &response);
@@ -349,6 +407,13 @@ impl Model3d {
                 .or(of.lit)
                 .filter(|t| t.side != Some(drift_io::model::Side::Front));
             self.lit = lit.map_or_else(BTreeSet::new, |t| of.faces.lit(&t, &of.turn));
+            // And the faces a cut that is held, or has the keyboard, lies in.
+            for plane in &cuts {
+                let shown = plane.marked || hot.is_some_and(|h| h.cut.side == plane.cut.side);
+                if let Some(level) = plane.caught().filter(|_| shown) {
+                    self.lit.extend(&level.faces);
+                }
+            }
         }
 
         let dark = ui.visuals().dark_mode;
@@ -392,10 +457,20 @@ impl Model3d {
             };
             let held = hot.is_some_and(|h| h.cut.side == plane.cut.side);
             paint_handle(&painter, &handle, plane.current, held, dark, back);
+            // What it is on: the corners or centres marked as a snap is on the canvas.
+            let caught = plane.caught().filter(|_| held || plane.marked);
+            if let Some(level) = caught {
+                let color = crate::overlay::OverlayColors::new(dark).snap;
+                for p in &level.points {
+                    let at = on_screen(self.solid.place(&lens, *p).truncate());
+                    caught_mark(&painter, at, level.kind, color);
+                }
+            }
             if held && !handle.stuck() {
-                let said = cut_said(&plane.cut, plane.through, of.units);
-                let short = cut_length(&said, plane.cut.side);
-                tag(&painter, rect, handle.at, (&said, short), ui.visuals());
+                let mut said = cut_said(&plane.cut, plane.through, of.units);
+                let short = cut_length(&said, plane.cut.side).to_owned();
+                said.push_str(caught.map_or("", |level| caught_said(level.kind)));
+                tag(&painter, rect, handle.at, (&said, &short), ui.visuals());
             }
             self.handles.push(handle);
         }
@@ -437,6 +512,71 @@ impl Model3d {
         }
     }
 
+    /// Where the cut whose handle is held is, with the pointer at `p`: as far along its way as
+    /// the pointer has gone, caught by what is near there. Or, with the pointer well off that
+    /// way and right at a corner, a centre, or a flat face the cut can lie in, at that.
+    fn dragged_to(
+        &self,
+        grab: &Grab,
+        p: egui::Pos2,
+        plane: &Plane,
+        units: drift_core::Units,
+        free: bool,
+        ppp: f32,
+    ) -> Option<f64> {
+        let handle = &grab.handle;
+        let way = |v: egui::Vec2| DVec2::new(f64::from(v.x), f64::from(v.y));
+        let by = p - grab.origin;
+        let raw = handle
+            .cut
+            .moved(handle.through, way(handle.toward), way(by))?;
+        let along = handle.toward.normalized();
+        let off = (by - along * by.dot(along)).length();
+        if !free
+            && off > AIM_OFF
+            && let Some(level) = self.aimed_at(p, plane, ppp)
+        {
+            return Some(plane.levels[level].through);
+        }
+        let per_point = 1.0 / f64::from(handle.toward.length());
+        let reach = f64::from(SNAP_REACH) * per_point;
+        let step = cut_step(per_point, units);
+        Some(settled(
+            &handle.cut,
+            raw,
+            &plane.levels,
+            (reach, step),
+            free,
+        ))
+    }
+
+    /// The level of what the pointer is right at in the picture: a corner that shows or a
+    /// centre, or else a flat face the cut can lie in.
+    fn aimed_at(&self, p: egui::Pos2, plane: &Plane, ppp: f32) -> Option<usize> {
+        let drawn = self.drawn.as_ref()?;
+        let corner = (self.rect_min.to_vec2() * ppp).round() / ppp;
+        let p = (p - corner.to_pos2()) * ppp;
+        let p = DVec2::new(f64::from(p.x), f64::from(p.y));
+        let reach = f64::from(AIM_REACH * ppp);
+        let mut nearest: Option<(f64, usize)> = None;
+        for (level, i) in plane.levels.iter().zip(0..) {
+            for point in &level.points {
+                let at = self.solid.place(&drawn.lens, *point);
+                let away = at.truncate().distance(p);
+                // (A centre is in the air: nothing of the model is there to show.)
+                let shows = level.kind == Caught::Center || drawn.shot.shows(at);
+                if away <= reach && shows && nearest.is_none_or(|(least, _)| away < least) {
+                    nearest = Some((away, i));
+                }
+            }
+        }
+        if let Some((_, level)) = nearest {
+            return Some(level);
+        }
+        let face = drawn.shot.at(p)?;
+        plane.levels.iter().position(|l| l.faces.contains(&face))
+    }
+
     /// The cut's handle at a place on the screen: the nearest in reach.
     fn handle_at(&self, p: egui::Pos2) -> Option<Handle> {
         self.handles
@@ -444,6 +584,15 @@ impl Model3d {
             .filter(|h| h.at.distance(p) <= HANDLE_REACH)
             .min_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)))
             .copied()
+    }
+
+    /// Where a point of the model, as its file has it, is on the screen.
+    #[cfg(test)]
+    pub(super) fn pictured(&self, p: DVec3, ppp: f32) -> Option<egui::Pos2> {
+        let drawn = self.drawn.as_ref()?;
+        let at = self.solid.place(&drawn.lens, p).truncate();
+        let corner = (self.rect_min.to_vec2() * ppp).round() / ppp;
+        Some(corner.to_pos2() + egui::vec2(at.x as f32, at.y as f32) / ppp)
     }
 
     /// Where a section's handle is on the screen, and how far a millimetre towards its looker
@@ -687,6 +836,16 @@ fn paint_handle(
     }
     let radius = if strong { 5.5 } else { 4.5 };
     painter.circle(at, radius, color, egui::Stroke::new(1.5, back));
+}
+
+/// The mark on what a cut is caught by, as a snap's is on the canvas: a square on a corner, a
+/// crossed ring on a centre.
+pub(super) fn caught_mark(painter: &egui::Painter, at: egui::Pos2, kind: Caught, color: Color32) {
+    let kind = match kind {
+        Caught::Center => drift_geom::SnapKind::Center,
+        _ => drift_geom::SnapKind::Endpoint,
+    };
+    crate::overlay::snap_glyph(painter, at, kind, color);
 }
 
 /// The cursor for something that moves along `way` on the screen, both ways.

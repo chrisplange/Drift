@@ -9,15 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use drift_core::{Document, Sheet, SheetId, TitleBlock, ViewId, Viewport};
 use drift_draft::page::Drawing;
 use drift_io::model::{
-    self, Angle, Cut, Faces, Ink, Mesh, Options, Seen, Side, Solid, Target, Turn, ViewSet,
+    self, Angle, Cut, Faces, Features, Ink, Level, Mesh, Options, Seen, Side, Solid, Target, Turn,
+    ViewSet,
 };
 
 use eframe::egui::Color32;
 
 use crate::app::import_ui::{ImportAs, reading};
 use crate::app::model_3d::{
-    Model3d, Plane, Subject, cut_from, cut_length, cut_said, cut_step, pointed_at, resize_cursor,
-    section_name, tag,
+    Model3d, Plane, SNAP_REACH, Subject, caught_mark, caught_said, cut_from, cut_length, cut_said,
+    cut_step, on_level, pointed_at, resize_cursor, section_name, settled, tag,
 };
 use crate::app::sheets_ui::ImportSummary;
 use crate::icons::Glyph;
@@ -54,6 +55,13 @@ pub(crate) struct PendingModel {
     held: Option<(Side, f64)>,
     /// The line being dragged on the sheet.
     grab: Option<Grab>,
+    /// What the model has for a cut to be caught on, found when a section is first there.
+    features: Option<Features>,
+    /// Where those are along each section's way, and how the model was turned and sized when
+    /// that was worked out.
+    levels: Option<((Turn, f64), BTreeMap<Side, Levels>)>,
+    /// The section whose number has the keyboard.
+    typing: Option<Side>,
     /// Whether the views are drawn again at each move of a dragged cut, not only once it is let
     /// go of: not for a model whose views take too long.
     pub(crate) live: bool,
@@ -71,6 +79,8 @@ pub(crate) struct PendingModel {
     tall: f32,
 }
 
+/// What there is along a section's way to catch its cut.
+type Levels = std::rc::Rc<Vec<Level>>;
 /// Where each section cuts, as [`Options::cuts`] has it.
 type Cuts = BTreeMap<Side, f64>;
 /// What Undo takes back to.
@@ -215,6 +225,50 @@ impl PendingModel {
     fn current_cut(&self) -> Option<Side> {
         let on = self.cut_on.filter(|side| self.options.sides.contains(side));
         on.or_else(|| self.sections().next())
+    }
+
+    /// What there is along the way of the section `side` to catch its cut.
+    fn levels(&mut self, side: Side) -> Levels {
+        let key = (self.options.turn, self.options.unit_mm);
+        if self.levels.as_ref().is_none_or(|(of, _)| *of != key) {
+            self.levels = Some((key, BTreeMap::new()));
+        }
+        if let Some(levels) = self.levels.as_ref().and_then(|(_, l)| l.get(&side)) {
+            return levels.clone();
+        }
+        let framing = self.views().as_ref().ok().map(ViewSet::framing);
+        let found = framing.and_then(|framing| {
+            let cut = Cut::new(side, framing.size())?;
+            if self.features.is_none() {
+                let found = reading(|| Ok(Features::new(&self.mesh, &self.faces)));
+                self.features = Some(found.unwrap_or_default());
+            }
+            Some(self.features.as_ref()?.levels(&framing, &cut))
+        });
+        let found = Levels::new(found.unwrap_or_default());
+        if let Some((_, levels)) = &mut self.levels {
+            levels.insert(side, found.clone());
+        }
+        found
+    }
+
+    /// What there is to catch the cut of the section `side`.
+    #[cfg(test)]
+    pub(crate) fn cut_levels(&mut self, side: Side) -> Vec<Level> {
+        self.levels(side).to_vec()
+    }
+
+    /// Where a point of the model, as its file has it, is in the 3D picture.
+    #[cfg(test)]
+    pub(crate) fn pictured(&self, p: drift_core::DVec3) -> Option<egui::Pos2> {
+        self.solid.pictured(p, 1.0)
+    }
+
+    /// What the cut of the section `side` is on, if it is on something.
+    #[cfg(test)]
+    pub(crate) fn cut_caught(&mut self, side: Side) -> Option<model::Caught> {
+        let through = self.through(side);
+        on_level(&self.levels(side), through).map(|level| level.kind)
     }
 
     /// A cut dragged to `through`: shown there at once, and the section drawn again unless that
@@ -564,6 +618,9 @@ impl DriftApp {
                     cut_on: None,
                     held: None,
                     grab: None,
+                    features: None,
+                    levels: None,
+                    typing: None,
                     live,
                     solid: Model3d::new(solid),
                     over: None,
@@ -1118,9 +1175,47 @@ fn cut_field(ui: &mut egui::Ui, pending: &mut PendingModel, cut: Cut, units: dri
     if field.gained_focus() || field.hovered() || field.changed() {
         pending.cut_on = Some(side);
     }
-    let hover = format!("{hover}. Or drag the cut on the model or the sheet");
+    if field.has_focus() {
+        pending.typing = Some(side);
+    } else if pending.typing == Some(side) {
+        pending.typing = None;
+    }
+    let levels = pending.levels(side);
+    // Page Up and Page Down go to the next thing there is to cut at, that way.
+    let pages = if field.has_focus() {
+        ui.input_mut(|i| {
+            let none = egui::Modifiers::NONE;
+            i.count_and_consume_key(none, egui::Key::PageUp) as i32
+                - i.count_and_consume_key(none, egui::Key::PageDown) as i32
+        })
+    } else {
+        0
+    };
+    let mut through = pending.through(side);
+    for _ in 0..pages.abs() {
+        if let Some(next) = cut.next_level(through, &levels, pages > 0) {
+            through = levels[next].through;
+        }
+    }
+    if through != pending.through(side) {
+        pending.options.cuts.insert(side, through);
+        pending.cut_on = Some(side);
+        // (What was being typed is the old number.)
+        ui.data_mut(|d| d.remove::<String>(field.id));
+        ui.ctx().request_repaint();
+    }
+    let hover = format!(
+        "{hover}. Page Up and Page Down go to the next face, corner or center of a hole. Or \
+         drag the cut on the model or the sheet, where those catch it (not with Alt held)"
+    );
     if field.on_hover_text(hover).changed() {
-        pending.options.cuts.insert(side, cut.through(at));
+        // (A number that is a face's, a corner's or a centre's is on it exactly.)
+        let typed = cut.through(at);
+        let on = cut.caught(typed, &levels, cut.depth * 1e-9);
+        pending
+            .options
+            .cuts
+            .insert(side, on.map_or(typed, |level| levels[level].through));
     }
     ui.label(egui::RichText::new(cut_from(side)).weak());
 }
@@ -1166,10 +1261,15 @@ fn planes(pending: &mut PendingModel) -> Vec<Plane> {
     };
     let framing = set.framing();
     let current = pending.current_cut();
+    let sections: Vec<Side> = pending.sections().collect();
     let plane = |side: Side| {
         let cut = Cut::new(side, framing.size())?;
         let through = pending.through(side);
         Some(Plane {
+            levels: pending.levels(side),
+            // (Held on the sheet, or with the keyboard: what it is on shows here too.)
+            marked: pending.typing == Some(side)
+                || pending.held.is_some_and(|(held, _)| held == side),
             cut,
             through,
             // (A little past the model all round, so its rim shows clear of it.)
@@ -1183,7 +1283,7 @@ fn planes(pending: &mut PendingModel) -> Vec<Plane> {
             current: current == Some(side),
         })
     };
-    pending.sections().filter_map(plane).collect()
+    sections.into_iter().filter_map(plane).collect()
 }
 
 /// The model in 3D and the views as they will be, side by side, and what turns it under them.
@@ -1259,7 +1359,10 @@ fn previews(
     let said = match (pending.held, cut_over, over.map(|target| target.side)) {
         (Some((side, through)), ..) => {
             let name = section_name(side).trim_start_matches("the ");
-            let at = cut(side).map_or_else(String::new, |cut| cut_said(&cut, through, units));
+            let mut at = cut(side).map_or_else(String::new, |cut| cut_said(&cut, through, units));
+            if let Some(level) = on_level(&pending.levels(side), through) {
+                at.push_str(caught_said(level.kind));
+            }
             format!("S{}: {at}", &name[1..])
         }
         (None, Some(_), _) if stuck => "Turn the model to move this cut".to_owned(),
@@ -1435,10 +1538,17 @@ fn preview(
             let moved = response.interact_pointer_pos().filter(|_| on);
             if let Some(p) = moved.filter(|_| response.dragged()) {
                 let way = |v: egui::Vec2| DVec2::new(f64::from(v.x), f64::from(v.y));
-                let step = cut_step(1.0 / f64::from(line.toward.length()), units);
+                let per_point = 1.0 / f64::from(line.toward.length());
+                let step = cut_step(per_point, units);
                 let (toward, by) = (way(line.toward), way(p - origin));
                 let cut = line.cut;
-                if let Some(through) = cut.moved_by_steps(line.through, toward, by, step) {
+                if let Some(raw) = cut.moved(line.through, toward, by) {
+                    // Caught by a face, a corner or a centre near where it has got to along
+                    // its way. (Alt places it freely, as on the canvas.)
+                    let free = ui.input(|i| i.modifiers.alt);
+                    let reach = f64::from(SNAP_REACH) * per_point;
+                    let levels = pending.levels(cut.side);
+                    let through = settled(&cut, raw, &levels, (reach, step), free);
                     pending.hold_cut(cut.side, through);
                     // (Drawn where it has got to in this same frame.)
                     lines = sheet_cuts(pending, &shown);
@@ -1461,12 +1571,39 @@ fn preview(
         for line in &lines {
             paint_cut(&painter, line, current == Some(line.cut.side), accent);
         }
+        // What a cut that is held, or has the keyboard, is on: its corners or centres marked
+        // in the views its line is across, as a snap is on the canvas.
+        for line in &lines {
+            let side = line.cut.side;
+            if cut_over != Some(side) && pending.typing != Some(side) {
+                continue;
+            }
+            let levels = pending.levels(side);
+            let Some(level) = on_level(&levels, line.through) else {
+                continue;
+            };
+            let Ok(set) = pending.views() else {
+                continue;
+            };
+            let Some(view) = set.views.iter().find(|v| v.side == line.view) else {
+                continue;
+            };
+            let (framing, camera) = (set.framing(), view.side.camera());
+            let color = crate::overlay::OverlayColors::new(dark && !paper).snap;
+            for p in &level.points {
+                let at = view.bounds.center() + camera.flat(framing.placed(*p));
+                caught_mark(&painter, shown.place(at), level.kind, color);
+            }
+        }
         if let Some(line) = hot {
             ui.ctx().set_cursor_icon(resize_cursor(line.toward));
-            let said = cut_said(&line.cut, line.through, units);
+            let mut said = cut_said(&line.cut, line.through, units);
+            let short = cut_length(&said, line.cut.side).to_owned();
+            if let Some(level) = on_level(&pending.levels(line.cut.side), line.through) {
+                said.push_str(caught_said(level.kind));
+            }
             let at = pointed_at(&response).unwrap_or(line.b);
-            let short = cut_length(&said, line.cut.side);
-            tag(&painter, rect, at, (&said, short), ui.visuals());
+            tag(&painter, rect, at, (&said, &short), ui.visuals());
         }
         #[cfg(test)]
         {

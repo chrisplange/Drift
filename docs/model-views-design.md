@@ -97,6 +97,37 @@ turns it into the three things the dialog shows, and back.
 - **Round lengths**: a drag stops at steps of 1, 2 or 5 of a power of ten of the drawing's unit
   (halvings and doublings of an inch for fractions), no finer than a point on the screen. The
   ends of the model are always reached.
+- **Caught by the model** (`snap.rs`; owner: "Snapping a section cut to a vertex or face is a
+  required ability"). Found once for a model: its flat faces, its corners, and the middles of its
+  circles. A *corner* is where sharp edges meet other than two by two, where one turns by 31° or
+  more (the same angle that makes an edge, and a circle's facets), or where an arc ends: the 96
+  points round a turned shaft's rim are none of them corners. A *centre* is that of a circle half
+  or more of which is there. For a cut, each is a level along its way: a face only if it is square
+  to that. Several at one level are one, said as the surest (face, then centre, then corner).
+  A drag within 4 points of a level is put on it, before the round step; Alt leaves it where it is
+  dragged. The bracket from above has five: its foot, the counterbores' floors, the top of its
+  base, the two corners where the rib meets the upright, and the middle of the bore.
+- **Exactly.** A level is where the slicer itself has the feature: the vertex, placed as `views`
+  places it, measured along the camera's `toward`. Through the 0 to 1 the options keep and back
+  it is within a few parts in 10¹⁶ of the model's depth, and the slicer takes a billionth of the
+  model's size for "on". A test holds that for four models, six turns (two askew), three units,
+  and a model a kilometre from its file's origin. A *centre* is only as sure as the file: the two
+  rims of one hole in a 32-bit STL come out a millionth of a millimetre apart, so centres within a
+  millionth of the model's size are one level, at their mean.
+- **A cut exactly on a face** takes the face for behind it, as the slicer always has a vertex on
+  the cut: what stands on the face towards the looker is cut, and the rest of the face is seen; a
+  face that looks away is the underside of what is cut. One thing was wrong there and is put
+  right: the sides of such an underside, lying in the cut itself, were drawn through the hatch.
+  (`project.rs`: an edge in the cut is hidden where it is clear inside the cut's outline.)
+- **Aiming, on the model.** With the handle held, the pointer right at a corner that shows
+  (within 9 points), a centre, or a flat face the cut can lie in, puts the cut there. Only once
+  the pointer is 24 points off the line the handle moves along: on that line a drag is a drag.
+- **What caught it shows**: a face is lit on the model; corners and centres get the canvas's own
+  snap marks, on the model and in the views the line is across; and it is named after the length:
+  "14 mm above the bottom, on a face", "at a corner", "through a center".
+- **From the keyboard**: Page Up and Page Down in a section's number go to the next level that
+  way (the number's tooltip says so). A number typed that is a level's, to a billionth of the
+  depth, is put on it exactly.
 - **Feedback**: resize cursors along the way it moves, over it and while held; the length at the
   pointer ("26 mm above the bottom"); the line under the pictures ("Drag to move the section from
   above", then "Section from above: 26 mm above the bottom"); the number beside the tick follows.

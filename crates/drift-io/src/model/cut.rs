@@ -152,6 +152,17 @@ impl Framing {
         self.frame.turn.undone(v) / self.frame.unit_mm
     }
 
+    /// Where a point of the file is in the views' millimetres, from the middle of the model as
+    /// it is turned: just where the views, and what cuts them, have it.
+    pub fn placed(&self, p: DVec3) -> DVec3 {
+        self.frame.place(p)
+    }
+
+    /// A direction of the file, as the views have it.
+    pub fn turned(&self, v: DVec3) -> DVec3 {
+        self.frame.turn.apply(v)
+    }
+
     /// The model's size as the views have it, in millimetres.
     pub fn size(&self) -> DVec3 {
         self.size

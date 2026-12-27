@@ -14,6 +14,7 @@ mod mesh;
 #[cfg(test)]
 mod outline_tests;
 mod project;
+mod snap;
 mod solid;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(
@@ -37,6 +38,7 @@ pub use faces::{Faces, Seen, Target};
 pub use lines::Ink;
 pub use mesh::{MAX_TRIANGLES, Mesh};
 pub use project::{Camera, Drawn};
+pub use snap::{Caught, Features, Level};
 pub use solid::{Lens, Shot, Solid, Veil};
 pub use turn::Turn;
 

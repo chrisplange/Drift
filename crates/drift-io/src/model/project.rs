@@ -112,10 +112,13 @@ pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Dra
                 Hides::ToBorder
             }
         });
-        if let Some(cut) = cut
-            && depth.0.min(depth.1) < cut - size * 1e-6
-        {
-            capped.hides(p, q, &mut near);
+        if let Some(cut) = cut {
+            // An edge that lies in the cut itself (the cut is on a face that looks away, and
+            // this is a side of it) is under the cut solid only clear inside its outline: along
+            // the outline it is the outline.
+            let behind = depth.0.min(depth.1) < cut - size * 1e-6;
+            let clear = if behind { 0.0 } else { size * 1e-6 };
+            capped.hides(p, q, clear, &mut near);
         }
         let scrap = (size * 3e-5 / length).min(0.4);
         // Bits seen or hidden for less than this are the mesh's own unevenness.
@@ -814,8 +817,9 @@ impl<'a> Outline<'a> {
         (((y - self.bottom) / self.row).max(0.0) as usize).min(self.rows.len() - 1)
     }
 
-    /// The parts of the edge from `p` to `q`, behind the cut, that the cut solid is before.
-    fn hides(&self, p: DVec2, q: DVec2, out: &mut Vec<(f64, f64)>) {
+    /// The parts of the edge from `p` to `q`, behind the cut, that the cut solid is before:
+    /// those more than `clear` inside its outline.
+    fn hides(&self, p: DVec2, q: DVec2, clear: f64, out: &mut Vec<(f64, f64)>) {
         let d = q - p;
         let (left, right) = (p.x.min(q.x), p.x.max(q.x));
         let mut at = vec![0.0, 1.0];
@@ -841,8 +845,20 @@ impl<'a> Outline<'a> {
         at.sort_by(f64::total_cmp);
         for w in at.windows(2) {
             let middle = p + d * ((w[0] + w[1]) * 0.5);
-            let beside = self.rows[self.at(middle.y)].iter();
-            if w[1] - w[0] > 1e-9 && inside(middle, beside.map(|i| self.sides[*i as usize])) {
+            let beside = || {
+                let sides = self.rows[self.at(middle.y)].iter();
+                sides.map(|i| self.sides[*i as usize])
+            };
+            let along = |(a, b): (DVec2, DVec2)| {
+                let e = b - a;
+                let t = ((middle - a).dot(e) / e.length_squared().max(f64::MIN_POSITIVE))
+                    .clamp(0.0, 1.0);
+                middle.distance(a + e * t) <= clear
+            };
+            if w[1] - w[0] > 1e-9
+                && inside(middle, beside())
+                && !(clear > 0.0 && beside().any(along))
+            {
                 out.push((w[0], w[1]));
             }
         }

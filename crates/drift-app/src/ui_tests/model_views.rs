@@ -1355,14 +1355,15 @@ fn a_cut_is_moved_in_the_smallest_window() {
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 360.0));
     let (at, toward) = pending(&h).handle_shown(Side::SectionPlan).unwrap();
     assert!(window.contains(at));
-    let by = egui::vec2(0.0, toward.y * 20.0);
+    // (Up by 15: by 20 it would be in reach of the middle of the bore, at 75, and caught.)
+    let by = egui::vec2(0.0, toward.y * 15.0);
     drag_from(&mut h, at, by);
     save_png("drift_ui_model_cut_small.png", &mut h);
     button(&h, at + by, false);
     h.run();
     let height = HIGH * (1.0 - cut_of(&h, Side::SectionPlan));
     assert!(
-        (height - 71.5).abs() <= 2.0 / f64::from(toward.length()),
+        (height - 66.5).abs() <= 2.0 / f64::from(toward.length()),
         "{height}"
     );
     let line = pending(&h)
@@ -1418,4 +1419,297 @@ fn a_heavy_models_section_is_cut_when_the_drag_ends() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
     h.run();
     assert_eq!(cut_of(&h, Side::SectionPlan), 0.5);
+}
+
+fn pending_mut<'a>(h: &'a mut Harness<'_, DriftApp>) -> &'a mut crate::app::model_ui::PendingModel {
+    h.state_mut().pending_model.as_mut().unwrap()
+}
+
+/// The level of the bracket, by its height, that a cut from above can be caught on.
+fn level_at(h: &mut Harness<'_, DriftApp>, height: f64) -> drift_io::model::Level {
+    let levels = pending_mut(h).cut_levels(drift_io::model::Side::SectionPlan);
+    let found = levels
+        .into_iter()
+        .find(|l| (HIGH * (1.0 - l.through) - height).abs() < 1e-3);
+    found.unwrap_or_else(|| panic!("nothing at {height}"))
+}
+
+/// Move the pointer to `p` with Alt held, for the frame that takes.
+fn hover_with_alt(h: &mut Harness<'_, DriftApp>, p: egui::Pos2) {
+    h.event(Event::ModifiersChanged(EguiModifiers::ALT));
+    h.hover_at(p);
+    h.run_steps(1);
+}
+
+/// A cut dragged near a face, a corner or the middle of a hole is caught by it, exactly, and
+/// says so; Alt lets it by. The bracket, from above: the top of its base is a face at 14, the
+/// rib meets the upright in two corners at 46, and the bore's middle is at 75.
+#[test]
+fn a_dragged_cut_is_caught_by_a_face_a_corner_and_a_hole() {
+    use drift_io::model::{Caught, Side};
+    for dark in [true, false] {
+        let Some(mut h) = harness() else { return };
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        h.ctx.set_theme(theme);
+        dialog(&mut h, 1.0);
+        tick(&mut h, "From above");
+        let plan = Side::SectionPlan;
+        let said = |h: &Harness<'_, DriftApp>, text: &str| {
+            let said = format!("Section from above: {text}");
+            assert!(h.query_by_label(&said).is_some(), "{said}");
+        };
+
+        // On the sheet. The line is let go of a few points off each: within reach. (Above the
+        // top of the base, for the counterbores' floors are just under it.)
+        for (height, off, kind, words, png) in [
+            (
+                46.0,
+                3.0,
+                Caught::Corner,
+                "46 mm above the bottom, at a corner",
+                "corner",
+            ),
+            (
+                75.0,
+                3.0,
+                Caught::Center,
+                "75 mm above the bottom, through a center",
+                "center",
+            ),
+            (
+                14.0,
+                -1.5,
+                Caught::Face,
+                "14 mm above the bottom, on a face",
+                "face",
+            ),
+        ] {
+            let level = level_at(&mut h, height);
+            assert_eq!(level.kind, kind);
+            let line = pending(&h).cut_shown(plan, Side::Front).unwrap();
+            let from = line.a.lerp(line.b, 0.35);
+            let now = HIGH * (1.0 - cut_of(&h, plan));
+            // (Up the model is up the sheet.)
+            let by = egui::vec2(0.0, (now - height) as f32 * line.toward.length() + off);
+            drag_from(&mut h, from, by);
+            assert_eq!(cut_of(&h, plan), level.through, "exactly on it");
+            assert_eq!(pending_mut(&mut h).cut_caught(plan), Some(kind));
+            said(&h, words);
+            save_png(&format!("drift_ui_model_caught_{png}_{dark}.png"), &mut h);
+            button(&h, from + by, false);
+            h.run();
+            assert_eq!(cut_of(&h, plan), level.through);
+        }
+        // With Alt held it goes by: where the pointer is, on nothing.
+        let face = level_at(&mut h, 14.0);
+        let line = pending(&h).cut_shown(plan, Side::Front).unwrap();
+        let from = line.a.lerp(line.b, 0.35);
+        let by = egui::vec2(0.0, -3.0);
+        // (Out and back, so it is a drag: a press that hardly moves is a click.)
+        drag_from(&mut h, from, egui::vec2(0.0, -30.0));
+        assert_ne!(cut_of(&h, plan), face.through);
+        h.hover_at(from + by);
+        h.run_steps(1);
+        assert_eq!(cut_of(&h, plan), face.through, "caught again, coming back");
+        hover_with_alt(&mut h, from + by);
+        let free = cut_of(&h, plan);
+        assert!(
+            free != face.through && (free - face.through).abs() < 0.1,
+            "{free}"
+        );
+        assert_eq!(pending_mut(&mut h).cut_caught(plan), None);
+        // Alt let go of, it is caught again in the same drag.
+        h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+        h.hover_at(from + by);
+        h.run_steps(1);
+        assert_eq!(cut_of(&h, plan), face.through);
+        button(&h, from + by, false);
+        h.run();
+
+        // On the model: the handle, let go of 3 points short of the corners' height.
+        let corner = level_at(&mut h, 46.0);
+        let (at, toward) = pending(&h).handle_shown(plan).unwrap();
+        let by = egui::vec2(0.0, toward.y * (46.0 - 14.0) + 3.0);
+        drag_from(&mut h, at, by);
+        assert_eq!(cut_of(&h, plan), corner.through);
+        said(&h, "46 mm above the bottom, at a corner");
+        save_png(&format!("drift_ui_model_caught_3d_{dark}.png"), &mut h);
+        button(&h, at + by, false);
+        h.run();
+        // One undo a drag, as ever.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(cut_of(&h, plan), face.through);
+    }
+}
+
+/// With the handle held, pointing right at a corner, or at a flat face the cut can lie in, puts
+/// the cut there: but only with the pointer well off the handle's own path, so a plain drag
+/// along it never jumps.
+#[test]
+fn a_held_cut_is_aimed_at_a_corner_or_a_face_off_its_path() {
+    use drift_io::model::{Caught, Side};
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    tick(&mut h, "From above");
+    let plan = Side::SectionPlan;
+    let corner = level_at(&mut h, 46.0);
+    let top = level_at(&mut h, 14.0);
+    let (at, toward) = pending(&h).handle_shown(plan).unwrap();
+    // The corners where the rib meets the upright, one each side of the rib: the one that
+    // shows from here can be aimed at, the one behind the rib can't.
+    let corners: Vec<egui::Pos2> = corner
+        .points
+        .iter()
+        .filter_map(|p| pending(&h).pictured(*p))
+        .collect();
+    assert_eq!(corners.len(), 2);
+    let mut caught = Vec::new();
+    for aim in corners {
+        assert!((aim.x - at.x).abs() > 40.0, "{aim:?} {at:?}");
+        h.hover_at(at);
+        h.run();
+        button(&h, at, true);
+        // First straight up the handle's path to the corner's height on the screen: that is a
+        // plain drag, and it goes where the pointer is, not to the corner.
+        let level = egui::pos2(at.x, aim.y);
+        for k in 1..=8 {
+            h.hover_at(at.lerp(level, k as f32 / 8.0));
+            h.run_steps(1);
+        }
+        let dragged = HIGH * (1.0 - cut_of(&h, plan));
+        let plain = 51.5 + f64::from((aim.y - at.y) / toward.y);
+        assert!(
+            (dragged - plain).abs() < 1.0 && (dragged - 46.0).abs() > 4.0,
+            "{dragged} {plain}"
+        );
+        // Then across to the corner itself.
+        for k in 1..=8 {
+            h.hover_at(level.lerp(aim, k as f32 / 8.0));
+            h.run_steps(1);
+        }
+        let there = cut_of(&h, plan) == corner.through;
+        if there {
+            let said = "Section from above: 46 mm above the bottom, at a corner";
+            assert!(h.query_by_label(said).is_some());
+            save_png("drift_ui_model_aim_corner.png", &mut h);
+        }
+        caught.push(there);
+        button(&h, aim, false);
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(cut_of(&h, plan), 0.5);
+    }
+    caught.sort();
+    assert_eq!(
+        caught,
+        [false, true],
+        "the one that shows, and not the hidden one"
+    );
+    // On to the top of the base, a flat face the cut can lie in: a point of it that shows,
+    // found by what the model says of it when nothing is held.
+    let rect = pending(&h).solid_shown();
+    // (The first place that is the model's top, from the picture's foot up, is the base's.)
+    let mut face = None;
+    'found: for j in (1..40).rev() {
+        for i in 1..12 {
+            let p = rect.min + rect.size() * egui::vec2(i as f32 / 40.0 + 0.1, j as f32 / 40.0);
+            h.hover_at(p);
+            h.run();
+            if h.query_by_label("Click to make the top the front")
+                .is_some()
+            {
+                face = Some(p);
+                break 'found;
+            }
+        }
+    }
+    let face = face.expect("the base's top") + egui::vec2(0.0, -3.0);
+    let (at, _) = pending(&h).handle_shown(plan).unwrap();
+    h.hover_at(at);
+    h.run();
+    button(&h, at, true);
+    for k in 1..=8 {
+        h.hover_at(at.lerp(face, k as f32 / 8.0));
+        h.run_steps(1);
+    }
+    assert_eq!(cut_of(&h, plan), top.through);
+    assert_eq!(pending_mut(&mut h).cut_caught(plan), Some(Caught::Face));
+    assert!(
+        h.query_by_label("Section from above: 14 mm above the bottom, on a face")
+            .is_some()
+    );
+    save_png("drift_ui_model_aim_face.png", &mut h);
+    // With Alt it follows the pointer along its way only.
+    hover_with_alt(&mut h, face);
+    assert_ne!(cut_of(&h, plan), top.through);
+    h.event(Event::ModifiersChanged(EguiModifiers::NONE));
+    button(&h, face, false);
+    h.run();
+    // It was a drag of the cut all along: the model wasn't turned.
+    assert!(reset_is_off(&h));
+}
+
+/// From the keyboard: Page Up and Page Down in a section's number go to the next thing there
+/// is to cut at, and a number typed that is a face's is on the face.
+#[test]
+fn a_cut_steps_to_the_next_feature_by_keyboard() {
+    use drift_io::model::{Caught, Side};
+    let Some(mut h) = harness() else { return };
+    dialog(&mut h, 1.0);
+    tick(&mut h, "From above");
+    let plan = Side::SectionPlan;
+    const HEIGHT: &str = "Height of the section from above";
+    h.hover_at(egui::pos2(2.0, 2.0));
+    for _ in 0..60 {
+        if h.get_by_label(HEIGHT).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run();
+    }
+    assert!(h.get_by_label(HEIGHT).is_focused());
+    // From the middle (51.5) up: the bore's middle, then nothing more; down again by each.
+    for (key, height, kind) in [
+        (Key::PageUp, 75.0, Caught::Center),
+        (Key::PageUp, 75.0, Caught::Center),
+        (Key::PageDown, 46.0, Caught::Corner),
+        (Key::PageDown, 14.0, Caught::Face),
+        (Key::PageDown, 9.0, Caught::Face),
+        (Key::PageDown, 0.0, Caught::Face),
+        (Key::PageDown, 0.0, Caught::Face),
+        (Key::PageUp, 9.0, Caught::Face),
+    ] {
+        h.key_press(key);
+        h.run();
+        let level = level_at(&mut h, height);
+        assert_eq!(cut_of(&h, plan), level.through, "{key:?} to {height}");
+        assert_eq!(pending_mut(&mut h).cut_caught(plan), Some(kind));
+        let field = h.get_by_label(HEIGHT);
+        assert!(field.is_focused());
+        assert_eq!(field.value().as_deref(), Some(format!("{height}").as_str()));
+    }
+    save_png("drift_ui_model_caught_keyboard.png", &mut h);
+    // The arrows still step by round amounts from there.
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert!((HIGH * (1.0 - cut_of(&h, plan)) - 9.5).abs() < 1e-9);
+    assert_eq!(pending_mut(&mut h).cut_caught(plan), None);
+    // Typed: 14 is the top of the base, to the last bit.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text("1.4 cm".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(cut_of(&h, plan), level_at(&mut h, 14.0).through);
+    assert!(
+        h.state().pending_model.is_some(),
+        "Enter was for the number"
+    );
 }

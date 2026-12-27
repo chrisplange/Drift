@@ -13,6 +13,8 @@ mod mesh;
 mod placing;
 #[path = "section_tests.rs"]
 mod section;
+#[path = "snap_tests.rs"]
+mod snap;
 #[path = "solid_tests.rs"]
 mod solid;
 #[path = "turn_tests.rs"]

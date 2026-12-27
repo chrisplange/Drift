@@ -2367,9 +2367,11 @@ fn click_chain(ed: &mut Editor, mods: Modifiers) -> bool {
         }
         ed.selection.extend(&set);
         ed.expand_groups();
-        // (No curve is active. The one clicked is still the one it goes by, once.)
+        // (No curve is active. The one clicked is still the one it goes by, once: of a wall,
+        // the segment.)
         let set = picked_with(ed, set);
-        ed.note_click(On::Part(h), set);
+        let hit = ed.build_at(h);
+        note_pick(ed, h, hit, set);
     }
     true
 }

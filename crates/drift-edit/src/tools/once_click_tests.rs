@@ -472,10 +472,76 @@ fn a_shape_picked_whole_is_two_with_the_middle_of_it_gone() {
         assert_eq!(ed.selection, set(&[l[0], l[2]]));
         let offered = ed.once_options();
         assert!(offered.contains(&"Parallel"), "{clicked}: {offered:?}");
-        if clicked != 1 {
+        if clicked == 1 {
+            assert_eq!(why(&mut ed, "Parallel"), UNKNOWN);
+        } else {
             assert_eq!(ed.relate_once("Parallel"), Ok(Aligned::Moved), "{clicked}");
             assert!(way(&ed, l[0]).perp_dot(way(&ed, l[2])).abs() < 1e-9);
         }
+    }
+}
+
+/// Nor does it matter which curve of what is left was drawn first: one of a closed group, or
+/// of a wall, says as well that the rest is joined. Where the last thing clicked was that
+/// shape, by the curve that went, nothing takes its place as the one that stays.
+#[test]
+fn a_shape_with_a_group_in_it_or_a_wall_is_still_one_with_a_curve_of_it_gone() {
+    let corners = [
+        v(0.0, 0.0),
+        v(25.0, 0.0),
+        v(40.0, 12.0),
+        v(48.0, 30.0),
+        v(90.0, 40.0),
+    ];
+    for what in ["group first", "group last", "wall"] {
+        let (mut ed, mut sel) = editor(true);
+        let other = lines(&mut ed, &[v(0.0, 90.0), v(30.0, 101.0)], false)[0];
+        let run = if what == "wall" {
+            ed.prefs.wall_thickness = 4.0;
+            let mut tool = WallTool::default();
+            for p in corners {
+                tool.handle(Input::Hover(Pointer::new(p, TOL)), &mut ed);
+                tool.handle(Input::Click(Pointer::new(p, TOL), PLAIN), &mut ed);
+            }
+            tool.handle(Input::Finish, &mut ed);
+            ed.sync();
+            let id = ed.doc.walls().next().unwrap().0;
+            ed.wall_curves(id)
+        } else {
+            let mut at = corners;
+            if what == "group last" {
+                at.reverse();
+            }
+            let mut run = lines(&mut ed, &at, false);
+            if what == "group last" {
+                run.reverse();
+            }
+            ed.selection = set(&run[..2]);
+            ed.make_group().unwrap();
+            ed.selection.clear();
+            run
+        };
+        assert_eq!(run.len(), 4);
+        let there = on(&ed, other);
+        click_one(&mut ed, &mut sel, there, PLAIN);
+        let there = on(&ed, run[3]);
+        if what == "wall" {
+            let face = there + way(&ed, run[3]).perp() * 2.0;
+            tab_click(&mut ed, &mut sel, face, SHIFT);
+        } else {
+            click(&mut ed, &mut sel, there, SHIFT);
+        }
+        assert!(ed.selection.is_superset(&set(&run)), "{what}");
+        ed.doc.begin();
+        ed.doc.delete([run[3]]);
+        ed.commit("Trim");
+        ed.sync();
+        let left = set(&[&run[..3], &[other]].concat());
+        assert_eq!(ed.selection, left, "{what}");
+        let before = state(&ed);
+        let no_edge = "Shift-click the edge to go by, then the one that stays";
+        assert_eq!(why(&mut ed, "Parallel"), no_edge, "{what}");
+        assert_eq!(state(&ed), before, "{what}");
     }
 }
 
@@ -915,6 +981,22 @@ fn a_wall_goes_by_the_segment_clicked() {
         assert_eq!(ed.relate_once("Parallel"), Ok(Aligned::Moved));
         assert!(parallel(&ed, run[k], l), "segment {k}");
         assert!(square(&ed, run[0], run[1]));
+        ed.doc = before;
+        ed.sync();
+    }
+    // Clicked last, it stays: also where Tab took it whole.
+    for whole in [false, true] {
+        click(&mut ed, &mut sel, on_l, PLAIN);
+        let face = v(62.0, 25.0);
+        if whole {
+            tab_click(&mut ed, &mut sel, face, SHIFT);
+        } else {
+            click(&mut ed, &mut sel, face, SHIFT);
+        }
+        let (before, was) = (ed.doc.clone(), ends(&ed, run[1]));
+        assert_eq!(ed.relate_once("Parallel"), Ok(Aligned::Moved));
+        assert_eq!(ends(&ed, run[1]), was, "whole {whole}");
+        assert!(parallel(&ed, run[1], l), "whole {whole}");
         ed.doc = before;
         ed.sync();
     }

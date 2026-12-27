@@ -134,6 +134,11 @@ impl Editor {
             .into_iter()
             .filter(|id| self.can_stay_picked(*id))
             .collect();
+        // (On what is drawn for something else, and can't be picked: that is picked whole.)
+        let on = match on {
+            On::Part(id) if !set.contains(&id) && !self.selection.contains(&id) => On::Inside,
+            _ => on,
+        };
         // (A shape of one curve is that curve.)
         let on = match (on, set.first()) {
             (On::Inside | On::Several, None) => return,
@@ -216,8 +221,17 @@ impl Editor {
                         _ => left.first().map_or(c.on, |only| On::Part(*only)),
                     };
                     c.set = Rc::new(left);
-                } else if let On::Part(id) = c.on {
+                } else if let On::Part(id) = c.on
+                    && !(some_gone && !left.contains(&id))
+                {
                     c.set = Rc::new([id].into());
+                } else if some_gone {
+                    // (None of the pieces is the one clicked last, nor is what was before.)
+                    *c = Click {
+                        on: On::Several,
+                        set: Rc::new(left),
+                        picked: false,
+                    };
                 }
             }
             self.click_holds(c)
@@ -225,11 +239,19 @@ impl Editor {
         self.clicks.list = list;
     }
 
-    /// Whether these are all of one chain, or of what one click picks.
+    /// Whether these are all of one chain, one wall, or what one click picks.
     fn are_joined(&self, ids: &BTreeSet<EntityId>) -> bool {
-        ids.first().is_some_and(|id| {
-            let chain = self.whole_chain(*id);
-            chain.is_some_and(|c| ids.is_subset(&c)) || ids.is_subset(&self.pick_set(*id))
+        // (A curve in a closed group or a wall has no chain of its own, but the chain of one
+        // that joins it has all of its group.)
+        if let Some(chain) = ids.iter().find_map(|id| self.whole_chain(*id)) {
+            return ids.is_subset(&chain);
+        }
+        ids.first().is_some_and(|id| match self.build_at(*id) {
+            Some(BuildHit::Wall { wall, .. }) => {
+                let its = self.wall_curves(wall);
+                ids.iter().all(|id| its.contains(id))
+            }
+            _ => ids.is_subset(&self.pick_set(*id)),
         })
     }
 

@@ -177,6 +177,8 @@ const KEY_ANIMATE_SOLVES: &str = "drift.animate_solves";
 const KEY_G_BASE_POINT: &str = "drift.g_base_point";
 /// Preferences → Editing → Show where a move, rotate or scale began ("1" or "0").
 const KEY_SHOW_BEGAN: &str = "drift.show_began";
+/// Preferences → Editing → Simplify files as they are imported ("1" or "0"; on unless "0").
+const KEY_SIMPLIFY_IMPORTS: &str = "drift.simplify_imports";
 /// Preferences → Input → Shift+right-click sets the coordinate base ("1" or "0").
 const KEY_SHIFT_CLICK_BASE: &str = "drift.shift_click_base";
 /// Preferences → Editing → Arrow keys nudge by: "grid", or a length typed with its units
@@ -347,6 +349,11 @@ struct SimplifiedFrom {
     before: Vec<drift_core::Shape>,
     /// Put out of sight (Show original geometry).
     hidden: bool,
+    /// `before` by pass, and when (egui's clock) the passes began to land one after the
+    /// other on the canvas: a file just imported is shown being cleaned up. None: shown
+    /// all at once.
+    stages: Vec<(drift_geom::simplify::Pass, Vec<drift_core::Shape>)>,
+    landing_from: Option<f64>,
 }
 
 #[derive(Default)]
@@ -945,6 +952,8 @@ pub struct DriftApp {
     g_base_point: bool,
     /// Preferences → Editing → Show where a move, rotate or scale began: a faint outline.
     show_began: bool,
+    /// Preferences → Editing → Simplify files as they are imported (#918).
+    simplify_imports: bool,
     /// Preferences → Input → Shift+right-click sets the coordinate base.
     shift_click_base: bool,
     /// Preferences → Editing → Arrow keys nudge by: a set distance or the grid step (#693).
@@ -1273,6 +1282,7 @@ impl DriftApp {
             animate_solves: true,
             g_base_point: false,
             show_began: false,
+            simplify_imports: true,
             shift_click_base: true,
             nudge: Default::default(),
             nudge_text: String::new(),
@@ -1997,6 +2007,9 @@ impl DriftApp {
         if let Some(on) = storage.get_string(KEY_SHOW_BEGAN) {
             self.show_began = on == "1";
         }
+        if let Some(on) = storage.get_string(KEY_SIMPLIFY_IMPORTS) {
+            self.simplify_imports = on != "0";
+        }
         if let Some(on) = storage.get_string(KEY_SHIFT_CLICK_BASE) {
             self.shift_click_base = on != "0";
         }
@@ -2017,6 +2030,10 @@ impl DriftApp {
         storage.set_string(
             KEY_SHOW_BEGAN,
             if self.show_began { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            KEY_SIMPLIFY_IMPORTS,
+            if self.simplify_imports { "1" } else { "0" }.into(),
         );
         storage.set_string(
             KEY_SHIFT_CLICK_BASE,

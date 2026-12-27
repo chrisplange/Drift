@@ -1008,6 +1008,17 @@ impl DriftApp {
         .on_hover_text(
             "A faint outline of the picked geometry stays where it started until you place it",
         );
+        crate::theme::checkbox(
+            ui,
+            &mut self.simplify_imports,
+            "Simplify files as they are imported",
+        )
+        .on_hover_text(
+            "On: what a DXF, DWG, PDF or SVG brings in is cleaned up at once (lines in pieces \
+             joined, segments round a circle made an arc, curves drawn twice dropped), as its \
+             own undo step, with a panel to change or undo it. A file with nothing wrong \
+             shows nothing. Off: files come in as drawn; Simplify is in the command palette",
+        );
         theme::section(ui, "Selection");
         ui.label("Click picks");
         let picks = self.drawing.editor.prefs.pick_chains;

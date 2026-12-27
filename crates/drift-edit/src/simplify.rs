@@ -29,6 +29,9 @@ pub struct Simplified {
     /// something else, and the ones an end of which was moved. To show over the drawing as
     /// it is now, so that whatever differs can be seen.
     pub before: Vec<Shape>,
+    /// [`before`](Self::before) by the pass that changed each curve first, in the order the
+    /// passes are made: to show a file being cleaned up a pass at a time.
+    pub stages: Vec<(drift_geom::simplify::Pass, Vec<Shape>)>,
 }
 
 /// What tells curves apart for Simplify: curves that differ in any of it stay two.
@@ -50,6 +53,18 @@ impl Editor {
     pub fn simplify_curves(
         &self,
         only: Option<&BTreeSet<EntityId>>,
+    ) -> (Vec<Curve>, HashSet<EntityId>) {
+        self.curves_to_simplify(only, false)
+    }
+
+    /// [`simplify_curves`](Self::simplify_curves); with `alone`, the curves outside `only`
+    /// are not looked at at all (and no point of theirs is moved or made another), as what
+    /// is outside an open group isn't: for what a file brought in, which is cleaned up as
+    /// the file it was, not against whatever the drawing had where it landed.
+    fn curves_to_simplify(
+        &self,
+        only: Option<&BTreeSet<EntityId>>,
+        alone: bool,
     ) -> (Vec<Curve>, HashSet<EntityId>) {
         let doc = &self.doc;
         // Everything something else depends on.
@@ -80,7 +95,9 @@ impl Editor {
             }
             // (What isn't part of the block or group being edited is none of Simplify's:
             // not looked at, and no point of it is moved or made another.)
-            if scope.as_ref().is_some_and(|s| !s.contains(&id)) {
+            if scope.as_ref().is_some_and(|s| !s.contains(&id))
+                || (alone && only.is_some_and(|o| !o.contains(&id)))
+            {
                 fixed.extend(e.kind.points());
                 continue;
             }
@@ -160,7 +177,28 @@ impl Editor {
         only: Option<&BTreeSet<EntityId>>,
         options: &Options,
     ) -> Result<Simplified, String> {
-        let mut plan = self.simplify_plan(only, options);
+        self.simplify_with(only, false, options)
+    }
+
+    /// [`simplify`](Self::simplify) the curves of `only` as if they were all there is: no
+    /// other curve is looked at, so none of them goes for being drawn over one that was
+    /// there already, and no end is brought to one. For what a file just brought in.
+    pub fn simplify_alone(
+        &mut self,
+        only: &BTreeSet<EntityId>,
+        options: &Options,
+    ) -> Result<Simplified, String> {
+        self.simplify_with(Some(only), true, options)
+    }
+
+    fn simplify_with(
+        &mut self,
+        only: Option<&BTreeSet<EntityId>>,
+        alone: bool,
+        options: &Options,
+    ) -> Result<Simplified, String> {
+        let (curves, fixed) = self.curves_to_simplify(only, alone);
+        let mut plan = plan(&curves, &fixed, options);
         loop {
             if plan.is_empty() {
                 return Ok(Simplified::default());
@@ -193,8 +231,33 @@ impl Editor {
                 let moved = welded.flat_map(|p| on.get(p).into_iter().flatten().copied());
                 let changed: BTreeSet<EntityId> = reshaped.chain(moved).collect();
                 let before = changed.iter().filter_map(|id| was.get(id).copied());
+                // Each changed curve under the pass that touched it first.
+                let mut staged: HashSet<EntityId> = HashSet::new();
+                let mut stages: Vec<(drift_geom::simplify::Pass, Vec<Shape>)> = Vec::new();
+                let mut stage = |pass, ids: &mut dyn Iterator<Item = EntityId>| {
+                    let shapes: Vec<Shape> = ids
+                        .filter(|id| staged.insert(*id))
+                        .filter_map(|id| was.get(&id).copied())
+                        .collect();
+                    if shapes.is_empty() {
+                        return;
+                    }
+                    match stages.iter_mut().find(|(p, _)| *p == pass) {
+                        Some((_, of)) => of.extend(shapes),
+                        None => stages.push((pass, shapes)),
+                    }
+                };
+                for c in &done.changes {
+                    let keep = c.keep.filter(|_| c.becomes.is_some());
+                    stage(c.pass, &mut c.removed.iter().copied().chain(keep));
+                }
+                let welded = done.welds.iter().flat_map(|w| &w.points);
+                let mut moved = welded.flat_map(|p| on.get(p).into_iter().flatten().copied());
+                stage(drift_geom::simplify::Pass::Gaps, &mut moved);
+                stages.sort_by_key(|(pass, _)| *pass);
                 return Ok(Simplified {
                     before: before.collect(),
+                    stages,
                     plan: done,
                 });
             }

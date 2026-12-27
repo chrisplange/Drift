@@ -3212,3 +3212,191 @@ fn simplify_refuses_what_it_cannot_use() {
     assert_eq!(v["summary"], "Nothing to simplify");
     assert_eq!(s.editor.history.recorded(), steps);
 }
+
+/// One call takes a faulty CAD file to a clean block to place, and shows what it did.
+#[test]
+fn a_faulty_cad_file_becomes_a_clean_block_in_one_call() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-mend-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("seat.dxf"), faulty_seat_dxf()).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    let steps = s.editor.history.recorded();
+    let out = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "seat.dxf", "simplify": true }),
+    );
+    assert!(!out.is_error, "{}", out.json);
+    let v = out.json;
+    assert_eq!(s.editor.history.recorded(), steps + 1);
+    assert_eq!(v["name"], "seat", "{v}");
+    assert!((6..=10).contains(&v["curves"].as_u64().unwrap()), "{v}");
+    let done = &v["simplified"];
+    assert!(done["before"]["curves"].as_u64().unwrap() > 130, "{v}");
+    assert_eq!(done["before"]["regions"], 1, "{v}");
+    assert_eq!(done["after"]["regions"], 3, "{v}");
+    assert_eq!(done["after"]["open_ends"], 0, "{v}");
+    assert_eq!(done["after"]["curves"], v["curves"], "{v}");
+    // The size it came in at, in words.
+    let notes = v["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("400 × 3")),
+        "{v}"
+    );
+    // A picture of what changed comes with it: a PNG.
+    let png = out.image.expect("a picture");
+    assert_eq!(&png[1..4], b"PNG");
+    assert!(done["picture"].as_str().unwrap().contains("amber"));
+    // The drawing itself has only the block, and copies of it are placed as of any other.
+    assert_eq!(s.editor.doc.iter().count(), 0);
+    let placed = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "place", "block": "seat", "at": [1000, 0] }),
+    );
+    let b = placed["copy"]["bounds"].as_array().unwrap();
+    assert!(
+        (b[2].as_f64().unwrap() - b[0].as_f64().unwrap() - 400.0).abs() < 1.0,
+        "{placed}"
+    );
+    // As drawn, the same file is a block of every piece.
+    let raw = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "seat.dxf" }),
+    );
+    assert!(raw["curves"].as_u64().unwrap() > 130, "{raw}");
+    assert!(raw["simplified"].is_null());
+    // Without the picture, and what doesn't go together.
+    let quiet = s.call(
+        "blocks",
+        &json!({ "op": "insert_file", "path": "seat.dxf", "simplify": true, "picture": false }),
+    );
+    assert!(!quiet.is_error && quiet.image.is_none(), "{}", quiet.json);
+    let e = err(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "seat.dxf", "simplify": true, "link": true }),
+    );
+    assert!(e.contains("don't go together"), "{e}");
+    let e = err(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "seat.dxf", "simplify": true, "name": "x" }),
+    );
+    assert!(e.contains("leave out `name`"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A DXF of one line 10 long, with `header` (group codes of its HEADER section).
+fn ten_long_dxf(header: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nHEADER\n{header}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n\
+         20\n0\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+/// A file that says no unit is read in the unit given, or in inches where it is set up
+/// for imperial drawing; the result says which, and how big it came in.
+#[test]
+fn a_file_that_says_no_unit_is_read_in_the_one_given_or_the_one_it_hints_at() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-unit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bare.dxf"), ten_long_dxf("")).unwrap();
+    std::fs::write(
+        dir.join("imperial.dxf"),
+        ten_long_dxf("9\n$MEASUREMENT\n70\n0\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("metres.dxf"),
+        ten_long_dxf("9\n$INSUNITS\n70\n6\n"),
+    )
+    .unwrap();
+    let import = |file: &str, unit: Option<&str>| {
+        let mut s = Session::new().with_root(dir.clone());
+        let mut a = json!({ "path": file });
+        if let Some(unit) = unit {
+            a["unit"] = json!(unit);
+        }
+        let v = ok(&mut s, "import_file", a);
+        let b = v["bounds"].as_array().unwrap();
+        let width = b[2].as_f64().unwrap() - b[0].as_f64().unwrap();
+        let notes: Vec<String> = v["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_owned())
+            .collect();
+        (
+            width,
+            notes.join("; "),
+            v["size"].as_str().unwrap().to_owned(),
+        )
+    };
+    // Nothing to go by: the drawing's unit, and it says so.
+    let (width, notes, size) = import("bare.dxf", None);
+    assert_eq!(width, 10.0);
+    assert!(notes.contains("says no unit: read in mm"), "{notes}");
+    assert!(size.starts_with("10 × 0 mm"), "{size}");
+    // Told.
+    let (width, notes, _) = import("bare.dxf", Some("in"));
+    assert!(
+        (width - 254.0).abs() < 1e-9 && notes.is_empty(),
+        "{width} {notes}"
+    );
+    assert!((import("bare.dxf", Some("ft")).0 - 3048.0).abs() < 1e-9);
+    // Set up for imperial drawing: inches, and it says so; told otherwise, as told.
+    let (width, notes, _) = import("imperial.dxf", None);
+    assert!((width - 254.0).abs() < 1e-9, "{width}");
+    assert!(notes.contains("read in inches"), "{notes}");
+    assert_eq!(import("imperial.dxf", Some("mm")).0, 10.0);
+    // A file that says its unit is read in it, whatever is given.
+    let (width, notes, _) = import("metres.dxf", Some("in"));
+    assert!((width - 10_000.0).abs() < 1e-6, "{width}");
+    assert!(notes.contains("says its own unit"), "{notes}");
+    // The same for a block from a file.
+    let mut s = Session::new().with_root(dir.clone());
+    let v = ok(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "bare.dxf", "unit": "in" }),
+    );
+    assert!(v["notes"][0].as_str().unwrap().contains("254"), "{v}");
+    let mut s = Session::new().with_root(dir.clone());
+    let e = err(
+        &mut s,
+        "import_file",
+        json!({ "path": "bare.dxf", "unit": "yd" }),
+    );
+    assert!(e.contains("mm, cm, m, in or ft"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Simplify comes with a picture of what it changed, unless told not to.
+#[test]
+fn simplify_shows_what_it_changed() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-shown-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("seat.dxf"), faulty_seat_dxf()).unwrap();
+    let mut s = Session::new().with_root(dir.clone());
+    ok(&mut s, "import_file", json!({ "path": "seat.dxf" }));
+    let quiet = s.call("simplify", &json!({ "picture": false }));
+    assert!(!quiet.is_error && quiet.image.is_none(), "{}", quiet.json);
+    ok(&mut s, "undo", json!({}));
+    let shown = s.call("simplify", &json!({}));
+    assert!(!shown.is_error, "{}", shown.json);
+    assert_eq!(&shown.image.expect("a picture")[1..4], b"PNG");
+    // Nothing to do: nothing to show.
+    let again = s.call("simplify", &json!({}));
+    assert!(again.image.is_none() && again.json["picture"].is_null());
+    // And as a file comes in.
+    let mut s = Session::new().with_root(dir.clone());
+    let v = s.call(
+        "import_file",
+        &json!({ "path": "seat.dxf", "simplify": true }),
+    );
+    assert!(!v.is_error && v.image.is_some(), "{}", v.json);
+    let _ = std::fs::remove_dir_all(&dir);
+}

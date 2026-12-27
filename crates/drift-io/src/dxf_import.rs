@@ -186,6 +186,9 @@ pub struct DxfImport {
     pub sheet_rounded: bool,
     /// The file says its unit (`$INSUNITS`); one that doesn't was read in the default given.
     pub says_unit: bool,
+    /// The file is set up for imperial drawing (`$MEASUREMENT` 0): where it says no unit,
+    /// that is the sign it was drawn in inches.
+    pub says_imperial: bool,
     /// The external references (XREFs) it places: other files, which aren't read here.
     pub xrefs: Vec<DxfXref>,
 }
@@ -2791,6 +2794,7 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
         fill_edges_construction: false,
         sheet_rounded: false,
         says_unit: insunits.is_some_and(|code| unit_scale(code).is_some()),
+        says_imperial: measurement == Some(0),
         xrefs,
     })
 }

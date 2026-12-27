@@ -153,8 +153,8 @@ away from your open drawings altogether, start it with `--no-link`. If it's star
 | `layers`, `add_fill`, `add_text` | Layers, solid fills and hatches, and text. |
 | `blocks` | [Blocks](../tutorials/07-blocks.md): make one from curves, place copies, explode a copy, and turn a group into a block or a copy into a group. See [Blocks](#blocks) below. |
 | `library` | What the built-in block library has, with sizes, to furnish a plan. `blocks` and Drift scripts place its pieces by name, and warn about one that overlaps another, goes into a wall or blocks a door. |
-| `import_file` | DWG, DXF, SVG, PDF or Illustrator, as geometry or as an underlay to trace, at a scale such as `"1:50"`. |
-| `simplify` | Mending a drawing or block from another program: segmented curves become arcs and smooth curves, duplicates, overlaps and stray points go, gaps close, and symmetric halves come out the same. `import_file` does it as the file comes in with `simplify`: true. |
+| `import_file` | DWG, DXF, SVG, PDF or Illustrator, as geometry or as an underlay to trace, at a scale such as `"1:50"`. A DWG or DXF that says no unit is read in `unit` if given, or in inches if the file is set up for imperial drawing; the result says which and how big it came in. |
+| `simplify` | Mending a drawing or block from another program: segmented curves become arcs and smooth curves, duplicates, overlaps and stray points go, gaps close, and symmetric halves come out the same. `import_file` does it as the file comes in with `simplify`: true, and `blocks` `insert_file` with `simplify`: true turns a faulty DWG or DXF into one clean block in a single call. Each returns a picture of what changed. |
 | `render`, `analyze` | Checking: a picture of the drawing, and its degrees of freedom, conflicts, open ends and closed areas. |
 | `export` | PDF or SVG of the sheets, DWG or DXF (AutoCAD 2018, or R12 for laser cutters) of model space, with the sheets as layouts if asked (not R12), or a PNG. |
 | `run_script` | A [Drift script](script.md): rooms, walls, doors, grids, arrays, relations and dimensions written by name, in one call. |

@@ -97,9 +97,14 @@ update together. Keep a copy of anything you may need in an older version.
   **Simplify** (command palette) does the same to anything picked: duplicates and overlaps go,
   pieces join, segments become arcs and smooth curves, ends meet, and a drawing that is the same
   on both sides of a line stays so. A panel shows what was done and lets you change it.
-- **A faulty CAD block becomes a clean one over the AI link.** `import_file` with `simplify`
-  (or the `simplify` tool) turns a manufacturer's block of hundreds of short lines into a few
-  arcs and curves with closed areas that can be filled, and says what is still open.
+- **A faulty CAD block becomes a clean one over the AI link, in one call.** `blocks`
+  `insert_file` with `simplify` turns a manufacturer's DWG of hundreds of short lines into one
+  block of a few arcs and curves with closed areas that can be filled, says what is still
+  open, and returns a picture of what it changed. `import_file` with `simplify` and the
+  `simplify` tool do the same to plain curves.
+- **Files that don't say their unit** come in at the right size more often: one set up for
+  imperial drawing is read in inches, `unit` says otherwise, and the result says how big it
+  came in.
 
 - **Export PNG can draw by hand:** felt pen, pencil or watercolor looks, with a live preview, and
   white ink on a clear background for dark slides.

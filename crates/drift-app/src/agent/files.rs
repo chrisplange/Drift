@@ -213,10 +213,72 @@ fn scale_arg(a: &Value) -> Result<f64, String> {
     }
 }
 
+/// `a.unit`: what one unit of a DWG or DXF file that says no unit is, in millimetres.
+pub(super) fn unit_arg(a: &Value) -> Result<Option<f64>, String> {
+    Ok(Some(match args::opt_str(a, "unit")? {
+        None => return Ok(None),
+        Some("mm") => 1.0,
+        Some("cm") => 10.0,
+        Some("m") => 1000.0,
+        Some("in") => 25.4,
+        Some("ft") => 304.8,
+        Some(other) => return Err(format!("`unit` is mm, cm, m, in or ft, not \"{other}\"")),
+    }))
+}
+
+/// A DWG or DXF file read, and what to know of the unit it was read in.
+///
+/// A file that says its unit is read in it. One that doesn't is read in `unit` (mm to one)
+/// where that is given; else in inches where the file is set up for imperial drawing and the
+/// drawing is metric (it would otherwise come in a 25th of its size); else in the
+/// drawing's unit.
+pub(super) fn read_cad(
+    bytes: &[u8],
+    ext: &str,
+    doc_units: Units,
+    unit: Option<f64>,
+    scale: f64,
+) -> Result<(drift_io::dxf::DxfImport, Option<String>), String> {
+    let read = |mm: f64| match ext {
+        "dxf" => drift_io::dxf::read_at(&drift_io::dxf::decode(bytes), mm, scale),
+        _ => drift_edit::underlays::read_dwg_at(bytes, mm, scale),
+    };
+    let own = doc_units.length.mm_per_unit();
+    let import = read(unit.unwrap_or(own))?;
+    if import.says_unit {
+        let note = unit.map(|_| "the file says its own unit: `unit` was not used".to_owned());
+        return Ok((import, note));
+    }
+    if unit.is_some() {
+        return Ok((import, None));
+    }
+    if import.says_imperial && doc_units.length.is_metric() {
+        let note = "the file says no unit but is set up for imperial drawing: read in inches \
+                    (`unit` says otherwise)";
+        return Ok((read(25.4)?, Some(note.into())));
+    }
+    let note = format!(
+        "the file says no unit: read in {} (`unit` says otherwise, e.g. \"in\")",
+        doc_units.length.symbol()
+    );
+    Ok((import, Some(note)))
+}
+
+/// A size in words, in the drawing's unit: "667.1 × 691.8 mm".
+fn size_text(units: Units, size: DVec2) -> String {
+    let (w, h) = (units.format_length(size.x), units.format_length(size.y));
+    // (Imperial lengths carry their marks.)
+    if units.length.is_metric() {
+        format!("{w} × {h} {} (wide × high)", units.length.symbol())
+    } else {
+        format!("{w} × {h} (wide × high)")
+    }
+}
+
 /// The most curves an import lists by id.
 const MOST_IDS: usize = 2000;
 
-pub(super) fn import(s: &mut Session, a: &Value) -> Res {
+pub(super) fn import(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     let path = resolve(s, args::str_(a, "path")?, true)?;
     let name = path
         .file_name()
@@ -233,6 +295,12 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", shown(&path)))?;
     let text = || String::from_utf8_lossy(&bytes).into_owned();
     let unit = s.editor.doc.units().length.mm_per_unit();
+    let doc_units = s.editor.doc.units();
+    let file_unit = unit_arg(a)?;
+    if file_unit.is_some() && !matches!(ext.as_str(), "dxf" | "dwg") {
+        return Err("`unit` is for dwg and dxf files".into());
+    }
+    let mut unit_note = None;
     if underlay {
         let ed = &mut s.editor;
         let report = match ext.as_str() {
@@ -281,8 +349,11 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
         }
         // A DXF says its units (bare ones are read in the drawing's); `scale` multiplies.
         // Decoded as the app's import does it (a byte order mark, Windows Latin, #599).
-        "dxf" => drift_io::dxf::read_at(&drift_io::dxf::decode(&bytes), unit, scale)?,
-        "dwg" => drift_edit::underlays::read_dwg_at(&bytes, unit, scale)?,
+        "dxf" | "dwg" => {
+            let (import, note) = read_cad(&bytes, &ext, doc_units, file_unit, scale)?;
+            unit_note = note;
+            import
+        }
         other => {
             return Err(format!(
                 "can't import .{other} files (svg, pdf, ai, dxf or dwg)"
@@ -321,6 +392,7 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
         return Err(ed.out.notice.take().unwrap_or("the import failed".into()));
     }
     // Mended as it comes in, if asked: what the file brought, among itself alone.
+    let mut ghost = None;
     let simplified = match a.get("simplify") {
         None | Some(Value::Null | Value::Bool(false)) => None,
         Some(Value::Bool(true)) => {
@@ -331,6 +403,7 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
                 None => drift_edit::editor::Editor::repair_tolerance(&curves),
             };
             let done = ed.simplify_alone(&brought, &super::simplify::options(tolerance))?;
+            ghost = Some(done.before.clone());
             Some(super::simplify::report(ed, &done, tolerance))
         }
         Some(_) => return Err("`simplify` must be true or false".into()),
@@ -344,25 +417,38 @@ pub(super) fn import(s: &mut Session, a: &Value) -> Res {
     let b = ed.bounds_of(&made);
     let far = std::mem::take(&mut ed.out.far_off);
     let mut notes = report.notes.clone();
+    notes.extend(unit_note);
     if !far.is_empty() {
         notes.push(format!(
             "more than 100,000 km from the origin (likely stray objects): {}",
             drift_edit::checker::far_off_count(&ed.doc, &far)
         ));
     }
+    let size = b.map(|b| size_text(ed.doc.units(), b.max - b.min));
+    let made_ids: Vec<Value> = made
+        .iter()
+        .filter(|id| ed.doc.get(**id).is_some_and(|e| !e.kind.is_point()))
+        .map(|id| args::id(*id))
+        .collect();
+    // A picture of what was mended, the curves that changed as they were over it.
+    if let Some(before) = ghost
+        && args::opt_bool(a, "picture")?.unwrap_or(true)
+    {
+        let region = b.map(|b| {
+            let pad = (b.max - b.min).max_element() * 0.06;
+            [b.min.x - pad, b.min.y - pad, b.max.x + pad, b.max.y + pad]
+        });
+        super::simplify::picture(s, before, region, image);
+    }
     Ok(json!({
         "curves": curves,
+        "size": size,
         "bounds": b.map(|b| json!([args::num(b.min.x), args::num(b.min.y), args::num(b.max.x), args::num(b.max.y)])),
         "skipped": report.skipped.iter().map(|(what, n)| format!("{n} {what}")).collect::<Vec<_>>(),
         "notes": notes,
         "pictures": pictures.map(|id| id.to_string()),
         "simplified": simplified,
-        "ids": (curves <= MOST_IDS).then(|| {
-            let curve = |id: &&drift_core::EntityId| {
-                ed.doc.get(**id).is_some_and(|e| !e.kind.is_point())
-            };
-            made.iter().filter(curve).map(|id| args::id(*id)).collect::<Vec<_>>()
-        }),
+        "ids": (curves <= MOST_IDS).then_some(made_ids),
     }))
 }
 
@@ -627,6 +713,81 @@ pub(super) fn read_blocks_at(
     crate::app::block_files_ui::read_blocks(&name, &bytes, units)
         .map(|file| (path.clone(), sum, file))
         .map_err(|e| format!("{}: {e}", shown(&path)))
+}
+
+/// The blocks of the DWG or DXF file `raw` names, read in `unit` where the file says none,
+/// and with `simplify` mended first: everything the file shows as plain curves (the copies
+/// of its blocks exploded), simplified as the `simplify` tool does it, which is then the
+/// file's first block, the whole drawing. With them, what the mending did, and a picture.
+pub(super) fn read_blocks_mended(
+    s: &mut Session,
+    raw: &str,
+    a: &Value,
+    image: &mut Option<Vec<u8>>,
+) -> Result<
+    (
+        PathBuf,
+        u64,
+        drift_edit::block_files::BlockFile,
+        Option<Value>,
+    ),
+    String,
+> {
+    use drift_edit::block_files::BlockFile;
+    let path = resolve(s, raw, true)?;
+    let ext = extension(&path);
+    if !matches!(ext.as_str(), "dxf" | "dwg") {
+        return Err("`simplify` and `unit` are for .dwg and .dxf files".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", shown(&path)))?;
+    let stem = path
+        .file_stem()
+        .map_or("Block".into(), |n| n.to_string_lossy().into_owned());
+    let units = s.editor.doc.units();
+    let sum = drift_core::BlockLink::sum_of(&bytes);
+    let failed = |e: String| format!("{}: {e}", shown(&path));
+    let (import, note) = read_cad(&bytes, &ext, units, unit_arg(a)?, 1.0).map_err(failed)?;
+    let (mut ed, skipped) = BlockFile::cad_drawing(&import, units).map_err(failed)?;
+    let mut mended = None;
+    if args::opt_bool(a, "simplify")?.unwrap_or(false) {
+        // (Copies of copies: until none is left.)
+        for _ in 0..8 {
+            let copies: std::collections::BTreeSet<_> =
+                ed.doc.instances().map(|(id, _)| id).collect();
+            if copies.is_empty() {
+                break;
+            }
+            ed.selection.clear();
+            ed.selected_instances = copies;
+            ed.explode_selected();
+        }
+        let (curves, _) = ed.simplify_curves(None);
+        let tolerance = match super::simplify::tolerance_arg(a)? {
+            Some(t) => t,
+            None => drift_edit::editor::Editor::repair_tolerance(&curves),
+        };
+        let before = super::simplify::counts(&mut ed);
+        let done = ed.simplify(None, &super::simplify::options(tolerance))?;
+        let mut v = super::simplify::report(&mut ed, &done, tolerance);
+        v["before"] = before;
+        v["after"] = super::simplify::state(&mut ed);
+        if !done.before.is_empty() && args::opt_bool(a, "picture")?.unwrap_or(true) {
+            // (The picture is of the file's drawing, not of the one it goes into.)
+            std::mem::swap(&mut s.editor, &mut ed);
+            super::simplify::picture(s, done.before, None, image);
+            std::mem::swap(&mut s.editor, &mut ed);
+            v["picture"] = json!(super::simplify::PICTURE);
+        }
+        mended = Some(v);
+    }
+    let mut file = BlockFile::of_cad_drawing(&ed.doc, &skipped, &stem).map_err(failed)?;
+    file.notes.extend(note);
+    let b = ed.bounds();
+    if !b.is_empty() {
+        let d = b.max - b.min;
+        file.notes.push(format!("it is {}", size_text(units, d)));
+    }
+    Ok((path, sum, file, mended))
 }
 
 /// The link of a block read from the file at `path` (which holds `sum`): the file in full,

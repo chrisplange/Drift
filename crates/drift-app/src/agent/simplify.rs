@@ -12,6 +12,11 @@ use serde_json::{Value, json};
 use super::args::{self, num, pt};
 use super::{Res, Session};
 
+/// What the picture a Simplify comes with shows.
+pub(super) const PICTURE: &str = "the result as it is drawn, over an amber band where curves \
+                                  changed, with an amber dot at each end of every curve that \
+                                  was there (a string of dots is a curve that was in pieces)";
+
 /// The most open ends listed.
 const MOST_ENDS: usize = 40;
 
@@ -100,13 +105,22 @@ pub(super) fn report(ed: &mut Editor, done: &Simplified, tolerance: f64) -> Valu
 }
 
 /// The state of the drawing's outlines: its curves, closed areas and open ends.
-fn state(ed: &mut Editor) -> Value {
+pub(super) fn state(ed: &mut Editor) -> Value {
     let curves = ed.doc.iter().filter(|(_, e)| !e.kind.is_point()).count();
     let regions = ed.regions().len();
     let open = open_ends(ed);
     let mut v = json!({ "curves": curves, "regions": regions, "open_ends": open.len() });
     if !open.is_empty() {
         v["open_at"] = json!(open.iter().take(MOST_ENDS).collect::<Vec<_>>());
+    }
+    v
+}
+
+/// [`state`] without where the open ends are: for the drawing before it is mended.
+pub(super) fn counts(ed: &mut Editor) -> Value {
+    let mut v = state(ed);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("open_at");
     }
     v
 }
@@ -128,7 +142,31 @@ pub(super) fn tolerance_arg(a: &Value) -> Result<Option<f64>, String> {
     }
 }
 
-pub(super) fn simplify(s: &mut Session, a: &Value) -> Res {
+/// A picture of the drawing (of `region`, or all of it) with `before`, the curves a
+/// Simplify changed as they were, dashed in amber over it: what differs can be seen. Left
+/// out where it can't be drawn.
+pub(super) fn picture(
+    s: &mut Session,
+    before: Vec<drift_core::Shape>,
+    region: Option<[f64; 4]>,
+    image: &mut Option<Vec<u8>>,
+) {
+    s.ghost = before;
+    let mut look = json!({
+        "labels": "none", "relations": false, "dof_colors": false, "dimensions": false,
+        "points": false,
+    });
+    if let Some(region) = region {
+        look["region"] = json!(region);
+    }
+    let mut made = None;
+    if super::render::render(s, &look, &mut made).is_ok() {
+        *image = made;
+    }
+    s.ghost = Vec::new();
+}
+
+pub(super) fn simplify(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     let only: Option<BTreeSet<EntityId>> = match a.get("ids") {
         None | Some(Value::Null) => None,
         Some(_) => Some(
@@ -146,10 +184,14 @@ pub(super) fn simplify(s: &mut Session, a: &Value) -> Res {
         Some(t) => t,
         None => Editor::repair_tolerance(&curves),
     };
-    let before = state(ed);
+    let before = counts(ed);
     let done = ed.simplify(only.as_ref(), &options(tolerance))?;
     let mut v = report(ed, &done, tolerance);
     v["before"] = before;
     v["after"] = state(ed);
+    if !done.before.is_empty() && args::opt_bool(a, "picture")?.unwrap_or(true) {
+        picture(s, done.before, None, image);
+        v["picture"] = json!(PICTURE);
+    }
     Ok(v)
 }

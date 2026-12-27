@@ -236,6 +236,7 @@ pub fn to_import(art: &Artwork, options: &ImportOptions) -> DxfImport {
         fill_edges_construction: options.construction_edges,
         sheet_rounded: true,
         says_unit: true,
+        says_imperial: false,
         ..Default::default()
     };
     out.layers = art

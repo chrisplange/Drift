@@ -76,6 +76,9 @@ pub struct Session {
     /// Inside a batch or a script: the files to write once all of it has succeeded (a
     /// failure undoes the drawing's changes, but couldn't undo a file).
     to_write: Option<Vec<files::ToWrite>>,
+    /// Shapes the next picture shows dashed in amber over the drawing: what a Simplify
+    /// changed, as it was.
+    ghost: Vec<drift_core::Shape>,
 }
 
 /// A drawing open in Drift, lent to the tools for one call through the live link.
@@ -140,6 +143,7 @@ pub fn call_live(
         live: Some(Live::default()),
         new_rules: doc.new_rules,
         to_write: None,
+        ghost: Vec::new(),
     };
     if let Some(root) = root {
         s = s.with_root(root);
@@ -182,6 +186,7 @@ impl Session {
             live: None,
             new_rules: drift_core::DrawingRules::default(),
             to_write: None,
+            ghost: Vec::new(),
         }
     }
 
@@ -333,10 +338,10 @@ impl Session {
             "add_text" => self.step(&step("text"), |s| edit::add_text(s, a)),
             "blocks" => {
                 let label = blocks::label(a);
-                self.step(&step(label), |s| blocks::blocks(s, a))
+                self.step(&step(label), |s| blocks::blocks(s, a, image))
             }
-            "import_file" => self.step(&step("import"), |s| files::import(s, a)),
-            "simplify" => self.step(&step("simplify"), |s| simplify::simplify(s, a)),
+            "import_file" => self.step(&step("import"), |s| files::import(s, a, image)),
+            "simplify" => self.step(&step("simplify"), |s| simplify::simplify(s, a, image)),
             "batch" => self.step(&step("batch"), |s| {
                 let done = s.holding_files(|s| s.batch(a, image))?;
                 s.write_held()?;

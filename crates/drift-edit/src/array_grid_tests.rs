@@ -404,3 +404,109 @@ fn a_dragged_angle_is_said_plainly() {
         ed.undo();
     }
 }
+
+/// Spaced by a clear gap, a slanted row or grid stretched one way goes where the stretch takes
+/// it: its steps, not its gaps, are what stretch. (The review of #927.)
+#[test]
+fn slanted_clear_gaps_stretch_true() {
+    for fill in [false, true] {
+        let mut ed = Editor::default();
+        let ids = square(&mut ed);
+        let gap = |sized: f64| {
+            if fill {
+                Sizing::Fill {
+                    most: sized.into(),
+                    length: 60.0.into(),
+                }
+            } else {
+                Sizing::Spacing {
+                    count: 3.0.into(),
+                    spacing: sized.into(),
+                }
+            }
+        };
+        let layout = ArrayLayout::Linear {
+            direction: 60.0.into(),
+            sizing: gap(5.0),
+            clear: true,
+            across: Some(drift_core::Across {
+                angle: 75.0.into(),
+                sizing: gap(8.0),
+                clear: true,
+            }),
+        };
+        let id = array(&mut ed, &ids, layout);
+        let steps = |ed: &Editor| {
+            let s = ed.array_steps(ed.doc.array(id).unwrap()).unwrap();
+            let drift_core::Step::Move(along) = s.step else {
+                panic!()
+            };
+            (s.count, s.rows, along, s.across)
+        };
+        let was = steps(&ed);
+        for by in [v(2.0, 1.0), v(1.0, 0.25), v(2.0, 2.0)] {
+            let before = steps(&ed);
+            one_step(&mut ed, |ed| {
+                ed.selection = ed.array_pick_set(id);
+                ed.selection.extend(&ids);
+                let points = ed.doc.defining_points(ids.iter().copied());
+                let points: BTreeSet<EntityId> = points.into_iter().collect();
+                let arrays = ed.arrays_moving(&ids, &[]);
+                ed.doc.begin();
+                assert!(ed.scale_geometry(&ids, &points, v(0.0, 0.0), by, false, &arrays));
+                assert!(ed.commit("Scale"));
+            });
+            let now = steps(&ed);
+            assert_eq!((now.0, now.1), (was.0, was.1), "as many: {fill} {by}");
+            let want = [before.2 * by, before.3 * by];
+            assert!(
+                crate::arrays_tests::near(&[now.2, now.3], &want),
+                "{by}: {now:?} not {want:?}"
+            );
+            assert!(up_to_date(&ed));
+        }
+    }
+}
+
+/// Scaled alike both ways, a row by a clear gap spreads by the scale too when its source
+/// doesn't: an offset in it keeps its distance.
+#[test]
+fn clear_gaps_spread_evenly_whatever_the_source_does() {
+    let clear = |spacing: f64| ArrayLayout::Linear {
+        direction: 30.0.into(),
+        sizing: Sizing::Spacing {
+            count: 3.0.into(),
+            spacing: spacing.into(),
+        },
+        clear: true,
+        across: None,
+    };
+    let step = |ed: &Editor, id: ArrayId| {
+        let s = ed.array_steps(ed.doc.array(id).unwrap()).unwrap();
+        let drift_core::Step::Move(d) = s.step else {
+            panic!()
+        };
+        d
+    };
+    let mut ed = Editor::default();
+    let ids = square(&mut ed);
+    ed.doc.begin();
+    let offset = drift_core::Offset::new(ids.clone(), drift_core::offsets::Side::Right, 2.0);
+    let x = ed.doc.add_offset(offset).unwrap();
+    assert!(ed.commit("Offset"));
+    let mut source = ids.clone();
+    source.extend(ed.doc.offset(x).unwrap().made.curves.values());
+    let id = array(&mut ed, &source, clear(5.0));
+    let was = step(&ed, id);
+    ed.selection = ed.array_pick_set(id);
+    ed.selection.extend(&source);
+    let points = ed.doc.defining_points(ids.iter().copied());
+    let points: BTreeSet<EntityId> = points.into_iter().collect();
+    let arrays = ed.arrays_moving(&ids, &[]);
+    assert_eq!(arrays.len(), 1);
+    ed.doc.begin();
+    assert!(ed.scale_geometry(&ids, &points, v(0.0, 0.0), v(2.0, 2.0), false, &arrays));
+    assert!(ed.commit("Scale"));
+    let now = step(&ed, id);
+    assert!(now.distance(was * 2.0) < 1e-6, "{now} {was}");
+}

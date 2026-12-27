@@ -2209,6 +2209,7 @@ fn model_space<'a>(
 /// A drawing's dimensions, notes, marks and centre lines as the lines and text they are
 /// drawn with, at full size (world millimetres), sized for the drawing's own scale: what a
 /// drawing that links this one shows of them.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn annotation_items(ed: &Editor, painter: &egui::Painter) -> Vec<Item> {
     let mut d = Drawing::new(DVec2::ZERO);
     let space = model_space(

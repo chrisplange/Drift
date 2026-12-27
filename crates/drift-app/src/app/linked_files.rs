@@ -167,6 +167,14 @@ pub(crate) const ANNOTATIONS: &str = "Dimensions and notes";
 /// of it, as the lines and text they are drawn with there, at the drawing's own scale. They
 /// are on a layer of their own ([`ANNOTATIONS`]), to show or hide where the drawing is
 /// linked. (Arrowheads and dots are their outlines; a patch behind text is left out.)
+#[cfg(target_arch = "wasm32")]
+fn add_annotations(_file: &mut BlockFile, _ed: &drift_edit::editor::Editor) {}
+
+/// Add a drawing's dimensions, notes, marks and centre lines to the block made of the whole
+/// of it, as the lines and text they are drawn with there, at the drawing's own scale. They
+/// are on a layer of their own ([`ANNOTATIONS`]), to show or hide where the drawing is
+/// linked. (Arrowheads and dots are their outlines; a patch behind text is left out.)
+#[cfg(not(target_arch = "wasm32"))]
 fn add_annotations(file: &mut BlockFile, ed: &drift_edit::editor::Editor) {
     use drift_core::{BlockItem, LineKind, LineWeight, Shape, SketchText, TextAlign, TextFont};
     use drift_draft::page::{Align, Prim};

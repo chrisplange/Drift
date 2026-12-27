@@ -776,7 +776,7 @@ pub(super) fn cut_length(said: &str, side: Side) -> &str {
 
 /// A round step for a cut's length, no less than `least` millimetres: 1, 2 or 5 of some power
 /// of ten of the drawing's unit, or (in feet and inches, and fractions of them) an inch halved
-/// or doubled.
+/// or doubled. In feet and inches those over an inch go into feet, so whole ones are reached.
 pub(super) fn cut_step(least: f64, units: drift_core::Units) -> f64 {
     use drift_core::LengthFormat;
     if !(least > 0.0 && least.is_finite()) {
@@ -785,6 +785,11 @@ pub(super) fn cut_step(least: f64, units: drift_core::Units) -> f64 {
     let unit = units.length.mm_per_unit();
     let least = least / unit;
     let step = match units.length {
+        LengthFormat::Architectural if least > 12.0 => 12.0 * (least / 12.0).log2().ceil().exp2(),
+        LengthFormat::Architectural if least > 1.0 => {
+            let into_feet = [2.0, 3.0, 6.0, 12.0].into_iter().find(|k| *k >= least);
+            into_feet.unwrap_or(12.0)
+        }
         LengthFormat::Architectural | LengthFormat::FractionalInch => {
             2f64.powf(least.log2().ceil()).max(1.0 / 16.0)
         }
@@ -795,4 +800,67 @@ pub(super) fn cut_step(least: f64, units: drift_core::Units) -> f64 {
         }
     };
     step * unit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drift_core::{LengthFormat, Units};
+
+    #[test]
+    fn a_cut_is_dragged_by_round_steps_of_the_drawings_unit() {
+        let step = |length: LengthFormat, least: f64| {
+            let units = Units {
+                length,
+                ..Units::metric()
+            };
+            let step = cut_step(least * length.mm_per_unit(), units) / length.mm_per_unit();
+            (step * 1e9).round() / 1e9
+        };
+        for (least, round) in [
+            (0.03, 0.05),
+            (0.4, 0.5),
+            (1.0, 1.0),
+            (30.0, 50.0),
+            (60.0, 100.0),
+        ] {
+            assert_eq!(step(LengthFormat::Millimetre, least), round, "{least} mm");
+            assert_eq!(step(LengthFormat::Foot, least), round, "{least} ft");
+        }
+        // In inches.
+        for (least, round) in [
+            (0.001, 0.0625),
+            (0.3, 0.5),
+            (1.5, 2.0),
+            (2.6, 3.0),
+            (5.6, 6.0),
+        ] {
+            assert_eq!(
+                step(LengthFormat::Architectural, least),
+                round,
+                "{least} in"
+            );
+        }
+        for (least, round) in [(7.0, 12.0), (13.0, 24.0), (30.0, 48.0)] {
+            assert_eq!(
+                step(LengthFormat::Architectural, least),
+                round,
+                "{least} in"
+            );
+        }
+        assert_eq!(step(LengthFormat::FractionalInch, 5.6), 8.0);
+        assert_eq!(cut_step(f64::INFINITY, Units::metric()), 0.0);
+    }
+
+    #[test]
+    fn a_cut_is_said_in_feet_and_inches() {
+        let units = Units {
+            length: LengthFormat::Architectural,
+            ..Units::metric()
+        };
+        let cut = Cut::new(Side::SectionPlan, DVec3::splat(120.0 * 25.4)).unwrap();
+        let said = cut_said(&cut, cut.through(42.0 * 25.4), units);
+        assert_eq!(said, "3'-6\" above the bottom");
+        assert_eq!(cut_length(&said, Side::SectionPlan), "3'-6\"");
+    }
 }

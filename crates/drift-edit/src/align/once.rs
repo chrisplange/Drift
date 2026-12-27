@@ -16,7 +16,7 @@ use drift_solver::{BAR, FLOOR_ULPS, Lowered, Param, radius_of};
 
 use super::{Aligned, Joined, Plan, Refusal, Thing, landed, sides_kept};
 use crate::build::BuildHit;
-use crate::editor::{EditError, Editor, is_quarter_turn};
+use crate::editor::{EditError, Editor, Lifted, is_quarter_turn};
 
 /// What one pick goes by and what moves with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1486,20 +1486,11 @@ impl Editor {
             paths.extend(of_run);
         }
         // What the level and plumb relations of each that turns are, off while it does.
-        let last = |ed: &Self| ed.doc.constraints().map(|(id, _)| id).max();
-        let before = last(self);
         let mut turned = Vec::new();
         // (A turn Rotate would round off takes none off.)
         let turning = links().zip(&paths).filter(|(_, path)| path.clearly_turns());
         for (link, path) in turning {
-            let job = &jobs[link.job];
-            let dims = self.level_dimensions(&job.thing.ids, &job.points);
-            let level = self.level_relations(job);
-            for (id, _) in &level {
-                self.doc.remove_constraint(*id);
-            }
-            let level: Vec<Constraint> = level.into_iter().map(|(_, c)| c).collect();
-            turned.push((level, dims, path.degrees()));
+            turned.push((self.lift_level(&jobs[link.job]), path.degrees()));
         }
         let all = Places {
             points: placed.iter().flat_map(|p| p.points.clone()).collect(),
@@ -1521,9 +1512,8 @@ impl Editor {
                 return Err(jobs[link.job].held());
             }
         }
-        for (level, dims, degrees) in turned {
-            let last = before.max(last(self));
-            self.put_back_turned(&level, dims, last, degrees);
+        for (level, degrees) in turned {
+            self.put_back_turned(&level, degrees);
         }
         Ok(placed)
     }
@@ -1837,14 +1827,9 @@ impl Editor {
             return Ok(there);
         }
         may_turn?;
-        let dims = self.level_dimensions(&job.thing.ids, &job.points);
-        let level = self.level_relations(job);
-        let removed: Vec<Constraint> = level.iter().map(|(_, c)| *c).collect();
-        for (id, _) in level {
-            self.doc.remove_constraint(id);
-        }
+        let removed = self.lift_level(job);
         self.close_in(&to, scope);
-        self.stay_square(&removed, dims, 0.0);
+        self.stay_square(&removed, 0.0);
         if self.at_places(&to) {
             Ok(to)
         } else {
@@ -1872,6 +1857,12 @@ impl Editor {
             .filter(|(_, c)| is_level(c) && c.entities().all(within))
             .map(|(id, c)| (id, *c))
             .collect()
+    }
+
+    /// Take those off, to be put back once it has turned.
+    fn lift_level(&mut self, job: &Job) -> Vec<Lifted> {
+        let level = self.level_relations(job).into_iter();
+        level.filter_map(|(id, _)| self.lift(id)).collect()
     }
 
     /// Whether `job` may turn as `path` has it: not a wall others join, nor against a Fix

@@ -334,7 +334,7 @@ fn what_is_typed_in_the_window_is_kept_or_given_up() {
     }) else {
         return;
     };
-    h.state_mut().show_drawing_settings = true;
+    crate::ui_tests::open_drawing_settings_on(&mut h, crate::app::start_ui::DrawingPage::Sheets);
     h.run();
     h.state_mut().open_keynotes();
     h.run();

@@ -2391,7 +2391,7 @@ impl DriftApp {
             )
             .clicked()
         {
-            self.open_drawing_settings(ui.ctx());
+            self.open_drawing_settings_at(ui.ctx(), crate::app::start_ui::DrawingPage::Drafting);
         }
         theme::bar_divider(ui);
     }

@@ -23,6 +23,46 @@ pub(super) fn why_plain(ed: &Editor, ids: &[EntityId]) -> Option<&'static str> {
     ed.no_live_array(ids, &[], &Default::default())
 }
 
+/// The most curves a call copies: more would fill the memory.
+const MOST_CURVES: f64 = 200_000.0;
+
+/// Refuse what `a` gives of `keys`, which `what` has no use for: better than to pass it over.
+fn refuse(a: &Value, keys: &[&str], what: &str) -> Result<(), String> {
+    let given = |k: &&&str| !matches!(a.get(**k), None | Some(Value::Null | Value::Bool(false)));
+    match keys.iter().find(given) {
+        Some(k) => Err(format!("{what} has no `{k}`")),
+        None => Ok(()),
+    }
+}
+
+/// Refuse what a grid's `rows` don't have.
+fn check_rows(a: &Value) -> Result<(), String> {
+    const KEYS: [&str; 5] = ["count", "spacing", "length", "angle", "clear"];
+    let given = a.get("rows").and_then(Value::as_object);
+    match given.and_then(|r| r.keys().find(|k| !KEYS.contains(&k.as_str()))) {
+        Some(k) => Err(format!(
+            "`rows` has no `{k}` (it takes {})",
+            KEYS.join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether the spacing is the gap left: not one a length works out, center to center.
+fn clear(a: &Value, now: bool, sizing: &Sizing) -> Result<bool, String> {
+    let asked = args::opt_bool(a, "clear")?;
+    let by_length = matches!(sizing, Sizing::Length { .. });
+    if by_length && asked == Some(true) {
+        return Err("`clear` goes with a spacing, not with a count over a length".into());
+    }
+    Ok(asked.unwrap_or(now) && !by_length)
+}
+
+/// An angle in degrees: a number, or text with a unit or variables.
+pub(super) fn degrees(ed: &Editor, a: &Value, key: &str) -> Result<f64, String> {
+    Ok(needed(amount(ed, a, key, Kind::Angle)?, key)?.value)
+}
+
 /// A number an array is set by: a number (mm, degrees), or text as typed, which is kept where
 /// it uses variables.
 fn amount(ed: &Editor, a: &Value, key: &str, kind: Kind) -> Result<Option<Amount>, String> {
@@ -73,10 +113,12 @@ fn rows(ed: &Editor, a: &Value) -> Result<Option<Across>, String> {
     if !r.is_object() {
         return Err("`rows` is { count, spacing, angle? }".into());
     }
+    check_rows(a)?;
+    let sizing = sizing(ed, r).map_err(|e| format!("`rows`: {e}"))?;
     Ok(Some(Across {
         angle: amount(ed, r, "angle", Kind::Angle)?.unwrap_or(90.0.into()),
-        sizing: sizing(ed, r).map_err(|e| format!("`rows`: {e}"))?,
-        clear: args::opt_bool(r, "clear")?.unwrap_or(false),
+        clear: clear(r, false, &sizing).map_err(|e| format!("`rows`: {e}"))?,
+        sizing,
     }))
 }
 
@@ -92,8 +134,64 @@ fn unset() -> ArrayLayout {
 
 /// `transform`'s linear_array, circular_array and path_array.
 pub(super) fn make(s: &mut Session, a: &Value, op: &str, ids: &[EntityId]) -> Res {
+    // (Each once, whatever the ids given.)
+    let mut seen = BTreeSet::new();
+    let ids: Vec<EntityId> = (ids.iter().copied()).filter(|i| seen.insert(*i)).collect();
+    let ids = ids.as_slice();
+    let (keys, what): (&[&str], _) = match op {
+        "linear_array" if a.get("by").is_some_and(|b| !b.is_null()) => (
+            &[
+                "spacing",
+                "length",
+                "direction",
+                "about",
+                "angle",
+                "along",
+                "align",
+                "reverse",
+            ],
+            "a linear array with `by`",
+        ),
+        "linear_array" => (
+            &["about", "angle", "along", "align", "reverse"],
+            "a linear array (its way is `direction`)",
+        ),
+        "circular_array" => (
+            &[
+                "by",
+                "spacing",
+                "length",
+                "direction",
+                "clear",
+                "rows",
+                "along",
+                "align",
+                "reverse",
+            ],
+            "a circular array",
+        ),
+        _ => (
+            &[
+                "by",
+                "length",
+                "direction",
+                "clear",
+                "rows",
+                "about",
+                "angle",
+                "dimension",
+            ],
+            "an array along a path",
+        ),
+    };
+    refuse(a, keys, what)?;
     let ed = &s.editor;
     let mut draft = ed.array_draft(ids, &[], unset(), Default::default());
+    if ids.iter().all(|i| ed.doc.point(*i).is_ok()) {
+        // (Points alone have no middle to go by, and are only ever copied plain.)
+        draft.source = ids.to_vec();
+        draft.base = drift_core::ArrayBase::Point(ids[0]);
+    }
     let by = args::opt_vec2(a, "by")?;
     let mut along = None;
     draft.layout = match op {
@@ -115,8 +213,8 @@ pub(super) fn make(s: &mut Session, a: &Value, op: &str, ids: &[EntityId]) -> Re
             };
             ArrayLayout::Linear {
                 direction,
+                clear: clear(a, false, &sizing)?,
                 sizing,
-                clear: args::opt_bool(a, "clear")?.unwrap_or(false),
                 across: rows(ed, a)?,
             }
         }
@@ -156,6 +254,11 @@ pub(super) fn make(s: &mut Session, a: &Value, op: &str, ids: &[EntityId]) -> Re
         _ => 0.0,
     };
     let many = count > f64::from(MOST_PLACES);
+    if count * ids.len() as f64 > MOST_CURVES {
+        return Err(format!(
+            "that is more than {MOST_CURVES} curves: use a smaller count"
+        ));
+    }
     let why = if many {
         Some("of more than 2000")
     } else {
@@ -194,7 +297,9 @@ pub(super) fn make(s: &mut Session, a: &Value, op: &str, ids: &[EntityId]) -> Re
     if steps.total() < 2 {
         return Err(too_few(&draft));
     }
-    let id = keeping_picks(s, |ed| ed.make_array(draft).map_err(|e| e.to_string()))?;
+    let id = s
+        .editor
+        .keeping_picks(|ed| ed.make_array(draft).map_err(|e| e.to_string()))?;
     if args::opt_bool(a, "dimension")?.unwrap_or(false) {
         s.editor.show_array_dimension(id, false, true);
         s.editor.show_array_dimension(id, true, true);
@@ -209,23 +314,18 @@ pub(super) fn make(s: &mut Session, a: &Value, op: &str, ids: &[EntityId]) -> Re
 }
 
 fn too_few(a: &Array) -> String {
-    if a.layout.path().is_empty() {
+    let one = match &a.layout {
+        ArrayLayout::Path {
+            sizing: PathSizing::Spacing { count, .. } | PathSizing::Even { count },
+            ..
+        } => count.value < 2.0,
+        _ => true,
+    };
+    if one {
         "the count must be at least 2".into()
     } else {
         "there is no room on the path for a copy".into()
     }
-}
-
-/// `f`, with what is picked in the window left as it was, as far as it is still there.
-fn keeping_picks<T>(s: &mut Session, f: impl FnOnce(&mut Editor) -> T) -> T {
-    let ed = &mut s.editor;
-    let (curves, blocks) = (ed.selection.clone(), ed.selected_instances.clone());
-    let out = f(ed);
-    ed.selection = curves;
-    ed.selection.retain(|c| ed.doc.contains(*c));
-    ed.selected_instances = blocks;
-    (ed.selected_instances).retain(|i| ed.doc.instance(*i).is_some());
-    out
 }
 
 /// The curves array `id` made: place by place, each in the source's order.
@@ -308,9 +408,9 @@ pub(super) fn describe(ed: &Editor, id: ArrayId) -> Value {
         }
         ArrayLayout::Path {
             path,
-            reverse,
             sizing,
             align,
+            ..
         } => {
             o["kind"] = json!("path");
             o["along"] = json!(path.iter().map(|c| args::id(*c)).collect::<Vec<_>>());
@@ -321,11 +421,17 @@ pub(super) fn describe(ed: &Editor, id: ArrayId) -> Value {
                 PathSizing::Even { count } => o["count"] = said(count),
                 PathSizing::Fill { most } => o["at_most"] = said(most),
             }
-            (o["align"], o["reverse"]) = (json!(align), json!(reverse));
+            o["align"] = json!(align);
         }
     }
     if let Ok(steps) = ed.array_steps(a) {
         o["places"] = json!(steps.total());
+        if let drift_core::Step::Path(p) = &steps.step
+            && let Some((next, _)) = p.at.first()
+        {
+            // (Which way it goes.)
+            (o["from"], o["next"]) = (pt(p.from), pt(*next));
+        }
         let out: Vec<Value> = (a.skip.iter().filter(|k| steps.has(**k)))
             .map(|k| place_said(*k, steps.rows > 1))
             .collect();
@@ -416,18 +522,31 @@ fn resize(ed: &Editor, a: &Value, sizing: &mut Sizing) -> Result<(), String> {
 /// `edit_array`: change an array, leave copies out or put them back, or detach it.
 pub(super) fn edit(s: &mut Session, a: &Value) -> Res {
     let id = array_id(&s.editor.doc, a.get("id").unwrap_or(&Value::Null))?;
+    let sources = (s.editor.doc.array(id)).map_or(Vec::new(), |a| a.source.clone());
+    if let Some(c) = sources.iter().find(|c| s.editor.is_locked(**c)) {
+        return Err(format!("{c}, which {id} is of, is on a locked layer"));
+    }
     if args::opt_bool(a, "detach")?.unwrap_or(false) {
+        let others = |k: &&String| !matches!(k.as_str(), "id" | "detach");
+        if let Some(k) = a.as_object().and_then(|a| a.keys().find(others)) {
+            return Err(format!("`detach` goes by itself, not with `{k}`"));
+        }
         let made = copies(&s.editor.doc, id);
-        keeping_picks(s, |ed| ed.detach_arrays(&[id]));
-        return Ok(json!({ "detached": id.to_string(), "copies": made }));
+        let blocks: Vec<String> = (s.editor.doc.array(id).iter())
+            .flat_map(|a| a.made.blocks.values().map(ToString::to_string))
+            .collect();
+        s.editor.keeping_picks(|ed| ed.detach_arrays(&[id]));
+        let mut v = json!({ "detached": id.to_string(), "copies": made });
+        if !blocks.is_empty() {
+            v["block_copies"] = json!(blocks);
+        }
+        return Ok(v);
     }
     let ed = &s.editor;
     let mut to = ed.doc.array(id).cloned().ok_or("no such array")?;
     let given = |k: &str| a.get(k).is_some_and(|v| !v.is_null());
-    let only = |keys: &[&str], kind: &str| match keys.iter().find(|k| given(k)) {
-        Some(k) => Err(format!("a {kind} array has no `{k}`")),
-        None => Ok(()),
-    };
+    let only = |keys: &[&str], kind: &str| refuse(a, keys, &format!("a {kind} array"));
+    check_rows(a)?;
     match &mut to.layout {
         ArrayLayout::Linear {
             direction,
@@ -440,18 +559,16 @@ pub(super) fn edit(s: &mut Session, a: &Value) -> Res {
                 *direction = d;
             }
             resize(ed, a, sizing)?;
-            if let Some(c) = args::opt_bool(a, "clear")? {
-                *clear = c;
-            }
-            // (A length is from first to last, center to center.)
-            *clear &= !matches!(sizing, Sizing::Length { .. });
+            *clear = self::clear(a, *clear, sizing)?;
             match (a.get("rows"), &mut *across) {
                 (Some(Value::Bool(false)), _) => *across = None,
                 (Some(r @ Value::Object(_)), Some(x)) => {
                     if let Some(t) = amount(ed, r, "angle", Kind::Angle)? {
                         x.angle = t;
                     }
-                    resize(ed, r, &mut x.sizing).map_err(|e| format!("`rows`: {e}"))?;
+                    let of = |e| format!("`rows`: {e}");
+                    resize(ed, r, &mut x.sizing).map_err(of)?;
+                    x.clear = self::clear(r, x.clear, &x.sizing).map_err(of)?;
                 }
                 (Some(Value::Object(_)), None) => *across = rows(ed, a)?,
                 (None | Some(Value::Null), _) => {}
@@ -493,7 +610,15 @@ pub(super) fn edit(s: &mut Session, a: &Value) -> Res {
             ..
         } => {
             only(
-                &["about", "angle", "direction", "length", "clear", "rows"],
+                &[
+                    "about",
+                    "angle",
+                    "direction",
+                    "length",
+                    "clear",
+                    "rows",
+                    "dimension",
+                ],
                 "path",
             )?;
             let count = amount(ed, a, "count", Kind::Number)?;
@@ -516,9 +641,8 @@ pub(super) fn edit(s: &mut Session, a: &Value) -> Res {
             if let Some(v) = args::opt_bool(a, "align")? {
                 *align = v;
             }
-            if let Some(v) = args::opt_bool(a, "reverse")? {
-                *reverse = v;
-            }
+            // (The other way than it goes.)
+            *reverse ^= args::opt_bool(a, "reverse")?.unwrap_or(false);
         }
     }
     if given("along") {
@@ -535,14 +659,15 @@ pub(super) fn edit(s: &mut Session, a: &Value) -> Res {
         ));
     }
     let layout = to.layout;
-    keeping_picks(s, |ed| {
-        ed.edit_array(id, "Array", |a| {
-            a.layout = layout;
-            a.skip.extend(out);
-            a.skip.retain(|k| !back.contains(k));
+    s.editor
+        .keeping_picks(|ed| {
+            ed.edit_array(id, "Array", |a| {
+                a.layout = layout;
+                a.skip.extend(out);
+                a.skip.retain(|k| !back.contains(k));
+            })
         })
-    })
-    .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
     if let Some(on) = args::opt_bool(a, "dimension")? {
         s.editor.show_array_dimension(id, false, on);
         s.editor.show_array_dimension(id, true, on);

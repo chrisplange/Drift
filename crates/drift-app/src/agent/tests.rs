@@ -3263,3 +3263,157 @@ fn rings_and_paths_by_the_tools() {
     assert_eq!(v["created"].as_array().unwrap().len(), 2499);
     assert_eq!(s.editor.doc.arrays().count(), n);
 }
+
+/// What an array has no use for is refused, not passed over; nothing is changed (#977).
+#[test]
+fn an_arrays_arguments_are_used_or_refused() {
+    let mut s = Session::new();
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [
+            { "type": "circle", "center": [0, 0], "radius": 50 },
+            { "type": "line", "from": [0, 0], "to": [3000, 0] },
+            { "type": "point", "at": [0, 0] } ] }),
+    );
+    let ids: Vec<&str> = (made["created"].as_array().unwrap().iter())
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    let row = json!({ "op": "linear_array", "ids": [ids[0]], "count": 3 });
+    let ring = json!({ "op": "circular_array", "ids": [ids[0]], "about": [0, 900], "count": 4 });
+    let path = json!({ "op": "path_array", "ids": [ids[0]], "along": ids[1], "count": 4 });
+    let with = |v: &Value, more: Value| {
+        let mut v = v.clone();
+        for (k, x) in more.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    let before = s.editor.doc.clone();
+    for (call, says) in [
+        (
+            with(&row, json!({ "spacing": 500, "angle": 30 })),
+            "`angle`",
+        ),
+        (
+            with(&row, json!({ "by": [100, 0], "spacing": 500 })),
+            "`spacing`",
+        ),
+        (
+            with(&row, json!({ "by": [100, 0], "direction": 30 })),
+            "`direction`",
+        ),
+        (
+            with(&row, json!({ "length": 500, "clear": true })),
+            "`clear`",
+        ),
+        (with(&ring, json!({ "spacing": 500 })), "`spacing`"),
+        (
+            with(&ring, json!({ "rows": { "count": 2, "spacing": 5 } })),
+            "`rows`",
+        ),
+        (with(&path, json!({ "length": 500 })), "`length`"),
+        (with(&path, json!({ "dimension": true })), "`dimension`"),
+        (with(&path, json!({ "count": 1 })), "at least 2"),
+        (
+            with(&row, json!({ "by": [100, 0], "count": 1e12 })),
+            "smaller count",
+        ),
+    ] {
+        let e = err(&mut s, "transform", call.clone());
+        assert!(e.contains(says), "{call}: {e}");
+        assert!(s.editor.doc == before);
+    }
+    // The same id twice is one.
+    let v = ok(
+        &mut s,
+        "transform",
+        with(
+            &row,
+            json!({ "ids": [ids[0], ids[0]], "by": [500, 0], "rows": { "count": 2, "spacing": 900 } }),
+        ),
+    );
+    let id = v["array"].as_str().unwrap().to_owned();
+    assert_eq!(v["created"].as_array().unwrap().len(), 5);
+    let before = s.editor.doc.clone();
+    for (call, says) in [
+        (json!({ "rows": { "cuont": 5 } }), "cuont"),
+        (json!({ "detach": true, "count": 9 }), "by itself"),
+        (json!({ "length": 900, "clear": true }), "`clear`"),
+    ] {
+        let e = err(&mut s, "edit_array", with(&call, json!({ "id": id })));
+        assert!(e.contains(says), "{call}: {e}");
+        assert!(s.editor.doc == before);
+    }
+    let v = ok(
+        &mut s,
+        "edit_array",
+        json!({ "id": id, "rows": { "clear": true } }),
+    );
+    assert_eq!(v["array"]["rows"]["clear"], json!(true));
+    // `reverse` turns a path's round, each time; points go along one, plain.
+    let v = ok(&mut s, "transform", with(&path, json!({ "count": 3 })));
+    let on = v["array"].as_str().unwrap().to_owned();
+    let v = ok(
+        &mut s,
+        "edit_array",
+        json!({ "id": on, "count": 20, "spacing": 1000 }),
+    );
+    assert_eq!(
+        (&v["array"]["from"], &v["array"]["next"]),
+        (&json!([0.0, 0.0]), &json!([1000.0, 0.0]))
+    );
+    let out = s.call("edit_array", &json!({ "id": on, "reverse": true }));
+    assert!(
+        out.is_error || out.json["array"]["next"] != json!([1000.0, 0.0]),
+        "{}",
+        out.json
+    );
+    let v = ok(&mut s, "transform", with(&path, json!({ "ids": [ids[2]] })));
+    assert!(v["note"].as_str().unwrap().contains("plain copies"), "{v}");
+    // On a locked layer it stays as it is.
+    ok(
+        &mut s,
+        "transform",
+        json!({ "op": "rotate", "ids": [ids[0]], "angle": "30°", "about": [0, 0] }),
+    );
+    let layer = s.editor.doc.current_layer();
+    s.editor.doc.begin();
+    let mut l = s.editor.doc.layer(layer).unwrap().clone();
+    l.locked = true;
+    s.editor.doc.set_layer(layer, l);
+    s.editor.commit("Lock");
+    assert!(err(&mut s, "edit_array", json!({ "id": id, "count": 4 })).contains("locked"));
+}
+
+/// Over the live link, making and changing an array leaves what is picked picked: an array
+/// whole, with its new copies, one that is open open, and fills.
+#[test]
+fn arrays_by_the_tools_leave_the_picks() {
+    let mut s = Session::new();
+    let v = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "rectangle", "corner": [0, 0], "width": 100, "height": 100 },
+                          { "type": "circle", "center": [0, 900], "radius": 50 }] }),
+    );
+    ok(&mut s, "add_fill", json!({ "at": [50, 50] }));
+    let dot = v["created"][1]["id"].as_str().unwrap().to_owned();
+    let row = json!({ "op": "linear_array", "ids": [dot], "count": 3, "spacing": 200 });
+    let v = ok(&mut s, "transform", row.clone());
+    let id = v["array"].as_str().unwrap().to_owned();
+    let array = arrays::array_id(&s.editor.doc, &v["array"]).unwrap();
+    let ed = &mut s.editor;
+    ed.selection = ed.array_pick_set(array);
+    ed.selected_fills = ed.doc.fills().map(|(f, _)| f).collect();
+    assert_eq!(ed.selected_fills.len(), 1);
+    ok(&mut s, "edit_array", json!({ "id": id, "count": 6 }));
+    assert_eq!(s.editor.selected_arrays(), [array].into());
+    assert_eq!(s.editor.selection, s.editor.array_pick_set(array));
+    ok(&mut s, "transform", row);
+    assert_eq!(s.editor.selected_arrays(), [array].into());
+    assert_eq!(s.editor.selected_fills.len(), 1);
+    s.editor.open_array_at(array, 1);
+    ok(&mut s, "edit_array", json!({ "id": id, "spacing": 300 }));
+    assert_eq!(s.editor.open_array(), Some(array));
+}

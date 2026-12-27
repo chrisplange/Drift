@@ -198,7 +198,10 @@ array cols of col 5 x 6 m, 4 x 6 m        # 5 along x, 4 rows up
 array studs of col 4 x 1 m up             # 4 up the y axis
 array posts of col 4 by 1 m,0             # 4 in all, each moved by (1 m, 0)
 array ring of col 8 around 0,0 angle 180  # 8 spread over 180°
+line road from 0,-10 m to 100 m,-10 m
+circle lamp r 150 at 0,-9 m
 array lamps of lamp 6 along road          # 6 in all, evenly along a curve
+rect sign 600 x 100 at 0,-12 m
 array signs of sign 50 x 25 m along road level   # every 25 m, as many as fit, not turned
 ```
 
@@ -207,7 +210,8 @@ areas. Each one is labelled at its end. Write `every S` with a variable `S` to c
 spacing in one place later.
 
 An array follows its original: change that and every copy changes. A variable used in a count, a
-spacing or an angle goes on driving it. In an array written as `count x spacing`, the spacings of a
+spacing or an angle goes on driving it (a count's must be a `number`: `let N = 4 number`); the two
+numbers of `by` are placed as they come to. In an array written as `count x spacing`, the spacings of a
 single circle are shown as dimensions. `along` takes a curve and those that share its end points.
 The result's `arrays` lists each array's id; `edit_array` changes one later, and it is an array like
 any other in Drift (pick a copy to see its settings).
@@ -216,7 +220,7 @@ Copies of an array can't be related, dimensioned or cut one by one. So where a l
 script uses one (`dim d cols[3] = 450`, `line l from cols[2].center to 0,0`), or uses up the original
 (`block`, `trim`, `explode`), the copies are plain geometry instead, and `notes` says which line.
 `cols[1]` is the original, and can be used either way. The copies of points, walls and what else
-can't be arrayed that way are plain too, as are those of an array that ends in `plain`
+can't be arrayed that way, and more than 2000 copies, are plain too, as are those of an array that ends in `plain`
 (`array holes of hole 5 x 45 plain`). Then only copies of a single circle or point written as
 `count x spacing` are held in line and at that spacing; the others are placed once.
 

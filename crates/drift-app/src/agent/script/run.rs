@@ -106,11 +106,13 @@ pub(super) struct Runner<'s> {
     pub skipped: Vec<Value>,
     /// Things that ran but look like mistakes (a door a few millimetres wide).
     pub warnings: Vec<Value>,
-    /// What is as asked now but won't stay so (a door set out from a grid line).
     /// The arrays made, by name, with their ids.
-    pub arrays: Vec<(String, String)>,
+    arrays: Vec<(String, drift_core::ArrayId)>,
     /// What each line refers to (and whether it uses it up), for the arrays before it.
     pub uses: Vec<(usize, Path, bool)>,
+    /// What each array in the script is of, by name.
+    array_of: HashMap<String, Path>,
+    /// What is as asked now but won't stay so (a door set out from a grid line).
     pub notes: Vec<Value>,
     /// The library's name for each piece placed from it.
     pub placed: std::collections::BTreeMap<String, String>,
@@ -456,45 +458,62 @@ pub(super) fn meant(st: &Stmt) -> String {
             },
             labels.join(", ")
         ),
-        Stmt::Array { name, of, kind, .. } => match kind {
-            ArrayKind::Grid { first, second, up } => {
-                let mut t = format!(
-                    "copies {name} of {of}: {} at {} {}",
-                    first.0.text,
-                    first.1.text,
-                    if *up { "upwards" } else { "along x" }
-                );
-                if let Some((c, sp)) = second {
-                    t.push_str(&format!(", in {} rows {} apart", c.text, sp.text));
+        Stmt::Array {
+            name,
+            of,
+            kind,
+            plain,
+        } => {
+            let mut t = match kind {
+                ArrayKind::Grid { first, second, up } => {
+                    let mut t = format!(
+                        "copies {name} of {of}: {} at {} {}",
+                        first.0.text,
+                        first.1.text,
+                        if *up { "upwards" } else { "along x" }
+                    );
+                    if let Some((c, sp)) = second {
+                        t.push_str(&format!(", in {} rows {} apart", c.text, sp.text));
+                    }
+                    t
                 }
-                t
+                ArrayKind::By(c, by) => format!(
+                    "copies {name} of {of}: {} in all, each moved by {}",
+                    c.text,
+                    pos_text(by)
+                ),
+                ArrayKind::Along {
+                    count,
+                    spacing,
+                    path,
+                    level,
+                } => {
+                    let mut t = match spacing {
+                        Some(x) => format!(
+                            "copies {name} of {of}: up to {} along {path}, {} apart",
+                            count.text, x.text
+                        ),
+                        None => format!(
+                            "copies {name} of {of}: {} in all, evenly along {path}",
+                            count.text
+                        ),
+                    };
+                    if *level {
+                        t.push_str(", not turned with it");
+                    }
+                    t
+                }
+                ArrayKind::Around(c, about, _) => format!(
+                    "copies {name} of {of}: {} in all around {}",
+                    c.text,
+                    pos_text(about)
+                ),
+            };
+            if *plain {
+                t.push_str(" (separate copies)");
             }
-            ArrayKind::By(c, by) => format!(
-                "copies {name} of {of}: {} in all, each moved by {}",
-                c.text,
-                pos_text(by)
-            ),
-            ArrayKind::Along {
-                count,
-                spacing,
-                path,
-                ..
-            } => match spacing {
-                Some(x) => format!(
-                    "copies {name} of {of}: up to {} along {path}, {} apart",
-                    count.text, x.text
-                ),
-                None => format!(
-                    "copies {name} of {of}: {} in all, evenly along {path}",
-                    count.text
-                ),
-            },
-            ArrayKind::Around(c, about, _) => format!(
-                "copies {name} of {of}: {} in all around {}",
-                c.text,
-                pos_text(about)
-            ),
-        },
+            t
+        }
         Stmt::Relation { rel, args, .. } => {
             let names: Vec<String> = args.iter().map(ToString::to_string).collect();
             match rel {
@@ -700,8 +719,15 @@ impl<'s> Runner<'s> {
             filled: Vec::new(),
             line: 0,
             uses: Vec::new(),
+            array_of: HashMap::new(),
             arrays: Vec::new(),
         }
+    }
+
+    /// The arrays made that are still there, by name.
+    pub fn arrays(&self) -> Value {
+        let there = (self.arrays.iter()).filter(|(_, id)| self.doc().array(*id).is_some());
+        Value::Object((there.map(|(n, id)| (n.clone(), json!(id.to_string())))).collect())
     }
 
     fn doc(&self) -> &Document {
@@ -2156,6 +2182,9 @@ impl<'s> Runner<'s> {
     /// The names every line refers to, for [`array`](Self::array).
     pub fn note_uses(&mut self, statements: &[Statement]) {
         for st in statements {
+            if let Stmt::Array { name, of, .. } = &st.stmt {
+                self.array_of.insert(name.clone(), of.clone());
+            }
             let up = matches!(
                 st.stmt,
                 Stmt::Block { .. } | Stmt::Explode { .. } | Stmt::Trim { .. }
@@ -2166,13 +2195,39 @@ impl<'s> Runner<'s> {
     }
 
     /// The line after `ln` that needs array `name`'s copies to be geometry of their own, or
-    /// uses up what it copies.
-    fn needs_plain(&self, ln: usize, name: &str, of: &Path) -> Option<usize> {
+    /// uses up what it copies, `src`; and which of the two it does.
+    fn needs_plain(
+        &self,
+        ln: usize,
+        name: &str,
+        of: &Path,
+        src: &[EntityId],
+    ) -> Option<(usize, bool)> {
+        // (`[1]` of an array is what it is of.)
         let original = |p: &Path| p.parts.first() == Some(&Part::Index(1));
+        let drawn = |p: &Path| (self.curves(p)).is_ok_and(|c| c.iter().any(|c| src.contains(c)));
+        let takes = |p: &Path| {
+            // (Also by the name of an array yet to be made of it.)
+            let mut p = p;
+            for _ in 0..=self.array_of.len() {
+                if p.root == of.root || (p.root == name && original(p)) || drawn(p) {
+                    return true;
+                }
+                match self.array_of.get(&p.root) {
+                    Some(of) if p.root != name && (p.parts.is_empty() || original(p)) => p = of,
+                    _ => return false,
+                }
+            }
+            false
+        };
         (self.uses.iter())
             .filter(|(line, ..)| *line > ln)
-            .find(|(_, p, up)| (p.root == name && !original(p)) || (*up && p.root == of.root))
-            .map(|(line, ..)| *line)
+            .find_map(|(line, p, up)| {
+                if p.root == name && !original(p) {
+                    return Some((*line, false));
+                }
+                (*up && takes(p)).then_some((*line, true))
+            })
     }
 
     /// `name` as an array that follows `src`, by what `args` say; None if it can't be one, or
@@ -2185,9 +2240,14 @@ impl<'s> Runner<'s> {
         src: &[EntityId],
         args: Value,
     ) -> R<Option<Vec<EntityId>>> {
-        if let Some(line) = self.needs_plain(ln, name, of) {
+        if let Some((line, up)) = self.needs_plain(ln, name, of, src) {
+            let does = if up {
+                format!("uses up {of}")
+            } else {
+                "works on them".into()
+            };
             self.notes.push(json!({ "line": ln, "note": format!(
-                "{name} is plain copies, which don't follow {of}: line {line} works on them"
+                "{name} is plain copies, which don't follow {of}: line {line} {does}"
             ) }));
             return Ok(None);
         }
@@ -2201,8 +2261,9 @@ impl<'s> Runner<'s> {
         if let Some(note) = v.get("note").filter(|_| v.get("array").is_none()) {
             self.notes.push(json!({ "line": ln, "note": note }));
         }
-        if let Some(id) = v.get("array").and_then(Value::as_str) {
-            self.arrays.push((name.to_owned(), id.to_owned()));
+        if let Some(id) = v.get("array") {
+            let id = super::super::arrays::array_id(self.doc(), id)?;
+            self.arrays.push((name.to_owned(), id));
         }
         Ok(Some(ids(&v["created"])?))
     }
@@ -2273,7 +2334,23 @@ impl<'s> Runner<'s> {
                 Some(Ok(args))
             }
         };
-        if let Some(args) = live {
+        // (More than an array may have are plain copies.)
+        let places = match kind {
+            ArrayKind::Grid { first, second, .. } => {
+                let rows = second.as_ref().map_or(Ok(1), |(c, _)| self.count(c))?;
+                self.count(&first.0)? * rows
+            }
+            ArrayKind::By(c, _) | ArrayKind::Around(c, ..) => self.count(c)?,
+            ArrayKind::Along { .. } => 0,
+        };
+        let many = places > drift_core::arrays::MOST_PLACES as usize;
+        if many && !plain {
+            self.notes.push(json!({ "line": ln, "note": format!(
+                "{name} is plain copies: {places} are more than an array may have ({})",
+                drift_core::arrays::MOST_PLACES
+            ) }));
+        }
+        if let Some(args) = live.filter(|_| !many) {
             let args = args?;
             let mut made = if plain {
                 None

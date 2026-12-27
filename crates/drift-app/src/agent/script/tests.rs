@@ -3872,3 +3872,58 @@ fn an_array_whose_copies_are_used_is_plain() {
     run(&mut s, "circle c r 200 at 0,0\narray a of c 1 x 6 m");
     assert!(!s.editor.doc.has_arrays());
 }
+
+/// Scripts whose arrays are over what an array may have, or whose original is used up by
+/// another name, run as they did; the guide's own example runs as it is written (#977).
+#[test]
+fn what_cant_stay_an_array_is_plain() {
+    for (script, says) in [
+        (
+            "line x from 0,0 to 500,0\narray a of x 60 x 1 m, 40 x 1 m",
+            "2400 are more",
+        ),
+        (
+            "line x from 0,0 to 500,0\narray a of x 2500 x 1 m",
+            "2500 are more",
+        ),
+        (
+            "line x from 0,0 to 500,0\narray a of x 2500 by 0,1 m",
+            "2500 are more",
+        ),
+        (
+            "line x from 0,0 to 500,0\narray a of x 3 by 0,1 m\narray b of a 2 by 5 m,0\nblock k of x",
+            "line 4 uses up a",
+        ),
+        (
+            "line x from 0,0 to 500,0\narray a of x 3 by 0,1 m\narray b of a[1] 2 by 5 m,0\nblock k of b[1]",
+            "line 4 uses up x",
+        ),
+        (
+            "line x from 0,0 to 500,0\narray a of x 3 by 0,1 m\nblock k of a[1]",
+            "line 3 uses up x",
+        ),
+    ] {
+        let mut s = Session::new();
+        let v = run(&mut s, script);
+        let notes = v["notes"].to_string();
+        assert!(notes.contains(says), "{script}: {notes}");
+        assert!(!s.editor.doc.has_arrays(), "{script}");
+        assert_eq!(v["arrays"], json!({}));
+    }
+    // An array whose path a block takes is detached, and isn't said to be there.
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "line r from 0,0 to 9 m,0\ncircle c r 50 at 0,0\narray a of c 9 x 1 m along r\nblock b of r",
+    );
+    assert_eq!(
+        v["arrays"].as_object().unwrap().len(),
+        s.editor.doc.arrays().count()
+    );
+    let guide = include_str!("../../../../../docs/guide/ai/script.md");
+    let example = guide.split("### Grids and arrays").nth(1).unwrap();
+    let example = example.split("```").nth(1).unwrap();
+    let mut s = Session::new();
+    run(&mut s, example);
+    assert_eq!(s.editor.doc.arrays().count(), 6);
+}

@@ -50,7 +50,7 @@ Swings into the room named and hinges by the nearer corner unless told; left and
   window w1 1200 in bed.north [centred | offset …]   |   opening o1 2 m in bed.east [centred | offset …]    (an opening is a plain cut)
   grid cols A..E every 6 m length 30 m [at 0,0] [fixed]    (rows 1..4; `spacing 6 m, 7.5 m` for uneven)
   array cols of col 5 x 6 m [, 4 x 7.2 m] [up]   |   array a of x 4 by 1000,500   |   array ring of x 8 around 0,0 [angle 180]   |   array posts of x 6 along road   |   array posts of x 20 x 2 m along road [level]    (`along`: spread evenly over a curve and what joins it, or that far apart, as many as fit; turned with it unless `level`)
-    (a last word `plain` makes copies that don't follow. Otherwise an array follows its original, and its counts and spacings follow variables; change it later with edit_array, by the id in the result's `arrays`. Where a later line uses one of its copies, `cols[3]`, it is plain copies instead, and `notes` says so)
+    (a last word `plain` makes copies that don't follow. Otherwise an array follows its original, and its counts (of `number` variables), spacings and angles follow variables, though not the numbers of `by`; change it later with edit_array, by the id in the result's `arrays`. Where a later line uses one of its copies, `cols[3]`, it is plain copies instead, and `notes` says so)
   parallel a b | perpendicular a b | equal a b [c…] | collinear a b | tangent a b | concentric a b | coincident p q
   horizontal l (or p q) | vertical l | symmetric p q about axis | midpoint p of l | on p curve | fix p [at 0,0]
   dim bed.south = 3.6 m | dim a to b = 1200 [horizontal|vertical] | dim r c = 225 | dim d c = 450 | dim angle a b = 30° | dim angle a to b at p = 60°    (points: about p, counter-clockwise from a to b, up to 360°) | dim x ref
@@ -287,7 +287,7 @@ fn run_at(
         outcome.map(|()| {
             let mut v = json!({
                 "names": r.names(),
-                "arrays": r.arrays.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
+                "arrays": r.arrays(),
                 "lines": r.did,
                 "rooms": r.rooms(),
                 "plain_numbers_in": r.unit().symbol(),

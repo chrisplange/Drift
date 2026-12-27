@@ -138,7 +138,7 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
         "move" => shift(s, &ids, args::vec2_at(a, "by")?)?,
         "rotate" => {
             movable(s, &ids)?;
-            let degrees = args::f64_(a, "angle")?;
+            let degrees = super::arrays::degrees(&s.editor, a, "angle")?;
             let ed = &mut s.editor;
             let about = match args::opt_vec2(a, "about")? {
                 Some(p) => p,

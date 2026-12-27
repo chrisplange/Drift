@@ -566,3 +566,48 @@ fn a_linked_drawing_shows_its_dimensions() {
     assert_eq!(copies(&h), [(750, 400)]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An imported DXF's external reference is linked where the drawing places it, when its
+/// file is found from the drawing's folder.
+#[test]
+fn an_imported_drawings_xref_is_linked() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-xref");
+    let site = write(dir.join("survey").join("site.drift"), &plan(600.0, 400.0));
+    // A drawing in mm with a line of its own, and the site referenced from its folder,
+    // placed at 1000,500 and turned a quarter.
+    let host = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+        0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nSITE\n70\n4\n10\n0\n20\n0\n1\nsurvey\\site.drift\n0\nENDBLK\n0\nENDSEC\n\
+        0\nSECTION\n2\nENTITIES\n\
+        0\nINSERT\n8\n0\n2\nSITE\n10\n1000\n20\n500\n50\n90\n\
+        0\nLINE\n8\n0\n10\n0\n20\n0\n11\n250\n21\n0\n\
+        0\nENDSEC\n0\nEOF\n";
+    let path = write(dir.join("house.dxf"), host.as_bytes());
+    h.state_mut().import_path = Some(path);
+    h.state_mut()
+        .import_now("house.dxf", host.as_bytes().to_vec(), 0.0);
+    h.run();
+    let ed = &h.state().drawing.editor;
+    let linked = ed.linked_blocks();
+    assert_eq!(
+        linked.len(),
+        1,
+        "{:?}",
+        h.state().status.as_ref().map(|s| &s.text)
+    );
+    assert_eq!(PathBuf::from(&linked[0].link.path), site);
+    let (_, copy) = ed.doc.instances().next().unwrap();
+    assert_eq!(
+        (copy.at, copy.angle, copy.scale),
+        (DVec2::new(1000.0, 500.0), 90.0, 1.0)
+    );
+    assert_eq!(copies(&h), [(400, 600)], "turned a quarter");
+    assert_eq!(state(&h, linked[0].id), LinkState::UpToDate);
+
+    // It follows its file like any link.
+    save_again(&site, &plan(600.0, 900.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert_eq!(copies(&h), [(900, 600)]);
+    let _ = std::fs::remove_dir_all(dir);
+}

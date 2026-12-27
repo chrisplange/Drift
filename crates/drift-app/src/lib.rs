@@ -1109,6 +1109,9 @@ pub struct DriftApp {
     insert_block: Option<app::block_files_ui::InsertBlock>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
+    /// Where the file being imported is, when it is known: the files it references (XREFs)
+    /// are looked for from there.
+    import_path: Option<FilePath>,
     /// File → Linked files… is open.
     show_linked_files: bool,
     /// An update of a linked block that loses something, waiting to be told to go ahead.
@@ -1356,6 +1359,7 @@ impl DriftApp {
             block_format: Default::default(),
             insert_block: None,
             replace_block: None,
+            import_path: None,
             show_linked_files: false,
             link_review: None,
             #[cfg(not(target_arch = "wasm32"))]

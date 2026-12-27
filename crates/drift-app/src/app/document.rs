@@ -1175,6 +1175,7 @@ impl DriftApp {
                     let import_as = self.import_as.take();
                     if contents.starts_with(b"%PDF") || app::import_ui::importable(&name) {
                         let as_ = import_as.unwrap_or(app::import_ui::ImportAs::NewDrawing);
+                        self.import_path = path;
                         self.begin_import(&name, contents, Some(as_), now);
                         continue;
                     }

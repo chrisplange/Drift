@@ -461,6 +461,32 @@ fn link_at(old: &BlockLink, found: &Path, drawing: Option<&Path>, sum: Option<u6
     }
 }
 
+/// The file an imported drawing names as an external reference, looked for as the drawing
+/// names it (in full, or from the drawing's own folder) and then by its name beside the
+/// drawing. Only a drawing Drift links: `.drift`, DWG or DXF.
+#[cfg(not(target_arch = "wasm32"))]
+fn xref_file(named: &str, drawing: &Path) -> Option<PathBuf> {
+    let named = named.trim().replace('\\', "/");
+    if named.is_empty() {
+        return None;
+    }
+    let folder = drawing.parent()?;
+    let name = named.rsplit('/').next().unwrap_or(&named);
+    let places = [
+        Some(PathBuf::from(&named)).filter(|p| p.is_absolute()),
+        drift_platform::relative::from_folder(folder, &named),
+        Some(folder.join(name)),
+    ];
+    places.into_iter().flatten().find(|p| {
+        let known = p.extension().is_some_and(|e| {
+            ["drift", "dwg", "dxf"]
+                .iter()
+                .any(|k| e.eq_ignore_ascii_case(k))
+        });
+        known && p.is_file()
+    })
+}
+
 /// The linked files of one drawing, as seen since it was opened here.
 #[derive(Default)]
 pub(crate) struct Links {
@@ -634,6 +660,74 @@ impl DriftApp {
                 link: Some(from),
             });
             Ok(())
+        }
+    }
+
+    /// Link the files an imported DWG or DXF drawing references (its XREFs), each placed
+    /// where that drawing places it: those found from the folder of the drawing, at `from`.
+    /// The others are named in the import's report. Each file is one undo step.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn link_xrefs(&mut self, xrefs: &[drift_io::dxf::DxfXref], from: &Path) {
+        let mut linked: Vec<String> = Vec::new();
+        for xref in xrefs.iter().filter(|x| !x.inserts.is_empty()) {
+            let Some(at) = xref_file(&xref.path, from) else {
+                continue;
+            };
+            let made = (|| -> Result<(), String> {
+                let contents = std::fs::read(&at).map_err(|e| e.to_string())?;
+                let units = self.drawing.editor.doc.units();
+                let file = read_following(&at, &contents, units, DEEPEST, &mut Vec::new())?;
+                self.may_follow(&at, &file)?;
+                let mut deps = Vec::new();
+                let sum = summed(&at, &contents, DEEPEST, &mut deps);
+                let source = LinkFrom {
+                    path: at.clone(),
+                    sum,
+                    deps,
+                };
+                let link = self.link_from(&source, &file, 0);
+                let block = file.blocks.first().ok_or("it has nothing to draw")?;
+                let ed = &mut self.drawing.editor;
+                let (id, set) = ed.link_file_block(block, link)?;
+                ed.doc.begin();
+                for insert in &xref.inserts {
+                    let layer = ed
+                        .doc
+                        .layers()
+                        .find(|(_, l)| l.name.eq_ignore_ascii_case(&insert.layer))
+                        .map_or(ed.doc.current_layer(), |(id, _)| id);
+                    let copy = drift_core::Instance {
+                        angle: insert.angle,
+                        scale: insert.scale,
+                        mirror: insert.mirror,
+                        layer,
+                        set,
+                        ..drift_core::Instance::new(id, insert.at)
+                    };
+                    if let Ok(made) = ed.doc.add_instance(copy) {
+                        let _ = ed.doc.set_instance(made, copy);
+                    }
+                }
+                ed.commit("Place linked file");
+                self.link_made(id, &source);
+                Ok(())
+            })();
+            match made {
+                Ok(()) => linked.push(drift_platform::file_name(&at)),
+                Err(e) => {
+                    self.status_error_next = Some(format!(
+                        "{} couldn't be linked: {e}",
+                        drift_platform::file_name(&at)
+                    ));
+                }
+            }
+        }
+        if !linked.is_empty() {
+            self.status_next = Some(format!(
+                "Linked {} where the drawing places {}: File \u{2192} Linked files\u{2026}",
+                linked.join(", "),
+                if linked.len() == 1 { "it" } else { "them" }
+            ));
         }
     }
 

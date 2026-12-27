@@ -12,6 +12,14 @@
 //! - View templates: what a view shows for presenting, working, bare linework and setting
 //!   out. (Which layers show is each drawing's own: a preset can't know its layers.)
 //!
+//! The **Classic** set is the other way to draw: as a drawing was lettered and inked by hand
+//! in the early twentieth century (the Prairie houses' sheets are the picture in mind; it
+//! copies none of them). Dimension values sit in a break in their line, between open arrows,
+//! dots or heavy ticks; one dimension is in red ink, as dimension lines were. Titles are
+//! centred and underlined, a label is boxed, the body is typewritten (the monospaced font),
+//! a key sits in a hexagon and a stamp is a red box. Drift has no hand-lettering font of its
+//! own, so the lettering is the drawing's font.
+//!
 //! Sizes are millimetres on paper; a drawing in feet and inches gets the nearest fractions
 //! of an inch an imperial office draws by.
 
@@ -24,6 +32,9 @@ use crate::DriftApp;
 /// The grey of what is secondary (a reference dimension, a caption): warm, and dark enough
 /// to print.
 const GREY: Rgb = Rgb([0x8a, 0x82, 0x78]);
+
+/// Red ink: a brick red, for a dimension's lines and a stamp.
+const RED: Rgb = Rgb([0x9a, 0x2f, 0x23]);
 
 const INCH: f64 = 25.4;
 
@@ -94,6 +105,123 @@ pub(crate) fn studio_styles(imperial: bool) -> Vec<NamedStyle> {
     ]
 }
 
+/// The Classic set's named styles: four for dimensions, seven for notes. Each is named
+/// "Classic …", so a drawing can have this set and the Studio one.
+pub(crate) fn classic_styles(imperial: bool) -> Vec<NamedStyle> {
+    use drift_core::{NoteFrame, TextAlign, TextFont};
+    let s = |mm, n| size(imperial, mm, n);
+    // The value in a break in an inked line, the lines well past the dimension line.
+    let inked = |arrow: ArrowStyle, arrow_size: f64| StyleOverride {
+        text_height: Some(s(2.5, 6.0)),
+        arrow: Some(arrow),
+        arrow_size: Some(arrow_size),
+        extension_gap: Some(s(1.5, 4.0)),
+        extension_overshoot: Some(s(2.5, 6.0)),
+        line_weight: Some(LineWeight(18)),
+        text_at: Some(DimTextAt::InLine),
+        text_mask: Some(true),
+        ..StyleOverride::default()
+    };
+    let dimension = |name: &str, look: StyleOverride| NamedStyle {
+        name: name.to_owned(),
+        look,
+        note: None,
+    };
+    let note = |name: &str, look: StyleOverride, style: NoteStyle| NamedStyle {
+        name: name.to_owned(),
+        look,
+        note: Some(style),
+    };
+    let ink = StyleOverride::default;
+    let red = || StyleOverride {
+        color: Some(Some(RED)),
+        ..StyleOverride::default()
+    };
+    let centred = |height: f64| NoteStyle {
+        height: Some(height),
+        align: TextAlign::Center,
+        ..NoteStyle::default()
+    };
+    vec![
+        dimension("Classic arrow", inked(ArrowStyle::Open, s(2.5, 6.0))),
+        dimension("Classic dot", inked(ArrowStyle::Dot, s(1.5, 4.0))),
+        dimension("Classic tick", inked(ArrowStyle::HeavyTick, s(2.5, 6.0))),
+        dimension(
+            "Classic red line",
+            StyleOverride {
+                color: Some(Some(RED)),
+                ..inked(ArrowStyle::Open, s(2.5, 6.0))
+            },
+        ),
+        note(
+            "Classic title",
+            ink(),
+            NoteStyle {
+                bold: true,
+                underline: true,
+                ..centred(s(7.0, 16.0))
+            },
+        ),
+        note(
+            "Classic heading",
+            ink(),
+            NoteStyle {
+                underline: true,
+                ..centred(s(5.0, 12.0))
+            },
+        ),
+        note(
+            "Classic label",
+            ink(),
+            NoteStyle {
+                bold: true,
+                frame: NoteFrame::Box,
+                mask: true,
+                ..centred(s(2.5, 6.0))
+            },
+        ),
+        note(
+            "Classic body",
+            ink(),
+            NoteStyle {
+                height: Some(s(2.5, 6.0)),
+                font: Some(TextFont::Mono),
+                spacing: Some(1.3),
+                mask: true,
+                ..NoteStyle::default()
+            },
+        ),
+        note(
+            "Classic caption",
+            ink(),
+            NoteStyle {
+                height: Some(s(2.0, 5.0)),
+                italic: true,
+                ..NoteStyle::default()
+            },
+        ),
+        note(
+            "Classic key",
+            ink(),
+            NoteStyle {
+                bold: true,
+                frame: NoteFrame::Hexagon,
+                mask: true,
+                ..centred(s(2.5, 6.0))
+            },
+        ),
+        note(
+            "Classic stamp",
+            red(),
+            NoteStyle {
+                bold: true,
+                frame: NoteFrame::Box,
+                ..centred(s(3.5, 8.0))
+            },
+        ),
+    ]
+}
+
 /// The Studio set's view templates: what a view shows, for four uses. Each sets all six
 /// switches and leaves the layers to the view.
 pub(crate) fn studio_view_templates() -> Vec<ViewTemplate> {
@@ -125,6 +253,16 @@ impl DriftApp {
     /// the drawing has already is passed over.
     pub(crate) fn add_studio_styles(&mut self) {
         let styles = studio_styles(self.imperial());
+        self.add_preset_styles(styles, "Add Studio styles");
+    }
+
+    /// Add the Classic set's named styles, as [`Self::add_studio_styles`] adds its own.
+    pub(crate) fn add_classic_styles(&mut self) {
+        let styles = classic_styles(self.imperial());
+        self.add_preset_styles(styles, "Add Classic styles");
+    }
+
+    fn add_preset_styles(&mut self, styles: Vec<NamedStyle>, step: &str) {
         let doc = &mut self.drawing.editor.doc;
         let have: Vec<String> = doc
             .named_styles_shared()
@@ -137,7 +275,7 @@ impl DriftApp {
                 let _ = doc.add_named_style(style);
             }
         }
-        self.drawing.editor.commit("Add Studio styles");
+        self.drawing.editor.commit(step);
     }
 
     /// Add the Studio set's view templates: one undo step, and a name the drawing has
@@ -203,6 +341,35 @@ mod tests {
         };
         assert_eq!(height("Title"), 25.4 / 4.0);
         assert_eq!(height("Body"), 25.4 * 3.0 / 32.0);
+    }
+
+    #[test]
+    fn the_classic_styles_are_inked_and_lettered_and_sit_beside_the_studio_ones() {
+        for imperial in [false, true] {
+            let styles = classic_styles(imperial);
+            let (dims, notes): (Vec<_>, Vec<_>) = styles.iter().partition(|s| s.note.is_none());
+            assert_eq!((dims.len(), notes.len()), (4, 7));
+            // The value in a break in the line, as it was inked.
+            for d in &dims {
+                assert_eq!(d.look.text_at, Some(DimTextAt::InLine), "{}", d.name);
+            }
+            for n in &notes {
+                assert!(n.note.as_ref().unwrap().is_valid(), "{}", n.name);
+            }
+            // No name is one of the Studio set's: a drawing can have both.
+            let studio = studio_styles(imperial);
+            for s in &styles {
+                assert!(s.name.starts_with("Classic "), "{}", s.name);
+                assert!(studio.iter().all(|t| t.name != s.name), "{}", s.name);
+            }
+            // Red ink is for one dimension and the stamp.
+            let red: Vec<&str> = styles
+                .iter()
+                .filter(|s| s.look.color == Some(Some(RED)))
+                .map(|s| s.name.as_str())
+                .collect();
+            assert_eq!(red, ["Classic red line", "Classic stamp"]);
+        }
     }
 
     #[test]

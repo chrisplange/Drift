@@ -86,7 +86,7 @@ impl DriftApp {
             });
         }
         let mut new = None;
-        let (mut sizes, mut studio) = (false, false);
+        let (mut sizes, mut studio, mut classic) = (false, false, false);
         ui.horizontal_wrapped(|ui| {
             if ui.button("New dimension style").clicked() {
                 new = Some(false);
@@ -109,6 +109,19 @@ impl DriftApp {
                     ui.close();
                 }
                 if ui
+                    .button("Classic styles")
+                    .on_hover_text(
+                        "As a drawing was inked and lettered by hand: values in a break in \
+                         the line, open arrows, dots and heavy ticks, a red-ink dimension; \
+                         centred underlined titles, a boxed label, a typewritten body, a \
+                         hexagon key and a red stamp",
+                    )
+                    .clicked()
+                {
+                    classic = true;
+                    ui.close();
+                }
+                if ui
                     .button("Text sizes")
                     .on_hover_text(
                         "A note style for each of the usual text heights, in the drawing's \
@@ -123,6 +136,9 @@ impl DriftApp {
         });
         if studio {
             self.add_studio_styles();
+        }
+        if classic {
+            self.add_classic_styles();
         }
         if sizes {
             self.add_text_size_styles();

@@ -454,7 +454,7 @@ fn copies(
                     patterns,
                     &local,
                     (drawn_items, drawn_fills),
-                    &block.texts,
+                    &block.shown_texts().map(|(_, t)| t).collect::<Vec<_>>(),
                     (copy.layer, layer),
                 );
                 d.blocks.push(drift_draft::page::BlockDef {
@@ -489,7 +489,7 @@ fn block_items(
     patterns: &PatternLibrary,
     local: &Space,
     (drawn, fills): (&[drift_core::BlockItem], &[drift_core::Fill]),
-    texts: &[drift_core::SketchText],
+    texts: &[&drift_core::SketchText],
     on: (LayerId, &drift_core::Layer),
 ) -> Vec<Item> {
     let curves = |under: bool| {
@@ -562,7 +562,7 @@ fn block_symbol(
         patterns,
         &local,
         (drawn, &fills),
-        &b.texts,
+        &b.shown_texts().map(|(_, t)| t).collect::<Vec<_>>(),
         (LayerId::DEFAULT, on),
     );
     for it in &mut items {

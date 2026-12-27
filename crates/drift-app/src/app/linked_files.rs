@@ -118,7 +118,8 @@ fn read_following(
 ) -> Result<BlockFile, String> {
     let name = drift_platform::file_name(path);
     if depth == 0 || !may_hold_links(path, contents) {
-        return super::block_files_ui::read_blocks(&name, contents, units);
+        return super::block_files_ui::read_blocks(&name, contents, units)
+            .map(BlockFile::as_linked);
     }
     let text = String::from_utf8_lossy(contents);
     let (doc, _) = drift_io::load(&text).map_err(|e| e.to_string())?;
@@ -150,7 +151,7 @@ fn read_following(
     let stem = name
         .rsplit_once('.')
         .map_or(name.as_str(), |(stem, _)| stem);
-    super::import_ui::reading(|| BlockFile::of_drawing(&ed.doc, stem))
+    super::import_ui::reading(|| BlockFile::of_drawing(&ed.doc, stem)).map(BlockFile::as_linked)
 }
 
 /// What is known of one linked block's file since the drawing was opened here.
@@ -1005,6 +1006,7 @@ impl DriftApp {
             Open(PathBuf),
             Unlink(BlockId),
             Select(BlockId),
+            Layer(BlockId, String, bool),
             NotNow,
             Link,
         }
@@ -1067,6 +1069,30 @@ impl DriftApp {
                                 .truncate(),
                             )
                             .on_hover_text(&place);
+                            // The layers of the drawing it was made of, each to show or not.
+                            let doc = &self.drawing.editor.doc;
+                            let layers = doc
+                                .block(b.id)
+                                .filter(|block| block.has_layers())
+                                .map(|block| block.layers.clone())
+                                .unwrap_or_default();
+                            if !layers.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.weak("Layers");
+                                    for layer in &layers {
+                                        let mut shown = layer.shown;
+                                        let tick = ui
+                                            .checkbox(&mut shown, layer.name.as_str())
+                                            .on_hover_text(
+                                                "Show what the file has on this layer in the \
+                                                 block's copies, or leave it out",
+                                            );
+                                        if tick.changed() {
+                                            act = Some(Act::Layer(b.id, layer.name.clone(), shown));
+                                        }
+                                    }
+                                });
+                            }
                             let asked = review.as_ref().filter(|r| r.id == b.id);
                             if let Some(r) = asked {
                                 ui.label("Updating loses:");
@@ -1178,6 +1204,9 @@ impl DriftApp {
                 self.unlink(id, now);
             }
             Some(Act::Select(id)) => self.drawing.editor.select_copies(id),
+            Some(Act::Layer(id, name, shown)) => {
+                self.drawing.editor.show_block_layer(id, &name, shown);
+            }
             Some(Act::NotNow) => self.link_review = None,
             Some(Act::Link) => self.pick_file(super::document::Picking::Linked),
             None => {}

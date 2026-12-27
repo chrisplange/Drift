@@ -465,3 +465,45 @@ fn a_linked_drawing_shows_its_text() {
     assert_eq!(texts(&h), ["Pantry"]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A plan of two layers, as a `.drift` file's text: a 600 × 400 outline on "Walls" and a
+/// 100 × 100 square far to the right on "Furniture".
+fn layered_plan() -> Vec<u8> {
+    let mut s = Session::new();
+    let script = "layer Walls\nlayer Furniture\n\
+        line a from 0,0 to 600,0 on Walls\nline b from 600,0 to 600,400 on Walls\n\
+        line c from 600,400 to 0,400 on Walls\nline d from 0,400 to 0,0 on Walls\n\
+        line e from 2000,0 to 2100,0 on Furniture\nline f from 2100,0 to 2100,100 on Furniture\n\
+        line g from 2100,100 to 2000,100 on Furniture\nline h from 2000,100 to 2000,0 on Furniture";
+    let out = s.call("run_script", &serde_json::json!({ "script": script }));
+    assert!(!out.is_error, "{}", out.json);
+    drift_io::save(&s.editor.doc, &Default::default()).into_bytes()
+}
+
+/// Linked files… shows a linked drawing's layers, each to tick off.
+#[test]
+fn a_linked_files_layers_are_ticked_in_the_window() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-layers");
+    let file = write(dir.join("plan.drift"), &layered_plan());
+    link(&mut h, &file);
+    assert_eq!(copies(&h), [(2100, 400)]);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::LinkedFiles);
+    h.run();
+    let names: Vec<String> = {
+        let doc = &h.state().drawing.editor.doc;
+        let mut blocks = doc.blocks();
+        let (_, block) = blocks.next().unwrap();
+        block.layers.iter().map(|l| l.name.clone()).collect()
+    };
+    assert_eq!(names, ["Walls", "Furniture"]);
+    save_png("drift_ui_linked_layers.png", &mut h);
+    assert!(h.query_by_label("Walls").is_some());
+    h.get_by_label("Furniture").click();
+    h.run_steps(3);
+    assert_eq!(copies(&h), [(600, 400)]);
+    h.state_mut().drawing.editor.undo();
+    assert_eq!(copies(&h), [(2100, 400)]);
+    let _ = std::fs::remove_dir_all(dir);
+}

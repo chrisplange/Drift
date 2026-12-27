@@ -51,6 +51,7 @@ mod layers;
 mod links;
 #[cfg(test)]
 mod point_angle_tests;
+pub use constraints::ANGLE_RANGE;
 pub use links::broken_why;
 #[cfg(test)]
 mod links_tests;

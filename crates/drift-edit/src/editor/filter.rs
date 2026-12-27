@@ -181,7 +181,7 @@ impl PickFilter {
     }
 }
 
-/// How the dimension tool goes on after placing a horizontal or vertical dimension.
+/// How the dimension tool takes its picks, and goes on after a horizontal or vertical dimension.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DimMode {
     /// One at a time (Shift+click still continues a row).
@@ -193,14 +193,17 @@ pub enum DimMode {
     Baseline,
     /// A click on a wall takes a whole row along its face: corner, every jamb, corner.
     Wall,
+    /// A corner point, then a point on each side: the angle about the corner (#805).
+    Angle,
 }
 
 impl DimMode {
-    pub const ALL: [DimMode; 4] = [
+    pub const ALL: [DimMode; 5] = [
         DimMode::Single,
         DimMode::Chain,
         DimMode::Baseline,
         DimMode::Wall,
+        DimMode::Angle,
     ];
 
     pub fn label(self) -> &'static str {
@@ -209,6 +212,7 @@ impl DimMode {
             DimMode::Chain => "Chain",
             DimMode::Baseline => "Baseline",
             DimMode::Wall => "Along wall",
+            DimMode::Angle => "Angle (3 points)",
         }
     }
 }

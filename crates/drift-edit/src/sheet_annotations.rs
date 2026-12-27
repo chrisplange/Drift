@@ -135,6 +135,9 @@ impl Editor {
         viewport: SheetPort,
         dimensions: &[(Constraint, Option<DVec2>)],
     ) -> Result<Vec<SheetAnnotationId>, EditError> {
+        if let Some(why) = dimensions.iter().find_map(|(c, _)| self.no_point_angle(c)) {
+            return Err(EditError::Invalid(why));
+        }
         let scale = self
             .doc
             .sheet(sheet)

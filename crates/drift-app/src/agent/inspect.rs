@@ -214,8 +214,8 @@ pub(super) fn type_name(c: &Constraint) -> &'static str {
         Constraint::HorizontalDistance { .. } => "horizontal_distance",
         Constraint::VerticalDistance { .. } => "vertical_distance",
         Constraint::RadialGap { .. } => "radial_gap",
-        Constraint::Angle { .. } => "angle",
-        Constraint::PointAngle { .. } => "point_angle",
+        // (One about a point has its corner as `at`.)
+        Constraint::Angle { .. } | Constraint::PointAngle { .. } => "angle",
     }
 }
 

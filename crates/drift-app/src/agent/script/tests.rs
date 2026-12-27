@@ -245,6 +245,7 @@ fn statements_parse() {
             kind: DimKind::Auto,
             a,
             b: Some(b),
+            at: None,
             dir: Some(_),
             value: Some(v),
             reference: false,
@@ -263,6 +264,17 @@ fn statements_parse() {
             ..
         }
     ));
+    match stmt("dim angle p to q at o = 60°") {
+        Stmt::Dim {
+            kind: DimKind::Angle,
+            a,
+            b: Some(b),
+            at: Some(at),
+            value: Some(_),
+            ..
+        } => assert_eq!([a, b, at].map(|p| p.to_string()), ["p", "q", "o"]),
+        other => panic!("{other:?}"),
+    }
     assert!(matches!(
         stmt("dim angle w1 w2 = 30°"),
         Stmt::Dim {
@@ -744,6 +756,7 @@ rect slab about 2 m x 1 m centred at 15 m,10 m
 equal slab.south slab.north slab.width
 collinear site[1] slab.south
 dim angle site[1] chord ref
+dim angle p to q at m ref
 array posts of hole N by 1 m,0
 array ring of hole 6 around 5 m,12 m angle 180
 text "N" at 0,22 m height 250 align centre
@@ -845,6 +858,9 @@ fn the_documented_statements_run() {
         // (w2 drawn off square, so the angle has something to drive.)
         "wall w1 from 0,0 to 8 m,0 thick 200\nwall w2 from 0,0 to 600,6 m thick 200 left\n\
          dim angle w1.left w2.left = 90°",
+        "line fixed_leaf from 0,0 to 1000,0
+         line leaf from fixed_leaf.start to 700,700
+         dim angle fixed_leaf.end to leaf.end at fixed_leaf.start = 60°",
         // (An arc drawn by its ends has no size of its own to clash with.)
         "arc col centre 0,0 from 200,0 to 0,200\ndim r col = 225",
         "arc col centre 0,0 from 200,0 to 0,200\ndim d col = 450",
@@ -3718,5 +3734,38 @@ fn sketched_plan_pictures() {
         std::fs::write(dir.join(format!("sketch_{name}.png")), png).unwrap();
         let png = model_png(&d, n, PngSize::Width(3000), Ground::WhiteInk, style).unwrap();
         std::fs::write(dir.join(format!("sketch_{name}_white.png")), png).unwrap();
+    }
+}
+
+#[test]
+fn an_angle_by_three_points_in_a_script() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "point o at 0,0 fixed\npoint p at 1000,0\npoint q at 0,800\n\
+         dim angle p to q at o = 210°",
+    );
+    let at = |k: &str| {
+        let id = id(&v, k)[1..].parse().map(drift_core::EntityId).unwrap();
+        s.editor.doc.point(id).unwrap()
+    };
+    let (p, q) = (at("p"), at("q"));
+    let turn = p.perp_dot(q).atan2(p.dot(q)).to_degrees().rem_euclid(360.0);
+    assert!((turn - 210.0).abs() < 1e-6, "{turn}");
+    assert!((q.length() - 800.0).abs() < 1e-6);
+    // What it can't be of is said, on its line, and nothing is left of it.
+    for (line, why) in [
+        (
+            "dim angle p to q = 60°",
+            "needs its corner: dim angle p to q at p = 60°",
+        ),
+        ("dim angle p to q at nowhere = 60°", "nowhere"),
+        ("dim angle p to q at p = 60°", "at the corner"),
+        ("dim angle p to q at o = 400", "0° to 360°"),
+    ] {
+        let script = format!("point o at 0,0\npoint p at 1000,0\npoint q at 0,800\n{line}");
+        let e = run_err(&mut Session::new(), &script);
+        assert_eq!(e["line"], 4, "{e}");
+        assert!(e["error"].as_str().unwrap().contains(why), "{line}: {e}");
     }
 }

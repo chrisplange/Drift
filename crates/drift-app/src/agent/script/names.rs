@@ -679,10 +679,12 @@ impl Checker<'_> {
                     self.pos(st, at)?;
                 }
             }
-            Stmt::Dim { a, b, value, .. } => {
+            Stmt::Dim {
+                a, b, at, value, ..
+            } => {
                 self.path(st, a)?;
-                if let Some(b) = b {
-                    self.path(st, b)?;
+                for p in [b, at].into_iter().flatten() {
+                    self.path(st, p)?;
                 }
                 if let Some(v) = value {
                     self.expr(st, v)?;

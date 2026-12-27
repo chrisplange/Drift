@@ -3777,3 +3777,93 @@ fn an_angle_by_three_points_in_a_script() {
         assert!(e["error"].as_str().unwrap().contains(why), "{line}: {e}");
     }
 }
+
+/// #874: a script's arrays follow their originals and the variables their counts and spacings
+/// use, unless a later line works on a copy.
+#[test]
+fn a_scripts_arrays_stay_arrays() {
+    let mut s = Session::new();
+    let v = run(
+        &mut s,
+        "\
+let N = 4 number
+let S = 6 m
+let Turn = 180 angle
+circle col r 200 at 0,0 fixed
+array cols of col N x S, 3 x 5 m
+array posts of col N by 1 m,1 m
+array ring of col N around 0,-10 m angle Turn
+line road from 0,-20 m to 12 m,-20 m
+circle lamp r 100 at 0,-19 m
+array lamps of lamp N along road
+array signs of lamp 50 x 2.5 m along road level
+dim cols[1].center to road.start ref
+",
+    );
+    let arrays = v["arrays"].as_object().unwrap();
+    assert_eq!(arrays.len(), 5, "{v}");
+    assert!(v["names"]["cols[12]"].is_string() && v["names"]["signs[5]"].is_string());
+    assert!(!v["notes"].to_string().contains("plain copies"), "{v}");
+    // Its spacings are dimensioned, as columns' were.
+    assert_eq!(s.editor.doc.property_dims().count(), 2);
+    let places = |s: &Session, name: &str| {
+        let id = arrays[name].as_str().unwrap()[1..].parse().unwrap();
+        let ed = &s.editor;
+        let a = ed.doc.array(drift_core::ArrayId(id)).unwrap();
+        ed.array_steps(a).unwrap()
+    };
+    assert_eq!(places(&s, "cols").total(), 12);
+    assert_eq!(places(&s, "signs").count, 5);
+    let last = places(&s, "lamps").point(3, drift_core::DVec2::new(0.0, -19000.0));
+    assert!(close(last.x, 12000.0) && close(last.y, -19000.0), "{last}");
+    run(&mut s, "let N = 6 number\nlet S = 7 m\nlet Turn = 90 angle");
+    assert_eq!(places(&s, "cols").total(), 18);
+    let far = places(&s, "cols").point(5, drift_core::DVec2::ZERO);
+    assert!(close(far.x, 35000.0), "{far}");
+    let drift_core::Step::Turn { degrees, .. } = places(&s, "ring").step else {
+        panic!("a ring")
+    };
+    assert!(close(degrees, 18.0), "{degrees}");
+}
+
+/// Where a line works on a copy, or uses up the original, the copies are plain as they were,
+/// and it is noted.
+#[test]
+fn an_array_whose_copies_are_used_is_plain() {
+    for (script, line) in [
+        (
+            "circle c r 200 at 0,0 fixed\narray a of c 3 x 6 m\ndim d a[2] ref",
+            "line 3",
+        ),
+        (
+            "circle c r 200 at 0,0\narray a of c 3 by 1 m,0\nline l from a[3].center to 5 m,5 m",
+            "line 3",
+        ),
+        (
+            "line x from 0,0 to 500,0\nline z from 0,0 to 0,500\narray a of x 3 by 0,1 m\n\
+             block b of x, z",
+            "line 4",
+        ),
+        ("point p at 0,0\narray a of p 3 x 1 m", "of points"),
+    ] {
+        let mut s = Session::new();
+        let v = run(&mut s, script);
+        assert!(!s.editor.doc.has_arrays(), "{script}");
+        let notes = v["notes"].to_string();
+        assert!(
+            notes.contains("plain copies") && notes.contains(line),
+            "{script}: {notes}"
+        );
+    }
+    // The original by its place in the array is the original still; one that is all there is
+    // makes no array.
+    let mut s = Session::new();
+    run(
+        &mut s,
+        "circle c r 200 at 0,0\narray a of c 3 x 6 m\ndim d a[1] ref",
+    );
+    assert!(s.editor.doc.has_arrays());
+    let mut s = Session::new();
+    run(&mut s, "circle c r 200 at 0,0\narray a of c 1 x 6 m");
+    assert!(!s.editor.doc.has_arrays());
+}

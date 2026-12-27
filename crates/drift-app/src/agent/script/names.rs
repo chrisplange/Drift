@@ -660,6 +660,23 @@ impl Checker<'_> {
                         self.pos(st, by)?;
                         count(c)
                     }
+                    ArrayKind::Along {
+                        count: c,
+                        spacing,
+                        path,
+                        ..
+                    } => {
+                        self.expr(st, c)?;
+                        self.path(st, path)?;
+                        // (By a spacing, as many as fit.)
+                        match spacing {
+                            Some(x) => {
+                                self.expr(st, x)?;
+                                None
+                            }
+                            None => count(c),
+                        }
+                    }
                     ArrayKind::Around(c, about, angle) => {
                         self.expr(st, c)?;
                         self.pos(st, about)?;

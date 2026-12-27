@@ -131,7 +131,8 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
             .collect();
         result["ids"] = ids_json(&gone);
         result["left"] = ids_json(&left);
-        result["note"] = json!("an array's copies follow their source: move the source");
+        result["note"] =
+            json!("an array's copies follow their source: move the source, or use edit_array");
     }
     match op {
         "move" => shift(s, &ids, args::vec2_at(a, "by")?)?,
@@ -203,24 +204,11 @@ pub(super) fn transform(s: &mut Session, a: &Value) -> Res {
             }
             result["created"] = ids_json(&made);
         }
-        "linear_array" => {
-            let count = args::f64_(a, "count")? as usize;
-            let step = args::vec2_at(a, "by")?;
-            let made = s
-                .editor
-                .linear_array(&ids, count, step)
-                .map_err(|e| e.to_string())?;
-            result["created"] = ids_json(&made);
-        }
-        "circular_array" => {
-            let count = args::f64_(a, "count")? as usize;
-            let about = args::vec2_at(a, "about")?;
-            let total = args::opt_f64(a, "angle")?.unwrap_or(360.0);
-            let made = s
-                .editor
-                .circular_array(&ids, count, about, total)
-                .map_err(|e| e.to_string())?;
-            result["created"] = ids_json(&made);
+        "linear_array" | "circular_array" | "path_array" => {
+            let made = super::arrays::make(s, a, op, &ids)?;
+            for (k, v) in made.as_object().into_iter().flatten() {
+                result[k] = v.clone();
+            }
         }
         other => return Err(format!("unknown op `{other}`")),
     }
@@ -458,7 +446,8 @@ pub(super) fn delete(s: &mut Session, a: &Value) -> Res {
             |x: &AnyId| matches!(x, AnyId::Fill(f) if array.made.fills.values().any(|m| m == f));
         if !whole && (copies.contains(&true) || ids.iter().any(fill)) {
             return Err(format!(
-                "array {id}'s copies follow their source: delete all of them, or edit the source"
+                "array {id}'s copies follow their source: delete all of them, leave some out with \
+                 edit_array, or edit the source"
             ));
         }
     }

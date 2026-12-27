@@ -3090,3 +3090,176 @@ fn an_angle_by_three_points_says_what_it_cannot_be_of() {
 fn parsed(id: &str) -> drift_core::EntityId {
     drift_core::EntityId(id[1..].parse().unwrap())
 }
+
+/// #874: arrays made by `transform` follow their original, take variables, and are changed,
+/// thinned out and detached by `edit_array`.
+#[test]
+fn arrays_by_the_tools_follow_their_original() {
+    let mut s = Session::new();
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "N", "value": "4", "kind": "number" }, { "name": "Gap", "value": "500 mm" }] }),
+    );
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [{ "type": "circle", "center": [0, 0], "radius": 50 }] }),
+    );
+    let dot = made["created"][0]["id"].as_str().unwrap().to_owned();
+    let v = ok(
+        &mut s,
+        "transform",
+        json!({ "op": "linear_array", "ids": [dot], "count": "N", "spacing": "Gap",
+                "rows": { "count": 2, "spacing": 800 }, "dimension": true }),
+    );
+    let id = v["array"].as_str().expect("an array").to_owned();
+    assert_eq!(v["created"].as_array().unwrap().len(), 7, "{v}");
+    assert_eq!(s.editor.doc.property_dims().count(), 2);
+    assert!(s.editor.selection.is_empty(), "the window's picks stay");
+    let center = |s: &mut Session, id: &Value| {
+        let v = ok(s, "list_entities", json!({ "ids": [id] }));
+        let e = &v["entities"][0];
+        assert!(
+            e["copy_of_array"].is_string() || e["id"] == json!(dot),
+            "{e}"
+        );
+        [
+            e["center_at"][0].as_f64().unwrap(),
+            e["center_at"][1].as_f64().unwrap(),
+        ]
+    };
+    // Row by row, each from the original's side.
+    assert_eq!(center(&mut s, &v["created"][2]), [1500.0, 0.0]);
+    assert_eq!(center(&mut s, &v["created"][3]), [0.0, 800.0]);
+    let info = |s: &mut Session| ok(s, "drawing_info", json!({}))["arrays"][0].clone();
+    ok(
+        &mut s,
+        "set_variables",
+        json!({ "set": [{ "name": "N", "value": "3" }] }),
+    );
+    let a = info(&mut s);
+    assert_eq!((&a["id"], &a["places"]), (&json!(id), &json!(6)), "{a}");
+    assert_eq!(a["count"], json!({ "value": 3.0, "expression": "N" }));
+    // The original changed, its copies are; a copy by itself isn't, and it says how.
+    let v = ok(
+        &mut s,
+        "edit_array",
+        json!({ "id": id, "spacing": 600, "leave_out": [[2, 2]], "rows": { "spacing": "Gap * 2" } }),
+    );
+    let a = &v["array"];
+    assert_eq!(
+        (&a["spacing"], &a["left_out"]),
+        (&json!(600.0), &json!([[2, 2]])),
+        "{a}"
+    );
+    assert_eq!(a["rows"]["spacing"]["value"], json!(1000.0));
+    assert_eq!(
+        a["count"]["expression"],
+        json!("N"),
+        "what isn't given stays"
+    );
+    assert_eq!(a["copies"].as_array().unwrap().len(), 4);
+    let v = ok(
+        &mut s,
+        "edit_array",
+        json!({ "id": id, "rows": false, "length": 3000 }),
+    );
+    let a = &v["array"];
+    assert!(a.get("rows").is_none() && a.get("spacing").is_none(), "{a}");
+    assert_eq!(a["length"], json!(3000.0));
+    for (bad, says) in [
+        (json!({ "id": id, "about": [0, 0] }), "has no `about`"),
+        (json!({ "id": id, "leave_out": [9] }), "has no place 9"),
+        (json!({ "id": id, "leave_out": [1] }), "the original is 1"),
+        (json!({ "id": id, "count": 0 }), "at least 1"),
+        (json!({ "id": "A99" }), "not an array"),
+    ] {
+        let before = s.editor.doc.clone();
+        let out = s.call("edit_array", &bad);
+        assert!(
+            out.is_error && out.json.to_string().contains(says),
+            "{bad}: {}",
+            out.json
+        );
+        assert!(s.editor.doc == before);
+    }
+    let v = ok(&mut s, "edit_array", json!({ "id": id, "detach": true }));
+    assert_eq!(v["copies"].as_array().unwrap().len(), 2);
+    assert!(!s.editor.doc.has_arrays());
+    ok(&mut s, "undo", json!({}));
+    assert!(s.editor.doc.has_arrays());
+}
+
+/// Round a center and along a path; `plain` for copies of their own; and what can't follow is
+/// plain, and says so.
+#[test]
+fn rings_and_paths_by_the_tools() {
+    let mut s = Session::new();
+    let made = ok(
+        &mut s,
+        "add_geometry",
+        json!({ "items": [
+            { "type": "circle", "center": [0, 0], "radius": 50 },
+            { "type": "line", "from": [0, 0], "to": [3000, 0] },
+            { "type": "point", "at": [0, 500] } ] }),
+    );
+    let ids: Vec<String> = (made["created"].as_array().unwrap().iter())
+        .map(|c| c["id"].as_str().unwrap().to_owned())
+        .collect();
+    let v = ok(
+        &mut s,
+        "transform",
+        json!({ "op": "path_array", "ids": [ids[0]], "along": ids[1], "count": 5 }),
+    );
+    let id = v["array"].as_str().unwrap().to_owned();
+    assert_eq!(v["created"].as_array().unwrap().len(), 4);
+    // By a spacing, as many as fit; then by the most it may be.
+    let v = ok(
+        &mut s,
+        "edit_array",
+        json!({ "id": id, "count": 50, "spacing": 1000 }),
+    );
+    assert_eq!(v["array"]["places"], json!(4), "{v}");
+    assert_eq!(v["array"]["along"], json!([ids[1]]));
+    let v = ok(
+        &mut s,
+        "transform",
+        json!({ "op": "circular_array", "ids": [ids[0]], "about": [0, 1000], "count": 6 }),
+    );
+    let ring = v["array"].as_str().unwrap().to_owned();
+    let v = ok(
+        &mut s,
+        "edit_array",
+        json!({ "id": ring, "angle": "90°", "about": [0, 2000] }),
+    );
+    assert_eq!(v["array"]["angle"], json!(90.0));
+    assert_eq!(v["array"]["about"], json!([0.0, 2000.0]));
+    let n = s.editor.doc.arrays().count();
+    let v = ok(
+        &mut s,
+        "transform",
+        json!({ "op": "linear_array", "ids": [ids[0]], "by": [0, -400], "count": 3, "plain": true }),
+    );
+    assert!(v.get("array").is_none() && v.get("note").is_none(), "{v}");
+    assert_eq!(v["created"].as_array().unwrap().len(), 2);
+    let v = ok(
+        &mut s,
+        "transform",
+        json!({ "op": "linear_array", "ids": [ids[2]], "by": [100, 0], "count": 3 }),
+    );
+    assert!(v["note"].as_str().unwrap().contains("plain copies"), "{v}");
+    let at = |x: f64| {
+        let at = drift_core::DVec2::new(x, 500.0);
+        (s.editor.doc.iter()).any(|(_, e)| e.kind == drift_core::EntityKind::Point(at))
+    };
+    assert!(at(100.0) && at(200.0));
+    // More than an array may have, plain as before.
+    let v = ok(
+        &mut s,
+        "transform",
+        json!({ "op": "linear_array", "ids": [ids[0]], "by": [100, 0], "count": 2500 }),
+    );
+    assert_eq!(v["created"].as_array().unwrap().len(), 2499);
+    assert_eq!(s.editor.doc.arrays().count(), n);
+}

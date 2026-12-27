@@ -15,6 +15,7 @@ mod analyze;
 #[cfg(not(target_arch = "wasm32"))]
 pub use drift_edit::prefs::saved_new_rules;
 mod args;
+mod arrays;
 mod blocks;
 mod clear_spot;
 mod constrain;
@@ -320,6 +321,7 @@ impl Session {
             "set_variables" => self.step(&step("set variables"), |s| constrain::variables(s, a)),
             "move_point" => self.step(&step("move point"), |s| edit::move_point(s, a)),
             "transform" => self.step(&step("transform"), |s| edit::transform(s, a)),
+            "edit_array" => self.step(&step("array"), |s| arrays::edit(s, a)),
             "offset" => self.step(&step("offset"), |s| edit::offset(s, a)),
             "trim_extend_split" => self.step(&step("trim"), |s| edit::trim(s, a)),
             "fillet_chamfer" => self.step(&step("fillet"), |s| edit::fillet(s, a)),

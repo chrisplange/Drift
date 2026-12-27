@@ -211,6 +211,8 @@ fn insert_file(s: &mut Session, a: &Value) -> Res {
         return Err("a drawing can't follow itself".into());
     }
     let (at, sum, file) = super::files::read_blocks_at(s, raw)?;
+    // (Linked, a whole drawing is its plain shape.)
+    let file = if linked { file.as_linked() } else { file };
     let path = super::files::shown(&at);
     let names: Vec<&str> = file.blocks.iter().map(|b| b.block.name.as_str()).collect();
     let block = match args::opt_str(a, "name")? {
@@ -290,6 +292,7 @@ fn update_link(s: &mut Session, a: &Value) -> Res {
     })?;
     let raw = super::files::linked_path(s, &old)?;
     let (at, sum, file) = super::files::read_blocks_at(s, &raw)?;
+    let file = file.as_linked();
     let path = super::files::shown(&at);
     let link = super::files::link_to(s, &at, old.block.clone(), sum);
     let ed = &mut s.editor;

@@ -299,3 +299,106 @@ fn a_drawing_of_text_alone_is_a_block() {
     let copy = placed(&mut ed, id, set);
     assert!(!ed.instance_bounds(copy).is_empty());
 }
+
+/// A drawing of two layers: walls (a 600 × 400 rectangle) and furniture (a 100 × 100 one,
+/// far to the right, and a text), `wide` its furniture's width.
+fn layered(wide: f64) -> Editor {
+    let mut from = editor(true);
+    rectangle(&mut from, v(0.0, 0.0), 600.0, 400.0);
+    let chairs = rectangle(&mut from, v(2000.0, 0.0), wide, 100.0);
+    from.doc.begin();
+    let (first, _) = from.doc.layers().next().unwrap();
+    let walls = drift_core::Layer {
+        name: "Walls".into(),
+        ..from.doc.layer(first).unwrap().clone()
+    };
+    from.doc.set_layer(first, walls);
+    let furniture = from.doc.add_layer(drift_core::Layer::new("Furniture"));
+    for id in chairs {
+        from.doc.set_entity_layer(id, furniture).unwrap();
+    }
+    let label = from
+        .doc
+        .add_text(drift_core::SketchText::new("Chair", v(2010.0, 30.0), 15.0));
+    let on = drift_core::SketchText {
+        layer: furniture,
+        ..from.doc.text(label).unwrap().clone()
+    };
+    from.doc.set_text(label, on);
+    from.commit("Furniture");
+    from
+}
+
+/// A linked drawing's layers are shown and hidden one by one, and stay as set when the
+/// file is saved again.
+#[test]
+fn a_linked_drawings_layers_are_shown_and_hidden() {
+    let file = through_a_file(&layered(100.0).doc, "plan");
+    let whole = &file.blocks[0].block;
+    let names: Vec<&str> = whole.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Walls", "Furniture"]);
+    assert!(whole.has_layers());
+
+    let mut ed = editor(true);
+    let (id, set) = ed
+        .link_file_block(&file.blocks[0], link("/work/plan.drift", "one"))
+        .unwrap();
+    let copy = placed(&mut ed, id, set);
+    assert!(near(size(&ed, copy), v(2100.0, 400.0)));
+    assert_eq!(ed.doc.instance_texts(copy).len(), 1);
+
+    // Hidden, the furniture is not part of what the copy shows: curves or text.
+    let steps = ed.history.recorded();
+    assert!(ed.show_block_layer(id, "Furniture", false));
+    assert_eq!(ed.history.recorded(), steps + 1);
+    assert!(near(size(&ed, copy), v(600.0, 400.0)));
+    assert!(ed.doc.instance_texts(copy).is_empty());
+    assert_eq!(ed.doc.instance_shown(copy).len(), 4);
+    assert!(!ed.show_block_layer(id, "Furniture", false), "as it is");
+    assert!(!ed.show_block_layer(id, "Roof", false), "no such layer");
+
+    // It goes through the drawing's file.
+    let text = drift_io::save(&ed.doc, &Default::default());
+    let (read, _) = drift_io::load(&text).unwrap();
+    assert_eq!(read.block(id), ed.doc.block(id));
+    assert_eq!(read.instance_shown(copy).len(), 4);
+
+    // The file saved again, with wider furniture and a layer more: what was hidden stays
+    // hidden, and the new layer is shown.
+    let mut newer = layered(300.0);
+    let roof = rectangle(&mut newer, v(0.0, 1000.0), 600.0, 50.0);
+    newer.doc.begin();
+    let layer = newer.doc.add_layer(drift_core::Layer::new("Roof"));
+    for line in roof {
+        newer.doc.set_entity_layer(line, layer).unwrap();
+    }
+    newer.commit("Roof");
+    let newer = through_a_file(&newer.doc, "plan");
+    let plan = ed
+        .plan_link_update(id, &newer, link("/work/plan.drift", "two"))
+        .unwrap();
+    assert!(plan.lost.is_empty(), "{:?}", plan.lost);
+    ed.update_linked_block(&plan).unwrap();
+    assert!(near(size(&ed, copy), v(600.0, 1050.0)));
+    let shown: Vec<(&str, bool)> = ed
+        .doc
+        .block(id)
+        .unwrap()
+        .layers
+        .iter()
+        .map(|l| (l.name.as_str(), l.shown))
+        .collect();
+    assert_eq!(
+        shown,
+        [("Walls", true), ("Furniture", false), ("Roof", true)]
+    );
+    ed.show_block_layer(id, "Furniture", true);
+    assert!(near(size(&ed, copy), v(2300.0, 1050.0)));
+    assert_eq!(ed.doc.instance_texts(copy).len(), 1);
+
+    // Unlinked, it shows all it holds and has no layers: it can be changed here.
+    ed.show_block_layer(id, "Walls", false);
+    ed.set_block_link(id, None);
+    let block = ed.doc.block(id).unwrap();
+    assert!(block.layers.is_empty() && block.items.iter().all(|i| !i.hidden));
+}

@@ -186,6 +186,21 @@ pub struct DxfImport {
     pub sheet_rounded: bool,
     /// The file says its unit (`$INSUNITS`); one that doesn't was read in the default given.
     pub says_unit: bool,
+    /// The external references (XREFs) it places: other files, which aren't read here.
+    pub xrefs: Vec<DxfXref>,
+}
+
+/// An external reference of a DXF or DWG drawing: another drawing's file, placed like a
+/// block. What it draws is in that file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DxfXref {
+    pub name: String,
+    /// The file, as the drawing names it (often from the drawing's own folder, and with
+    /// Windows' `\` between folders).
+    pub path: String,
+    /// Where the drawing places it (those scaled evenly, in the drawing itself and not
+    /// inside a block). A copy's `scale` is on top of the other file's own unit.
+    pub inserts: Vec<DxfInsert>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1246,6 +1261,8 @@ struct Reader<'a> {
     xrefs: HashMap<String, (String, String)>,
     /// The external references something places.
     xrefs_used: BTreeSet<String>,
+    /// Where the drawing itself places them, by block name (upper case).
+    xref_inserts: Vec<(String, DxfInsert)>,
     /// Layers' transparency as opacity, by name (upper case).
     layer_opacity: HashMap<String, f64>,
     /// Layers' colour, line type and weight, by name (upper case): for entities in kept
@@ -1849,6 +1866,41 @@ impl<'a> Reader<'a> {
                 };
                 let key = name.to_ascii_uppercase();
                 if self.xrefs.contains_key(&key) {
+                    // Another file's drawing: where it is placed is kept, for the file to
+                    // be linked there.
+                    let at = raw.p(10).unwrap_or(DVec2::ZERO);
+                    let sx = raw.f(41).unwrap_or(1.0);
+                    let sy = raw.f(42).unwrap_or(1.0);
+                    let angle = raw.f(50).unwrap_or(0.0);
+                    let even = (sx.abs() - sy.abs()).abs()
+                        <= tolerance::SAME * sx.abs().max(sy.abs())
+                        && sx != 0.0
+                        && sy > 0.0;
+                    let once = raw.int(70).unwrap_or(1).max(1) * raw.int(71).unwrap_or(1).max(1);
+                    if depth == 0
+                        && even
+                        && once == 1
+                        && !raw.flipped()
+                        && xf.is_even()
+                        && xf.det() > 0.0
+                    {
+                        let place = local(false).then(&Xf::insert(at, angle, sx, sy));
+                        let turned = place.a.y.atan2(place.a.x).to_degrees()
+                            - if sx < 0.0 { 180.0 } else { 0.0 };
+                        self.xref_inserts.push((
+                            key.clone(),
+                            DxfInsert {
+                                block: name.to_owned(),
+                                layer: layer.clone(),
+                                at: place.t,
+                                angle: turned.rem_euclid(360.0),
+                                // (The other file has a unit of its own: this drawing's is
+                                // taken out of the copy's scale, as for a block.)
+                                scale: place.b.length() / self.scale,
+                                mirror: sx < 0.0,
+                            },
+                        ));
+                    }
                     self.xrefs_used.insert(key);
                     return;
                 }
@@ -2188,6 +2240,11 @@ impl DxfImport {
         }
         for insert in &mut self.inserts {
             insert.at *= k;
+        }
+        // (Another file's drawing isn't scaled here, so its copy is.)
+        for insert in self.xrefs.iter_mut().flat_map(|x| &mut x.inserts) {
+            insert.at *= k;
+            insert.scale *= k;
         }
         for view in self.layouts.iter_mut().flat_map(|l| &mut l.views) {
             view.center *= k;
@@ -2546,6 +2603,7 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
         true_names,
         xrefs,
         xrefs_used: BTreeSet::new(),
+        xref_inserts: Vec::new(),
         layer_opacity,
         layer_looks,
         // Without $MEASUREMENT, inches and feet drawings are imperial.
@@ -2609,12 +2667,28 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
             })
             .collect();
         xref_note = Some(format!(
-            "External reference(s) weren't brought in, as their drawings are other files: {}. \
-             Bind them in AutoCAD (XREF, then Bind) and import again, or import those files \
-             on their own.",
+            "External reference(s) are other files' drawings: {}. Drift links those it finds \
+             from the drawing's folder (File \u{2192} Linked files\u{2026}). For any it \
+             doesn't, link the file yourself, or bind it in AutoCAD (XREF, then Bind) and \
+             import again.",
             list.join(", ")
         ));
     }
+    let xrefs: Vec<DxfXref> = reader
+        .xrefs_used
+        .iter()
+        .filter_map(|k| Some((k, reader.xrefs.get(k)?)))
+        .map(|(key, (name, path))| DxfXref {
+            name: name.clone(),
+            path: path.clone(),
+            inserts: reader
+                .xref_inserts
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, insert)| insert.clone())
+                .collect(),
+        })
+        .collect();
 
     // Layouts: their viewports become views; what is drawn on the paper itself is counted.
     let mut layouts = Vec::new();
@@ -2717,6 +2791,7 @@ pub fn read_at(text: &str, default_mm_per_unit: f64, drawn_at: f64) -> Result<Dx
         fill_edges_construction: false,
         sheet_rounded: false,
         says_unit: insunits.is_some_and(|code| unit_scale(code).is_some()),
+        xrefs,
     })
 }
 

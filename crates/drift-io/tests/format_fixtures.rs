@@ -390,9 +390,9 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
-        // (54.21) The layers a block was made of.
+        // (54.22) The layers a block was made of.
         let made_of: Vec<_> = doc.blocks().flat_map(|(_, b)| b.layers.clone()).collect();
-        if (version, addition) >= (54, 21) {
+        if (version, addition) >= (54, 22) {
             assert_eq!(made_of, fixture_block_layers(), "{}", at("block layers"));
             let bench = doc.block_named("Bench").and_then(|id| doc.block(id));
             let bench = bench.expect("the bench");
@@ -584,7 +584,12 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("blocks")
         );
-        let array_copies = if has_arrays { 3 } else { 0 };
+        let along = if (version, addition) >= (54, 21) {
+            2
+        } else {
+            0
+        };
+        let array_copies = if has_arrays { 3 + along } else { 0 };
         assert_eq!(
             doc.instances().count(),
             INSTANCES + array_copies + parametric,
@@ -1252,6 +1257,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .map(|(_, a)| a.made.curves.len() + a.made.blocks.len())
             .collect();
         let want = match has_arrays {
+            // (From 54.21 one along a line, two places of it.)
+            true if (version, addition) >= (54, 21) => vec![10, 3, 2],
             true if (version, addition) >= (54, 14) => vec![10, 3],
             true => vec![4, 3],
             false => vec![],
@@ -1381,7 +1388,7 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
     }
 }
 
-/// The layers the fixture's bench was made of (54.21).
+/// The layers the fixture's bench was made of (54.22).
 fn fixture_block_layers() -> Vec<drift_core::BlockLayer> {
     vec![
         drift_core::BlockLayer {
@@ -2096,7 +2103,7 @@ fn fixture_drawing() -> Document {
         }],
         // (54.20) With text of its own.
         texts: vec![fixture_block_text()],
-        // (54.21) From a drawing of two layers, the text's hidden.
+        // (54.22) From a drawing of two layers, the text's hidden.
         layers: fixture_block_layers(),
         item_layers: vec![0],
         text_layers: vec![1],
@@ -2519,6 +2526,32 @@ fn fixture_drawing() -> Document {
     doc.add_constraint(angles[1]).unwrap();
     let id = doc.add_constraint(angles[2]).unwrap();
     doc.set_expression(id, Some("45 * 2".into()));
+    // (54.21) The first block copy again, along the line of the last angle, the other way and
+    // not turned.
+    let path = (doc.iter())
+        .find(|(_, e)| matches!(e.kind, drift_core::EntityKind::Line { a, .. } if a == at))
+        .unwrap()
+        .0;
+    let chair = doc.instances().next().unwrap().0;
+    doc.add_array(drift_core::Array {
+        source: Vec::new(),
+        blocks: vec![chair],
+        layout: drift_core::ArrayLayout::Path {
+            path: vec![path],
+            reverse: true,
+            sizing: drift_core::PathSizing::Spacing {
+                count: 3.0.into(),
+                spacing: 150.0.into(),
+            },
+            align: false,
+        },
+        base: Default::default(),
+        ties: Default::default(),
+        skip: Default::default(),
+        made: Default::default(),
+    })
+    .unwrap();
+    drift_geom::arrays::regenerate(&mut doc);
     doc
 }
 

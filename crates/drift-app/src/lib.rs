@@ -56,6 +56,7 @@ mod perf_big;
 #[cfg(test)]
 mod perf_tests;
 mod picks;
+mod scale_bar;
 mod sheet_clouds;
 mod sheet_lines;
 mod sheet_notes;
@@ -339,10 +340,10 @@ struct Status {
 /// What the last Simplify changed, as it was (#918): drawn over the drawing, so whatever
 /// differs can be seen, until the drawing changes again.
 struct SimplifiedFrom {
-    /// How many steps there were to undo once it was simplified: the Simplify is the last
-    /// of them for as long as the drawing is as it left it. (Not the drawing's revision:
-    /// fills that follow an edit a frame later move that, within the same step.)
-    depth: usize,
+    /// The undo history as the Simplify left it: the drawing is as it left it for as long
+    /// as the history reads the same. (Fills that follow an edit a frame later are part of
+    /// the same step, and don't change it.)
+    mark: app::simplify_ui::Mark,
     before: Vec<drift_core::Shape>,
     /// Put out of sight (Show original geometry).
     hidden: bool,

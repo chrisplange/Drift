@@ -32,9 +32,22 @@ pub(crate) struct Review {
     pub(crate) plan: Plan,
     /// Whether that made an undo step (nothing to do makes none).
     applied: bool,
-    /// The undo steps there were before it, and the last one's name: the drawing as the
-    /// panel found it.
-    base: (usize, Option<String>),
+    /// The history as that Simplify left it (see [`Mark`]).
+    mark: Mark,
+    /// The group or block that was open for editing: Simplify is of what is in it, so with
+    /// another open (or none) the panel's switches would simplify something else.
+    scope: Option<drift_core::GroupId>,
+}
+
+/// Where the undo history stands: how many steps have been recorded, and the names of the
+/// step to undo and the step to redo. While it reads the same, nothing has been done to the
+/// drawing, undone or redone. (Not how many steps can be undone: a full history forgets
+/// its oldest step for each new one, and stays as long.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Mark {
+    recorded: u64,
+    undo: Option<String>,
+    redo: Option<String>,
 }
 
 /// What the panel calls each pass.
@@ -83,6 +96,25 @@ impl DriftApp {
         }
     }
 
+    /// Where the undo history stands now.
+    pub(crate) fn history_mark(&self) -> Mark {
+        let history = &self.drawing.editor.history;
+        Mark {
+            recorded: history.recorded(),
+            undo: history.undo_label().map(str::to_owned),
+            redo: history.redo_label().map(str::to_owned),
+        }
+    }
+
+    /// Undo the Simplify the panel made, for good: it is not a step to redo (another takes
+    /// its place, or the drawing is to be as drawn). Whatever tool was part-way through
+    /// something on the simplified drawing is put down first.
+    fn take_back_simplify(&mut self) {
+        self.abort_operation();
+        self.step_history(true);
+        self.drawing.editor.history.forget_redo();
+    }
+
     /// Simplify the picked curves, or everything if no curve is picked, say what was done
     /// and open the review panel. What changed is shown as it was, over the drawing.
     pub(crate) fn simplify(&mut self, now: f64) {
@@ -105,25 +137,18 @@ impl DriftApp {
             sliding: tolerance,
             plan: Plan::default(),
             applied: false,
-            base: (
-                ed.history.undo_depth(),
-                ed.history.undo_label().map(str::to_owned),
-            ),
+            mark: self.history_mark(),
+            scope: ed.edit_group(),
         });
         self.drawing.simplified_from = None;
         self.resimplify(Options::new(tolerance), now);
     }
 
-    /// Whether the drawing is still as the review panel left it: its Simplify is the last
-    /// step, or, where that made none, nothing was done since.
+    /// Whether the drawing is still as the review panel left it: nothing done, undone or
+    /// redone since its Simplify, and the same group or block (or none) open for editing.
     fn review_holds(&self) -> bool {
-        let history = &self.drawing.editor.history;
         self.drawing.simplify_review.as_ref().is_some_and(|r| {
-            if r.applied {
-                history.undo_depth() == r.base.0 + 1 && history.undo_label() == Some("Simplify")
-            } else {
-                history.undo_depth() == r.base.0 && history.undo_label() == r.base.1.as_deref()
-            }
+            r.mark == self.history_mark() && r.scope == self.drawing.editor.edit_group()
         })
     }
 
@@ -148,8 +173,10 @@ impl DriftApp {
             return;
         };
         if review.applied {
-            self.drawing.editor.undo();
+            self.take_back_simplify();
             review.applied = false;
+        } else {
+            self.abort_operation();
         }
         review.options = options;
         review.sliding = options.tolerance;
@@ -166,7 +193,7 @@ impl DriftApp {
                     let said =
                         drift_edit::simplify::summary(&done.plan, |mm| self.small_length(mm));
                     self.drawing.simplified_from = Some(crate::SimplifiedFrom {
-                        depth: self.drawing.editor.history.undo_depth(),
+                        mark: self.history_mark(),
                         before: done.before,
                         hidden,
                     });
@@ -184,6 +211,7 @@ impl DriftApp {
                 self.set_status(why, true, now);
             }
         }
+        review.mark = self.history_mark();
         self.drawing.simplify_review = Some(review);
     }
 
@@ -193,7 +221,7 @@ impl DriftApp {
             && let Some(review) = self.drawing.simplify_review.take()
             && review.applied
         {
-            self.drawing.editor.undo();
+            self.take_back_simplify();
         }
         self.drawing.simplify_review = None;
         self.drawing.simplified_from = None;
@@ -203,9 +231,8 @@ impl DriftApp {
     /// What the last Simplify changed, as it was, if the drawing is still as Simplify left
     /// it.
     pub(crate) fn simplified_from(&self) -> Option<&crate::SimplifiedFrom> {
-        let history = &self.drawing.editor.history;
         let from = self.drawing.simplified_from.as_ref();
-        from.filter(|s| s.depth == history.undo_depth() && history.undo_label() == Some("Simplify"))
+        from.filter(|s| s.mark == self.history_mark())
     }
 
     /// Show or hide the original geometry of the last Simplify.

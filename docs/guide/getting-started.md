@@ -194,7 +194,7 @@ Ctrl+L shows or hides the **Layers** panel on its own.
 | Pan | Drag with the middle mouse button, or scroll with two fingers on a trackpad. |
 | Fit everything | Shift+F, or double-click the middle button. |
 | Fit the selection | Shift+Z. |
-| Zoom to a set size | Click the zoom percentage in the status bar: fit, selection, 25% to 400%, and **100% (life size)**. |
+| Zoom to a set size | Click the scale bar in the status bar (the percentage, on a sheet): fit, selection, 25% to 400%, and **100% (life size)**. |
 
 Drift tells a mouse wheel from a trackpad by how it scrolls. If it guesses wrong (a
 free-spinning wheel, or a touch mouse), set **Edit → Preferences… → General → Mouse and

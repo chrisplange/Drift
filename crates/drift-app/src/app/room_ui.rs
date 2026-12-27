@@ -1,5 +1,6 @@
 //! Rooms on the canvas: their labels, picking one, and what the Inspector says of it.
 
+use crate::app::inspector::Skeleton;
 use drift_core::{DVec2, RoomId};
 use drift_edit::tools::ToolKind;
 use eframe::egui;
@@ -238,7 +239,7 @@ impl DriftApp {
     }
 
     /// The Inspector for a picked room. False if none is.
-    pub(crate) fn room_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(crate) fn room_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let Some(id) = self.picked_room() else {
             return false;
         };
@@ -247,7 +248,7 @@ impl DriftApp {
         };
         let shapes = self.drawing.editor.room_shapes();
         let shape = shapes.get(&id);
-        crate::app::panels::title(ui, Some(ToolKind::Room), "Room", "");
+        sk.title(ui, Some(ToolKind::Room), "Room", "");
         theme::section(ui, "Room");
         self.room_text_row(ui, id, true);
         self.room_text_row(ui, id, false);

@@ -41,6 +41,8 @@ pub(crate) enum Command {
     Tool(ToolKind),
     /// The select tool as Lasso (a drag from nothing draws a lasso).
     LassoSelect,
+    /// The Dimension tool in its Angle mode.
+    AngleByPoints,
     Arrange(Arrange),
     Toggle(ViewFlag),
     /// Step which relations show their symbols: off, picked only, all.
@@ -83,6 +85,8 @@ pub(crate) enum Command {
     Redo,
     SelectAll,
     SelectOverlapping,
+    Simplify,
+    SimplifyOriginal,
     /// Pick everything that looks like the one note, dimension or text picked.
     SelectSimilar,
     /// The window that finds words in texts, notes and dimensions, and replaces them.
@@ -105,6 +109,8 @@ pub(crate) enum Command {
     RemoveChainPoint,
     /// "EQ" in place of the value of every dimension of the chain, or off again.
     ChainEq,
+    /// The rest of the turn from an angle by three points.
+    OtherAngle,
     /// The picked objects spaced evenly, once: which way, by their centers or their gaps.
     Distribute(Axis, Even),
     /// The window that spaces them by a typed gap.
@@ -447,6 +453,8 @@ pub(crate) enum When {
     SpaceableDimensions,
     /// A dimension picked: the model's, or on a sheet the sheet's own.
     PickedDimension,
+    /// One angle by three points picked, that no formula sets.
+    OtherAngle,
     /// A sheet's own dimension along a line picked.
     SheetChain,
     /// A sheet is traced under the one shown.
@@ -539,6 +547,7 @@ impl When {
             When::AlignableDimensions => app.can_align_dimensions().0,
             When::SpaceableDimensions => app.can_align_dimensions().1,
             When::PickedDimension => app.dimension_picked(),
+            When::OtherAngle => app.other_angle_picked(),
             When::SheetChain => app.sheet_chain_picked(),
             When::Distributable => app.can_distribute(),
             When::AlignableOnSheet => app.can_align_on_sheet().0,
@@ -609,6 +618,7 @@ impl When {
             When::AlignableDimensions => "Pick two or more parallel dimensions",
             When::SpaceableDimensions => "Pick three or more stacked parallel dimensions",
             When::PickedDimension => "Pick a dimension",
+            When::OtherAngle => "Pick one angle by three points that no formula sets",
             When::SheetChain => "Pick a dimension along a line on a sheet",
             When::Distributable => "Pick three or more objects on the model",
             When::AlignableOnSheet => "Pick two or more views, notes or tables on a sheet",
@@ -712,6 +722,7 @@ impl Spec {
             Command::Scale => Some(Icon::Glyph(Glyph::Scale)),
             Command::Array(_) => Some(Icon::Glyph(Glyph::Array)),
             Command::LassoSelect => Some(Icon::Glyph(Glyph::Lasso)),
+            Command::AngleByPoints => Some(Icon::Tool(ToolKind::Dimension)),
             Command::WallsFromCurves | Command::WallsFromLines => Some(Icon::Tool(ToolKind::Wall)),
             _ => None,
         };
@@ -1814,7 +1825,8 @@ fn table() -> Vec<Spec> {
             C::File,
             K::InsertBlock,
             "Insert block from file…",
-            "Place a Drift, DWG or DXF drawing as a block, or a block it holds",
+            "Place a Drift, DWG or DXF drawing as a block, or a block it holds; a 3D model (OBJ, \
+             STL, or faces in a DWG or DXF) as its plan, front or side",
         )
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),
@@ -1858,6 +1870,26 @@ fn table() -> Vec<Spec> {
             "Pick the curves that lie on top of others; Delete removes them",
         )
         .aliases(&["OVERKILL"]),
+        Spec::new(
+            "edit.simplify",
+            C::Edit,
+            K::Simplify,
+            "Simplify",
+            "Clean up the picked curves, or the whole drawing if nothing is picked: curves \
+             drawn twice or with no length go, lines and arcs in pieces become one, segments \
+             round a circle become an arc, ends that miss by a hair meet. One undo step",
+        )
+        .aliases(&["CLEANUP"])
+        .words("clean tidy heal repair fix import overlapping duplicate segments arcs join merge"),
+        Spec::new(
+            "edit.simplify_original",
+            C::Edit,
+            K::SimplifyOriginal,
+            "Show original geometry",
+            "After Simplify: show or hide what it changed as it was, dashed over the drawing, \
+             so every difference can be seen. It shows until the drawing changes again",
+        )
+        .words("simplify before compare difference overlay ghost changed"),
         Spec::new(
             "edit.select_similar",
             C::Edit,
@@ -2777,6 +2809,15 @@ fn table() -> Vec<Spec> {
         tool("annotate.dimension", C::Annotate, ToolKind::Dimension)
             .keys(const { &[plain(Key::D)] })
             .aliases(&["DIMENSION", "DIM", "DLI", "DAL", "DRA", "DDI", "DAN"]),
+        Spec::new(
+            "annotate.angle_points",
+            C::Annotate,
+            K::AngleByPoints,
+            "Angle by three points",
+            "Dimension the angle about a point: click the corner, then a point on each side",
+        )
+        .aliases(&["DIMANGULAR"])
+        .words("dimension corner vertex reflex degrees"),
         // Ordinate dimensions and callouts are kept out of release builds until they're wanted
         // again (files holding them still open and save them).
         tool("annotate.ordinate", C::Annotate, ToolKind::Ordinate)
@@ -2947,6 +2988,15 @@ fn table() -> Vec<Spec> {
         .guard(Guard::Idle)
         .when(When::ViewOnSheet)
         .words("area space label"),
+        Spec::new(
+            "annotate.other_angle",
+            C::Annotate,
+            K::OtherAngle,
+            drift_edit::point_angles::OTHER_ANGLE,
+            "Show the rest of the turn at the corner of an angle by three points: nothing moves",
+        )
+        .when(When::OtherAngle)
+        .words("reflex outside inside supplement flip 360"),
         Spec::new(
             "annotate.chain_eq",
             C::Annotate,
@@ -3237,6 +3287,11 @@ pub(crate) const OTHER_KEYS: &[(&str, &[(&str, &str)])] = &[
             (
                 "Along wall mode: Shift+click more walls in line",
                 "Dimension them together, in rows: every jamb, the walls, the overall",
+            ),
+            (
+                "Angle (3 points) mode: click the corner, then a point on each side",
+                "The angle about the corner, up to 360°; click inside it to place it, or \
+                 outside for the other way round",
             ),
             (
                 "Shift+click (after a horizontal or vertical dimension)",

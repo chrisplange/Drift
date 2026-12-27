@@ -112,6 +112,7 @@ mod pick_filters;
 mod pies;
 /// Zooming into Export PNG's preview.
 mod png_preview;
+mod point_angles;
 mod preferences;
 /// The quick-constrain bar on the canvas, and the message above it.
 mod quick_bar;
@@ -152,6 +153,8 @@ mod sheet_tags;
 mod sheets_panel;
 /// The frame: the top bar, the options bar and the status bar.
 mod shell;
+/// Simplify from the command palette (#918).
+mod simplify;
 /// The regression smoke suite (`cargo test -p drift-app smoke_`): docs/regression-checklist.md.
 mod smoke;
 /// Solves that ease into place, and the preference that turns it off (#514).

@@ -213,7 +213,7 @@ fn grab(ed: &mut Editor, tool: &mut SelectTool, at: DVec2) {
     assert!(tool.is_modal());
 }
 
-fn hover(ed: &mut Editor, tool: &mut SelectTool, at: DVec2) {
+fn hover(ed: &mut Editor, tool: &mut dyn Tool, at: DVec2) {
     let p = ptr(ed, tool, at);
     tool.handle(Input::Hover(p), ed);
 }
@@ -10784,4 +10784,207 @@ fn a_linked_offset_piece_is_answered_as_generated() {
         ),
         drift_solver::Hold::Free
     );
+}
+
+/// A corner at (0, 0) with a line 40 to the right, a drawn point 30 up, and the tool in Angle
+/// mode.
+fn angle_mode() -> (Editor, DimensionTool, [EntityId; 3]) {
+    let mut ed = Editor::default();
+    ed.doc.begin();
+    let [at, a, b] = [v(0.0, 0.0), v(40.0, 0.0), v(0.0, 30.0)].map(|p| ed.doc.add_point(p));
+    ed.doc.add_line(at, a).unwrap();
+    ed.commit("Points");
+    ed.prefs.dim_mode = crate::editor::DimMode::Angle;
+    (ed, DimensionTool::default(), [at, a, b])
+}
+
+/// The issue's: three picks and a click, on either side, give the angle there, and its value is
+/// asked for.
+#[test]
+fn three_picks_place_the_angle_the_click_is_in() {
+    for (to, degrees, turned) in [
+        (v(20.0, 20.0), 90.0, false),
+        (v(-20.0, 5.0), 270.0, true),
+        (v(20.0, -20.0), 270.0, true),
+    ] {
+        let (mut ed, mut dim, [at, a, b]) = angle_mode();
+        let mut said = Vec::new();
+        for p in [v(0.0, 0.0), v(40.0, 0.0), v(0.0, 30.0)] {
+            hover(&mut ed, &mut dim, p);
+            said.push(dim.hint());
+            assert!(!dim.editor_preview(&ed).is_empty() || p == v(0.0, 0.0));
+            click(&mut ed, &mut dim, p);
+        }
+        hover(&mut ed, &mut dim, to);
+        said.push(dim.hint());
+        assert_eq!(
+            said,
+            [
+                "Click the angle's corner point",
+                "Click a point on the first side",
+                "Click a point on the second side",
+                "Click inside or outside the angle to place it",
+            ]
+        );
+        // What is shown is what is placed.
+        let mut p = Pointer::new(to, 1.0);
+        p.raw = to;
+        let (shown, _) = dim.pending_dimension(&ed, Some(&p)).unwrap();
+        click(&mut ed, &mut dim, to);
+        let (id, c) = ed.doc.constraints().next().map(|(id, c)| (id, *c)).unwrap();
+        let (a, b) = if turned { (b, a) } else { (a, b) };
+        let want = Constraint::PointAngle { at, a, b, degrees };
+        assert!((c.value().unwrap() - degrees).abs() < 1e-9);
+        assert_eq!((c.with_value(degrees), shown), (want, c));
+        assert_eq!(ed.out.pending_edit, Some(id));
+        assert!(
+            !dim.is_busy() && dim.hint().contains("corner"),
+            "the mode stays"
+        );
+        assert!(!ed.doc.is_driven(id));
+        ed.undo();
+        assert_eq!(ed.doc.constraints().count(), 0, "one step");
+    }
+}
+
+#[test]
+fn angle_mode_takes_a_lines_nearer_end_and_says_what_it_cannot_take() {
+    let (mut ed, mut dim, [at, a, _]) = angle_mode();
+    // On the line, near its start: its start.
+    click(&mut ed, &mut dim, v(8.0, 0.0));
+    assert_eq!(dim.about, [at]);
+    // Its middle isn't a point, and the corner no side; the corner taken stays.
+    for (to, why) in [(v(20.0, 0.0), "middle"), (v(0.0, 0.0), "at the corner")] {
+        ed.out.notice = None;
+        click(&mut ed, &mut dim, to);
+        assert!(
+            ed.out.notice.as_ref().unwrap().contains(why),
+            "{:?}",
+            ed.out.notice
+        );
+        assert_eq!(dim.about, [at]);
+    }
+    // Nothing there: nothing said.
+    ed.out.notice = None;
+    click(&mut ed, &mut dim, v(200.0, 200.0));
+    assert_eq!((dim.about.len(), &ed.out.notice), (1, &None));
+    click(&mut ed, &mut dim, v(33.0, 0.0));
+    assert_eq!(dim.about, [at, a]);
+    // Esc lets them go and keeps the tool; so does another mode.
+    assert!(dim.cancel(&mut ed));
+    assert!(!dim.is_busy() && ed.highlight.is_empty());
+    assert!(!dim.cancel(&mut ed));
+    click(&mut ed, &mut dim, v(0.0, 0.0));
+    ed.prefs.dim_mode = crate::editor::DimMode::Single;
+    hover(&mut ed, &mut dim, v(60.0, 60.0));
+    assert!(
+        !dim.is_busy() && dim.editor_preview(&ed).is_empty(),
+        "as it is seen, not clicked"
+    );
+    click(&mut ed, &mut dim, v(40.0, 0.0));
+    assert!(dim.about.is_empty() && dim.first.is_some());
+    // And the other way.
+    ed.prefs.dim_mode = crate::editor::DimMode::Angle;
+    hover(&mut ed, &mut dim, v(60.0, 60.0));
+    assert!(!dim.is_busy() && dim.base.is_none());
+    click(&mut ed, &mut dim, v(40.0, 0.0));
+    assert!(dim.first.is_none() && dim.about == [a]);
+}
+
+#[test]
+fn angle_mode_refuses_points_something_makes() {
+    use drift_core::{Block, BlockItem, Instance, Justify, Path, Wall};
+    let (mut ed, mut dim, [at, ..]) = angle_mode();
+    ed.doc.begin();
+    let [p, q] = [v(200.0, 0.0), v(300.0, 0.0)].map(|p| ed.doc.add_point(p));
+    let curves = vec![ed.doc.add_line(p, q).unwrap()];
+    let path = ed
+        .doc
+        .add_path(Path {
+            curves,
+            closed: false,
+        })
+        .unwrap();
+    let mut wall = Wall::new(path, 10.0, ed.doc.current_layer());
+    wall.justify = Justify::Centre;
+    ed.doc.add_wall(wall).unwrap();
+    let block = ed.doc.add_block(Block {
+        name: "Bar".into(),
+        items: vec![BlockItem {
+            hidden: false,
+            under: false,
+            shape: Shape::Line {
+                a: v(0.0, 0.0),
+                b: v(40.0, 0.0),
+            },
+            style: drift_core::LineKind::Solid,
+            appearance: Default::default(),
+        }],
+        ..Default::default()
+    });
+    ed.doc
+        .add_instance(Instance::new(block, v(0.0, 200.0)))
+        .unwrap();
+    ed.commit("Wall and copy");
+    click(&mut ed, &mut dim, v(0.0, 0.0));
+    for (to, whose) in [
+        (
+            v(200.0, 5.0),
+            "a wall's points: use Single and click two faces",
+        ),
+        (
+            v(200.0, 0.0),
+            "a wall's points: use Single and click two faces",
+        ),
+        (v(40.0, 200.0), "a block copy's points: use Single"),
+    ] {
+        ed.out.notice = None;
+        click(&mut ed, &mut dim, to);
+        let said = ed.out.notice.clone().unwrap();
+        assert!(said.contains(whose), "{said}");
+        assert_eq!(dim.about, [at]);
+    }
+    // A line drawn from the wall's end has a point of its own there: that one can be had.
+    ed.doc.begin();
+    let own = ed.doc.add_point(v(200.0, 0.0));
+    let up = ed.doc.add_point(v(200.0, 90.0));
+    ed.doc.add_line(own, up).unwrap();
+    ed.commit("Line");
+    click(&mut ed, &mut dim, v(200.0, 0.0));
+    assert_eq!(dim.about, [at, own], "{:?}", ed.out.notice);
+    dim.cancel(&mut ed);
+    // Nor however else one is added: refused, not made and dropped.
+    let points = [at, p, q];
+    let [at, a, b] = points;
+    let c = Constraint::PointAngle {
+        at,
+        a,
+        b,
+        degrees: 0.0,
+    };
+    let steps = ed.history.undo_depth();
+    for made in [ed.add_dimension(c, None), ed.add_driven_dimension(c, None)] {
+        let why = made.unwrap_err().to_string();
+        assert!(why.contains("a wall's points"), "{why}");
+    }
+    assert_eq!(
+        (ed.history.undo_depth(), ed.doc.constraints().count()),
+        (steps, 0)
+    );
+}
+
+#[test]
+fn three_points_picked_offer_the_angle_about_the_last() {
+    let (mut ed, _, [at, a, b]) = angle_mode();
+    ed.selection = [at, a, b].into();
+    ed.set_active(Some(at));
+    let offered = |ed: &Editor| ed.dimension_options();
+    let [one] = &offered(&ed)[..] else {
+        panic!("{:?}", offered(&ed))
+    };
+    assert_eq!(one.label, "Angle");
+    assert!((one.constraints[0].value().unwrap() - 90.0).abs() < 1e-9);
+    assert_eq!(one.constraints[0].entities().next(), Some(at));
+    ed.set_active(None);
+    assert!(offered(&ed).is_empty(), "about none in particular");
 }

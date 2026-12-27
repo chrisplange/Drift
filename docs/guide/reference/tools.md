@@ -86,7 +86,7 @@ With two or more closed shapes picked, **Modify → Combine** and the quick bar 
 
 | Tool | Key | What it does |
 |---|---|---|
-| **Dimension** | D | Click geometry, then place the label; the kind follows what you clicked and where the label goes. Top bar: **Single** / **Chain** / **Baseline** / **Along wall**, **Overall**, **Show dimensions**, **Show relations**. See [Constraints and dimensions](../tutorials/02-constraints-and-dimensions.md). On a sheet's tab it makes a reference dimension that belongs to the sheet and reads the model's true size through the view you click in: see [Notes and dimensions on the sheet](../tutorials/10-sheets-and-output.md#notes-and-dimensions-on-the-sheet). |
+| **Dimension** | D | Click geometry, then place the label; the kind follows what you clicked and where the label goes. Top bar: **Single** / **Chain** / **Baseline** / **Along wall** / **Angle (3 points)**, **Overall**, **Show dimensions**, **Show relations**. See [Constraints and dimensions](../tutorials/02-constraints-and-dimensions.md). On a sheet's tab it makes a reference dimension that belongs to the sheet and reads the model's true size through the view you click in: see [Notes and dimensions on the sheet](../tutorials/10-sheets-and-output.md#notes-and-dimensions-on-the-sheet). |
 | **Note** | N | Click for a note, or click geometry first for a leader to it, and type on the canvas. Return adds a line; Esc or a click away finishes; Ctrl+B, Ctrl+I and Ctrl+U make the part selected bold, italic or underlined, or the whole note with nothing selected. Double-click a note to type in it again. On a sheet's tab it makes a note that belongs to the sheet, its leaders tied to the model through a view; its text is typed on the sheet the same way. |
 | **Keynote** | — | On a sheet's rail: choose a keynote from the drawing's list, click what it is about, then where it goes. See [Keynotes](../tutorials/10-sheets-and-output.md#keynotes). |
 | **Center mark** | — | Click a circle or arc for a centre mark; then another circle, arc or point for a centre line between them. Two lines give a centre line midway. |
@@ -110,10 +110,23 @@ Some actions work on the selection instead of being tools: scale (the transform 
 handles), duplicate (Shift+D), group (Ctrl+G), make block, explode, linear
 and circular arrays (the **Inspector**'s **Array** section, previewed on the canvas until
 applied; they repeat picked block copies, texts and notes too), arrange (Ctrl+] and Ctrl+[), clear relations and dimensions, check
-sketch (**Inspect → Check sketch…**), **Select overlapping curves**, **Join corners** (an area
+sketch (**Inspect → Check sketch…**), **Select overlapping curves**, **Simplify** (cleans up
+faulty geometry, as below), **Join corners** (an area
 fill's corners that touch but aren't one point), **Edit fill** (a shape's fill on its own),
 **Detach offset** (an offset as plain curves that no longer follow), and **Join walls**,
 **Unjoin walls** and **Explode walls**.
+
+**Simplify** (command palette) cleans up the picked curves, or the whole drawing when nothing
+is picked, in one undo step: a curve with no length or drawn twice goes; lines along each
+other, lines that carry straight on end to end, and arcs of one circle become one; a run of
+even segments round a circle becomes an arc or a circle; ends that miss each other by a hair
+meet. What it changed stays on the canvas as it was, dashed in amber with a dot at each end,
+until the drawing changes again, so every difference can be seen; **Show original geometry**
+(command palette) hides it and brings it back. Curves become one only on the same layer with the same look, line kind, group and
+shape. A curve with a relation, dimension or note on it, a wall, an array, an offset, and
+anything on a locked or hidden layer is left as it is. The status bar says what was done and
+how far anything moved. A coarse polygon (fewer than 16 sides to a turn) stays a polygon, and
+a spline or ellipse drawn in segments stays segments.
 
 Every tool and command is in the **Draw**, **Build**, **Modify** and **Annotate** menus, with its key,
 and in the command palette (Ctrl+K). With the **Select** tool and nothing in progress, Enter

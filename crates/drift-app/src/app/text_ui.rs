@@ -166,8 +166,7 @@ impl DriftApp {
                 );
                 let wanted = self.font_filter.trim().to_lowercase();
                 let found = |f: &str| wanted.is_empty() || f.to_lowercase().contains(&wanted);
-                // The fonts that come with Drift: the same on every computer and in the
-                // browser.
+                // The fonts that come with Drift: the same on every computer.
                 let bundled: Vec<&str> = drift_platform::fonts::bundled_families()
                     .into_iter()
                     .filter(|f| found(f) && !own.iter().any(|o| o == f))

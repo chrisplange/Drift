@@ -1339,13 +1339,14 @@ impl Editor {
                 }
                 _ => c,
             };
-            if !self.put_lifted(lifted, c, turn) {
-                gone += 1;
-            } else if by_variable {
-                linked.push(lifted.id);
+            match self.put_lifted(lifted, c, turn) {
+                true if by_variable => linked.push(lifted.id),
+                true => {}
+                false if c.is_dimension() => gone += 1,
+                false => left_off += 1,
             }
         }
-        let (unlinked, sizeless) = self.keep_to_variables(linked);
+        let (unlinked, sizeless) = self.keep_to_variables(&linked);
         gone += sizeless;
         let mut said: Vec<String> = Vec::new();
         if left_off > 0 {
@@ -1375,48 +1376,81 @@ impl Editor {
     /// variables of those that something else holds at another size, however near: left on it,
     /// one would conflict at every later change to any variable. They take the size they came
     /// out at. Gives back how many, and how many had none to take and were removed.
-    fn keep_to_variables(&mut self, mut linked: Vec<ConstraintId>) -> (usize, usize) {
+    ///
+    /// Each goes by what it measures itself. (Whether the solver finds it met says less: where
+    /// the turn bent something, the level and plumb relations put back with it aren't yet, and
+    /// it is read through them.)
+    fn keep_to_variables(&mut self, linked: &[ConstraintId]) -> (usize, usize) {
         /// Off by at most this many of the solver's bars, a size may just be where a solve
         /// landed (a turn solves without the dimensions it took off, to finer bars): in some
         /// 6,000 random turns those were within 8, and what was bent over 100. Whether the
         /// drawing can have it exactly is then tried.
         const LANDED: f64 = 16.0;
-        let (mut unlinked, mut sizeless) = (0, 0);
-        for bars in [LANDED, 1.0] {
-            if linked.is_empty() {
-                break;
+        let ends: Vec<EntityId> = linked
+            .iter()
+            .filter_map(|id| self.doc.constraint(*id))
+            .flat_map(|c| c.entities())
+            .collect();
+        if ends.is_empty() {
+            return (0, 0);
+        }
+        // Only what the dimensions are joined to has a say, or is solved.
+        let scope = self.drag_scope(&ends);
+        let places = scope.iter().filter_map(|id| self.doc.point(*id).ok());
+        let (min, max) = places.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p), hi.max(p))
+        });
+        // What storing coordinates this big leaves a size off by.
+        let rounding =
+            |far: DVec2| drift_solver::FLOOR_ULPS * f64::EPSILON * far.abs().max_element();
+        let across = drift_solver::BAR * min.distance(max) / 4.0;
+        let landed = LANDED * across.max(rounding(min.abs().max(max.abs())));
+        let (mut near, mut bent) = (Vec::new(), Vec::new());
+        for &id in linked {
+            let Some(c) = self.doc.constraint(id) else {
+                continue;
+            };
+            let off = drift_solver::measure(&self.doc, c)
+                .zip(c.value())
+                .map_or(f64::INFINITY, |(is, was)| (is - was).abs());
+            let far = c.entities().filter_map(|p| self.doc.ref_point(p));
+            if off <= rounding(far.fold(DVec2::ZERO, |far, p| far.max(p.abs()))) {
+                // It is that size.
+            } else if off <= landed {
+                near.push(id);
+            } else {
+                bent.push(id);
             }
-            let lowering = self.lowering();
-            let slack = bars * drift_solver::BAR;
-            let unmet = drift_solver::unmet_with(&self.doc, slack, lowering.as_deref());
-            let mut off: Vec<ConstraintId> = Vec::new();
-            linked.retain(|id| {
-                let met = !unmet.contains(id);
-                if !met {
-                    off.push(*id);
-                }
-                met
-            });
-            if bars == 1.0 && !off.is_empty() {
-                let start = self.points_and_circles();
-                // (Not the commit's own solve: keeping shapes too, that has coarser bars than the
-                // drawing's analysis, which would then show what it leaves as a conflict.)
-                let report = self.solve(&[]);
-                if !self.new_conflicts(&report) {
-                    break;
-                }
+        }
+        if !near.is_empty() {
+            let start = self.geometry_of(&scope);
+            // (Not as the commit solves: keeping shapes too, that has coarser bars than the
+            // drawing's analysis, which would then show what it leaves as a conflict.)
+            let report = self.solve_in(&[], scope);
+            let conflicts = self.new_conflicts(&report);
+            // (What takes more than a last step, the rest being bent, is the commit's to settle.)
+            let settled = report.converged
+                && start.points.iter().all(|&(id, was)| {
+                    let now = self.doc.point(id);
+                    now.is_ok_and(|now| now.distance(was) <= landed)
+                });
+            if conflicts || !settled {
                 self.restore_geometry(&start);
             }
-            for id in off {
-                self.doc.set_expression(id, None);
-                let c = self.doc.constraint(id).copied();
-                let now = c.and_then(|c| Some(c.with_value(drift_solver::measure(&self.doc, &c)?)));
-                if now.is_some_and(|c| self.doc.set_constraint(id, c).is_ok()) {
-                    unlinked += 1;
-                } else {
-                    self.doc.remove_constraint(id);
-                    sizeless += 1;
-                }
+            if conflicts {
+                bent.extend(near);
+            }
+        }
+        let (mut unlinked, mut sizeless) = (0, 0);
+        for id in bent {
+            self.doc.set_expression(id, None);
+            let c = self.doc.constraint(id).copied();
+            let now = c.and_then(|c| Some(c.with_value(drift_solver::measure(&self.doc, &c)?)));
+            if now.is_some_and(|c| self.doc.set_constraint(id, c).is_ok()) {
+                unlinked += 1;
+            } else {
+                self.doc.remove_constraint(id);
+                sizeless += 1;
             }
         }
         (unlinked, sizeless)

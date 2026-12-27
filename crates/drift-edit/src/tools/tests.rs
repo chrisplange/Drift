@@ -11130,6 +11130,87 @@ fn a_quarter_turn_that_bends_a_hair_leaves_the_variable() {
     }
 }
 
+/// Where a turn bends a shape, only the dimensions that came out another size leave their
+/// variables (Fable's review of #978): the level and plumb relations put back on it aren't met
+/// yet, which says nothing of a side that is as long as it was.
+#[test]
+fn a_quarter_turn_that_bends_one_side_leaves_the_others_on_their_variables() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.doc.begin();
+    let at = [v(0.0, 0.0), v(30.0, 0.0), v(30.0, 20.0), v(0.0, 20.0)];
+    let p = at.map(|at| ed.doc.add_point(at));
+    let sides: Vec<EntityId> = (0..4)
+        .map(|k| ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+        .collect();
+    for (k, &line) in sides.iter().enumerate() {
+        let level = Constraint::Horizontal { line };
+        let plumb = Constraint::Vertical { line };
+        ed.doc
+            .add_constraint(if k % 2 == 0 { level } else { plumb })
+            .unwrap();
+    }
+    let wide = Constraint::HorizontalDistance {
+        a: p[0],
+        b: p[1],
+        value: 30.0,
+    };
+    let tall = Constraint::VerticalDistance {
+        a: p[1],
+        b: p[2],
+        value: 20.0,
+    };
+    let dims = [wide, tall].map(|c| ed.doc.add_constraint(c).unwrap());
+    let far = v(50.0, 50.0);
+    let loose = ed.doc.add_point(far);
+    ed.doc.add_line(p[2], loose).unwrap();
+    let arm = Constraint::Distance {
+        a: p[2],
+        b: loose,
+        value: far.distance(at[2]),
+    };
+    for c in [
+        arm,
+        Constraint::Fix {
+            point: loose,
+            at: far,
+        },
+    ] {
+        ed.doc.add_constraint(c).unwrap();
+    }
+    assert!(ed.commit("Draw"));
+    ed.sync();
+    let length = drift_core::Kind::Length;
+    for (name, dim) in ["w", "u"].into_iter().zip(dims) {
+        let size = ed.doc.constraint(dim).unwrap().value().unwrap();
+        ed.add_variable(name, &format!("{size} mm"), length)
+            .unwrap();
+        ed.set_dimension_text(dim, name).unwrap();
+    }
+    let ends = ed.doc.defining_points(sides.iter().copied());
+    ed.doc.begin();
+    let (ok, removed) = ed.rotate_geometry(&sides, &ends, v(5.0, 40.0), 90.0);
+    assert!(ok);
+    let across = |ed: &Editor, a, b| (ed.doc.point(b).unwrap() - ed.doc.point(a).unwrap()).abs();
+    let came_out = [across(&ed, p[0], p[1]).y, across(&ed, p[1], p[2]).x];
+    ed.restore_after_rotation(&removed, 90.0);
+    let bent = [30.0, 20.0].map(f64::from);
+    let bent = [0, 1].map(|k| (came_out[k] - bent[k]).abs() > 1e-6);
+    assert!(
+        bent.contains(&true) && bent.contains(&false),
+        "{came_out:?}"
+    );
+    for (k, dim) in dims.into_iter().enumerate() {
+        assert_eq!(
+            ed.doc.expression(dim).is_none(),
+            bent[k],
+            "{k}: {came_out:?}"
+        );
+    }
+    let said = ed.out.info.take().unwrap_or_default();
+    assert!(said.contains("1 dimension(s) no longer go by"), "{said}");
+}
+
 /// Random drawings turned by quarters. One turned whole keeps every dimension on its variable:
 /// a size a few of the solver's bars off is where a solve landed, not bent. However one is
 /// turned, a variable that could be changed still can.
@@ -11150,7 +11231,7 @@ fn random_quarter_turns_keep_variables_that_can_change() {
     let mut kept = 0;
     for case in 0..300 {
         let size = 10f64.powf(random() * 4.0);
-        let from = v(random(), random()) * [0.0, 1e3, 1e6][case % 3];
+        let from = v(random(), random()) * [0.0, 1e3, 1e8][case % 3];
         let mut ed = Editor::default();
         ed.prefs.auto_relations = false;
         ed.doc.begin();

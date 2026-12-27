@@ -85,6 +85,8 @@ pub struct OnCanvas {
     /// Texts and notes copied with a plain array.
     pub riders: crate::picks::Riders,
     pub set: CanvasSet,
+    /// Along a path, not the way there is more of it.
+    pub other_way: bool,
     /// A handle is being dragged: letting go sets it.
     pub dragged: bool,
     /// Set, for the panel that began it to make (one already made is changed by the tool).
@@ -424,19 +426,53 @@ impl Editor {
             .map(|(id, a)| (id, a.clone()))
             .collect();
         for (id, mut a) in cut {
-            let ArrayLayout::Path { path, .. } = &mut a.layout else {
+            let base = self.array_base(&a);
+            let had = a.layout.clone();
+            let ArrayLayout::Path { path, reverse, .. } = &mut a.layout else {
                 continue;
             };
-            if !path.iter().any(|c| self.doc.contains(*c)) {
+            // As it was, for the way it went.
+            let before = |c| self.doc.entity_before_transaction(c).map(|e| e.kind);
+            let was = drift_geom::arrays::runs(path, before).into_iter().next();
+            let mut all = self.taken_over(path, path.clone(), touched);
+            all.retain(|c| path.contains(c) || !a.source.contains(c));
+            let base = base.unwrap_or(DVec2::ZERO);
+            let Some(mut run) = drift_geom::arrays::path_run(&self.doc, &all, base) else {
                 self.doc.remove_array(id);
                 self.out.notice.get_or_insert_with(|| {
                     "The path of an array is gone: its copies are plain now".into()
                 });
                 continue;
+            };
+            // (By the points it went between: what is stored the other way round now, as a wall's
+            // line may be, goes as it did.)
+            let went = |(c, forward): &(EntityId, bool)| {
+                let (_, had) = was.as_ref()?.curves.iter().find(|(o, _)| o == c)?;
+                let way = |kind: Option<drift_core::EntityKind>, forward: bool| {
+                    let [a, b] = kind?.ends()?;
+                    Some(if forward { [a, b] } else { [b, a] })
+                };
+                let now = way(self.doc.get(*c).map(|e| e.kind), *forward);
+                Some(match (way(before(*c), *had), now) {
+                    (Some([a, b]), Some([c, d])) if a == c || b == d => false,
+                    (Some([a, b]), Some([c, d])) if a == d || b == c => true,
+                    _ => had != forward,
+                })
+            };
+            let turned = run.curves.iter().find_map(went);
+            if turned == Some(true) {
+                run.curves.reverse();
+                run.curves.iter_mut().for_each(|(_, f)| *f = !*f);
             }
-            let all = self.taken_over(path, path.clone(), touched);
-            if all != *path {
-                *path = drift_geom::arrays::path_with(&self.doc, path, &all);
+            let on: Vec<EntityId> = run.curves.iter().map(|(c, _)| *c).collect();
+            // (One curve, or two both ways joined, is walked as it is stored.)
+            let now = |c| self.doc.get(c).map(|e| e.kind);
+            let read = drift_geom::arrays::runs(&on, now);
+            if read.first().is_some_and(|r| r.curves[0] != run.curves[0]) {
+                *reverse = !*reverse;
+            }
+            *path = on;
+            if a.layout != had {
                 let _ = self.doc.set_array(id, a);
             }
         }
@@ -1160,8 +1196,9 @@ impl Editor {
                 ..
             } => {
                 let far = typed.or_else(|| {
-                    let on = drift_geom::arrays::PathWalk::new(&self.doc, path, *reverse)?;
-                    Some(on.between(self.array_base(a)?, to))
+                    let base = self.array_base(a)?;
+                    let on = drift_geom::arrays::PathWalk::new(&self.doc, path, *reverse, base)?;
+                    Some(on.between(base, to))
                 });
                 if let (Some(v), Some(far)) = (sizing.spacing_mut(), far)
                     && far > drift_core::tolerance::NONE
@@ -1370,16 +1407,29 @@ impl Editor {
 
     /// The layout of `a` along the curve `on` and those joined to it, sized as it is along a
     /// path already, else as many and as far apart as its places are: the way there is more
-    /// path from the source on. An error if it can't go along that.
-    pub fn array_along(&self, a: &Array, on: EntityId) -> Result<ArrayLayout, EditError> {
-        let (chain, _) = drift_geom::offsets::chain_through(&self.doc, on);
-        let path: Vec<EntityId> = chain.into_iter().map(|(c, _)| c).collect();
-        let base = self.array_base(a).unwrap_or(DVec2::ZERO);
+    /// path from the source on, or with `other_way` the other. An error if it can't go along
+    /// that.
+    pub fn array_along(
+        &self,
+        a: &Array,
+        on: EntityId,
+        other_way: bool,
+    ) -> Result<ArrayLayout, EditError> {
+        // (Not on into what is copied, joined to the path's end, nor what something else makes.)
+        let made = self.doc.generated();
+        let path = drift_geom::arrays::path_through(&self.doc, on, |c| {
+            a.source.contains(&c) || made.contains(&c) || !self.doc.is_visible(c)
+        });
+        let Some(base) = self.array_base(a) else {
+            return Err(EditError::Invalid(
+                "texts and notes alone can't go along a path: pick geometry with them".into(),
+            ));
+        };
         let room = |reverse| {
-            drift_geom::arrays::PathWalk::new(&self.doc, &path, reverse)
+            drift_geom::arrays::PathWalk::new(&self.doc, &path, reverse, base)
                 .map_or(0.0, |w| w.room(base))
         };
-        let reverse = room(true) > room(false) * (1.0 + 1e-6);
+        let reverse = (room(true) > room(false) * (1.0 + 1e-6)) != other_way;
         let (sizing, align) = match &a.layout {
             ArrayLayout::Path { sizing, align, .. } => (sizing.clone(), *align),
             _ => {
@@ -1412,6 +1462,7 @@ impl Editor {
             id: Some(id),
             riders: Default::default(),
             set,
+            other_way: false,
             dragged,
             done: false,
         });

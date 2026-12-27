@@ -255,3 +255,125 @@ fn the_review_panel_closes_when_another_group_is_open() {
     // The group's Simplify stands, as a step to undo.
     assert_eq!(curves(&h), 32 + 1);
 }
+
+/// A DXF in millimetres: a circle of radius 10 as 32 lines, and a line in three pieces.
+fn faulty_dxf() -> String {
+    let mut entities = String::new();
+    let mut line = |a: DVec2, b: DVec2| {
+        entities.push_str(&format!(
+            "0\nLINE\n8\n0\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.x, a.y, b.x, b.y
+        ));
+    };
+    let at = |k: usize| DVec2::from_angle(TAU * (k % 32) as f64 / 32.0) * 10.0;
+    for k in 0..32 {
+        line(at(k), at(k + 1));
+    }
+    for x in [-30.0, -10.0, 5.0] {
+        let to = if x == 5.0 {
+            30.0
+        } else {
+            x + if x == -30.0 { 20.0 } else { 15.0 }
+        };
+        line(DVec2::new(x, -20.0), DVec2::new(to, -20.0));
+    }
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+/// Bring a DXF into the drawing through the drop and import dialogs.
+fn import_dxf(h: &mut Harness<'_, DriftApp>, test: &str, text: &str) {
+    let dir = std::env::temp_dir().join(format!("drift-ui-simplify-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("file.dxf");
+    std::fs::write(&path, text).unwrap();
+    super::import::drop_file(h, &path);
+    h.get_by_label("Import into this drawing…").click();
+    h.run_steps(3);
+    h.get_by_label("Import").click();
+    // (A frame at a time: while the passes land the canvas keeps repainting.)
+    for _ in 0..4 {
+        h.step();
+        if h.state().pending_import.is_none() {
+            break;
+        }
+    }
+    assert!(h.state().pending_import.is_none(), "it was imported");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A faulty file is cleaned up as it comes in, as a step of its own after the import's: the
+/// passes land one after the other, the panel opens, and Undo gives the file as drawn.
+#[test]
+fn an_imported_file_is_simplified_as_it_arrives() {
+    let Some(mut h) = harness() else { return };
+    let depth = h.state().drawing.editor.history.undo_depth();
+    import_dxf(&mut h, "faulty", &faulty_dxf());
+    assert_eq!(curves(&h), 1 + 1, "a circle and a line");
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 2);
+    let review = h.state().simplify_review().expect("the panel is open");
+    assert_eq!(review.plan.removed(Pass::Join), 2);
+    assert_eq!(
+        (
+            review.plan.made(Pass::Arcs),
+            review.plan.removed(Pass::Arcs)
+        ),
+        (1, 31)
+    );
+    // The originals by pass, in the order they land: the pieces, then the segments.
+    let from = h.state().simplified_from().expect("the original is kept");
+    let stages: Vec<(Pass, usize)> = from.stages.iter().map(|(p, s)| (*p, s.len())).collect();
+    assert_eq!(stages, [(Pass::Join, 3), (Pass::Arcs, 32)]);
+    // They are landing now, the first pass first; some frames on, all have landed.
+    // The import's own message, then what was done to it.
+    assert!(
+        status(&h).starts_with("Imported 35 curves")
+            && status(&h).contains(" from file.dxf. Simplified: 2 pieces joined"),
+        "{}",
+        status(&h)
+    );
+    // The passes wait until the canvas has shown them, then land from that frame on: the
+    // clock is not the import's, which may have been at work for seconds.
+    assert!(h.state().simplify_landing_waits());
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::ZoomToFit);
+    h.step();
+    assert!(!h.state().simplify_landing_waits());
+    let now = h.ctx.input(|i| i.time);
+    assert_eq!(
+        h.state().simplify_landing(now).map(|(stage, _)| stage),
+        Some(0)
+    );
+    save_png("drift_ui_simplify_landing.png", &mut h);
+    h.run_steps(12);
+    let now = h.ctx.input(|i| i.time);
+    assert_eq!(h.state().simplify_landing(now), None);
+    assert!(h.state().simplify_review().is_some(), "the panel stays");
+    // Undo: the file as drawn, and no panel. Undo again: nothing.
+    run(&mut h, Command::Undo);
+    assert_eq!(curves(&h), 32 + 3);
+    assert!(h.state().simplify_review().is_none());
+    run(&mut h, Command::Undo);
+    assert_eq!(curves(&h), 0);
+}
+
+/// A file with nothing wrong comes in as it always did: one step, no panel, and the
+/// import's own message. With the preference off, a faulty one comes in as drawn too.
+#[test]
+fn a_clean_import_shows_nothing_and_the_preference_turns_it_off() {
+    let Some(mut h) = harness() else { return };
+    let depth = h.state().drawing.editor.history.undo_depth();
+    import_dxf(&mut h, "clean", &super::import::line_dxf(100.0));
+    assert_eq!(curves(&h), 1);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    assert!(h.state().simplify_review().is_none());
+    assert!(h.state().simplified_from().is_none());
+    assert!(!status(&h).contains("implif"), "{}", status(&h));
+    run(&mut h, Command::Undo);
+    h.state_mut().simplify_imports = false;
+    import_dxf(&mut h, "off", &faulty_dxf());
+    assert_eq!(curves(&h), 32 + 3);
+    assert!(h.state().simplify_review().is_none());
+}

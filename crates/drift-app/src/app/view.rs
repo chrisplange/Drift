@@ -2963,9 +2963,21 @@ impl DriftApp {
         }
         // What the last Simplify changed, as it was: dashed, with a dot at each end, so a
         // curve that moved shows beside itself and pieces that became one show their joints.
-        if let Some(from) = self.simplified_from().filter(|s| !s.hidden) {
+        // A file just imported is shown being cleaned up: each pass's originals stand solid
+        // until its turn, then fade, the passes one after the other.
+        if let Some(from) = self.simplified_from() {
+            let now = painter.ctx().input(|i| i.time);
+            // The passes begin to land at the first frame that shows them, with no report
+            // of the import over the canvas.
+            if from.landing
+                && from.landing_from.get().is_none()
+                && self.drawing.import_report.is_none()
+            {
+                from.landing_from.set(Some(now));
+            }
+            let waits = self.simplify_landing_waits();
+            let landing = self.simplify_landing(now);
             let color = crate::theme::amber(painter.ctx().global_style().visuals.dark_mode);
-            let stroke = egui::Stroke::new(1.0, color);
             let tol = drift_core::tolerance::FLATTEN_PX / map.camera.scale;
             let (a, b) = (map.to_world(map.rect.min), map.to_world(map.rect.max));
             let seen = drift_core::Bounds {
@@ -2974,7 +2986,11 @@ impl DriftApp {
             };
             let mut path = Vec::new();
             let mut flat = Vec::new();
-            for shape in from.before.iter().filter(|s| s.bounds().intersects(&seen)) {
+            let in_view = |shape: &drift_core::Shape| shape.bounds().intersects(&seen);
+            let mut draw = |shape: &drift_core::Shape, strength: f32, dashed: bool| {
+                if !in_view(shape) {
+                    return;
+                }
                 flat.clear();
                 match *shape {
                     drift_core::Shape::Line { a, b } => flat.extend([a, b]),
@@ -2982,12 +2998,55 @@ impl DriftApp {
                 }
                 path.clear();
                 path.extend(flat.iter().map(|p| map.to_screen(*p)));
-                overlay::dashed(painter, &path, stroke, 5.0, 4.0);
-                if !matches!(shape, drift_core::Shape::Circle { .. }) {
+                let color = color.gamma_multiply(strength);
+                if dashed {
+                    overlay::dashed(painter, &path, egui::Stroke::new(1.0, color), 5.0, 4.0);
+                } else {
+                    painter.add(egui::Shape::line(
+                        path.clone(),
+                        egui::Stroke::new(1.6, color),
+                    ));
+                }
+                // (The joints show once it has settled: while passes land, the lines alone.)
+                if dashed && !matches!(shape, drift_core::Shape::Circle { .. }) {
                     for end in path.first().into_iter().chain(path.last()) {
                         painter.circle_filled(*end, 1.8, color);
                     }
                 }
+            };
+            match landing {
+                _ if waits => {
+                    for (_, shapes) in &from.stages {
+                        for shape in shapes {
+                            draw(shape, 1.0, false);
+                        }
+                    }
+                }
+                Some((stage, along)) => {
+                    for (k, (_, shapes)) in from.stages.iter().enumerate().skip(stage) {
+                        // (Eased: quick at first, settling.)
+                        let strength = if k == stage {
+                            (1.0 - along as f32).powi(2)
+                        } else {
+                            1.0
+                        };
+                        for shape in shapes {
+                            draw(shape, strength, false);
+                        }
+                    }
+                    painter.ctx().request_repaint();
+                }
+                // (Only where few enough are in view to draw every frame.)
+                None if !from.hidden
+                    && (from.before.len() <= crate::app::simplify_ui::MOST_ORIGINALS
+                        || from.before.iter().filter(|s| in_view(s)).count()
+                            <= crate::app::simplify_ui::MOST_ORIGINALS) =>
+                {
+                    for shape in &from.before {
+                        draw(shape, 1.0, true);
+                    }
+                }
+                None => {}
             }
         }
         // Preferences → Editing → Show where a move, rotate or scale began.

@@ -2938,7 +2938,7 @@ fn perf_offset_long_chain() {
 /// Click picks on Whole chain (#924) over a chain of 10,000 lines (an open zigzag, a closed
 /// 10,000-gon) and over the short ones of a 70,000-curve plan, with the same on Single curve to
 /// compare: the hover that finds a chain, the next along it, the frame's items with it lit,
-/// the click, and a drag's start and frames.
+/// the click, and a drag's start (within 100 ms) and frames.
 #[test]
 #[ignore = "torture test: run with --release --ignored --nocapture"]
 fn perf_chain_hover() {
@@ -2970,6 +2970,7 @@ fn perf_chain_hover() {
         f();
         let ms = t.elapsed().as_secs_f64() * 1e3;
         report(label, (ms, ms, ms));
+        ms
     };
     for (name, (doc, at)) in [
         ("zigzag of 10,000", long(false)),
@@ -3016,10 +3017,12 @@ fn perf_chain_hover() {
             ed.selection.clear();
             ed.pick_cycle.reset();
             sel.handle(Input::Hover(p(at[0])), &mut ed);
-            once("  drag start", &mut || {
+            let start = once("  drag start", &mut || {
                 sel.handle(Input::DragStart(p(at[0]), none), &mut ed);
                 ed.sync();
             });
+            // (It went through the drawing for each curve of the chain, #952.)
+            assert!(start < 100.0, "a drag starts in {start:.0} ms");
             let by = |i: usize| at[0] + v(0.1, 0.1) * (i as f64 + 1.0);
             once("  first drag frame", &mut || {
                 sel.handle(Input::Drag(p(by(0))), &mut ed);
@@ -3292,4 +3295,36 @@ fn perf_drag_tagged_copies() {
         "  and the end of it: {:.1} ms",
         t.elapsed().as_secs_f64() * 1e3
     );
+}
+
+/// Finding the chain through a side of a small closed shape in a drawing of 70,000 lines, as
+/// every regeneration of its offset does (#952: a long chain is found from a list of the whole
+/// drawing, which a short one shouldn't pay much for).
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_small_chains_in_a_big_drawing() {
+    println!();
+    let mut doc = Document::new();
+    for i in 0..70_000 {
+        let at = v((i % 500) as f64 * 10.0, (i / 500) as f64 * 10.0);
+        let (a, b) = (doc.add_point(at), doc.add_point(at + v(6.0, 3.0)));
+        doc.add_line(a, b).unwrap();
+    }
+    for sides in [3, 4, 5, 6, 8, 12, 40] {
+        let corner = |k: usize| {
+            let a = std::f64::consts::TAU * k as f64 / sides as f64;
+            v(-100.0, -100.0) + v(a.cos(), a.sin()) * 40.0
+        };
+        let ps: Vec<EntityId> = (0..sides).map(|k| doc.add_point(corner(k))).collect();
+        let ids: Vec<EntityId> = (0..sides)
+            .map(|k| doc.add_line(ps[k], ps[(k + 1) % sides]).unwrap())
+            .collect();
+        report(
+            &format!("chain through one of {sides} sides"),
+            time(15, |_| {
+                let found = drift_geom::offsets::chain_through(&doc, ids[0]);
+                assert_eq!((found.0.len(), found.1), (sides, true));
+            }),
+        );
+    }
 }

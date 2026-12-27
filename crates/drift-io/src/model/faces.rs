@@ -163,6 +163,12 @@ impl Faces {
         self.of[t] == self.of[o]
     }
 
+    /// A flat face's normal, in the file's axes: none for a facet of a round surface.
+    pub(super) fn flat_normal(&self, face: u32) -> Option<DVec3> {
+        let face = self.faces.get(face as usize)?;
+        face.round.is_none().then_some(face.normal)
+    }
+
     /// Whether a triangle is part of a round surface.
     pub(super) fn is_round(&self, triangle: usize) -> bool {
         self.faces[self.of[triangle] as usize].round.is_some()

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::align::once::{GoBy, OncePick};
-use drift_core::Document;
+use drift_core::{DimNote, Document};
 
 /// A pick of a curve or a point alone.
 fn alone(id: EntityId) -> OncePick {

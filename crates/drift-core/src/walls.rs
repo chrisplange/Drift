@@ -397,26 +397,29 @@ pub enum PropertyRef {
     /// What a linear array's row is sized by (#874): its spacing, or its length. With
     /// `across`, a grid's second direction.
     ArrayRow { array: ArrayId, across: bool },
+    /// The angle of a circular array (#874): the whole of it, or round the full circle, from
+    /// each copy to the next.
+    ArrayAngle(ArrayId),
 }
 
 impl PropertyRef {
     pub fn wall(self) -> Option<WallId> {
         match self {
             PropertyRef::WallThickness(w) => Some(w),
-            PropertyRef::OffsetDistance(_) | PropertyRef::ArrayRow { .. } => None,
+            _ => None,
         }
     }
 
     pub fn offset(self) -> Option<OffsetId> {
         match self {
             PropertyRef::OffsetDistance(x) => Some(x),
-            PropertyRef::WallThickness(_) | PropertyRef::ArrayRow { .. } => None,
+            _ => None,
         }
     }
 
     pub fn array(self) -> Option<ArrayId> {
         match self {
-            PropertyRef::ArrayRow { array, .. } => Some(array),
+            PropertyRef::ArrayRow { array, .. } | PropertyRef::ArrayAngle(array) => Some(array),
             PropertyRef::WallThickness(_) | PropertyRef::OffsetDistance(_) => None,
         }
     }
@@ -437,6 +440,6 @@ pub struct PropertyDim {
     /// How far its label sits from the centreline, to the left (negative: the right); for an
     /// offset, how far its dimension line sits beside the gap it measures (to the left of
     /// source → offset; negative: the right); for an array, how far from its base point, to
-    /// the left of the way the row goes.
+    /// the left of the way the row goes, or its radius about a ring's center.
     pub out: f64,
 }

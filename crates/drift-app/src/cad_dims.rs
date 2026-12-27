@@ -19,12 +19,21 @@ use crate::notes::{NoteLayout, ordinate_value};
 /// A label this near (points) to where CAD puts it is there.
 const NEAR_PT: f32 = 1.0;
 
+/// What a dimension measures that is of no curves of the drawing's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Own {
+    /// The ends of an offset's distance, or of an array's spacing.
+    Gap([DVec2; 2]),
+    /// The angle of a circular array.
+    Sweep(drift_edit::array_dims::Sweep),
+}
+
 /// The dimension drawn by `layout` with the drawing's `items` (laid out on `space`), if CAD
-/// has one like it. `gap` is the ends of an offset's distance, which has no curves to name.
+/// has one like it. `own` is what it measures if it has no curves to name.
 pub(crate) fn dimension(
     doc: &Document,
     layout: &DimLayout,
-    gap: Option<[DVec2; 2]>,
+    own: Option<Own>,
     space: &AnnoSpace,
     items: Range<usize>,
 ) -> Option<Dimension> {
@@ -34,9 +43,9 @@ pub(crate) fn dimension(
         DimShape::Linear { d, .. } => {
             let middle = d[0] + (d[1] - d[0]) * 0.5;
             // (A gap between circles is measured the way its line goes.)
-            let ([from, to], across) = match gap {
-                Some([from, to]) => ([from, to], (to - from).perp()),
-                None => measured_ends(doc, c, world(d[1]))?,
+            let ([from, to], across) = match own {
+                Some(Own::Gap([from, to])) => ([from, to], (to - from).perp()),
+                _ => measured_ends(doc, c, world(d[1]))?,
             };
             let across = across.try_normalize()?;
             let line = to + across * (world(d[1]) - to).dot(across);
@@ -73,6 +82,26 @@ pub(crate) fn dimension(
         } => {
             let out = eframe::egui::Vec2::angled(start + sweep * 0.5) * *radius;
             let middle = *center + out;
+            if let Some(Own::Sweep(s)) = own {
+                // (CAD has no angle of more than a turn: it is drawn as lines.)
+                if s.sweep.abs() > 360.0 {
+                    return None;
+                }
+                let long = (s.label - s.center).length();
+                let on = |degrees: f64, far: f64| {
+                    s.center + DVec2::from_angle(degrees.to_radians()) * far
+                };
+                let end = |degrees| on(degrees, s.start.unwrap_or(long));
+                // (Counterclockwise from the first to the second.)
+                let (a, b) = (s.from + s.sweep.min(0.0), s.from + s.sweep.max(0.0));
+                let what = Measures::PointAngle {
+                    at: s.center,
+                    a: end(a),
+                    b: end(b),
+                    arc: on(s.from + s.sweep * 0.5, long),
+                };
+                return finish(doc, layout, what, Some(middle), space, items);
+            }
             // (From the vertex itself, the same way and as far.)
             let vertex = dimension_anchor(doc, c)?;
             let far = world(middle) - world(*center);
@@ -96,6 +125,19 @@ pub(crate) fn dimension(
             (what, Some(middle))
         }
     };
+    finish(doc, layout, what, middle, space, items)
+}
+
+/// The rest of a dimension once what it measures is known.
+fn finish(
+    doc: &Document,
+    layout: &DimLayout,
+    what: Measures,
+    middle: Option<eframe::egui::Pos2>,
+    space: &AnnoSpace,
+    items: Range<usize>,
+) -> Option<Dimension> {
+    let world = |p| space.map.to_world(p);
     let place = match (layout.off_line, middle) {
         (Some(leader), _) => TextPlace::Off { leader },
         (None, Some(m)) if layout.handle.distance(m) <= NEAR_PT => TextPlace::Middle,

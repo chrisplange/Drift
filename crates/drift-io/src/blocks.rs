@@ -91,11 +91,11 @@ pub(crate) struct BlockRecord {
     /// What a parametric block's values may be (an addition at 50: fixture v50.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     limits: Vec<LimitRecord>,
-    /// The block's text, in block coordinates (an addition at 54: fixture v54.19). Each is
+    /// The block's text, in block coordinates (an addition at 54: fixture v54.20). Each is
     /// written as a text of the drawing is, its id its place among them (`t1`, `t2`, …).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     texts: Vec<crate::texts::TextRecord>,
-    /// The file the block follows (an addition at 54: fixture v54.18).
+    /// The file the block follows (an addition at 54: fixture v54.19).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<LinkRecord>,
 }

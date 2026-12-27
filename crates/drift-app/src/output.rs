@@ -2146,7 +2146,38 @@ fn full_size(
     let n = ed.doc.draft_style().scale;
     let mut d = Drawing::new(DVec2::ZERO);
     d.line_type_scale = n;
-    let space = Space {
+    let space = model_space(
+        n,
+        cad,
+        #[cfg(feature = "dwg")]
+        apart,
+    );
+    linework(ed, patterns, &space, &mut d);
+    #[cfg(feature = "dwg")]
+    let from = d.items.len();
+    centre_lines(ed, &space, &mut d);
+    annotations(ed, painter, &space, &mut d);
+    #[cfg(feature = "dwg")]
+    if let Some(apart) = apart {
+        apart.declare(ed, &mut d);
+        for it in &mut d.items[from..] {
+            it.layer.clone_from(&apart.annotations);
+        }
+    }
+    let b = d.bounds();
+    if !b.is_empty() {
+        d.size = b.max - b.min;
+    }
+    d
+}
+
+/// Model space at full size: how [`full_size`] puts the drawing on its page.
+fn model_space<'a>(
+    n: f64,
+    cad: bool,
+    #[cfg(feature = "dwg")] apart: Option<&'a cad_sheets::Apart>,
+) -> Space<'a> {
+    Space {
         world: DVec2::ZERO,
         page: DVec2::ZERO,
         k: 1.0,
@@ -2172,24 +2203,23 @@ fn full_size(
         turn: drift_core::QuarterTurn::None,
         #[cfg(feature = "dwg")]
         apart,
-    };
-    linework(ed, patterns, &space, &mut d);
-    #[cfg(feature = "dwg")]
-    let from = d.items.len();
+    }
+}
+
+/// A drawing's dimensions, notes, marks and centre lines as the lines and text they are
+/// drawn with, at full size (world millimetres), sized for the drawing's own scale: what a
+/// drawing that links this one shows of them.
+pub(crate) fn annotation_items(ed: &Editor, painter: &egui::Painter) -> Vec<Item> {
+    let mut d = Drawing::new(DVec2::ZERO);
+    let space = model_space(
+        ed.doc.draft_style().scale,
+        false,
+        #[cfg(feature = "dwg")]
+        None,
+    );
     centre_lines(ed, &space, &mut d);
     annotations(ed, painter, &space, &mut d);
-    #[cfg(feature = "dwg")]
-    if let Some(apart) = apart {
-        apart.declare(ed, &mut d);
-        for it in &mut d.items[from..] {
-            it.layer.clone_from(&apart.annotations);
-        }
-    }
-    let b = d.bounds();
-    if !b.is_empty() {
-        d.size = b.max - b.min;
-    }
-    d
+    d.items
 }
 
 /// The CAD formats the model exports to.

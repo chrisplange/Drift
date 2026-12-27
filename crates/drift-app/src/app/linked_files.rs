@@ -117,15 +117,16 @@ fn read_following(
     chain: &mut Vec<PathBuf>,
 ) -> Result<BlockFile, String> {
     let name = drift_platform::file_name(path);
-    if depth == 0 || !may_hold_links(path, contents) {
+    if !is_drift(path) {
         return super::block_files_ui::read_blocks(&name, contents, units)
             .map(BlockFile::as_linked);
     }
     let text = String::from_utf8_lossy(contents);
-    let (doc, _) = drift_io::load(&text).map_err(|e| e.to_string())?;
+    let (doc, _) = super::import_ui::reading(|| drift_io::load(&text).map_err(|e| e.to_string()))?;
     let mut ed = drift_edit::editor::Editor::new(doc);
     let units = ed.doc.units();
-    for block in ed.linked_blocks() {
+    let follows = depth > 0 && may_hold_links(path, contents);
+    for block in ed.linked_blocks().into_iter().filter(|_| follows) {
         let places = candidates(&block.link, Some(path), None);
         let Some(at) = places.into_iter().find(|p| p.exists()) else {
             continue;
@@ -151,7 +152,158 @@ fn read_following(
     let stem = name
         .rsplit_once('.')
         .map_or(name.as_str(), |(stem, _)| stem);
-    super::import_ui::reading(|| BlockFile::of_drawing(&ed.doc, stem)).map(BlockFile::as_linked)
+    let mut file = super::import_ui::reading(|| BlockFile::of_drawing(&ed.doc, stem))?;
+    super::import_ui::reading(|| {
+        add_annotations(&mut file, &ed);
+        Ok(())
+    })?;
+    Ok(file.as_linked())
+}
+
+/// The layer a linked drawing's dimensions and notes are on, in the block made of it.
+pub(crate) const ANNOTATIONS: &str = "Dimensions and notes";
+
+/// Add a drawing's dimensions, notes, marks and centre lines to the block made of the whole
+/// of it, as the lines and text they are drawn with there, at the drawing's own scale. They
+/// are on a layer of their own ([`ANNOTATIONS`]), to show or hide where the drawing is
+/// linked. (Arrowheads and dots are their outlines; a patch behind text is left out.)
+fn add_annotations(file: &mut BlockFile, ed: &drift_edit::editor::Editor) {
+    use drift_core::{BlockItem, LineKind, LineWeight, Shape, SketchText, TextAlign, TextFont};
+    use drift_draft::page::{Align, Prim};
+    if !file.whole {
+        return;
+    }
+    let Some(ctx) = super::document::WAKE.get() else {
+        return;
+    };
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let items = crate::output::annotation_items(ed, &painter);
+    let Some(whole) = file.blocks.first_mut() else {
+        return;
+    };
+    let font = match &ed.doc.fonts().drawing {
+        Some(family) => TextFont::System(family.clone()),
+        None => TextFont::Sans,
+    };
+    let (mut curves, mut texts): (Vec<BlockItem>, Vec<SketchText>) = (Vec::new(), Vec::new());
+    for it in items {
+        // (Black is the paper's ink: on the copy's layer it takes that layer's colour.)
+        let color = Some(it.pen.color).filter(|c| *c != drift_draft::page::Pen::BLACK);
+        let appearance = drift_core::Appearance {
+            color,
+            weight: Some(LineWeight::nearest_cad(it.pen.width)),
+            line_type: Some(it.pen.line_type),
+        };
+        let mut curve = |shape: Shape| {
+            curves.push(BlockItem {
+                shape,
+                style: LineKind::Solid,
+                appearance,
+                under: false,
+                hidden: false,
+            });
+        };
+        let mut run = |points: &[DVec2], closed: bool| {
+            for w in points.windows(2) {
+                curve(Shape::Line { a: w[0], b: w[1] });
+            }
+            if let (true, [first, .., last]) = (closed, points) {
+                curve(Shape::Line {
+                    a: *last,
+                    b: *first,
+                });
+            }
+        };
+        match it.prim {
+            Prim::Line(a, b) => run(&[a, b], false),
+            Prim::Polyline { points, closed } => run(&points, closed),
+            Prim::Circle { center, radius } => curve(Shape::Circle { center, radius }),
+            Prim::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => curve(Shape::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            }),
+            Prim::Fill {
+                rings, mask: false, ..
+            } => {
+                for ring in rings {
+                    run(&ring, true);
+                }
+            }
+            Prim::Text {
+                at,
+                height,
+                angle,
+                align,
+                text,
+                style,
+                font: own,
+            } => texts.push(SketchText {
+                angle: angle.to_degrees(),
+                font: own.unwrap_or_else(|| font.clone()),
+                bold: style.bold,
+                italic: style.italic,
+                align: match align {
+                    Align::Left => TextAlign::Left,
+                    Align::Center => TextAlign::Center,
+                    Align::Right => TextAlign::Right,
+                },
+                appearance: drift_core::Appearance {
+                    color,
+                    ..Default::default()
+                },
+                ..SketchText::new(text, at, height)
+            }),
+            _ => {}
+        }
+    }
+    curves.retain(|c| match c.shape {
+        Shape::Line { a, b } => a.is_finite() && b.is_finite() && a != b,
+        _ => true,
+    });
+    texts.retain(|t| SketchText::valid_height(t.height) && t.at.is_finite());
+    if curves.is_empty() && texts.is_empty() {
+        return;
+    }
+    let block = &mut whole.block;
+    // Its layers, with one more for these; a drawing of one layer has that one and this.
+    let listed = block.item_layers.len() == block.items.len()
+        && block.fill_layers.len() == block.fills.len()
+        && block.text_layers.len() == block.texts.len()
+        && !block.layers.is_empty();
+    if !listed {
+        block.layers = vec![drift_core::BlockLayer {
+            name: "Drawing".into(),
+            shown: true,
+        }];
+        block.item_layers = vec![0; block.items.len()];
+        block.fill_layers = vec![0; block.fills.len()];
+        block.text_layers = vec![0; block.texts.len()];
+    }
+    let Ok(layer) = u16::try_from(block.layers.len()) else {
+        return;
+    };
+    let mut name = ANNOTATIONS.to_owned();
+    while block.layers.iter().any(|l| l.name == name) {
+        name.push('\'');
+    }
+    block
+        .layers
+        .push(drift_core::BlockLayer { name, shown: true });
+    block
+        .item_layers
+        .extend(std::iter::repeat_n(layer, curves.len()));
+    block
+        .text_layers
+        .extend(std::iter::repeat_n(layer, texts.len()));
+    block.items.extend(curves);
+    block.texts.extend(texts);
 }
 
 /// What is known of one linked block's file since the drawing was opened here.

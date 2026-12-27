@@ -507,3 +507,62 @@ fn a_linked_files_layers_are_ticked_in_the_window() {
     assert_eq!(copies(&h), [(2100, 400)]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A linked drawing's dimensions come with it, as the lines and text they are drawn with,
+/// on a layer of their own to show or hide.
+#[test]
+fn a_linked_drawing_shows_its_dimensions() {
+    let Some(mut h) = harness() else { return };
+    let dir = folder("link-dims");
+    let dimensioned = |w: f64| {
+        let mut s = Session::new();
+        let script = format!(
+            "line a from 0,0 to {w},0\nline b from {w},0 to {w},400\n\\
+             line c from {w},400 to 0,400\nline d from 0,400 to 0,0\ndim a = {w}"
+        );
+        let out = s.call("run_script", &serde_json::json!({ "script": script }));
+        assert!(!out.is_error, "{}", out.json);
+        drift_io::save(&s.editor.doc, &Default::default()).into_bytes()
+    };
+    let file = write(dir.join("plan.drift"), &dimensioned(600.0));
+    let id = link(&mut h, &file);
+    let said = |h: &Harness<'_, DriftApp>| -> Vec<String> {
+        let doc = &h.state().drawing.editor.doc;
+        let copy = doc.instances().next().unwrap().0;
+        doc.instance_texts(copy)
+            .into_iter()
+            .map(|t| t.text)
+            .collect()
+    };
+    let block = h.state().drawing.editor.doc.block(id).unwrap().clone();
+    let names: Vec<&str> = block.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Drawing", "Dimensions and notes"]);
+    assert!(
+        block.items.len() > 4,
+        "its lines too: {}",
+        block.items.len()
+    );
+    assert!(said(&h).iter().any(|t| t.contains("600")), "{:?}", said(&h));
+    assert_eq!(
+        h.state().drawing.editor.doc.constraint_count(),
+        0,
+        "not this drawing's"
+    );
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::ZoomToFit);
+    h.run();
+    save_png("drift_ui_linked_dimensions.png", &mut h);
+
+    // The file's dimension changed: so is what is shown here.
+    save_again(&file, &dimensioned(750.0), 60);
+    h.state_mut().look_at_links_now(None);
+    h.run();
+    assert!(said(&h).iter().any(|t| t.contains("750")), "{:?}", said(&h));
+
+    // Hidden as a layer, they are gone and the drawing stays.
+    let ed = &mut h.state_mut().drawing.editor;
+    assert!(ed.show_block_layer(id, "Dimensions and notes", false));
+    assert!(said(&h).is_empty());
+    assert_eq!(copies(&h), [(750, 400)]);
+    let _ = std::fs::remove_dir_all(dir);
+}

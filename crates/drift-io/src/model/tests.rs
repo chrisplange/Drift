@@ -1,6 +1,8 @@
 //! Views of models whose drawings are known, and of heaps of boxes against rays cast one by one.
 //! By topic, each in a file of its own; here is what more than one of them uses.
 
+#[path = "cut_tests.rs"]
+mod cut;
 #[path = "hiding_tests.rs"]
 mod hiding;
 #[path = "linework_tests.rs"]

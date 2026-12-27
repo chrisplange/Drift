@@ -67,6 +67,62 @@ no view shows. The choice of Z or Y as up is gone: the file's type still sets ho
   triangles.
 - **Sections can't be clicked**: what they show is mostly the inside.
 
+## Placing a section's cut
+
+*Owner: "Section cut positioning needs to be graphical and interactive on the model / sheet view
+itself."* A cut is one number (how far through the model, 0 to 1, in `Options::cuts`); `cut.rs`
+turns it into the three things the dialog shows, and back.
+
+- **On the model** it is a pane through the solid, a little larger than the model's box. The 3D
+  picture's own depth is used (`Shot::veiled`): the pane is tinted where it is in front of the
+  solid, gone where it is behind, with the line it cuts traced where it goes in. The current
+  section has the tint; the others only their rim and cut line.
+- **The handle** is a knob at one corner of the pane (each section a corner of its own, on the
+  side the model is first looked at from), with an arrowhead each way it moves. Only the handle
+  is dragged: the pane itself covers most of the model, where a drag turns it and a click picks
+  a face, and those had to stay. A drag follows the pointer along the way the cut moves on the
+  screen. Seen flat on (under 16 points of travel) the handle goes hollow and says to turn the
+  model.
+- **On the sheet** it is a cutting-plane line, long dashes and short, with arrows the way the
+  section looks, across every plain view that sees the plane edge-on (the height of the section
+  from above shows on the front and side views). The whole line is dragged, within 6 points. A
+  cut no plain view shows is drawn across the other sections instead. The line is an overlay of
+  the dialog, not part of the sheet: the sheet that is made still has no section marks.
+- **Which one**: each cut has its own line and handle, so the one pointed at is the one had.
+  Where two lines cross, the current one. Current is the last pointed at, dragged, ticked, or
+  whose number got the keyboard; it is drawn strongest in both pictures.
+- **Live**: the views are drawn again at each move, so the section follows the drag. Over 60,000
+  triangles (`LIVE_TRIANGLES`) only the line, pane and length follow, and the views are drawn
+  when it is let go of.
+- **Round lengths**: a drag stops at steps of 1, 2 or 5 of a power of ten of the drawing's unit
+  (halvings and doublings of an inch for fractions), no finer than a point on the screen. The
+  ends of the model are always reached.
+- **Feedback**: resize cursors along the way it moves, over it and while held; the length at the
+  pointer ("26 mm above the bottom"); the line under the pictures ("Drag to move the section from
+  above", then "Section from above: 26 mm above the bottom"); the number beside the tick follows.
+- **Exact, keyboard, screen reader**: the number beside each ticked section, typed in any unit or
+  as an expression; ↑ and ↓ in it step by a round amount. It is the same value, so it and the
+  pictures never disagree.
+- **Undo** takes back a moved cut as it does a turn: one step for a whole drag or a typed number.
+
+Turned down:
+
+- **Dragging the pane itself.** It is the larger target, but it lies over the model.
+- **A modifier to drag the cut** (Alt-drag anywhere). Not discoverable, and no use on a touchscreen.
+- **Cutting the 3D picture open** at the pane. It would show the section best, but hides the faces
+  one clicks to choose the front.
+
+## The panel
+
+*Owner: "The panel is visually cluttered and needs an apple-HIG review."* What was one column of
+nine rows is four groups under Drift's section headers, each under the picture it is about:
+**Model** (size, file's unit, make front) and **Sheet** (new sheet, third or first angle as a
+segmented control) under the model; **Views** (with hidden lines) and **Sections** (tick, number,
+what it is from, in columns) under the sheet. Under 620 points wide they are one column. What needs
+looking at first (an unlikely size and what would put it right, gaps in a cut, a layer that is off)
+is one line above the groups, and isn't there otherwise. The pictures have the room that saves: up
+to 420 points high.
+
 Turned down:
 
 - **The sheet alone, clicked.** Built first. It works, but only the isometric view shows what shape

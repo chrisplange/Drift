@@ -1,11 +1,14 @@
 //! The model in 3D, beside the sheet its views make: dragged to turn it about, its faces lighting
 //! up under the pointer, one clicked becoming the front. When the front changes, however it
-//! does, the model swings round to it.
+//! does, the model swings round to it. A section's cut shows as a pane through it, dragged by the
+//! handle at its corner.
 
 use std::collections::BTreeSet;
 
 use drift_core::DVec3;
-use drift_io::model::{Camera, Faces, Lens, Mesh, Shot, Solid, Target, Turn};
+use drift_io::model::{
+    Camera, Cut, Faces, Lens, Mesh, Pane, Shot, Side, Solid, Target, Turn, Veil,
+};
 use eframe::egui::Color32;
 use glam::{DMat3, DQuat};
 
@@ -18,6 +21,10 @@ const SWING: f64 = 0.4;
 const HOME: (f64, f64) = (0.55, 0.42);
 /// The nearest it can be looked at.
 const CLOSEST: f64 = 12.0;
+/// How near the pointer has to be to a cut's handle to have it, in points.
+const HANDLE_REACH: f32 = 13.0;
+/// A cut whose whole way is under this many points on the screen is seen too flat on to drag.
+const LEAST_WAY: f32 = 16.0;
 
 /// How the model is looked at, over how it is turned.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,9 +68,58 @@ struct Drawn {
     /// How much those are lit, and on what theme.
     glow: f32,
     dark: bool,
+    /// The sections' panes, and whether each is the current one.
+    panes: Vec<(Pane, bool)>,
     shot: Shot,
     lines: Vec<Vec<DVec2>>,
     texture: egui::TextureHandle,
+}
+
+/// A section's cut, to show through the model.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Plane {
+    pub cut: Cut,
+    /// How far through the model it is, and the pane that is.
+    pub through: f64,
+    pub pane: Pane,
+    /// The corner of the pane its handle is at.
+    pub corner: [f64; 2],
+    /// The one the dialog is about just now.
+    pub current: bool,
+}
+
+impl Plane {
+    /// As it is with the cut somewhere else.
+    fn at(mut self, through: f64) -> Self {
+        let by = self.cut.offset(through) - self.cut.offset(self.through);
+        self.pane.middle += self.pane.toward * by;
+        self.through = through;
+        self
+    }
+}
+
+/// A cut's handle as it was drawn: where, and how far a millimetre towards its looker goes on
+/// the screen, in points.
+#[derive(Clone, Copy)]
+struct Handle {
+    cut: Cut,
+    through: f64,
+    at: egui::Pos2,
+    toward: egui::Vec2,
+}
+
+impl Handle {
+    /// Whether it is seen too flat on to be dragged.
+    fn stuck(&self) -> bool {
+        self.toward.length() * (self.cut.depth as f32) < LEAST_WAY
+    }
+}
+
+/// A handle being dragged: where its cut was as that began, and where the pointer was.
+#[derive(Clone, Copy)]
+struct Grab {
+    handle: Handle,
+    origin: egui::Pos2,
 }
 
 pub(super) struct Model3d {
@@ -79,6 +135,9 @@ pub(super) struct Model3d {
     fresh: bool,
     lit: BTreeSet<u32>,
     dragged: bool,
+    /// The cuts' handles as last drawn, and the one being dragged.
+    handles: Vec<Handle>,
+    grab: Option<Grab>,
     drawn: Option<Drawn>,
     #[cfg(test)]
     pub(super) rect: egui::Rect,
@@ -96,6 +155,8 @@ impl Model3d {
             fresh: false,
             lit: BTreeSet::new(),
             dragged: false,
+            handles: Vec::new(),
+            grab: None,
             drawn: None,
             #[cfg(test)]
             rect: egui::Rect::NOTHING,
@@ -108,6 +169,14 @@ impl Model3d {
 pub(super) struct Pointed {
     pub over: Option<Target>,
     pub clicked: bool,
+    /// The section whose handle the pointer is over, or has hold of.
+    pub cut_over: Option<Side>,
+    /// That one is seen too flat on to drag.
+    pub cut_stuck: bool,
+    /// Where the cut being dragged is now, through the model.
+    pub cut_moved: Option<(Side, f64)>,
+    /// It was let go of.
+    pub cut_dropped: bool,
 }
 
 /// The model, and what is asked of it for this frame.
@@ -120,6 +189,10 @@ pub(super) struct Subject<'a> {
     /// What the pointer is over in the sheet beside it.
     pub lit: Option<Target>,
     pub animate: bool,
+    /// The sections' cuts.
+    pub cuts: &'a [Plane],
+    /// What lengths are said in.
+    pub units: drift_core::Units,
 }
 
 impl Model3d {
@@ -165,6 +238,40 @@ impl Model3d {
             }
             self.turn = Some(of.turn);
         }
+        // A drag that begins on a cut's handle moves the cut; any other turns the model.
+        if response.drag_started() {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            self.grab = origin.and_then(|origin| {
+                let handle = self.handle_at(origin).filter(|h| !h.stuck())?;
+                Some(Grab { handle, origin })
+            });
+        }
+        let mut cut_moved = None;
+        let mut cut_dropped = false;
+        if let Some(Grab { handle, origin }) = self.grab {
+            let on = of.cuts.iter().any(|c| c.cut.side == handle.cut.side);
+            if response.dragged() && on {
+                if let Some(p) = response.interact_pointer_pos() {
+                    let way = |v: egui::Vec2| DVec2::new(f64::from(v.x), f64::from(v.y));
+                    let step = cut_step(1.0 / f64::from(handle.toward.length()), of.units);
+                    let (toward, by) = (way(handle.toward), way(p - origin));
+                    let through = handle.cut.moved_by_steps(handle.through, toward, by, step);
+                    cut_moved = through.map(|through| (handle.cut.side, through));
+                }
+            } else {
+                self.grab = None;
+                cut_dropped = true;
+            }
+        }
+        // (Shown where it has got to in this same frame.)
+        let cuts: Vec<Plane> = of
+            .cuts
+            .iter()
+            .map(|c| match cut_moved {
+                Some((side, through)) if side == c.cut.side => c.at(through),
+                _ => *c,
+            })
+            .collect();
         self.moved(ui, rect, &response);
 
         // Where it is seen from now.
@@ -223,7 +330,16 @@ impl Model3d {
             seen?.at(DVec2::new(f64::from(p.x), f64::from(p.y)))
         });
         let toward = lens.camera.toward;
-        let over = over.map(|face| of.faces.target(face, &of.turn, toward));
+        // A cut's handle is over whatever face is under it.
+        let hot = match self.grab {
+            Some(grab) => Some(grab.handle),
+            None => pointed_at(&response)
+                .filter(|_| still)
+                .and_then(|p| self.handle_at(p)),
+        };
+        let over = over
+            .filter(|_| hot.is_none())
+            .map(|face| of.faces.target(face, &of.turn, toward));
         // What was clicked stays lit as it comes round, and fades as it gets there.
         let mut glow = 1.0;
         if swinging {
@@ -236,7 +352,8 @@ impl Model3d {
         }
 
         let dark = ui.visuals().dark_mode;
-        self.drawn = self.redrawn(ui, of, lens, shot, glow, dark);
+        let panes = cuts.iter().map(|c| (c.pane, c.current)).collect();
+        self.drawn = self.redrawn(ui, of, lens, shot, (glow, dark), panes);
         let painter = ui.painter_at(rect);
         let back = if dark {
             ui.visuals().extreme_bg_color
@@ -263,6 +380,25 @@ impl Model3d {
                     .map(|l| egui::Shape::line(l.iter().map(|p| on_screen(*p)).collect(), stroke)),
             );
         }
+        self.handles.clear();
+        for plane in &cuts {
+            let from_middle = plane.pane.corner(plane.corner);
+            let toward = lens.camera.flat(plane.pane.toward) * lens.px / ppp;
+            let handle = Handle {
+                cut: plane.cut,
+                through: plane.through,
+                at: on_screen(self.solid.placed(&lens, from_middle)),
+                toward: egui::vec2(toward.x as f32, -toward.y as f32),
+            };
+            let held = hot.is_some_and(|h| h.cut.side == plane.cut.side);
+            paint_handle(&painter, &handle, plane.current, held, dark, back);
+            if held && !handle.stuck() {
+                let said = cut_said(&plane.cut, plane.through, of.units);
+                let short = cut_length(&said, plane.cut.side);
+                tag(&painter, rect, handle.at, (&said, short), ui.visuals());
+            }
+            self.handles.push(handle);
+        }
         if response.has_focus() {
             let stroke = ui.visuals().selection.stroke;
             painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
@@ -277,7 +413,14 @@ impl Model3d {
                 ui.visuals().weak_text_color(),
             );
         }
-        if response.dragged() {
+        if let Some(handle) = hot {
+            let cursor = if handle.stuck() {
+                egui::CursorIcon::NotAllowed
+            } else {
+                resize_cursor(handle.toward)
+            };
+            ui.ctx().set_cursor_icon(cursor);
+        } else if response.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if over.is_some_and(|t| t.side != Some(drift_io::model::Side::Front)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -287,13 +430,34 @@ impl Model3d {
         Pointed {
             over,
             clicked: response.clicked() && over.is_some(),
+            cut_over: hot.map(|h| h.cut.side),
+            cut_stuck: hot.is_some_and(|h| h.stuck()),
+            cut_moved,
+            cut_dropped,
         }
+    }
+
+    /// The cut's handle at a place on the screen: the nearest in reach.
+    fn handle_at(&self, p: egui::Pos2) -> Option<Handle> {
+        self.handles
+            .iter()
+            .filter(|h| h.at.distance(p) <= HANDLE_REACH)
+            .min_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)))
+            .copied()
+    }
+
+    /// Where a section's handle is on the screen, and how far a millimetre towards its looker
+    /// goes there.
+    #[cfg(test)]
+    pub(super) fn handle_shown(&self, side: Side) -> Option<(egui::Pos2, egui::Vec2)> {
+        let handle = self.handles.iter().find(|h| h.cut.side == side)?;
+        Some((handle.at, handle.toward))
     }
 
     /// Turn it with a drag or the arrow keys, and go nearer with a pinch or Ctrl and the wheel.
     fn moved(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) {
         let mut by = egui::Vec2::ZERO;
-        if response.dragged() {
+        if response.dragged() && self.grab.is_none() {
             // Its near side goes with the pointer: across the pane is half way round.
             by = response.drag_delta() * std::f32::consts::PI / rect.width().max(1.0);
         }
@@ -346,12 +510,16 @@ impl Model3d {
         of: &Subject,
         lens: Lens,
         shot: Option<Shot>,
-        glow: f32,
-        dark: bool,
+        (glow, dark): (f32, bool),
+        panes: Vec<(Pane, bool)>,
     ) -> Option<Drawn> {
         let before = self.drawn.take();
-        let same =
-            |d: &Drawn| d.lit == self.lit && (d.glow == glow || d.lit.is_empty()) && d.dark == dark;
+        let same = |d: &Drawn| {
+            d.lit == self.lit
+                && (d.glow == glow || d.lit.is_empty())
+                && d.dark == dark
+                && d.panes == panes
+        };
         let (shot, lines, texture) = match (shot, before) {
             (None, Some(d)) if same(&d) => return Some(d),
             (None, Some(d)) => (d.shot, d.lines, Some(d.texture)),
@@ -361,7 +529,11 @@ impl Model3d {
             }
             (None, None) => return None,
         };
-        let image = colored(&shot, &self.lit, glow, dark);
+        let veils: Vec<(Vec<Veil>, bool)> = panes
+            .iter()
+            .map(|(pane, current)| (shot.veiled(&self.solid, &lens, pane), *current))
+            .collect();
+        let image = colored(&shot, &self.lit, glow, dark, &veils);
         let options = egui::TextureOptions::NEAREST;
         let texture = match texture {
             Some(mut texture) => {
@@ -375,6 +547,7 @@ impl Model3d {
             lit: self.lit.clone(),
             glow,
             dark,
+            panes,
             shot,
             lines,
             texture,
@@ -418,8 +591,15 @@ pub(super) fn pointed_at(response: &egui::Response) -> Option<egui::Pos2> {
 }
 
 /// A picture's colors: a light gray thing, on either theme, with the faces that are `lit` in the
-/// accent.
-fn colored(shot: &Shot, lit: &BTreeSet<u32>, glow: f32, dark: bool) -> egui::ColorImage {
+/// accent, and the sections' panes through it: the current one a tint with a rim, the others the
+/// line they cut and a faint rim.
+fn colored(
+    shot: &Shot,
+    lit: &BTreeSet<u32>,
+    glow: f32,
+    dark: bool,
+    veils: &[(Vec<Veil>, bool)],
+) -> egui::ColorImage {
     let rgb = |c: Color32| [c.r(), c.g(), c.b()].map(f32::from);
     let (shade, light) = if dark {
         ([52.0, 55.0, 62.0], [214.0, 217.0, 224.0])
@@ -436,9 +616,24 @@ fn colored(shot: &Shot, lit: &BTreeSet<u32>, glow: f32, dark: bool) -> egui::Col
         .faces
         .iter()
         .zip(&shot.light)
-        .map(|(face, l)| {
+        .enumerate()
+        .map(|(k, (face, l))| {
+            // How much of the panes' color is over this pixel.
+            let mut veiled = 0.0f32;
+            for (veil, current) in veils {
+                let much = match (veil[k], *current) {
+                    (Veil::Cut, true) => 0.95,
+                    (Veil::Cut, false) => 0.75,
+                    (Veil::Rim, true) => 0.8,
+                    (Veil::Rim, false) => 0.35,
+                    (Veil::Clear, true) => 0.22,
+                    _ => 0.0,
+                };
+                veiled = veiled.max(much);
+            }
             let Some(face) = face.checked_sub(1) else {
-                return Color32::TRANSPARENT;
+                let [r, g, b] = accent.map(|c| c as u8);
+                return Color32::from_rgba_unmultiplied(r, g, b, (veiled * 255.0) as u8);
             };
             let glow = if is_lit.get(face as usize) == Some(&true) {
                 glow * 0.62
@@ -448,10 +643,156 @@ fn colored(shot: &Shot, lit: &BTreeSet<u32>, glow: f32, dark: bool) -> egui::Col
             let c = [0, 1, 2].map(|i| {
                 let plain = shade[i] + (light[i] - shade[i]) * l;
                 let lit = accent[i] * (0.55 + 0.55 * l);
-                (plain + (lit - plain) * glow).clamp(0.0, 255.0) as u8
+                let plain = plain + (lit - plain) * glow;
+                (plain + (accent[i] - plain) * veiled).clamp(0.0, 255.0) as u8
             });
             Color32::from_rgb(c[0], c[1], c[2])
         })
         .collect();
     egui::ColorImage::new(shot.size, pixels)
+}
+
+/// A cut's handle: a knob with an arrowhead each way it goes. Hollow, and without them, where
+/// it is seen too flat on to drag.
+fn paint_handle(
+    painter: &egui::Painter,
+    handle: &Handle,
+    current: bool,
+    held: bool,
+    dark: bool,
+    back: Color32,
+) {
+    let accent = theme::accent(dark);
+    let at = handle.at;
+    if handle.stuck() {
+        painter.circle(at, 4.5, back, egui::Stroke::new(1.5, accent));
+        return;
+    }
+    let way = handle.toward.normalized();
+    let across = way.rot90();
+    let strong = current || held;
+    let color = if strong {
+        accent
+    } else {
+        accent.gamma_multiply(0.75)
+    };
+    if held {
+        painter.circle_filled(at, 12.0, accent.gamma_multiply(0.22));
+    }
+    for side in [-1.0, 1.0] {
+        let tip = at + way * side * 13.5;
+        let foot = at + way * side * 8.5;
+        let head = vec![tip, foot + across * 3.5, foot - across * 3.5];
+        painter.add(egui::Shape::convex_polygon(head, color, egui::Stroke::NONE));
+    }
+    let radius = if strong { 5.5 } else { 4.5 };
+    painter.circle(at, radius, color, egui::Stroke::new(1.5, back));
+}
+
+/// The cursor for something that moves along `way` on the screen, both ways.
+pub(super) fn resize_cursor(way: egui::Vec2) -> egui::CursorIcon {
+    use std::f32::consts::PI;
+    // (An eighth of a turn each, from level.)
+    let eighth = (way.y.atan2(way.x).rem_euclid(PI) / (PI / 4.0)).round() as i32 % 4;
+    match eighth {
+        0 => egui::CursorIcon::ResizeHorizontal,
+        // (The screen's y goes down.)
+        1 => egui::CursorIcon::ResizeNwSe,
+        2 => egui::CursorIcon::ResizeVertical,
+        _ => egui::CursorIcon::ResizeNeSw,
+    }
+}
+
+/// A few words by something in a preview, on a chip of their own so they read over whatever is
+/// there: above and to the right of `at`, kept within `within`. Where that hasn't the width for
+/// them, `short` instead.
+pub(super) fn tag(
+    painter: &egui::Painter,
+    within: egui::Rect,
+    at: egui::Pos2,
+    (text, short): (&str, &str),
+    visuals: &egui::Visuals,
+) {
+    let font = egui::FontId::proportional(theme::size::LABEL);
+    let room = within.shrink(4.0);
+    let set = |text: &str| {
+        painter.layout_no_wrap(text.to_owned(), font.clone(), visuals.strong_text_color())
+    };
+    let mut galley = set(text);
+    if galley.size().x + 12.0 > room.width() {
+        galley = set(short);
+    }
+    let size = galley.size() + egui::vec2(12.0, 6.0);
+    let mut min = at + egui::vec2(14.0, -14.0 - size.y);
+    min.x = min.x.min(room.right() - size.x).max(room.left());
+    min.y = min.y.max(room.top()).min(room.bottom() - size.y);
+    let chip = egui::Rect::from_min_size(min, size);
+    let edge = visuals.widgets.noninteractive.bg_stroke;
+    painter.rect(
+        chip,
+        4.0,
+        visuals.panel_fill,
+        edge,
+        egui::StrokeKind::Outside,
+    );
+    let text_at = chip.min + egui::vec2(6.0, 3.0);
+    painter.galley(text_at, galley, visuals.strong_text_color());
+}
+
+/// What a section is called in a sentence.
+pub(super) fn section_name(side: Side) -> &'static str {
+    match side {
+        Side::SectionPlan => "the section from above",
+        Side::SectionSide => "the section from the right",
+        _ => "the section from the front",
+    }
+}
+
+/// What a cut's length is counted from.
+pub(super) fn cut_from(side: Side) -> &'static str {
+    match side {
+        Side::SectionPlan => "above the bottom",
+        Side::SectionSide => "from the right side",
+        _ => "from the front side",
+    }
+}
+
+/// Where a cut is, as it is said by it: "25 mm above the bottom".
+pub(super) fn cut_said(cut: &Cut, through: f64, units: drift_core::Units) -> String {
+    let length = units.format_length(cut.length(through));
+    let unit = if units.length.is_metric() {
+        format!(" {}", units.length.symbol())
+    } else {
+        String::new()
+    };
+    format!("{length}{unit} {}", cut_from(cut.side))
+}
+
+/// The length alone of what [`cut_said`] says: for where there isn't the room for all of it (what
+/// it is from is said under the pictures too).
+pub(super) fn cut_length(said: &str, side: Side) -> &str {
+    said.strip_suffix(cut_from(side)).unwrap_or(said).trim_end()
+}
+
+/// A round step for a cut's length, no less than `least` millimetres: 1, 2 or 5 of some power
+/// of ten of the drawing's unit, or (in feet and inches, and fractions of them) an inch halved
+/// or doubled.
+pub(super) fn cut_step(least: f64, units: drift_core::Units) -> f64 {
+    use drift_core::LengthFormat;
+    if !(least > 0.0 && least.is_finite()) {
+        return 0.0;
+    }
+    let unit = units.length.mm_per_unit();
+    let least = least / unit;
+    let step = match units.length {
+        LengthFormat::Architectural | LengthFormat::FractionalInch => {
+            2f64.powf(least.log2().ceil()).max(1.0 / 16.0)
+        }
+        _ => {
+            let ten = 10f64.powf(least.log10().floor());
+            let over = [1.0, 2.0, 5.0, 10.0].into_iter().find(|k| k * ten >= least);
+            over.unwrap_or(10.0) * ten
+        }
+    };
+    step * unit
 }

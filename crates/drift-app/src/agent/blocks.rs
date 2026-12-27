@@ -25,6 +25,8 @@ pub(super) fn label(a: &Value) -> &'static str {
         Some("from_group") => "block from group",
         Some("save_file") => "save block to file",
         Some("insert_file") => "insert block from file",
+        Some("update_link") => "update linked file",
+        Some("unlink") => "unlink file",
         _ => "blocks",
     }
 }
@@ -47,8 +49,10 @@ pub(super) fn blocks(s: &mut Session, a: &Value) -> Res {
         "from_group" => from_group(s, a),
         "save_file" => super::files::save_block(s, a),
         "insert_file" => insert_file(s, a),
+        "update_link" => update_link(s, a),
+        "unlink" => unlink(s, a),
         other => Err(format!(
-            "unknown op `{other}` (make, place, set_values, reset_values, set_type, save_type, explode, from_group, save_file or insert_file)"
+            "unknown op `{other}` (make, place, set_values, reset_values, set_type, save_type, explode, from_group, save_file, insert_file, update_link or unlink)"
         )),
     }
 }
@@ -201,7 +205,13 @@ fn make(s: &mut Session, a: &Value) -> Res {
 
 /// Insert block from file…: a file's block put in the drawing, for `place` to place.
 fn insert_file(s: &mut Session, a: &Value) -> Res {
-    let (path, file) = super::files::read_blocks(s, a)?;
+    let raw = args::str_(a, "path")?;
+    let linked = args::opt_bool(a, "link")?.unwrap_or(false);
+    if linked && super::files::is_own_file(s, raw) {
+        return Err("a drawing can't follow itself".into());
+    }
+    let (at, sum, file) = super::files::read_blocks_at(s, raw)?;
+    let path = super::files::shown(&at);
     let names: Vec<&str> = file.blocks.iter().map(|b| b.block.name.as_str()).collect();
     let block = match args::opt_str(a, "name")? {
         // (The whole drawing, named after its file, comes first: a block in it that has the
@@ -221,8 +231,17 @@ fn insert_file(s: &mut Session, a: &Value) -> Res {
         None => file.blocks.first().ok_or("the file has no blocks")?,
     };
     let whole = file.whole && std::ptr::eq(block, &file.blocks[0]);
+    let which = file
+        .blocks
+        .iter()
+        .position(|b| std::ptr::eq(b, block))
+        .unwrap_or(0);
+    let link = linked.then(|| super::files::link_to(s, &at, file.link_name(which), sum));
     let ed = &mut s.editor;
-    let (id, set) = ed.insert_file_block(block)?;
+    let (id, set) = match link {
+        Some(link) => ed.link_file_block(block, link)?,
+        None => ed.insert_file_block(block)?,
+    };
     let b = ed.doc.block(id).ok_or("the block could not be added")?;
     let mut v = json!({
         "block": id.to_string(),
@@ -244,6 +263,9 @@ fn insert_file(s: &mut Session, a: &Value) -> Res {
     if let Some(t) = b.sets.get(&set).filter(|t| t.is_type()) {
         v["shown_type"] = json!(t.name);
     }
+    if b.link.is_some() {
+        v["follows"] = json!(path);
+    }
     if whole {
         v["whole_drawing"] = json!(true);
         if !file.left_out.is_empty() {
@@ -254,6 +276,58 @@ fn insert_file(s: &mut Session, a: &Value) -> Res {
         }
     }
     Ok(v)
+}
+
+/// Update a block that follows a file from that file as it now is.
+fn update_link(s: &mut Session, a: &Value) -> Res {
+    let id = args::block(&s.editor.doc, a.get("block").ok_or("`block` is required")?)?;
+    let b = s.editor.doc.block(id).ok_or("no such block")?;
+    let old = b.link.clone().ok_or_else(|| {
+        format!(
+            "`{}` follows no file (insert_file with `link` makes one that does)",
+            b.name
+        )
+    })?;
+    let raw = super::files::linked_path(s, &old)?;
+    let (at, sum, file) = super::files::read_blocks_at(s, &raw)?;
+    let path = super::files::shown(&at);
+    let link = super::files::link_to(s, &at, old.block.clone(), sum);
+    let ed = &mut s.editor;
+    let plan = ed
+        .plan_link_update(id, &file, link)
+        .map_err(|e| format!("{path}: {e}"))?;
+    if !plan.redraws(&ed.doc) {
+        return Ok(
+            json!({ "block": id.to_string(), "updated": false, "from": path,
+            "note": "the block is already as the file has it" }),
+        );
+    }
+    if !plan.lost.is_empty() && !args::opt_bool(a, "force")?.unwrap_or(false) {
+        return Err(format!(
+            "updating from {path} loses: {}. Nothing was changed; pass `force`: true to \
+             update all the same",
+            plan.lost.join("; ")
+        ));
+    }
+    let lost = plan.lost.clone();
+    ed.update_linked_block(&plan)?;
+    let mut v = json!({ "block": id.to_string(), "updated": true, "from": path,
+        "copies": plan.copies });
+    if !lost.is_empty() {
+        v["lost"] = json!(lost);
+    }
+    Ok(v)
+}
+
+/// A block that follows a file follows none from now on.
+fn unlink(s: &mut Session, a: &Value) -> Res {
+    let id = args::block(&s.editor.doc, a.get("block").ok_or("`block` is required")?)?;
+    let b = s.editor.doc.block(id).ok_or("no such block")?;
+    let Some(link) = b.link.clone() else {
+        return Err(format!("`{}` follows no file", b.name));
+    };
+    s.editor.set_block_link(id, None);
+    Ok(json!({ "block": id.to_string(), "unlinked_from": link.path }))
 }
 
 /// The Block tool: a copy of `block` at `at`, turned, mirrored and scaled.

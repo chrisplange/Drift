@@ -6,6 +6,7 @@
 //! Either is set on the canvas too, by the Array tool ([`drift_edit::tools`]): the base point
 //! to the pointer is the spacing.
 
+use crate::app::inspector::Skeleton;
 use std::rc::Rc;
 
 use drift_core::{
@@ -689,8 +690,8 @@ impl DriftApp {
 
     /// The Inspector for an array picked by its copies. False when none is, or other things
     /// are picked with it.
-    pub(crate) fn array_inspector(&mut self, ui: &mut egui::Ui) -> bool {
-        if self.copies_inspector(ui) {
+    pub(crate) fn array_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
+        if self.copies_inspector(ui, sk) {
             return true;
         }
         let ed = &self.drawing.editor;
@@ -711,7 +712,7 @@ impl DriftApp {
         }
         let count = ed.array_steps(a).map_or(0, |s| s.total());
         let detail = format!("{count} places, the source's too");
-        app::panels::title(ui, Some(ToolKind::Array), &format!("Array {id}"), &detail);
+        sk.title(ui, Some(ToolKind::Array), &format!("Array {id}"), &detail);
         theme::section(ui, "Array");
         self.array_settings(ui, id);
         theme::hint(
@@ -722,7 +723,7 @@ impl DriftApp {
     }
 
     /// The Inspector for copies picked by themselves, in the open array.
-    fn copies_inspector(&mut self, ui: &mut egui::Ui) -> bool {
+    fn copies_inspector(&mut self, ui: &mut egui::Ui, sk: &mut Skeleton) -> bool {
         let ed = &self.drawing.editor;
         let Some((id, places)) = ed.picked_copies() else {
             return false;
@@ -757,7 +758,7 @@ impl DriftApp {
             _ => format!("{} copies of {id}", places.len()),
         };
         let detail = "Shift adds another · Esc: whole array";
-        app::panels::title(ui, Some(ToolKind::Array), &name, detail);
+        sk.title(ui, Some(ToolKind::Array), &name, detail);
         ui.add_space(8.0);
         let ed = &mut self.drawing.editor;
         ui.horizontal_wrapped(|ui| {

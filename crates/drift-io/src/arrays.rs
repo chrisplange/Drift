@@ -60,7 +60,7 @@ pub(crate) struct ArrayRecord {
     base_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<[f64; 2]>,
-    /// The curves of its path (54.19), whether it goes against them, and whether its copies
+    /// The curves of its path (54.21), whether it goes against them, and whether its copies
     /// stay as the source is instead of turning with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     path: Vec<String>,

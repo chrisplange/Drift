@@ -80,6 +80,8 @@ mod library_types;
 /// The live link: assistants editing the open drawing.
 #[cfg(not(target_arch = "wasm32"))]
 mod link;
+/// Linked files: blocks that follow the file they were read from.
+mod linked_files;
 /// Section and elevation mark styles: chosen, undone, picked, and rendered for review.
 mod mark_styles;
 /// Jogged sections and elevations that look several ways (#805).

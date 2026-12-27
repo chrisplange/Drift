@@ -1168,6 +1168,8 @@ impl DriftApp {
                     None,
                     Some(C::Import),
                     Some(C::InsertBlock),
+                    Some(C::LinkFile),
+                    Some(C::LinkedFiles),
                 ],
             );
             ui.menu_button("Export", |ui| {

@@ -238,6 +238,55 @@ pub struct Block {
     /// What each of its sketch's variables may be (#607 slice 3): none for one that may be
     /// anything. Only a block with a sketch has any.
     pub limits: BTreeMap<VariableId, ValueLimits>,
+    /// Text of the block, in block coordinates: each copy draws it through its placement
+    /// (scaled with the copy; in a mirrored copy it still reads forwards, over the same
+    /// place). Its `layer` isn't used (a copy's text is on the copy's layer), and with no
+    /// colour of its own it takes that layer's. The same whatever values a copy shows.
+    pub texts: Vec<crate::texts::SketchText>,
+    /// The file the block follows (a linked file, as an XREF is): what it is drawn from, and
+    /// drawn again from when the file changes. The block holds the file's curves as it last
+    /// read them, so the drawing needs nothing but itself to open.
+    pub link: Option<BlockLink>,
+}
+
+/// The file a block follows, and which of its versions the block holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockLink {
+    /// The file in full, where it was last found.
+    pub path: String,
+    /// The same from the folder of the drawing as it was last saved, with `/` between
+    /// folders ("" where there is no such way: a drawing never saved, another disk). Looked
+    /// for first, so a project moved or copied whole keeps its own files.
+    pub relative: String,
+    /// Which of the file's blocks, by name ("": the whole drawing, or the only block a
+    /// block's own file holds).
+    pub block: String,
+    /// A sum of the file as the block has it ([`BlockLink::sum_of`]). None before it is
+    /// known: the file is then read again.
+    pub sum: Option<u64>,
+}
+
+impl BlockLink {
+    /// A sum of a file's contents that is the same wherever and whenever it is worked out
+    /// (FNV-1a, 64 bits), so it can be kept in the drawing.
+    pub fn sum_of(contents: &[u8]) -> u64 {
+        let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in contents {
+            sum ^= u64::from(*byte);
+            sum = sum.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        sum
+    }
+
+    /// The file's name, without its folders.
+    pub fn file_name(&self) -> &str {
+        let path = if self.path.is_empty() {
+            &self.relative
+        } else {
+            &self.path
+        };
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    }
 }
 
 impl Block {
@@ -613,6 +662,30 @@ impl Instance {
     /// A block-coordinate shape in the world.
     pub fn apply_shape(&self, s: &Shape) -> Shape {
         self.placement().shape(s)
+    }
+
+    /// A block's text in the world, on the copy's layer: moved, turned and scaled with the
+    /// copy. In a mirrored copy it reads forwards all the same, over the place its mirror
+    /// image would take: it runs the other way from its anchor (left for right), turned
+    /// the other way.
+    pub fn apply_text(&self, t: &crate::texts::SketchText) -> crate::texts::SketchText {
+        use crate::texts::TextAlign;
+        let mut t = t.clone();
+        t.at = self.apply(t.at);
+        t.height *= self.scale;
+        t.wrap = t.wrap.map(|w| w * self.scale);
+        t.layer = self.layer;
+        if self.mirror {
+            t.angle = self.angle - t.angle;
+            t.align = match t.align {
+                TextAlign::Left => TextAlign::Right,
+                TextAlign::Right => TextAlign::Left,
+                TextAlign::Center => TextAlign::Center,
+            };
+        } else {
+            t.angle += self.angle;
+        }
+        t
     }
 
     /// A block's fill in the world, on the copy's layer: its seed and its hatch go with the

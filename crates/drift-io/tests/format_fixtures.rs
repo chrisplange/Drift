@@ -390,6 +390,20 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.20) A block's text.
+        let in_blocks: Vec<_> = doc.blocks().flat_map(|(_, b)| b.texts.clone()).collect();
+        if (version, addition) >= (54, 20) {
+            assert_eq!(in_blocks, [fixture_block_text()], "{}", at("block text"));
+        } else {
+            assert_eq!(in_blocks, [], "{}", at("no block text"));
+        }
+        // (54.19) A block that follows a file.
+        let follows: Vec<_> = doc.blocks().filter_map(|(_, b)| b.link.clone()).collect();
+        if (version, addition) >= (54, 19) {
+            assert_eq!(follows, [fixture_link()], "{}", at("the linked block"));
+        } else {
+            assert_eq!(follows, [], "{}", at("no linked blocks"));
+        }
         // (54.13) A title block master the first sheet follows, with its guides.
         let masters: Vec<_> = doc.sheet_masters().values().cloned().collect();
         let first = doc.sheets().next();
@@ -548,13 +562,15 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
         let parametric = usize::from(version >= 48);
         // (From 49.2 a counter with a stool tucked under its top.)
         let tucked = usize::from((version, addition) >= (49, 2));
+        // (From 54.19 a bench that follows a file.)
+        let following = usize::from((version, addition) >= (54, 19));
         assert_eq!(
             doc.blocks().count(),
-            BLOCKS + parametric + tucked,
+            BLOCKS + parametric + tucked + following,
             "{}",
             at("blocks")
         );
-        let along = if (version, addition) >= (54, 19) {
+        let along = if (version, addition) >= (54, 21) {
             2
         } else {
             0
@@ -1227,8 +1243,8 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             .map(|(_, a)| a.made.curves.len() + a.made.blocks.len())
             .collect();
         let want = match has_arrays {
-            // (From 54.19 one along a pen curve and more, two places of it.)
-            true if (version, addition) >= (54, 19) => vec![10, 3, 2],
+            // (From 54.21 one along a line, two places of it.)
+            true if (version, addition) >= (54, 21) => vec![10, 3, 2],
             true if (version, addition) >= (54, 14) => vec![10, 3],
             true => vec![4, 3],
             false => vec![],
@@ -1355,6 +1371,29 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             "{}",
             at("deterministic save")
         );
+    }
+}
+
+/// The text of the fixture's bench (54.20).
+fn fixture_block_text() -> drift_core::SketchText {
+    drift_core::SketchText {
+        angle: 90.0,
+        align: drift_core::TextAlign::Center,
+        appearance: drift_core::Appearance {
+            color: Some(drift_core::Rgb([200, 40, 40])),
+            ..Default::default()
+        },
+        ..drift_core::SketchText::new("Bench", DVec2::new(600.0, 150.0), 80.0)
+    }
+}
+
+/// The file the fixture's bench follows (54.19).
+fn fixture_link() -> drift_core::BlockLink {
+    drift_core::BlockLink {
+        path: "C:\\Work\\House\\blocks\\bench.drift".into(),
+        relative: "blocks/bench.drift".into(),
+        block: "Bench".into(),
+        sum: Some(0x0123_4567_89ab_cdef),
     }
 }
 
@@ -2021,6 +2060,24 @@ fn fixture_drawing() -> Document {
         doc.add_instance(drift_core::Instance::new(chair, DVec2::from(at)))
             .unwrap();
     }
+    // (54.17) A block that follows a file.
+    doc.add_block(drift_core::Block {
+        name: "Bench".into(),
+        items: vec![drift_core::BlockItem {
+            shape: drift_core::Shape::Line {
+                a: DVec2::ZERO,
+                b: DVec2::new(1200.0, 0.0),
+            },
+            style: Default::default(),
+            appearance: Default::default(),
+            under: false,
+            hidden: false,
+        }],
+        // (54.20) With text of its own.
+        texts: vec![fixture_block_text()],
+        link: Some(fixture_link()),
+        ..Default::default()
+    });
 
     // Words: a note with a leader, a centre mark, a text, and the font they are set in.
     doc.add_annotation(Annotation::Note {
@@ -2437,7 +2494,7 @@ fn fixture_drawing() -> Document {
     doc.add_constraint(angles[1]).unwrap();
     let id = doc.add_constraint(angles[2]).unwrap();
     doc.set_expression(id, Some("45 * 2".into()));
-    // (54.19) The first block copy again, along the line of the last angle, the other way and
+    // (54.21) The first block copy again, along the line of the last angle, the other way and
     // not turned.
     let path = (doc.iter())
         .find(|(_, e)| matches!(e.kind, drift_core::EntityKind::Line { a, .. } if a == at))

@@ -145,6 +145,17 @@ impl DriftApp {
                         }
                     }
                 }
+                // The fonts that come with Drift: the same on every computer and in the
+                // browser.
+                ui.separator();
+                ui.label(egui::RichText::new("With Drift").small().weak());
+                for family in drift_platform::fonts::bundled_families() {
+                    if !own.iter().any(|f| f == family)
+                        && ui.selectable_label(is(family), family).clicked()
+                    {
+                        picked = Some(FontPick::Family(family.to_owned()));
+                    }
+                }
                 ui.separator();
                 if ui
                     .button("Add a font file…")
@@ -178,7 +189,7 @@ impl DriftApp {
                 for family in families
                     .iter()
                     .filter(|f| wanted.is_empty() || f.to_lowercase().contains(&wanted))
-                    .filter(|f| !own.contains(f))
+                    .filter(|f| !own.contains(f) && !drift_platform::fonts::is_bundled(f))
                 {
                     if ui.selectable_label(is(family), family).clicked() {
                         picked = Some(FontPick::Family(family.clone()));

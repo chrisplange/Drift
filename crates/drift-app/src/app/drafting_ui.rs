@@ -2,7 +2,7 @@
 //! picked dimension's prefix, suffix and tolerance, and the Style section where picked
 //! dimensions and annotations set their own style over the drawing's.
 
-use crate::app::inspector::Skeleton;
+use crate::app::inspector::{Delete, Foot, Skeleton};
 use std::collections::BTreeMap;
 
 use drift_core::{
@@ -293,67 +293,68 @@ impl DriftApp {
             .cloned()
             .unwrap_or_default();
         let before = note.clone();
-        theme::section(ui, "Text");
-        theme::row(ui, "Prefix", |ui| {
-            crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut note.prefix)
-                    .hint_text("e.g. 4×")
-                    .desired_width(ui.available_width()),
-            );
-        });
-        theme::row(ui, "Suffix", |ui| {
-            crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut note.suffix)
-                    .hint_text("e.g. THRU")
-                    .desired_width(ui.available_width()),
-            );
-        });
-        dimension_chips(ui, &mut note);
-        theme::row(ui, "Over line", |ui| {
-            crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut note.above)
-                    .hint_text("e.g. CLEAR OPENING")
-                    .desired_width(ui.available_width()),
-            )
-            .on_hover_text("A line of text over the dimension line");
-        });
-        theme::row(ui, "Under line", |ui| {
-            crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut note.below)
-                    .hint_text("e.g. TO FACE OF STUD")
-                    .desired_width(ui.available_width()),
-            )
-            .on_hover_text("A line of text under the dimension line");
-        });
-        theme::row(ui, "Show instead", |ui| {
-            crate::theme::field(
-                ui,
-                egui::TextEdit::singleline(&mut note.text)
-                    .hint_text("e.g. EQ (the value still holds)")
-                    .desired_width(ui.available_width()),
-            )
-            .on_hover_text(
-                "Text shown in place of the value, such as EQ or VARIES. The dimension still \
+        if theme::fold_header(ui, "inspector_dimension_text", "Text", true) {
+            theme::row(ui, "Prefix", |ui| {
+                crate::theme::field(
+                    ui,
+                    egui::TextEdit::singleline(&mut note.prefix)
+                        .hint_text("e.g. 4×")
+                        .desired_width(ui.available_width()),
+                );
+            });
+            theme::row(ui, "Suffix", |ui| {
+                crate::theme::field(
+                    ui,
+                    egui::TextEdit::singleline(&mut note.suffix)
+                        .hint_text("e.g. THRU")
+                        .desired_width(ui.available_width()),
+                );
+            });
+            dimension_chips(ui, &mut note);
+            theme::row(ui, "Over line", |ui| {
+                crate::theme::field(
+                    ui,
+                    egui::TextEdit::singleline(&mut note.above)
+                        .hint_text("e.g. CLEAR OPENING")
+                        .desired_width(ui.available_width()),
+                )
+                .on_hover_text("A line of text over the dimension line");
+            });
+            theme::row(ui, "Under line", |ui| {
+                crate::theme::field(
+                    ui,
+                    egui::TextEdit::singleline(&mut note.below)
+                        .hint_text("e.g. TO FACE OF STUD")
+                        .desired_width(ui.available_width()),
+                )
+                .on_hover_text("A line of text under the dimension line");
+            });
+            theme::row(ui, "Show instead", |ui| {
+                crate::theme::field(
+                    ui,
+                    egui::TextEdit::singleline(&mut note.text)
+                        .hint_text("e.g. EQ (the value still holds)")
+                        .desired_width(ui.available_width()),
+                )
+                .on_hover_text(
+                    "Text shown in place of the value, such as EQ or VARIES. The dimension still \
                  holds its value",
-            );
-        });
-        if !note.text.is_empty() {
-            let value = format!("{}{}", label.before, label.after);
-            ui.label(
-                egui::RichText::new(format!(
-                    "Holds {}",
-                    self.drawing.editor.dimension_edit_text(id).unwrap_or(value)
-                ))
-                .small()
-                .weak(),
-            );
+                );
+            });
+            if !note.text.is_empty() {
+                let value = format!("{}{}", label.before, label.after);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Holds {}",
+                        self.drawing.editor.dimension_edit_text(id).unwrap_or(value)
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+            let units = self.drawing.editor.doc.units();
+            tolerance_rows(ui, &mut note.tolerance, false, angle, units);
         }
-        let units = self.drawing.editor.doc.units();
-        tolerance_rows(ui, &mut note.tolerance, false, angle, units);
         if note != before {
             self.drawing.editor.doc.begin();
             self.drawing.editor.doc.set_dim_note(id, Some(note));
@@ -372,6 +373,11 @@ impl DriftApp {
             .small()
             .weak(),
         );
+        // (The bar over the canvas has no bin for a dimension.)
+        sk.foot(Foot {
+            delete: Some(Delete::Dimension(id)),
+            ..Foot::default()
+        });
         true
     }
 }
@@ -929,11 +935,15 @@ pub(crate) fn style_rows(ui: &mut egui::Ui, rows: &StyleRows<'_>) -> StyleChange
         Standard::Iso => "ISO 129",
         Standard::Asme => "ASME Y14.5",
     };
+    // (In an Inspector, a section that folds; a named style's own rows have no heading.)
+    if !rows.of_style && !theme::fold_header(ui, "inspector_drafting_style", "Drafting style", true)
+    {
+        return change;
+    }
     let edit = &mut change.edit;
     let follows = first.named.filter(|_| !differ(own.iter().map(|o| o.named)));
     let follows = follows.and_then(|id| rows.styles.get(&id));
     if !rows.of_style {
-        theme::section(ui, "Drafting style");
         if let Some(notes) = rows.for_notes {
             change.pick = named_style_row(ui, rows, notes);
         }

@@ -6,7 +6,8 @@
 //! [`write`] makes one from a [`Drawing`]: a layer for each of the drawing's layers, bottom
 //! first, curves that meet joined into one path, arcs and circles as Bézier curves (an eighth
 //! of a turn a piece at most, so they are true to within a few millionths of their radius and
-//! come back into Drift as arcs), fills as compound paths, a sheet's views inside clipping
+//! come back into Drift as arcs), fills as compound paths, a layer's hatching on a layer of its
+//! own under it (`Walls - HATCH` under `Walls`), a sheet's views inside clipping
 //! masks, and text as point text. Lengths are true: a millimetre on the page is a millimetre
 //! in Illustrator.
 //!
@@ -41,6 +42,9 @@ const ARC_STEP: f64 = FRAC_PI_4;
 /// (Helvetica's).
 const ASCENT: f64 = 0.718;
 const DESCENT: f64 = -0.207;
+
+/// What a layer's hatching is on: the layer's name and this.
+pub const HATCH_LAYER: &str = " - HATCH";
 
 /// More rings than this in one fill and they are written the way round they are.
 const ORIENTED: usize = 400;
@@ -581,8 +585,20 @@ pub fn write(d: &Drawing) -> Vec<u8> {
         fill: String::new(),
         fonts: Vec::new(),
     };
-    let mut layers = 0;
+    // A layer's hatching goes on a layer of its own just under it, so linework and hatches
+    // are shown, locked and picked apart in Illustrator.
+    let mut groups: Vec<(String, &str, Vec<&Item>)> = Vec::new();
     for (layer, items) in stretches(d).into_iter().flatten() {
+        let (hatching, rest): (Vec<&Item>, Vec<&Item>) = items.into_iter().partition(|i| i.hatch);
+        if !hatching.is_empty() {
+            groups.push((format!("{layer}{HATCH_LAYER}"), layer, hatching));
+        }
+        if !rest.is_empty() {
+            groups.push((layer.to_owned(), layer, rest));
+        }
+    }
+    let mut layers = 0;
+    for (name, layer, items) in groups {
         layers += 1;
         let color = d
             .layers
@@ -593,7 +609,7 @@ pub fn write(d: &Drawing) -> Vec<u8> {
         let _ = writeln!(
             w.out,
             "%AI5_BeginLayer\n1 1 1 1 0 0 -1 {r} {g} {b} Lb\n{} Ln\n0 A",
-            string(layer)
+            string(&name)
         );
         w.forget();
         let mut window: Option<Bounds> = None;
@@ -1713,6 +1729,32 @@ mod tests {
         assert_eq!(t.align, TextAlign::Center);
         assert!(t.at.distance(DVec2::new(20.0, 80.0)) < 1e-3);
         assert_eq!(t.color, Some(Rgb([0, 0, 255])));
+    }
+
+    #[test]
+    fn a_layers_hatching_is_on_a_layer_of_its_own_under_it() {
+        let v = DVec2::new;
+        let mut d = Drawing::new(v(100.0, 100.0));
+        let pen = Pen::new(0.25);
+        // Drawn outline first, then its hatch lines; a second layer with no hatch.
+        d.line("Walls", pen, v(0.0, 0.0), v(50.0, 0.0));
+        for k in 0..3 {
+            let x = 10.0 * f64::from(k);
+            d.items.push(Item {
+                layer: "Walls".into(),
+                pen: Pen::new(0.05),
+                prim: Prim::Line(v(x, 0.0), v(x + 10.0, 10.0)),
+                clip: None,
+                hatch: true,
+            });
+        }
+        d.line("Notes", pen, v(0.0, 50.0), v(50.0, 50.0));
+        let art = read(&write(&d), "loose").unwrap();
+        // Bottom first: the hatching, the layer over it, then the next layer.
+        assert_eq!(art.layers, ["Walls - HATCH", "Walls", "Notes"]);
+        let on = |layer: &str| art.paths.iter().filter(|p| p.layer == layer).count();
+        assert_eq!((on("Walls - HATCH"), on("Walls"), on("Notes")), (3, 1, 1));
+        assert!(text(&write(&d)).contains("%AI5_NumLayers: 3\r\n"));
     }
 
     #[test]

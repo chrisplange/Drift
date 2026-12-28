@@ -815,6 +815,7 @@ mod tests {
                 radius: 10.0,
             },
             clip: window,
+            hatch: false,
         });
         d.text(
             "notes",

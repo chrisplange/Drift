@@ -919,6 +919,7 @@ pub(crate) mod tests {
                 sweep: std::f64::consts::PI * 1.5,
             },
             clip: window,
+            hatch: false,
         });
         d.text(
             "notes",

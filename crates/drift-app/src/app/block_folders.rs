@@ -13,7 +13,7 @@ use drift_core::BlockItem;
 use drift_edit::block_files::BlockFile;
 
 use super::block_files_ui::{holds_blocks, read_blocks};
-use super::blocks_ui::{Tile, picked_type, tile_list, type_items, type_menu};
+use super::blocks_ui::{Tile, picked_type, thumbnail, tile_list, type_items, type_menu};
 use crate::app::document::FolderFor;
 use crate::*;
 
@@ -28,9 +28,6 @@ const DEEPEST: usize = 8;
 const MOST_FILES: usize = 2000;
 /// Files larger than this aren't read for the list (Insert block from file… takes them).
 const LARGEST: u64 = 40 * 1024 * 1024;
-/// The most curves of a thumbnail: the largest ones say what it is.
-const MOST_CURVES: usize = 1200;
-
 /// What tells that a file has changed.
 type Stamp = (u64, Option<SystemTime>);
 
@@ -172,24 +169,6 @@ fn list(folder: &Path) -> Listing {
         )
     });
     out
-}
-
-/// `items` for a thumbnail: no more than [`MOST_CURVES`], the largest.
-fn thumbnail(items: &[BlockItem]) -> Vec<BlockItem> {
-    let mut items: Vec<BlockItem> = items
-        .iter()
-        .filter(|i| !i.hidden && !matches!(i.shape, drift_core::Shape::Point(_)))
-        .cloned()
-        .collect();
-    if items.len() > MOST_CURVES {
-        let size = |i: &BlockItem| {
-            let b = i.shape.bounds();
-            (b.max - b.min).length()
-        };
-        items.sort_by(|a, b| size(b).total_cmp(&size(a)));
-        items.truncate(MOST_CURVES);
-    }
-    items
 }
 
 fn shown(file: &BlockFile) -> Result<Shown, String> {

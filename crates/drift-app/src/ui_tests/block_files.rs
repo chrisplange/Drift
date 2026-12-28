@@ -233,7 +233,9 @@ fn a_dropped_file_can_go_in_as_a_block() {
     let dir = folder("drop");
     let dxf = write(dir.join("bar.dxf"), line_dxf(100.0).as_bytes());
     drop_file(&mut h, &dxf);
-    h.get_by_label("Insert as a block").click();
+    h.get_by_label("Block to place").click();
+    h.run();
+    h.get_by_label("Place").click();
     h.run_steps(3);
     place(&mut h, DVec2::ZERO);
     assert_eq!(copies(&h), [(100, 0)]);
@@ -241,7 +243,7 @@ fn a_dropped_file_can_go_in_as_a_block() {
     // A Drift drawing dropped on this one asks too.
     let drift = write(dir.join("trestle.drift"), &trestle_file(BlockFormat::Drift));
     drop_file(&mut h, &drift);
-    assert!(h.query_by_label("Import into this drawing…").is_none());
+    assert!(h.state().pending_import.is_none());
     save_png("drift_ui_drop_sketch.png", &mut h);
     h.get_by_label("Insert as a block").click();
     h.run_steps(3);

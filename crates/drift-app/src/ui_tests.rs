@@ -56,6 +56,8 @@ mod hatch_align;
 mod hostile_values;
 /// One way in for drawings: Import…, its presets and dropped files.
 mod import;
+/// The import dialog's choice of a view or a block, and of what it comes in as.
+mod import_parts;
 /// The Inspector's first row is the Layer, for every kind of pick (#300).
 mod inspector_layer;
 /// Exporting a set of sheets (#805).
@@ -531,7 +533,7 @@ fn canvas_keys_wait_while_a_dialog_is_open_and_esc_closes_it() {
         ),
         (
             "Drop dialog",
-            |a| a.dropped = Some("elsewhere.dxf".into()),
+            |a| a.dropped = Some("elsewhere.drift".into()),
             |a| a.dropped.is_some(),
         ),
     ];

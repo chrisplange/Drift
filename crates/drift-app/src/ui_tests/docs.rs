@@ -1104,10 +1104,10 @@ fn shapes() {
 }
 
 fn importing() {
-    // A PDF dropped on the window: open it on its own, or bring it in.
+    // A sketch dropped on the window: open it on its own, or bring it in.
     let mut h = harness().unwrap();
     open_example(&mut h);
-    h.state_mut().dropped = Some("plan.pdf".into());
+    h.state_mut().dropped = Some("shelf.drift".into());
     h.run();
     shot("drop-dialog.png", &mut h);
 

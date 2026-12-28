@@ -923,19 +923,52 @@ impl DriftApp {
             self.set_status(format!("Could not import {name}: {why}"), true, now);
             return;
         }
-        let read = || {
-            let mesh = Mesh::read(name, bytes)?;
-            let faces = Faces::new(&mesh);
-            let solid = Solid::new(&mesh, &faces);
-            Ok((mesh, faces, solid))
-        };
-        match reading(read) {
-            Ok((mesh, faces, solid)) => {
-                let mut options = Options::new(name);
-                options.angle = self.new_drawing.projection;
+        match reading(|| Mesh::read(name, bytes)) {
+            Ok(mesh) => {
                 let blender = from_blender(name, bytes);
                 let (lo, hi) = mesh.bounds();
-                options.unit_mm = starting_unit((hi - lo).max_element(), blender, self.model_unit);
+                let longest = (hi - lo).max_element();
+                let unit = starting_unit(longest, blender, self.model_unit);
+                let as_ = as_.unwrap_or(ImportAs::Geometry);
+                self.ask_views(name, mesh, (unit, blender), as_, now);
+            }
+            Err(e) => self.set_status(format!("Could not import {name}: {e}"), true, now),
+        }
+    }
+
+    /// Ask which views to draw of the 3D model a CAD drawing called `name` holds, with
+    /// `unit_mm` millimetres to one of its unit.
+    pub(crate) fn ask_model(
+        &mut self,
+        name: &str,
+        mesh: Mesh,
+        unit_mm: f64,
+        as_: ImportAs,
+        now: f64,
+    ) {
+        self.ask_views(name, mesh, (unit_mm, false), as_, now);
+    }
+
+    /// Ask which views of `mesh` to draw, starting in the unit given (millimetres to one),
+    /// which with a model from Blender is the scale it was exported at.
+    fn ask_views(
+        &mut self,
+        name: &str,
+        mesh: Mesh,
+        (unit_mm, blender): (f64, bool),
+        as_: ImportAs,
+        now: f64,
+    ) {
+        let read = || {
+            let faces = Faces::new(&mesh);
+            let solid = Solid::new(&mesh, &faces);
+            Ok((faces, solid))
+        };
+        match reading(read) {
+            Ok((faces, solid)) => {
+                let mut options = Options::new(name);
+                options.angle = self.new_drawing.projection;
+                options.unit_mm = unit_mm;
                 // (In tests time stands still but where one sets a clock going: how long a
                 // drawing takes there is no matter of theirs.)
                 #[cfg(not(test))]
@@ -950,7 +983,7 @@ impl DriftApp {
                     mesh,
                     options,
                     blender,
-                    new_drawing: as_ == Some(ImportAs::NewDrawing),
+                    new_drawing: as_ == ImportAs::NewDrawing,
                     sheet: true,
                     drawn: None,
                     page: None,
@@ -1446,6 +1479,16 @@ fn sheet_choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
     theme::section(ui, "Sheet");
     let sheet = "Put the views on a new sheet";
     followed(theme::checkbox(ui, &mut pending.sheet, sheet));
+    labelled(ui, "Into", |ui| {
+        let into = [(true, "New drawing"), (false, "This drawing")];
+        ui.allocate_ui(egui::vec2(220.0, theme::ROW_HEIGHT), |ui| {
+            if let Some(new) = theme::segmented(ui, pending.new_drawing, &into) {
+                pending.new_drawing = new;
+                // (The page shown is that drawing's.)
+                pending.page = None;
+            }
+        });
+    });
     labelled(ui, "Layout", |ui| {
         let angles = [(Angle::Third, "Third angle"), (Angle::First, "First angle")];
         ui.allocate_ui(egui::vec2(220.0, theme::ROW_HEIGHT), |ui| {

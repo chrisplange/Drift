@@ -221,11 +221,14 @@ and **Object → Save block as…**), and choose what to save:
 
 Click **Insert from file…** in the **Blocks** panel's **⋯** menu, or use **Object → Insert block from
 file…** (`INSERT` in the command palette), and pick a `.drift`, DWG or DXF file. Dropping
-the file on the window and choosing **Insert as a block** does the same. The block is added
+the file on the window and choosing **Insert as a block** (for a DWG or DXF, **Block to
+place**) does the same. The block is added
 and you are placing it, as from the library.
 
 If the file has blocks of its own, Drift asks which you want: the **Whole drawing** as one
-block, or one of them. A block the drawing already has isn't added twice; a different one
+block, or one of them. A DWG or DXF asks in
+[the import dialog](11-underlays-and-dxf.md#the-import-dialog), which also says what won't come
+across; it is placed at once if it holds one thing and nothing is left out. A block the drawing already has isn't added twice; a different one
 with the same name gets a number, as `Chair (2)`.
 
 The block is a copy: changing the file later doesn't change your drawing until you replace

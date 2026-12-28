@@ -69,6 +69,27 @@ pub(crate) fn paint_block_fit(
     }
 }
 
+/// The most curves of a thumbnail: the largest ones say what it is.
+const MOST_CURVES: usize = 1200;
+
+/// `items` for a thumbnail: no more than [`MOST_CURVES`], the largest.
+pub(super) fn thumbnail(items: &[drift_core::BlockItem]) -> Vec<drift_core::BlockItem> {
+    let mut items: Vec<drift_core::BlockItem> = items
+        .iter()
+        .filter(|i| !i.hidden && !matches!(i.shape, Shape::Point(_)))
+        .cloned()
+        .collect();
+    if items.len() > MOST_CURVES {
+        let size = |i: &drift_core::BlockItem| {
+            let b = i.shape.bounds();
+            (b.max - b.min).length()
+        };
+        items.sort_by(|a, b| size(b).total_cmp(&size(a)));
+        items.truncate(MOST_CURVES);
+    }
+    items
+}
+
 /// A tile's caption laid out: its words wrapped to `width`, each line centred.
 fn tile_caption(ui: &egui::Ui, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
     let font = egui::FontId::proportional(theme::size::CAPTION);
@@ -128,7 +149,7 @@ impl BlockTiles {
 /// What a tile shows: `name` for screen readers, the `items` drawn, the `caption` with
 /// them, and an `outlined` thumbnail (a library block the drawing has). `ty`: the type a
 /// click places, on a button for the block's other types.
-pub(super) struct Tile<'a> {
+pub(crate) struct Tile<'a> {
     pub name: &'a str,
     pub items: &'a [drift_core::BlockItem],
     pub caption: &'a str,

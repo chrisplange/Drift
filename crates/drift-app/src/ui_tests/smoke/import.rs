@@ -41,8 +41,15 @@ fn smoke_import_drop_dialog_choices_and_an_unreadable_drop() {
     let Some(mut h) = harness() else { return };
     let dxf = temp_file("drop", "wall.dxf", line_dxf(100.0).as_bytes());
     drop_file(&mut h, &dxf);
-    // A dropped drawing asks how it comes in.
-    for choice in ["Open as new drawing", "Import into this drawing…", "Cancel"] {
+    // A dropped drawing asks how it comes in, in the import dialog.
+    for choice in [
+        "New drawing",
+        "Editable geometry",
+        "Underlay to trace",
+        "Block to place",
+        "Linked block",
+        "Cancel",
+    ] {
         assert!(h.query_by_label(choice).is_some(), "{choice}");
     }
     h.get_by_label("Cancel").click();
@@ -50,8 +57,8 @@ fn smoke_import_drop_dialog_choices_and_an_unreadable_drop() {
     assert!(h.state().dropped.is_none() && h.state().pending_import.is_none());
     assert_eq!(lines(&h), 0, "Cancel brings nothing in");
     drop_file(&mut h, &dxf);
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
+    h.get_by_label("Editable geometry").click();
+    h.run();
     let pending = h
         .state()
         .pending_import
@@ -72,10 +79,7 @@ fn smoke_import_drop_dialog_choices_and_an_unreadable_drop() {
     h.run_steps(3);
     let pdf = temp_file("drop", "broken.pdf", b"%PDF-1.4 nothing here");
     drop_file(&mut h, &pdf);
-    if h.query_by_label("Open as new drawing").is_some() {
-        h.get_by_label("Open as new drawing").click();
-        h.run_steps(3);
-    }
+    h.run_steps(3);
     let app = h.state();
     assert!(app.pending_import.is_none());
     assert_eq!(app.drawing.editor.doc, doc, "the drawing is untouched");

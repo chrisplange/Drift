@@ -38,9 +38,8 @@ fn a_model_becomes_a_sheet_of_views_in_one_undo_step() {
     let Some(mut h) = harness() else { return };
     let path = file("sheet", "bracket.stl", BRACKET);
     drop_file(&mut h, &path);
-    h.get_by_label("Import into this drawing…").click();
-    // (The first dialog fades while this one opens.)
-    h.run_steps(8);
+    h.get_by_label("This drawing").click();
+    h.run();
     assert!(h.state().pending_model.is_some(), "the model's own dialog");
     assert!(h.state().pending_import.is_none());
     h.get_by_label("From the right").click();

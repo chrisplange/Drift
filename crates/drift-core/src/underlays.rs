@@ -52,6 +52,10 @@ pub struct UnderlayImage {
     pub at: DVec2,
     pub across: DVec2,
     pub down: DVec2,
+    /// The JPEG file the pixels were read from, for a picture that came as one: saved and
+    /// exported as it is (a photo as a PNG is many times the size). The pixels are that
+    /// file's as it stores them; a camera's turn is in `across` and `down`.
+    pub jpeg: Option<Arc<Vec<u8>>>,
 }
 
 impl PartialEq for UnderlayImage {
@@ -77,6 +81,41 @@ impl UnderlayImage {
             self.at + self.across + self.down,
             self.at + self.down,
         ]
+    }
+
+    /// What shows of it once cut to `crop` (two opposite corners of a rectangle): a convex
+    /// outline in underlay coordinates, all four corners without a crop, and nothing when
+    /// the crop misses it.
+    pub fn shown(&self, crop: Option<[DVec2; 2]>) -> Vec<DVec2> {
+        let mut poly = self.corners().to_vec();
+        let Some([a, b]) = crop else {
+            return poly;
+        };
+        let (min, max) = (a.min(b), a.max(b));
+        // Sutherland–Hodgman, a side of the rectangle at a time: `inside` by how far in a
+        // point is (negative: out).
+        let sides: [&dyn Fn(DVec2) -> f64; 4] =
+            [&|p| p.x - min.x, &|p| max.x - p.x, &|p| p.y - min.y, &|p| {
+                max.y - p.y
+            }];
+        for inside in sides {
+            let mut next = Vec::with_capacity(poly.len() + 2);
+            for (k, p) in poly.iter().enumerate() {
+                let q = poly[(k + 1) % poly.len()];
+                let (dp, dq) = (inside(*p), inside(q));
+                if dp >= 0.0 {
+                    next.push(*p);
+                }
+                if (dp < 0.0) != (dq < 0.0) {
+                    next.push(*p + (q - *p) * (dp / (dp - dq)));
+                }
+            }
+            poly = next;
+            if poly.len() < 3 {
+                return Vec::new();
+            }
+        }
+        poly
     }
 }
 
@@ -113,6 +152,9 @@ pub struct Underlay {
     /// drawing, as a reference to trace over. Its curves are always beneath the drawing.
     pub layer: Option<LayerId>,
     pub order: i32,
+    /// A rectangle (two opposite corners, in the underlay's own coordinates) its pictures
+    /// are cut to. `None`: all of them shows.
+    pub crop: Option<[DVec2; 2]>,
 }
 
 /// Sketch units (mm) per PDF point.
@@ -136,6 +178,7 @@ impl Underlay {
             locked: false,
             layer: None,
             order: 0,
+            crop: None,
         }
     }
 
@@ -199,11 +242,15 @@ impl Underlay {
         out
     }
 
-    /// Bounds of its curves, text and images in its own coordinates.
+    /// Bounds of its curves, text and images (what its crop leaves of them) in its own
+    /// coordinates.
     pub fn local_bounds(&self) -> Bounds {
         let mut b = Bounds::EMPTY;
         for image in self.images.iter() {
-            image.corners().into_iter().for_each(|p| b.include(p));
+            image
+                .shown(self.crop)
+                .into_iter()
+                .for_each(|p| b.include(p));
         }
         for prim in self.prims.iter().chain(self.glyphs.iter()) {
             match prim {

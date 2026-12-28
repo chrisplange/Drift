@@ -387,6 +387,16 @@ impl Editor {
         let mut out = Vec::new();
         for (id, u) in self.doc.underlays().filter(|(_, u)| u.visible) {
             for image in u.images.iter() {
+                let region = match u.crop {
+                    Some(_) => {
+                        let shown = image.shown(u.crop);
+                        if shown.is_empty() {
+                            continue;
+                        }
+                        Some(shown.into_iter().map(|p| u.to_world(p)).collect())
+                    }
+                    None => None,
+                };
                 out.push((
                     id,
                     drift_core::CanvasImage {
@@ -395,6 +405,7 @@ impl Editor {
                         height: image.height,
                         corners: image.corners().map(|p| u.to_world(p)),
                         opacity: u.opacity as f32,
+                        region,
                     },
                 ));
             }
@@ -695,6 +706,82 @@ impl Editor {
         self.commit("Add underlay");
         self.selected_underlay = Some(id);
         id
+    }
+
+    /// Place a picture (a PNG or JPEG file, as read) `width` wide with its lower-left corner
+    /// at `at`, as one undo step, and pick it. It goes on the current layer, over that
+    /// layer's fills and pictures and under its curves, and shows as it is (not faded, and
+    /// nothing snaps to it).
+    pub fn place_picture(
+        &mut self,
+        name: &str,
+        picture: drift_io::picture::Picture,
+        at: DVec2,
+        width: f64,
+    ) -> Result<UnderlayId, String> {
+        if !(width > 0.0 && width.is_finite() && at.is_finite()) {
+            return Err("The picture's width must be more than zero".into());
+        }
+        let layer = self.doc.current_layer();
+        let top = self
+            .doc
+            .fills()
+            .filter(|(_, f)| f.layer == layer)
+            .map(|(_, f)| f.order)
+            .chain(
+                self.doc
+                    .underlays()
+                    .filter(|(_, u)| u.layer == Some(layer))
+                    .map(|(_, u)| u.order),
+            )
+            .max();
+        let mut u = Underlay::new(stem(name), name, Vec::new());
+        u.images = std::sync::Arc::new(vec![picture.image(width)]);
+        u.at = at;
+        u.opacity = 1.0;
+        u.snap = false;
+        u.layer = Some(layer);
+        u.order = top.map_or(0, |o| o.saturating_add(1));
+        self.doc.begin();
+        let id = self.doc.add_underlay(u);
+        self.commit("Place picture");
+        self.selected_underlay = Some(id);
+        Ok(id)
+    }
+
+    /// Cut an underlay's pictures to the rectangle with opposite corners `a` and `b` (in
+    /// the sketch; the rectangle lies along the underlay, turned as it is), or show all of
+    /// them again with `None`. One undo step.
+    pub fn crop_underlay(
+        &mut self,
+        id: UnderlayId,
+        corners: Option<(DVec2, DVec2)>,
+    ) -> Result<(), String> {
+        let u = self.doc.underlay(id).ok_or("That underlay is gone")?;
+        if u.locked {
+            return Err("The underlay is locked".into());
+        }
+        let crop = match corners {
+            Some((a, b)) => {
+                let (a, b) = (u.to_local(a), u.to_local(b));
+                let crop = [a.min(b), a.max(b)];
+                if !(crop[1].x > crop[0].x && crop[1].y > crop[0].y) {
+                    return Err("Pick two different corners".into());
+                }
+                if u.images.iter().all(|i| i.shown(Some(crop)).is_empty()) {
+                    return Err("The crop would leave nothing of the picture".into());
+                }
+                Some(crop)
+            }
+            None => None,
+        };
+        let label = if crop.is_some() {
+            "Crop picture"
+        } else {
+            "Remove crop"
+        };
+        self.update_underlay(id, label, |u| u.crop = crop);
+        Ok(())
     }
 
     /// Import an SVG drawing (as read) as an underlay drawn at 1 : `scale`, the lower-left
@@ -1466,6 +1553,7 @@ mod tests {
             at: v(0.0, 10.0),
             across: v(20.0, 0.0),
             down: v(0.0, -10.0),
+            jpeg: None,
         };
         // As an import at 1:50 places them: paper mm, the paper's corner where it goes.
         let u = picture_underlay(
@@ -1718,5 +1806,151 @@ mod tests {
             .replace_underlay(id, "site.dxf", says.as_bytes())
             .unwrap();
         assert!(report.assumed.is_empty(), "{:?}", report.assumed);
+    }
+
+    /// A 2 × 2 PNG: red, green; blue, half-clear grey.
+    const FOUR: [u8; 16] = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 90, 90, 90, 128,
+    ];
+    const TINY_JPEG: &[u8] = include_bytes!("../../drift-io/tests/fixtures/tiny.jpg");
+
+    fn reopened(ed: &Editor) -> Document {
+        let text = drift_io::save(&ed.doc, &drift_io::Metadata::default());
+        drift_io::load(&text).unwrap().0
+    }
+
+    /// #755: a PNG placed at its true size, moved, scaled, turned and cropped, each one undo
+    /// step, and the same after saving and opening.
+    #[test]
+    fn a_png_is_placed_transformed_cropped_and_round_trips() {
+        let mut ed = Editor::new(Document::new());
+        // 25.4 dots an inch: a millimetre a pixel.
+        let file = drift_io::picture::png_file(2, 2, &FOUR, Some(25.4));
+        let picture = drift_io::picture::read_picture(&file).unwrap();
+        let width = picture.true_width().unwrap();
+        assert!((width - 2.0).abs() < 1e-9);
+        let id = ed
+            .place_picture("chair.png", picture, v(10.0, 20.0), width)
+            .unwrap();
+        let u = ed.doc.underlay(id).unwrap().clone();
+        assert_eq!((u.name.as_str(), u.source.as_str()), ("chair", "chair.png"));
+        assert_eq!(u.layer, Some(ed.doc.current_layer()));
+        assert_eq!((u.opacity, u.snap), (1.0, false));
+        assert_eq!(ed.selected_underlay, Some(id));
+        let b = u.bounds();
+        assert!(b.min.distance(v(10.0, 20.0)) < 1e-9 && b.max.distance(v(12.0, 22.0)) < 1e-9);
+        // It draws: one picture, its top-left pixel's corner at the top left.
+        let drawn = ed.underlay_pictures();
+        assert_eq!(drawn.len(), 1);
+        assert!(drawn[0].1.corners[0].distance(v(10.0, 22.0)) < 1e-9);
+        assert!(drawn[0].1.region.is_none());
+
+        // Moved, scaled to ten times and turned a quarter about its corner.
+        ed.move_underlay(id, v(10.0, 20.0), v(100.0, 50.0)).unwrap();
+        ed.update_underlay(id, "Scale picture", |u| u.scale = 10.0);
+        ed.update_underlay(id, "Turn picture", |u| u.angle = 90.0);
+        let u = ed.doc.underlay(id).unwrap().clone();
+        let b = u.bounds();
+        assert!(b.min.distance(v(80.0, 50.0)) < 1e-9, "{b:?}");
+        assert!(b.max.distance(v(100.0, 70.0)) < 1e-9, "{b:?}");
+
+        // Cropped to its lower-left pixel (as it lay before turning): half each way.
+        let (a, c) = (u.to_world(v(0.0, 0.0)), u.to_world(v(1.0, 1.0)));
+        ed.crop_underlay(id, Some((a, c))).unwrap();
+        let u = ed.doc.underlay(id).unwrap().clone();
+        assert_eq!(u.crop, Some([v(0.0, 0.0), v(1.0, 1.0)]));
+        let b = u.bounds();
+        assert!(b.min.distance(v(90.0, 50.0)) < 1e-9, "{b:?}");
+        assert!(b.max.distance(v(100.0, 60.0)) < 1e-9, "{b:?}");
+        let drawn = ed.underlay_pictures();
+        let region = drawn[0].1.region.as_ref().unwrap();
+        assert_eq!(region.len(), 4);
+        // (The whole picture is still what the pixels map onto.)
+        assert!(drawn[0].1.corners[0].distance(u.to_world(v(0.0, 2.0))) < 1e-9);
+        // A crop that misses the picture is refused, and changes nothing.
+        let off = ed.crop_underlay(id, Some((v(500.0, 500.0), v(600.0, 600.0))));
+        assert!(off.is_err());
+        assert_eq!(ed.doc.underlay(id), Some(&u));
+
+        // Saved and opened: the same picture, pixel for pixel, where it was.
+        let doc = reopened(&ed);
+        let back = doc.underlay(id).unwrap();
+        assert_eq!(back, &u);
+        assert_eq!(*back.images[0].rgba, FOUR);
+
+        // Each change was one undo step: crop, turn, scale, move, place.
+        assert!(ed.undo());
+        assert_eq!(ed.doc.underlay(id).unwrap().crop, None);
+        ed.crop_underlay(id, Some((a, c))).unwrap();
+        ed.crop_underlay(id, None).unwrap();
+        assert_eq!(ed.doc.underlay(id).unwrap().crop, None);
+        for _ in 0..5 {
+            assert!(ed.undo());
+        }
+        assert!(ed.undo());
+        assert!(ed.doc.underlay(id).is_none());
+    }
+
+    /// #755: a JPEG is placed by a width, and saved as the file it came as.
+    #[test]
+    fn a_jpeg_is_placed_and_kept_as_its_file() {
+        let mut ed = Editor::new(Document::new());
+        let picture = drift_io::picture::read_picture(TINY_JPEG).unwrap();
+        let pixels = picture.rgba.clone();
+        let id = ed
+            .place_picture("photo.JPG", picture, v(0.0, 0.0), 500.0)
+            .unwrap();
+        let u = ed.doc.underlay(id).unwrap().clone();
+        assert_eq!(u.name, "photo");
+        // 2 × 1 pixels, 500 wide: 250 high.
+        let b = u.bounds();
+        assert!(b.max.distance(v(500.0, 250.0)) < 1e-9, "{b:?}");
+        ed.update_underlay(id, "Turn picture", |u| u.angle = 30.0);
+        ed.crop_underlay(
+            id,
+            Some((
+                v(0.0, 0.0),
+                ed.doc.underlay(id).unwrap().to_world(v(250.0, 250.0)),
+            )),
+        )
+        .unwrap();
+        let u = ed.doc.underlay(id).unwrap().clone();
+        let text = drift_io::save(&ed.doc, &drift_io::Metadata::default());
+        // The file itself is in the drawing, not a PNG of its pixels.
+        assert!(
+            text.contains("\"jpegs\"") && !text.contains("\"png\""),
+            "{text}"
+        );
+        let doc = drift_io::load(&text).unwrap().0;
+        let back = doc.underlay(id).unwrap();
+        assert_eq!(back, &u);
+        assert_eq!(*back.images[0].rgba, pixels);
+        assert_eq!(
+            back.images[0].jpeg.as_deref().map(Vec::as_slice),
+            Some(TINY_JPEG)
+        );
+        // Saved again, it is the same text.
+        assert_eq!(drift_io::save(&doc, &drift_io::Metadata::default()), text);
+    }
+
+    /// A placed picture goes over its layer's fills and earlier pictures.
+    #[test]
+    fn a_placed_picture_goes_on_top_of_its_layers_pictures() {
+        let mut ed = Editor::new(Document::new());
+        let file = drift_io::picture::png_file(2, 2, &FOUR, None);
+        let read = || drift_io::picture::read_picture(&file).unwrap();
+        let a = ed
+            .place_picture("a.png", read(), v(0.0, 0.0), 10.0)
+            .unwrap();
+        let b = ed
+            .place_picture("b.png", read(), v(5.0, 0.0), 10.0)
+            .unwrap();
+        let order = |id| ed.doc.underlay(id).unwrap().order;
+        assert!(order(b) > order(a));
+        assert!(ed.place_picture("c.png", read(), v(0.0, 0.0), 0.0).is_err());
+        assert!(
+            ed.place_picture("c.png", read(), v(0.0, 0.0), f64::NAN)
+                .is_err()
+        );
     }
 }

@@ -2199,6 +2199,7 @@ fn fixture_drawing() -> Document {
         at: DVec2::new(0.0, 3000.0),
         across: DVec2::new(100.0, 0.0),
         down: DVec2::new(0.0, -100.0),
+        jpeg: None,
     }]);
     // Its text, as a letter's outline (#205).
     underlay.glyphs = std::sync::Arc::new(vec![drift_core::RefPrim::Polyline(vec![

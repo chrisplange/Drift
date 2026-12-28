@@ -83,6 +83,7 @@ mod pdf_glyphs;
 mod pdf_image;
 pub mod pdf_import;
 mod pdf_text;
+pub mod picture;
 mod point_angles;
 mod preds;
 pub mod profiles;
@@ -5149,6 +5150,7 @@ mod tests {
             at: DVec2::new(0.0, 10.0),
             across: DVec2::new(20.0, 0.0),
             down: DVec2::new(0.0, -10.0),
+            jpeg: None,
         }]);
         // Placed in the stack, on a layer among its fills.
         survey.layer = Some(LayerId::DEFAULT);

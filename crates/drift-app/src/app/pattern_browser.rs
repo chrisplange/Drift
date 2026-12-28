@@ -69,7 +69,7 @@ pub(crate) fn pattern_button(
     h: &mut Hatch,
     patterns: &PatternLibrary,
     width: f32,
-) {
+) -> egui::Response {
     let current = patterns.get(&h.pattern);
     let text = current.map_or_else(|| h.pattern.clone(), title);
     let button = ui
@@ -89,6 +89,7 @@ pub(crate) fn pattern_button(
                 ui.close();
             }
         });
+    button
 }
 
 /// Where the browser opened from the canvas menu is, and whether it has just opened.

@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drift_core::{Document, Sheet, SheetId, TitleBlock, ViewId, Viewport};
 use drift_draft::page::Drawing;
+use drift_edit::fills::PatternLibrary;
 use drift_io::model::{
-    self, Angle, Cut, Faces, Features, Ink, Level, Mesh, Options, Seen, Side, Solid, Target, Turn,
-    ViewSet,
+    self, Angle, Cut, Faces, Features, Ink, Level, Mesh, Model, Options, Seen, Side, Solid, Target,
+    Turn, ViewSet,
 };
 
 use eframe::egui::Color32;
@@ -27,7 +28,12 @@ use crate::*;
 /// A model waiting for its dialog.
 pub(crate) struct PendingModel {
     pub name: String,
-    mesh: Mesh,
+    model: Model,
+    /// What there is of it without the parts left out.
+    parts: PartsShown,
+    /// The hatch patterns there are to choose from: the drawing's, or for a new one, those
+    /// every drawing has.
+    patterns: PatternLibrary,
     pub options: Options,
     /// Whether Blender wrote the file.
     blender: bool,
@@ -39,6 +45,7 @@ pub(crate) struct PendingModel {
     /// The page they make, and what it was made with (no page if they have too many lines to
     /// make it each time, or it couldn't be made).
     page: Option<(Options, bool, Option<Page>)>,
+    /// The faces of what is shown.
     faces: Faces,
     /// Which of them is seen where, and what that was made with: the options, and how much of
     /// the views is a pixel.
@@ -79,6 +86,34 @@ pub(crate) struct PendingModel {
     lines: Vec<SheetCut>,
     /// How tall the dialog was drawn last.
     tall: f32,
+}
+
+/// A model without the parts that are left out.
+struct PartsShown {
+    /// Which those are.
+    left_out: BTreeSet<String>,
+    /// Its mesh, or none with nothing left out: the model's own.
+    mesh: Option<Mesh>,
+    /// The materials there are in it, which can each have a hatch.
+    materials: Vec<String>,
+}
+
+impl PartsShown {
+    fn all(model: &Model) -> Self {
+        Self::of(model, &BTreeSet::new())
+    }
+
+    fn of(model: &Model, left_out: &BTreeSet<String>) -> Self {
+        let shown = model.without(left_out);
+        Self {
+            left_out: left_out.clone(),
+            materials: shown.materials_shown().map(str::to_owned).collect(),
+            mesh: match shown {
+                std::borrow::Cow::Borrowed(_) => None,
+                std::borrow::Cow::Owned(model) => Some(model.mesh),
+            },
+        }
+    }
 }
 
 /// What tells the time, in seconds from whenever.
@@ -160,13 +195,47 @@ impl Shown {
 }
 
 impl PendingModel {
+    /// Take up which parts are left out, if that has changed: the picture, its faces and what
+    /// catches a cut are of those that are shown.
+    fn update_parts(&mut self) {
+        if self.parts.left_out == self.options.left_out {
+            return;
+        }
+        let made = reading(|| {
+            let parts = PartsShown::of(&self.model, &self.options.left_out);
+            let mesh = parts.mesh.as_ref().unwrap_or(&self.model.mesh);
+            let faces = Faces::new(mesh);
+            let solid = Solid::new(mesh, &faces);
+            Ok((parts, faces, solid))
+        });
+        let Ok((parts, faces, solid)) = made else {
+            // (They can't be shown so: back to what is.)
+            self.options.left_out.clone_from(&self.parts.left_out);
+            return;
+        };
+        (self.parts, self.faces) = (parts, faces);
+        self.solid.show_parts(solid);
+        // (Faces are told by their numbers, which are others now.)
+        (self.features, self.levels, self.seen, self.over) = (None, None, None, None);
+    }
+
+    /// The mesh of what is shown.
+    fn mesh(&self) -> &Mesh {
+        self.parts.mesh.as_ref().unwrap_or(&self.model.mesh)
+    }
+
+    /// Whether no part is left to draw.
+    fn is_bare(&self) -> bool {
+        self.mesh().triangles.is_empty()
+    }
+
     /// The views as the options have them, drawn again only when those change.
     pub fn views(&mut self) -> &Result<ViewSet, String> {
         let views = match self.drawn.take() {
             Some((options, views)) if options == self.options => views,
             _ => {
                 let from = (self.clock)();
-                let views = reading(|| model::views(&self.mesh, &self.options));
+                let views = reading(|| self.model.views(&self.options));
                 self.took.0 = (self.clock)() - from;
                 views
             }
@@ -249,7 +318,7 @@ impl PendingModel {
         let found = framing.and_then(|framing| {
             let cut = Cut::new(side, framing.size())?;
             if self.features.is_none() {
-                let found = reading(|| Ok(Features::new(&self.mesh, &self.faces)));
+                let found = reading(|| Ok(Features::new(self.mesh(), &self.faces)));
                 self.features = Some(found.unwrap_or_default());
             }
             Some(self.features.as_ref()?.levels(&framing, &cut))
@@ -321,7 +390,7 @@ impl PendingModel {
         let made = self.seen.as_ref();
         if !made.is_some_and(|(o, s, _)| (o, s) == (&self.options, &step)) {
             let set = self.views().as_ref().ok()?.clone();
-            let seen = reading(|| Ok(Seen::new(&self.mesh, &self.faces, &set, step)));
+            let seen = reading(|| Ok(Seen::new(self.mesh(), &self.faces, &set, step)));
             self.seen = Some((self.options.clone(), step, seen.unwrap_or_default()));
         }
         let (.., seen) = self.seen.as_ref()?;
@@ -922,18 +991,33 @@ impl DriftApp {
             return;
         }
         let read = || {
-            let mesh = Mesh::read(name, bytes)?;
-            let faces = Faces::new(&mesh);
-            let solid = Solid::new(&mesh, &faces);
-            Ok((mesh, faces, solid))
+            let model = Model::read(name, bytes)?;
+            let faces = Faces::new(&model.mesh);
+            let solid = Solid::new(&model.mesh, &faces);
+            Ok((model, faces, solid))
         };
         match reading(read) {
-            Ok((mesh, faces, solid)) => {
+            Ok((model, faces, solid)) => {
                 let mut options = Options::new(name);
                 options.angle = self.new_drawing.projection;
                 let blender = from_blender(name, bytes);
-                let (lo, hi) = mesh.bounds();
+                let (lo, hi) = model.mesh.bounds();
                 options.unit_mm = starting_unit((hi - lo).max_element(), blender, self.model_unit);
+                let new_drawing = as_ == Some(ImportAs::NewDrawing);
+                let mut patterns = PatternLibrary::default();
+                if !new_drawing {
+                    patterns.update(self.drawing.editor.doc.custom_patterns());
+                }
+                for material in &model.materials {
+                    let kept = self.new_drawing.hatches.of(material);
+                    if let Some(pattern) = kept.and_then(|name| patterns.get(name)) {
+                        let hatch = drift_core::Hatch {
+                            model: pattern.model,
+                            ..drift_core::Hatch::new(&pattern.name)
+                        };
+                        options.hatches.insert(material.clone(), hatch);
+                    }
+                }
                 // (In tests time stands still but where one sets a clock going: how long a
                 // drawing takes there is no matter of theirs.)
                 #[cfg(not(test))]
@@ -945,10 +1029,12 @@ impl DriftApp {
                 let clock: Clock = Box::new(|| 0.0);
                 self.pending_model = Some(PendingModel {
                     name: name.to_owned(),
-                    mesh,
+                    parts: PartsShown::all(&model),
+                    model,
+                    patterns,
                     options,
                     blender,
-                    new_drawing: as_ == Some(ImportAs::NewDrawing),
+                    new_drawing,
                     sheet: true,
                     drawn: None,
                     page: None,
@@ -1092,6 +1178,7 @@ impl DriftApp {
         let Some(mut pending) = self.pending_model.take() else {
             return;
         };
+        pending.update_parts();
         self.update_model_page(&mut pending, &ctx.debug_painter());
         let units = if pending.new_drawing {
             self.new_drawing.units.units()
@@ -1207,6 +1294,16 @@ impl DriftApp {
         };
         // Laid out the same way next time.
         self.new_drawing.projection = pending.options.angle;
+        // And its materials hatched the same.
+        let patterns = &pending.patterns;
+        for material in &pending.model.materials {
+            let hatch = pending.options.hatches.get(material);
+            let kept = &mut self.new_drawing.hatches;
+            // (One kept that this drawing hasn't the pattern of wasn't offered: it stays.)
+            if hatch.is_some() || kept.of(material).is_some_and(|p| patterns.get(p).is_some()) {
+                kept.keep(material, hatch.map(|h| h.pattern.as_str()));
+            }
+        }
         if pending.new_drawing {
             let file = format!("{}.{}", pending.stem(), drift_io::EXTENSION);
             let doc = self.new_document();
@@ -1332,7 +1429,9 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Uni
     ui.spacing_mut().item_spacing.y = 6.0;
     if !wide {
         model_choices(ui, pending, units);
+        object_choices(ui, pending);
         view_choices(ui, pending, units);
+        hatch_choices(ui, pending);
         sheet_choices(ui, pending);
         return;
     }
@@ -1352,6 +1451,7 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Uni
             // (The first in a column has a rule too, as the second column's does beside it.)
             ui.add_space(1.0);
             model_choices(ui, pending, units);
+            object_choices(ui, pending);
             sheet_choices(ui, pending);
         });
         ui.add_space(20.0);
@@ -1359,7 +1459,117 @@ fn choices(ui: &mut egui::Ui, pending: &mut PendingModel, units: drift_core::Uni
         column(ui, rest, &mut |ui| {
             ui.add_space(1.0);
             view_choices(ui, pending, units);
+            hatch_choices(ui, pending);
         });
+    });
+}
+
+/// More objects or materials than this scroll in a list of their own.
+const LISTED: usize = 6;
+
+/// A list by rows, of which only those in sight are laid out: a file may have thousands.
+fn listed(ui: &mut egui::Ui, id: &str, rows: usize, mut row: impl FnMut(&mut egui::Ui, usize)) {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let tall = (theme::ROW_HEIGHT + 4.0) * (rows.min(LISTED) as f32 + 0.5);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(tall)
+        // (Half a row more shows there are others.)
+        .min_scrolled_height(tall)
+        .auto_shrink([false, true])
+        .show_rows(ui, theme::ROW_HEIGHT, rows, |ui, seen| {
+            for i in seen {
+                ui.horizontal(|ui| {
+                    ui.set_height(theme::ROW_HEIGHT);
+                    row(ui, i);
+                });
+            }
+        });
+}
+
+/// A name from the file as a list has it: no longer than the list is wide.
+fn name_said(name: &str, most: usize) -> String {
+    match name {
+        "" => "Unnamed".to_owned(),
+        _ if name.chars().count() > most => {
+            let start: String = name.chars().take(most - 1).collect();
+            format!("{}…", start.trim_end())
+        }
+        _ => name.to_owned(),
+    }
+}
+
+/// Which of the file's objects are drawn, where it has more than one.
+fn object_choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
+    let parts = &pending.model.parts;
+    if parts.len() < 2 {
+        return;
+    }
+    theme::section(ui, "Objects");
+    let left_out = &mut pending.options.left_out;
+    listed(ui, "model_objects", parts.len(), |ui, i| {
+        let name = &parts[i];
+        let mut on = !left_out.contains(name);
+        let tick = followed(theme::checkbox(ui, &mut on, name_said(name, 36)));
+        if tick.changed() {
+            if on {
+                left_out.remove(name);
+            } else {
+                left_out.insert(name.clone());
+            }
+        }
+        let why = "Left out, it isn't drawn, cut or hatched, and what it hid shows. The other \
+                   objects stay where they are";
+        tick.on_hover_text(match name_said(name, 36) == *name {
+            true => why.to_owned(),
+            false => format!("{}\n{why}", name_said(name, usize::MAX)),
+        });
+    });
+    if parts.len() > LISTED {
+        ui.horizontal(|ui| {
+            if followed(theme::chip(ui, "Draw all")).clicked() {
+                left_out.clear();
+            }
+            if followed(theme::chip(ui, "Draw none")).clicked() {
+                left_out.extend(parts.iter().cloned());
+            }
+        });
+    }
+}
+
+/// How sections hatch each of the file's materials, where it has any and there is a section.
+fn hatch_choices(ui: &mut egui::Ui, pending: &mut PendingModel) {
+    let materials = &pending.parts.materials;
+    if materials.is_empty() || !pending.options.sides.iter().any(|s| s.is_section()) {
+        return;
+    }
+    theme::section(ui, "Hatch by material");
+    let (hatches, patterns) = (&mut pending.options.hatches, &pending.patterns);
+    listed(ui, "model_materials", materials.len(), |ui, i| {
+        let name = &materials[i];
+        let size = egui::vec2(150.0, theme::ROW_HEIGHT);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_width(size.x);
+            ui.add(egui::Label::new(name).truncate());
+        });
+        let was = hatches.get(name).cloned();
+        let mut hatch = was.clone().unwrap_or_else(model::usual_hatch);
+        let width = ui.available_width().min(220.0);
+        ui.push_id(name, |ui| {
+            let button =
+                crate::app::pattern_browser::pattern_button(ui, &mut hatch, patterns, width);
+            // (Which it is for would not be read out otherwise.)
+            followed(button).widget_info(|| {
+                let of = format!("Hatch of {name}");
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, of)
+            });
+        });
+        if hatch == model::usual_hatch() {
+            hatches.remove(name);
+        } else if was.as_ref() != Some(&hatch) {
+            hatches.insert(name.clone(), hatch);
+        }
     });
 }
 
@@ -1660,7 +1870,7 @@ fn previews(
             .map_or(drift_core::DVec3::ZERO, |set| set.size * 0.5 / unit);
         let cuts = planes(pending);
         let subject = Subject {
-            mesh: &pending.mesh,
+            mesh: pending.parts.mesh.as_ref().unwrap_or(&pending.model.mesh),
             faces: &pending.faces,
             turn: pending.options.turn,
             half,
@@ -1836,9 +2046,14 @@ fn preview(
         let middle = egui::Align2::CENTER_CENTER;
         painter.text(rect.center(), middle, text, font, color);
     };
+    let bare = pending.is_bare();
     let (ready, clickable) = match pending.views() {
         Ok(set) if set.views.is_empty() => {
             say("Tick a view to draw", faint);
+            (false, false)
+        }
+        Ok(_) if bare => {
+            say("Tick an object to draw", faint);
             (false, false)
         }
         Ok(set) => (true, set.views.iter().any(|v| !v.side.is_section())),

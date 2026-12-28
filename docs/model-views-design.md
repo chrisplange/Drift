@@ -193,6 +193,45 @@ Turned down:
 - **Cutting the 3D picture open** at the pane. It would show the section best, but hides the faces
   one clicks to choose the front.
 
+## Objects and materials
+
+*#942. Seen with a house of four objects: roof, walls and slab all hatched alike, and no way to draw
+it without the roof.*
+
+A model is a mesh and, for each triangle, the part it is of and its material (`Model` in
+`parts.rs`). For an OBJ file the parts are its objects (`o`), or its groups (`g`) if it names no
+objects; where it has both, the groups are pieces of the objects and are passed over. An STL file is
+one part without a name. A STEP file's parts list is to fill the same types.
+
+- **By name.** Names are all that lasts from one export to the next, so what is left out and what is
+  hatched how are kept by name (`Options::left_out`, `Options::hatches`), and can be stored as they
+  are. Two objects of one name are one. Names are cut to 200 letters, and past 5,000 of them the
+  rest are one part together: a file can say anything.
+- **Objects** are listed in the dialog where there are more than one. One that is unticked is taken
+  out before anything is drawn: its lines, hatch and shading go, what it hid shows, its faces can't
+  be clicked and don't catch a cut.
+- **Nothing else moves.** The size, the middle, the scale and the cuts stay those of the whole model
+  whatever is left out, so a roof ticked off leaves the walls where they were, on the sheet and in
+  the 3D picture. The cost: with something huge left out (the ground round a house), the rest stays
+  as small as it was. Export without it for that.
+- **Each object is cut by itself.** Two that touch, or pass through each other, are two hatched
+  pieces, each whole, with the line between them once. The cut's lines are broken where another
+  object's corner is on them, or the floor under a wall would be one line, which isn't a side of the
+  wall. Objects that are only pieces of one surface (some programs name each face of a solid a
+  group) are found by the open border they share, and cut as one. Inside one object, or in a file
+  that names none, solids that overlap still come out as before (#884).
+- **Hatch by material**, under the sections: a pattern for each material of what is shown. A piece is
+  of the material most of its outline is of, since a file gives materials to faces, not solids: a
+  painted wall is hatched as brick. A material goes on from object to object, as the format has it,
+  but not in a file from Blender, which writes nothing for an object without one. The usual hatch is ANSI31, as for all before.
+- **Offered again**: the pattern last drawn with is kept on this computer by the material's name (300 of
+  them), as the unit and the angle are. One the drawing hasn't (from an imported `.pat` file) isn't
+  offered, but stays kept.
+
+Not done: a layer for each object (they are all on the four Model layers), a hatch's scale and angle
+in the dialog (they are set on the hatch afterwards), and remembering which objects were left out of
+a file for its next import.
+
 ## The panel
 
 *Owner: "The panel is visually cluttered and needs an apple-HIG review."* What was one column of

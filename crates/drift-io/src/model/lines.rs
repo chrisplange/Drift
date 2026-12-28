@@ -62,6 +62,20 @@ impl Ellipse {
         })
     }
 
+    fn round(center: DVec2, radius: f64) -> Self {
+        Ellipse {
+            center,
+            major: DVec2::new(radius, 0.0),
+            minor: radius,
+        }
+    }
+
+    /// Where it is at an [`Self::angle`].
+    fn at(&self, angle: f64) -> DVec2 {
+        let across = self.major.normalize().perp() * self.minor;
+        self.center + self.major * angle.cos() + across * angle.sin()
+    }
+
     fn angle(&self, p: DVec2) -> f64 {
         let d = p - self.center;
         let r = self.major.length();
@@ -317,6 +331,81 @@ impl Linework {
         }
         out
     }
+}
+
+/// A shape in parts, broken at those of `points` that are on it (within `tol`), clear of its
+/// ends. A whole circle or ellipse has no ends, and takes two to break.
+pub(super) fn broken(shape: Shape, points: impl Iterator<Item = DVec2>, tol: f64) -> Vec<Shape> {
+    let (e, start, sweep) = match shape {
+        Shape::Line { a, b } => return broken_line(a, b, points, tol),
+        Shape::Circle { center, radius } => (Ellipse::round(center, radius), 0.0, TAU),
+        Shape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => (Ellipse::round(center, radius), start, sweep),
+        Shape::Ellipse {
+            center,
+            major,
+            minor,
+            start,
+            sweep,
+        } => {
+            let e = Ellipse {
+                center,
+                major,
+                minor,
+            };
+            (e, start, sweep)
+        }
+        Shape::Point(_) | Shape::Bezier { .. } => return vec![shape],
+    };
+    // How far round from its start each is.
+    let clear = tol / e.minor;
+    let whole = sweep >= TAU - 1e-9;
+    let mut at: Vec<f64> = points
+        .filter(|p| e.at(e.angle(*p)).distance(*p) <= tol)
+        .map(|p| (e.angle(p) - start).rem_euclid(TAU))
+        .filter(|t| whole || (*t > clear && *t < sweep - clear))
+        .collect();
+    at.sort_by(f64::total_cmp);
+    at.dedup_by(|b, a| *b - *a <= clear);
+    if whole {
+        if at.len() > 1 && at[0] + TAU - at[at.len() - 1] <= clear {
+            at.pop();
+        }
+        if at.len() < 2 {
+            return vec![shape];
+        }
+        // From the first all the way round to it.
+        at.push(at[0] + TAU);
+    } else if at.is_empty() {
+        return vec![shape];
+    } else {
+        at.insert(0, 0.0);
+        at.push(sweep);
+    }
+    at.windows(2)
+        .map(|w| e.shape(start + w[0], start + w[1]))
+        .collect()
+}
+
+fn broken_line(a: DVec2, b: DVec2, points: impl Iterator<Item = DVec2>, tol: f64) -> Vec<Shape> {
+    let length = a.distance(b);
+    let dir = (b - a) / length;
+    let mut at: Vec<f64> = points
+        .filter(|p| dir.perp_dot(*p - a).abs() <= tol)
+        .map(|p| dir.dot(p - a))
+        .filter(|t| *t > tol && *t < length - tol)
+        .collect();
+    at.sort_by(f64::total_cmp);
+    at.dedup_by(|b, a| *b - *a <= tol);
+    let ends = std::iter::once(a).chain(at.iter().map(|t| a + dir * *t));
+    let ends: Vec<DVec2> = ends.chain([b]).collect();
+    ends.windows(2)
+        .map(|w| Shape::Line { a: w[0], b: w[1] })
+        .collect()
 }
 
 /// Each kind's spans joined, less where a stronger kind is; bits under `tol` left out. Gaps in

@@ -9,6 +9,8 @@ mod hiding;
 mod linework;
 #[path = "mesh_tests.rs"]
 mod mesh;
+#[path = "parts_tests.rs"]
+mod parts;
 #[path = "placing_tests.rs"]
 mod placing;
 #[path = "section_tests.rs"]

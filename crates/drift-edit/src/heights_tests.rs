@@ -135,3 +135,81 @@ fn a_split_wall_keeps_its_height() {
     let want = [1100.0, 2000.0, 2000.0].map(|h| Some(h.into()));
     assert_eq!(own, want);
 }
+
+/// A build of 54 to 54.23 renames or deletes a variable without the heights that use it.
+#[test]
+fn a_height_whose_variable_an_older_build_renamed_keeps_its_value_unlinked() {
+    let (mut ed, w, _, window) = plan();
+    ed.add_variable("storey", "2700", Kind::Length).unwrap();
+    ed.set_drawing_wall_height("2400").unwrap();
+    let mut doc = ed.doc.clone();
+    doc.begin();
+    doc.set_wall_height(linked(2700.0, "gone")).unwrap();
+    let mut wall = doc.wall(w).unwrap().clone();
+    wall.height = linked(1350.0, "gone / 2");
+    doc.set_wall(w, wall).unwrap();
+    let mut opening = doc.opening(window).unwrap().clone();
+    opening.sill = linked(900.0, "storey / 3");
+    doc.set_opening(window, opening).unwrap();
+    doc.commit("As the older build left it");
+    let option = drift_core::Variant::sketch("Low", &doc);
+    let mut ed = Editor::new(doc);
+    let said = |ed: &Editor| {
+        let sill = ed.doc.opening(window).unwrap().sill.clone();
+        let own = ed.doc.wall(w).unwrap().height.clone();
+        [ed.doc.wall_height().cloned(), own, sill]
+    };
+    // Only what can't be read is unlinked, and it is said.
+    let kept = [
+        Some(2700.0.into()),
+        Some(1350.0.into()),
+        linked(900.0, "storey / 3"),
+    ];
+    assert_eq!(said(&ed), kept);
+    let info = ed.out.info.take().unwrap_or_default();
+    assert!(
+        info.contains("The drawing's wall height `gone`") && info.contains("`gone / 2`"),
+        "{info}"
+    );
+    assert!(!info.contains("sill"), "{info}");
+    // So variables can be changed and added.
+    let other = ed.add_variable("other", "5", Kind::Length).unwrap();
+    ed.set_variable(other, "6").unwrap();
+    assert_eq!(said(&ed), kept);
+    // An option holding the whole sketch from then is put right as it is shown.
+    ed.doc.begin();
+    let id = ed.doc.add_variant(option);
+    ed.commit("Option");
+    ed.apply_variant(id).unwrap();
+    assert_eq!(said(&ed), kept);
+    assert!(ed.out.info.take().is_some_and(|i| i.contains("`gone`")));
+    ed.add_variable("more", "5", Kind::Length).unwrap();
+}
+
+#[test]
+fn a_size_a_formula_cant_give_is_said_once() {
+    let (mut ed, _, _, window) = plan();
+    let head = ed.add_variable("head", "2100", Kind::Length).unwrap();
+    ed.set_opening_sill(&[window], "head - 1200 mm").unwrap();
+    ed.out.info = None;
+    ed.set_variable(head, "2000").unwrap();
+    assert_eq!(ed.out.info, None);
+    let sill = |ed: &Editor| ed.doc.opening(window).unwrap().sill.clone();
+    ed.set_variable(head, "1000").unwrap();
+    assert_eq!(sill(&ed), linked(800.0, "head - 1200 mm"));
+    let info = ed.out.info.take().unwrap_or_default();
+    assert!(
+        info.contains(&format!("Opening {window}'s sill (-200")),
+        "{info}"
+    );
+    // Not again for a change that leaves it so.
+    ed.add_variable("other", "5", Kind::Length).unwrap();
+    assert_eq!(ed.out.info, None);
+    // A slider says it when it is let go.
+    ed.set_variable(head, "2100").unwrap();
+    assert_eq!(sill(&ed), linked(900.0, "head - 1200 mm"));
+    assert_eq!(ed.out.info, None);
+    ed.scrub_variable(head, 1100.0);
+    ed.end_scrub();
+    assert!(ed.out.info.is_some_and(|i| i.contains("sill")));
+}

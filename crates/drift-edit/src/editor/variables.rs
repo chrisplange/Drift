@@ -126,6 +126,7 @@ impl Editor {
         f: impl FnOnce(&mut Document) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
         let degenerate_before = drift_solver::degenerate_entities(&self.doc);
+        let held_before = self.heights_held();
         self.doc.begin();
         let made = match f(&mut self.doc) {
             Ok(made) => made,
@@ -136,6 +137,7 @@ impl Editor {
             }
         };
         self.finish_parameter_edit(label, &degenerate_before)?;
+        self.say_heights_held(&held_before);
         Ok(made)
     }
 
@@ -335,6 +337,7 @@ impl Editor {
                 .variable(id)
                 .map_or("variable".into(), |v| v.name.clone());
             self.commit(&format!("Change {name}"));
+            self.say_heights_held(&[]);
         }
     }
 
@@ -448,6 +451,7 @@ impl Editor {
         if let Some(sketch) = &variant.sketch {
             self.doc.begin();
             self.doc.restore_sketch(sketch);
+            let unlinked = self.unlink_lost_heights();
             self.selection.clear();
             self.selected_midpoints.clear();
             self.selected_instances.clear();
@@ -457,6 +461,9 @@ impl Editor {
             if !self.commit(&label) {
                 self.note_rooms();
                 return Err(EditError::Conflict);
+            }
+            if let Some(said) = unlinked {
+                self.out.inform(said);
             }
             return Ok(());
         }

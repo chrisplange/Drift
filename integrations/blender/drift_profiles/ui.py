@@ -10,13 +10,14 @@ from bpy.props import (
     CollectionProperty,
     EnumProperty,
     FloatProperty,
+    IntProperty,
     PointerProperty,
     StringProperty,
 )
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
-from . import convert, curves, materials, openings, plan, rooms, source
+from . import convert, curves, materials, openings, plan, rooms, source, storeys
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
@@ -50,6 +51,8 @@ def counted(n, what):
 
 #: Where a height comes from, beside its field.
 HERE, PLANS, DRIFT, USUAL = "set here", "the plan's", "from Drift", "usual"
+#: And a storey's level.
+GROUND, BELOW = "the ground", "on the one below"
 
 
 def length(metres, root):
@@ -138,6 +141,20 @@ def ceilings_changed(self, _context):
         rooms.ceilings_changed(self.id_data, in_object_mode())
 
 
+def building_changed(self, _context):
+    if plan.is_root(self.id_data):
+        storeys.join(self.id_data)
+
+
+def buildings_there(_self, _context, _text):
+    return sorted({name for _, name in storeys.buildings()})
+
+
+def level_changed(self, _context):
+    if not plan._quiet and plan.is_root(self.id_data):
+        storeys.settle(self.id_data)
+
+
 def walls_changed(self, _context):
     obj = self.id_data
     root = plan.root_of(obj)
@@ -191,6 +208,28 @@ class DRIFT_PG_plan(bpy.types.PropertyGroup):
         description="Give each room a ceiling at the plan's wall height",
         default=False,
         update=ceilings_changed,
+    )
+    building: StringProperty(
+        name="Building",
+        description="Plans with the same name here are storeys of one building, each on top of the "
+        "one below",
+        update=building_changed,
+        search=buildings_there,
+    )
+    # Where it comes in its building, from the lowest.
+    storey: IntProperty(options={"HIDDEN"})
+    own_level: BoolProperty(
+        name="Own Floor Level",
+        description="Set this storey's level here. Without, it stands on the walls of the one below",
+        default=False,
+        update=level_changed,
+    )
+    level: FloatProperty(
+        name="Floor Level",
+        description="How high this storey's floor is",
+        subtype="DISTANCE",
+        default=0.0,
+        update=set_here("own_level", level_changed),
     )
 
 
@@ -497,6 +536,25 @@ class DRIFT_OT_clear_gone(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class DRIFT_OT_move_storey(bpy.types.Operator):
+    """Move this storey past the next one in its building"""
+
+    bl_idname = "drift.move_storey"
+    bl_label = "Move Storey"
+    bl_options = {"REGISTER", "UNDO"}
+
+    up: BoolProperty(name="Up", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        root = plan.root_of(context.active_object)
+        return root is not None and bool(storeys.building_of(root))
+
+    def execute(self, context):
+        root = plan.root_of(context.active_object)
+        return {"FINISHED"} if storeys.move(root, 1 if self.up else -1) else {"CANCELLED"}
+
+
 def followed(obj):
     """The object that says which file ``obj`` follows: itself, or its plan's root."""
     return obj if curves.is_profile(obj) else plan.root_of(obj)
@@ -569,11 +627,35 @@ class DRIFT_PT_profiles(bpy.types.Panel):
             self.draw_said(box, [said], root)
         self.draw_own(box, settings, "own_sill", "sill_height", "Window Sill", USUAL)
         box.prop(settings, "ceilings")
+        self.draw_storeys(box, root)
         gone = len(plan.gone(root))
         if gone:
             box.operator(
                 DRIFT_OT_clear_gone.bl_idname, text="Delete {} Gone from Drift".format(gone)
             )
+
+    def draw_storeys(self, box, root):
+        settings = root.drift_plan_settings
+        box.prop(settings, "building")
+        there = storeys.storeys_of(root)
+        if not there:
+            return
+        below = GROUND if root == there[0] else BELOW
+        self.draw_own(box, settings, "own_level", "level", "Floor Level", below)
+        scale = storeys.scale_of(root)
+        off = storeys.off_level(root) * scale
+        if abs(off) > 1e-4:
+            box.label(text="Moved {} from its level".format(length(off, root)))
+        # The highest at the top.
+        for storey, level in reversed(storeys.levels(there)):
+            row = box.row(align=True)
+            row.label(
+                text="{} · {}".format(storey.name, length(level, storey)),
+                icon="RADIOBUT_ON" if storey == root else "RADIOBUT_OFF",
+            )
+            if storey == root and len(there) > 1:
+                row.operator(DRIFT_OT_move_storey.bl_idname, text="", icon="TRIA_UP").up = True
+                row.operator(DRIFT_OT_move_storey.bl_idname, text="", icon="TRIA_DOWN").up = False
 
     def draw_walls(self, box, obj):
         own = obj.drift_walls_settings
@@ -630,6 +712,7 @@ def auto_reload():
         scene = bpy.context.scene
         # (Changing the scene under a render can crash it: that waits.)
         if scene is not None and not bpy.app.is_job_running("RENDER") and not moving():
+            storeys.stack()
             make = in_object_mode()
             stale = source.followed(curves.changed(), scene) + plan.changed(scene, make)
             looked = time.monotonic()
@@ -651,6 +734,7 @@ def auto_reload():
 def on_undo(*_):
     curves.after_undo()
     plan.after_undo()
+    storeys.after_undo()
 
 
 @persistent
@@ -694,6 +778,7 @@ classes = (
     DRIFT_OT_sweep,
     DRIFT_OT_lathe,
     DRIFT_OT_clear_gone,
+    DRIFT_OT_move_storey,
     DRIFT_PT_profiles,
 )
 

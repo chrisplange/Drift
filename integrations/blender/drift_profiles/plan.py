@@ -41,7 +41,7 @@ import uuid
 import bpy
 from mathutils.geometry import tessellate_polygon
 
-from . import convert, materials, openings, rooms, solids, source
+from . import convert, materials, openings, rooms, solids, source, storeys
 from .source import MISSING, MTIME, SHAPE, SOURCE
 
 # Custom properties. Which plan it belongs to, on everything of a plan's.
@@ -75,6 +75,8 @@ LAYER = "drift_layer"
 SCALE = "drift_unit_scale"
 # The root: how high the drawing says its walls are, in metres (0 where it doesn't).
 SAID = "drift_wall_height"
+# The root: the level it was put at, as a storey of a building.
+LEVEL = "drift_level"
 # The root: what the file had when last loaded (what isn't here any more was deleted here), and
 # the sills windows were given, by opening, through whatever becomes of their walls.
 KNOWN = "drift_known"
@@ -86,7 +88,7 @@ HIDDEN = "drift_hidden"
 
 OURS = (
     PLAN, PART, NAME, WANTED, PLACE, SYMBOL, LIFT, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
-    SAID, KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
+    SAID, LEVEL, KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
     materials.LOOK,
 )
 
@@ -377,6 +379,7 @@ class Update:
         self.walls()
         rooms.update(self)
         openings.update(self)
+        storeys.stack()
         self.hide_the_rest()
         if self.make:
             self.remember(self.parts)
@@ -405,6 +408,7 @@ class Update:
         with quietly():
             settings.wall_height *= k
             settings.sill_height *= k
+            settings.level *= k
             for obj in self.objects.get("walls", []):
                 obj.drift_walls_settings.height *= k
         sills = {o: (own, sill * k) for o, (own, sill) in sills_of(self.root).items()}
@@ -1062,6 +1066,7 @@ def raise_all(root):
         _again.add(root[PLAN])
     else:
         openings.resize(root, objects, root.get(SCALE) or 1.0)
+    storeys.stack()
 
 
 def gone(root):

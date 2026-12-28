@@ -96,7 +96,33 @@ Tick **Ceilings** in the same place to give each room a ceiling at the plan's **
 height of their own don't change it. Untick it and they are hidden, with the materials you gave them, until
 you tick it again.
 
-## 4. Put models in place of symbols
+## 4. Stack storeys
+
+Drift has no levels: draw each floor of a building in a drawing of its own, all over the same origin so
+that their walls line up. Blender puts them on top of each other.
+
+1. Link and import each drawing.
+2. Select the lowest plan. In the **Drift** tab, type a name in **Building**: `House`, say.
+3. Do the same with the next one up, and so on. The names already there are offered as you type.
+
+Each goes on top of those already in the building, and stands on the walls of the one below: its **Floor
+Level** is that one's level and its **Wall Height**. A run of walls with a height of its own doesn't count.
+Make the lower storey higher, in Drift or in Blender, and all above it move up. Each plan goes on following
+its own drawing.
+
+- **To set a level yourself**, type it in **Floor Level**: 2.7 m for walls of 2.4 m and a slab of 0.3 m,
+  or -2.4 m for a cellar. It keeps that level through every update and **Reload All**, and the storeys above
+  go from it. Untick it to stack the plan again.
+- **To change the order**, select a storey and use the arrows beside it in the list, which has the highest at
+  the top.
+- **Move a storey sideways** as you like: it stays there. Raised or lowered by hand, it stays that far off
+  its level, and the tab says how far. Tick or untick **Floor Level** to put it back.
+- **Delete a storey's** plan and those above it come down. Clear its **Building** and it stays where it is,
+  a plan on its own.
+
+A building is of one scene. There is no thickness between storeys but what you type.
+
+## 5. Put models in place of symbols
 
 1. Model the piece in a collection of its own, with the block's base point at the world origin.
 2. Select a copy of the block in the plan. In the **Drift** tab, set **Model** to that collection.
@@ -142,7 +168,7 @@ can add slots after them, and Drift leaves those alone.
 Image textures need no setup: walls, floors, ceilings and the simple doors and windows have UVs where 1 is
 1 m. On a wall, they run along it, over its openings and round its curves and corners.
 
-## 5. Change the plan
+## 6. Change the plan
 
 Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
 
@@ -173,7 +199,8 @@ moved sideways, shapes you edited and parts you deleted.
 
 - Auto-reload is set for each scene, and a plan goes by the scene it is in: its **Auto-reload** and its
   unit scale.
-- If you delete the **Plan** empty, import the file again: it takes up the parts that are left.
+- If you delete the **Plan** empty, import the file again: it takes up the parts that are left. Set its
+  heights and its building again.
 - Curved walls are cut into straight pieces of 7.5° or less.
 - A courtyard that walls close round counts as inside, and so does a free-standing wall in a room. A
   free-standing wall outdoors is all outside. A stretch of wall that a room bounds only in part is inside

@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
 import drift_profiles  # noqa: E402
-from drift_profiles import convert, curves, materials, openings, plan, source, ui  # noqa: E402
+from drift_profiles import convert, curves, materials, openings, plan, source, storeys, ui  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "Trim.drift-profiles.json")
 PLAN = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
@@ -999,6 +999,166 @@ def heights_from_before():
     shutil.rmtree(f.dir)
 
 
+def stacked():
+    """Plans as the storeys of a building."""
+    f = Following()
+    ctx = bpy.context
+    paths = {name: os.path.join(f.dir, name + ".drift-link.json") for name in ("First", "Attic")}
+    for path in paths.values():
+        shutil.copy(PLAN, path)
+    root = lambda name: bpy.data.objects[name]  # noqa: E731
+    settings = lambda name: root(name).drift_plan_settings  # noqa: E731
+
+    def at():
+        ctx.view_layer.update()
+        names = ("Plan", "First", "Attic")
+        return [round(root(n).matrix_world.translation.z, 4) for n in names if n in bpy.data.objects]
+
+    def drift(name, change):
+        rewrite(paths[name], change)
+        ui.auto_reload()
+
+    for path in paths.values():
+        assert bpy.ops.import_curve.drift_profiles(filepath=path) == {"FINISHED"}
+    assert at() == [0.0, 0.0, 0.0]
+    # Moved up by hand, as it was done without a building: joining puts it at its level.
+    root("First").location = (1.0, 2.0, 2.0)
+    for name in ("Plan", "First", "Attic"):
+        settings(name).building = "House"
+    assert at() == [0.0, 2.4, 4.8]
+    assert near(root("First").location, (1.0, 2.0, 2.4)), "where it was, sideways"
+    assert ui.buildings_there(None, ctx, "") == ["House"]
+
+    # The one below higher, here and then in Drift: those above go up, and each follows its own file.
+    settings("Plan").wall_height = 3.0
+    assert at() == [0.0, 3.0, 5.4]
+    settings("Plan").own_height = False
+    f.drift(lambda data: data.update(wall_height=2.7))
+    assert at() == [0.0, 2.7, 5.1] and near((settings("Attic").level,), (5.1,))
+
+    def move_bed(data):
+        data["copies"][0]["at"] = [3.0, 1.0]
+        data["wall_height"] = 2.5
+
+    drift("First", move_bed)
+    assert at() == [0.0, 2.7, 5.2]
+    beds = {o.parent.name: o.location.x for o in bpy.data.objects if o.get(plan.PART) == "copy i13"}
+    assert near([beds[n] for n in ("Plan", "First", "Attic")], (0.2, 3.0, 0.2)), beds
+    # A run of walls of its own height doesn't.
+    walls = next(o for o in root("First").children if plan.is_walls(o))
+    walls.drift_walls_settings.height = 6.0
+    assert at() == [0.0, 2.7, 5.2]
+
+    # A level typed here stays through updates and Reload All; what is above stands on it.
+    settings("First").level = 3.2
+    assert settings("First").own_level and at() == [0.0, 3.2, 5.7]
+    f.drift(lambda data: data.update(wall_height=3.0))
+    drift("First", lambda data: data["copies"][0].update(at=[2.0, 1.0]))
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert at() == [0.0, 3.2, 5.7] and near(root("First").location, (1.0, 2.0, 3.2))
+    said = panel(root("First"))
+    assert {"Building", "Floor Level", "set here"} <= set(said), said
+    assert said[-5:] == ["Attic · 5.7 m", "First · 3.2 m", "", "", "Plan · 0 m"], said
+    settings("First").own_level = False
+    assert at() == [0.0, 3.0, 5.5]
+    assert "on the one below" in panel(root("First")) and "the ground" in panel(root("Plan"))
+
+    # Raised by hand, it stays that far off its level, and says so, until it is given one.
+    root("Attic").location.z += 0.3
+    ui.auto_reload()
+    assert at() == [0.0, 3.0, 5.8] and "Moved 30 cm from its level" in panel(root("Attic"))
+    settings("Plan").wall_height = 2.0
+    assert at() == [0.0, 2.0, 4.8]
+    settings("Attic").own_level = True
+    assert at() == [0.0, 2.0, 4.5], "where its level is"
+    settings("Attic").own_level = False
+    # A cellar: the lowest has a level typed too.
+    settings("Plan").level = -2.0
+    assert at() == [-2.0, 0.0, 2.5]
+    settings("Plan").own_level = settings("Plan").own_height = False
+    assert at() == [0.0, 3.0, 5.5]
+
+    # In another order, and past the ends.
+    ui.select(ctx, [root("Attic")])
+    assert bpy.ops.drift.move_storey(up=False) == {"FINISHED"}
+    assert at() == [0.0, 5.4, 3.0]
+    assert bpy.ops.drift.move_storey(up=False) == {"FINISHED"}
+    assert at() == [2.4, 5.4, 0.0]
+    assert bpy.ops.drift.move_storey(up=False) == {"CANCELLED"}
+    for _ in range(2):
+        assert bpy.ops.drift.move_storey(up=True) == {"FINISHED"}
+    assert bpy.ops.drift.move_storey(up=True) == {"CANCELLED"} and at() == [0.0, 3.0, 5.5]
+
+    # Undone and done again, with updates between.
+    bpy.ops.ed.undo_push(message="Stacked")
+    settings("First").level = 4.0
+    bpy.ops.ed.undo_push(message="Floor Level")
+    f.drift(lambda data: data.update(wall_height=2.6))
+    assert at() == [0.0, 4.0, 6.5]
+    bpy.ops.ed.undo()
+    ui.auto_reload()
+    assert at() == [0.0, 2.6, 5.1] and not settings("First").own_level
+    bpy.ops.ed.redo()
+    ui.auto_reload()
+    assert at() == [0.0, 4.0, 6.5]
+    bpy.ops.ed.undo()
+    ui.auto_reload()
+
+    # One duplicated here is the user's: it isn't a storey too.
+    twin = root("First").copy()
+    ctx.scene.collection.objects.link(twin)
+    ui.auto_reload()
+    assert at() == [0.0, 2.6, 5.1] and near((twin.location.z,), (2.6,))
+    bpy.data.objects.remove(twin)
+    # The middle one deleted: what was on it comes down, and goes up again if that is undone.
+    bpy.ops.ed.undo_push(message="Before")
+    bpy.data.objects.remove(root("First"))
+    bpy.ops.ed.undo_push(message="Delete")
+    ui.auto_reload()
+    assert at() == [0.0, 2.6]
+    bpy.ops.ed.undo()
+    ui.auto_reload()
+    assert at() == [0.0, 2.6, 5.1]
+    # Taken out of the building, it stays where it is, and back in it goes on top.
+    settings("First").building = ""
+    assert at() == [0.0, 2.6, 2.6]
+    assert "Floor Level" not in panel(root("First"))
+    settings("First").building = " House "
+    assert at() == [0.0, 5.0, 2.6]
+    # Another building has nothing to do with this one, nor one in another scene.
+    settings("Attic").building = "Barn"
+    assert at() == [0.0, 2.6, 0.0]
+    settings("Attic").building = "House"
+    assert at() == [0.0, 2.6, 5.1]
+    other = bpy.data.scenes.new("Other")
+    attic = root("Attic")
+    for c in list(attic.users_collection):
+        c.objects.unlink(attic)
+    other.collection.objects.link(attic)
+    ui.auto_reload()
+    assert near((attic.location.z,), (0.0,)) and at()[:2] == [0.0, 2.6]
+    bpy.data.scenes.remove(other)
+    ctx.scene.collection.objects.link(attic)
+    ui.auto_reload()
+    assert at() == [0.0, 2.6, 5.1]
+
+    # Another scale: each is at its level again once its sizes are, with one typed the same height.
+    settings("First").level = 3.0
+    ctx.scene.unit_settings.scale_length = 0.01
+    f.drift(lambda data: data.update(wall_height=2.8))
+    for name in paths:
+        drift(name, lambda data: data["copies"][0].update(at=[1.0, 1.0]))
+    assert near(at(), (0.0, 300.0, 550.0), 1e-2), at()
+    # Saved and opened, it is as it was, and goes on.
+    blend = os.path.join(f.dir, "House.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
+    bpy.ops.wm.open_mainfile(filepath=blend)
+    settings("First").own_level = False
+    assert near(at(), (0.0, 280.0, 530.0), 1e-2), at()
+    assert [r.name for r in storeys.storeys_of(root("Attic"))] == ["Plan", "First", "Attic"]
+    shutil.rmtree(f.dir)
+
+
 def area(obj):
     """How big a flat mesh is, and which way it faces."""
     faces = obj.data.polygons
@@ -1714,6 +1874,7 @@ def everything():
         kept()
         heights()
         heights_from_before()
+        stacked()
         floors()
         doors()
         surfaces()

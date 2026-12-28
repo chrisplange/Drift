@@ -158,7 +158,9 @@ too, as long as it isn't part of what is moving. It works when dragging with the
 To keep a faint outline where things started while you move, rotate or scale them, turn on
 **Preferences → Editing → Show where a move, rotate or scale began**.
 
-To follow another line instead, let go, rest on that one and press the key twice.
+To follow another line instead, let go, rest on that one and press the key twice. A base point
+picked on a line (B, then a click on it or on its end) counts as resting on it, whether it is
+part of what is moving or not.
 
 For several moves the same way, set a coordinate base. Pick a straight line, a wall or a block
 copy, then right-click it and choose **Set as coordinate base** (also in the **Object** menu).
@@ -180,7 +182,7 @@ picked. Until you press X or Y, drawing is as ever, and a typed angle is always 
 global X axis.
 
 A line's axes last for that move only, and nothing ties what moved to the line. With smart guides
-off, only a coordinate base changes X and Y.
+off, only a coordinate base or a base point picked on a line changes X and Y.
 
 The move starts from the point of the selection nearest the pointer: an end, a middle or, with
 several things picked or a group, their **Centroid**. While you choose a base point with B, the

@@ -352,7 +352,11 @@ impl<'a> Matching<'a> {
                         }
                         let Some([r, s]) = new_ends[j] else { continue };
                         let fits = match known {
-                            [Some(p), Some(q)] => (r, s) == (*p, *q) || (r, s) == (*q, *p),
+                            [Some(p), Some(q)] => {
+                                ((r, s) == (*p, *q) && turned_little(&a.shape, &b.shape, false))
+                                    || ((r, s) == (*q, *p)
+                                        && turned_little(&a.shape, &b.shape, true))
+                            }
                             _ => {
                                 let back = if k == 0 { r != **c } else { s != **c };
                                 one_way(&a.shape, &b.shape, back)
@@ -427,7 +431,8 @@ impl<'a> Matching<'a> {
 
     // ----- What has another size, or has moved -----------------------------------------------
 
-    /// A round of another size about the same middle, where there is one there and there was.
+    /// A round of another size about the same middle, where there is one there and there was. (Not
+    /// past one between the two that is still there: a flange isn't the shaft it is on.)
     fn resized(&mut self) {
         for whole in [true, false] {
             let pairs = self.pairs(|a, b| {
@@ -436,10 +441,20 @@ impl<'a> Matching<'a> {
                 let level = m.normalize_or_zero().perp_dot(o.normalize_or_zero()).abs() < 1e-4;
                 let both = ends(&a.shape).is_none() && ends(&b.shape).is_none();
                 let there = a.ink == b.ink && c.distance(d) <= self.t && level && both == whole;
-                there.then_some(0.0)
+                (there && !self.between(c, (m.length(), o.length()))).then_some(0.0)
             });
             self.take_lone(&pairs);
         }
+    }
+
+    /// Whether a round that is known has its middle here and a size between these two.
+    fn between(&self, middle: DVec2, (a, b): (f64, f64)) -> bool {
+        self.of.iter().flatten().any(|j| {
+            round(&self.new[*j].shape).is_some_and(|(c, m, _)| {
+                let r = m.length();
+                c.distance(middle) <= self.t && r > a.min(b) && r < a.max(b)
+            })
+        })
     }
 
     /// Take the pairs neither of which is in another.
@@ -527,14 +542,18 @@ impl<'a> Matching<'a> {
             let all = found
                 .iter()
                 .filter(|(b, ..)| b.distance(by) <= self.t * 2.0);
-            all.map(|(_, old, _)| old.len()).sum::<usize>()
+            let all: Vec<&Shape> = all
+                .flat_map(|(_, old, _)| old.iter().map(|i| &self.old[*i].shape))
+                .collect();
+            // (Pieces of one line are one: what hides the rest of it hides it of another too.)
+            all.iter().any(|s| !on_one_line(all[0], s, self.t))
         };
         let sure = found.iter().filter(|(by, old, _)| {
             let whole = |i: &usize| {
                 let shape = &self.old[*i].shape;
                 round(shape).is_some() && ends(shape).is_none()
             };
-            old.iter().all(whole) || alike(*by) > 1
+            old.iter().all(whole) || alike(*by)
         });
         let sure: Vec<(usize, usize)> = sure
             .flat_map(|(_, old, went)| old.iter().copied().zip(went.iter().copied()))
@@ -571,6 +590,15 @@ impl<'a> Matching<'a> {
     }
 }
 
+/// Whether two lines are along one.
+fn on_one_line(a: &Shape, b: &Shape, t: f64) -> bool {
+    let (Shape::Line { a: p, b: q }, Shape::Line { a: r, b: s }) = (*a, *b) else {
+        return false;
+    };
+    let way = (q - p).normalize_or_zero();
+    [r, s].iter().all(|x| way.perp_dot(*x - p).abs() <= t * 2.0)
+}
+
 /// Whether two are of one kind: a round may be drawn whole or in part.
 fn alike(a: &Shape, b: &Shape) -> bool {
     let kind = |s: &Shape| match s {
@@ -592,6 +620,18 @@ pub fn turned(a: &Shape, b: &Shape) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a curve between two corners that are known, `back` if it now runs from the other,
+/// may be the one there was: a slope may be steeper now, but a line across it is another. (Its
+/// ends needn't be corners of the model. A line that goes behind something ends where that
+/// begins, and that may have gone elsewhere.)
+fn turned_little(a: &Shape, b: &Shape, back: bool) -> bool {
+    let (Some([p, q]), Some([r, s])) = (ends(a), ends(b)) else {
+        return false;
+    };
+    let (v, w) = (q - p, if back { r - s } else { s - r });
+    v.dot(w) > v.length() * w.length() * std::f64::consts::FRAC_1_SQRT_2
 }
 
 /// Whether two lines from one corner go off the same way; `back`: the one now runs the other

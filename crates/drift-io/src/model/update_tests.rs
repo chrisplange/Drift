@@ -480,3 +480,274 @@ fn a_section_stays_cut_where_it_was_when_the_model_grows() {
     assert!(v.of.iter().all(Option::is_some), "{:?}", v.of);
     assert!(v.view.hatches.len() == 1 && v.view.hatches[0].boundary.len() == 4);
 }
+
+/// A box by its number, its corners and how far it is turned about the lower one, seen from
+/// above.
+type Turned = (usize, DVec3, DVec3, f64);
+
+fn turned_box((_, lo, _, turn): Turned, v: DVec3) -> DVec3 {
+    let off = DVec2::from_angle(turn).rotate((v - lo).truncate());
+    lo + off.extend(v.z - lo.z)
+}
+
+/// The edges of these boxes that a line of a view may be of: which box, which way the edge runs
+/// and which of the four that do. (Those that lie along it on the view.)
+fn edges_there(
+    shape: &Shape,
+    side: Side,
+    middle: DVec3,
+    boxes: &[Turned],
+) -> BTreeSet<(usize, usize, u8)> {
+    let Shape::Line { a: p, b: q } = *shape else {
+        panic!("boxes have straight edges: {shape:?}");
+    };
+    let camera = side.camera();
+    let mut there = BTreeSet::new();
+    for of @ (k, lo, hi, _) in boxes {
+        for axis in 0..3 {
+            for corner in 0..4 {
+                let mut from = *lo;
+                for (bit, other) in [(axis + 1) % 3, (axis + 2) % 3].into_iter().enumerate() {
+                    if corner & (1 << bit) != 0 {
+                        from[other] = hi[other];
+                    }
+                }
+                let mut to = from;
+                to[axis] = hi[axis];
+                let [r, s] = [from, to].map(|v| camera.flat(turned_box(*of, v) - middle));
+                let (way, long) = ((s - r).normalize_or_zero(), r.distance(s));
+                let on = [p, q].iter().all(|p| way.perp_dot(*p - r).abs() < 1e-2);
+                let (p, q) = (way.dot(p - r), way.dot(q - r));
+                if on && p.max(q).min(long) > p.min(q).max(0.0) {
+                    there.insert((*k, axis, corner));
+                }
+            }
+        }
+    }
+    there
+}
+
+/// A few boxes before and behind each other, one of them longer, moved or gone: many a line ends
+/// where another box hides the rest of it. Each is still an edge it was, or lost.
+#[test]
+fn no_edge_of_a_box_is_taken_for_another_of_it() {
+    let (mut all, mut lost, mut wrong) = (0, 0, 0);
+    // (In the last two, two pieces of one edge moved alike, and were taken for another's.)
+    for round in (0..600_u64).chain([2675, 11_068]) {
+        let mut seed = round * 104_729 + 5;
+        let mut at = |least: f64, most: f64| least + chance(&mut seed) * (most - least);
+        let count = 2 + (round % 3) as usize;
+        let turn = if round % 7 < 3 { 1.0 } else { 0.0 };
+        let mut one = |k| {
+            let lo = V(at(0.0, 60.0), at(0.0, 60.0), at(0.0, 60.0));
+            let hi = lo + V(at(10.0, 50.0), at(10.0, 50.0), at(10.0, 50.0));
+            (k, lo, hi, at(-1.5, 1.5) * turn)
+        };
+        let boxes: Vec<_> = (0..count).map(&mut one).collect();
+        let mut after = boxes.clone();
+        let another = one(count);
+        let by = V(at(1.0, 10.0), at(-10.0, 10.0), at(-10.0, 10.0));
+        match round % 5 {
+            0 => after[0].2.x += by.x,
+            1 => after[0].2.z += by.x,
+            2 => (after[0].1, after[0].2) = (after[0].1 + by, after[0].2 + by),
+            3 => after[0].1 -= by.abs(),
+            _ => after[0] = another,
+        }
+        let model = |boxes: &[Turned]| {
+            let named = boxes.iter().map(|(k, ..)| format!("Box {k}"));
+            let named: Vec<String> = named.collect();
+            let parts = boxes.iter().zip(&named);
+            let parts: Vec<_> = parts
+                .map(|(of, name)| {
+                    let solid = boxed(of.1, of.2).mapped(|v| turned_box(*of, v));
+                    (name.as_str(), "None", solid)
+                })
+                .collect();
+            super::super::test_models::obj(&parts)
+        };
+        let mut o = every_side();
+        o.turn = Turn::NONE;
+        o.hidden = round % 2 == 0;
+        o.sides = [Side::Front, Side::Top, Side::Right].into();
+        let (mut was, mut is) = (model(&boxes), model(&after));
+        if round % 4 < 2 {
+            (was, is) = (Model::from(was.mesh), Model::from(is.mesh));
+        }
+        let old = recorded(&was, &o);
+        let new = redrawn(&old, &is);
+        for (v, n) in old.views.iter().zip(&new.views) {
+            let side = Side::named(&v.side).unwrap();
+            for (c, j) in v.curves.iter().zip(&now(n).of) {
+                all += 1;
+                let Some(j) = j else {
+                    lost += 1;
+                    continue;
+                };
+                let is = &now(n).view.curves[*j].shape;
+                let own = edges_there(&c.shape, side, old.middle, &boxes);
+                assert!(!own.is_empty(), "{c:?} is of nothing");
+                if own.is_disjoint(&edges_there(is, side, new.source.middle, &after)) {
+                    wrong += 1;
+                    eprintln!("round {round}: {}: {:?} taken for {is:?}", v.side, c.shape);
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, 0);
+    assert!(all > 20_000 && lost * 6 < all, "{lost} of {all} lost");
+}
+
+/// What is seen of an edge of the lower box ended where the upper one hid the rest. That is longer
+/// by 8 now and hides it all: between where its ends went is another edge, across the one there was.
+#[test]
+fn an_edge_that_ends_behind_another_box_is_not_taken_for_one_across_it() {
+    let model = |right: f64| {
+        Model::from(together(&[
+            boxed(V(13.0, 2.0, 50.0), V(right, 44.0, 99.0)),
+            boxed(V(24.0, 35.0, 26.0), V(36.0, 76.0, 62.0)),
+        ]))
+    };
+    let mut o = Options::new("m.stl");
+    (o.turn, o.hidden) = (Turn::NONE, true);
+    o.sides = [Side::Top].into();
+    let old = recorded(&model(31.0), &o);
+    let new = redrawn(&old, &model(39.0));
+    let level = |s: &Shape| s.bounds().size().y < 1e-6;
+    let v = now(&new.views[0]);
+    let mut lost = 0;
+    for (c, j) in old.views[0].curves.iter().zip(&v.of) {
+        match j {
+            Some(j) => assert_eq!(level(&c.shape), level(&v.view.curves[*j].shape), "{c:?}"),
+            None => lost += 1,
+        }
+    }
+    assert_eq!(lost, 1, "the edge that is all behind the other box now");
+}
+
+/// A solid cylinder of radius `r` from one height to another.
+fn rod(r: f64, from: f64, to: f64) -> Mesh {
+    super::super::test_models::shaft(&[(from, r)], to, 64)
+}
+
+/// A pipe `long`, from its inner radius to its outer.
+fn pipe(inner: f64, outer: f64, long: f64) -> Mesh {
+    let ring = |r: f64| -> Vec<DVec2> {
+        let turn = |i: u32| DVec2::from_angle(TAU * f64::from(i) / 64.0);
+        (0..64).map(|i| turn(i) * r).collect()
+    };
+    super::super::test_models::holed(&ring(outer), &ring(inner), long)
+}
+
+/// What the circles about the middle of the view from above are when `old` becomes `new`: each
+/// radius there was, and which it is now.
+fn circles_become(old: &Mesh, new: &Mesh) -> Vec<(i64, Option<i64>)> {
+    let mut out = BTreeSet::new();
+    for side in [Side::Top, Side::Bottom, Side::Isometric, Side::SectionPlan] {
+        let mut o = Options::new("m.stl");
+        o.turn = Turn::NONE;
+        o.sides = [side].into();
+        let old = recorded(&Model::from(old.clone()), &o);
+        let new = redrawn(&old, &Model::from(new.clone()));
+        let v = now(&new.views[0]);
+        let radius = |s: &Shape| match *s {
+            Shape::Circle { radius, .. } => Some(radius.round() as i64),
+            _ => None,
+        };
+        for (c, j) in old.views[0].curves.iter().zip(&v.of) {
+            if let Some(was) = radius(&c.shape) {
+                out.insert((was, j.and_then(|j| radius(&v.view.curves[j].shape))));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+#[test]
+fn a_hole_is_not_taken_for_a_boss_or_a_flange_about_the_same_middle() {
+    let block = || boxed(V(-50.0, -30.0, 0.0), V(50.0, 30.0, 20.0));
+    // The hole filled, and a boss put there, through the block: smaller, as large, larger.
+    for r in [8.0, 15.0, 22.0] {
+        let boss = together(&[block(), rod(r, 20.0, 35.0)]);
+        assert_eq!(circles_become(&plate(), &boss), [(15, None)], "{r}");
+        assert_eq!(circles_become(&boss, &plate()), [(r as i64, None)], "{r}");
+    }
+    // The bore of a pipe filled, and a flange put on it.
+    let flanged = together(&[rod(10.0, 0.0, 20.0), rod(20.0, -5.0, 0.0)]);
+    let was = circles_become(&pipe(5.0, 10.0, 20.0), &flanged);
+    assert!(was.contains(&(5, None)), "{was:?}");
+    assert!(!was.contains(&(5, Some(20))), "{was:?}");
+    // One end of a shaft taken off and a flange put on: that is past the rest of the shaft.
+    let shaft = together(&[rod(10.0, 0.0, 20.0), rod(5.0, 20.0, 30.0)]);
+    let was = circles_become(&shaft, &flanged);
+    assert!(!was.contains(&(5, Some(20))), "{was:?}");
+    // A bore made wider is still the bore, and the pipe's outside its outside.
+    let was = circles_become(&pipe(5.0, 10.0, 20.0), &pipe(7.0, 14.0, 20.0));
+    assert_eq!(was, [(5, Some(7)), (10, Some(14))]);
+}
+
+/// Rods and pipes one on another, some of them gone, new or of another size: what was a hole is
+/// one, what was an outside is one, and none has passed over another that is still there.
+#[test]
+fn no_hole_among_many_rounds_is_taken_for_an_outside() {
+    let (mut all, mut lost, mut resized) = (0, 0, 0);
+    for round in 0..300_u64 {
+        let mut seed = round * 7919 + 13;
+        let mut at = |least: f64, most: f64| least + chance(&mut seed) * (most - least);
+        let mut one = |_| {
+            let r = at(6.0, 40.0);
+            let bore = at(-0.5, 0.9);
+            (r, (bore > 0.1).then_some(r * bore))
+        };
+        let was: Vec<(f64, Option<f64>)> = (0..3).map(&mut one).collect();
+        let mut is = was.clone();
+        match round % 4 {
+            0 => is[0] = one(0),
+            1 => is[1].0 *= 1.1,
+            2 => is[2].1 = is[2].1.xor(Some(is[2].0 * 0.6)),
+            _ => (is[0], is[1].1) = (one(0), None),
+        }
+        // (On a plate that is always there, so the size of it all is.)
+        let model = |all: &[(f64, Option<f64>)]| {
+            let mut parts = vec![boxed(V(-50.0, -50.0, -5.0), V(50.0, 50.0, 0.0))];
+            for ((r, bore), z) in all.iter().zip([0.0, 10.0, 20.0]) {
+                parts.push(match bore {
+                    Some(bore) => pipe(*bore, *r, 10.0).mapped(|v| v + V(0.0, 0.0, z)),
+                    None => rod(*r, z, z + 10.0),
+                });
+            }
+            parts.push(boxed(V(45.0, 45.0, 0.0), V(50.0, 50.0, 30.0)));
+            Model::from(together(&parts))
+        };
+        let mut o = Options::new("m.stl");
+        o.turn = Turn::NONE;
+        o.sides = [Side::Top].into();
+        let old = recorded(&model(&was), &o);
+        let new = redrawn(&old, &model(&is));
+        let radius = |s: &Shape| match *s {
+            Shape::Circle { radius, .. } => Some(radius),
+            _ => None,
+        };
+        let is_a = |all: &[(f64, Option<f64>)], r: f64| {
+            let near = |x: f64| (x - r).abs() < 1e-2;
+            let hole = all.iter().any(|(_, bore)| bore.is_some_and(near));
+            (hole, all.iter().any(|(r, _)| near(*r)))
+        };
+        let v = now(&new.views[0]);
+        for (c, j) in old.views[0].curves.iter().zip(&v.of) {
+            let Some(r) = radius(&c.shape) else { continue };
+            all += 1;
+            let Some(to) = j.and_then(|j| radius(&v.view.curves[j].shape)) else {
+                lost += 1;
+                continue;
+            };
+            let (a, b) = (is_a(&was, r), is_a(&is, to));
+            assert!((a.0 && b.0) || (a.1 && b.1), "round {round}: {r} is {to}");
+            resized += usize::from((r - to).abs() > 1e-2);
+        }
+    }
+    assert!(
+        all > 1000 && lost * 4 < all && resized > 50,
+        "{all} {lost} {resized}"
+    );
+}

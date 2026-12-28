@@ -129,6 +129,8 @@ struct OnEllipse {
     step: f64,
     /// The parts it goes round in.
     parts: BTreeSet<u32>,
+    /// Which side of what is drawn of it in each ink is solid.
+    beside: [u8; 3],
 }
 
 /// The way from `a` to `b`, or back: to the right, or up.
@@ -276,6 +278,11 @@ impl Linework {
         }
     }
 
+    /// [`Self::beside`], of what is drawn of ellipse `k`.
+    pub fn beside_round(&mut self, k: usize, ink: Ink, beside: u8) {
+        self.ellipses[k].beside[ink as usize] |= beside;
+    }
+
     /// Say that an edge from `a` to `b` is one of these parts', once all that is drawn is: that
     /// goes to what is drawn there, whichever edge that was drawn for.
     pub fn part_of(&mut self, a: DVec2, b: DVec2, on: Option<usize>, parts: &[u32]) {
@@ -298,6 +305,7 @@ impl Linework {
                 spans: Default::default(),
                 step: 0.0,
                 parts: BTreeSet::new(),
+                beside: [0; 3],
             });
             self.ellipses.len() - 1
         })
@@ -404,10 +412,7 @@ impl Linework {
             }
         }
         for e in self.ellipses {
-            let of = CurveOrigin {
-                beside: 0,
-                parts: e.parts.into_iter().collect(),
-            };
+            let parts: Vec<u32> = e.parts.into_iter().collect();
             let tol = self.tol / e.ellipse.minor + 1e-6;
             // Where a rim runs along the outline of its cylinder, it leaves it so slowly that
             // over this much of it (an arc's rise over its chord is the tolerance) which is in
@@ -427,7 +432,11 @@ impl Linework {
                     }
                 }
                 for (s, t) in spans {
-                    out.push((e.ellipse.shape(s, t), ink, of.clone()));
+                    let of = CurveOrigin {
+                        beside: e.beside[ink as usize],
+                        parts: parts.clone(),
+                    };
+                    out.push((e.ellipse.shape(s, t), ink, of));
                 }
             }
         }

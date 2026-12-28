@@ -254,12 +254,15 @@ drawing to that in place, so what is on the views stays on them.
   between ends that are known by now; and another size about the same middle, or moved whole with
   others that moved alike.
 - **What stops a wrong match.** Each line keeps which side of it the faces it is an edge of are on, so a
-  hole's left edge is never taken for its right one. Where the file names its objects, a line of
-  one is never a line of another, unless neither name is in the other file (it was given another).
-  Of two that could each be it, neither is taken: a dimension that is lost is said to be.
+  hole's left edge is never taken for its right one; each circle keeps whether it is solid inside or
+  outside, so a hole is never taken for a boss. Between two known ends, a line has to run much the
+  same way as it did: ends where something hides the rest go with what hides it. Where the file
+  names its objects, a line of one is never a line of another, unless neither name is in the other
+  file (it was given another). Of two that could each be it, neither is taken: a dimension that is lost is said to be.
 - **What can't be told.** In a mesh, a feature that moved to exactly where another like it was looks
-  as if nothing happened there. The dialog says so, and makes no promise that every dimension kept
-  is the right one.
+  as if nothing happened there. Nor does a view tell a boss made larger from one taken off with
+  another put about the same middle, but for one that would have to pass a circle still there. The
+  dialog says so, and makes no promise that every dimension kept is the right one.
 - **The model wins, and says so first.** A line changed by hand stays as it is where the model hasn't
   changed, and is what the model says where it has. A driving dimension between the model's own
   lines that it no longer meets only measures from then on. What is related to the model is solved
@@ -271,7 +274,8 @@ drawing to that in place, so what is on the views stays on them.
 Checked on edits with a known answer: the bracket moved whole by 2, 10 and 30 mm along each axis and
 askew (every one of 256 curves as it was, square and slanted fronts, in millimeters and inches);
 stretched past seven planes by 2 to 30 mm; a hole moved and bored larger; 40 heaps of boxes, some moved
-or resized. No line was taken for another, but for one that had come to lie exactly where the other
+or resized; 602 sets of two to four boxes, square and turned, checked edge by edge; 300 stacks of rods
+and pipes. No line was taken for another, but for one that had come to lie exactly where the other
 was. Lost, and so named: up to 12 of some 190 for a stretch, and 39 for the worst of them.
 
 Not done: views drawn before this have no record and can't be updated, views can't be added in an

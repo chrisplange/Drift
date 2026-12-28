@@ -174,9 +174,18 @@ pub fn draw_solids(
     for l in &loops {
         for (a, b, circle) in &l.sides {
             let on = circle.as_ref().and_then(|c| work.round(c));
-            if on.is_none() {
-                // (A face's cut is walked with the solid on its right.)
-                work.beside(*a, *b, Ink::Cut, CurveOrigin::RIGHT);
+            // (A face's cut is walked with the solid on its right.)
+            match (on, circle) {
+                (Some(k), Some(c)) => {
+                    let round = (*b - *a).perp_dot(c.center.truncate() - *a) > 0.0;
+                    let solid = if round {
+                        CurveOrigin::OUTSIDE
+                    } else {
+                        CurveOrigin::INSIDE
+                    };
+                    work.beside_round(k, Ink::Cut, solid);
+                }
+                _ => work.beside(*a, *b, Ink::Cut, CurveOrigin::RIGHT),
             }
             if !parts.is_empty() {
                 work.part_of(*a, *b, on, &[l.solid]);
@@ -338,12 +347,21 @@ impl Look<'_> {
             } else {
                 (less(&light, &beyond, 0.0), less(&dark, &beyond, 0.0))
             };
-            let beside = beside(mesh, camera, e.faces(i, &sharp), (p, q), size);
+            let on = e.circle.and_then(|c| Some((ellipses[c]?, &circles[c])));
+            let beside = match on {
+                Some((_, circle)) => {
+                    solid_side(e.faces(i, &sharp), &normals, a.midpoint(b) - circle.center)
+                }
+                None => beside(mesh, camera, e.faces(i, &sharp), (p, q), size),
+            };
             let mut ink = |spans: &[(f64, f64)], ink: Ink| {
                 for (s, t) in spans {
                     let (s, t) = (p.lerp(q, *s), p.lerp(q, *t));
-                    match e.circle.and_then(|c| ellipses[c]) {
-                        Some(k) => work.arc(k, s, t, ink),
+                    match on {
+                        Some((k, _)) => {
+                            work.arc(k, s, t, ink);
+                            work.beside_round(k, ink, beside);
+                        }
                         None => {
                             work.segment(s, t, ink);
                             work.beside(s, t, ink, beside);
@@ -573,6 +591,24 @@ fn beside(mesh: &Mesh, camera: &Camera, faces: &[u32], (p, q): (DVec2, DVec2), s
             beside | CurveOrigin::LEFT
         } else if off < -size * 1e-6 {
             beside | CurveOrigin::RIGHT
+        } else {
+            beside
+        }
+    })
+}
+
+/// Which side of a round edge is solid, as [`CurveOrigin::beside`] has it, by the way its faces
+/// look: the wall of a hole looks at the middle, that of a boss away. `out` is the way from the
+/// middle to the edge.
+fn solid_side(faces: &[u32], normals: &[DVec3], out: DVec3) -> u8 {
+    let out = out.normalize_or_zero();
+    faces.iter().fold(0, |beside, f| {
+        let looks = normals[*f as usize].dot(out);
+        // (A face square to the middle's axis looks neither way.)
+        if looks > 1e-2 {
+            beside | CurveOrigin::INSIDE
+        } else if looks < -1e-2 {
+            beside | CurveOrigin::OUTSIDE
         } else {
             beside
         }

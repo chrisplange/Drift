@@ -171,7 +171,10 @@ pub struct ModelCurve {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CurveOrigin {
     /// Which side of a straight one the faces it is an edge of are on: [`Self::LEFT`],
-    /// [`Self::RIGHT`], both, or 0 where that isn't known. (Seen from its start.)
+    /// [`Self::RIGHT`], both, or 0 where that isn't known. (Seen from its start.) Of a circle,
+    /// an ellipse or an arc of one, which side what is solid there is on: [`Self::INSIDE`], as of
+    /// a boss, or [`Self::OUTSIDE`], as of a hole. (What is flat beside a rim doesn't tell: a boss
+    /// stands on a face as a hole goes into one.)
     pub beside: u8,
     /// The parts it is an edge of, by their places in [`ModelSource::parts`], in order.
     pub parts: Vec<u32>,
@@ -180,6 +183,9 @@ pub struct CurveOrigin {
 impl CurveOrigin {
     pub const LEFT: u8 = 1;
     pub const RIGHT: u8 = 2;
+    /// (Rounds run counter-clockwise: the middle is on the left.)
+    pub const INSIDE: u8 = Self::LEFT;
+    pub const OUTSIDE: u8 = Self::RIGHT;
 
     /// The other of [`Self::LEFT`] and [`Self::RIGHT`]: the same side of a line the other way
     /// round.

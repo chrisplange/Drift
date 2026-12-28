@@ -2662,8 +2662,8 @@ fn fixture_model(doc: &Document) -> drift_core::ModelSource {
     };
     let mut front = vec![
         curve(ModelInk::Visible, line, CurveOrigin::LEFT, &[0, 1]),
-        curve(ModelInk::Hidden, circle, 0, &[1]),
-        curve(ModelInk::Visible, arc, 0, &[]),
+        curve(ModelInk::Hidden, circle, CurveOrigin::OUTSIDE, &[1]),
+        curve(ModelInk::Visible, arc, CurveOrigin::INSIDE, &[]),
     ];
     front[2].id = None;
     let cut = vec![

@@ -30,6 +30,7 @@ from drift_profiles import convert, curves, materials, openings, plan, source, u
 
 FIXTURE = os.path.join(HERE, "fixtures", "Trim.drift-profiles.json")
 PLAN = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
+HEIGHTS = os.path.join(HERE, "fixtures", "Heights.drift-link.json")
 OPEN_IN_BLENDER = os.path.join(
     HERE, "..", "..", "..", "crates", "drift-app", "src", "app", "open_in_blender.py"
 )
@@ -538,11 +539,11 @@ def drawing():
 class Following:
     """A plan just imported into an empty .blend, and its file."""
 
-    def __init__(self, data=None):
+    def __init__(self, data=None, fixture=PLAN):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, "Plan.drift-link.json")
-        shutil.copy(PLAN, self.path)
+        shutil.copy(fixture, self.path)
         if data is not None:
             rewrite(self.path, lambda d: d.update(data))
         with open(self.path, encoding="utf-8") as f:
@@ -823,6 +824,178 @@ def kept():
     bpy.ops.object.mode_set(mode="OBJECT")
     ui.auto_reload()
     assert abs(extent(house)[2] - 2.5) < 1e-6
+    shutil.rmtree(f.dir)
+
+
+def heights():
+    """Heights and sills by Drift, but for those set here."""
+    f = Following(fixture=HEIGHTS)
+    ctx = bpy.context
+    house, cross = f.walls("w1", "w2", "w3", "w4", "w5"), f.walls("w6", "w7")
+    settings = f.root.drift_plan_settings
+    settings.ceilings = True
+    (hall, kitchen) = (r["id"] for r in f.first["rooms"])
+
+    def tops(obj):
+        """The heights its walls stop at."""
+        scale = ctx.scene.unit_settings.scale_length
+        return {
+            round(obj.data.vertices[p.vertices[0]].co.z * scale, 5)
+            for p in obj.data.polygons
+            if p.material_index == 2 and p.normal.z > 0.5
+        }
+
+    def stands(part):
+        """Where a door or a window starts and stops."""
+        low, high = bounds(shown(f.part(part)))[2]
+        # (The door has no frame, and a leaf 5 mm off the floor and 3 mm from its head.)
+        return (low, high) if part == "opening o10" else (low - 0.005, high + 0.003)
+
+    def ceiling():
+        return f.part("ceiling " + hall).data.vertices[0].co.z
+
+    # Each wall is as high as Drift has it, and what goes with them: ceilings, a door on a step, one
+    # through a wall no higher than a counter, and a window on its sill.
+    assert tops(house) == {2.7, 1.1, 1.8, 0.9, 0.6} and tops(cross) == {2.7, 1.0}
+    assert volume(house) > 0.0 and volume(cross) > 0.0
+    assert near((ceiling(),), (2.7,))
+    assert near(stands("opening o8"), (0.15, 2.25)) and near(stands("opening o10"), (1.0, 2.2))
+    assert near(stands("opening o9"), (0.0, 1.1))
+    assert f.part("doorway o9") and not f.parts("doorway o8"), "there is wall under a step"
+    assert not settings.own_height and near((settings.wall_height,), (2.7,))
+    window = house.drift_walls_settings.windows[0]
+    assert not window.own_sill and near((window.sill,), (1.0,))
+    said = panel(house)
+    assert said.count("from Drift") == 3 and said.count("usual") == 1, said
+    assert "Drift says 60 cm to 2.7 m" in said, said
+
+    # Drift changes them.
+    def higher(data):
+        data["wall_height"] = 3.0
+        data["walls"][0]["heights"]["w2"] = 1.2
+        data["walls"][0]["openings"][2]["sill"] = 0.8
+
+    f.drift(higher)
+    assert tops(house) == {3.0, 1.2, 1.8, 0.9, 0.6} and tops(cross) == {3.0, 1.0}
+    assert near((ceiling(),), (3.0,)) and near(stands("opening o10"), (0.8, 2.0))
+    assert near((settings.wall_height, window.sill), (3.0, 0.8))
+
+    # A window down to the floor has one under it, as a door has.
+    f.drift(lambda data: data["walls"][0]["openings"][2].update(sill=0.0))
+    assert near(stands("opening o10"), (0.0, 1.2)) and volume(house) > 0.0
+    assert near(extent(f.part("doorway o10")), (1.2, 0.2, 0.0))
+    f.drift(higher)
+    assert f.part("doorway o10").hide_viewport
+
+    # Set here, that is how high they are, whatever Drift says, until it is cleared.
+    settings.wall_height = 2.5
+    assert settings.own_height, "typing it is setting it"
+    settings.sill_height = 0.6
+    assert tops(house) == tops(cross) == {2.5} and near((ceiling(),), (2.5,))
+    assert near(stands("opening o10"), (0.6, 1.8)) and near(stands("opening o8"), (0.15, 2.25))
+    said = panel(house)
+    assert said.count("set here") == 2 and said.count("the plan's") == 2, said
+    assert "Drift says 3 m" in said and "Drift says 80 cm" in said, said
+    f.back()
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert tops(house) == {2.5} and near(stands("opening o10"), (0.6, 1.8))
+    assert volume(house) > 0.0
+    window = house.drift_walls_settings.windows[0]
+    window.sill = 1.2
+    house.drift_walls_settings.height = 2.0
+    assert tops(house) == {2.0} and tops(cross) == {2.5}
+    assert near(stands("opening o10"), (1.2, 2.0))
+    settings.own_height = settings.own_sill = False
+    assert tops(house) == {2.0} and tops(cross) == {2.7, 1.0} and near((ceiling(),), (2.7,))
+    assert near(stands("opening o10"), (1.2, 2.0)), "its own"
+    house.drift_walls_settings.own_height = False
+    window.own_sill = False
+    assert tops(house) == {2.7, 1.1, 1.8, 0.9, 0.6} and near(stands("opening o10"), (1.0, 2.2))
+    assert near((house.drift_walls_settings.height, window.sill), (2.7, 1.0))
+    # Ticked, a run is all as high as its tallest wall.
+    house.drift_walls_settings.own_height = True
+    assert tops(house) == {2.7}
+    house.drift_walls_settings.own_height = False
+
+    # Undone here, and in another scale.
+    bpy.ops.ed.undo_push(message="Heights")
+    settings.wall_height = 4.0
+    bpy.ops.ed.undo_push(message="Wall Height")
+    f.drift(lambda data: data.update(wall_height=2.8))
+    bpy.ops.ed.undo()
+    ui.auto_reload()
+    (f.root,) = plan.roots()
+    settings = f.root.drift_plan_settings
+    cross, house = f.walls("w6", "w7"), f.walls("w1", "w2", "w3", "w4", "w5")
+    assert not settings.own_height and tops(cross) == {2.8, 1.0}
+    ctx.scene.unit_settings.scale_length = 0.001
+    f.back()
+    assert tops(cross) == {2.7, 1.0} and near(extent(cross), (4000.0, 4000.0, 2700.0), 1e-2)
+    assert near((settings.wall_height,), (2700.0,), 1e-2) and not settings.own_height
+    assert "Drift says 60 cm to 2.7 m" in panel(house)
+
+    # The drawing says nothing any more: the usual ones again.
+    def silent(data):
+        del data["wall_height"]
+        for group in data["walls"]:
+            del group["heights"]
+            for region in group["regions"]:
+                del region["walls"], region["of"]
+            for o in group["openings"]:
+                o.pop("sill", None)
+
+    f.drift(silent)
+    ctx.view_layer.update()
+    assert tops(house) == tops(cross) == {2.4}
+    assert near(stands("opening o10"), (900.0, 2100.0), 1e-2)
+    assert "from Drift" not in panel(house)
+    shutil.rmtree(f.dir)
+
+
+def heights_from_before():
+    """A plan imported before the drawing could say how high it is."""
+
+    def before(height, sill):
+        """One with these set, as an older add-on left it, saved and opened in this one."""
+        f = Following()
+        settings = f.root.drift_plan_settings
+        settings.wall_height, settings.sill_height = height, sill
+        with plan.quietly():
+            settings.own_height = settings.own_sill = False
+        del f.root[plan.SAID]
+        blend = os.path.join(f.dir, "Scene.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=blend)
+        bpy.ops.wm.open_mainfile(filepath=blend)
+        (f.root,) = plan.roots()
+        return f, f.root.drift_plan_settings
+
+    def says(data):
+        data["wall_height"] = 2.7
+        data["walls"][0]["heights"] = {"w2": 1.1}
+        data["walls"][0]["openings"][2]["sill"] = 0.5
+
+    sill = lambda f: bounds(shown(f.part("opening o6")))[2][0]  # noqa: E731
+    # A height that isn't the usual one was set here: it stays, and says so.
+    f, settings = before(3.0, 0.7)
+    assert settings.own_height and settings.own_sill
+    was = shape(f.walls("w1", "w2"))
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.0]))
+    f.drift(says)
+    assert near(extent(f.walls("w1", "w2")), (5.2, 4.2, 3.0)) and near((sill(f),), (0.7,))
+    assert shape(f.walls("w1", "w2")) == was
+    said = panel(f.root)
+    assert said.count("set here") == 2 and "Drift says 2.7 m" in said, said
+    settings.own_height = settings.own_sill = False
+    assert near((extent(f.walls("w1", "w2"))[2], sill(f)), (2.7, 0.5))
+    shutil.rmtree(f.dir)
+
+    # The usual one may never have been set: it stays until the drawing says how high it is.
+    f, settings = before(2.4, 0.9)
+    assert not settings.own_height and not settings.own_sill
+    f.drift(lambda data: data["copies"][0].update(at=[1.0, 1.0]))
+    assert near((extent(f.walls("w1", "w2"))[2], sill(f)), (2.4, 0.9))
+    f.drift(says)
+    assert near((extent(f.walls("w1", "w2"))[2], sill(f)), (2.7, 0.5))
     shutil.rmtree(f.dir)
 
 
@@ -1422,6 +1595,8 @@ def faults():
         lambda d: d["walls"][2].update(fill=[1, 2]),
         lambda d: d["walls"][0]["regions"][0].update(faces=["io"]),
         lambda d: d["walls"][0]["openings"][0].update(faces="i"),
+        lambda d: d["walls"][0].update(heights={"w1": None}),
+        lambda d: d["walls"][0]["openings"][0].update(sill=-1.0),
     )
     for change in breaks:
         f.back()
@@ -1537,6 +1712,8 @@ def everything():
         undo()
         owned()
         kept()
+        heights()
+        heights_from_before()
         floors()
         doors()
         surfaces()

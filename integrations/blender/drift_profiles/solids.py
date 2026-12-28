@@ -7,6 +7,9 @@ each opening the two stretches of face it took out (see Drift's ``blender_link.r
 the regions raised to the wall's height, with the wall put back under each sill and over each
 head. What is put back shares its corners with what is beside it, so the solid is one clean
 surface with no walls inside it.
+
+Joined walls can have heights of their own. Their outline is parted where one meets another, and each
+part raised as high as its wall is, on the same terms. Where walls cross, the taller goes through.
 """
 
 #: How many straight pieces a curved piece (45° at most) becomes.
@@ -58,16 +61,14 @@ def flatten(loop, steps=STEPS):
     return out
 
 
-def sided(loop, letters, steps=STEPS):
-    """:func:`flatten`, each point with what the face from it to the next is: inside or outside,
-    by the file's ``letters`` for the loop's pieces. A file that has none says outside."""
+def told(loop, said, steps=STEPS):
+    """:func:`flatten`, each point with what is ``said`` of the loop's piece from it to the next."""
     knots = loop["knots"]
     out = []
     for i in range(len(knots)):
         a, b = knots[i], knots[(i + 1) % len(knots)]
         piece = flatten({"closed": False, "knots": [a, b]}, steps)[:-1]
-        side = INSIDE if letters and letters[i] == "i" else OUTSIDE
-        out.extend((p, side) for p in piece)
+        out.extend((p, said[i]) for p in piece)
     return out
 
 
@@ -120,11 +121,11 @@ def area(points):
 
 def levels(opening, height, sill, door_height=2.1, window_height=1.2):
     """Where an opening starts and stops, in metres off the floor. A window's ``sill`` is
-    asked for; a door or a plain opening goes down to the floor. One Drift knows no height for
-    gets a usual one."""
+    asked for; a door or a plain opening goes down to the floor, unless Drift has a sill for it. One
+    Drift knows no height for gets a usual one."""
     window = opening["kind"] == "window"
     tall = opening.get("height") or (window_height if window else door_height)
-    low = min(max(sill if window else 0.0, 0.0), height)
+    low = min(max(sill if window else opening.get("sill", 0.0), 0.0), height)
     return low, min(low + tall, height)
 
 
@@ -220,64 +221,241 @@ def corners(at, ring):
     return out
 
 
-def raise_walls(group, height, levels_of, tessellate):
+def around(ring):
+    """The edges round a closed ring."""
+    return list(zip(ring, ring[1:] + ring[:1]))
+
+
+def crosses(p, q, a, b):
+    """Whether two stretches cross, not only touch."""
+
+    def turn(o, u, v):
+        return (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])
+
+    return turn(p, q, a) * turn(p, q, b) < 0.0 and turn(a, b, p) * turn(a, b, q) < 0.0
+
+
+def off(p, a, b):
+    """How far a point is from a stretch."""
+    x, y = b[0] - a[0], b[1] - a[1]
+    t = ((p[0] - a[0]) * x + (p[1] - a[1]) * y) / ((x * x + y * y) or 1.0)
+    t = min(max(t, 0.0), 1.0)
+    return distance(p, (a[0] + t * x, a[1] + t * y))
+
+
+def within(p, polygons):
+    """Whether a point is inside an outline (its holes among the ``polygons``)."""
+    inside = False
+    for ring in polygons:
+        for a, b in around(ring):
+            if (a[1] > p[1]) != (b[1] > p[1]):
+                inside ^= p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+    return inside
+
+
+def traced(at, edges):
+    """Edges end to end as outlines, each with its holes, or None if they aren't clean ones."""
+    after = dict(edges)
+    if len(after) != len(edges):
+        return None
+    outer, holes = [], []
+    while after:
+        first, i = after.popitem()
+        ring = [first]
+        while i != first:
+            ring.append(i)
+            i = after.pop(i, None)
+            if i is None:
+                return None
+        size = area([at[i] for i in ring])
+        if abs(size) < SAME:
+            return None
+        (outer if size > 0.0 else holes).append(ring)
+    out = [[ring] for ring in outer]
+    for hole in holes:
+        a, b = at[hole[0]], at[hole[1]]
+        middle = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        home = [loops for loops in out if within(middle, [[at[i] for i in loops[0]]])]
+        if not home:
+            return None
+        min(home, key=lambda loops: area([at[i] for i in loops[0]])).append(hole)
+    return out
+
+
+def cut_off(at, loops, low):
+    """Part an outline (with its holes) between the edges in ``low`` and the others: ``(outlines of
+    those, outlines of the others, cuts)``, with a cut straight across the wall wherever one kind goes
+    over into the other. None if that can't be done cleanly."""
+    edges = [e for ring in loops for e in around(ring)]
+    outline = [[at[i] for i in ring] for ring in loops]
+    # Where low wall starts and stops, each with the point at the other end of the high wall there.
+    starts, ends = {}, {}
+    for ring in loops:
+        round_ = around(ring)
+        for before, e in zip(round_[-1:] + round_[:-1], round_):
+            if before not in low and e in low:
+                starts[e[0]] = before[0]
+            elif before in low and e not in low:
+                ends[e[0]] = e[1]
+    cuts = []
+
+    def fits(a, b):
+        """Whether there is only wall between two points."""
+        p, q = at[a], at[b]
+        middle = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
+        return (
+            a != b
+            and within(middle, outline)
+            and all(off(middle, at[c], at[d]) > 10.0 * SAME for c, d in edges)
+            and not any(crosses(p, q, at[c], at[d]) for c, d in edges + cuts)
+        )
+
+    def order(pair):
+        """First where a cut goes straight on along the high wall's face (so that goes through where
+        two cross), then the shortest."""
+        a, b = pair
+        turns = b in corners(at, [starts[b], b, a]) or a in corners(at, [b, a, ends[a]])
+        return turns, distance(at[a], at[b]), pair
+
+    # Each stretch of low wall that stops goes on across the wall, to where one starts.
+    for a, b in sorted(((a, b) for a in ends for b in starts), key=order):
+        if not any(a == c or b == d for c, d in cuts) and fits(a, b):
+            cuts.append((a, b))
+    if len(cuts) != len(starts) or len(cuts) != len(ends):
+        return None
+    lower = traced(at, [e for e in edges if e in low] + cuts)
+    higher = traced(at, [e for e in edges if e not in low] + [(b, a) for a, b in cuts])
+    if not lower or not higher:
+        return None
+    return lower, higher, cuts
+
+
+def parted(at, loops, tall, sides):
+    """An outline (with its holes) in parts of one height each: ``[(loops, height)]``. ``tall`` says how
+    high the wall at each edge is, and ``sides`` what its face is: both are told of the cuts too. What
+    can't be parted is as high as its tallest wall."""
+    heights = {tall[e] for ring in loops for e in around(ring)}
+    if len(heights) == 1:
+        return [(loops, heights.pop())]
+    low = min(heights)
+    found = cut_off(at, loops, {e for ring in loops for e in around(ring) if tall[e] == low})
+    if found is None:
+        return [(loops, max(heights))]
+    lower, higher, cuts = found
+    beside = {}
+    for ring in loops:
+        for before, e in zip(around(ring)[-1:] + around(ring)[:-1], around(ring)):
+            beside[e[0]] = (before, e)
+    for a, b in cuts:
+        # The taller wall's face goes on over the lower one's end.
+        (before, _), (_, after) = beside[b], beside[a]
+        tall[(a, b)] = low
+        tall[(b, a)] = min(tall[before], tall[after])
+        sides[(b, a)] = sides.get(before, OUTSIDE)
+    out = [(part, low) for part in lower]
+    for part in higher:
+        out += parted(at, part, tall, sides)
+    return out
+
+
+def without(spans, taken):
+    """What is left of these stretches (each from, to) without those."""
+    for low, high in taken:
+        left = [(a, min(b, low)) for a, b in spans] + [(max(a, high), b) for a, b in spans]
+        spans = sorted((a, b) for a, b in left if b - a >= SAME)
+    return spans
+
+
+def raise_walls(group, height, levels_of, tessellate, heights=None):
     """A run of walls as a solid ``height`` metres tall: ``(vertices, faces, slots, uvs)``, with
     what each face is (``OUTSIDE``…) and a UV for each of its corners.
 
     ``levels_of(opening)`` says where each opening starts and stops. ``tessellate(loops)``
     cuts an outline with holes into triangles, as triples of numbers into the loops' points
-    end to end (Blender's ``mathutils.geometry.tessellate_polygon``).
+    end to end (Blender's ``mathutils.geometry.tessellate_polygon``). ``heights`` has those of walls
+    that are as high as something else.
     """
     plan = Points()
-    regions = []
+    regions, parts = [], []
     # What the face over each edge is.
     sides = {}
+    known = []
 
-    def note(points):
-        """The sides of the edges between points in a row."""
-        for (p, side), (q, _) in zip(points, points[1:]):
-            sides[(plan.add(p), plan.add(q))] = side
+    def snap(z):
+        """Heights this close are one."""
+        for other in known:
+            if abs(z - other) < SAME:
+                return other
+        known.append(z)
+        return z
+
+    snap(0.0)
+    height = snap(height)
+    heights = {wall: snap(h) for wall, h in (heights or {}).items()}
+
+    def note(points, into):
+        """What is said of the edges between points in a row."""
+        for (p, said), (q, _) in zip(points, points[1:]):
+            into[(plan.add(p), plan.add(q))] = said
 
     for region in group["regions"]:
         every = [region["outer"]] + region["holes"]
         loops = rings(plan, [flatten(loop) for loop in every])
-        if loops:
-            regions.append(loops)
-            for loop, letters in zip(every, region.get("faces") or [""] * len(every)):
-                points = sided(loop, letters)
-                note(points + points[:1])
-    edges = {(a, b) for loops in regions for r in loops for a, b in zip(r, r[1:] + r[:1])}
+        if not loops:
+            continue
+        regions.append(loops)
+        for loop, letters in zip(every, region.get("faces") or [""] * len(every)):
+            letters = letters or "o" * len(loop["knots"])
+            points = told(loop, [INSIDE if c == "i" else OUTSIDE for c in letters])
+            note(points + points[:1], sides)
+        tall = {}
+        for loop, of in zip(every, region.get("of", [])):
+            points = told(loop, [heights.get(wall, height) for wall in of])
+            note(points + points[:1], tall)
+        if all(e in tall for r in loops for e in around(r)):
+            parts += parted(plan.at, loops, tall, sides)
+        else:
+            parts.append((loops, max([heights.get(w, height) for w in region.get("walls", [])] or [height])))
 
-    # Where a corner's upright is met part-way up, by the opening beside it.
-    stops = {}
-    # The jambs, as the walls' outline runs along them: how much of each shows.
-    jambs = {}
+    # What is solid over each edge, on the side it has on its left: what is solid on both sides
+    # needs no face between.
+    solid = {}
+    for loops, tall in parts:
+        for r in loops:
+            for e in around(r):
+                solid.setdefault(e, []).append([(0.0, tall)])
     gaps = []
     for opening in group["openings"]:
-        low, high = levels_of(opening)
+        tall = heights.get(opening.get("wall"), height)
+        low, high = (snap(z) for z in levels_of(opening))
         if high - low < SAME:
             # Nothing left of it: the wall runs through.
-            low = high = height
+            low = high = tall
         there, back = (plan.run(flatten(side)) for side in opening["sides"])
         for side, letter in zip(opening["sides"], opening.get("faces") or "oo"):
-            note([(p, INSIDE if letter == "i" else OUTSIDE) for p in flatten(side)])
+            note([(p, INSIDE if letter == "i" else OUTSIDE) for p in flatten(side)], sides)
         if len(there) < 2 or len(back) < 2:
             continue
-        walls = [z for z in ((0.0, low), (high, height)) if z[1] - z[0] >= SAME]
+        walls = [z for z in ((0.0, low), (high, tall)) if z[1] - z[0] >= SAME]
         shown = list(zip(there, there[1:])) + list(zip(back, back[1:]))
-        for a, b in ((there[-1], back[0]), (back[-1], there[0])):
-            if (b, a) in edges:
-                jambs[(b, a)] = (low, high)
-            else:
-                # (Not met by the wall's outline: closed off on its own.)
-                shown.append((a, b))
-        for i in (there[0], there[-1], back[0], back[-1]):
-            stops.setdefault(i, set()).update((low, high))
-        gaps.append((there + back, walls, shown, low, high))
+        jambs = [(there[-1], back[0]), (back[-1], there[0])]
+        for e in shown + jambs:
+            solid.setdefault(e, []).append(walls)
+        gaps.append((there + back, shown + jambs, low, high, tall))
+
+    # The jambs, as the walls' outline runs along them, and how high their openings' walls go.
+    outline = {e for loops in regions for r in loops for e in around(r)}
+    jambs = {(b, a): gap[4] for gap in gaps for a, b in gap[1] if (b, a) in outline}
+    # Where a corner's upright is met part-way up.
+    stops = {}
+    for e, every in solid.items():
+        for spans in every:
+            for i in e:
+                stops.setdefault(i, set()).update(z for span in spans for z in span)
 
     # The faces' edges round the walls, over the openings and not into them.
-    faced = [e for loops in regions for r in loops for e in zip(r, r[1:] + r[:1]) if e not in jambs]
-    over = [e for gap in gaps for e in gap[2] if e in sides]
+    faced = [e for loops in regions for r in loops for e in around(r) if e not in jambs]
+    over = [e for gap in gaps for e in gap[1] if e in sides]
     measured = along(plan.at, list(dict.fromkeys(faced + over)))
     # Where a jamb goes on from.
     reached = {b: u for (_, b), (_, u) in measured.items()}
@@ -310,6 +488,16 @@ def raise_walls(group, height, levels_of, tessellate):
         slots.append(slot)
         uvs.append([(u[0] if i == a else u[1], z) for i, z in at])
 
+    def uprights(a, b, spans):
+        """The faces over an edge that is solid for these stretches on its left."""
+        beyond = solid.get((b, a), [])
+        # (Walls drawn over each other each have all of theirs.)
+        if len(beyond) == 1 and len(solid[(a, b)]) == 1:
+            spans = without(spans, beyond[0])
+        for low, high in spans:
+            reveal = low < jambs.get((a, b), 0.0)
+            upright(a, b, low, high, REVEAL if reveal else sides.get((a, b), OUTSIDE))
+
     def flat(polygons, z, up, slot=TOP):
         for p in polygons:
             p = list(p if up else reversed(p))
@@ -317,24 +505,20 @@ def raise_walls(group, height, levels_of, tessellate):
             slots.append(slot)
             uvs.append([plan.at[i] for i in p])
 
-    for loops in regions:
+    for loops, tall in parts:
         for r in loops:
-            for a, b in zip(r, r[1:] + r[:1]):
-                low, high = jambs.get((a, b), (0.0, height))
-                slot = REVEAL if (a, b) in jambs else sides.get((a, b), OUTSIDE)
-                if high - low >= SAME:
-                    upright(a, b, low, high, slot)
+            for a, b in around(r):
+                uprights(a, b, [(0.0, tall)])
         polygons = pieces(plan, loops, tessellate)
-        flat(polygons, height, True)
+        flat(polygons, tall, True)
         flat(polygons, 0.0, False)
-    for outline, walls, shown, low, high in gaps:
-        for a, b in shown:
-            for z in walls:
-                upright(a, b, *z, sides.get((a, b), OUTSIDE))
+    for outline, edges, low, high, tall in gaps:
+        for a, b in edges:
+            uprights(a, b, [z for z in ((0.0, low), (high, tall)) if z[1] - z[0] >= SAME])
         if low >= SAME:
             flat([outline], 0.0, False)
             flat([outline], low, True, REVEAL)
-        if height - high >= SAME:
+        if tall - high >= SAME:
             flat([outline], high, False, REVEAL)
-            flat([outline], height, True)
+            flat([outline], tall, True)
     return vertices, faces, slots, uvs

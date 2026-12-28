@@ -13,6 +13,7 @@ import convert  # noqa: E402
 import solids  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
+HEIGHTS = os.path.join(HERE, "fixtures", "Heights.drift-link.json")
 HEIGHT = 2.4
 SILL = 0.9
 
@@ -301,6 +302,103 @@ class SolidTest(unittest.TestCase):
         self.assertEqual(edges, [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7)])
 
 
+class HeightsTest(unittest.TestCase):
+    """Walls of different heights, joined: as Drift writes them."""
+
+    def setUp(self):
+        self.data = convert.read_link(HEIGHTS)
+        self.house, self.cross = self.data["walls"]
+
+    def raised(self, group, height=2.7, heights=None):
+        heights = group["heights"] if heights is None else heights
+        tall = lambda o: heights.get(o["wall"], height)  # noqa: E731
+        return solids.raise_walls(
+            group,
+            height,
+            lambda o: solids.levels(o, tall(o), o.get("sill", SILL)),
+            no_holes,
+            heights,
+        )
+
+    def tops(self, made):
+        """How much of the top is at each height."""
+        vertices, faces, slots, _ = made
+        out = Counter()
+        for f, slot in zip(faces, slots):
+            z = {round(vertices[i][2], 6) for i in f}
+            size = solids.area([vertices[i][:2] for i in f])
+            if slot == solids.TOP and len(z) == 1 and size > 0.0:
+                out[z.pop()] += size
+        return out
+
+    def test_joined_walls_each_have_their_own_height(self):
+        made = self.raised(self.house)
+        vertices, faces = made[:2]
+        self.assertEqual(open_edges(faces), [])
+        tops = self.tops(made)
+        self.assertEqual(set(tops), {2.7, 1.1, 1.8, 0.9, 0.6})
+        self.assertAlmostEqual(tops[2.7], 18.0 * 0.2)
+        # The counter, face to face, its door cut to the top of it.
+        self.assertAlmostEqual(tops[1.1], (3.8 - 0.8) * 0.1)
+        # The garden walls, parted along the mitre.
+        self.assertAlmostEqual(tops[1.8], 0.15 * 2.9)
+        self.assertAlmostEqual(tops[0.9], 0.15 * 3.0)
+        solid = sum(z * size for z, size in tops.items())
+        solid -= 0.9 * 0.2 * 2.1 + 1.2 * 0.2 * 1.2
+        self.assertAlmostEqual(volume(vertices, faces), solid)
+
+    def test_the_taller_of_two_that_cross_goes_through(self):
+        for low, arms in (("w7", 0.1 * 3.8), ("w6", 0.2 * 3.9)):
+            made = self.raised(self.cross, heights={low: 1.0})
+            self.assertEqual(open_edges(made[1]), [])
+            tops = self.tops(made)
+            self.assertAlmostEqual(tops[1.0], arms)
+            self.assertAlmostEqual(tops[2.7], 4.0 * 0.2 + 3.8 * 0.1 - arms)
+
+    def test_a_step_between_heights_is_a_face_of_the_taller_wall(self):
+        vertices, faces, slots, uvs = self.raised(self.house)
+        steps = [
+            (f, slot, uv) for f, slot, uv in zip(faces, slots, uvs)
+            if {round(vertices[i][0], 6) for i in f} == {5.1}
+            and all(1.92 < vertices[i][1] < 2.08 for i in f)
+        ]
+        ((face, slot, uv),) = steps
+        self.assertEqual({round(vertices[i][2], 6) for i in face}, {1.8, 2.7})
+        self.assertEqual(slot, solids.OUTSIDE)
+        self.assertAlmostEqual(max(u for u, _ in uv) - min(u for u, _ in uv), 0.15)
+
+    def test_any_heights_make_a_closed_solid(self):
+        import itertools
+
+        walls = self.house["walls"]
+        plan = plan_area(self.house) + gap_area(self.house["openings"][0])
+        self.assertGreater(plan, 0.0)
+        for some in itertools.product((1.0, 1.0 + 1e-7, 2.7, 4.0), repeat=len(walls)):
+            heights = dict(zip(walls, some))
+            vertices, faces = self.raised(self.house, heights=heights)[:2]
+            self.assertEqual(open_edges(faces), [], heights)
+            self.assertGreater(volume(vertices, faces), 0.0)
+        # All one height is what it is without any.
+        same = self.raised(self.house, heights=dict.fromkeys(walls, 2.7))
+        self.assertEqual(same, self.raised(self.house, heights={}))
+
+    def test_what_cannot_be_parted_is_as_high_as_its_tallest_wall(self):
+        for region in self.house["regions"]:
+            del region["of"]
+        made = self.raised(self.house)
+        self.assertEqual(open_edges(made[1]), [])
+        self.assertEqual(set(self.tops(made)), {2.7})
+        # Low walls all over the place, as no plan has them.
+        square = wall([(0, 0), (5, 0), (5, 1), (0, 1)])
+        square["regions"][0].update(walls=["w1", "w2"], of=[["w1", "w2", "w1", "w2"]])
+        made = self.raised(square, heights={"w1": 1.0, "w2": 2.0})
+        self.assertEqual(open_edges(made[1]), [])
+
+    def test_a_door_can_have_a_step(self):
+        door = self.house["openings"][0]
+        self.assertEqual(solids.levels(door, 2.7, 0.9), (0.15, 2.25))
+
+
 class LinkFileTest(unittest.TestCase):
     def text(self):
         with open(FIXTURE, encoding="utf-8") as f:
@@ -338,6 +436,16 @@ class LinkFileTest(unittest.TestCase):
             {"walls": [dict(good["walls"][0], fill="red")]},
             {"walls": [dict(good["walls"][0], openings=[dict(door, faces="io?")])]},
             {"walls": [dict(good["walls"][0], regions=[dict(good["walls"][0]["regions"][0], faces=["i"])])]},
+            {"wall_height": "2.7"},
+            {"wall_height": 0.0},
+            {"wall_height": float("nan")},
+            {"walls": [dict(good["walls"][0], heights=[1.1])]},
+            {"walls": [dict(good["walls"][0], heights={"w1": -1.0})]},
+            {"walls": [dict(good["walls"][0], heights={"w1": float("inf")})]},
+            {"walls": [dict(good["walls"][0], regions=[dict(good["walls"][0]["regions"][0], walls="w1")])]},
+            {"walls": [dict(good["walls"][0], regions=[dict(good["walls"][0]["regions"][0], of=[["w1"]])])]},
+            {"walls": [dict(good["walls"][0], openings=[dict(door, sill=-0.1)])]},
+            {"walls": [dict(good["walls"][0], openings=[dict(door, sill=True)])]},
         ):
             with self.assertRaises(convert.ProfileError):
                 convert.parse_link(json.dumps(dict(good, **change)))

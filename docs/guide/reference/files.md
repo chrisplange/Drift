@@ -201,13 +201,17 @@ drawing's coordinates. It holds:
   there (a curved wall's chord), whether it is mirrored, and the opening's width and depth.
   `faces` says which faces are inside (`i`) and which outside (`o`), a letter for each piece of each
   outline and one for each of an opening's two stretches: a face is inside where it bounds a room or an
-  area the walls close round. `fill` is the color of a solid wall fill that has a color of its own.
+  area the walls close round. Where the drawing says how high things are, an opening has its `sill`, and a
+  run with walls that have a height of their own has those in `heights`, with the `walls` round each
+  outline and `of`, whose face each piece of it is. `fill` is the color of a solid wall fill that has a
+  color of its own.
 - `rooms`: each room's id, name, number and outline to the wall faces (or to drawn lines, where they bound
   it), with a hole for each column in it. Two rooms in one area have one outline, the first's.
 - `marks`: each section and elevation mark's id and points (a section's cutting line with its jogs, or
   where an elevation mark stands), and each way it looks: the angle in degrees, the number and sheet it
   reads, and the id of the view it points at. Marks have no depth in Drift. The add-on reads these but
   makes nothing of them yet.
+- `wall_height`: how high the drawing says its walls are.
 - `held`: walls that can't be made as they are just now, and rooms with no closed area just now, which
   Blender leaves as they were.
 

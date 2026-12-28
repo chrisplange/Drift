@@ -17,6 +17,11 @@ changed. Names, materials, modifiers and what is added in Blender stay. What is 
 is hidden, not deleted, so undoing that in Drift brings it back as it was. What is deleted here
 stays deleted until Reload All, and what is duplicated here is the user's own: it doesn't follow.
 
+How high walls and sills are goes by what was set here, first for the run of walls or the window and
+then for the plan; else by the file, first for the wall or the opening and then for the drawing; else
+it is a usual height. The fields here always have the height there is, set here (``own_height``,
+``own_sill``) or not.
+
 **Blender's undo.** Updates come from a timer, outside any undo step. Changing what is there is
 fine: after an undo it is looked over and put right. Making something isn't: undoing past it with no
 step of its own crashes Blender (collections it takes to be unchanged point at objects that have
@@ -68,6 +73,8 @@ VISIBLE = "drift_visible"
 LAYER = "drift_layer"
 # The scene's unit scale the plan was last loaded at.
 SCALE = "drift_unit_scale"
+# The root: how high the drawing says its walls are, in metres (0 where it doesn't).
+SAID = "drift_wall_height"
 # The root: what the file had when last loaded (what isn't here any more was deleted here), and
 # the sills windows were given, by opening, through whatever becomes of their walls.
 KNOWN = "drift_known"
@@ -79,7 +86,7 @@ HIDDEN = "drift_hidden"
 
 OURS = (
     PLAN, PART, NAME, WANTED, PLACE, SYMBOL, LIFT, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
-    KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
+    SAID, KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
     materials.LOOK,
 )
 
@@ -93,7 +100,7 @@ _applied = {}
 _partial = {}
 _again = set()
 
-#: Usual sizes, in metres, for a plan's walls until they are set.
+#: Usual sizes, in metres, for walls and windows neither Drift nor anyone here says the height of.
 WALL_HEIGHT = 2.4
 SILL_HEIGHT = 0.9
 
@@ -242,9 +249,8 @@ def new_root(scene, path):
     home.objects.link(root)
     scale = source.unit_scale(source.scene_of(root, scene))
     root[SCALE] = scale
-    with quietly():
-        root.drift_plan_settings.wall_height = WALL_HEIGHT / scale
-        root.drift_plan_settings.sill_height = SILL_HEIGHT / scale
+    root[SAID] = 0.0
+    show_heights(root)
     for part, objects in of_plan(bpy.data.objects, plan).items():
         for obj in objects:
             if part != "root" and not part.startswith("drawn ") and obj.parent is None:
@@ -356,6 +362,8 @@ class Update:
         self.home = self.home_collection()
         if self.home is None:
             return
+        self.root[SAID] = float(self.data.get("wall_height", 0.0))
+        show_heights(self.root)
         # (Those deleted here aren't made again.)
         self.parts |= {p for p in self.known if p.startswith("material ")}
         for layer in self.data["layers"]:
@@ -388,6 +396,7 @@ class Update:
 
     def rescale(self):
         """Sizes kept here stay the same size when the scene's unit scale changes."""
+        adopt(self.root)
         old = self.root.get(SCALE) or self.scale
         if old == self.scale:
             return
@@ -883,48 +892,148 @@ def keep_windows(obj, record, root):
             )
 
 
+def adopt(root):
+    """A plan from before Drift had heights: one that isn't the usual was set here, so it goes on being
+    that. One that is may only never have been set, and goes by what the drawing says once it says
+    something."""
+    if SAID in root:
+        return
+    root[SAID] = 0.0
+    settings, scale = root.drift_plan_settings, root.get(SCALE) or 1.0
+    with quietly():
+        for own, value, usual in (
+            ("own_height", settings.wall_height, WALL_HEIGHT),
+            ("own_sill", settings.sill_height, SILL_HEIGHT),
+        ):
+            if not same(value * scale, usual):
+                setattr(settings, own, True)
+
+
+def same(a, b):
+    """Whether two heights are one, as closely as Blender keeps them."""
+    return abs(a - b) <= 1e-6 * max(abs(a), abs(b))
+
+
+def show(settings, name, value):
+    """Have a field say the height there is."""
+    if not same(getattr(settings, name), value):
+        with quietly():
+            setattr(settings, name, value)
+
+
+def show_heights(root):
+    """Have the plan's fields say what is so, where they weren't set here."""
+    settings, scale = root.drift_plan_settings, root.get(SCALE) or 1.0
+    if not settings.own_height:
+        show(settings, "wall_height", (root.get(SAID) or WALL_HEIGHT) / scale)
+    if not settings.own_sill:
+        show(settings, "sill_height", SILL_HEIGHT / scale)
+
+
+def height_of(root):
+    """How high the plan's walls are, in metres, but for those with a height of their own."""
+    settings = root.drift_plan_settings
+    if root.get(SAID) and not settings.own_height:
+        # (To the nanometre, as its walls' own heights are.)
+        return root[SAID]
+    return settings.wall_height * (root.get(SCALE) or 1.0)
+
+
+def record_of(obj):
+    """What a walls object was raised from, or None."""
+    try:
+        return json.loads(obj.get(RECORD, ""))
+    except (TypeError, ValueError):
+        return None
+
+
 def tessellate(loops):
     return tessellate_polygon([[(x, y, 0.0) for x, y in loop] for loop in loops])
 
 
-def heights_of(walls, root):
-    """How tall a run of walls is, the sills its windows are given and the one any other has, in
-    Blender units: the plan's own for None, walls that were deleted here."""
-    settings = root.drift_plan_settings
-    height, sills = settings.wall_height, {}
-    if walls is not None:
-        own = walls.drift_walls_settings
-        height = own.height if own.own_height else height
-        sills = {w.name: w.sill if w.own_sill else settings.sill_height for w in own.windows}
-    return height, sills, settings.sill_height
+def heights_of(walls, record, root):
+    """How high a run of walls is, in metres; those of its walls that are as high as something else;
+    and the sills of its windows, in Blender units: by its ``record``, unless they were set here."""
+    settings, own = root.drift_plan_settings, walls.drift_walls_settings
+    scale = walls.get(SCALE, 1.0) or 1.0
+    if own.own_height:
+        height, heights = own.height * scale, {}
+    else:
+        height = height_of(root)
+        heights = {} if settings.own_height else record.get("heights", {})
+    said = {o["id"]: o["sill"] / scale for o in record["openings"] if "sill" in o}
+    sills = {}
+    for w in own.windows:
+        if w.own_sill:
+            sills[w.name] = w.sill
+        else:
+            usual = settings.sill_height
+            sills[w.name] = usual if settings.own_sill else said.get(w.name, usual)
+    return height, heights, sills
+
+
+def show_run(walls, record, root):
+    """Have a run's fields say what is so, where they weren't set here."""
+    own = walls.drift_walls_settings
+    height, heights, sills = heights_of(walls, record, root)
+    if not own.own_height:
+        every = [heights.get(w, height) for w in record["walls"]]
+        show(own, "height", max(every) / (walls.get(SCALE, 1.0) or 1.0))
+    for w in own.windows:
+        if not w.own_sill:
+            show(w, "sill", sills[w.name])
+
+
+def said_of(walls, root):
+    """What Drift says of a run of walls, in metres: the lowest and the highest of the heights its
+    walls have (one, if they are the same), whether all of them have one, and the sills of its
+    openings."""
+    record = record_of(walls) or {"walls": [], "openings": []}
+    heights = record.get("heights", {})
+    every = [heights.get(w, root.get(SAID)) for w in record["walls"]]
+    known = [h for h in every if h]
+    ends = sorted({min(known), max(known)}) if known else []
+    sills = {o["id"]: o["sill"] for o in record["openings"] if "sill" in o}
+    return ends, len(known) == len(every), sills
 
 
 def levels_of(walls, root):
     """A function that says where an opening in a run of walls starts and stops, in metres off
-    the floor."""
+    the floor. The plan's own heights for None, walls that were deleted here."""
     scale = (walls if walls is not None else root).get(SCALE) or 1.0
-    height, sills, usual = heights_of(walls, root)
-    return lambda o: solids.levels(o, height * scale, sills.get(o["id"], usual) * scale)
+    record = record_of(walls) if walls is not None else None
+    settings = root.drift_plan_settings
+    height, heights, sills = height_of(root), {}, {}
+    if record is not None:
+        height, heights, sills = heights_of(walls, record, root)
+
+    def levels(opening):
+        sill = sills.get(opening["id"])
+        if sill is None:
+            said = None if settings.own_sill else opening.get("sill")
+            sill = settings.sill_height if said is None else said / scale
+        return solids.levels(opening, heights.get(opening.get("wall"), height), sill * scale)
+
+    return levels
 
 
 def raise_solid(obj, root, always=False):
-    """Make a walls object's solid from its record, at the height it is to have, if that isn't
+    """Make a walls object's solid from its record, at the heights it is to have, if that isn't
     what it has (or ``always``). Its materials stay, each on the faces its slot is for."""
-    text = obj.get(RECORD, "")
-    try:
-        record = json.loads(text)
-    except (TypeError, ValueError):
+    record = record_of(obj)
+    if record is None:
         return
+    show_run(obj, record, root)
     scale = obj.get(SCALE, 1.0) or 1.0
-    height, sills, usual = heights_of(obj, root)
-    height *= scale
+    height, heights, sills = heights_of(obj, record, root)
     # (With what a wall from before it had slots and UVs doesn't have.)
-    shape = source.digest("slots", text, height, sorted(sills.items()), scale)
+    what = ["slots", obj[RECORD], height, sorted(sills.items()), scale]
+    shape = source.digest(*what, *([heights] if heights else []))
     if obj.data.get(SHAPE) == shape and not always:
         return
 
     vertices, faces, slots, uvs = solids.raise_walls(
-        record, height, levels_of(obj, root), tessellate
+        record, height, levels_of(obj, root), tessellate, heights
     )
     materials.ready(obj, len(materials.WALL_SLOTS))
     vertices = [tuple(v / scale for v in p) for p in vertices]
@@ -936,6 +1045,8 @@ def raise_all(root):
     """The plan's walls, what is in them, and its ceilings again, after a change to its heights."""
     if _quiet:
         return
+    adopt(root)
+    show_heights(root)
     objects = of_plan(bpy.data.objects, root.get(PLAN))
     for part, objs in objects.items():
         raised = raise_solid if part == "walls" else rooms.raise_ceiling

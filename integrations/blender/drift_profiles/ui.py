@@ -48,6 +48,18 @@ def counted(n, what):
     return "{} {}{}".format(n, what, "" if n == 1 else "s")
 
 
+#: Where a height comes from, beside its field.
+HERE, PLANS, DRIFT, USUAL = "set here", "the plan's", "from Drift", "usual"
+
+
+def length(metres, root):
+    """A length as Blender's fields say it."""
+    units = source.scene_of(root, bpy.context.scene).unit_settings
+    if units.system == "NONE":
+        return "{:.4g}".format(metres / (root.get(plan.SCALE) or 1.0))
+    return bpy.utils.units.to_string(units.system, "LENGTH", metres, precision=4)
+
+
 def in_object_mode():
     """Whether anything new can be made without mixing it into the undo steps of a mesh (or
     anything else) that is being edited."""
@@ -109,6 +121,18 @@ def plan_changed(self, _context):
         plan.raise_all(self.id_data)
 
 
+def set_here(own, changed):
+    """What a height's field does when it is typed in: it is set here from then on (``own``)."""
+
+    def update(self, context):
+        if not plan._quiet:
+            with plan.quietly():
+                setattr(self, own, True)
+            changed(self, context)
+
+    return update
+
+
 def ceilings_changed(self, _context):
     if plan.is_root(self.id_data):
         rooms.ceilings_changed(self.id_data, in_object_mode())
@@ -134,12 +158,24 @@ def may_be_model(_self, collection):
 
 
 class DRIFT_PG_plan(bpy.types.PropertyGroup):
+    own_height: BoolProperty(
+        name="Own Wall Height",
+        description="Set the height of all the plan's walls here. Without, it is as Drift has it",
+        default=False,
+        update=plan_changed,
+    )
     wall_height: FloatProperty(
         name="Wall Height",
         description="How tall the plan's walls are (a run of walls can have a height of its own)",
         subtype="DISTANCE",
         min=0.001,
         default=plan.WALL_HEIGHT,
+        update=set_here("own_height", plan_changed),
+    )
+    own_sill: BoolProperty(
+        name="Own Window Sill",
+        description="Set the sill of all the plan's windows here. Without, each is as Drift has it",
+        default=False,
         update=plan_changed,
     )
     sill_height: FloatProperty(
@@ -148,7 +184,7 @@ class DRIFT_PG_plan(bpy.types.PropertyGroup):
         subtype="DISTANCE",
         min=0.0,
         default=plan.SILL_HEIGHT,
-        update=plan_changed,
+        update=set_here("own_sill", plan_changed),
     )
     ceilings: BoolProperty(
         name="Ceilings",
@@ -172,7 +208,7 @@ class DRIFT_PG_window(bpy.types.PropertyGroup):
         subtype="DISTANCE",
         min=0.0,
         default=plan.SILL_HEIGHT,
-        update=walls_changed,
+        update=set_here("own_sill", walls_changed),
     )
 
 
@@ -189,7 +225,7 @@ class DRIFT_PG_walls(bpy.types.PropertyGroup):
         subtype="DISTANCE",
         min=0.001,
         default=plan.WALL_HEIGHT,
-        update=walls_changed,
+        update=set_here("own_height", walls_changed),
     )
     windows: CollectionProperty(type=DRIFT_PG_window)
 
@@ -524,9 +560,15 @@ class DRIFT_PT_profiles(bpy.types.Panel):
     def draw_plan(self, box, root):
         box.label(text=root.name, icon="HOME")
         self.draw_file(box, root)
-        box.prop(root.drift_plan_settings, "wall_height")
-        box.prop(root.drift_plan_settings, "sill_height")
-        box.prop(root.drift_plan_settings, "ceilings")
+        settings = root.drift_plan_settings
+        said = root.get(plan.SAID)
+        self.draw_own(
+            box, settings, "own_height", "wall_height", "Wall Height", DRIFT if said else USUAL
+        )
+        if said and settings.own_height:
+            self.draw_said(box, [said], root)
+        self.draw_own(box, settings, "own_sill", "sill_height", "Window Sill", USUAL)
+        box.prop(settings, "ceilings")
         gone = len(plan.gone(root))
         if gone:
             box.operator(
@@ -535,20 +577,37 @@ class DRIFT_PT_profiles(bpy.types.Panel):
 
     def draw_walls(self, box, obj):
         own = obj.drift_walls_settings
+        root = plan.root_of(obj)
+        settings = root.drift_plan_settings
         box.label(text=obj.name, icon="MOD_BUILD")
-        self.draw_own(box, own, "own_height", "height", "Height")
+        heights, whole, sills = plan.said_of(obj, root)
+        there = PLANS if settings.own_height else DRIFT if heights and whole else USUAL
+        self.draw_own(box, own, "own_height", "height", "Height", there)
+        if heights and (own.own_height or settings.own_height or len(heights) > 1 or not whole):
+            self.draw_said(box, heights, root)
         for w in own.windows:
-            self.draw_own(box, w, "own_sill", "sill", "{} Sill".format(w.mark))
+            there = PLANS if settings.own_sill else DRIFT if w.name in sills else USUAL
+            self.draw_own(box, w, "own_sill", "sill", "{} Sill".format(w.mark), there)
+            if w.name in sills and (w.own_sill or settings.own_sill):
+                self.draw_said(box, [sills[w.name]], root)
         if materials.SLOTS in obj.data:
             for slot, text in zip(obj.material_slots, materials.WALL_SLOTS):
                 box.prop(slot, "material", text=text)
 
-    def draw_own(self, box, of, own, value, text):
+    def draw_own(self, box, of, own, value, text, otherwise):
+        """A height that can be set here, and where the one there is comes from."""
         row = box.row(align=True)
         row.prop(of, own, text="")
         field = row.row(align=True)
-        field.enabled = getattr(of, own)
+        # (Dimmed, but it can be typed in: that ticks it.)
+        field.active = getattr(of, own)
         field.prop(of, value, text=text)
+        field.label(text=HERE if getattr(of, own) else otherwise)
+
+    def draw_said(self, box, heights, root):
+        """What Drift has, where that isn't the whole of what is shown."""
+        texts = [length(h, root) for h in heights]
+        box.label(text="Drift says {}".format(" to ".join(texts)))
 
     def draw_copy(self, box, obj):
         symbol = plan.symbol_of(obj)
@@ -597,6 +656,8 @@ def on_undo(*_):
 @persistent
 def on_load(*_):
     plan.forget()
+    for root in plan.roots():
+        plan.adopt(root)
 
 
 @persistent

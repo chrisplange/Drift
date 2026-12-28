@@ -13,6 +13,7 @@ linked to Blender: see ``crates/drift-io/src/blender_link.rs`` in Drift for what
 """
 
 import json
+import math
 
 FORMAT = "drift-profiles"
 VERSION = 1
@@ -63,6 +64,11 @@ def check(data, newest):
 
 def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def length_ok(value):
+    """Whether it is a length, of more than nothing. (Python reads NaN and Infinity in a file.)"""
+    return number(value) and 0.0 < value < math.inf
 
 
 def strings(value):
@@ -150,6 +156,29 @@ def check_faces(faces, pieces, what):
         raise ProfileError("the faces of {} aren't as they should be".format(what))
 
 
+def check_heights(data):
+    """How high the walls are, and which each piece of an outline is a face of. (Not in a file from
+    before Drift knew, nor where the drawing doesn't say.)"""
+    if "wall_height" in data and not length_ok(data["wall_height"]):
+        raise ProfileError("the walls' height isn't one")
+    for w in data["walls"]:
+        heights = w.get("heights", {})
+        if not isinstance(heights, dict) or not all(length_ok(h) for h in heights.values()):
+            raise ProfileError("the heights of walls aren't as they should be")
+        for region in w["regions"]:
+            loops = [region["outer"]] + region["holes"]
+            of = region.get("of")
+            if not strings(region.get("walls", [])) or of is not None and not (
+                isinstance(of, list)
+                and all(strings(walls) for walls in of)
+                and [len(walls) for walls in of] == [len(loop["knots"]) for loop in loops]
+            ):
+                raise ProfileError("an outline doesn't say whose it is")
+        for o in w["openings"]:
+            if "sill" in o and not (length_ok(o["sill"]) or number(o["sill"]) and o["sill"] == 0.0):
+                raise ProfileError("the sill of opening {} isn't one".format(o["id"]))
+
+
 def check_marks(marks):
     """The section and elevation marks. (Nothing is made of them here.)"""
     check_records(marks, "marks", id=str, kind=str, points=list, looks=list)
@@ -213,6 +242,7 @@ def parse_link(text):
                 raise ProfileError("opening {} has no list of rooms".format(o["id"]))
             if "symbol" in o:
                 check_symbol(o["symbol"], "opening {}".format(o["id"]))
+    check_heights(data)
     # (Not in a file from before Drift wrote them.)
     rooms = data.get("rooms", [])
     check_records(rooms, "rooms", id=str, name=str, number=str, outline=dict)

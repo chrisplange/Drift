@@ -23,8 +23,8 @@ def update(u):
     rooms = u.data.get("rooms", [])
     doorways = [
         (group, o) for group in u.data["walls"] for o in group["openings"]
-        # (A window's wall goes on under it.)
-        if o["kind"] != "window" and o.get("rooms")
+        # (Under one that Drift has a sill for, or a window, the wall goes on.)
+        if o.get("sill", 0.0 if o["kind"] != "window" else None) == 0.0 and o.get("rooms")
     ]
     if rooms:
         u.group("floors", "{} floors")
@@ -102,8 +102,7 @@ def raise_ceiling(obj, root, always=False):
     except (TypeError, ValueError):
         return
     scale = obj.get(plan.SCALE, 1.0) or 1.0
-    height = root.drift_plan_settings.wall_height * scale
-    lay(obj, points_of(room["outline"]), height, False, scale, always)
+    lay(obj, points_of(room["outline"]), plan.height_of(root), False, scale, always)
 
 
 def is_ceiling(part):

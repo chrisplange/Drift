@@ -55,8 +55,10 @@
 //!   solid fill that has one of its own (left out for one in its layer's color, a hatch or
 //!   none).
 //! - How high walls are is `wall_height`, and by wall in `heights` for those of an entry with a
-//!   height of their own; each of that entry's regions then says which `walls` are round it.
-//!   What the drawing doesn't say is left out, and is Blender's.
+//!   height of their own; each of that entry's regions then says which `walls` are round it, and
+//!   `of` which of them each piece of its outline is (as `faces` goes, a list for each loop), so
+//!   that joined walls of different heights can be parted. What the drawing doesn't say is left
+//!   out, and is Blender's.
 //! - **Inside and outside**: a wall face is inside where it bounds a room or an area the walls
 //!   close round (openings and all, a courtyard too), and outside anywhere else. `faces` says
 //!   which, a letter for each piece of an outline (from a knot to the next one), `i` or `o`: a
@@ -216,6 +218,9 @@ pub struct LinkRegion {
     /// Of walls: which of each loop's pieces are inside faces (`i`), and which outside (`o`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<String>,
+    /// Along with `walls`: which of them each of each loop's pieces is a face of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub of: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -576,10 +581,20 @@ fn wall_groups(
                 .chain(&inner)
                 .map(|l| indoors.faces(l))
                 .collect(),
+            of: Vec::new(),
         };
-        let round = std::iter::once(outer).chain(holes);
-        let ids = round.flat_map(|l| l.edges.iter().map(|(w, _)| *w));
+        let round = || std::iter::once(outer).chain(holes.iter().copied());
+        let ids = round().flat_map(|l| l.edges.iter().map(|(w, _)| *w));
         let ids: BTreeSet<WallId> = ids.collect();
+        region.of = round()
+            .zip(std::iter::once(&l).chain(&inner))
+            .map(|(out, l)| {
+                let pieces = out.edges.iter().zip(&l.edges);
+                pieces
+                    .flat_map(|((w, _), e)| std::iter::repeat_n(w.to_string(), chain_of(e).len()))
+                    .collect()
+            })
+            .collect();
         region.walls = ids.iter().map(WallId::to_string).collect();
         found.push((ids, region));
     }
@@ -613,7 +628,10 @@ fn wall_groups(
             };
             let heights: BTreeMap<String, f64> = ids.iter().filter_map(own).collect();
             if heights.is_empty() {
-                regions.iter_mut().for_each(|r| r.walls.clear());
+                for r in &mut regions {
+                    r.walls.clear();
+                    r.of.clear();
+                }
             }
             LinkWalls {
                 layer: first(&ids)
@@ -739,6 +757,7 @@ fn rooms(doc: &Document, shapes: &RoomShapes, arcs: &[Edge]) -> Vec<LinkRoom> {
                     outer: outline(&region.outer),
                     holes: region.holes.iter().map(outline).collect(),
                     faces: Vec::new(),
+                    of: Vec::new(),
                 },
             })
         })
@@ -1127,6 +1146,57 @@ mod tests {
             });
         }
         marked(&mut doc);
+        doc
+    }
+
+    /// Walls of other heights joined to a 5 × 4 m house 2.7 m high: one across it as high as a
+    /// counter, a garden wall that goes on lower round a corner, and a curved one. And two that
+    /// cross, one of them low. A door has a step, and a window its sill.
+    fn heights() -> Document {
+        let mut doc = Document::new();
+        doc.set_wall_height(Some(2700.0.into())).unwrap();
+        let c = [
+            v(0.0, 0.0),
+            v(5000.0, 0.0),
+            v(5000.0, 4000.0),
+            v(0.0, 4000.0),
+        ];
+        let house = wall(&mut doc, &c, true, None, 200.0, LayerId::DEFAULT);
+        let low = |doc: &mut Document, a, b, arc, t, height: f64| {
+            let id = wall(doc, &[a, b], false, arc, t, LayerId::DEFAULT);
+            let own = Wall {
+                height: Some(height.into()),
+                ..doc.wall(id).unwrap().clone()
+            };
+            doc.set_wall(id, own).unwrap();
+            id
+        };
+        let (a, b) = (v(3000.0, 0.0), v(3000.0, 4000.0));
+        let counter = low(&mut doc, a, b, None, 100.0, 1100.0);
+        let corner = v(8000.0, 2000.0);
+        low(&mut doc, v(5000.0, 2000.0), corner, None, 150.0, 1800.0);
+        low(&mut doc, corner, v(8000.0, -1000.0), None, 150.0, 900.0);
+        let (a, b) = (v(-2000.0, 4000.0), v(0.0, 2000.0));
+        low(&mut doc, a, b, Some(v(0.0, 4000.0)), 120.0, 600.0);
+        let c = [v(10_000.0, 0.0), v(14_000.0, 0.0)];
+        wall(&mut doc, &c, false, None, 200.0, LayerId::DEFAULT);
+        let (a, b) = (v(12_000.0, -2000.0), v(12_000.0, 2000.0));
+        low(&mut doc, a, b, None, 100.0, 1000.0);
+
+        let door = opening(&mut doc, house, 0, "door.single", (800.0, 900.0, 2100.0));
+        change(&mut doc, door, |o| o.sill = Some(150.0.into()));
+        opening(&mut doc, counter, 0, "door.single", (1500.0, 800.0, 2100.0));
+        let window = opening(&mut doc, house, 2, "window.fixed", (600.0, 1200.0, 1200.0));
+        change(&mut doc, window, |o| o.sill = Some(1000.0.into()));
+        walls::regenerate(&mut doc);
+        for (name, x) in [("Hall", 1500.0), ("Kitchen", 4000.0)] {
+            doc.add_room(Room {
+                name: name.into(),
+                number: String::new(),
+                at: v(x, 1000.0),
+                lines: false,
+            });
+        }
         doc
     }
 
@@ -1765,28 +1835,45 @@ mod tests {
         let alone = |r: &&LinkRegion| r.walls == [across.as_str()];
         assert_eq!(house.regions.iter().filter(alone).count(), 1);
         assert!(house.regions.iter().all(|r| !r.walls.is_empty()));
+        // Each piece of an outline says whose face it is: here, by where it is.
+        for r in &house.regions {
+            let loops: Vec<_> = std::iter::once(&r.outer).chain(&r.holes).collect();
+            assert_eq!(r.of.len(), loops.len());
+            for (l, of) in loops.iter().zip(&r.of) {
+                assert_eq!(of.len(), l.knots.len());
+                for (i, wall) in of.iter().enumerate() {
+                    let (a, b) = (l.knots[i].co, l.knots[(i + 1) % l.knots.len()].co);
+                    let within = |p: [f64; 2]| (p[0] - 3.0).abs() < 0.051;
+                    let whole = (a[1] - b[1]).abs() > 3.9;
+                    let its = within(a) && within(b) && !whole;
+                    assert_eq!(*wall == across, its, "{a:?} {b:?}");
+                }
+            }
+        }
         assert!(file.walls[1].heights.is_empty());
-        assert!(file.walls[1].regions.iter().all(|r| r.walls.is_empty()));
+        let bare = |r: &LinkRegion| r.walls.is_empty() && r.of.is_empty();
+        assert!(file.walls[1].regions.iter().all(bare));
         for o in file.walls.iter().flat_map(|w| &w.openings) {
             let set = (o.id == window.0.to_string()).then_some(0.9);
             assert_eq!(o.sill, set, "{}", o.id);
         }
     }
 
-    /// The add-on's tests read this file: it must be exactly what Drift writes.
+    /// The add-on's tests read these files: they must be exactly what Drift writes.
     #[test]
     fn the_blender_add_on_fixture_is_what_drift_writes() {
-        let fixture = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../integrations/blender/tests/fixtures/Plan.drift-link.json"
-        );
-        let text = write(&plan(), "Plan.drift");
-        if std::env::var_os("DRIFT_BLESS").is_some() {
-            std::fs::write(fixture, &text).unwrap();
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/blender/tests/fixtures");
+        for (doc, name) in [(plan(), "Plan"), (heights(), "Heights")] {
+            let fixture = fixtures.join(format!("{name}.{EXTENSION}"));
+            let text = write(&doc, &format!("{name}.drift"));
+            if std::env::var_os("DRIFT_BLESS").is_some() {
+                std::fs::write(&fixture, &text).unwrap();
+            }
+            let on_disk = std::fs::read_to_string(&fixture)
+                .expect("the fixture (run with DRIFT_BLESS=1 to write it)")
+                .replace("\r\n", "\n");
+            assert_eq!(on_disk, text);
         }
-        let on_disk = std::fs::read_to_string(fixture)
-            .expect("the fixture (run with DRIFT_BLESS=1 to write it)")
-            .replace("\r\n", "\n");
-        assert_eq!(on_disk, text);
     }
 }

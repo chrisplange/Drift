@@ -54,22 +54,47 @@ In Blender, choose **File → Import → Drift (.drift-link.json, .drift-profile
 
 ## 3. Set the heights
 
-Drift's plans are flat, so these are Blender's. Select anything of the plan and look in the **Drift**
-tab:
+Set them in Drift, and every .blend that follows the drawing has them:
+
+- **Every wall:** the **Wall height** in **File → Drawing settings… → Walls**.
+- **One wall:** its own **Height** in the Inspector. See
+  [How high walls are](14-walls.md#how-high-walls-are).
+- **A window's sill**, or a step under a door: **Sill** in the opening's Inspector, with its **Height**.
+
+What the drawing doesn't say has a usual height: walls are 2.4 m high, windows start at 0.9 m, a door or
+an opening is 2.1 m tall and a window 1.2 m.
+
+### Set them in Blender instead
+
+A height you set in Blender goes before Drift's, in that .blend only. Select anything of the plan and look
+in the **Drift** tab:
 
 | Setting | For |
 |---|---|
-| **Wall Height** | Every wall. Starts at 2.4 m |
-| **Window Sill** | Every window. Starts at 0.9 m |
-| **Height**, with walls selected | That run of walls alone. Tick it first |
-| **W01 Sill**, with walls selected | That window alone. Tick it first |
+| **Wall Height** | Every wall, those with a height of their own in Drift too |
+| **Window Sill** | Every window |
+| **Height**, with walls selected | That run of walls alone |
+| **W01 Sill**, with walls selected | That window alone |
 
-Tick **Ceilings** in the same place to give each room a ceiling at the plan's **Wall Height**. A run of
-walls with a height of its own doesn't change it. Untick it and they are hidden, with the materials you
-gave them, until you tick it again.
+Type a height and it is ticked. Untick it to go by Drift again. Beside each field is where its height comes
+from: **set here**, **the plan's** (set for the whole plan), **from Drift**, or **usual**, where nobody has
+said. If Drift has another one, a line under it says so.
 
-Doors and windows are as tall as they are in Drift (**Height** in an opening's Inspector). One with no
-height there is 2.1 m for a door or an opening and 1.2 m for a window.
+**A plan from before Drift had heights** keeps the ones you set in it: they come up ticked. A height still
+at 2.4 m or 0.9 m isn't, so it goes by Drift as soon as the drawing says how high it is.
+
+### Walls of different heights
+
+A wall lower than the one it joins stops against it. At a corner they part along the miter, and where two
+cross, the taller goes through. The run is still one object and one closed solid. In a few joints Drift's
+outline can't be parted (a very short wall between two others, say): that piece is as high as its tallest
+wall.
+
+### Ceilings
+
+Tick **Ceilings** in the same place to give each room a ceiling at the plan's **Wall Height**. Walls with a
+height of their own don't change it. Untick it and they are hidden, with the materials you gave them, until
+you tick it again.
 
 ## 4. Put models in place of symbols
 
@@ -121,7 +146,7 @@ Image textures need no setup: walls, floors, ceilings and the simple doors and w
 
 Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
 
-- **Kept:** names, materials, modifiers, heights and sills you set, and anything you add.
+- **Kept:** names, materials, modifiers, heights and sills you set in Blender, and anything you add.
 - **Copies**, doors and windows you move up or down stay at that height (a window, that far off its
   sill). One you move sideways stays there until it moves in Drift.
 - **What you duplicate in Blender is yours.** It stays where you put it and doesn't follow Drift. A
@@ -160,6 +185,7 @@ moved sideways, shapes you edited and parts you deleted.
   taken when the walls are first made.
 - A floor is flat, with no thickness, and stops at the wall faces. The piece under a doorway is an object of
   its own, so it can have either room's material or a threshold's.
+- A window whose sill Drift has at 0 gets a piece of floor, as a door does. One set to 0 in Blender doesn't.
 - An opening as tall as the walls leaves a gap between the ceilings on either side of it.
 - Faces you give to a slot of your own in Edit Mode go back to theirs when the walls change. For
   something that lasts, use the four slots.

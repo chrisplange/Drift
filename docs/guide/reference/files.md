@@ -148,6 +148,7 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Export | The built-in block library | A folder of `.drift` files: **File → Export → Export block library…** (desktop only). |
 | Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
 | Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). **File → Export → Open in Blender** links the drawing and starts Blender with it. See below. |
+| From Blender | Model of a plan (`.drift-model.obj`) | The plan as it stands in Blender with what was built round it, written beside the drawing by the Drift Profiles add-on. See below. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 [Sheets and output](../tutorials/10-sheets-and-output.md#6-output).
@@ -216,6 +217,31 @@ drawing's coordinates. It holds:
   Blender leaves as they were.
 
 Texts, dimensions, fills, underlays, sheets and other annotations are left out.
+
+## The model file from Blender
+
+With **Send Model to Drift** ticked for a plan in Blender, the add-on writes `Plan.drift-model.obj` beside the
+link file on each save of the .blend; see
+[Send the model from Blender](../tutorials/16-plans-in-blender.md#send-the-model-from-blender). It is an
+ordinary OBJ file that any program can read. Its first lines say what an OBJ file usually can't:
+
+```
+# Drift model 1
+# source: Plan.drift
+# unit: m
+# up: Z
+```
+
+- Coordinates are the drawing's own, x and y as in the drawing and z up, in meters whatever the scene's units
+  are, to a thousandth of a millimeter.
+- Each object has an `o` line with a name no other has, which is the same from save to save while the
+  object keeps its name in Blender. Block copies, doors and windows are written out as what they show.
+- `usemtl` names the material of the faces after it. One without a name means that those after it have none.
+- There are only vertices (`v`) and faces (`f`, of three corners or more), and no `.mtl` file. Faces go
+  counterclockwise seen from outside.
+
+It is written under a temporary name in the same folder and then renamed. One that would say the same is
+left alone.
 
 ## The clipboard
 

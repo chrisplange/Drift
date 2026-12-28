@@ -17,7 +17,7 @@ from bpy.props import (
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
-from . import convert, curves, materials, openings, plan, rooms, source, storeys
+from . import convert, curves, materials, model, openings, plan, rooms, source, storeys
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
@@ -174,6 +174,11 @@ def may_be_model(_self, collection):
     return plan.PLAN not in collection
 
 
+def may_be_around(_self, collection):
+    # (Another plan's own can be, for a storey.)
+    return plan.PLAN not in collection or collection.get(plan.PART) == "home"
+
+
 class DRIFT_PG_plan(bpy.types.PropertyGroup):
     own_height: BoolProperty(
         name="Own Wall Height",
@@ -230,6 +235,19 @@ class DRIFT_PG_plan(bpy.types.PropertyGroup):
         subtype="DISTANCE",
         default=0.0,
         update=set_here("own_level", level_changed),
+    )
+    send_model: BoolProperty(
+        name="Send Model to Drift",
+        description="Each time the .blend is saved, write the plan as it stands here, with what is "
+        "built round it, beside the drawing: Drift draws sections and elevations from it",
+        default=False,
+    )
+    around: PointerProperty(
+        name="With",
+        description="Another collection to send with the plan's own: a roof, stairs, the site, or one "
+        "with all the storeys in it",
+        type=bpy.types.Collection,
+        poll=may_be_around,
     )
 
 
@@ -555,6 +573,31 @@ class DRIFT_OT_move_storey(bpy.types.Operator):
         return {"FINISHED"} if storeys.move(root, 1 if self.up else -1) else {"CANCELLED"}
 
 
+class DRIFT_OT_send_model(bpy.types.Operator):
+    """Write the plan's model beside the drawing now, for Drift to draw sections and elevations from"""
+
+    bl_idname = "drift.send_model"
+    bl_label = "Send Model to Drift"
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return plan.root_of(context.active_object) is not None
+
+    def execute(self, context):
+        root = plan.root_of(context.active_object)
+        sent, text = model.try_to_send(root)
+        if not sent:
+            text = text or model.unsent(root)
+            set_status(text)
+            self.report({"ERROR"}, text)
+            return {"CANCELLED"}
+        text = text or model.up_to_date(root)
+        set_status(text)
+        self.report({"INFO"}, text)
+        return {"FINISHED"}
+
+
 def followed(obj):
     """The object that says which file ``obj`` follows: itself, or its plan's root."""
     return obj if curves.is_profile(obj) else plan.root_of(obj)
@@ -627,6 +670,9 @@ class DRIFT_PT_profiles(bpy.types.Panel):
             self.draw_said(box, [said], root)
         self.draw_own(box, settings, "own_sill", "sill_height", "Window Sill", USUAL)
         box.prop(settings, "ceilings")
+        box.prop(settings, "send_model")
+        box.prop(settings, "around")
+        box.operator(DRIFT_OT_send_model.bl_idname, text="Send Now", icon="EXPORT")
         self.draw_storeys(box, root)
         gone = len(plan.gone(root))
         if gone:
@@ -740,6 +786,7 @@ def on_undo(*_):
 @persistent
 def on_load(*_):
     plan.forget()
+    model.forget()
     for root in plan.roots():
         plan.adopt(root)
 
@@ -750,11 +797,19 @@ def on_save(*_):
     plan.disown_duplicates()
 
 
+@persistent
+def on_saved(*_):
+    text = model.send_all()
+    if text:
+        set_status(text)
+
+
 HANDLERS = (
     ("undo_post", on_undo),
     ("redo_post", on_undo),
     ("load_post", on_load),
     ("save_pre", on_save),
+    ("save_post", on_saved),
 )
 
 
@@ -779,6 +834,7 @@ classes = (
     DRIFT_OT_lathe,
     DRIFT_OT_clear_gone,
     DRIFT_OT_move_storey,
+    DRIFT_OT_send_model,
     DRIFT_PT_profiles,
 )
 

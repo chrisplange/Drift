@@ -195,6 +195,37 @@ A plan waits while any part of it is open in Edit Mode, and while something is b
 runs. **Reload All**, and importing the file again, put everything back to what Drift has: copies you
 moved sideways, shapes you edited and parts you deleted.
 
+## 7. Sections and elevations from the model
+
+Model the roof, the stairs and the site round the plan in Blender, and send it all back: Drift draws
+sections and elevations from it.
+
+### Send the model from Blender
+
+1. Put what you built round the plan in the **Plan** collection, or in a collection of its own.
+2. Select anything of the plan. In the **Drift** tab, if you made a collection of its own, choose it in
+   **With**.
+3. Tick **Send Model to Drift**, and save the .blend.
+
+From then on, each time you save, the add-on writes `Plan.drift-model.obj` beside `Plan.drift`. To send it
+without saving, click **Send Now**. A model that hasn't changed leaves the file alone.
+
+- **What goes:** all in the **Plan** collection and in the one in **With**, as it renders: with modifiers,
+  curves and text as they show, and your models in place of the symbols, doors and windows.
+- **What stays out:** objects and collections whose camera icon is off in the Outliner, collections that
+  are unticked there, and what has no faces, such as the layers' lines. A block copy without a model has
+  only lines. What you only hide in the 3D view (**H**) still goes.
+- **Another storey** has a drawing and a model of its own. To have the whole building in one model, put
+  the storeys above in a collection and choose that in **With**.
+- **Where it is:** in the drawing's coordinates, in meters, wherever you moved the **Plan** empty and
+  whatever the scene's units are.
+- **Names:** Drift knows the model's parts by their names, and its materials by theirs. Give the roof a
+  name that stays. A model of several objects in a door is `D01 Leaf`, `D01 Handle` and so on.
+
+If the file can't be written (a read-only folder, say), the .blend is saved all the same, and the **Drift**
+tab says why the model wasn't sent. If two .blends follow one drawing, tick it in only one of them: they
+would write the same file.
+
 ## Good to know
 
 - Auto-reload is set for each scene, and a plan goes by the scene it is in: its **Auto-reload** and its

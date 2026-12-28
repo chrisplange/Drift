@@ -26,10 +26,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
 import drift_profiles  # noqa: E402
-from drift_profiles import convert, curves, materials, openings, plan, source, storeys, ui  # noqa: E402
+from drift_profiles import (  # noqa: E402
+    convert,
+    curves,
+    materials,
+    model,
+    obj as objs,
+    openings,
+    plan,
+    source,
+    storeys,
+    ui,
+)
 
 FIXTURE = os.path.join(HERE, "fixtures", "Trim.drift-profiles.json")
 PLAN = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
+MODEL = os.path.join(HERE, "fixtures", "Plan.drift-model.obj")
 HEIGHTS = os.path.join(HERE, "fixtures", "Heights.drift-link.json")
 OPEN_IN_BLENDER = os.path.join(
     HERE, "..", "..", "..", "crates", "drift-app", "src", "app", "open_in_blender.py"
@@ -1792,6 +1804,380 @@ def faults():
     shutil.rmtree(f.dir)
 
 
+def solid(vertices, faces):
+    """A mesh of these, to be linked somewhere."""
+    mesh = bpy.data.meshes.new("Solid")
+    mesh.from_pydata(vertices, [], faces)
+    return mesh
+
+
+def box(x, y, z):
+    """A box from the origin, its faces looking out."""
+    corners = [(i * x, j * y, k * z) for k in (0, 1) for j in (0, 1) for i in (0, 1)]
+    faces = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    return solid(corners, faces)
+
+
+def gable():
+    """A gable roof for the plan's house, 0.2 m thick, resting on its walls."""
+    end = [(-0.4, 2.175), (2.0, 3.975), (4.4, 2.175), (4.4, 2.375), (2.0, 4.175), (-0.4, 2.375)]
+    vertices = [(x, y, z) for x in (-0.5, 5.5) for y, z in end]
+    sides = [(i, i + 6, (i + 1) % 6 + 6, (i + 1) % 6) for i in range(6)]
+    return solid(vertices, [tuple(range(6)), tuple(range(11, 5, -1))] + sides)
+
+
+def put(mesh, name, collection, material=None):
+    if material:
+        mesh.materials.append(bpy.data.materials.new(material))
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    return obj
+
+
+class Read:
+    """What a model file says, by object: its corners, and its faces with their materials."""
+
+    def __init__(self, path):
+        with open(path, encoding="utf-8", newline="") as f:
+            self.text = f.read()
+        lines = self.text.split("\n")
+        assert lines[:4] == ["# Drift model 1", "# source: Plan.drift", "# unit: m", "# up: Z"]
+        assert lines.pop() == ""
+        self.vertices, self.objects, material = [], {}, None
+        for line in lines[4:]:
+            what, _, rest = line.partition(" ")
+            if what == "v":
+                self.vertices.append(tuple(float(x) for x in rest.split()))
+            elif what == "o":
+                assert rest not in self.objects, rest
+                faces = self.objects[rest] = []
+            elif what == "usemtl":
+                material = rest or None
+            else:
+                assert what == "f", line
+                faces.append((tuple(int(i) - 1 for i in rest.split()), material))
+
+    def size(self, name):
+        """The lowest and the highest corner of an object."""
+        at = [self.vertices[i] for f, _ in self.objects[name] for i in f]
+        return tuple(min(c) for c in zip(*at)), tuple(max(c) for c in zip(*at))
+
+    def materials(self, name):
+        return {m for _, m in self.objects[name]}
+
+    def volume(self, name):
+        """Of an object, which must be closed, and its faces look out."""
+        sides, six = set(), 0.0
+        for face, _ in self.objects[name]:
+            for i, a in enumerate(face):
+                assert (face[i - 1], a) not in sides, name
+                sides.add((face[i - 1], a))
+            (ax, ay, az), *rest = (self.vertices[i] for i in face)
+            for (bx, by, bz), (cx, cy, cz) in zip(rest, rest[1:]):
+                six += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+        assert all((b, a) in sides for a, b in sides), "{} isn't closed".format(name)
+        assert six > 0.0, "{} is inside out".format(name)
+        return six / 6.0
+
+
+def ids():
+    """What there is in the .blend."""
+    kinds = (bpy.data.scenes, bpy.data.objects, bpy.data.meshes, bpy.data.collections, bpy.data.curves)
+    return [[(x.name, x.users) for x in kind] for kind in kinds]
+
+
+def sent():
+    """The model going back to Drift: the plan with a roof on it, just as the file Drift's own tests
+    read has it."""
+    f = Following()
+    home = bpy.data.collections["Plan"]
+    roof = put(gable(), "Roof", home, "Tiles")
+    before = ids()
+    ui.select(bpy.context, [f.walls("w1", "w2")])
+    assert bpy.ops.drift.send_model() == {"FINISHED"}
+    assert "Sent Plan's model to Drift" in bpy.context.window_manager.drift_status
+    assert ids() == before, "nothing is left of it here"
+    path = os.path.join(f.dir, "Plan.drift-model.obj")
+    assert sorted(os.listdir(f.dir)) == ["Plan.drift-link.json", "Plan.drift-model.obj"]
+    got = Read(path)
+    if os.environ.get("DRIFT_BLESS"):
+        shutil.copy(path, MODEL)
+    assert objs.same(got.text, Read(MODEL).text), "not as the fixture (DRIFT_BLESS=1 writes it)"
+
+    # The same names as here, a floor for each room, and none of the lines.
+    assert {"Walls", "Roof", "D01", "W01", "101 Kitchen", "D01 floor"} <= set(got.objects), got.objects
+    assert not {"Layer 1", "Furniture", "Bed"} & set(got.objects), got.objects
+    lo, hi = got.size("Roof")
+    assert near(lo, (-0.5, -0.4, 2.175)) and near(hi, (5.5, 4.4, 4.175)), (lo, hi)
+    assert abs(got.volume("Roof") - 6.0 * 4.8 * 0.2) < 1e-4
+    assert got.materials("Roof") == {"Tiles"} and got.materials("Walls") == {"Layer 1"}
+    lo, hi = got.size("Walls")
+    assert near(lo, (-0.1, -0.1, 0.0)) and near(hi, (5.1, 4.1, 2.4)), (lo, hi)
+    for obj in f.parts("walls"):
+        assert abs(got.volume(obj.name) - volume(obj)) < 1e-4
+    # The door is where the plan has it, and stands up.
+    lo, hi = got.size("D01")
+    assert near(lo, (0.8, -0.1, 0.0)) and near(hi, (1.7, 0.1, 2.1)), (lo, hi)
+
+    # Put elsewhere here, turned and mirrored, and in a scene in millimetres: the same drawing.
+    f.root.location = (3.0, -2.0, 5.0)
+    f.root.rotation_euler = (0.0, 0.0, 0.7)
+    f.root.scale.x = -1.0
+    roof.parent = f.root
+    stamp = os.stat(path).st_mtime_ns
+    assert not model.send(f.root) and os.stat(path).st_mtime_ns == stamp, "left alone"
+    bpy.context.scene.unit_settings.scale_length = 0.001
+    ui.reload_and_report(None, bpy.context.scene, always=True)
+    roof.scale = (1000.0,) * 3
+    model.send(f.root)
+    assert objs.same(got.text, Read(path).text, 1e-4)
+    shutil.rmtree(f.dir)
+
+
+def sent_as_shown():
+    """What goes and what doesn't, and in what shape."""
+    f = Following()
+    ctx, path = bpy.context, model.path_of(f.root)
+    home, outside = bpy.data.collections["Plan"], bpy.data.collections.new("Site")
+    ctx.scene.collection.children.link(outside)
+    settings = f.root.drift_plan_settings
+    settings.around = outside
+
+    def send():
+        model.send(f.root)
+        return Read(path)
+
+    # Models in place of symbols: a mirrored bed (of two pieces, one hidden here and one not rendered)
+    # and one that is not.
+    kit = bpy.data.collections.new("Bed model")
+    frame = put(box(2.0, 1.0, 0.4), "Frame", kit, "Oak")
+    mattress = put(box(1.0, 1.0, 0.2), "Mattress", kit)
+    mattress.location.z = 0.4
+    mattress.hide_viewport = True
+    aid = put(box(9.0, 9.0, 9.0), "Aid", kit)
+    aid.hide_render = True
+    beds = {i: f.part("copy " + i) for i in ("i13", "i14", "i15")}
+    for bed in beds.values():
+        plan.symbol_of(bed).drift_model = kit
+    # Modifiers, on what is hidden with the eye and with the monitor.
+    lifted = put(box(1.0, 1.0, 1.0), "Lifted", home)
+    lifted.modifiers.new("Array", "ARRAY").count = 3
+    lifted.hide_set(True)
+    away = put(box(1.0, 1.0, 1.0), "Away", outside)
+    away.modifiers.new("Solidify", "SOLIDIFY").thickness = 0.0
+    away.modifiers.new("Array", "ARRAY").count = 2
+    away.hide_viewport = True
+    # Mirrored, and made inside out.
+    flipped = put(box(1.0, 2.0, 3.0), "Flipped", home)
+    flipped.scale = (-1.0, 1.0, 2.0)
+    turned = [tuple(p.vertices)[::-1] for p in lifted.data.polygons]
+    put(solid([v.co for v in lifted.data.vertices], turned), "Inside out", home)
+    # Not rendered, not ticked, in both, and what has no faces.
+    put(box(1.0, 1.0, 1.0), "Off", home).hide_render = True
+    old = bpy.data.collections.new("Old roof")
+    home.children.link(old)
+    put(box(1.0, 1.0, 1.0), "Old", old)
+    child = ctx.view_layer.layer_collection.children["Plan"].children["Old roof"]
+    child.exclude = True
+    outside.objects.link(flipped)
+    bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
+    outside.objects.link(bpy.data.objects["Sun"])
+    # Text and a curve with a thickness, and names no line of a file could have.
+    text = bpy.data.curves.new("Sign", "FONT")
+    text.body, text.extrude = "O", 0.1
+    outside.objects.link(bpy.data.objects.new("Sign # 1\nof 2\\", text))
+    rail = bpy.data.curves.new("Rail", "CURVE")
+    rail.dimensions, rail.bevel_depth = "3D", 0.05
+    rail.splines.new("POLY").points.add(1)
+    rail.splines[0].points[1].co = (3.0, 0.0, 0.0, 1.0)
+    outside.objects.link(bpy.data.objects.new("Rail", rail))
+    # Two materials and a face in neither, and one set on the object.
+    two = put(box(1.0, 1.0, 1.0), "Two", home, "Red")
+    two.data.materials.append(None)
+    two.data.polygons[0].material_index = 1
+    two.data.polygons[1].material_index = 7
+    own = put(two.data, "Two again", home)
+    own.material_slots[0].link = "OBJECT"
+    own.material_slots[0].material = bpy.data.materials.new("Blue")
+    # What nodes strew, from an object that isn't rendered itself.
+    stone = put(box(0.1, 0.1, 0.1), "Stone", outside)
+    stone.hide_render = True
+    tree = bpy.data.node_groups.new("Strew", "GeometryNodeTree")
+    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    node = tree.nodes.new
+    line, strew = node("GeometryNodeMeshLine"), node("GeometryNodeInstanceOnPoints")
+    info, last = node("GeometryNodeObjectInfo"), node("NodeGroupOutput")
+    line.inputs["Count"].default_value = 4
+    info.inputs["Object"].default_value = stone
+    info.inputs["As Instance"].default_value = True
+    tree.links.new(line.outputs["Mesh"], strew.inputs["Points"])
+    tree.links.new(info.outputs["Geometry"], strew.inputs["Instance"])
+    tree.links.new(strew.outputs["Instances"], last.inputs[0])
+    gravel = put(bpy.data.meshes.new("Gravel"), "Gravel", outside)
+    gravel.modifiers.new("Strew", "NODES").node_group = tree
+
+    before = ids()
+    got = send()
+    assert ids() == before
+    assert mattress.hide_viewport and away.hide_viewport and lifted.hide_get(), "as they were"
+    names = set(got.objects)
+    assert not {n for n in names if "Aid" in n or n in ("Off", "Old", "Sun", "Stone")}, names
+    for i, bed in beds.items():
+        assert bed.name not in names, names
+        assert abs(got.volume(bed.name + " Frame") - 0.8) < 1e-5
+        assert abs(got.volume(bed.name + " Mattress") - 0.2) < 1e-5
+        assert got.materials(bed.name + " Frame") == {"Oak"}
+        assert got.materials(bed.name + " Mattress") == {None}, "not oak too"
+    # (Turned half round and mirrored: its x to the right, its y down.)
+    lo, hi = got.size(beds["i15"].name + " Frame")
+    assert near(lo, (4.8, 2.5, 0.0)) and near(hi, (6.8, 3.5, 0.4)), (lo, hi)
+    lo, hi = got.size("Lifted")
+    assert near(hi, (3.0, 1.0, 1.0)), hi
+    assert near(got.size("Away")[1], (2.0, 1.0, 1.0))
+    assert abs(got.volume("Flipped") - 12.0) < 1e-4 and abs(got.volume("Inside out") - 1.0) < 1e-5
+    assert got.size("Flipped")[0][0] == -1.0
+    assert "Sign 1 of 2" in names, names
+    assert abs(got.size("Sign 1 of 2")[1][2] - 0.1) < 1e-5
+    lo, hi = got.size("Rail")
+    assert near((lo[0], hi[0], hi[2]), (0.0, 3.0, 0.05), 1e-3), (lo, hi)
+    assert len(got.objects["Rail"]) == len({face for face, _ in got.objects["Rail"]}), "once"
+    assert got.materials("Two") == {"Red", None} and got.materials("Two again") == {"Blue", None}
+    assert len(got.objects["Gravel Stone"]) == 4 * 6, names
+
+    # The same again, and with something renamed: the names of the rest stay.
+    assert not model.send(f.root)
+    frame.name = "Boards"
+    assert set(send().objects) ^ names == {
+        b.name + piece for b in beds.values() for piece in (" Boards", " Frame")
+    }
+
+    # Another storey isn't this plan's, wherever its collection is, unless it is asked for.
+    upper = os.path.join(f.dir, "Upper.drift-link.json")
+    shutil.copy(PLAN, upper)
+    second = plan.import_plan(ctx, upper)
+    for r in (f.root, second):
+        r.drift_plan_settings.building = "House"
+    ctx.view_layer.update()
+    above = bpy.data.collections["Upper"]
+    ctx.scene.collection.children.unlink(above)
+    home.children.link(above)
+    names = {o.name for o in plan.of_plan(bpy.data.objects, second[plan.PLAN])["walls"]}
+    assert not names & set(send().objects)
+    settings.around = above
+    got = send()
+    assert all(near(got.size(n)[0][2:], (2.4,)) for n in names), names
+    # The upper one's own model starts at its own floor.
+    model.send(second)
+    with open(model.path_of(second), encoding="utf-8") as out:
+        assert out.readlines()[1] == "# source: Upper.drift\n"
+
+    # Chosen though it is unticked, it still goes.
+    settings.around = outside
+    ctx.view_layer.layer_collection.children["Site"].exclude = True
+    assert "Rail" in send().objects
+    # The chosen collection deleted.
+    bpy.data.collections.remove(outside)
+    assert settings.around is None and "Rail" not in send().objects
+    shutil.rmtree(f.dir)
+
+
+def sent_on_saving():
+    """With the .blend, where that is asked for; and whatever goes wrong, the .blend is saved."""
+    f = Following()
+    ctx, path = bpy.context, model.path_of(f.root)
+    blend = os.path.join(f.dir, "Scene.blend")
+    settings = f.root.drift_plan_settings
+    assert not settings.send_model
+    save = lambda: bpy.ops.wm.save_as_mainfile(filepath=blend)  # noqa: E731
+    save()
+    assert not os.path.exists(path), "not unless it is asked for"
+    settings.send_model = True
+    save()
+    first = Read(path).text
+    stamp = os.stat(path).st_mtime_ns
+    ctx.window_manager.drift_status = ""
+    save()
+    assert os.stat(path).st_mtime_ns == stamp and ctx.window_manager.drift_status == ""
+    # Kept in the .blend, and written from it once it is opened again.
+    bpy.ops.wm.open_mainfile(filepath=blend)
+    f.root = plan.roots()[0]
+    settings = f.root.drift_plan_settings
+    assert settings.send_model
+    os.remove(path)
+    save()
+    assert objs.same(Read(path).text, first)
+
+    # Undoing across a save.
+    bpy.ops.ed.undo_push(message="Start")
+    house = f.walls("w1", "w2")
+    house.location.x = 1.0
+    bpy.ops.ed.undo_push(message="Moved")
+    save()
+    assert not objs.same(Read(path).text, first)
+    bpy.ops.ed.undo()
+    ctx.view_layer.update()
+    ui.auto_reload()
+    save()
+    assert objs.same(Read(path).text, first)
+    bpy.ops.ed.redo()
+    ctx.view_layer.update()
+    assert f.walls("w1", "w2").location.x == 1.0
+    bpy.ops.ed.undo()
+
+    # Saved in the middle of editing: what is saved is what goes.
+    house = f.walls("w1", "w2")
+    ctx.view_layer.objects.active = house
+    bpy.ops.object.mode_set(mode="EDIT")
+    save()
+    assert objs.same(Read(path).text, first) and house.mode == "EDIT"
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Where it can't be written, that is said once, with nothing left behind, until it can.
+    os.remove(path)
+    os.mkdir(path)
+    there = sorted(os.listdir(f.dir))
+    save()
+    assert "Plan's model wasn't sent" in ctx.window_manager.drift_status
+    ctx.window_manager.drift_status = ""
+    save()
+    assert ctx.window_manager.drift_status == "", "said once"
+    assert sorted(os.listdir(f.dir)) == there
+    ui.select(ctx, [f.walls("w1", "w2")])
+    try:
+        bpy.ops.drift.send_model()
+        raise AssertionError("sent into a folder")
+    except RuntimeError as e:
+        assert "wasn't sent" in str(e), e
+    os.rmdir(path)
+    save()
+    assert "Sent Plan's model" in ctx.window_manager.drift_status and os.path.isfile(path)
+    # The link stopped in Drift; and a fault of the add-on's own.
+    link = f.path + ".away"
+    os.rename(f.path, link)
+    save()
+    assert "link the drawing in Drift" in ctx.window_manager.drift_status
+    os.rename(link, f.path)
+    real = model.shapes
+    model.shapes = lambda root: 1 / 0
+    try:
+        save()
+    finally:
+        model.shapes = real
+    assert "division by zero" in ctx.window_manager.drift_status
+    save()
+    assert "Drift has Plan's model as it is" in ctx.window_manager.drift_status
+    # Nothing to send leaves the last one alone.
+    for obj in list(bpy.data.objects):
+        if plan.root_of(obj) is not None and not plan.is_root(obj):
+            obj.hide_render = True
+    save()
+    assert "nothing with faces" in ctx.window_manager.drift_status
+    assert objs.same(Read(path).text, first)
+    shown = panel(plan.roots()[0])
+    assert {"Send Model to Drift", "With", "Send Now"} <= set(shown), shown
+    shutil.rmtree(f.dir)
+
+
 def opened_from_drift():
     """File → Export → Open in Blender: what Drift has Blender run, with the add-on installed as
     the extension it is, too old, and not at all."""
@@ -1879,6 +2265,9 @@ def everything():
         doors()
         surfaces()
         faults()
+        sent()
+        sent_as_shown()
+        sent_on_saving()
     finally:
         drift_profiles.unregister()
     opened_from_drift()

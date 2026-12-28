@@ -132,6 +132,41 @@ its manifest. CI fails if the version in
 `integrations/blender/drift_profiles/blender_manifest.toml` isn't Cargo.toml's. After a
 version bump, run the script once and commit the manifest.
 
+## The Blender add-on on extensions.blender.org
+
+Listed there, the add-on is installed and updated from inside Blender. It isn't listed yet: it is
+sent in with your Blender ID, so only you can do it.
+
+**Before each upload,** check the zip as the site does, with any Blender from 5.0 on:
+
+```powershell
+python scripts/package-blender-addon.py
+blender --command extension validate dist/drift_profiles-<version>.zip
+```
+
+The manifest has what the site asks for: a tagline of at most 64 characters with no full stop, the
+reason for its one permission (`files`) in as few, a GPL license, a website, tags from Blender's list
+and a `blender_version_min` of three numbers.
+
+**The first time:**
+
+1. Sign in at <https://extensions.blender.org> with your Blender ID, and choose to upload an
+   extension.
+2. Upload the zip from the release. The name, tagline, version and license are read from it.
+3. Add a description (what [Plans in Blender](guide/tutorials/16-plans-in-blender.md) and
+   [Profiles in Blender](guide/tutorials/13-profiles-in-blender.md) say it does, and that it needs
+   Drift), an icon and a picture or two, and the releases repository as its support page.
+4. Send it for review. Blender's volunteers read the code and may ask for changes. Say on #970 when it
+   is listed, or why it isn't.
+5. Once it is, make Get Extensions the first way to install it: in the guide's
+   [Profiles in Blender](guide/tutorials/13-profiles-in-blender.md#3-install-the-add-on) and in the
+   message in `crates/drift-app/src/app/open_in_blender.py`.
+
+**Each release after that:** upload the release's zip as a new version, with a line on what
+changed. If only Drift changed, that can be skipped: the files Drift writes for Blender have a
+`"version"` of their own, so an add-on from another release goes on working until that number changes,
+and then says to update.
+
 ## Building the Mac download on your own Mac
 
 When GitHub has no macOS runner to give, the Package workflow can build the disk image on a

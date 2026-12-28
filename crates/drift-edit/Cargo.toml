@@ -28,7 +28,7 @@ dwg = ["drift-io/dwg"]
 # The test-only helpers other crates' tests call: `make_block`, `save_variant`, `text_items`,
 # `fill_new_shape`, the `test_sketches` module and the `editor::probes` accessors. drift-app
 # turns it on for its own tests; nothing else should.
-test-support = []
+test-support = ["drift-io/test-support"]
 # Test-only: the heuristic ledger's switches (`drift_solver::ablation`), for
 # `scripts/solver-bar/ablate.py`. No build of the app should turn it on.
 ablate = ["drift-solver/ablate"]

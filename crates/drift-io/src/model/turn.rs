@@ -38,6 +38,16 @@ impl Turn {
         }
     }
 
+    /// The views' X, Y and Z, in the file's axes, as a drawing's record keeps them.
+    pub fn axes(&self) -> [DVec3; 3] {
+        self.axes
+    }
+
+    /// The turn that has these: unit vectors, square to each other.
+    pub fn from_axes(axes: [DVec3; 3]) -> Self {
+        Turn { axes }
+    }
+
     /// A direction in the file, as the views have it.
     pub fn apply(&self, v: DVec3) -> DVec3 {
         DVec3::from_array(self.axes.map(|a| a.dot(v)))

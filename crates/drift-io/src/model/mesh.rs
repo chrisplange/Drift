@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use drift_core::{DVec2, DVec3};
 
+use super::parts::{Model, Names, Of};
+
 /// More triangles than this are refused: the prototype projects on the UI thread.
 pub const MAX_TRIANGLES: usize = 2_000_000;
 
@@ -19,22 +21,10 @@ pub struct Mesh {
 }
 
 impl Mesh {
-    /// Read a mesh file by its name's extension.
+    /// Read a mesh file by its name's extension, without what it says its parts are
+    /// ([`Model::read`] keeps that).
     pub fn read(name: &str, bytes: &[u8]) -> Result<Mesh, String> {
-        let lower = name.to_ascii_lowercase();
-        let mesh = if lower.ends_with(".obj") {
-            read_obj(&String::from_utf8_lossy(bytes))?
-        } else {
-            read_stl(bytes)?
-        };
-        if mesh.vertices.iter().any(|v| !v.is_finite()) {
-            return Err("it has a vertex that isn't a number".into());
-        }
-        let mesh = mesh.welded();
-        if mesh.triangles.is_empty() {
-            return Err("it has no faces".into());
-        }
-        Ok(mesh)
+        Model::read(name, bytes).map(|m| m.mesh)
     }
 
     /// The corners of its box.
@@ -66,6 +56,7 @@ impl Mesh {
     }
 
     /// With vertices at the same place made one, and triangles without area on them dropped.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn welded(&self) -> Mesh {
         self.welded_within(self.diagonal() * WELD)
     }
@@ -73,23 +64,31 @@ impl Mesh {
     /// [`welded`](Self::welded), vertices within `tol` of each other being at the same
     /// place.
     pub(super) fn welded_within(&self, tol: f64) -> Mesh {
+        self.welded_from(tol).0
+    }
+
+    /// [`welded_within`](Self::welded_within), and which of its triangles each one left was.
+    pub(super) fn welded_from(&self, tol: f64) -> (Mesh, Vec<u32>) {
         let (lo, _) = self.bounds();
         let mut joiner = Joiner::new(lo, tol);
         let mut to: Vec<Option<u32>> = vec![None; self.vertices.len()];
         let mut triangles = Vec::with_capacity(self.triangles.len());
-        for t in &self.triangles {
+        let mut was = Vec::with_capacity(self.triangles.len());
+        for (t, k) in self.triangles.iter().zip(0..) {
             let t = t.map(|i| {
                 let i = i as usize;
                 *to[i].get_or_insert_with(|| joiner.join(self.vertices[i]))
             });
             if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
                 triangles.push(t);
+                was.push(k);
             }
         }
-        Mesh {
+        let mesh = Mesh {
             vertices: joiner.points,
             triangles,
-        }
+        };
+        (mesh, was)
     }
 }
 
@@ -148,14 +147,28 @@ fn too_many() -> String {
     format!("it has over {MAX_TRIANGLES} triangles: export it with a coarser mesh")
 }
 
-/// Wavefront OBJ: its vertices and faces. Everything else (normals, materials, lines, curves)
-/// is passed over.
-fn read_obj(text: &str) -> Result<Mesh, String> {
+/// Wavefront OBJ: its vertices and faces, and which object and material each face is in.
+/// Everything else (normals, lines, curves, what the materials look like) is passed over.
+///
+/// A file that names no objects may have groups, which say the same. (Where it has both, the
+/// groups are parts of its objects.)
+pub(super) fn read_obj(text: &str) -> Result<Model, String> {
     let mut mesh = Mesh::default();
+    let mut objects = Names::default();
+    let mut groups = Names::default();
+    let mut materials = Names::default();
+    // The ones a face is in now. (Before the first name, a part without one.)
+    let (mut object, mut group) = (objects.named(""), groups.named(""));
+    let mut material = None;
+    let mut of: Vec<(u32, u32, Option<u32>)> = Vec::new();
+    // (Blender writes each object's own material after its name, and nothing for one without
+    // any: that one isn't made of what the last one was. In others, Drift's add-on's too, a material
+    // goes on.)
+    let own_materials = unmarked(text).starts_with("# Blender");
     // (A long face may be carried over lines with a backslash.)
     let text = unmarked(text).replace("\\\r\n", " ").replace("\\\n", " ");
-    for (n, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or_default();
+    for (n, whole) in text.lines().enumerate() {
+        let line = whole.split('#').next().unwrap_or_default();
         let mut words = line.split_whitespace();
         match words.next() {
             Some("v") => {
@@ -185,11 +198,39 @@ fn read_obj(text: &str) -> Result<Mesh, String> {
                 if mesh.triangles.len() > MAX_TRIANGLES {
                     return Err(too_many());
                 }
+                of.resize(mesh.triangles.len(), (object, group, material));
+            }
+            Some("o") => {
+                object = objects.named(name_of(whole));
+                if own_materials {
+                    material = None;
+                }
+            }
+            Some("g") => group = groups.named(name_of(whole)),
+            Some("usemtl") => {
+                let name = name_of(whole);
+                material = (!name.is_empty()).then(|| materials.named(name));
             }
             _ => {}
         }
     }
-    Ok(mesh)
+    let grouped = objects.names.len() == 1;
+    let of = of.into_iter().map(|(object, group, material)| Of {
+        part: if grouped { group } else { object },
+        material,
+    });
+    let of = of.collect();
+    let parts = if grouped { groups } else { objects };
+    Ok(Model::new(mesh, parts.names, materials.names, of))
+}
+
+/// The name a line gives after its first word. It may have spaces in it, and a `#` that is no
+/// comment's: only one that stands alone starts one.
+fn name_of(line: &str) -> &str {
+    let line = line.trim();
+    let name = line.split_once(char::is_whitespace).map_or("", |(_, n)| n);
+    let name = name.split_once(" # ").map_or(name, |(n, _)| n);
+    name.trim()
 }
 
 /// Split a flat polygon into triangles by cutting its ears (modellers write faces of any
@@ -295,7 +336,7 @@ fn round_about(polygon: &[(u32, DVec2)]) -> bool {
 }
 
 /// STL, binary or text.
-fn read_stl(bytes: &[u8]) -> Result<Mesh, String> {
+pub(super) fn read_stl(bytes: &[u8]) -> Result<Mesh, String> {
     // A binary file's length follows from its triangle count. (Its header may say "solid",
     // so that doesn't tell them apart.)
     let count = bytes

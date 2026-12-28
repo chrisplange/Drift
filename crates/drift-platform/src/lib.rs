@@ -123,6 +123,8 @@ pub enum FileEvent {
     },
     /// A folder was chosen ([`Files::pick_folder`]).
     Folder(FilePath),
+    /// A program was chosen ([`Files::pick_program`]): where it is, not read.
+    Program(FilePath),
     Failed(String),
     /// The user closed the file picker without choosing a file.
     Cancelled,
@@ -284,6 +286,24 @@ impl Files {
         self.post(FileEvent::Failed(
             "folders are not supported on the web".into(),
         ));
+    }
+
+    /// Ask the user for a program (an app, on macOS): [`FileEvent::Program`]. Native only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pick_program(&self) {
+        let this = self.clone();
+        let picker = self.picker();
+        spawn(async move {
+            let _picker = picker;
+            let mut dialog = this.dialog.clone();
+            if cfg!(windows) {
+                dialog = dialog.add_filter("Programs", &["exe"]);
+            }
+            this.post(match dialog.pick_file().await {
+                Some(program) => FileEvent::Program(program.path().to_owned()),
+                None => FileEvent::Cancelled,
+            });
+        });
     }
 
     /// Open a file by its path (a recent file, or one passed on the command line). Native

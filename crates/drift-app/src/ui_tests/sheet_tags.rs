@@ -26,7 +26,13 @@ fn tags(h: &Harness<'_, DriftApp>, p: &Plan) -> Vec<(SheetAnnotationId, String, 
         .collect()
 }
 
-fn note(h: &mut Harness<'_, DriftApp>, p: &Plan, text: &str, door: OpeningId, at: DVec2) {
+pub(super) fn note(
+    h: &mut Harness<'_, DriftApp>,
+    p: &Plan,
+    text: &str,
+    door: OpeningId,
+    at: DVec2,
+) {
     let ed = &mut h.state_mut().drawing.editor;
     let to = Anchor::Free(ed.doc.opening_middle(door).unwrap());
     let mut a = SheetAnnotation::note(text, at);

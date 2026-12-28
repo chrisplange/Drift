@@ -390,6 +390,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.25) Where views of a 3D model came from.
+        let models: Vec<_> = doc.models().map(|(_, m)| m.clone()).collect();
+        if (version, addition) >= (54, 25) {
+            assert_eq!(models, [fixture_model(&doc)], "{}", at("a model's views"));
+        } else {
+            assert_eq!(models, [], "{}", at("no models"));
+        }
         // (54.23) The layers a block was made of.
         let made_of: Vec<_> = doc.blocks().flat_map(|(_, b)| b.layers.clone()).collect();
         if (version, addition) >= (54, 23) {
@@ -1218,6 +1225,21 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let jamb_depth = ((version, addition) >= (47, 1)).then_some(5.5 * 25.4);
             assert_eq!(door.jamb_depth, jamb_depth, "{}", at("jamb depth"));
             assert_eq!(door.jamb_width, None, "{}", at("jamb width"));
+            // (54.24) How high the walls and the openings in them are; before, not said.
+            let heights = fixture_heights();
+            let of =
+                |want: &drift_core::Amount| ((version, addition) >= (54, 24)).then(|| want.clone());
+            assert_eq!(
+                doc.wall_height(),
+                of(&heights[0]).as_ref(),
+                "{}",
+                at("height")
+            );
+            let own: Vec<_> = doc.walls().map(|(_, w)| w.height.clone()).collect();
+            let want = [None, of(&heights[1]), None, None];
+            assert_eq!(own, want, "{}", at("walls' own heights"));
+            let sills: Vec<_> = doc.openings().map(|(_, o)| o.sill.clone()).collect();
+            assert_eq!(sills, [of(&heights[2]), None], "{}", at("sills"));
             // (51.1) A driving dimension between the door's two jambs: its width.
             let corners = door_jamb_corners(&doc);
             let held: Vec<_> = doc
@@ -1395,6 +1417,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             at("deterministic save")
         );
     }
+}
+
+/// How high the fixture's walls are, how high its second one is, and the door's sill (54.24).
+fn fixture_heights() -> [drift_core::Amount; 3] {
+    let linked = |value: f64, expr: &str| drift_core::Amount {
+        value,
+        expr: Some(expr.into()),
+    };
+    [
+        linked(2700.0, "2400 + 300"),
+        1100.0.into(),
+        linked(37.5, "75 / 2"),
+    ]
 }
 
 /// The layers the fixture's bench was made of (54.23).
@@ -2566,7 +2601,134 @@ fn fixture_drawing() -> Document {
         standard: drift_core::Standard::Architectural,
         ..doc.draft_style()
     });
+    // (54.24) How high the walls are, one of them lower, and the door up a step.
+    let [height, lower, sill] = fixture_heights();
+    doc.set_wall_height(Some(height)).unwrap();
+    let (id, wall) = doc.walls().nth(1).map(|(id, w)| (id, w.clone())).unwrap();
+    let height = Some(lower);
+    doc.set_wall(id, drift_core::Wall { height, ..wall })
+        .unwrap();
+    let (id, door) = (doc.openings().next())
+        .map(|(id, o)| (id, o.clone()))
+        .unwrap();
+    let sill = Some(sill);
+    doc.set_opening(id, drift_core::Opening { sill, ..door })
+        .unwrap();
+    // (54.25) Some of its curves are the views of a 3D model.
+    let model = fixture_model(&doc);
+    doc.add_model(model).unwrap();
     doc
+}
+
+/// Where a view and a section of a 3D model came from, and a view at a mark (54.25): one kind of curve each, one of
+/// them deleted since, and two hatches, one of them deleted. (The curves are the first the
+/// drawing has, which are none of a model's; the record keeps to what it says they were.)
+fn fixture_model(doc: &Document) -> drift_core::ModelSource {
+    use drift_core::{CurveOrigin, DVec3, ModelCurve, ModelHatch, ModelInk, ModelView, Shape};
+    let v = DVec2::new;
+    let mut ids = doc.iter().filter(|(_, e)| !e.kind.is_point());
+    let mut curve = |ink, shape, beside, parts: &[u32]| ModelCurve {
+        id: ids.next().map(|(id, _)| id),
+        ink,
+        shape,
+        origin: CurveOrigin {
+            beside,
+            parts: parts.to_vec(),
+        },
+    };
+    let line = Shape::Line {
+        a: v(-50.0, -10.0),
+        b: v(50.0, -10.0),
+    };
+    let circle = Shape::Circle {
+        center: v(12.5, 0.0),
+        radius: 7.25,
+    };
+    let arc = Shape::Arc {
+        center: v(-20.0, 0.0),
+        radius: 5.0,
+        start: 0.5,
+        sweep: 1.25,
+    };
+    let ellipse = Shape::Ellipse {
+        center: v(1.0, 2.0),
+        major: v(8.0, 0.0),
+        minor: 3.0,
+        start: 0.0,
+        sweep: 2.0,
+    };
+    let bezier = Shape::Bezier {
+        p: [v(0.0, 0.0), v(1.0, 3.0), v(4.0, 3.0), v(5.0, 0.0)],
+    };
+    let mut front = vec![
+        curve(ModelInk::Visible, line, CurveOrigin::LEFT, &[0, 1]),
+        curve(ModelInk::Hidden, circle, CurveOrigin::OUTSIDE, &[1]),
+        curve(ModelInk::Visible, arc, CurveOrigin::INSIDE, &[]),
+    ];
+    front[2].id = None;
+    let cut = vec![
+        curve(ModelInk::Cut, ellipse, 0, &[0]),
+        curve(ModelInk::Cut, bezier, 0, &[0]),
+    ];
+    let at_mark = vec![curve(ModelInk::Visible, line, CurveOrigin::RIGHT, &[1])];
+    let view = |side: &str, at, cut, curves, hatches| ModelView {
+        side: side.into(),
+        mark: None,
+        at,
+        scale: 2.0,
+        bounds: drift_core::Bounds {
+            min: v(-50.0, -10.0),
+            max: v(50.0, 10.0),
+        },
+        cut,
+        view: None,
+        curves,
+        hatches,
+    };
+    let mut first = view("front", v(0.0, 0.0), None, front, vec![]);
+    first.view = doc.views().map(|(id, _)| id).next();
+    let piece = |fill| ModelHatch {
+        fill,
+        boundary: vec![0, 1],
+    };
+    let fill = doc.fills().map(|(id, _)| id).next();
+    let pieces = vec![piece(fill), piece(None)];
+    let second = view("section_front", v(140.0, 0.0), Some(-2.5), cut, pieces);
+    // One at a mark: the second way of one the drawing has, which stood elsewhere then.
+    let mut third = view(drift_core::MARK_SIDE, v(300.0, 0.0), None, at_mark, vec![]);
+    let mark = (doc.annotations().find(|(_, a)| a.set().is_some())).map(|(id, _)| id);
+    third.mark = Some(drift_core::MarkCut {
+        mark,
+        arm: 1,
+        line: vec![v(-10.0, 5.0), v(40.0, 5.0), v(40.0, 25.0), v(90.0, 25.0)],
+        look: v(0.0, 1.0),
+    });
+    // And a way of it the file drew nothing for.
+    let undrawn = drift_core::MarkCut {
+        mark,
+        arm: 0,
+        line: vec![v(-10.0, 5.0)],
+        look: v(-1.0, 0.0),
+    };
+    let mut brick = Hatch::new("ANSI32");
+    brick.scale = 0.5;
+    drift_core::ModelSource {
+        file: "house.obj".into(),
+        hash: 0x1f2e_3d4c_5b6a_7988,
+        unit_mm: 25.4,
+        // (Y up, as OBJ files are.)
+        turn: [DVec3::X, DVec3::NEG_Z, DVec3::Y],
+        middle: DVec3::new(1.0, 2.0, 3.0),
+        off: DVec3::new(0.0, 0.25, 0.0),
+        size: DVec3::new(100.0, 60.0, 20.0),
+        first_angle: true,
+        hidden: true,
+        parts: vec!["Wall".into(), "Roof".into(), "Site".into()],
+        left_out: ["Site".to_owned()].into(),
+        hatches: [("Brick".to_owned(), brick)].into(),
+        views: vec![first, second, third],
+        undrawn: vec![undrawn],
+    }
 }
 
 /// The dimensions of the first array's two rows (54.15).

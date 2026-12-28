@@ -268,25 +268,32 @@ impl Document {
             self.touch_key(Key::Expression(c));
             self.expressions.insert(c, e);
         }
-        // Walls' thickness expressions.
+        let rename_amount = |a: &mut Option<crate::Amount>| {
+            if let Some(e) = a.as_mut().and_then(|a| a.expr.as_mut()) {
+                *e = rename(e);
+            }
+        };
+        // Walls' thickness and height expressions, and the drawing's walls'.
         let walls: Vec<(WallId, Wall)> = self
             .walls
             .iter()
             .filter_map(|(id, w)| {
-                let e = w.thickness_expr.as_deref()?;
-                let renamed = rename(e);
-                (renamed != e).then(|| {
-                    let mut w = w.clone();
-                    w.thickness_expr = Some(renamed);
-                    (*id, w)
-                })
+                let mut w2 = w.clone();
+                if let Some(e) = &mut w2.thickness_expr {
+                    *e = rename(e);
+                }
+                rename_amount(&mut w2.height);
+                (w2 != *w).then_some((*id, w2))
             })
             .collect();
+        let mut height = self.wall_height.clone();
+        rename_amount(&mut height);
+        self.set_wall_height(height)?;
         for (id, w) in walls {
             self.touch_key(Key::Wall(id));
             self.walls.insert(id, w);
         }
-        // Openings' offset and width expressions.
+        // Openings' offset, width and sill expressions.
         let openings: Vec<(OpeningId, Opening)> = self
             .openings
             .iter()
@@ -298,6 +305,7 @@ impl Document {
                 if let crate::OpeningAt::From { expr: Some(e), .. } = &mut o2.at {
                     *e = rename(e);
                 }
+                rename_amount(&mut o2.sill);
                 (o2 != *o).then_some((*id, o2))
             })
             .collect();
@@ -386,10 +394,15 @@ impl Document {
                 .filter(|(_, f)| shows(&f.shown))
                 .map(|(f, _)| format!("fill {f} (shown by it)")),
         );
+        let sets = |a: &Option<crate::Amount>| {
+            let expr = a.as_ref().and_then(|a| a.expr.as_deref());
+            expr.is_some_and(uses)
+        };
+        users.extend(sets(&self.wall_height).then(|| "the drawing's wall height".to_owned()));
         users.extend(
             self.walls
                 .iter()
-                .filter(|(_, w)| w.thickness_expr.as_deref().is_some_and(uses))
+                .filter(|(_, w)| w.thickness_expr.as_deref().is_some_and(uses) || sets(&w.height))
                 .map(|(w, _)| format!("wall {w}")),
         );
         users.extend(
@@ -397,6 +410,7 @@ impl Document {
                 .iter()
                 .filter(|(_, o)| {
                     o.width_expr.as_deref().is_some_and(uses)
+                        || sets(&o.sill)
                         || matches!(&o.at, crate::OpeningAt::From { expr: Some(e), .. } if uses(e))
                 })
                 .map(|(o, _)| format!("opening {o}")),

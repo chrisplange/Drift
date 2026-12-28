@@ -109,6 +109,13 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Dimensions go out as real dimensions** in DWG and DXF (2018), so they can be edited there.
 - **Export PNG's preview** zooms and pans, so you can check a look before you export.
 - **A CAD file Drift can't read**, such as STEP or SketchUp, now says what to export instead.
+- **Update 3D views…** (experimental, with views from 3D models) in the File menu: when an OBJ or STL
+  file has changed, the views drawn from it change in place. Dimensions, notes and hatches stay on
+  what is still there, and what can't be kept is listed before anything changes. Views drawn before
+  this version can't be updated.
+- **Sections and elevations from Blender** (experimental, with views from 3D models): the model the add-on
+  keeps beside a linked drawing is drawn at the drawing's own section and elevation marks. When it or a mark
+  changes, a notice offers **Update views**, or Drift does it by itself if you tick that in Preferences.
 
 ## Opening and saving
 

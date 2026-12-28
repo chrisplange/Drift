@@ -76,6 +76,8 @@ pub(crate) enum Command {
     ExportProfiles,
     /// Keep a file of the drawing beside it for Blender to follow, or stop.
     BlenderLink,
+    /// Link the drawing, and start Blender with it.
+    OpenInBlender,
     ExportModelSvg,
     ExportModelPdf,
     ExportPng,
@@ -160,6 +162,8 @@ pub(crate) enum Command {
     LinkFile,
     /// The blocks that follow files, and how they stand.
     LinkedFiles,
+    /// Views of a 3D model drawn again from its changed file.
+    UpdateModelViews,
     /// The built-in block library written to a folder (#775).
     ExportLibrary,
     /// Walls along the picked curves.
@@ -489,6 +493,8 @@ pub(crate) enum When {
     JoinableCorners,
     /// One straight line or block copy picked, or one set as the coordinate base.
     CoordinateBase,
+    /// The drawing has views of a 3D model that remember their file.
+    ModelViews,
     /// Two or more closed shapes picked. (Or things that can't be combined with them: it says
     /// why when it is run.)
     ClosedShapes,
@@ -583,6 +589,7 @@ impl When {
             }
             When::JoinableCorners => app.drawing.editor.joinable_fill().is_some(),
             When::CoordinateBase => app.base_to_set().is_some() || app.base_axes().is_some(),
+            When::ModelViews => app.has_model_views(),
             When::ClosedShapes => app.can_combine() != Err(drift_edit::combine::NoCombine::Few),
             When::WeldToActive => ed.can_weld(drift_edit::weld::WeldAt::Active),
             When::WeldPoints => ed.can_weld(drift_edit::weld::WeldAt::Centre),
@@ -638,6 +645,10 @@ impl When {
             When::ViewOnSheet => "Pick a view on a sheet",
             When::JoinableCorners => "Pick an area fill whose corners aren't joined",
             When::CoordinateBase => "Pick one straight line or block copy",
+            When::ModelViews => {
+                "The drawing has no views of a 3D model (they are in Preferences \u{2192} \
+                 Experimental)"
+            }
             When::ClosedShapes => "Pick two or more closed shapes",
             When::WeldToActive => "Pick two or more points, the one to weld to last",
             When::WeldPoints => "Pick two or more points",
@@ -1320,6 +1331,16 @@ fn table() -> Vec<Spec> {
         .aliases(&["PNGOUT"])
         .words("png image picture raster transparent canva slides"),
         Spec::new(
+            "file.open_in_blender",
+            C::File,
+            K::OpenInBlender,
+            "Open in Blender",
+            "Start Blender with the drawing in it, its walls in 3D, following the drawing as you \
+             work. It needs the Drift Profiles add-on",
+        )
+        .when(When::Desktop)
+        .words("start launch blender 3d walls add-on"),
+        Spec::new(
             "file.blender_link",
             C::File,
             K::BlenderLink,
@@ -1856,6 +1877,16 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["XREF", "XR", "EXTERNALREFERENCES", "ER"])
         .words("xref external reference manager links relink reload bind detach missing"),
+        Spec::new(
+            "file.update_model_views",
+            C::File,
+            K::UpdateModelViews,
+            "Update 3D views…",
+            "Draw the views of a 3D model again from its changed file, in place: dimensions and \
+             notes stay on what is still there, and what can't be kept is named first",
+        )
+        .words("model obj stl refresh reload changed file view section redraw blender")
+        .when(When::ModelViews),
         Spec::new(
             "file.export_library",
             C::File,

@@ -682,7 +682,11 @@ impl<'a> SheetFields<'a> {
                     .map(|v| drift_core::sheets::scale_label(v.1, imperial)),
                 "view_number" => view.as_ref().map(|v| v.2.clone()),
                 "view_sheet" => view.as_ref().map(|v| v.3.clone()),
-                t if drift_core::tags::is_token(t) => self.host_reads(t, leaders),
+                // (A drawing's own field of a tag's name, from before there was that one, goes
+                // on reading where nothing is pointed at that has it.)
+                t if drift_core::tags::is_token(t) => {
+                    (self.host_reads(t, leaders)).or_else(|| project.custom_text(sheet, t))
+                }
                 "sheet" | "sheet_no" | "sheets" => reads.place.and_then(|place| {
                     sheet_token(
                         token,
@@ -2365,6 +2369,22 @@ pub(crate) mod tests {
         p.ed.doc.set_project(project);
         let own = "SEE SPEC".to_owned();
         assert_eq!(read(&p, "{keynote}"), (own.clone(), own));
+    }
+
+    #[test]
+    fn a_drawings_own_field_of_a_tags_name_reads_where_no_leader_has_it() {
+        let mut p = plan();
+        let mut project = p.ed.doc.project().clone();
+        project.custom.push(drift_core::CustomField {
+            name: "head".into(),
+            value: "Ann".into(),
+        });
+        p.ed.doc.set_project(project);
+        let sheet = p.ed.doc.sheet(p.sheet).unwrap();
+        let on = SheetFields::at(&p.ed.doc, sheet, p.sheet);
+        let note = on.fill("Head: {head} {sill}", &[], Named::default());
+        assert_eq!(note, "Head: Ann {sill}");
+        assert_eq!(on.fill_cell("{head}"), "Ann");
     }
 
     #[test]

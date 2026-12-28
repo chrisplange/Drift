@@ -184,6 +184,8 @@ const KEY_SHIFT_CLICK_BASE: &str = "drift.shift_click_base";
 /// Preferences → Editing → Arrow keys nudge by: "grid", or a length typed with its units
 /// (empty: 1/16" or 1 mm) (#693).
 const KEY_NUDGE: &str = "drift.nudge";
+/// The Blocks tab's ⋯ menu → Thumbnails: "s", "m" or "l" (small, unless it says another).
+const KEY_BLOCK_TILES: &str = "drift.block_tiles";
 /// How many recent files are remembered.
 const MAX_RECENT: usize = 10;
 
@@ -1080,6 +1082,11 @@ pub struct DriftApp {
     block_search: String,
     /// The library category the Blocks tab shows (`None`: all of them).
     library_category: Option<library::Category>,
+    /// How large the Blocks tab's thumbnails are.
+    block_tiles: app::blocks_ui::BlockTiles,
+    /// The type last picked on a tile of the Blocks tab, by its block: what a click there
+    /// places again.
+    block_picks: std::collections::HashMap<String, String>,
     /// Curvature combs on picked curves.
     show_combs: bool,
     /// The user's factor on the combs' automatic length (Pen tool bar; 1 at the start).
@@ -1358,6 +1365,8 @@ impl DriftApp {
             new_block_name: String::new(),
             block_search: String::new(),
             library_category: Some(library::Category::Doors),
+            block_tiles: Default::default(),
+            block_picks: Default::default(),
             show_combs: true,
             comb_gain: 1.0,
             comb_normalize: true,
@@ -2030,6 +2039,12 @@ impl DriftApp {
         if let Some(nudge) = storage.get_string(KEY_NUDGE) {
             self.set_nudge_pref(&nudge);
         }
+        if let Some(size) = storage
+            .get_string(KEY_BLOCK_TILES)
+            .and_then(|key| app::blocks_ui::BlockTiles::from_key(&key))
+        {
+            self.block_tiles = size;
+        }
     }
 
     fn save_motion_pref(&self, storage: &mut dyn eframe::Storage) {
@@ -2054,6 +2069,7 @@ impl DriftApp {
             if self.shift_click_base { "1" } else { "0" }.into(),
         );
         storage.set_string(KEY_NUDGE, self.nudge_pref());
+        storage.set_string(KEY_BLOCK_TILES, self.block_tiles.key().into());
     }
 }
 

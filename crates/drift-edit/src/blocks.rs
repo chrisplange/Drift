@@ -1547,8 +1547,29 @@ impl Editor {
 
     /// Change the picked copies' block.
     pub fn replace_block(&mut self, block: BlockId) {
-        let copies: Vec<InstanceId> = self.selected_instances.iter().copied().collect();
         self.doc.begin();
+        self.put_block(block);
+        self.commit("Replace block");
+    }
+
+    /// Change the picked copies' block to a library entry's, added if the drawing doesn't
+    /// have it: another size of the same door, say. One undo step.
+    pub fn replace_with_library(&mut self, entry: &crate::library::Entry) {
+        if self.selected_instances.is_empty() {
+            return;
+        }
+        self.doc.begin();
+        let block = self.doc.block_named(&entry.block.name).unwrap_or_else(|| {
+            let block = crate::library::par::localized(&entry.block, self.doc.units());
+            self.doc.add_block(block)
+        });
+        self.put_block(block);
+        self.commit("Change size");
+    }
+
+    /// Make the picked copies copies of `block`, where they are (inside an open transaction).
+    fn put_block(&mut self, block: BlockId) {
+        let copies: Vec<InstanceId> = self.selected_instances.iter().copied().collect();
         for id in copies {
             if let Some(mut i) = self.doc.instance(id).copied() {
                 if i.block != block {
@@ -1561,7 +1582,6 @@ impl Editor {
                 let _ = self.doc.set_instance(id, i);
             }
         }
-        self.commit("Replace block");
     }
 
     /// Pick every copy of a block (not while a group or block is open for editing: copies
@@ -2817,6 +2837,36 @@ mod tests {
         assert_eq!(ed.purge_unused_blocks(), 0, "the placed one stays");
         ed.undo();
         assert_eq!(ed.doc.blocks().count(), doors.len());
+    }
+
+    /// Another size of a door takes its place where it is, and the size is added once.
+    #[test]
+    fn a_copy_takes_another_library_size_in_one_step() {
+        use crate::library::{entry, sizes_of};
+        let (mut ed, _) = square();
+        let name = "Door – Single Swing – 36\"";
+        let wide = ed.library_block(entry(name).unwrap());
+        ed.place_instance(wide, DVec2::new(100.0, 50.0), 90.0, true);
+        let (id, before) = ed.doc.instances().map(|(id, i)| (id, *i)).next().unwrap();
+        ed.selected_instances = [id].into();
+        let sizes = sizes_of(name);
+        let narrow = *sizes.iter().find(|e| e.type_name == "32\"").unwrap();
+        let steps = ed.history.undo_depth();
+        ed.replace_with_library(narrow);
+        assert_eq!(ed.history.undo_depth(), steps + 1);
+        assert_eq!(ed.history.undo_label(), Some("Change size"));
+        let block = ed.doc.block_named(&narrow.block.name).expect("added");
+        let after = *ed.doc.instance(id).unwrap();
+        assert_eq!(after, Instance { block, ..before });
+        // Back and forth adds neither again.
+        ed.replace_with_library(entry(name).unwrap());
+        ed.replace_with_library(narrow);
+        assert_eq!(ed.doc.blocks().count(), 2);
+        for _ in 0..3 {
+            ed.undo();
+        }
+        assert_eq!(*ed.doc.instance(id).unwrap(), before);
+        assert!(ed.doc.block_named(&narrow.block.name).is_none());
     }
 
     /// #615: a block goes with all its copies in one undo step, and picks of them are

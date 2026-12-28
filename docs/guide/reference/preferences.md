@@ -17,7 +17,7 @@ The window's pages are listed down its left side:
 
 | Page | Holds |
 |---|---|
-| **General** | [Appearance](#appearance), [Crosshair](#crosshair) and [Mouse and trackpad](#mouse-and-trackpad). |
+| **General** | [Appearance](#appearance), [Crosshair](#crosshair), [Blocks panel](#blocks-panel) and [Mouse and trackpad](#mouse-and-trackpad). |
 | **Drawing aids** | [While drawing](#while-drawing) and [Picked geometry](#picked-geometry). |
 | **Layers** | [When I select an object](#when-i-select-an-object). |
 | **Blocks** | [Library folders](#library-folders) and the built-in library (desktop only). |
@@ -40,6 +40,11 @@ of the system cursor (whose size and weight can't be set).
 | **Size** | How far each arm reaches from the centre, from 6 to 200 pt. |
 | **Full screen** | Lines across the whole canvas, as in AutoCAD (**Size** is then unused). |
 | **Weight** | The lines' thickness, from 0.5 to 3 pt. |
+
+## Blocks panel
+
+**Thumbnails** are **Small** (a list, as they start), **Medium** or **Large**. Also in the
+**Blocks** panel's **⋯** menu.
 
 ## Mouse and trackpad
 

@@ -29,15 +29,18 @@ in the office). One turns into the other, see [Groups and blocks](#groups-and-bl
 
 ## 2. The block library
 
-Open the **Blocks** panel (the cube icon, at the end of the panel tabs). Under **Library**,
-pick a category: **Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**, or **Laundry
-and utility**. Each family (**Door – Single Swing**, **Base Cabinet**, **Bed**…) shows its
-standard US sizes as tiles. A **Base Cabinet**, **Wall Cabinet**, **Tall Cabinet** or **Sink Base** is a **Single Door** or a
+Open the **Blocks** panel (the cube icon, at the end of the panel tabs). In the
+menu under the search field, pick a category: **Doors**, **Windows**, **Kitchen**, **Bath**,
+**Furniture**, **Lighting**, or **Laundry and utility**. Each block (**Door – Single Swing**,
+**Bed – Two Pillows**…) has one tile, with the standard size it places. Click the size to
+pick another. A **Base Cabinet**, **Wall Cabinet**, **Tall Cabinet** or **Sink Base** is a **Single Door** or a
 **Double Door** instead, and takes any size. So do a **Dishwasher**, a **Range** (4 or 6
 burners) and a **Refrigerator** (one door, or French doors). The search field at the top searches every category: try `queen` or
 `36 door`.
 
-Nothing is added to the drawing until you use it. **Add all** adds every block shown without placing them.
+Nothing is added to the drawing until you use it. **Add all**, in the **⋯** menu beside
+the search field, adds every block shown without placing them. **Thumbnails**, in the same
+menu, makes the tiles larger.
 
 The blocks are drawn to real sizes and clearances in plan, legible at 1/4" = 1'-0".
 Swings, glass and bedding are thin lines; wall cabinets and door heads are hidden lines;
@@ -56,12 +59,12 @@ A cabinet or appliance has its own values in the **Inspector**, under **Values**
 
 ## 3. Place copies
 
-1. Pick **Furniture** and click the **Queen with Nightstands** tile under **Bed**. It's
-   added to the drawing, and the **Place block** tool (I) starts: a copy follows the
+1. Pick **Furniture**, click the size on the **Bed – Two Pillows with Nightstands** tile, and
+   pick **Queen**. It's added to the drawing, and the **Place block** tool (I) starts: a copy follows the
    pointer, snapping by its base point.
 2. Click the middle of the top wall to place it. The tool keeps going, so you can place
    more.
-3. Search `desk`, and click the **Desk – 48" × 24"** tile. Before you click to place it against the right wall, press R to turn it 90°.
+3. Search `desk 48`, and click the **Desk – 48" × 24"** tile. Before you click to place it against the right wall, press R to turn it 90°.
    Press R again for each further quarter turn, and X to mirror it.
 4. Place a **Chair – Desk** at the desk, a **Dresser**, a **Door – Single Swing – 32"** and a
    **Window – Double Hung – 36"** the same way.
@@ -70,7 +73,7 @@ A cabinet or appliance has its own values in the **Inspector**, under **Values**
 ### Base points
 
 Each block is named "Family – Type", and every type of a family has the same base point,
-so replacing a copy with another size (**Definition** in the **Inspector**) keeps it in place:
+so replacing a copy with another size (**Size** in the **Inspector**) keeps it in place:
 
 | Blocks | Base point |
 |---|---|
@@ -95,6 +98,9 @@ The **Inspector** shows the copy, laid out as it shows a group:
 
 - **Layer**, straight under the title.
 - **Name:** the block's name, which every copy shares.
+- **Size:** on a door, a window or another library block whose sizes are blocks of their
+  own, the library's other sizes. The one you pick takes its place. (A bed or a table has
+  its sizes under **Values**, as **Type**.)
 - **Definition:** pick another block to replace this one with it; it says how many copies
   the block has.
 - **Edit in place**, **Explode** (turn the copy back into ordinary, connected geometry) and
@@ -213,7 +219,7 @@ and **Object → Save block as…**), and choose what to save:
 
 ### Insert a block from a file
 
-Click **Insert from file…** in the **Blocks** panel, or use **Object → Insert block from
+Click **Insert from file…** in the **Blocks** panel's **⋯** menu, or use **Object → Insert block from
 file…** (`INSERT` in the command palette), and pick a `.drift`, DWG or DXF file. Dropping
 the file on the window and choosing **Insert as a block** does the same. The block is added
 and you are placing it, as from the library.
@@ -291,11 +297,11 @@ It works on any block, whether it came from a file or not.
 
 Keep your blocks in a folder and the **Blocks** panel lists them beside the built-in library:
 
-1. Click **Library folders…** in the **Blocks** panel. It opens **Edit → Preferences… →
+1. Click **Library folders…** in the **Blocks** panel's **⋯** menu. It opens **Edit → Preferences… →
    Blocks**.
 2. Click **Add folder…** and pick the folder.
 
-Every `.drift`, DWG and DXF file in it is a tile, with one more for each of a block's types.
+Every `.drift`, DWG and DXF file in it is a tile; a block's types are on the tile's own menu.
 The folders inside it are its categories. The search field looks through them all. Click a
 tile to place the block. After changing the files in another program, click **Refresh**. A
 file that can't be read is left out, and a note says how many; hover over it to see why.

@@ -831,6 +831,13 @@ impl DriftApp {
         }
         theme::section(ui, "Crosshair");
         self.crosshair_prefs(ui);
+        theme::section(ui, "Blocks panel");
+        theme::row(ui, "Thumbnails", |ui| {
+            let sizes = crate::app::blocks_ui::BlockTiles::ALL;
+            if let Some(size) = theme::segmented(ui, self.block_tiles, &sizes) {
+                self.block_tiles = size;
+            }
+        });
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(

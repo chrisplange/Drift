@@ -299,6 +299,8 @@ fn library_folders_are_listed_searched_and_placed_from() {
     write(dir.join("Shop/trestle.drift.bak"), b"nor this");
     h.state_mut().show_panel(Panel::Blocks);
     h.run();
+    h.get_by_label("Blocks options").click();
+    h.run();
     h.get_by_label("Library folders…").click();
     h.run();
     assert!(h.state().show_settings);
@@ -315,17 +317,19 @@ fn library_folders_are_listed_searched_and_placed_from() {
     h.run_steps(2);
     folders_read(&mut h);
     h.get_by_label("bar");
+    // (One tile, with the block's type on its menu.)
     h.get_by_label("trestle");
-    h.get_by_label("trestle · Wide");
+    h.get_by_label("Type of trestle: No type");
     h.get_by_label_contains("1 file is left out");
     save_png("drift_ui_block_folder.png", &mut h);
-    // The type clicked is the type placed.
-    h.get_by_label("trestle · Wide").click();
+    // The type picked is the type placed.
+    place_type(&mut h, "trestle", "Wide");
     h.run_steps(2);
     place(&mut h, DVec2::ZERO);
     assert_eq!(copies(&h), [(900, 400)]);
-    // Clicked again, it is the block the drawing has.
-    h.get_by_label("trestle · Wide").click();
+    // The tile shows it: clicked, it is the block the drawing has, of that type again.
+    h.get_by_label("Type of trestle: Wide");
+    h.get_by_label("trestle").click();
     h.run_steps(2);
     place(&mut h, DVec2::new(40.0, 20.0));
     assert_eq!(h.state().drawing.editor.doc.blocks().count(), 1);
@@ -333,7 +337,7 @@ fn library_folders_are_listed_searched_and_placed_from() {
     h.state_mut().block_search = "bar".into();
     h.run();
     h.get_by_label("bar");
-    assert!(h.query_by_label("trestle · Wide").is_none());
+    assert!(h.query_by_label("trestle").is_none());
     h.state_mut().block_search = "shop wide".into();
     h.run();
     h.get_by_label("trestle · Wide");

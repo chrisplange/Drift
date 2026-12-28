@@ -78,55 +78,104 @@ fn tile_caption(ui: &egui::Ui, text: &str, width: f32) -> std::sync::Arc<egui::G
     ui.painter().layout_job(job)
 }
 
-/// The width of the widest single word in a family's captions: a tile no narrower than
-/// this never breaks a word or lets it run onto the tile beside it.
-fn widest_word(ui: &egui::Ui, family: &[&drift_edit::library::Entry]) -> f32 {
-    family
+/// The width of the widest single word in the captions: a tile no narrower than this never
+/// breaks a word or lets it run onto the tile beside it.
+fn widest_word(ui: &egui::Ui, tiles: &[Tile<'_>]) -> f32 {
+    tiles
         .iter()
-        .flat_map(|e| e.type_name.split_whitespace())
+        .flat_map(|t| t.caption.split_whitespace())
         .map(|word| tile_caption(ui, word, f32::INFINITY).size().x)
         .fold(0.0, f32::max)
 }
 
-/// A library type as a tile: its thumbnail over its type name. `added`: the drawing has it.
-/// `caption_height`: the room under the thumbnail, the same for every tile of a row, so
-/// the row lines up and no caption reaches the one below.
-fn library_tile(
-    ui: &mut egui::Ui,
-    entry: &drift_edit::library::Entry,
-    added: bool,
-    width: f32,
-    caption_height: f32,
-) -> egui::Response {
-    let look = Tile {
-        name: &entry.name,
-        items: entry.drawn().0,
-        caption: &entry.type_name,
-        outlined: added,
-    };
-    tile(ui, &look, width, caption_height)
+/// How large the Blocks tab's thumbnails are (its ⋯ menu, and Preferences → Interface).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BlockTiles {
+    /// A list: a small thumbnail and the name beside it.
+    #[default]
+    Small,
+    /// A grid of tiles, four or so across.
+    Medium,
+    /// A grid of larger tiles.
+    Large,
 }
 
-/// What a tile shows: `name` for screen readers, the `items` drawn, the `caption` under
-/// them, and an `outlined` thumbnail (a library block the drawing has).
+impl BlockTiles {
+    pub(crate) const ALL: [(Self, &'static str); 3] = [
+        (Self::Small, "Small"),
+        (Self::Medium, "Medium"),
+        (Self::Large, "Large"),
+    ];
+
+    /// How it is saved with the app's settings.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Small => "s",
+            Self::Medium => "m",
+            Self::Large => "l",
+        }
+    }
+
+    /// The one saved as `key`, if there is one.
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .map(|(t, _)| t)
+            .find(|t| t.key() == key)
+    }
+}
+
+/// What a tile shows: `name` for screen readers, the `items` drawn, the `caption` with
+/// them, and an `outlined` thumbnail (a library block the drawing has). `ty`: the type a
+/// click places, on a button for the block's other types.
 pub(super) struct Tile<'a> {
     pub name: &'a str,
     pub items: &'a [drift_core::BlockItem],
     pub caption: &'a str,
     pub outlined: bool,
+    pub ty: Option<&'a str>,
 }
 
-/// `tiles` in rows, as many across as fit at about `least` points, stretched to fill the
-/// row; each row is as tall as its longest caption. `each` is given every tile's response.
+/// The height of a row of the list of small thumbnails, and of a tile's type button.
+const SMALL_ROW: f32 = 34.0;
+const TYPE_BUTTON: f32 = 20.0;
+
+/// `tiles` as the Blocks tab shows them: a list, or a grid. `each` is given every tile's
+/// response, and its type button's.
+pub(super) fn tile_list(
+    ui: &mut egui::Ui,
+    tiles: &[Tile<'_>],
+    size: BlockTiles,
+    mut each: impl FnMut(usize, egui::Response, Option<egui::Response>),
+) {
+    match size {
+        BlockTiles::Small => {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, look) in tiles.iter().enumerate() {
+                    let (tile, types) = small_tile(ui, look);
+                    each(i, tile, types);
+                }
+            });
+        }
+        BlockTiles::Medium => tile_rows(ui, tiles, 62.0, each),
+        BlockTiles::Large => tile_rows(ui, tiles, 88.0, each),
+    }
+}
+
+/// `tiles` in rows, as many across as fit at about `least` points (wider if a word in a
+/// caption needs it, up to half as wide again), stretched to fill the row; each row is as
+/// tall as its longest caption. `each` is given every tile's response, and its type button's.
 pub(super) fn tile_rows(
     ui: &mut egui::Ui,
     tiles: &[Tile<'_>],
     least: f32,
-    mut each: impl FnMut(usize, egui::Response),
+    mut each: impl FnMut(usize, egui::Response, Option<egui::Response>),
 ) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         let room = ui.available_width();
+        let least = widest_word(ui, tiles).ceil().clamp(least, least * 1.5);
         let across = ((room + 6.0) / (least + 6.0)).floor().max(1.0);
         let width = ((room - 6.0 * (across - 1.0)) / across).floor();
         let across = across as usize;
@@ -135,60 +184,258 @@ pub(super) fn tile_rows(
                 .iter()
                 .map(|t| tile_caption(ui, t.caption, width).size().y)
                 .fold(0.0, f32::max);
+            let with_types = row.iter().any(|t| t.ty.is_some());
             ui.horizontal_top(|ui| {
                 for (i, look) in row.iter().enumerate() {
-                    each(r * across + i, tile(ui, look, width, caption_height));
+                    let (tile, types) = tile(ui, look, width, caption_height, with_types);
+                    each(r * across + i, tile, types);
                 }
             });
         }
     });
 }
 
-/// A block as a tile of the Blocks tab: its thumbnail over its caption.
-fn tile(ui: &mut egui::Ui, look: &Tile<'_>, width: f32, caption_height: f32) -> egui::Response {
-    let size = egui::vec2(width, width + 2.0 + caption_height);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+/// The part of a tile that is clicked to place it, named for screen readers.
+fn tile_response(ui: &egui::Ui, look: &Tile<'_>, id: egui::Id, rect: egui::Rect) -> egui::Response {
+    let response = ui.interact(rect, id, egui::Sense::click());
     let name = look.name.to_owned();
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name.clone())
     });
-    // (Scrolled out of sight: a library folder may have hundreds.)
+    response
+}
+
+/// `text` on one line of at most `width`, cut short with "…".
+fn one_line(
+    ui: &egui::Ui,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(size);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
+}
+
+/// The button on a tile that says which type a click places, and opens the menu of the
+/// others.
+fn type_button(
+    ui: &egui::Ui,
+    look: &Tile<'_>,
+    ty: &str,
+    id: egui::Id,
+    rect: egui::Rect,
+) -> egui::Response {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let said = format!("Type of {}: {ty}", look.name);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), said.clone())
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let visuals = ui.visuals();
-    let dark = visuals.dark_mode;
-    let thumb = egui::Rect::from_min_size(rect.min, egui::vec2(size.x, size.x));
-    let fill = if response.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
+    let n = theme::neutrals(ui.visuals().dark_mode);
+    let (fill, ink) = if response.is_pointer_button_down_on() {
+        (n.pressed, n.text)
+    } else if response.hovered() {
+        (n.hover, n.text)
     } else {
-        visuals.extreme_bg_color
+        (egui::Color32::TRANSPARENT, n.secondary)
     };
-    ui.painter()
-        .rect_filled(thumb, theme::radius::CONTROL, fill);
+    ui.painter().rect(
+        rect,
+        theme::radius::CONTROL,
+        fill,
+        egui::Stroke::new(1.0, n.border),
+        egui::StrokeKind::Inside,
+    );
+    let text = one_line(
+        ui,
+        ty,
+        theme::size::CAPTION,
+        ink,
+        rect.width() - TYPE_MARGINS,
+    );
+    let at = egui::pos2(rect.left() + 7.0, rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, ink);
+    let chevron = egui::pos2(rect.right() - 10.0, rect.center().y);
+    theme::chevron(ui.painter(), chevron, true, ink);
+    response.on_hover_text(format!("{ty}: place another type"))
+}
+
+/// What a type button holds beside its text: its margins and the chevron.
+const TYPE_MARGINS: f32 = 25.0;
+
+/// A block as a row of the Blocks tab's list: a small thumbnail, its name, and its type at
+/// the row's end.
+fn small_tile(ui: &mut egui::Ui, look: &Tile<'_>) -> (egui::Response, Option<egui::Response>) {
+    let size = egui::vec2(ui.available_width(), SMALL_ROW);
+    let (id, rect) = ui.allocate_space(size);
+    // (The name keeps at least half of the row.)
+    let mut tile_rect = rect;
+    let types = look.ty.map(|ty| {
+        let ink = ui.visuals().text_color();
+        let wide = one_line(ui, ty, theme::size::CAPTION, ink, f32::INFINITY)
+            .size()
+            .x;
+        let wide = (wide + TYPE_MARGINS).ceil().min(rect.width() * 0.45);
+        let button = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - wide, rect.center().y - TYPE_BUTTON / 2.0),
+            egui::pos2(rect.right(), rect.center().y + TYPE_BUTTON / 2.0),
+        );
+        tile_rect.max.x = button.left() - 4.0;
+        type_button(ui, look, ty, id.with("type"), button)
+    });
+    let response = tile_response(ui, look, id, tile_rect);
+    // (Scrolled out of sight: a library folder may have hundreds.)
+    if !ui.is_rect_visible(rect) {
+        return (response, types);
+    }
+    let visuals = ui.visuals();
+    if response.hovered() {
+        let fill = visuals.widgets.hovered.weak_bg_fill;
+        ui.painter()
+            .rect_filled(tile_rect, theme::radius::CONTROL, fill);
+    }
+    let thumb = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + SMALL_ROW / 2.0, rect.center().y),
+        egui::Vec2::splat(SMALL_ROW - 4.0),
+    );
+    paint_thumbnail(ui, thumb, look, visuals.extreme_bg_color, 3.0);
+    let left = thumb.right() + 8.0;
+    let ink = visuals.text_color();
+    let text = one_line(
+        ui,
+        look.caption,
+        theme::size::LABEL,
+        ink,
+        tile_rect.right() - left - 2.0,
+    );
+    let at = egui::pos2(left, rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, ink);
+    (response, types)
+}
+
+/// A tile's thumbnail in `rect`, on `fill`.
+fn paint_thumbnail(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    look: &Tile<'_>,
+    fill: egui::Color32,
+    margin: f32,
+) {
+    let visuals = ui.visuals();
+    ui.painter().rect_filled(rect, theme::radius::CONTROL, fill);
     if look.outlined {
         ui.painter().rect_stroke(
-            thumb,
+            rect,
             theme::radius::CONTROL,
-            egui::Stroke::new(1.0, theme::accent(dark).gamma_multiply(0.8)),
+            egui::Stroke::new(1.0, theme::accent(visuals.dark_mode).gamma_multiply(0.8)),
             egui::StrokeKind::Inside,
         );
     }
     paint_block(
         ui.painter(),
-        thumb.shrink(7.0),
+        rect.shrink(margin),
         look.items,
         visuals.text_color(),
     );
-    let ink = visuals.weak_text_color();
-    let galley = tile_caption(ui, look.caption, size.x);
+}
+
+/// A block as a tile of the Blocks tab's grid: its thumbnail over its caption, and its type
+/// under that. `caption_height`, and room for a type (`with_types`), are the same for every
+/// tile of a row, so the row lines up and no caption reaches the one below.
+fn tile(
+    ui: &mut egui::Ui,
+    look: &Tile<'_>,
+    width: f32,
+    caption_height: f32,
+    with_types: bool,
+) -> (egui::Response, Option<egui::Response>) {
+    let place = egui::vec2(width, width + 2.0 + caption_height);
+    let below = if with_types { TYPE_BUTTON + 4.0 } else { 0.0 };
+    let (id, whole) = ui.allocate_space(place + egui::vec2(0.0, below));
+    let rect = egui::Rect::from_min_size(whole.min, place);
+    let response = tile_response(ui, look, id, rect);
+    let types = look.ty.map(|ty| {
+        let button = egui::Rect::from_min_size(
+            rect.left_bottom() + egui::vec2(0.0, 3.0),
+            egui::vec2(width, TYPE_BUTTON),
+        );
+        type_button(ui, look, ty, id.with("type"), button)
+    });
+    // (Scrolled out of sight: a library folder may have hundreds.)
+    if !ui.is_rect_visible(whole) {
+        return (response, types);
+    }
+    let visuals = ui.visuals();
+    let thumb = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(width));
+    let fill = if response.hovered() {
+        visuals.widgets.hovered.weak_bg_fill
+    } else {
+        visuals.extreme_bg_color
+    };
+    paint_thumbnail(ui, thumb, look, fill, 7.0);
+    let galley = tile_caption(ui, look.caption, width);
     // (Centred lines are laid out about their middle.)
     ui.painter().galley(
         egui::pos2(rect.center().x, thumb.bottom() + 2.0),
         galley,
-        ink,
+        visuals.weak_text_color(),
     );
-    response
+    (response, types)
+}
+
+/// The types of a tile's block as menu items, the one a click places ticked. Returns the one
+/// picked, by its place in `types`.
+pub(super) fn type_items(ui: &mut egui::Ui, types: &[&str], current: usize) -> Option<usize> {
+    let mut picked = None;
+    let mut list = |ui: &mut egui::Ui| {
+        for (i, ty) in types.iter().enumerate() {
+            if theme::name_item_with(ui, ty, Some(i == current), None).clicked() {
+                picked = Some(i);
+            }
+        }
+    };
+    if types.len() > 14 {
+        egui::ScrollArea::vertical()
+            .max_height(320.0)
+            .show(ui, |ui| list(ui));
+    } else {
+        list(ui);
+    }
+    picked
+}
+
+/// The menu of a tile's type button. Returns the type picked.
+pub(super) fn type_menu(
+    button: Option<&egui::Response>,
+    types: &[&str],
+    current: usize,
+) -> Option<usize> {
+    egui::Popup::menu(button?)
+        .show(|ui| type_items(ui, types, current))
+        .and_then(|shown| shown.inner)
+}
+
+/// Which of a block's `types` its tile shows and a click places: the one last picked there
+/// (kept in `picks` under `key`), else the first.
+pub(super) fn picked_type<'a, I: Iterator<Item = &'a str>>(
+    picks: &std::collections::HashMap<String, String>,
+    key: &str,
+    types: impl Fn() -> I,
+) -> usize {
+    picks
+        .get(key)
+        .and_then(|last| types().position(|t| t == last))
+        .unwrap_or(0)
+}
+
+/// The key a block of the drawing has in `block_picks` (the library's have their name).
+fn drawing_pick(name: &str) -> String {
+    format!("drawing/{name}")
 }
 
 impl DriftApp {
@@ -324,17 +571,151 @@ impl DriftApp {
         self.set_status(said, false, now);
     }
 
-    /// The Blocks tab.
+    /// The Blocks tab: the search and the library's picker stay put over the blocks, however
+    /// many those are.
     pub(crate) fn blocks_panel(&mut self, ui: &mut egui::Ui) {
-        let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        let output = theme::pane_scroll(ui, area, |ui| self.blocks_contents(ui));
+        let top = ui.cursor().top();
+        self.blocks_header(ui);
+        let pinned = ui.cursor().top() - top;
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        // Another search or category is read from its first block.
+        let shown = (
+            self.block_search.trim().to_owned(),
+            self.library_category.map(library::Category::label),
+        );
+        let key = egui::Id::new("blocks_panel_shown");
+        let before = ui.data_mut(|d| {
+            let before = d.get_temp::<(String, Option<&'static str>)>(key);
+            d.insert_temp(key, shown.clone());
+            before
+        });
+        if before.is_some_and(|b| b != shown) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        let output = theme::pane_scroll(ui, area, |ui| self.blocks_contents(ui, &shown.0));
         self.panel_scrolled(ui, crate::dock::Panel::Blocks, &output);
+        self.panel_holds_more(crate::dock::Panel::Blocks, pinned);
     }
 
-    fn blocks_contents(&mut self, ui: &mut egui::Ui) {
+    /// Whether the Blocks tab lists Drift's own library.
+    fn built_in_shown(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let shown = self.block_folders.built_in;
+        #[cfg(target_arch = "wasm32")]
+        let shown = true;
+        shown
+    }
+
+    /// The pinned top of the Blocks tab: the search, with the tab's options beside it, and
+    /// the built-in library's categories.
+    fn blocks_header(&mut self, ui: &mut egui::Ui) {
+        use crate::icons::{self, Glyph};
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let more = theme::ROW_HEIGHT;
+            let width = ui.available_width() - more - ui.spacing().item_spacing.x;
+            theme::search_field(ui, &mut self.block_search, "Search blocks", width);
+            let button = icons::button(ui, more, false, "Blocks options", |p, r, c| {
+                icons::glyph(p, r, Glyph::More, c);
+            })
+            .on_hover_text("Blocks from files, and the size of the thumbnails");
+            egui::Popup::menu(&button).show(|ui| self.blocks_menu(ui));
+        });
+        if self.built_in_shown() {
+            let searching = !self.block_search.trim().is_empty();
+            let label =
+                |c: Option<library::Category>| c.map_or("All categories", library::Category::label);
+            // (A search is of every category.)
+            let said = if searching {
+                label(None)
+            } else {
+                label(self.library_category)
+            };
+            ui.add_enabled_ui(!searching, |ui| {
+                egui::ComboBox::from_id_salt("library_category")
+                    .icon(crate::theme::combo_icon)
+                    .selected_text(said)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.library_category, None, label(None));
+                        for c in library::Category::ALL {
+                            ui.selectable_value(
+                                &mut self.library_category,
+                                Some(c),
+                                label(Some(c)),
+                            );
+                        }
+                    })
+                    .response
+                    .on_hover_text("What the library shows")
+                    .on_disabled_hover_text("A search looks in every category");
+            });
+        }
+        ui.add_space(2.0);
+    }
+
+    /// The Blocks tab's ⋯ menu: the ways to blocks that are neither the drawing's nor built
+    /// in, and how the tab shows them.
+    fn blocks_menu(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button("Insert from file…")
+            .on_hover_text(
+                "Place a Drift, DWG or DXF drawing as a block, or a block it holds; a 3D \
+                 model (OBJ, STL, or faces in a DWG or DXF) as its plan, front or side",
+            )
+            .clicked()
+        {
+            self.pick_file(crate::app::document::Picking::Block);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui
+            .button("Library folders…")
+            .on_hover_text("Folders of your own blocks, listed here")
+            .clicked()
+        {
+            self.show_preferences(ui.ctx(), crate::app::start_ui::PrefsPage::Blocks);
+        }
+        if self.built_in_shown() {
+            let entries = self.library_shown(self.block_search.trim());
+            // (The types of a parametric family share one block.)
+            let missing = entries
+                .iter()
+                .filter(|e| self.drawing.editor.doc.block_named(&e.block.name).is_none())
+                .map(|e| e.block.name.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let add_all = ui
+                .add_enabled(missing > 0, egui::Button::new("Add all"))
+                .on_hover_text(format!(
+                    "Add the {missing} library blocks shown that the drawing doesn't have yet, \
+                     every size, without placing them"
+                ))
+                .on_disabled_hover_text("The drawing has every library block shown")
+                .clicked();
+            if add_all {
+                let n = self.drawing.editor.add_library_blocks(entries);
+                let now = ui.input(|i| i.time);
+                self.set_status(
+                    format!("Added {n} block{}", if n == 1 { "" } else { "s" }),
+                    false,
+                    now,
+                );
+            }
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Thumbnails").small().weak());
+        for (size, label) in BlockTiles::ALL {
+            if theme::menu_check(ui, self.block_tiles == size, label, "").clicked() {
+                self.block_tiles = size;
+            }
+        }
+    }
+
+    fn blocks_contents(&mut self, ui: &mut egui::Ui, search: &str) {
         let now = ui.input(|i| i.time);
         let blocks = self.drawing.editor.doc.blocks().count();
-        if !self.drawing.editor.selection.is_empty() {
+        let picked = !self.drawing.editor.selection.is_empty();
+        if picked {
             theme::section(ui, "New block");
             ui.horizontal(|ui| {
                 crate::theme::field(
@@ -356,53 +737,23 @@ impl DriftApp {
                 }
             });
         }
-        ui.add_space(4.0);
-        let width = ui.available_width();
-        theme::search_field(ui, &mut self.block_search, "Search blocks", width);
-        ui.add_space(2.0);
-        self.block_sources(ui);
-        let search = self.block_search.trim().to_owned();
-        if !search.is_empty() {
-            self.drawing_blocks_section(ui, &search, now);
+        let found = !search.is_empty() && self.drawing_blocks_section(ui, search, now);
+        if self.built_in_shown() {
+            // (Straight under its picker it needs no heading.)
+            if picked || found {
+                theme::section(ui, "Library");
+            }
+            self.library_section(ui, search);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.block_folders_sections(ui, &search, now);
-            if !self.block_folders.built_in {
-                return;
-            }
-        }
-        self.library_section(ui, &search, now);
-    }
-
-    /// Under the search: the ways to blocks that are neither the drawing's nor built in.
-    fn block_sources(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
-                .button("Insert from file…")
-                .on_hover_text(
-                    "Place a Drift, DWG or DXF drawing as a block, or a block it holds; a 3D \
-                     model (OBJ, STL, or faces in a DWG or DXF) as its plan, front or side",
-                )
-                .clicked()
-            {
-                self.pick_file(crate::app::document::Picking::Block);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if ui
-                .button("Library folders…")
-                .on_hover_text("Folders of your own blocks, listed here")
-                .clicked()
-            {
-                self.show_preferences(ui.ctx(), crate::app::start_ui::PrefsPage::Blocks);
-            }
-        });
+        self.block_folders_sections(ui, search, now);
     }
 
     /// The drawing's own blocks that match a search (#615), as tiles: click one to place
     /// copies, right-click for its types, its copies and deleting it. With no search the
     /// list stays hidden; blocks with no copies are found here, and purged from Modify.
-    fn drawing_blocks_section(&mut self, ui: &mut egui::Ui, search: &str, now: f64) {
+    /// Returns whether there are any.
+    fn drawing_blocks_section(&mut self, ui: &mut egui::Ui, search: &str, now: f64) -> bool {
         let needle = search.to_lowercase();
         let ed = &self.drawing.editor;
         let counts = ed.copy_counts();
@@ -418,7 +769,7 @@ impl DriftApp {
             .map(|(id, b)| (id, b.clone(), counts.get(&id).copied().unwrap_or(0)))
             .collect();
         if found.is_empty() {
-            return;
+            return false;
         }
         theme::section(ui, "This drawing");
         let mut place = None;
@@ -427,89 +778,105 @@ impl DriftApp {
         let mut save = None;
         let mut replace = None;
         let mut delete = None;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let room = ui.available_width();
-            let across = ((room + 6.0) / (62.0 + 6.0)).floor().max(1.0);
-            let width = ((room - 6.0 * (across - 1.0)) / across).floor();
-            for row in found.chunks(across as usize) {
-                let caption_height = row
-                    .iter()
-                    .map(|(_, b, _)| tile_caption(ui, &b.name, width).size().y)
-                    .fold(0.0, f32::max);
-                ui.horizontal_top(|ui| {
-                    for (id, b, copies) in row {
-                        let look = Tile {
-                            name: &b.name,
-                            items: &b.items,
-                            caption: &b.name,
-                            outlined: false,
-                        };
-                        let mut copies_said = match copies {
-                            0 => "No copies in the drawing".to_owned(),
-                            1 => "1 copy in the drawing".to_owned(),
-                            n => format!("{n} copies in the drawing"),
-                        };
-                        let symbols = self.drawing.editor.doc.block_symbols(*id);
-                        match symbols {
-                            0 => {}
-                            1 => copies_said.push_str(", 1 symbol on a sheet"),
-                            n => copies_said.push_str(&format!(", {n} symbols on sheets")),
-                        }
-                        let click = if self.drawing.view.sheet_preview {
-                            "Click to place it on the sheet"
-                        } else {
-                            "Click to place copies"
-                        };
-                        let types = b.types();
-                        let first = types.first().map_or(drift_core::blocks::AS_DRAWN, |t| t.0);
-                        let response = tile(ui, &look, width, caption_height).on_hover_text(
-                            format!("{}\n{copies_said}\n{click}; right-click for more", b.name),
-                        );
-                        if response.clicked() {
-                            place = Some((*id, first));
-                        }
-                        response.context_menu(|ui| {
-                            if ui.button("Place").clicked() {
-                                place = Some((*id, first));
-                            }
-                            if !types.is_empty() {
-                                ui.menu_button("Place type", |ui| {
-                                    for (set, t) in &types {
-                                        if theme::name_item(ui, &t.name).clicked() {
-                                            place = Some((*id, *set));
-                                        }
-                                    }
-                                });
-                            }
-                            if b.is_parametric() && ui.button("Edit types…").clicked() {
-                                edit_types = Some(*id);
-                            }
-                            if *copies > 0 && ui.button("Select all copies").clicked() {
-                                select = Some(*id);
-                            }
-                            if ui.button("Save block as…").clicked() {
-                                save = Some((*id, first));
-                            }
-                            if ui.button("Replace from file…").clicked() {
-                                replace = Some(*id);
-                            }
-                            ui.separator();
-                            let what = if *copies == 0 && symbols > 0 {
-                                "Delete block…".to_owned()
-                            } else if *copies == 0 {
-                                "Delete block".to_owned()
-                            } else {
-                                "Delete block and copies…".to_owned()
-                            };
-                            if ui.button(what).clicked() {
-                                delete = Some(*id);
-                            }
-                        });
-                    }
+        // Each block's types, and the one a click places: the last picked on its tile, else
+        // its first.
+        let types: Vec<(Vec<(u32, &str)>, usize)> = found
+            .iter()
+            .map(|(_, b, _)| {
+                let types: Vec<(u32, &str)> = b
+                    .types()
+                    .into_iter()
+                    .map(|(set, t)| (set, t.name.as_str()))
+                    .collect();
+                let current = picked_type(&self.block_picks, &drawing_pick(&b.name), || {
+                    types.iter().map(|t| t.1)
                 });
+                (types, current)
+            })
+            .collect();
+        let tiles: Vec<Tile<'_>> = found
+            .iter()
+            .zip(&types)
+            .map(|((_, b, _), (types, current))| Tile {
+                name: &b.name,
+                items: types
+                    .get(*current)
+                    .map_or(&b.items[..], |(set, _)| b.drawn(*set).0),
+                caption: &b.name,
+                outlined: false,
+                ty: (types.len() > 1).then(|| types[*current].1),
+            })
+            .collect();
+        let mut remember = None;
+        tile_list(ui, &tiles, self.block_tiles, |i, response, button| {
+            let ((id, b, copies), (types, current)) = (&found[i], &types[i]);
+            let mut copies_said = match copies {
+                0 => "No copies in the drawing".to_owned(),
+                1 => "1 copy in the drawing".to_owned(),
+                n => format!("{n} copies in the drawing"),
+            };
+            let symbols = self.drawing.editor.doc.block_symbols(*id);
+            match symbols {
+                0 => {}
+                1 => copies_said.push_str(", 1 symbol on a sheet"),
+                n => copies_said.push_str(&format!(", {n} symbols on sheets")),
+            }
+            let click = if self.drawing.view.sheet_preview {
+                "Click to place it on the sheet"
+            } else {
+                "Click to place copies"
+            };
+            let shown = types
+                .get(*current)
+                .map_or(drift_core::blocks::AS_DRAWN, |t| t.0);
+            let names: Vec<&str> = types.iter().map(|t| t.1).collect();
+            let mut picked = type_menu(button.as_ref(), &names, *current);
+            let response = response.on_hover_text(format!(
+                "{}\n{copies_said}\n{click}; right-click for more",
+                b.name
+            ));
+            if response.clicked() {
+                place = Some((*id, shown));
+            }
+            response.context_menu(|ui| {
+                if ui.button("Place").clicked() {
+                    place = Some((*id, shown));
+                }
+                if !types.is_empty() {
+                    ui.menu_button("Place type", |ui| {
+                        picked = picked.or(type_items(ui, &names, *current));
+                    });
+                }
+                if b.is_parametric() && ui.button("Edit types…").clicked() {
+                    edit_types = Some(*id);
+                }
+                if *copies > 0 && ui.button("Select all copies").clicked() {
+                    select = Some(*id);
+                }
+                if ui.button("Save block as…").clicked() {
+                    save = Some((*id, shown));
+                }
+                if ui.button("Replace from file…").clicked() {
+                    replace = Some(*id);
+                }
+                ui.separator();
+                let what = if *copies == 0 && symbols > 0 {
+                    "Delete block…"
+                } else if *copies == 0 {
+                    "Delete block"
+                } else {
+                    "Delete block and copies…"
+                };
+                if ui.button(what).clicked() {
+                    delete = Some(*id);
+                }
+            });
+            if let Some(i) = picked {
+                place = Some((*id, types[i].0));
+                remember = Some((drawing_pick(&b.name), types[i].1.to_owned()));
             }
         });
+        self.block_picks.extend(remember);
         if let Some((id, set)) = place {
             self.start_placing_type(id, set);
         }
@@ -529,26 +896,14 @@ impl DriftApp {
         if let Some(id) = delete {
             self.request_delete_block(id, now);
         }
+        true
     }
 
-    /// The library: a category (or a search across all of them), its families and their
-    /// types. Clicking a type adds it to the drawing, once, and starts placing it.
-    fn library_section(&mut self, ui: &mut egui::Ui, search: &str, now: f64) {
-        use drift_edit::library::{self, Category};
-        theme::section(ui, "Library");
-        let label = |c: Option<Category>| c.map_or("All categories", Category::label);
-        egui::ComboBox::from_id_salt("library_category")
-            .icon(crate::theme::combo_icon)
-            .selected_text(label(self.library_category))
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.library_category, None, label(None));
-                for c in Category::ALL {
-                    ui.selectable_value(&mut self.library_category, Some(c), label(Some(c)));
-                }
-            });
+    /// The library's entries the Blocks tab lists: a category's, in the sizes of the
+    /// drawing's units, or what a `search` finds anywhere.
+    fn library_shown(&self, search: &str) -> Vec<&'static library::Entry> {
         let metric = self.drawing.editor.doc.units().length.is_metric();
-        let entries: Vec<&library::Entry> = library::all()
+        library::all()
             .iter()
             .filter(|e| {
                 if search.is_empty() {
@@ -559,113 +914,162 @@ impl DriftApp {
                     e.matches(search)
                 }
             })
-            .collect();
-        // (The types of a parametric family share one block.)
-        let missing = entries
-            .iter()
-            .filter(|e| self.drawing.editor.doc.block_named(&e.block.name).is_none())
-            .map(|e| e.block.name.as_str())
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
-        ui.horizontal(|ui| {
-            ui.set_min_height(theme::ROW_HEIGHT);
-            theme::hint(
-                ui,
-                &if search.is_empty() {
-                    format!(
-                        "{} blocks · {} sizes",
-                        entries.len(),
-                        if metric { "metric" } else { "imperial" }
-                    )
-                } else {
-                    format!("{} found in all categories", entries.len())
-                },
-            );
-            // (At the row's end, under the menu's arrow.)
-            let add_all = missing > 0
-                && ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small_button("Add all")
-                            .on_hover_text(format!(
-                                "Add the {missing} shown that the drawing doesn't have yet, \
-                                 without placing them"
-                            ))
-                            .clicked()
-                    })
-                    .inner;
-            if add_all {
-                let n = self
-                    .drawing
-                    .editor
-                    .add_library_blocks(entries.iter().copied());
-                self.set_status(
-                    format!("Added {n} block{}", if n == 1 { "" } else { "s" }),
-                    false,
-                    now,
+            .collect()
+    }
+
+    /// The library: a category's blocks (or those a search finds in any), a tile for each,
+    /// whatever sizes it comes in. Clicking one adds the size it shows to the drawing, once,
+    /// and starts placing it; its type button has the other sizes.
+    fn library_section(&mut self, ui: &mut egui::Ui, search: &str) {
+        let entries = self.library_shown(search);
+        if entries.is_empty() {
+            ui.label(egui::RichText::new("Nothing in the library matches.").weak());
+            return;
+        }
+        let blocks = library::by_shape(&entries);
+        let mut said = match blocks.len() {
+            1 => "1 block".to_owned(),
+            n => format!("{n} blocks"),
+        };
+        if entries.len() > blocks.len() {
+            said = format!("{said} · {} sizes", entries.len());
+        }
+        if !search.is_empty() {
+            said.push_str(" found");
+        }
+        theme::hint(ui, &said);
+        let several = entries.iter().any(|e| e.category != entries[0].category);
+        let mut chosen = None;
+        for category in blocks.chunk_by(|a, b| a[0].category == b[0].category) {
+            if several {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(category[0][0].category.label())
+                        .size(theme::size::CAPTION)
+                        .family(theme::bold())
+                        .color(ui.visuals().weak_text_color()),
                 );
             }
-        });
-        let mut chosen = None;
-        for family in entries.chunk_by(|a, b| a.family == b.family) {
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(family[0].family)
-                    .size(theme::size::CAPTION)
-                    .family(theme::bold())
-                    .color(ui.visuals().weak_text_color()),
-            );
-            // As many tiles across as fit at about 62 points (wider if a word in a
-            // caption needs it), stretched to fill the row.
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                let room = ui.available_width();
-                let least = widest_word(ui, family).ceil().max(62.0);
-                let across = ((room + 6.0) / (least + 6.0)).floor().max(1.0);
-                let width = ((room - 6.0 * (across - 1.0)) / across).floor();
-                for row in family.chunks(across as usize) {
-                    // Each row is as tall as its longest caption.
-                    let caption_height = row
-                        .iter()
-                        .map(|e| tile_caption(ui, &e.type_name, width).size().y)
-                        .fold(0.0, f32::max);
-                    ui.horizontal_top(|ui| {
-                        for e in row {
-                            let added =
-                                self.drawing.editor.doc.block_named(&e.block.name).is_some();
-                            let what = if e.block.is_parametric() && e.block.sets.is_empty() {
-                                format!("{}\nA copy takes any size in the Inspector", e.name)
-                            } else if e.block.is_parametric() {
-                                format!(
-                                    "{}\nA size of the block {}: a copy takes any other in the \
-                                 Inspector",
-                                    e.name, e.block.name
-                                )
-                            } else {
-                                e.name.clone()
-                            };
-                            let tile = library_tile(ui, e, added, width, caption_height)
-                                .on_hover_text(format!(
-                                    "{what}\n{}",
-                                    if added {
-                                        "In the drawing: click to place copies"
-                                    } else {
-                                        "Click to add it and place copies"
-                                    }
-                                ));
-                            if tile.clicked() {
-                                chosen = Some(*e);
-                            }
+            // The size each shows: the last picked on its tile, else its first.
+            let current: Vec<usize> = category
+                .iter()
+                .map(|sizes| {
+                    picked_type(&self.block_picks, sizes[0].shape(), || {
+                        sizes.iter().map(|e| e.size())
+                    })
+                })
+                .collect();
+            let tiles: Vec<Tile<'_>> = category
+                .iter()
+                .zip(&current)
+                .map(|(sizes, current)| {
+                    let shown = sizes[*current];
+                    let several = sizes.len() > 1;
+                    let name = if several { shown.shape() } else { &shown.name };
+                    let doc = &self.drawing.editor.doc;
+                    Tile {
+                        name,
+                        items: shown.drawn().0,
+                        caption: name,
+                        outlined: sizes
+                            .iter()
+                            .any(|e| doc.block_named(&e.block.name).is_some()),
+                        ty: several.then_some(shown.size()),
+                    }
+                })
+                .collect();
+            tile_list(ui, &tiles, self.block_tiles, |i, response, button| {
+                let (sizes, current) = (&category[i], current[i]);
+                let shown = sizes[current];
+                let types: Vec<&str> = sizes.iter().map(|e| e.size()).collect();
+                let mut picked = type_menu(button.as_ref(), &types, current);
+                let mut hover = shown.name.clone();
+                if shown.block.is_parametric() {
+                    hover.push_str("\nA copy takes any other size in the Inspector");
+                }
+                hover.push_str(
+                    if self
+                        .drawing
+                        .editor
+                        .doc
+                        .block_named(&shown.block.name)
+                        .is_some()
+                    {
+                        "\nIn the drawing: click to place copies"
+                    } else {
+                        "\nClick to add it and place copies"
+                    },
+                );
+                let response = response.on_hover_text(hover);
+                if response.clicked() {
+                    chosen = Some((shown, false));
+                }
+                if sizes.len() > 1 {
+                    response.context_menu(|ui| {
+                        if ui.button("Place").clicked() {
+                            chosen = Some((shown, false));
                         }
+                        ui.menu_button("Place type", |ui| {
+                            picked = picked.or(type_items(ui, &types, current));
+                        });
                     });
+                }
+                if let Some(i) = picked {
+                    chosen = Some((sizes[i], true));
                 }
             });
         }
-        if entries.is_empty() {
-            ui.label(egui::RichText::new("Nothing in the library matches.").weak());
-        }
-        if let Some(e) = chosen {
+        if let Some((e, picked)) = chosen {
+            if picked {
+                self.block_picks
+                    .insert(e.shape().to_owned(), e.size().to_owned());
+            }
             let (id, set) = self.drawing.editor.library_type(e);
             self.start_placing_type(id, set);
+        }
+    }
+
+    /// The Inspector's Size row, for copies of a library block whose sizes are blocks of
+    /// their own (a door, a window): another size takes its place, where it is. (The sizes
+    /// of a parametric block are its types, on the Type row.)
+    fn library_size_row(&mut self, ui: &mut egui::Ui, block: BlockId) {
+        let Some(name) = self
+            .drawing
+            .editor
+            .doc
+            .block(block)
+            .filter(|b| !b.is_parametric())
+            .map(|b| b.name.clone())
+        else {
+            return;
+        };
+        let sizes = library::sizes_of(&name);
+        let Some(now) = sizes.iter().find(|e| e.name == name) else {
+            return;
+        };
+        let mut chosen = None;
+        theme::row(ui, "Size", |ui| {
+            egui::ComboBox::from_id_salt("instance_size")
+                .icon(crate::theme::combo_icon)
+                .selected_text(&now.type_name)
+                .width(ui.available_width())
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for e in &sizes {
+                        let here = e.name == name;
+                        if ui.selectable_label(here, &e.type_name).clicked() && !here {
+                            chosen = Some(*e);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(format!(
+                    "The library's other sizes of {}: the one picked takes this one's place",
+                    now.family
+                ));
+        });
+        if let Some(e) = chosen {
+            self.drawing.editor.replace_with_library(e);
         }
     }
 
@@ -731,6 +1135,9 @@ impl DriftApp {
                     self.rename_block_typed(first.block, &typed);
                 }
             });
+            if one_block && !linked {
+                self.library_size_row(ui, first.block);
+            }
             let mut replace = None;
             theme::row(ui, "Definition", |ui| {
                 egui::ComboBox::from_id_salt("instance_block")

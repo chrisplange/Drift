@@ -355,12 +355,17 @@ pub fn source_extent(doc: &Document, a: &Array, along: DVec2) -> f64 {
 
 /// The middle of the box round the array's source.
 pub fn middle(doc: &Document, a: &Array) -> Option<DVec2> {
+    source_box(doc, a).map(|[min, max]| (min + max) * 0.5)
+}
+
+/// The corners of the box round the array's source.
+pub fn source_box(doc: &Document, a: &Array) -> Option<[DVec2; 2]> {
     let mut shapes = source_shapes(doc, a).into_iter().map(|s| s.bounds());
     let first = shapes.next()?;
     let (min, max) = shapes.fold((first.min, first.max), |(lo, hi), b| {
         (lo.min(b.min), hi.max(b.max))
     });
-    Some((min + max) * 0.5)
+    Some([min, max])
 }
 
 /// Where the array's base point is.

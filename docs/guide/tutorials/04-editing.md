@@ -551,6 +551,11 @@ The copies follow the original: edit it, round its corners, change its fill or i
 every copy changes. Pick any copy to pick the array. The **Inspector** shows its settings, and
 each change is one step to undo. Picking the original shows them too.
 
+**Linear**, **Circular** and **Path** at the top change the kind. Go back to a kind the array was
+before and it is as you left it: its count, spacing and direction, its center, its expressions,
+ties and dimensions. Drift remembers this until you close the drawing. A circular array that was
+never a row starts as a level one.
+
 A picked array has handles: a ring at the first copy's base point (drag it for the spacing), a
 square at the last's (drag it for the length), or a cross at a circular array's center. A grid
 has the same two for its second direction, at the first copy of the second and last rows. Dragging

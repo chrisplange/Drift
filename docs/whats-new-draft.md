@@ -19,6 +19,8 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 
 - **Copies follow their source** after Apply: its shape, fillets, look and fills. Change the count,
   spacing, length or angle in the Inspector or by handles on the canvas, with units and expressions.
+- **Change the kind and back:** a row made circular and then linear again is the row it was, until
+  you close the drawing.
 - **Grids:** give a row a second direction, with its own count, spacing and angle.
 - **Arrays along a path:** copies follow lines, arcs, ellipses and pen curves, turned with them or not.
   Reshape the path and the copies move with it.

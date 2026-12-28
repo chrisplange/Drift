@@ -99,6 +99,7 @@ file that has changed.
 
 Desktop only, on the **General** page. The Blender that **File → Export → Open in Blender** starts: the
 newest one Drift finds (5.0 or later), or one you choose with **Browse…** (on a Mac, the Blender app).
+One whose files don't say which version it is, as a snap's don't, is started only if there is no other.
 **Clear** goes back to the one found. See
 [Plans in Blender](../tutorials/16-plans-in-blender.md#in-one-click).
 

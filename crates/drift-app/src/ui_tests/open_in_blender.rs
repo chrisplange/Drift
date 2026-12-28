@@ -9,6 +9,11 @@ fn blender_in(dir: &Path, name: &str) -> PathBuf {
     let program = dir.join(name).join("blender");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::fs::write(&program, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     program
 }
 
@@ -42,6 +47,47 @@ fn a_drawing_is_linked_and_opened_in_blender() {
     l.h.state_mut().open_in_blender();
     assert!(l.h.state().drawing.is_blender_linked() && link.exists());
     assert_eq!(l.h.state().blender_app.started[1..], [(chosen, link)]);
+    l.done();
+}
+
+#[test]
+fn what_was_never_saved_goes_from_blender_when_the_drawing_is_closed() {
+    let Some(mut l) = Linked::new("open-unsaved") else {
+        return;
+    };
+    let found = blender_in(&l.dir, "found");
+    l.h.state_mut().blender_app.places.programs = vec![found];
+    l.h.state_mut().toggle_blender_link();
+    l.draw();
+    l.live(1.0);
+    l.h.state_mut().open_in_blender();
+    assert_eq!(l.lines(), 2);
+    l.live(1.0);
+    l.h.state_mut().leave_blender();
+    assert_eq!(l.lines(), 1);
+    l.done();
+}
+
+#[test]
+fn a_blender_that_wont_start_leaves_the_link_as_it_was() {
+    let Some(mut l) = Linked::new("wont-start") else {
+        return;
+    };
+    let found = blender_in(&l.dir, "found");
+    let app = l.h.state_mut();
+    app.blender_app.places.programs = vec![found];
+    app.blender_app.refused = true;
+    // Linked before, it stays so.
+    app.open_in_blender();
+    let said = l.said();
+    assert!(said.contains("Could not start"), "{said}");
+    assert!(l.h.state().drawing.is_blender_linked() && l.link().exists());
+    // Else it isn't linked for nothing.
+    l.h.state_mut().toggle_blender_link();
+    l.h.state_mut().open_in_blender();
+    let said = l.said();
+    assert!(said.contains("Could not start"), "{said}");
+    assert!(!l.h.state().drawing.is_blender_linked() && !l.link().exists());
     l.done();
 }
 

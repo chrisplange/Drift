@@ -43,6 +43,9 @@ pub(crate) struct BlenderApp {
     /// Tests: what was started, in place of starting it.
     #[cfg(test)]
     pub(crate) started: Vec<(PathBuf, PathBuf)>,
+    /// Tests: the system won't start it.
+    #[cfg(test)]
+    pub(crate) refused: bool,
 }
 
 /// Where Blender is looked for.
@@ -50,7 +53,7 @@ pub(crate) struct BlenderApp {
 pub(crate) struct Places {
     /// Folders that hold a folder (or, on macOS, an app) for each Blender: the newest is taken.
     pub(crate) installs: Vec<PathBuf>,
-    /// Where the program itself may be, the first there is.
+    /// Where the program itself may be.
     pub(crate) programs: Vec<PathBuf>,
 }
 
@@ -99,23 +102,21 @@ impl Places {
         places
     }
 
-    /// The Blender to use: the newest one installed, or else the first program there is. One
-    /// whose folder says it is too old isn't taken.
+    /// The Blender to use: the newest there is, the first of those as new. One that is too old
+    /// isn't taken, and one that doesn't say how new it is only where no other does.
     pub(crate) fn find(&self) -> Option<PathBuf> {
-        let newest = self
-            .installs
-            .iter()
+        let installed = (self.installs.iter())
             .filter_map(|folder| std::fs::read_dir(folder).ok())
             .flat_map(|entries| entries.flatten())
             .filter(|e| starts_blender(&e.file_name()))
-            .map(|e| e.path().join(PROGRAM))
-            .filter(|program| program.is_file() && !too_old(program))
-            // (One that doesn't say, as macOS's Blender.app doesn't, is the one kept up to date.)
-            .max_by_key(|program| version(program).unwrap_or((u32::MAX, 0)));
-        newest.or_else(|| {
-            let usable = |p: &&PathBuf| p.is_file() && !too_old(p);
-            self.programs.iter().find(usable).cloned()
-        })
+            .map(|e| e.path().join(PROGRAM));
+        installed
+            .chain(self.programs.iter().cloned())
+            .filter(|p| can_be_started(p))
+            .map(|p| (version(&p), p))
+            .filter(|(version, _)| !too_old(*version))
+            .reduce(|best, next| if next.0 > best.0 { next } else { best })
+            .map(|(_, program)| program)
     }
 }
 
@@ -123,26 +124,78 @@ fn starts_blender(name: &OsStr) -> bool {
     name.to_string_lossy().to_lowercase().starts_with("blender")
 }
 
-/// The version a program's folders give: `…/Blender 5.3/blender.exe`, `/opt/blender-5.0.1-linux-x64`.
+/// Whether `program` is a file the system would run.
+fn can_be_started(program: &Path) -> bool {
+    std::fs::metadata(program).is_ok_and(|m| {
+        #[cfg(unix)]
+        let runs = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let runs = true;
+        m.is_file() && runs
+    })
+}
+
+/// The version a program's files give, without running it: what its app says of itself (macOS),
+/// the folder named for its version that every Blender has beside it, what the folders it is in
+/// are called, or the folder a Linux package has for it.
 fn version(program: &Path) -> Option<(u32, u32)> {
-    // (`/usr/bin/blender` may be a link to one of those.)
+    // (`/usr/bin/blender` may be a link to one in a folder of its own.)
     let program = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_owned());
+    // (A snap's is a link to the program that starts any of them.)
+    let folder = program
+        .parent()
+        .filter(|_| program.file_name().is_some_and(starts_blender));
+    app_version(&program)
+        .or_else(|| version_folder(folder?))
+        .or_else(|| named_version(&program))
+        .or_else(|| version_folder(&folder?.parent()?.join("share/blender")))
+}
+
+/// The version of the macOS app `program` is in, from its `Contents/Info.plist`.
+fn app_version(program: &Path) -> Option<(u32, u32)> {
+    let info = std::fs::read_to_string(program.parent()?.parent()?.join("Info.plist")).ok()?;
+    let (_, after) = info.split_once("<key>CFBundleShortVersionString</key>")?;
+    let (said, _) = after.split_once("<string>")?.1.split_once("</string>")?;
+    numbers(said.trim())
+}
+
+/// The newest version that a folder in `folder` is named: `5.3`.
+fn version_folder(folder: &Path) -> Option<(u32, u32)> {
+    let named = |e: std::fs::DirEntry| {
+        let name = e.file_name();
+        let name = name.to_str().filter(|n| n.contains('.'))?;
+        let whole = name.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        numbers(name).filter(|_| whole && e.path().is_dir())
+    };
+    let entries = std::fs::read_dir(folder).ok()?;
+    entries.flatten().filter_map(named).max()
+}
+
+/// The version a program's folders are named: `…/Blender 5.3/blender.exe`,
+/// `/opt/blender-5.0.1-linux-x64`.
+fn named_version(program: &Path) -> Option<(u32, u32)> {
     // (An app of macOS's is three folders up. Further off, a name is somebody's own.)
     program.ancestors().take(4).find_map(|p| {
         let name = p.file_name().filter(|n| starts_blender(n))?;
         let name = name.to_string_lossy();
-        let mut numbers = name["blender".len()..]
-            .trim_start_matches([' ', '-', '_'])
-            .split(|c: char| !c.is_ascii_digit());
-        Some((
-            numbers.next()?.parse().ok()?,
-            numbers.next().and_then(|n| n.parse().ok()).unwrap_or(0),
-        ))
+        numbers(name["blender".len()..].trim_start_matches([' ', '-', '_']))
     })
 }
 
-fn too_old(program: &Path) -> bool {
-    version(program).is_some_and(|(major, _)| major < OLDEST)
+/// The version `text` starts with: `5.3.1-linux-x64`, or `5` alone. (`3D` is none.)
+fn numbers(text: &str) -> Option<(u32, u32)> {
+    let digits = |t: &str| t.bytes().take_while(u8::is_ascii_digit).count();
+    let (major, rest) = text.split_at(digits(text));
+    let minor = match rest.strip_prefix('.') {
+        Some(rest) => &rest[..digits(rest)],
+        None if rest.is_empty() => "0",
+        None => return None,
+    };
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+fn too_old(version: Option<(u32, u32)>) -> bool {
+    version.is_some_and(|(major, _)| major < OLDEST)
 }
 
 /// The Blender that `picked`, chosen in a file picker, stands for: itself, or the program in an
@@ -158,10 +211,10 @@ fn program_in(picked: &Path) -> Result<PathBuf, String> {
         picked.to_owned()
     };
     // (Anything else would only be given arguments it doesn't know.)
-    if !name.to_lowercase().contains("blender") || !program.is_file() {
+    if !name.to_lowercase().contains("blender") || !can_be_started(&program) {
         return Err(format!("{name} isn't Blender: choose the Blender program"));
     }
-    if too_old(&program) {
+    if too_old(version(&program)) {
         return Err(format!(
             "That Blender is too old: Drift needs {OLDEST}.0 or later"
         ));
@@ -257,6 +310,9 @@ impl BlenderApp {
     fn start(&mut self, program: &Path, link: &Path) -> std::io::Result<()> {
         #[cfg(test)]
         {
+            if self.refused {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
             self.started.push((program.to_owned(), link.to_owned()));
             Ok(())
         }
@@ -283,11 +339,16 @@ impl DriftApp {
         let link = drift_io::blender_link::path_beside(&path);
         let link = std::path::absolute(&link).unwrap_or(link);
         let name = drift_platform::file_name(&link);
-        self.link_to_blender(&path)
+        let linked_now = self
+            .link_to_blender(&path)
             .map_err(|e| format!("Could not write {name}: {e}"))?;
-        self.blender_app
-            .start(&program, &link)
-            .map_err(|e| format!("Could not start {}: {e}", program.display()))?;
+        if let Err(e) = self.blender_app.start(&program, &link) {
+            // (Linked only for that, it isn't left so.)
+            if linked_now && let Err(e) = self.unlink_from_blender(&path) {
+                log::warn!("{name} could not be deleted again: {e}");
+            }
+            return Err(format!("Could not start {}: {e}", program.display()));
+        }
         self.status_next = Some(format!(
             "Opening {name} in Blender. It follows the drawing as you work"
         ));
@@ -391,6 +452,17 @@ mod tests {
             std::fs::write(&path, "").unwrap();
             path
         }
+
+        /// A file that can be run, as a program can.
+        fn program(&self, path: &str) -> PathBuf {
+            let path = self.file(path);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            path
+        }
     }
 
     impl Drop for Folder {
@@ -466,17 +538,23 @@ mod tests {
         };
         assert_eq!(places.find(), None);
         // Too old, not Blender, and a folder left behind without its program.
-        dir.file(&format!("Blender Foundation/Blender 4.5/{PROGRAM}"));
-        dir.file(&format!("Blender Foundation/Other 9.0/{PROGRAM}"));
+        dir.program(&format!("Blender Foundation/Blender 4.5/{PROGRAM}"));
+        dir.program(&format!("Blender Foundation/Other 9.0/{PROGRAM}"));
         dir.file("Blender Foundation/Blender 6.0/readme.txt");
         assert_eq!(places.find(), None);
-        let first = dir.file(&format!("Blender Foundation/Blender 5.3/{PROGRAM}"));
+        let first = dir.program(&format!("Blender Foundation/Blender 5.3/{PROGRAM}"));
         assert_eq!(places.find(), Some(first));
-        let newer = dir.file(&format!("Blender Foundation/Blender 5.10/{PROGRAM}"));
-        dir.file(&format!("Blender Foundation/Blender 5.4/{PROGRAM}"));
+        let newer = dir.program(&format!("Blender Foundation/Blender 5.10/{PROGRAM}"));
+        dir.program(&format!("Blender Foundation/Blender 5.4/{PROGRAM}"));
+        assert_eq!(places.find(), Some(newer.clone()));
+        // One that doesn't say how new it is goes last, and one that does (Steam's, by the folder
+        // beside its program) by that.
+        let plain = dir.program(&format!("Blender Foundation/Blender/{PROGRAM}"));
+        assert_eq!(places.find(), Some(newer.clone()));
+        let beside = |version: &str| plain.with_file_name(version).join("scripts");
+        std::fs::create_dir_all(beside("4.5")).unwrap();
         assert_eq!(places.find(), Some(newer));
-        // One that has no version (Steam's folder, macOS's Blender.app) goes first.
-        let plain = dir.file(&format!("Blender Foundation/Blender/{PROGRAM}"));
+        std::fs::create_dir_all(beside("5.11")).unwrap();
         assert_eq!(places.find(), Some(plain));
     }
 
@@ -489,10 +567,10 @@ mod tests {
                 .map(|p| dir.0.join(p).join("blender"))
                 .to_vec(),
         };
-        dir.file("blender-4.2.0-linux-x64/blender");
+        dir.program("blender-4.2.0-linux-x64/blender");
         assert_eq!(places.find(), None);
-        dir.file("c/blender");
-        let b = dir.file("b/blender");
+        dir.program("c/blender");
+        let b = dir.program("b/blender");
         assert_eq!(places.find(), Some(b));
         // A link to an old one is that one.
         #[cfg(unix)]
@@ -501,9 +579,94 @@ mod tests {
             std::fs::create_dir_all(link.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(dir.0.join("blender-4.2.0-linux-x64/blender"), &link)
                 .unwrap();
-            assert!(too_old(&link));
+            assert!(too_old(version(&link)));
             assert_eq!(places.find(), Some(dir.0.join("b/blender")));
         }
+    }
+
+    /// A Linux package's program says nothing itself: its files are in a folder of its version.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_blender_goes_before_an_old_or_unknown_one_earlier_on_the_path() {
+        let dir = Folder::new("blender-newest");
+        let at = |p: &str| dir.0.join(p).join("blender");
+        let places = Places {
+            installs: vec![],
+            programs: vec![
+                at("usr/bin"),
+                at("snap/bin"),
+                at("opt/blender-5.3.1-linux-x64"),
+            ],
+        };
+        let packaged = dir.program("usr/bin/blender");
+        assert_eq!(places.find(), Some(packaged.clone()));
+        let newest = dir.program("opt/blender-5.3.1-linux-x64/blender");
+        assert_eq!(places.find(), Some(newest.clone()));
+        std::fs::create_dir_all(dir.0.join("usr/share/blender/5.4")).unwrap();
+        assert_eq!(places.find(), Some(packaged.clone()));
+        // One too old isn't taken even for want of another; a snap, which is started by a program
+        // that is no Blender, isn't mistaken for it.
+        std::fs::rename(
+            dir.0.join("usr/share/blender/5.4"),
+            dir.0.join("usr/share/blender/4.0"),
+        )
+        .unwrap();
+        assert_eq!(places.find(), Some(newest.clone()));
+        std::fs::remove_file(newest).unwrap();
+        assert_eq!(places.find(), None);
+        assert!(program_in(&packaged).unwrap_err().contains("too old"));
+        dir.program("usr/bin/snap");
+        std::fs::create_dir_all(dir.0.join("snap/bin")).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("usr/bin/snap"), at("snap/bin")).unwrap();
+        assert_eq!(places.find(), Some(at("snap/bin")));
+        // Nor is a file that can't be run a program.
+        std::fs::remove_file(at("snap/bin")).unwrap();
+        dir.file("snap/bin/blender");
+        assert_eq!(places.find(), None);
+        assert!(program_in(&at("snap/bin")).is_err());
+    }
+
+    #[test]
+    fn a_mac_app_goes_by_the_version_it_says() {
+        let dir = Folder::new("blender-plist");
+        let program = dir.program("Blender.app/Contents/MacOS/Blender");
+        let says = |v: &str| {
+            let info = format!(
+                "<plist><dict>\n<key>CFBundleShortVersionString</key>\n<string>{v}</string>\n\
+                 <key>CFBundleVersion</key><string>9.9</string></dict></plist>"
+            );
+            std::fs::write(dir.0.join("Blender.app/Contents/Info.plist"), info).unwrap();
+            version(&program)
+        };
+        assert_eq!(version(&program), None);
+        assert_eq!(says("5.3.1"), Some((5, 3)));
+        assert_eq!(says("4.5.0"), Some((4, 5)));
+        assert!(program_in(&dir.0.join("Blender.app")).is_err());
+    }
+
+    #[test]
+    fn a_number_that_is_no_version_makes_no_blender_too_old() {
+        let dir = Folder::new("blender-names");
+        for path in [
+            "Blender 3D/blender",
+            "blender-3d-tools/bin/blender",
+            "Blender 2nd/blender",
+        ] {
+            let program = dir.program(path);
+            assert_eq!(program_in(&program), Ok(program.clone()), "{path}");
+        }
+        for (name, is) in [
+            ("5", (5, 0)),
+            ("5.10", (5, 10)),
+            ("4.5.2-linux-x64", (4, 5)),
+        ] {
+            assert_eq!(numbers(name), Some(is), "{name}");
+        }
+        // The version beside the program goes before what somebody called its folder.
+        let program = dir.program("Blender 4.5/blender");
+        assert!(program_in(&program).is_err());
+        std::fs::create_dir_all(program.with_file_name("5.3")).unwrap();
+        assert_eq!(program_in(&program), Ok(program.clone()));
     }
 
     #[test]
@@ -517,13 +680,13 @@ mod tests {
     #[test]
     fn a_mac_app_stands_for_the_program_in_it() {
         let dir = Folder::new("blender-app");
-        let program = dir.file("Blender.app/Contents/MacOS/Blender");
+        let program = dir.program("Blender.app/Contents/MacOS/Blender");
         assert_eq!(program_in(&dir.0.join("Blender.app")), Ok(program));
-        let plain = dir.file("blender-5.0.1-linux-x64/blender");
+        let plain = dir.program("blender-5.0.1-linux-x64/blender");
         assert_eq!(program_in(&plain), Ok(plain.clone()));
-        let old = dir.file("blender-4.5.0-linux-x64/blender");
+        let old = dir.program("blender-4.5.0-linux-x64/blender");
         assert!(program_in(&old).unwrap_err().contains("too old"));
-        let other = dir.file("notes.app/Contents/MacOS/notes");
+        let other = dir.program("notes.app/Contents/MacOS/notes");
         assert!(program_in(&other).unwrap_err().contains("isn't Blender"));
         assert!(program_in(&dir.0.join("Blender Gone.app")).is_err());
     }

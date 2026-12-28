@@ -382,15 +382,36 @@ impl DriftApp {
     }
 
     /// Start keeping the link file beside the drawing, which is saved at `path`, if it isn't kept.
+    /// Whether it wasn't.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn link_to_blender(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+    pub(crate) fn link_to_blender(&mut self, path: &std::path::Path) -> std::io::Result<bool> {
         use drift_io::blender_link;
         self.drawing.blender.finish();
         // (It may have been deleted by hand.)
-        if !self.drawing.blender.linked || !blender_link::is_linked(path) {
-            blender_link::write_beside(path, &self.drawing.editor.doc_as_saved())?;
-            self.drawing.blender.linked = true;
+        if self.drawing.blender.linked && blender_link::is_linked(path) {
+            return Ok(false);
         }
+        blender_link::write_beside(path, &self.drawing.editor.doc_as_saved())?;
+        self.drawing.blender.linked = true;
+        // (What isn't saved goes again if it never is: see `Drawing::leave_blender`.)
+        let revision = self.drawing.editor.doc.revision();
+        let live = &mut self.drawing.blender.live;
+        if live.path.as_deref() != Some(path) {
+            *live = Live {
+                path: Some(path.to_owned()),
+                ..Live::default()
+            };
+        }
+        live.unsaved |= self.drawing.file.clean_revision != Some(revision);
+        Ok(true)
+    }
+
+    /// Stop keeping the link file beside the drawing at `path`, and delete it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn unlink_from_blender(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        self.drawing.blender.finish();
+        drift_io::blender_link::unlink(path)?;
+        self.drawing.blender.linked = false;
         Ok(())
     }
 
@@ -409,9 +430,9 @@ impl DriftApp {
             // (As the menu shows it: the file may have been deleted by hand.)
             let start = !self.drawing.blender.linked;
             let done = if start {
-                self.link_to_blender(&path)
+                self.link_to_blender(&path).map(|_| ())
             } else {
-                blender_link::unlink(&path)
+                self.unlink_from_blender(&path)
             };
             let name = blender_link::path_beside(&path)
                 .file_name()
@@ -419,7 +440,6 @@ impl DriftApp {
                 .unwrap_or_default();
             match done {
                 Ok(()) => {
-                    self.drawing.blender.linked = start;
                     self.status_next = Some(if start {
                         format!(
                             "Linked to Blender: import {name}, beside the drawing, with the Drift \

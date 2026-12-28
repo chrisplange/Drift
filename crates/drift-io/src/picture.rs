@@ -43,11 +43,19 @@ pub fn is_picture_name(name: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+/// Whether a file starts as a PNG or a JPEG does.
+pub fn is_picture(bytes: &[u8]) -> bool {
+    bytes.starts_with(PNG_START) || bytes.starts_with(JPEG_START)
+}
+
+const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
+const JPEG_START: &[u8] = &[0xff, 0xd8, 0xff];
+
 /// Read a PNG or JPEG file (told apart by how it starts, not by its name).
 pub fn read_picture(bytes: &[u8]) -> Result<Picture, String> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if bytes.starts_with(PNG_START) {
         read_png(bytes)
-    } else if bytes.starts_with(&[0xff, 0xd8]) {
+    } else if bytes.starts_with(JPEG_START) {
         read_jpeg(bytes)
     } else {
         Err("Not a PNG or JPEG picture".into())

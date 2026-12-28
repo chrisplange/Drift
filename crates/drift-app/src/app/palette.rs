@@ -427,6 +427,7 @@ impl DriftApp {
             Command::SaveBlock => self.start_save_picked_block(),
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
+            Command::InsertPicture => self.pick_picture(),
             Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
             Command::LinkedFiles => {
                 self.show_linked_files = true;

@@ -20,7 +20,49 @@ pub(crate) const PAGE_FILE: FileType = FileType {
     extensions: &["pdf", "svg", "ai"],
 };
 
+/// What Insert picture… takes.
+pub(crate) const PICTURE_FILE: FileType = FileType {
+    name: "PNG or JPEG picture",
+    extensions: &["png", "jpg", "jpeg"],
+};
+
+/// Whether an underlay is a picture alone (placed with Insert picture…, or an import's
+/// pictures): it has a width to set, and nothing to calibrate against but itself.
+fn is_picture(u: &drift_core::Underlay) -> bool {
+    !u.images.is_empty() && u.prims.is_empty() && u.glyphs.is_empty()
+}
+
 impl DriftApp {
+    /// Insert picture…: choose a PNG or JPEG file to place.
+    pub(crate) fn pick_picture(&mut self) {
+        if self.model_tool_refused_on_sheet(ToolKind::PlacePicture) {
+            return;
+        }
+        self.pick_file(crate::app::document::Picking::Picture);
+    }
+
+    /// A picture file was chosen or dropped: read it and take the tool that places it.
+    pub(crate) fn begin_picture(&mut self, name: &str, contents: &[u8]) -> Result<String, String> {
+        let picture = drift_io::picture::read_picture(contents)?;
+        if self.model_tool_refused_on_sheet(ToolKind::PlacePicture) {
+            return Err("pictures are placed in the model: leave the sheet first".into());
+        }
+        let (w, h) = picture.upright_pixels();
+        let size = picture.true_width().map(|mm| {
+            let units = self.drawing.editor.doc.units();
+            format!(
+                ", {} wide as the file says (Enter after the first click)",
+                units.format_readout(mm)
+            )
+        });
+        self.set_tool(ToolKind::PlacePicture);
+        self.tool = Box::new(drift_edit::tools::PictureTool::new(name, picture));
+        Ok(format!(
+            "{name} ({w} × {h} pixels{}): click where a corner of it goes",
+            size.unwrap_or_default()
+        ))
+    }
+
     /// Replace file…: pick a newer version of the file underlay `id` is from.
     pub(crate) fn pick_underlay_file(&mut self, id: UnderlayId, cad: bool) {
         let of = self.drawing.id;
@@ -304,6 +346,27 @@ impl DriftApp {
                 }
             });
             let unit = units.length.mm_per_unit();
+            // A picture's width (what its crop leaves of it), scaling it about its origin.
+            let wide = u.local_bounds();
+            if is_picture(u) && !wide.is_empty() && wide.max.x > wide.min.x {
+                let local = wide.max.x - wide.min.x;
+                theme::row(ui, "Width", |ui| {
+                    let mut shown = local * u.scale / unit;
+                    if theme::drag(
+                        ui,
+                        egui::DragValue::new(&mut shown)
+                            .speed(1.0)
+                            .max_decimals(4)
+                            .range(1e-6..=f64::MAX)
+                            .suffix(format!(" {}", units.length.symbol())),
+                    )
+                    .changed()
+                        && shown > 0.0
+                    {
+                        edited.scale = shown * unit / local;
+                    }
+                });
+            }
             // X and Y each on a row, as a block copy's are: the fields fill the value column.
             for (axis, value) in [("X", u.at.x), ("Y", u.at.y)] {
                 theme::row(ui, axis, |ui| {
@@ -394,6 +457,30 @@ impl DriftApp {
                     self.set_tool(ToolKind::MoveUnderlay);
                 }
             });
+            if !u.images.is_empty() {
+                ui.add_enabled_ui(!u.locked, |ui| {
+                    if ui
+                        .button("Crop…")
+                        .on_hover_text(
+                            "Click two opposite corners of the part of the picture to keep; \
+                             the rest is hidden, not thrown away",
+                        )
+                        .clicked()
+                        && !self.model_tool_refused_on_sheet(ToolKind::CropPicture)
+                    {
+                        self.drawing.editor.selected_underlay = Some(id);
+                        self.set_tool(ToolKind::CropPicture);
+                    }
+                    if u.crop.is_some()
+                        && ui
+                            .button("Show all")
+                            .on_hover_text("Remove the crop: the whole picture shows again")
+                            .clicked()
+                    {
+                        edited.crop = None;
+                    }
+                });
+            }
             if let Some(cad) = drift_edit::underlays::replaceable_by_cad(u)
                 && ui
                     .button("Replace file…")

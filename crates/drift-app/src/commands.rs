@@ -156,6 +156,7 @@ pub(crate) enum Command {
     ReplaceBlock,
     /// A block from a file, to place (#775).
     InsertBlock,
+    InsertPicture,
     /// A drawing, or a block of one, placed as a block that follows its file (an XREF).
     LinkFile,
     /// The blocks that follow files, and how they stand.
@@ -1836,6 +1837,16 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["INSERT", "I"])
         .words("block library dwg dxf place"),
+        Spec::new(
+            "file.insert_picture",
+            C::File,
+            K::InsertPicture,
+            "Insert picture…",
+            "Place a PNG or JPEG picture on the drawing: click a corner, then the opposite one \
+             or type its width; Enter takes the size the file says",
+        )
+        .aliases(&["IMAGEATTACH", "IMAGE"])
+        .words("image photo png jpeg jpg raster bitmap logo place attach scan"),
         Spec::new(
             "file.link_file",
             C::File,

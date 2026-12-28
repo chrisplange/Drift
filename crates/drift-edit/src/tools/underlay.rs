@@ -1,5 +1,6 @@
 //! Calibrate and move underlays: pick two points on the underlay, then type the real distance
-//! between them (calibrate), or pick a point on it and where it should go (move).
+//! between them (calibrate), or pick a point on it and where it should go (move), or two
+//! opposite corners of the part of its pictures to keep (crop).
 
 use super::*;
 
@@ -10,6 +11,8 @@ pub enum UnderlayMode {
     Move,
     /// Calibrate what the last import brought in (scaling it, not an underlay).
     CalibrateImport,
+    /// Cut the underlay's pictures to a rectangle (along the underlay, turned as it is).
+    Crop,
 }
 
 #[derive(Default)]
@@ -18,6 +21,8 @@ pub struct UnderlayTool {
     pub(super) first: Option<DVec2>,
     pub(super) second: Option<DVec2>,
     pub(super) typed: Option<f64>,
+    /// Where the pointer is, for the crop's outline.
+    hover: Option<DVec2>,
 }
 
 impl UnderlayTool {
@@ -93,6 +98,7 @@ impl Tool for UnderlayTool {
         match self.mode {
             UnderlayMode::Calibrate | UnderlayMode::CalibrateImport => ToolKind::Calibrate,
             UnderlayMode::Move => ToolKind::MoveUnderlay,
+            UnderlayMode::Crop => ToolKind::CropPicture,
         }
     }
 
@@ -112,12 +118,19 @@ impl Tool for UnderlayTool {
             (UnderlayMode::Calibrate | UnderlayMode::CalibrateImport, Some(_), Some(_)) => {
                 "Type the real distance between the two points and press Enter".into()
             }
+            (UnderlayMode::Crop, None, _) => {
+                "Crop picture: click a corner of the part to keep".into()
+            }
+            (UnderlayMode::Crop, Some(_), _) => "Click the opposite corner".into(),
             (UnderlayMode::Move, None, _) => "Move underlay: click a point on it".into(),
             (UnderlayMode::Move, Some(_), _) => "Click where that point goes".into(),
         }
     }
 
     fn handle(&mut self, input: Input, ed: &mut Editor) {
+        if let Input::Hover(p) | Input::Click(p, _) = &input {
+            self.hover = Some(p.pos());
+        }
         let Input::Click(p, _) = input else {
             if matches!(input, Input::Finish) {
                 self.reset();
@@ -155,6 +168,13 @@ impl Tool for UnderlayTool {
                 }
                 self.reset();
             }
+            (UnderlayMode::Crop, Some(a)) => {
+                match ed.crop_underlay(id, Some((a, at))) {
+                    Ok(()) => ed.out.tool_done = true,
+                    Err(e) => ed.out.notice = Some(e),
+                }
+                self.reset();
+            }
         }
     }
 
@@ -164,7 +184,35 @@ impl Tool for UnderlayTool {
         busy
     }
 
+    /// The crop's outline: a rectangle along the underlay, from the first corner to the
+    /// pointer.
+    fn editor_preview(&self, ed: &Editor) -> Vec<SketchItem> {
+        if self.mode != UnderlayMode::Crop {
+            return Vec::new();
+        }
+        let (Some(a), Some(b)) = (self.first, self.hover) else {
+            return Vec::new();
+        };
+        let Some(u) = ed.active_underlay().and_then(|id| ed.doc.underlay(id)) else {
+            return Vec::new();
+        };
+        let (la, lb) = (u.to_local(a), u.to_local(b));
+        let c = [la, DVec2::new(lb.x, la.y), lb, DVec2::new(la.x, lb.y)].map(|p| u.to_world(p));
+        (0..4)
+            .map(|k| {
+                preview(Shape::Line {
+                    a: c[k],
+                    b: c[(k + 1) % 4],
+                })
+            })
+            .chain([preview_vertex(a)])
+            .collect()
+    }
+
     fn preview(&self, pointer: Option<&Pointer>) -> Vec<SketchItem> {
+        if self.mode == UnderlayMode::Crop {
+            return Vec::new();
+        }
         let Some(a) = self.first else {
             return Vec::new();
         };
@@ -186,11 +234,13 @@ impl Tool for UnderlayTool {
                 format!("Measured {}", p.units.format_readout(a.distance(b)))
             }
             UnderlayMode::Move => format!("Move {}", p.units.format_readout(a.distance(b))),
+            UnderlayMode::Crop => return None,
         })
     }
 
     fn fields(&self) -> &'static [&'static str] {
-        if self.mode != UnderlayMode::Move && self.first.is_some() {
+        let calibrating = !matches!(self.mode, UnderlayMode::Move | UnderlayMode::Crop);
+        if calibrating && self.first.is_some() {
             &["Distance"]
         } else {
             &[]

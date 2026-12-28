@@ -39,6 +39,10 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **Text in blocks:** a whole drawing placed as a block keeps its text.
 - **3D models as blocks:** **Insert block from file…** takes an OBJ or STL file, or a DWG or DXF with 3D
   faces, and draws its plan, front and side.
+- **Views and blocks when you import:** a DWG or DXF asks what to bring in: the whole drawing, the
+  plan, front or side of its 3D model, or one of its blocks.
+- **One import dialog** for every way in, dropped files too: a new drawing, editable geometry, an
+  underlay, a block or a linked block.
 - **Replace file…** on an underlay and **Replace from file…** on a block bring in a newer version and
   keep where everything is.
 

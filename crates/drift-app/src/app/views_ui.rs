@@ -455,7 +455,7 @@ impl DriftApp {
             .on_hover_text("Place it on a sheet, from the Sheets tab")
             .clicked()
         {
-            self.show_panel(crate::dock::Panel::Sheets);
+            self.show_views_list();
         }
         self.update_view(id, view, typing);
     }

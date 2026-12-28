@@ -688,6 +688,12 @@ pub fn fold_header(
     open
 }
 
+/// Open what [`fold_header`] folds, before it is drawn (in the same `ui`).
+pub fn open_fold(ui: &egui::Ui, id_salt: impl std::hash::Hash + std::fmt::Debug) {
+    let id = ui.make_persistent_id(("fold", id_salt));
+    ui.data_mut(|d| d.insert_persisted(id, true));
+}
+
 /// A button for destructive actions: as wide as its name, red on a faint red.
 pub fn danger_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let red = error_color(ui.visuals().dark_mode);

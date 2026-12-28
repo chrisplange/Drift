@@ -731,6 +731,9 @@ pub fn write(d: &Drawing) -> Vec<u8> {
 // ---------------------------------------------------------------------------------------
 // Reading.
 
+/// The most layers one file brings in.
+const MAX_LAYERS: usize = 500;
+
 /// The most a packed file is unpacked to.
 const UNPACKED: usize = 512 << 20;
 
@@ -876,6 +879,18 @@ impl Reader {
     /// Give the layer being read its name, told apart from one the file already has, and
     /// add it to the artwork's.
     fn name_layer(&mut self, wanted: &str) -> String {
+        // A file with more layers than any drawing has: the rest share the last one.
+        if self.art.layers.len() >= MAX_LAYERS
+            && let Some(last) = self.art.layers.last().cloned()
+        {
+            self.art.note(format!(
+                "The file has more than {MAX_LAYERS} layers: the rest come in on the last of them"
+            ));
+            if let Some((slot, _)) = self.layers.last_mut() {
+                *slot = Some(last.clone());
+            }
+            return last;
+        }
         let wanted = if wanted.trim().is_empty() {
             "Layer"
         } else {
@@ -1881,6 +1896,21 @@ LB\r%AI5_EndLayer--\r%%PageTrailer\rgsave annotatepage grestore showpage\r%%Trai
             "{:?}",
             b.at - a.at
         );
+    }
+
+    #[test]
+    fn a_file_of_layers_without_end_brings_in_only_so_many() {
+        let mut file = String::from("%!PS-Adobe-3.0 \n%AI5_FileFormat 3\n%%EndComments\n");
+        for k in 0..MAX_LAYERS + 20 {
+            file.push_str(&format!("1 1 1 1 Lb\n(L{k}) Ln\n0 {k} m\n9 {k} L\nS\nLB\n"));
+        }
+        let art = read(file.as_bytes(), "loose").unwrap();
+        assert_eq!(art.layers.len(), MAX_LAYERS);
+        // Nothing is lost: what is on the layers past the last is on the last.
+        assert_eq!(art.paths.len(), MAX_LAYERS + 20);
+        let last = art.layers.last().unwrap();
+        assert_eq!(art.paths.iter().filter(|p| p.layer == *last).count(), 21);
+        assert!(art.notes.iter().any(|n| n.contains("more than 500 layers")));
     }
 
     #[test]

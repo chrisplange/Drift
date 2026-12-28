@@ -3121,7 +3121,14 @@ mod pick_memo_tests {
         );
         assert_eq!(memo.line_kind(ed), picked_line_kind(ed), "{step}: {what}");
         assert_eq!(*memo.unmarked(ed), *picked_unmarked(ed), "{step}: {what}");
-        assert_eq!(*memo.combed(ed), *ed.combed_curves(), "{step}: {what}");
+        let combed = ed.combed_curves();
+        assert_eq!(*memo.combed(ed), *combed, "{step}: {what}");
+        assert_eq!(*memo.meetings(ed), *ed.meetings(&combed), "{step}: {what}");
+        assert_eq!(
+            memo.evenable(ed),
+            !ed.joints_picked().is_empty(),
+            "{step}: {what}"
+        );
         assert_eq!(
             memo.shown_when(ed),
             ed.picked_shown_when(),

@@ -156,11 +156,12 @@ or Space repeats the last one.
 
 ## How smoothly curves meet
 
-With **View → Curvature combs** on, a picked pen curve, arc or ellipse shows a comb: quills on
-the outside of the bend, as long as the curve is tight there. Where the curve starts to bend
-the other way the comb crosses to its other side, and a small ring marks the place.
+With **View → Curvature combs** on, a picked pen curve or ellipse shows a comb: quills on the
+outside of the bend, as long as the curve is tight there. Arcs and circles picked with one of
+those show theirs too; on their own they don't. Where the curve starts to bend the other way
+the comb crosses to its other side, and a small ring marks the place.
 
-Where a picked curve meets one other curve, a tag says how smoothly they run on:
+Where a curve with a comb meets one other curve, a tag says how smoothly they run on:
 
 | Tag | What it means | The combs there |
 |---|---|---|
@@ -178,5 +179,5 @@ is a line or an arc), or Alt-click it with the Pen. The relation stays on the dr
 To make it G2, pick the point, or the curves that meet, and choose **Even curvature** (on the
 bar by the pick, in **Modify**, or in the command palette). It moves the handles beside the
 point until the curvature matches, once: no relation is stored, so moving a handle later can
-put it off again. The point itself stays, and so do lines, arcs, fixed handles and the curve
-you picked last. Where the curves can't match, Drift says why and changes nothing.
+put it off again. The point itself stays, and so do lines, arcs, fixed or dimensioned
+handles and the curve you picked last. Where the curves can't match, Drift says why and changes nothing.

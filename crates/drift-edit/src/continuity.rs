@@ -207,9 +207,12 @@ const MOST_SCALED: f64 = 3.0;
 const MOST_TURNED: f64 = std::f64::consts::FRAC_PI_3;
 /// How often a run of joints is gone over: evening one puts its neighbours off a little.
 const SWEEPS: usize = 60;
+/// How often the drawing's relations are solved and the joints gone over again.
+const ROUNDS: usize = 40;
 
 const OPPOSITE: &str = "The curves bend opposite ways here. Move their far handles first";
 const HELD: &str = "The handles here are held in place";
+const FOLLOWS: &str = "An array's copies and offsets follow their source: pick the source";
 const NO_PEN: &str = "Even curvature needs a pen curve on at least one side";
 const LINE_FAR: &str = "Against a straight line the far handle has to move too, and it can't here";
 const STILL_OFF: &str = "The other relations here don't let the curvature match";
@@ -483,12 +486,27 @@ impl Editor {
         out
     }
 
-    /// Whether a handle or control point can't be moved, whatever else gives way.
+    /// Whether a handle or control point can't be moved, whatever else gives way: one of an
+    /// array's copy or an offset goes where its source puts it.
     fn handle_held(&self, curve: EntityId, point: EntityId) -> bool {
         self.is_locked(curve)
-            || self.doc.constraints_on(point).any(|c| {
-                self.doc.constraint(c).is_some_and(|c| c.is_point_fix()) && !self.doc.is_driven(c)
-            })
+            || self.only_follows(point)
+            || self.point_held_by(point, |c| c.is_point_fix())
+    }
+
+    /// Whether a dimension sets how long the handle `point` of `anchor` is.
+    fn handle_sized(&self, point: EntityId, anchor: EntityId) -> bool {
+        self.point_held_by(
+            point,
+            |c| matches!(*c, Constraint::Distance { a, b, .. } if a == anchor || b == anchor),
+        )
+    }
+
+    /// Whether a relation on `point` that drives is one of those `which` asks for.
+    fn point_held_by(&self, point: EntityId, which: impl Fn(&Constraint) -> bool) -> bool {
+        self.doc
+            .constraints_on(point)
+            .any(|c| self.doc.constraint(c).is_some_and(&which) && !self.doc.is_driven(c))
     }
 
     /// One side of a joint: `way` as in [`Pen`]. `stays`: its curve is to stay as it is.
@@ -527,7 +545,12 @@ impl Editor {
         let [a, b] = m.ends;
         let at = self.leaving(a).ok_or(OPPOSITE)?.at;
         let side = |end: CurveEnd, way| {
-            self.side(end, way, stays == Some(end.curve))
+            let sized = match self.doc.get(end.curve).map(|e| e.kind) {
+                Some(EntityKind::Bezier { a, c1, .. }) if !end.last => self.handle_sized(c1, a),
+                Some(EntityKind::Bezier { c2, b, .. }) => self.handle_sized(c2, b),
+                _ => false,
+            };
+            self.side(end, way, sized || stays == Some(end.curve))
                 .ok_or(OPPOSITE)
         };
         let (pen, t, k) = match (side(a, -1.0)?, side(b, 1.0)?) {
@@ -536,6 +559,7 @@ impl Editor {
                 return Ok(vec![(a.handle, at + ha), (b.handle, at + hb)]);
             }
             (Sided::Pen(p), Sided::Stays(t, k)) | (Sided::Stays(t, k), Sided::Pen(p)) => (p, t, k),
+            _ if m.ends.iter().any(|end| self.only_follows(end.curve)) => return Err(FOLLOWS),
             _ => return Err(HELD),
         };
         let [h, n] = even_one(&pen, t, k)?;
@@ -546,12 +570,53 @@ impl Editor {
             let smooth = far
                 .and_then(|m| self.joint(&m))
                 .is_some_and(|j| j.grade >= Continuity::G1);
-            if smooth || self.handle_held(pen.curve, pen.next) {
+            if smooth
+                || self.handle_held(pen.curve, pen.next)
+                || self.handle_sized(pen.next, pen.far)
+            {
                 return Err(LINE_FAR);
             }
             moves.push((pen.next, at + n));
         }
         Ok(moves)
+    }
+
+    /// Go over `joints` until they are all even to `exact`, relations aside.
+    fn even_by_turns(
+        &mut self,
+        joints: &[Meeting],
+        stays: Option<EntityId>,
+        exact: f64,
+    ) -> Result<(), &'static str> {
+        for _ in 0..SWEEPS {
+            let mut worst = 0.0_f64;
+            for m in joints {
+                let was = self.off_even(m);
+                worst = worst.max(was);
+                if was <= exact / 10.0 {
+                    continue;
+                }
+                let moves = match self.even_joint(m, stays) {
+                    Err(_) if stays.is_some() => self.even_joint(m, None),
+                    moves => moves,
+                }?;
+                for (id, to) in moves {
+                    self.doc.set_point(id, to).map_err(|_| HELD)?;
+                }
+            }
+            if worst <= exact {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// How far a joint is from even curvature ([`unevenness`]).
+    fn off_even(&self, m: &Meeting) -> f64 {
+        match (self.leaving(m.ends[0]), self.leaving(m.ends[1])) {
+            (Some(a), Some(b)) => unevenness(&a, &b),
+            _ => f64::INFINITY,
+        }
     }
 
     /// Move the handles at the picked joints ([`joints_picked`](Self::joints_picked)) until
@@ -564,12 +629,8 @@ impl Editor {
         if joints.is_empty() {
             return Err("Pick a point where a pen curve meets another curve".into());
         }
-        let off = |ed: &Self, m: &Meeting| match (ed.leaving(m.ends[0]), ed.leaving(m.ends[1])) {
-            (Some(a), Some(b)) => unevenness(&a, &b),
-            _ => f64::INFINITY,
-        };
         const EXACT: f64 = 1e-9;
-        if joints.iter().all(|m| off(self, m) <= EXACT) {
+        if joints.iter().all(|m| self.off_even(m) <= EXACT) {
             return Ok(Aligned::Already);
         }
         let pens = |ed: &Self| {
@@ -599,42 +660,58 @@ impl Editor {
         let stays = self.active().filter(|_| joints.len() == 1);
         self.doc.begin();
         let mut refused = None;
-        'sweeps: for _ in 0..SWEEPS {
-            let mut worst = 0.0_f64;
-            for m in &joints {
-                let was = off(self, m);
-                worst = worst.max(was);
-                if was <= EXACT / 10.0 {
-                    continue;
-                }
-                let moves = match self.even_joint(m, stays) {
-                    Err(_) if stays.is_some() => self.even_joint(m, None),
-                    moves => moves,
-                };
-                match moves {
-                    Ok(moves) => {
-                        for (id, to) in moves {
-                            if self.doc.set_point(id, to).is_err() {
-                                refused = Some(HELD);
-                            }
-                        }
-                    }
-                    Err(why) => refused = Some(why),
-                }
-                if refused.is_some() {
-                    break 'sweeps;
-                }
-            }
-            if worst <= EXACT {
+        // What isn't to move: all the curves' points but the handles.
+        let anchors: BTreeSet<EntityId> = curves
+            .iter()
+            .filter_map(|id| self.doc.get(*id).map(|e| e.kind))
+            .flat_map(|kind| match kind {
+                EntityKind::Bezier { a, b, .. } => vec![a, b],
+                other => other.points().collect(),
+            })
+            .collect();
+        let anchors: Vec<(EntityId, DVec2)> = anchors
+            .into_iter()
+            .filter_map(|p| Some((p, self.doc.point(p).ok()?)))
+            .collect();
+        let size = (anchors.iter())
+            .map(|(_, p)| p.distance(anchors[0].1))
+            .fold(0.0, f64::max);
+        let start: Vec<(EntityId, DVec2)> = self
+            .doc
+            .iter()
+            .filter_map(|(id, _)| Some((id, self.doc.point(id).ok()?)))
+            .collect();
+        let mut before = f64::INFINITY;
+        for round in 0..ROUNDS {
+            refused = self.even_by_turns(&joints, stays, EXACT).err();
+            // Its relations have their say, as they will in the commit.
+            if refused.is_some() || !drift_solver::anything_to_solve(&self.doc) {
                 break;
             }
-        }
-        // Its relations have their say, as they will in the commit.
-        if refused.is_none() && drift_solver::anything_to_solve(&self.doc) {
             let report = self.solve_commit();
-            if self.new_conflicts(&report) {
+            let strayed = |(p, was): &(EntityId, DVec2)| {
+                (self.doc.point(*p)).is_ok_and(|now| now.distance(*was) > 1e-6 * size)
+            };
+            if self.new_conflicts(&report) || anchors.iter().any(strayed) {
                 refused = Some(STILL_OFF);
+                break;
             }
+            // (A handle held to a mirrored one gives half the way each time: on, while that
+            // brings it nearer.)
+            let now = joints.iter().map(|m| self.off_even(m)).fold(0.0, f64::max);
+            if now <= EXACT || now > 0.9 * before {
+                if round > 0 {
+                    // (What so many solves nudged by rounding alone goes back.)
+                    for (id, was) in &start {
+                        let nudge = self.doc.point(*id).map_or(0.0, |p| p.distance(*was));
+                        if nudge > 0.0 && nudge <= 1e-6 * size {
+                            let _ = self.doc.set_point(*id, *was);
+                        }
+                    }
+                }
+                break;
+            }
+            before = now;
         }
         let even = |ed: &Self, m: &Meeting| ed.joint(m).is_some_and(|j| j.grade >= Continuity::G2);
         if refused.is_none() && !joints.iter().all(|m| even(self, m)) {
@@ -717,7 +794,8 @@ impl Editor {
     /// each about the anchor at its own length, to the direction halfway between them. The
     /// relation alone also holds with both on the same side of the anchor, and from a sharp
     /// corner the solve would bring them there, a cusp. A handle that is fixed or locked, or
-    /// of the curve picked last (`keep`), stays, and the other goes in line with it.
+    /// of the curve picked last (`keep`), stays, and the other goes in line with it. `keep` may
+    /// be the point the curves meet at.
     pub(crate) fn turn_in_line(&mut self, c: &Constraint, keep: Option<EntityId>) {
         let ends = match *c {
             Constraint::Smooth { point, a, b } => {
@@ -766,8 +844,14 @@ impl Editor {
         let Some(joint) = self.joint(&Meeting { ends: [a, b] }) else {
             return;
         };
-        // (A tangency from less than square off is left to the solve, as it always was.)
-        let tangent = matches!(c, Constraint::Tangent { .. });
+        // (A tangency from less than square off is left to the solve, as it always was, but
+        // for one asked for at the point: that is to stay where it is, and the solve would
+        // move it and turn the line.)
+        let at_point = (self.doc.get(b.curve).and_then(|e| e.kind.ends())).is_some_and(|ends| {
+            let p = ends[usize::from(b.last)];
+            keep == Some(p) || self.selection.len() == 1 && self.selection.contains(&p)
+        });
+        let tangent = matches!(c, Constraint::Tangent { .. }) && !at_point;
         if joint.grade > Continuity::G0 || tangent && joint.turn <= std::f64::consts::FRAC_PI_2 {
             return;
         }

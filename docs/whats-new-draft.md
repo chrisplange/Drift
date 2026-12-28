@@ -68,7 +68,9 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
   and picks all the curves joined end to end at once; Tab takes the one curve. Curve stays the default.
 - **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 - **Curvature combs** are smooth, zoom with their curves, and work on arcs, circles and ellipses. The Pen
-  tool's bar sets their scale.
+  tool's bar sets their scale. A tag where curves meet says how smoothly: G0 (a corner) to G3.
+- **Smooth** and **Even curvature** at a point where a pen curve meets another curve: the first keeps
+  the corner out (G1), the second moves the handles once until the curvature matches (G2).
 
 ## Sheets
 

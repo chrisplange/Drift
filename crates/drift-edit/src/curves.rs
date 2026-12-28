@@ -191,7 +191,7 @@ impl Editor {
             self.sync();
             return Err(e.to_string());
         }
-        self.turn_in_line(&c, None);
+        self.turn_in_line(&c, Some(anchor));
         if !self.commit("Smooth point") {
             return Err("It can't be made smooth with its other relations".into());
         }

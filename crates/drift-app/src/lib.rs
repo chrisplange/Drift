@@ -1097,14 +1097,13 @@ pub struct DriftApp {
     /// Lines are drawn at multiples of this many degrees (angle snapping), if on.
     angle_snap: Option<f64>,
     /// How the next file opened to import comes in, when that was chosen before it was
-    /// picked (the Underlays section's Import…, or a file dropped on the window).
+    /// picked (the Underlays section's Import…), or by how it came (dropped on the window).
     import_as: Option<app::import_ui::ImportAs>,
     /// A file waiting for the import dialog.
     pending_import: Option<app::import_ui::PendingImport>,
     /// A 3D model waiting for the dialog that asks which views of it to draw.
     pending_model: Option<app::model_ui::PendingModel>,
-    /// A drawing dropped on the window (or passed on the command line), asking whether to
-    /// open it as a new drawing, import it or trace over it.
+    /// A sketch dropped on a drawing, asking whether to open it or put it in as a block.
     dropped: Option<FilePath>,
     /// A dropped sketch to open once unsaved changes are dealt with.
     open_path: Option<FilePath>,
@@ -1127,8 +1126,7 @@ pub struct DriftApp {
     insert_block: Option<app::block_files_ui::InsertBlock>,
     /// The Replace block from file… dialog.
     replace_block: Option<app::block_files_ui::ReplaceBlock>,
-    /// Where the file being imported is, when it is known: the files it references (XREFs)
-    /// are looked for from there.
+    /// Where the file about to be imported is, when it is known: the import takes it.
     import_path: Option<FilePath>,
     /// File → Linked files… is open.
     show_linked_files: bool,

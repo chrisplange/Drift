@@ -13,11 +13,11 @@ fn is_pdf(source: &str) -> bool {
 /// What takes the place of a CAD drawing's underlay, and of a page's.
 pub(crate) const CAD_FILE: FileType = FileType {
     name: "DWG or DXF drawing",
-    extensions: &["dwg", "dxf"],
+    extensions: &crate::app::import_ui::CAD,
 };
 pub(crate) const PAGE_FILE: FileType = FileType {
     name: "PDF, SVG or Illustrator drawing",
-    extensions: &["pdf", "svg", "ai"],
+    extensions: &crate::app::import_ui::PAGES,
 };
 
 impl DriftApp {

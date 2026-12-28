@@ -1,8 +1,9 @@
-//! One way in for drawings: File → Import…, the Underlays section's Import…, and files
-//! dropped on the window, all through the same import dialog. Only synthetic files.
+//! One way in for drawings: File → Open…, File → Import…, the Underlays section's Import…,
+//! Insert block from file…, Link a file…, and files dropped on the window or passed on the
+//! command line, all through the same import dialog. Only synthetic files.
 
 use super::*;
-use crate::app::import_ui::ImportAs;
+use crate::app::import_ui::{ImportAs, PendingImport};
 
 /// A DXF drawing in millimetres: one line from the origin, `length` long along x.
 pub(super) fn line_dxf(length: f64) -> String {
@@ -66,7 +67,7 @@ pub(super) fn pdf_with_picture() -> Vec<u8> {
 }
 
 /// Write `contents` to a file of its own for this test, and return its path.
-fn temp_file(test: &str, name: &str, contents: &[u8]) -> std::path::PathBuf {
+pub(super) fn temp_file(test: &str, name: &str, contents: &[u8]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("drift-ui-import-{}-{test}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
@@ -104,8 +105,21 @@ pub(super) fn drop_files(h: &mut Harness<'_, DriftApp>, paths: &[&std::path::Pat
     h.run();
 }
 
+/// The import dialog that is up.
+#[track_caller]
+pub(super) fn asked<'a>(h: &'a Harness<'_, DriftApp>) -> &'a PendingImport {
+    let pending = h.state().pending_import.as_ref();
+    pending.expect("the import dialog")
+}
+
+/// Click what the import dialog brings the file in as. (The tab bar has a New drawing too.)
+fn pick_as(h: &Harness<'_, DriftApp>, label: &str) {
+    let row = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label);
+    row.click();
+}
+
 /// The lengths of the drawing's lines.
-fn lines(app: &DriftApp) -> Vec<f64> {
+pub(super) fn lines(app: &DriftApp) -> Vec<f64> {
     let doc = &app.drawing.editor.doc;
     doc.iter()
         .filter_map(|(id, _)| match doc.shape(id) {
@@ -120,8 +134,10 @@ fn a_dropped_drawing_asks_how_it_comes_in() {
     let Some(mut h) = harness() else { return };
     let path = temp_file("ask", "wall.dxf", line_dxf(100.0).as_bytes());
     drop_file(&mut h, &path);
-    assert!(h.state().dropped.is_some(), "the drop dialog is up");
-    save_png("drift_ui_drop_dialog.png", &mut h);
+    // One dialog, at once: nothing is drawn yet, so it starts on a new drawing.
+    assert!(h.state().dropped.is_none(), "nothing is asked before it");
+    assert_eq!(asked(&h).mode, ImportAs::NewDrawing);
+    save_png("drift_ui_drop_drawing.png", &mut h);
     // Cancel leaves everything as it was.
     h.get_by_label("Cancel").click();
     h.run();
@@ -129,16 +145,11 @@ fn a_dropped_drawing_asks_how_it_comes_in() {
     assert!(h.state().pending_import.is_none());
     assert!(lines(h.state()).is_empty());
 
-    // Import into this drawing: the import dialog follows, set to geometry.
+    // Into this drawing, as geometry.
     drop_file(&mut h, &path);
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
-    let pending = h
-        .state()
-        .pending_import
-        .as_ref()
-        .expect("the import dialog");
-    assert_eq!(pending.mode, ImportAs::Geometry);
+    h.get_by_label("Editable geometry").click();
+    h.run();
+    assert_eq!(asked(&h).mode, ImportAs::Geometry);
     // DWG and DXF get the same scale controls as artwork.
     h.get_by_label("Drawn at");
     h.get_by_label("Then calibrate: pick two points on it and type their real distance");
@@ -149,11 +160,9 @@ fn a_dropped_drawing_asks_how_it_comes_in() {
     assert_eq!(got.len(), 1);
     assert!((got[0] - 100.0).abs() < 1e-6, "{got:?}");
 
-    // An underlay to trace: chosen in the import dialog (the drop asks only once).
+    // An underlay to trace. (Something is drawn now: it starts on this drawing.)
     drop_file(&mut h, &path);
-    assert!(h.query_by_label("Underlay to trace").is_none());
-    h.get_by_label("Import into this drawing…").click();
-    h.run_steps(3);
+    assert_eq!(asked(&h).mode, ImportAs::Geometry);
     h.get_by_label("Underlay to trace").click();
     h.run();
     assert!(
@@ -183,15 +192,11 @@ fn opening_a_dropped_drawing_as_new_leaves_unsaved_changes_alone() {
 
     // The dropped drawing opens as a new drawing of its own, unsaved.
     drop_file(&mut h, &path);
-    h.get_by_label("Open as new drawing").click();
-    h.run_steps(3);
-    // The import dialog, set to a new drawing, with the scale and calibrate there too.
-    let pending = h
-        .state()
-        .pending_import
-        .as_ref()
-        .expect("the import dialog");
-    assert_eq!(pending.mode, ImportAs::NewDrawing);
+    assert_eq!(asked(&h).mode, ImportAs::Geometry);
+    pick_as(&h, "New drawing");
+    h.run();
+    // With the scale and calibrate there too.
+    assert_eq!(asked(&h).mode, ImportAs::NewDrawing);
     h.get_by_label("Drawn at");
     h.get_by_label("Open").click();
     h.run_steps(4);
@@ -223,8 +228,8 @@ fn opening_a_dropped_drawing_as_new_leaves_unsaved_changes_alone() {
     let path2 = temp_file("guard", "second.dxf", line_dxf(70.0).as_bytes());
     h.state_mut().drawing.file.clean_revision = Some(h.state().drawing.editor.doc.revision());
     drop_file(&mut h, &path2);
-    h.get_by_label("Open as new drawing").click();
-    h.run_steps(3);
+    pick_as(&h, "New drawing");
+    h.run();
     h.get_by_label("Open").click();
     h.run_steps(3);
     assert!(h.state().pending.is_none());
@@ -271,9 +276,9 @@ fn an_unreadable_drop_leaves_the_drawing_and_the_recent_files_alone() {
     // A PDF that isn't one: said so, and no dialog.
     let pdf = temp_file("unreadable", "broken.pdf", b"%PDF-1.4 nothing here");
     drop_file(&mut h, &pdf);
-    h.get_by_label("Open as new drawing").click();
     h.run_steps(3);
     assert!(h.state().pending_import.is_none());
+    assert!(h.state().status.as_ref().is_some_and(|s| s.error));
     assert_eq!(lines(h.state()).len(), 1, "the drawing stays");
     let _ = std::fs::remove_file(&bad);
     let _ = std::fs::remove_file(&pdf);
@@ -290,7 +295,7 @@ fn several_dropped_files_say_only_the_first_is_opened() {
             .push(std::sync::Arc::new(Dropped(path.to_path_buf())));
     }
     h.run();
-    assert_eq!(h.state().dropped.as_deref(), Some(one.as_path()));
+    assert_eq!(asked(&h).name, "one.dxf");
     let status = h.state().status.as_ref().map(|s| s.text.clone());
     assert!(
         status

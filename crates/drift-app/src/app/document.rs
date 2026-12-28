@@ -824,9 +824,10 @@ impl DriftApp {
         }
     }
 
-    /// Open a sketch by its path (the command line, or a file dropped on the window). A
-    /// drawing Import takes asks first whether to open it as a new drawing or import it
-    /// into this one. A sketch joins the recent files once it has been read.
+    /// Open a file by its path (the command line, or a file dropped on the window). A
+    /// drawing Import takes asks how it comes in, starting on a new drawing where nothing
+    /// has been drawn yet and on geometry in this one where something has. A sketch joins the
+    /// recent files once it has been read.
     pub fn open_file(&mut self, path: FilePath) {
         // The window was opened for this file and took over its unsaved session instead.
         #[cfg(not(target_arch = "wasm32"))]
@@ -855,7 +856,18 @@ impl DriftApp {
                 self.status_next = Some(app::model_ui::OFF.into());
                 return;
             }
-            self.dropped = Some(path);
+            // (What a picker open now gives is for something else.)
+            if self.picking.is_some() || self.files.picker_open() {
+                self.status_error_next =
+                    Some("Close the file dialog first, then drop the file again".into());
+                return;
+            }
+            self.import_as = Some(if self.blank() {
+                app::import_ui::ImportAs::NewDrawing
+            } else {
+                app::import_ui::ImportAs::Geometry
+            });
+            self.files.open_path(&path);
         } else {
             // Fonts and hatch patterns go into the open sketch, which stays.
             self.files.open_path(&path);
@@ -1136,7 +1148,7 @@ impl DriftApp {
             Picking::Keynotes => self.import_keynotes(name, &contents),
             Picking::Block => {
                 // (It says what it did itself: it may ask which block first.)
-                match self.use_block_file(name, &contents, now) {
+                match self.use_block_file(name, path, &contents, now) {
                     Ok(()) => return,
                     Err(e) => Err(e),
                 }
@@ -1242,7 +1254,13 @@ impl DriftApp {
                             self.set_status(status, warn, now);
                             self.show_opened(opened);
                         }
-                        Err(e) => self.set_status(format!("Could not open {name}: {e}"), true, now),
+                        Err(e) => {
+                            // (Another kind of file altogether: what is wrong with it as a
+                            // drawing says nothing.)
+                            let said = app::other_cad::unknown(&name)
+                                .unwrap_or_else(|| format!("Could not open {name}: {e}"));
+                            self.set_status(said, true, now);
+                        }
                     }
                 }
                 FileEvent::Saved { name, path } => {

@@ -648,17 +648,12 @@ impl DriftApp {
                     .into(),
             );
         };
-        let units = self.drawing.editor.doc.units();
-        let _ = name;
-        let file = read_following(path, contents, units, DEEPEST, &mut Vec::new())?;
-        self.may_follow(path, &file)?;
-        let mut deps = Vec::new();
-        let sum = summed(path, contents, DEEPEST, &mut deps);
-        let from = LinkFrom {
-            path: path.to_owned(),
-            sum,
-            deps,
-        };
+        if super::import_ui::is_one_of(name, &super::import_ui::CAD) {
+            self.import_path = Some(path.to_owned());
+            let as_ = super::import_ui::ImportAs::Linked;
+            return self.begin_block(name, contents.to_vec(), as_, now);
+        }
+        let (file, from) = self.read_to_link(path, contents)?;
         if file.blocks.len() == 1 {
             self.insert_from(&file, 0, None, Some(&from), now)
         } else {
@@ -669,6 +664,25 @@ impl DriftApp {
             });
             Ok(())
         }
+    }
+
+    /// The file at `path`, which holds `contents`, read for a block of it to follow it.
+    pub(crate) fn read_to_link(
+        &self,
+        path: &Path,
+        contents: &[u8],
+    ) -> Result<(BlockFile, LinkFrom), String> {
+        let units = self.drawing.editor.doc.units();
+        let file = read_following(path, contents, units, DEEPEST, &mut Vec::new())?;
+        self.may_follow(path, &file)?;
+        let mut deps = Vec::new();
+        let sum = summed(path, contents, DEEPEST, &mut deps);
+        let from = LinkFrom {
+            path: path.to_owned(),
+            sum,
+            deps,
+        };
+        Ok((file, from))
     }
 
     /// Link the files an imported DWG or DXF drawing references (its XREFs), each placed
@@ -683,16 +697,7 @@ impl DriftApp {
             };
             let made = (|| -> Result<(), String> {
                 let contents = std::fs::read(&at).map_err(|e| e.to_string())?;
-                let units = self.drawing.editor.doc.units();
-                let file = read_following(&at, &contents, units, DEEPEST, &mut Vec::new())?;
-                self.may_follow(&at, &file)?;
-                let mut deps = Vec::new();
-                let sum = summed(&at, &contents, DEEPEST, &mut deps);
-                let source = LinkFrom {
-                    path: at.clone(),
-                    sum,
-                    deps,
-                };
+                let (file, source) = self.read_to_link(&at, &contents)?;
                 let link = self.link_from(&source, &file, 0);
                 let block = file.blocks.first().ok_or("it has nothing to draw")?;
                 let ed = &mut self.drawing.editor;

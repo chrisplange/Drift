@@ -430,8 +430,8 @@ fn jpeg_components(bytes: &[u8]) -> Option<u8> {
 /// The objects of one picture: the image, and after it its soft mask when any of it is
 /// see-through (`first` is the image's object number).
 fn picture_objects(p: &PicturePrim, first: usize) -> Vec<Vec<u8>> {
-    let pixels = p.rgba.chunks_exact(4);
-    let masked = pixels.clone().any(|px| px[3] != 255);
+    let pixels = p.rgba.as_chunks::<4>().0;
+    let masked = pixels.iter().any(|px| px[3] != 255);
     let size = format!(
         "/Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent 8",
         p.width, p.height
@@ -458,15 +458,12 @@ fn picture_objects(p: &PicturePrim, first: usize) -> Vec<Vec<u8>> {
         Some(out)
     });
     let image = as_file.unwrap_or_else(|| {
-        let rgb: Vec<u8> = pixels
-            .clone()
-            .flat_map(|px| [px[0], px[1], px[2]])
-            .collect();
+        let rgb: Vec<u8> = pixels.iter().flat_map(|px| [px[0], px[1], px[2]]).collect();
         stream(&format!("{size} /ColorSpace /DeviceRGB{mask}"), &rgb)
     });
     let mut out = vec![image];
     if masked {
-        let alpha: Vec<u8> = pixels.map(|px| px[3]).collect();
+        let alpha: Vec<u8> = pixels.iter().map(|px| px[3]).collect();
         out.push(stream(&format!("{size} /ColorSpace /DeviceGray"), &alpha));
     }
     out

@@ -233,7 +233,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.19 the file a block follows (`link`); 54.20 a block's text (`texts`);
 /// 54.21 arrays along a path (`path`);
 /// 54.22 a drawing drawn by architectural practice (`practice` in `drafting`);
-/// 54.23 the layers a block was made of (`layers`, `item_layers`, `fill_layers`, `text_layers`).
+/// 54.23 the layers a block was made of (`layers`, `item_layers`, `fill_layers`, `text_layers`);
+/// 54.24 an underlay's `jpegs` (pictures kept as the JPEG files they came as) and `crop`.
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as

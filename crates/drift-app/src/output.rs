@@ -2681,13 +2681,11 @@ pub fn place_frame(sheet: &Sheet, placed: &[PlacedView], size: DVec2) -> DVec2 {
 /// The textures of pictures drawn with egui (a sheet's views), by where their pixels are
 /// kept: made once, and let go when the pixels are.
 #[derive(Clone, Default)]
-struct PictureTextures(
-    std::sync::Arc<
-        egui::mutex::Mutex<
-            std::collections::HashMap<usize, (std::sync::Weak<Vec<u8>>, egui::TextureHandle)>,
-        >,
-    >,
-);
+struct PictureTextures(std::sync::Arc<egui::mutex::Mutex<TexturesByPixels>>);
+
+/// A texture and the pixels it was made from, by where those are kept.
+type TexturesByPixels =
+    std::collections::HashMap<usize, (std::sync::Weak<Vec<u8>>, egui::TextureHandle)>;
 
 /// A picture's texture, at most as big as the GPU takes (cut down by whole steps).
 fn picture_texture(

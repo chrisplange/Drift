@@ -26,7 +26,10 @@
 //!                                       "at": [1.0, 0.1], "angle": 0.0, "mirror": false,
 //!                                       "width": 0.9, "thickness": 0.1}}]}],
 //!   "rooms": [{"id": "h1", "name": "Kitchen", "number": "101",
-//!              "outline": {"outer": …, "holes": […]}}]
+//!              "outline": {"outer": …, "holes": […]}}],
+//!   "marks": [{"id": "n1", "kind": "section",
+//!              "points": [[-1.0, 1.0], [2.0, 1.0], [2.0, 3.0], [6.0, 3.0]],
+//!              "looks": [{"angle": 90.0, "label": "A", "sheet": "A-301", "view": "w2"}]}]
 //! }
 //! ```
 //!
@@ -66,6 +69,15 @@
 //!   wherever the wall along it does, so the two cut into the same straight pieces. A room
 //!   that shares another's area (the wall between them was deleted) is left out: that one has it.
 //!
+//! - **Marks** are the section and elevation marks in the drawing, for the model to be cut and
+//!   looked at where they are. A section's `points` are its cutting line, end to end, with the
+//!   corners it is jogged through; an elevation's is the one place it stands at. Each way it
+//!   `looks` (a section has one, square to the first stretch of its line; an elevation up to four)
+//!   has its angle (degrees, counter-clockwise from +x) and the number it is drawn with: with a
+//!   `view` it points at, that view's number and sheet, once it is on one. `label`, `sheet` and
+//!   `view` are left out where there is none. (A view's id starts with a `w` as a wall's does.)
+//!   Drift's marks have no depth: a section sees as far as there is anything to see.
+//!
 //! A wall that can't be made as it stands is left out of `walls` and named in `held` (left out
 //! when empty): it is to stay as it was. So is a room with no closed area round its point.
 //!
@@ -79,8 +91,8 @@ use std::path::{Path, PathBuf};
 use drift_core::blocks::AS_DRAWN;
 use drift_core::openings::FamilyKind;
 use drift_core::{
-    BlockId, DVec2, Document, EntityId, FaceKey, FillKind, Hand, LayerId, LineKind, Opening,
-    OpeningId, Part, Shape, Station, Symbol, WallFace, WallId, arc_shape,
+    Annotation, BlockId, DVec2, Document, EntityId, FaceKey, FillKind, Hand, LayerId, LineKind,
+    Opening, OpeningId, Part, Shape, Station, Symbol, WallFace, WallId, arc_shape,
 };
 use drift_geom::regions::{Edge, Loop as EdgeLoop, Region};
 use drift_geom::rooms::{RoomEdge, RoomShapes, RoomWalls, room_shapes_of};
@@ -110,6 +122,8 @@ pub struct LinkFile {
     pub walls: Vec<LinkWalls>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<LinkRoom>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<LinkMark>,
     /// Walls that can't be made as they are now (an arc tighter than its wall is thick, half-way
     /// through a drag): Drift goes on showing them as they were, and so should Blender. And rooms
     /// with no closed area now (a wall round one deleted, to be drawn again).
@@ -255,6 +269,33 @@ pub struct LinkRoom {
     pub outline: LinkRegion,
 }
 
+/// A section or elevation mark.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkMark {
+    pub id: String,
+    /// `section` or `elevation`.
+    pub kind: String,
+    /// A section's cutting line, end to end; where an elevation stands.
+    pub points: Vec<[f64; 2]>,
+    pub looks: Vec<LinkLook>,
+}
+
+/// A way a mark looks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkLook {
+    /// Degrees, counter-clockwise from +x.
+    pub angle: f64,
+    /// Its letter or number, as it is drawn. Empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// The sheet's number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sheet: String,
+    /// The view it points at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+}
+
 /// The drawing as a link file. `source` is its file's name.
 pub fn link_file(doc: &Document, source: &str) -> LinkFile {
     let enclosed = RoomWalls::of(doc);
@@ -293,6 +334,7 @@ pub fn link_file(doc: &Document, source: &str) -> LinkFile {
             .collect(),
         walls,
         rooms: rooms(doc, &shapes, &arcs),
+        marks: marks(doc),
         held,
     }
 }
@@ -713,6 +755,67 @@ fn cut_as(edge: &Edge, arcs: &[Edge]) -> Vec<Edge> {
         .collect()
 }
 
+/// The section and elevation marks. A cutting line with no length cuts nothing, so it is left out.
+fn marks(doc: &Document) -> Vec<LinkMark> {
+    let look = |angle: f64, label: &str, sheet: &str, view, port| {
+        let (label, sheet) = match view {
+            None => (label.trim().to_owned(), sheet.trim().to_owned()),
+            Some(v) => doc.view_reference_at(v, port).unwrap_or_default(),
+        };
+        // (A sheet with no number reads as a dash.)
+        let sheet = if sheet == "–" { String::new() } else { sheet };
+        LinkLook {
+            angle: degrees(angle),
+            label,
+            sheet,
+            view: view.map(|v| v.to_string()),
+        }
+    };
+    doc.annotations()
+        .filter_map(|(id, a)| {
+            let (kind, points, looks) = match a {
+                Annotation::Section {
+                    label,
+                    sheet,
+                    flip,
+                    view,
+                    set,
+                    ..
+                } => {
+                    let line = a.cutting_line();
+                    let [first, second, ..] = line[..] else {
+                        return None;
+                    };
+                    let left = (second - first).perp();
+                    let way = if *flip { -left } else { left };
+                    let angle = way.to_angle().to_degrees();
+                    let looks = vec![look(angle, label, sheet, *view, set.port)];
+                    ("section", line, looks)
+                }
+                Annotation::Elevation { at, .. } => {
+                    let arms = a.arms();
+                    let looks = arms
+                        .iter()
+                        .map(|w| look(w.angle, &w.label, &w.sheet, w.view, w.port));
+                    ("elevation", vec![*at], looks.collect())
+                }
+                _ => return None,
+            };
+            Some(LinkMark {
+                id: id.to_string(),
+                kind: kind.into(),
+                points: points.into_iter().map(profiles::m).collect(),
+                looks,
+            })
+        })
+        .collect()
+}
+
+/// An angle in degrees as the file has it: from 0 up to 360.
+fn degrees(angle: f64) -> f64 {
+    ((angle.rem_euclid(360.0) * 1e9).round() / 1e9).rem_euclid(360.0) + 0.0
+}
+
 fn metres(mm: f64) -> f64 {
     (mm * 1e6).round() / 1e9
 }
@@ -784,8 +887,8 @@ fn closed(l: &EdgeLoop) -> Loop {
 #[cfg(test)]
 mod tests {
     use drift_core::{
-        Appearance, Block, BlockItem, FillStyle, Instance, Layer, OpeningAt, Rgb, Room, RoomId,
-        ValueSet, Wall,
+        Appearance, Block, BlockItem, FillStyle, Instance, Layer, MarkSet, OpeningAt, Rgb, Room,
+        RoomId, Sheet, ValueSet, View, Viewport, Wall,
     };
 
     use super::*;
@@ -990,7 +1093,118 @@ mod tests {
                 lines,
             });
         }
+        marked(&mut doc);
         doc
+    }
+
+    /// A section straight through the house, one jogged through house and studio that points at
+    /// a view on a sheet, and an elevation mark looking two ways.
+    fn marked(doc: &mut Document) {
+        let crop = drift_core::Bounds {
+            min: v(20_000.0, 0.0),
+            max: v(30_000.0, 4000.0),
+        };
+        let view = doc.add_view(View::new("Section B", crop, 50.0));
+        let mut sheet = Sheet::new("Sections");
+        sheet.fields.number = "A-301".into();
+        sheet.viewports.push(Viewport::new(view, v(150.0, 100.0)));
+        doc.add_sheet(sheet);
+        let section = |a, b, via, label: &str, flip, view| Annotation::Section {
+            a,
+            b,
+            via,
+            label: label.into(),
+            sheet: String::new(),
+            flip,
+            view,
+            set: MarkSet::default(),
+        };
+        let (a, b) = (v(-1000.0, 1000.0), v(6000.0, 1000.0));
+        doc.add_annotation(section(a, b, vec![], "A", false, None))
+            .unwrap();
+        let (a, b) = (v(1500.0, 5000.0), v(3500.0, -10_000.0));
+        let via = vec![v(1500.0, -2000.0), v(3500.0, -2000.0)];
+        doc.add_annotation(section(a, b, via, "", true, Some(view)))
+            .unwrap();
+        doc.add_annotation(Annotation::Elevation {
+            at: v(2500.0, -2000.0),
+            angle: 90.0,
+            label: "1".into(),
+            sheet: "A-201".into(),
+            view: None,
+            more: vec![drift_core::Arm {
+                angle: -90.0,
+                label: "2".into(),
+                sheet: String::new(),
+                view: Some(view),
+                port: None,
+            }],
+            set: MarkSet::default(),
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn section_and_elevation_marks_are_where_they_cut_and_look() {
+        let mut doc = plan();
+        let file = link_file(&doc, "Plan.drift");
+        let view = doc.views().next().unwrap().0.to_string();
+        let look = |angle: f64, label: &str, sheet: &str, view: Option<&str>| LinkLook {
+            angle,
+            label: label.into(),
+            sheet: sheet.into(),
+            view: view.map(Into::into),
+        };
+        let ids: Vec<String> = doc.annotations().map(|(id, _)| id.to_string()).collect();
+        let [straight, jogged, elevation] = &file.marks[..] else {
+            panic!("{:?}", file.marks);
+        };
+        assert_eq!(
+            [&straight.id, &jogged.id, &elevation.id],
+            [&ids[0], &ids[1], &ids[2]]
+        );
+        // Left to right, it looks up the page.
+        assert_eq!(straight.kind, "section");
+        assert_eq!(straight.points, [[-1.0, 1.0], [6.0, 1.0]]);
+        assert_eq!(straight.looks, [look(90.0, "A", "", None)]);
+        // Down the page and flipped, it looks to the left of the page, square to its first
+        // stretch; and it reads its view's number.
+        assert_eq!(
+            jogged.points,
+            [[1.5, 5.0], [1.5, -2.0], [3.5, -2.0], [3.5, -10.0]]
+        );
+        assert_eq!(jogged.looks, [look(180.0, "1", "A-301", Some(&view))]);
+        assert_eq!(elevation.kind, "elevation");
+        assert_eq!(elevation.points, [[2.5, -2.0]]);
+        assert_eq!(
+            elevation.looks,
+            [
+                look(90.0, "1", "A-201", None),
+                look(270.0, "1", "A-301", Some(&view)),
+            ]
+        );
+        // Taken off the sheet, the view has no number to read. And a line with no length is no cut.
+        let sheet = doc.sheets().next().unwrap().0;
+        doc.remove_sheet(sheet);
+        doc.add_annotation(Annotation::Section {
+            a: v(1.0, 1.0),
+            b: v(1.0, 1.0),
+            via: vec![],
+            label: "C".into(),
+            sheet: String::new(),
+            flip: false,
+            view: None,
+            set: MarkSet::default(),
+        })
+        .unwrap();
+        let file = link_file(&doc, "Plan.drift");
+        assert_eq!(file.marks.len(), 3);
+        assert_eq!(file.marks[1].looks, [look(180.0, "", "", Some(&view))]);
+        assert_eq!(parse(&write(&doc, "Plan.drift")).unwrap(), file);
+        assert_eq!(
+            [degrees(-1e-12), degrees(360.0), degrees(-45.0)],
+            [0.0, 0.0, 315.0]
+        );
     }
 
     /// How far a loop's `i` pieces go and how far its `o` ones do, in m (straight ones).

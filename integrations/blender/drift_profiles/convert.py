@@ -150,6 +150,19 @@ def check_faces(faces, pieces, what):
         raise ProfileError("the faces of {} aren't as they should be".format(what))
 
 
+def check_marks(marks):
+    """The section and elevation marks. (Nothing is made of them here.)"""
+    check_records(marks, "marks", id=str, kind=str, points=list, looks=list)
+    for m in marks:
+        what = "mark {}".format(m["id"])
+        if not m["points"] or not all(place_ok(p) for p in m["points"]):
+            raise ProfileError("{} isn't anywhere".format(what))
+        check_records(m["looks"], "ways {} looks".format(what), angle=(int, float))
+        for look in m["looks"]:
+            if not all(isinstance(look.get(k, ""), str) for k in ("label", "sheet", "view")):
+                raise ProfileError("{} looks at nothing known".format(what))
+
+
 def parse_link(text):
     """The link file's contents, checked."""
     data = load(text)
@@ -206,6 +219,7 @@ def parse_link(text):
     check_records([r["outline"] for r in rooms], "outlines of a room", outer=dict, holes=list)
     for r in rooms:
         check_loops([r["outline"]["outer"]] + r["outline"]["holes"], "room {}".format(r["id"]))
+    check_marks(data.get("marks", []))
     return data
 
 

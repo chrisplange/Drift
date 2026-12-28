@@ -1417,6 +1417,7 @@ def faults():
         lambda d: d["walls"][0]["openings"][0]["symbol"].update(jamb=[0.1]),
         lambda d: d["walls"][0]["openings"][0]["symbol"].pop("mirror"),
         lambda d: d["walls"][0]["openings"][1]["symbol"].update(type=5),
+        lambda d: d["marks"][0].update(points=None),
         lambda d: d["layers"][1].update(color="red"),
         lambda d: d["walls"][2].update(fill=[1, 2]),
         lambda d: d["walls"][0]["regions"][0].update(faces=["io"]),

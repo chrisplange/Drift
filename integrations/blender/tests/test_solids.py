@@ -329,6 +329,11 @@ class LinkFileTest(unittest.TestCase):
             {"walls": [dict(good["walls"][0], openings=[dict(door, rooms="h1")])]},
             {"walls": [dict(good["walls"][0], openings=[dict(door, symbol={"family": "door.single"})])]},
             {"held": [3]},
+            {"marks": {}},
+            {"marks": [dict(good["marks"][0], points=[])]},
+            {"marks": [dict(good["marks"][0], points=[[1.0]])]},
+            {"marks": [dict(good["marks"][1], looks=[{"label": "A"}])]},
+            {"marks": [dict(good["marks"][1], looks=[{"angle": 0.0, "view": 2}])]},
             {"layers": [dict(good["layers"][1], color=[200, 80])]},
             {"walls": [dict(good["walls"][0], fill="red")]},
             {"walls": [dict(good["walls"][0], openings=[dict(door, faces="io?")])]},
@@ -343,6 +348,7 @@ class LinkFileTest(unittest.TestCase):
     def test_a_file_from_before_rooms_and_symbols_is_read(self):
         old = json.loads(self.text())
         del old["rooms"]
+        del old["marks"]
         for group in old["walls"]:
             group.pop("fill", None)
             for region in group["regions"]:
@@ -352,6 +358,14 @@ class LinkFileTest(unittest.TestCase):
                 o.pop("rooms", None)
                 o.pop("symbol", None)
         self.assertEqual(convert.parse_link(json.dumps(old)), old)
+
+    def test_marks_are_read(self):
+        marks = convert.read_link(FIXTURE)["marks"]
+        self.assertEqual([(m["kind"], len(m["points"]), len(m["looks"])) for m in marks], [
+            ("section", 2, 1),
+            ("section", 4, 1),
+            ("elevation", 1, 2),
+        ])
 
     def test_the_file_browser_shows_link_files(self):
         import fnmatch

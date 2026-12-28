@@ -203,10 +203,14 @@ drawing's coordinates. It holds:
   area the walls close round. `fill` is the color of a solid wall fill that has a color of its own.
 - `rooms`: each room's id, name, number and outline to the wall faces (or to drawn lines, where they bound
   it), with a hole for each column in it. Two rooms in one area have one outline, the first's.
+- `marks`: each section and elevation mark's id and points (a section's cutting line with its jogs, or
+  where an elevation mark stands), and each way it looks: the angle in degrees, the number and sheet it
+  reads, and the id of the view it points at. Marks have no depth in Drift. The add-on reads these but
+  makes nothing of them yet.
 - `held`: walls that can't be made as they are just now, and rooms with no closed area just now, which
   Blender leaves as they were.
 
-Texts, dimensions, fills, underlays and sheets are left out.
+Texts, dimensions, fills, underlays, sheets and other annotations are left out.
 
 ## The clipboard
 

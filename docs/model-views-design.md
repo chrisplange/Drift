@@ -7,7 +7,8 @@ is off, the file pickers, the search and Preferences are as they were without it
 **What it does.** File → Import takes an OBJ or STL file, asks which views to draw, and brings them
 in as ordinary Drift curves, laid out in first or third angle, with a view of each on a new sheet.
 Sheets, dimensions, notes and every export then work on them as on anything drawn by hand.
-Drift keeps nothing of the model.
+Drift doesn't keep the model, only where the views came from, so that a changed file can
+[update them](#updating-the-views).
 
 ## How
 
@@ -228,9 +229,55 @@ one part without a name. A STEP file's parts list is to fill the same types.
   them), as the unit and the angle are. One the drawing hasn't (from an imported `.pat` file) isn't
   offered, but stays kept.
 
-Not done: a layer for each object (they are all on the four Model layers), a hatch's scale and angle
-in the dialog (they are set on the hatch afterwards), and remembering which objects were left out of
-a file for its next import.
+Not done: a layer for each object (they are all on the four Model layers), and a hatch's scale and
+angle in the dialog (they are set on the hatch afterwards). An update leaves out what the import did;
+a new import of the same file starts with everything.
+
+## Updating the views
+
+*#968, slice 1. Asked for by the owner as the first step of the Blender link.*
+
+**File → Update 3D views…** draws the views again from the model's changed file and changes the
+drawing to that in place, so what is on the views stays on them.
+
+- **What the drawing keeps** (`drift_core::ModelSource`, the `models` table): the file's name and a sum
+  of its bytes, its unit, the front, what in the file is at the views' middle, what was left out and
+  how materials are hatched; for each view, where it is, where it is cut, and its curves as they were
+  drawn. Never the file's folder: that is kept only while Drift runs.
+- **The same frame.** An import puts the middle of the model's box at the middle of the views, so a part
+  that grew on one side would shift every line. An update keeps the middle there was, and sections
+  keep their place in millimeters. If the whole model moved in its file, or is as much larger every
+  way, that would match nothing, so three ways of laying it over the old views are tried, and the one
+  that leaves the most curves as they were is taken.
+- **Which curve is which** (`matching.rs`), in steps, each with what the last left over: the same ends,
+  or the same circle; on the same line or circle, with an end or nearly all of its length in common;
+  between ends that are known by now; and another size about the same middle, or moved whole with
+  others that moved alike.
+- **What stops a wrong match.** Each line keeps which side of it the faces it is an edge of are on, so a
+  hole's left edge is never taken for its right one. Where the file names its objects, a line of
+  one is never a line of another, unless neither name is in the other file (it was given another).
+  Of two that could each be it, neither is taken: a dimension that is lost is said to be.
+- **What can't be told.** In a mesh, a feature that moved to exactly where another like it was looks
+  as if nothing happened there. The dialog says so, and makes no promise that every dimension kept
+  is the right one.
+- **The model wins, and says so first.** A line changed by hand stays as it is where the model hasn't
+  changed, and is what the model says where it has. A driving dimension between the model's own
+  lines that it no longer meets only measures from then on. What is related to the model is solved
+  round it, and moved along with it first, so a line held 30 off an edge is still on that side of it.
+- **Tried first.** The dialog's lists come from doing the update on a copy of the drawing, as only the
+  commit says what becomes of fills, guides and relations. If that is refused, it says why.
+- `Editor::update_model_from` does it with nobody to ask: what following a file is to call.
+
+Checked on edits with a known answer: the bracket moved whole by 2, 10 and 30 mm along each axis and
+askew (every one of 256 curves as it was, square and slanted fronts, in millimeters and inches);
+stretched past seven planes by 2 to 30 mm; a hole moved and bored larger; 40 heaps of boxes, some moved
+or resized. No line was taken for another, but for one that had come to lie exactly where the other
+was. Lost, and so named: up to 12 of some 190 for a stretch, and 39 for the worst of them.
+
+Not done: views drawn before this have no record and can't be updated, views can't be added in an
+update, and the views aren't laid out again when they grow into each other (it says so). Section marks stay
+where they are, which is right but when the whole model is another size. An update
+isn't offered when a file changes: that comes with the link.
 
 ## The panel
 
@@ -275,8 +322,8 @@ a part filed askew.
 ## What it doesn't do
 
 - **STEP, glTF.** STEP needs a solid-modelling kernel. glTF is a reader away.
-- **Follow the model.** A changed file is imported again, and dimensions on the old views don't
-  move over. This is the biggest open question: see below.
+- **Follow the model by itself.** A changed file updates the views when asked
+  ([above](#updating-the-views)), not when it is saved.
 - **Free-form outlines as smooth curves.** The outline of a sphere or a sculpted surface comes in as
   short lines. Only circles are recognised.
 - **True widths of round shapes seen from the side.** A cylinder's outline is where the mesh's
@@ -291,7 +338,7 @@ a part filed askew.
 
 ## Proposed next: a live link from Blender
 
-*Asked for by the owner; not agreed or started.* Save in Blender, and the views in Drift follow. Two
+*Asked for by the owner; the first slice is [done](#updating-the-views).* Save in Blender, and the views in Drift follow. Two
 slices, in this order:
 
 1. **Update the views in place**, from any changed OBJ or STL file. This is the hard part, and a link is
@@ -308,9 +355,7 @@ Not to begin with: views that follow while a mesh is being edited. Views are dra
 
 ## Questions for the owner
 
-1. **Updating.** To keep dimensions when the model changes, each curve needs an identity that lasts
-   from one import to the next. A mesh has none, so it would be matching by position (works for
-   small changes, and has to say what it lost). Is import-again enough for a first release?
+1. **Updating.** Answered: by position, saying what it lost ([above](#updating-the-views)).
 2. **Lock the layers?** That would keep the views true to the model, at the cost of not being able to
    tidy a line without unlocking.
 3. **Is 31° the right crease?** It could be a setting in the dialog, for low-poly models.

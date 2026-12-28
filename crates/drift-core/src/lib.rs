@@ -27,6 +27,7 @@ pub mod keynotes;
 pub mod layers;
 pub mod legends;
 pub mod links;
+pub mod models;
 pub mod named_styles;
 pub mod note_runs;
 pub mod offsets;
@@ -86,6 +87,7 @@ pub use links::{
     CornerAt, GuideMade, LastingEnd, LastingStation, Link, LinkId, LinkSource, LinkedView,
     LinkedViewId, ViewPlace, ViewRange,
 };
+pub use models::{CurveOrigin, ModelCurve, ModelHatch, ModelId, ModelInk, ModelSource, ModelView};
 pub use named_styles::{NamedStyle, NamedStyleError, StyleId};
 pub use note_runs::{NoteRun, RunKind};
 pub use offsets::{Offset, OffsetId, OffsetMade, PieceKey, PointKey, Side};

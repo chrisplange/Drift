@@ -48,6 +48,7 @@ mod legends;
 mod links;
 #[cfg(test)]
 mod links_tests;
+mod models;
 mod named_styles;
 mod offsets;
 mod rooms;
@@ -129,6 +130,8 @@ pub struct Document {
     sheet_masters: Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>,
     rooms: Shared<BTreeMap<crate::RoomId, crate::Room>>,
     keynotes: Shared<BTreeMap<crate::KeynoteId, crate::Keynote>>,
+    /// The 3D models it has views of.
+    models: Shared<BTreeMap<crate::ModelId, Shared<crate::ModelSource>>>,
     /// What its legends say of what they list, where words were typed for it.
     legend_words: Shared<Vec<(crate::LegendKey, String)>>,
     draft: DraftStyle,
@@ -390,6 +393,7 @@ impl PartialEq for Document {
             && self.sheet_masters == other.sheet_masters
             && self.rooms == other.rooms
             && self.keynotes == other.keynotes
+            && self.models == other.models
             && self.legend_words == other.legend_words
             && self.draft == other.draft
             && self.patterns == other.patterns
@@ -444,6 +448,7 @@ impl Default for Document {
             sheet_masters: Shared::default(),
             rooms: Shared::default(),
             keynotes: Shared::default(),
+            models: Shared::default(),
             legend_words: Shared::default(),
             draft: DraftStyle::default(),
             patterns: String::new().into(),
@@ -559,8 +564,9 @@ impl Document {
                 // Fills, annotations, blocks, instances, groups, paths, sheets, texts,
                 // underlays, sheets' own annotations (`a`) and their viewports' ids (`r`),
                 // revisions (`j`), named styles, view templates, rooms, keynotes and title block
-                // masters (`h`), and views (`w`, like walls).
-                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h' => {
+                // masters (`h`), 3D models (`d`), and views (`w`, like walls).
+                'f' | 'n' | 'b' | 'i' | 'g' | 'p' | 's' | 't' | 'u' | 'a' | 'r' | 'j' | 'h'
+                | 'd' => {
                     self.next_drafting_id = self.next_drafting_id.max(next);
                 }
                 'w' => {
@@ -608,6 +614,7 @@ impl Document {
                     || self.sheet_master(crate::SheetMasterId(n)).is_some()
             }
             'j' => self.issue(crate::IssueId(n)).is_some(),
+            'd' => self.model(crate::ModelId(n)).is_some(),
             't' => self.text(TextId(n)).is_some(),
             'u' => self.underlay(UnderlayId(n)).is_some(),
             'w' => self.view(ViewId(n)).is_some() || self.wall(WallId(n)).is_some(),

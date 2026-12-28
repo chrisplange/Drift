@@ -1,0 +1,192 @@
+//! Where views drawn from a 3D model came from ([`ModelSource`]): enough to draw them
+//! again from a changed file, in the same place, and to tell which curve is which. The model
+//! itself isn't kept, only its file's name and a sum of its bytes. The curves are the
+//! drawing's own: they can be edited, deleted and copied like any others, and a record that no
+//! longer fits what became of them is only of less use.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::{DVec2, DVec3};
+
+use crate::bounds::Bounds;
+use crate::document::EntityId;
+use crate::drafting::{FillId, Hatch};
+use crate::shape::Shape;
+use crate::sheets::ViewId;
+
+/// Stable identifier of a model's record, "d3".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModelId(pub u32);
+
+impl std::fmt::Display for ModelId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "d{}", self.0)
+    }
+}
+
+/// What a line of a model's view is, the strongest first: one hides those after it where they
+/// coincide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ModelInk {
+    /// The outline of what a section cuts.
+    Cut,
+    Visible,
+    Hidden,
+}
+
+/// The file views were drawn from, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelSource {
+    /// Its name, without the folder: where a file is on somebody's computer is nobody else's
+    /// business.
+    pub file: String,
+    /// A sum of its bytes (FNV-1a, 64 bits); 0 if it isn't known.
+    pub hash: u64,
+    /// Millimetres to one unit of the file.
+    pub unit_mm: f64,
+    /// The views' X, Y and Z, in the file's axes.
+    pub turn: [DVec3; 3],
+    /// What in the file is at the middle of the views, and how far that is from the middle of
+    /// the model's box once turned (mm).
+    pub middle: DVec3,
+    pub off: DVec3,
+    /// The size of the model's box in the views (mm).
+    pub size: DVec3,
+    /// The views were set out in first angle.
+    pub first_angle: bool,
+    /// What is behind the model was drawn, as hidden lines.
+    pub hidden: bool,
+    /// The names of the file's parts, where it has more than one.
+    pub parts: Vec<String>,
+    /// Those that weren't drawn.
+    pub left_out: BTreeSet<String>,
+    /// How sections hatch what is made of each material, by its name, where one was chosen.
+    pub hatches: BTreeMap<String, Hatch>,
+    pub views: Vec<ModelView>,
+}
+
+/// One of the views: where it is, and the curves it was drawn as.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelView {
+    /// Which side it is seen from, as `drift_io::model::Side` spells it.
+    pub side: String,
+    /// Where the middle of the model is in the drawing.
+    pub at: DVec2,
+    /// The scale it was made for (1 : `scale`).
+    pub scale: f64,
+    /// The model's box on it, from `at`.
+    pub bounds: Bounds,
+    /// How far a section's cut is from the middle, towards the looker (mm).
+    pub cut: Option<f64>,
+    /// The view made round it.
+    pub view: Option<ViewId>,
+    pub curves: Vec<ModelCurve>,
+    pub hatches: Vec<ModelHatch>,
+}
+
+/// A curve of a view, as it was drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelCurve {
+    /// The drawing's curve. It may have been deleted since: the id is kept, as undo brings the
+    /// curve back, but isn't saved.
+    pub id: Option<EntityId>,
+    pub ink: ModelInk,
+    /// From the view's `at`.
+    pub shape: Shape,
+    pub origin: CurveOrigin,
+}
+
+/// What of the model a curve is an edge of.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CurveOrigin {
+    /// Which side of a straight one the faces it is an edge of are on: [`Self::LEFT`],
+    /// [`Self::RIGHT`], both, or 0 where that isn't known. (Seen from its start.)
+    pub beside: u8,
+    /// The parts it is an edge of, by their places in [`ModelSource::parts`], in order.
+    pub parts: Vec<u32>,
+}
+
+impl CurveOrigin {
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+
+    /// The other of [`Self::LEFT`] and [`Self::RIGHT`]: the same side of a line the other way
+    /// round.
+    pub fn turned(beside: u8) -> u8 {
+        (beside & Self::LEFT) << 1 | (beside & Self::RIGHT) >> 1
+    }
+}
+
+/// The hatch of a piece a section cuts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelHatch {
+    /// The drawing's fill, kept as [`ModelCurve::id`] is.
+    pub fill: Option<FillId>,
+    /// The curves of its outer edge, by their places in [`ModelView::curves`].
+    pub boundary: Vec<u32>,
+}
+
+impl ModelSource {
+    /// Whether every number of it is one, and it says a way round and a size.
+    pub fn is_valid(&self) -> bool {
+        let [x, y, z] = self.turn;
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+        let square = [x, y, z].iter().all(|v| near(v.length(), 1.0))
+            && [x.dot(y), y.dot(z), z.dot(x)].iter().all(|d| near(*d, 0.0));
+        self.unit_mm.is_finite()
+            && self.unit_mm > 0.0
+            && square
+            && [self.middle, self.off].iter().all(|v| v.is_finite())
+            && self.size.is_finite()
+            && self.size.cmpge(DVec3::ZERO).all()
+            && self.views.iter().all(ModelView::is_valid)
+    }
+
+    /// The curves there are records of, whichever view they are in.
+    pub fn curves(&self) -> impl Iterator<Item = &ModelCurve> {
+        self.views.iter().flat_map(|v| &v.curves)
+    }
+}
+
+impl ModelView {
+    fn is_valid(&self) -> bool {
+        self.at.is_finite()
+            && self.scale.is_finite()
+            && self.scale > 0.0
+            && self.bounds.min.is_finite()
+            && self.bounds.max.is_finite()
+            && self.cut.is_none_or(f64::is_finite)
+            && self.curves.iter().all(|c| finite(&c.shape))
+    }
+}
+
+/// Whether a shape has a size and a place.
+fn finite(shape: &Shape) -> bool {
+    let size = |r: f64| r.is_finite() && r > 0.0;
+    match *shape {
+        Shape::Point(_) => false,
+        Shape::Line { a, b } => a.is_finite() && b.is_finite(),
+        Shape::Circle { center, radius } => center.is_finite() && size(radius),
+        Shape::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => center.is_finite() && size(radius) && start.is_finite() && sweep.is_finite(),
+        Shape::Ellipse {
+            center,
+            major,
+            minor,
+            start,
+            sweep,
+        } => {
+            center.is_finite()
+                && major.is_finite()
+                && size(major.length())
+                && size(minor)
+                && start.is_finite()
+                && sweep.is_finite()
+        }
+        Shape::Bezier { p } => p.iter().all(|p| p.is_finite()),
+    }
+}

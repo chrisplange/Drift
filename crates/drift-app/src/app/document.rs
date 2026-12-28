@@ -88,6 +88,8 @@ pub(crate) enum Picking {
     Linked,
     /// The file a linked block of drawing `of` follows from now on (Relink…).
     Relink { of: u64, id: drift_core::BlockId },
+    /// The changed file of a 3D model drawing `of` has views of (Update 3D views…).
+    Model { of: u64 },
 }
 
 /// What a folder picker was opened for.
@@ -117,6 +119,7 @@ impl Picking {
             Picking::Underlay { cad: true, .. } => crate::app::underlays_ui::CAD_FILE,
             Picking::Underlay { cad: false, .. } => crate::app::underlays_ui::PAGE_FILE,
             Picking::Keynotes => crate::app::keynotes_ui::KEYNOTES_FILE,
+            Picking::Model { .. } => crate::app::model_update::MODEL_FILE,
         }
     }
 }
@@ -1114,7 +1117,8 @@ impl DriftApp {
         // (An id means something only in the drawing it was picked in.)
         if let Picking::Underlay { of, .. }
         | Picking::BlockVersion { of, .. }
-        | Picking::Relink { of, .. } = what
+        | Picking::Relink { of, .. }
+        | Picking::Model { of } = what
             && of != self.drawing.id
         {
             let said = format!("{name} wasn't used: another drawing is in front now");
@@ -1144,6 +1148,12 @@ impl DriftApp {
             Picking::BlockVersion { id, .. } => {
                 // (Likewise: it asks first when something would be lost.)
                 match self.read_block_version(id, name, &contents, now) {
+                    Ok(()) => return,
+                    Err(e) => Err(e),
+                }
+            }
+            Picking::Model { .. } => {
+                match self.read_model_update(name, path.map(FilePath::from), &contents) {
                     Ok(()) => return,
                     Err(e) => Err(e),
                 }

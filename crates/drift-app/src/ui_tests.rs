@@ -90,6 +90,8 @@ mod mark_styles;
 /// Jogged sections and elevations that look several ways (#805).
 mod mark_ways;
 mod measure;
+/// Views of a 3D model changed to what its changed file draws (#968).
+mod model_update;
 /// Views drawn from a 3D model (drift-releases#35).
 mod model_views;
 /// Several texts and notes at once; typing as one undo step (#643, #604).

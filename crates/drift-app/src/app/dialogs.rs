@@ -56,6 +56,7 @@ impl DriftApp {
             || self.drawing.confirm_delete_block.is_some()
             || self.pending_import.is_some()
             || self.pending_model.is_some()
+            || self.model_update.is_some()
             || self.dropped.is_some()
             || self.lossy_save_open()
             || self.drawing.changed_save.is_some()
@@ -354,6 +355,7 @@ impl DriftApp {
         self.drop_dialog(ctx);
         self.import_dialog(ctx);
         self.model_dialog(ctx);
+        self.model_update_dialog(ctx);
         self.start_panel(ctx);
         self.about_window(ctx);
         self.report_window(ctx);

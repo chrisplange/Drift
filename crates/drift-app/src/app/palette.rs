@@ -432,6 +432,7 @@ impl DriftApp {
             Command::ReplaceBlock => self.start_replace_picked_block(now),
             Command::InsertBlock => self.pick_file(crate::app::document::Picking::Block),
             Command::LinkFile => self.pick_file(crate::app::document::Picking::Linked),
+            Command::UpdateModelViews => self.start_model_update(),
             Command::LinkedFiles => {
                 self.show_linked_files = true;
                 self.drawing.links.look_soon();

@@ -72,6 +72,9 @@ pub mod match_props;
 pub mod measure;
 #[cfg(test)]
 mod model_section_tests;
+pub mod model_views;
+#[cfg(test)]
+mod model_views_tests;
 pub mod modify;
 pub mod named_styles;
 pub mod objects;

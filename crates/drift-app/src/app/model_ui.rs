@@ -10,8 +10,8 @@ use drift_core::{Document, Sheet, SheetId, TitleBlock, ViewId, Viewport};
 use drift_draft::page::Drawing;
 use drift_edit::fills::PatternLibrary;
 use drift_io::model::{
-    self, Angle, Cut, Faces, Features, Ink, Level, Mesh, Model, Options, Seen, Side, Solid, Target,
-    Turn, ViewSet,
+    self, Angle, Cut, Faces, Features, Ink, Level, Mesh, Model, ModelFile, Options, Seen, Side,
+    Solid, Target, Turn, ViewSet,
 };
 
 use eframe::egui::Color32;
@@ -29,6 +29,9 @@ use crate::*;
 pub(crate) struct PendingModel {
     pub name: String,
     model: Model,
+    /// Which file it is, for the drawing to remember, and where, for this session to.
+    file: ModelFile,
+    path: Option<FilePath>,
     /// What there is of it without the parts left out.
     parts: PartsShown,
     /// The hatch patterns there are to choose from: the drawing's, or for a new one, those
@@ -451,7 +454,7 @@ impl PendingModel {
 }
 
 /// The units a model may be in: what the dialog calls them, and their millimetres.
-const UNITS: [(&str, &str, f64); 5] = [
+pub(crate) const UNITS: [(&str, &str, f64); 5] = [
     ("mm", "millimeters", 1.0),
     ("cm", "centimeters", 10.0),
     ("m", "meters", METRE),
@@ -981,6 +984,7 @@ impl DriftApp {
         as_: Option<ImportAs>,
         now: f64,
     ) {
+        let path = self.import_path.take();
         if !self.model_views {
             self.set_status(OFF.into(), true, now);
             return;
@@ -1029,6 +1033,8 @@ impl DriftApp {
                 let clock: Clock = Box::new(|| 0.0);
                 self.pending_model = Some(PendingModel {
                     name: name.to_owned(),
+                    file: ModelFile::new(name, bytes),
+                    path,
                     parts: PartsShown::all(&model),
                     model,
                     patterns,
@@ -1326,11 +1332,16 @@ impl DriftApp {
         let sheet = pending.sheet.then(|| self.push_sheet());
         let doc = &mut self.drawing.editor.doc;
         let (added, _) = place(doc, &set, &pending.options, sheet, at, bare);
+        let (file, options) = (&pending.file, &pending.options);
+        pending
+            .model
+            .remember(doc, file, options, &set, (&added, at));
         self.model_unit = Some(pending.options.unit_mm);
         if !self.drawing.editor.commit_import("Import 3D model views") {
             // (Taken back, with a notice of its own.)
             return;
         }
+        self.model_paths.keep(&pending.file, pending.path.clone());
         let far = std::mem::take(&mut self.drawing.editor.out.far_off);
         let views = match added.views.len() {
             1 => "1 view".to_owned(),

@@ -390,6 +390,13 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             vec![]
         };
         assert_eq!(doc.all_legend_words(), want, "{}", at("legend words"));
+        // (54.25) Where views of a 3D model came from.
+        let models: Vec<_> = doc.models().map(|(_, m)| m.clone()).collect();
+        if (version, addition) >= (54, 25) {
+            assert_eq!(models, [fixture_model(&doc)], "{}", at("a model's views"));
+        } else {
+            assert_eq!(models, [], "{}", at("no models"));
+        }
         // (54.23) The layers a block was made of.
         let made_of: Vec<_> = doc.blocks().flat_map(|(_, b)| b.layers.clone()).collect();
         if (version, addition) >= (54, 23) {
@@ -2607,7 +2614,102 @@ fn fixture_drawing() -> Document {
     let sill = Some(sill);
     doc.set_opening(id, drift_core::Opening { sill, ..door })
         .unwrap();
+    // (54.25) Some of its curves are the views of a 3D model.
+    let model = fixture_model(&doc);
+    doc.add_model(model).unwrap();
     doc
+}
+
+/// Where a view and a section of a 3D model came from (54.25): one kind of curve each, one of
+/// them deleted since, and two hatches, one of them deleted. (The curves are the first the
+/// drawing has, which are none of a model's; the record keeps to what it says they were.)
+fn fixture_model(doc: &Document) -> drift_core::ModelSource {
+    use drift_core::{CurveOrigin, DVec3, ModelCurve, ModelHatch, ModelInk, ModelView, Shape};
+    let v = DVec2::new;
+    let mut ids = doc.iter().filter(|(_, e)| !e.kind.is_point());
+    let mut curve = |ink, shape, beside, parts: &[u32]| ModelCurve {
+        id: ids.next().map(|(id, _)| id),
+        ink,
+        shape,
+        origin: CurveOrigin {
+            beside,
+            parts: parts.to_vec(),
+        },
+    };
+    let line = Shape::Line {
+        a: v(-50.0, -10.0),
+        b: v(50.0, -10.0),
+    };
+    let circle = Shape::Circle {
+        center: v(12.5, 0.0),
+        radius: 7.25,
+    };
+    let arc = Shape::Arc {
+        center: v(-20.0, 0.0),
+        radius: 5.0,
+        start: 0.5,
+        sweep: 1.25,
+    };
+    let ellipse = Shape::Ellipse {
+        center: v(1.0, 2.0),
+        major: v(8.0, 0.0),
+        minor: 3.0,
+        start: 0.0,
+        sweep: 2.0,
+    };
+    let bezier = Shape::Bezier {
+        p: [v(0.0, 0.0), v(1.0, 3.0), v(4.0, 3.0), v(5.0, 0.0)],
+    };
+    let mut front = vec![
+        curve(ModelInk::Visible, line, CurveOrigin::LEFT, &[0, 1]),
+        curve(ModelInk::Hidden, circle, 0, &[1]),
+        curve(ModelInk::Visible, arc, 0, &[]),
+    ];
+    front[2].id = None;
+    let cut = vec![
+        curve(ModelInk::Cut, ellipse, 0, &[0]),
+        curve(ModelInk::Cut, bezier, 0, &[0]),
+    ];
+    let view = |side: &str, at, cut, curves, hatches| ModelView {
+        side: side.into(),
+        at,
+        scale: 2.0,
+        bounds: drift_core::Bounds {
+            min: v(-50.0, -10.0),
+            max: v(50.0, 10.0),
+        },
+        cut,
+        view: None,
+        curves,
+        hatches,
+    };
+    let mut first = view("front", v(0.0, 0.0), None, front, vec![]);
+    first.view = doc.views().map(|(id, _)| id).next();
+    let piece = |fill| ModelHatch {
+        fill,
+        boundary: vec![0, 1],
+    };
+    let fill = doc.fills().map(|(id, _)| id).next();
+    let pieces = vec![piece(fill), piece(None)];
+    let second = view("section_front", v(140.0, 0.0), Some(-2.5), cut, pieces);
+    let mut brick = Hatch::new("ANSI32");
+    brick.scale = 0.5;
+    drift_core::ModelSource {
+        file: "house.obj".into(),
+        hash: 0x1f2e_3d4c_5b6a_7988,
+        unit_mm: 25.4,
+        // (Y up, as OBJ files are.)
+        turn: [DVec3::X, DVec3::NEG_Z, DVec3::Y],
+        middle: DVec3::new(1.0, 2.0, 3.0),
+        off: DVec3::new(0.0, 0.25, 0.0),
+        size: DVec3::new(100.0, 60.0, 20.0),
+        first_angle: true,
+        hidden: true,
+        parts: vec!["Wall".into(), "Roof".into(), "Site".into()],
+        left_out: ["Site".to_owned()].into(),
+        hatches: [("Brick".to_owned(), brick)].into(),
+        views: vec![first, second],
+    }
 }
 
 /// The dimensions of the first array's two rows (54.15).

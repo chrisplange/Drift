@@ -2,21 +2,14 @@
 //! that what a drawing shows once (the near rim of a hole over its far one, an edge a mesh has in
 //! parts) comes out once and whole, the strongest kind on top.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::{PI, TAU};
 
-use drift_core::{DVec2, Shape};
+use drift_core::{CurveOrigin, DVec2, Shape};
 
 use super::arcs::Circle;
 
-/// What a line of a view is, the strongest first: one hides those after it where they coincide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Ink {
-    /// The outline of what a section cuts.
-    Cut,
-    Visible,
-    Hidden,
-}
+pub use drift_core::ModelInk as Ink;
 
 const INKS: [Ink; 3] = [Ink::Cut, Ink::Visible, Ink::Hidden];
 
@@ -123,6 +116,10 @@ struct OnLine {
     origin: DVec2,
     dir: DVec2,
     spans: [Spans; 3],
+    /// Which side the faces of what is drawn along a stretch of it are on, and the parts there
+    /// are edges of there.
+    beside: Vec<(f64, f64, Ink, u8)>,
+    parts: Vec<(f64, f64, u32)>,
 }
 
 struct OnEllipse {
@@ -130,6 +127,38 @@ struct OnEllipse {
     spans: [Spans; 3],
     /// The widest angle one of the straight edges it was made from spans.
     step: f64,
+    /// The parts it goes round in.
+    parts: BTreeSet<u32>,
+}
+
+/// The way from `a` to `b`, or back: to the right, or up.
+fn along(a: DVec2, b: DVec2, length: f64) -> DVec2 {
+    let dir = (b - a) / length;
+    if dir.x < 0.0 || (dir.x == 0.0 && dir.y < 0.0) {
+        -dir
+    } else {
+        dir
+    }
+}
+
+impl OnLine {
+    fn span(&self, a: DVec2, b: DVec2) -> (f64, f64) {
+        let (s, t) = (self.dir.dot(a - self.origin), self.dir.dot(b - self.origin));
+        (s.min(t), s.max(t))
+    }
+
+    /// What the edges along a stretch of it are of.
+    fn made_of(&self, s: f64, t: f64, ink: Ink, tol: f64) -> CurveOrigin {
+        let there = |from: f64, to: f64| to.min(t) - from.max(s) > tol;
+        let beside = self.beside.iter();
+        let beside = beside.filter(|(from, to, i, _)| *i == ink && there(*from, *to));
+        let parts = self.parts.iter().filter(|(from, to, _)| there(*from, *to));
+        let parts: BTreeSet<u32> = parts.map(|(.., part)| *part).collect();
+        CurveOrigin {
+            beside: beside.fold(0, |all, (.., b)| all | b),
+            parts: parts.into_iter().collect(),
+        }
+    }
 }
 
 impl OnEllipse {
@@ -176,16 +205,39 @@ impl Linework {
         if length <= self.tol {
             return;
         }
-        let mut dir = (b - a) / length;
-        if dir.x < 0.0 || (dir.x == 0.0 && dir.y < 0.0) {
-            dir = -dir;
-        }
-        // Which lines it may be on: by direction, and distance from the origin.
-        let turns = (PI / TURN).ceil() as i64;
+        let k = self.on(a, b).unwrap_or_else(|| {
+            let dir = along(a, b, length);
+            self.lines.push(OnLine {
+                origin: a,
+                dir,
+                spans: Default::default(),
+                beside: Vec::new(),
+                parts: Vec::new(),
+            });
+            let k = self.lines.len() - 1;
+            let (turn, o) = self.bucket(dir, dir.perp_dot(a));
+            self.line_at.entry((turn, o)).or_default().push(k);
+            k
+        });
+        let line = &mut self.lines[k];
+        line.spans[ink as usize].push(line.span(a, b));
+    }
+
+    /// The bucket of lines in this direction, this far from the origin.
+    fn bucket(&self, dir: DVec2, off: f64) -> (i64, i64) {
         let turn = ((dir.to_angle() + PI / 2.0) / TURN).floor() as i64;
         let away = self.size * TURN + self.tol;
+        (turn, (off / away).floor() as i64)
+    }
+
+    /// The line there is from `a` to `b`, if there is one.
+    fn on(&self, a: DVec2, b: DVec2) -> Option<usize> {
+        let dir = along(a, b, a.distance(b));
+        // Which lines it may be on: by direction, and distance from the origin.
+        let turns = (PI / TURN).ceil() as i64;
         let off = dir.perp_dot(a);
-        let on = (-1..=1).find_map(|i| {
+        let (turn, _) = self.bucket(dir, off);
+        (-1..=1).find_map(|i| {
             // (Straight up is next to straight down, on the other side of the origin.)
             let t = turn + i;
             let (t, off) = if t < 0 {
@@ -195,7 +247,7 @@ impl Linework {
             } else {
                 (t, off)
             };
-            let o = (off / away).floor() as i64;
+            let (_, o) = self.bucket(dir, off);
             (-1..=1).find_map(|j| {
                 self.line_at.get(&(t, o + j))?.iter().copied().find(|k| {
                     let l = &self.lines[*k];
@@ -203,37 +255,52 @@ impl Linework {
                     far(a) <= self.tol && far(b) <= self.tol
                 })
             })
-        });
-        let k = on.unwrap_or_else(|| {
-            self.lines.push(OnLine {
-                origin: a,
-                dir,
-                spans: Default::default(),
-            });
-            let k = self.lines.len() - 1;
-            let o = (off / away).floor() as i64;
-            self.line_at.entry((turn, o)).or_default().push(k);
-            k
-        });
-        let line = &mut self.lines[k];
-        let (s, t) = (line.dir.dot(a - line.origin), line.dir.dot(b - line.origin));
-        line.spans[ink as usize].push((s.min(t), s.max(t)));
+        })
+    }
+
+    /// Say which side of what is [drawn](Self::segment) from `a` to `b` its faces are on
+    /// ([`CurveOrigin::beside`]).
+    pub fn beside(&mut self, a: DVec2, b: DVec2, ink: Ink, beside: u8) {
+        if a.distance(b) > self.tol
+            && let Some(k) = self.on(a, b)
+        {
+            let line = &mut self.lines[k];
+            let turned = line.dir.dot(b - a) < 0.0;
+            let beside = if turned {
+                CurveOrigin::turned(beside)
+            } else {
+                beside
+            };
+            let (from, to) = line.span(a, b);
+            line.beside.push((from, to, ink, beside));
+        }
+    }
+
+    /// Say that an edge from `a` to `b` is one of these parts', once all that is drawn is: that
+    /// goes to what is drawn there, whichever edge that was drawn for.
+    pub fn part_of(&mut self, a: DVec2, b: DVec2, on: Option<usize>, parts: &[u32]) {
+        if let Some(k) = on {
+            self.ellipses[k].parts.extend(parts);
+        } else if a.distance(b) > self.tol
+            && let Some(k) = self.on(a, b)
+        {
+            let line = &mut self.lines[k];
+            let (from, to) = line.span(a, b);
+            line.parts.extend(parts.iter().map(|p| (from, to, *p)));
+        }
     }
 
     /// An ellipse to draw parts of ([`Self::arc`]): the one there already, if it is the same.
     pub fn ellipse(&mut self, ellipse: Ellipse) -> usize {
-        let tol = (self.size * 2e-5).min(ellipse.minor * 1e-2);
-        self.ellipses
-            .iter()
-            .position(|e| e.ellipse.same(&ellipse, tol))
-            .unwrap_or_else(|| {
-                self.ellipses.push(OnEllipse {
-                    ellipse,
-                    spans: Default::default(),
-                    step: 0.0,
-                });
-                self.ellipses.len() - 1
-            })
+        self.find(&ellipse).unwrap_or_else(|| {
+            self.ellipses.push(OnEllipse {
+                ellipse,
+                spans: Default::default(),
+                step: 0.0,
+                parts: BTreeSet::new(),
+            });
+            self.ellipses.len() - 1
+        })
     }
 
     /// The part of ellipse `k` between two points near it, the short way round.
@@ -264,6 +331,19 @@ impl Linework {
         }
     }
 
+    /// The ellipse a circle on the view is, if it is there.
+    pub fn round(&self, circle: &Circle) -> Option<usize> {
+        let ellipse = Ellipse::of(circle, |p| p.truncate())?;
+        self.find(&ellipse)
+    }
+
+    fn find(&self, ellipse: &Ellipse) -> Option<usize> {
+        let tol = (self.size * 2e-5).min(ellipse.minor * 1e-2);
+        self.ellipses
+            .iter()
+            .position(|e| e.ellipse.same(ellipse, tol))
+    }
+
     /// Straight pieces that run along an ellipse are taken as parts of it, so they count as in the
     /// same place. (Where two bores cross, their edge is on no circle, but seen along either
     /// bore it is on that bore's own.)
@@ -272,7 +352,15 @@ impl Linework {
             return;
         }
         let mut chords = Vec::new();
+        let tol = self.tol;
         for l in &mut self.lines {
+            let own = OnLine {
+                origin: l.origin,
+                dir: l.dir,
+                spans: Default::default(),
+                beside: Vec::new(),
+                parts: std::mem::take(&mut l.parts),
+            };
             for ink in [Ink::Visible, Ink::Hidden] {
                 l.spans[ink as usize].retain(|(s, t)| {
                     let at = |t: f64| l.origin + l.dir * t;
@@ -282,30 +370,44 @@ impl Linework {
                         .iter()
                         .position(|e| e.has(a) && e.has(b) && e.has(middle));
                     if let Some(k) = on {
-                        chords.push((k, a, b, ink));
+                        chords.push((k, a, b, ink, own.made_of(*s, *t, ink, tol).parts));
                     }
                     on.is_none()
                 });
             }
+            l.parts = own.parts;
         }
-        for (k, a, b, ink) in chords {
+        for (k, a, b, ink, parts) in chords {
             self.arc(k, a, b, ink);
+            self.ellipses[k].parts.extend(parts);
         }
     }
 
     /// What there is to draw, each place once.
-    pub fn shapes(mut self) -> Vec<(Shape, Ink)> {
+    pub fn shapes(self) -> Vec<(Shape, Ink)> {
+        let drawn = self.drawn().into_iter();
+        drawn.map(|(s, ink, _)| (s, ink)).collect()
+    }
+
+    /// [`Self::shapes`], with what each is of the model, as far as that was said.
+    pub fn drawn(mut self) -> Vec<(Shape, Ink, CurveOrigin)> {
         self.gather_chords();
         let mut out = Vec::new();
-        for l in self.lines {
-            for (ink, spans) in INKS.into_iter().zip(settled(l.spans, self.tol, self.tol)) {
+        for mut l in self.lines {
+            let spans = std::mem::take(&mut l.spans);
+            for (ink, spans) in INKS.into_iter().zip(settled(spans, self.tol, self.tol)) {
                 for (s, t) in spans {
                     let at = |t: f64| l.origin + l.dir * t;
-                    out.push((Shape::Line { a: at(s), b: at(t) }, ink));
+                    let of = l.made_of(s, t, ink, self.tol);
+                    out.push((Shape::Line { a: at(s), b: at(t) }, ink, of));
                 }
             }
         }
         for e in self.ellipses {
+            let of = CurveOrigin {
+                beside: 0,
+                parts: e.parts.into_iter().collect(),
+            };
             let tol = self.tol / e.ellipse.minor + 1e-6;
             // Where a rim runs along the outline of its cylinder, it leaves it so slowly that
             // over this much of it (an arc's rise over its chord is the tolerance) which is in
@@ -325,7 +427,7 @@ impl Linework {
                     }
                 }
                 for (s, t) in spans {
-                    out.push((e.ellipse.shape(s, t), ink));
+                    out.push((e.ellipse.shape(s, t), ink, of.clone()));
                 }
             }
         }

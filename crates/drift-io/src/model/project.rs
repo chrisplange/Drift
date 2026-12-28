@@ -7,10 +7,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use drift_core::{DVec2, DVec3, Shape};
+use drift_core::{CurveOrigin, DVec2, DVec3, Shape};
 
 use super::arcs::{Circle, runs, start_at_arc_end, start_at_corner};
-use super::edges::{circled, sharp};
+use super::edges::{Sharp, circled, sharp};
 use super::lines::{Ellipse, Ink, Linework, broken, joined, less};
 use super::mesh::Mesh;
 use super::parts::Solids;
@@ -42,6 +42,8 @@ impl Camera {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drawn {
     pub shapes: Vec<(Shape, Ink)>,
+    /// What each of the shapes is of the model.
+    pub origins: Vec<CurveOrigin>,
     /// The solid a section cuts, each piece its outer loop and then its holes.
     pub cut: Vec<Vec<Vec<Shape>>>,
     /// Which material each piece is mostly of, by its outline.
@@ -54,9 +56,9 @@ pub struct Drawn {
 struct Edge {
     a: u32,
     b: u32,
-    /// The normals beside it, for a silhouette (faces that go on round the same surface don't
-    /// hide it).
-    round: Option<[DVec3; 2]>,
+    /// The normals and the triangles beside it, for a silhouette (faces that go on round the
+    /// same surface don't hide it).
+    round: Option<([DVec3; 2], [u32; 2])>,
     circle: Option<usize>,
 }
 
@@ -65,14 +67,15 @@ struct Edge {
 #[cfg(test)]
 pub fn draw(mesh: &Mesh, camera: &Camera, cut: Option<f64>, hidden: bool) -> Drawn {
     let size = mesh.diagonal();
-    draw_solids(mesh, &Solids::default(), size, camera, cut, hidden)
+    draw_solids(mesh, &Solids::default(), &[], size, camera, cut, hidden)
 }
 
 /// [`draw`], each of the `solids` cut by itself. `size` is the whole model's: `mesh` may be
-/// only some of its parts.
+/// only some of its parts. `parts` is which part each triangle is of, if there is more than one.
 pub fn draw_solids(
     mesh: &Mesh,
     solids: &Solids,
+    parts: &[u32],
     size: f64,
     camera: &Camera,
     cut: Option<f64>,
@@ -85,7 +88,7 @@ pub fn draw_solids(
     let outlines = section.iter().flat_map(|s| s.outlines.values());
     let capped: Vec<Outline> = outlines.map(|sides| Outline::new(sides)).collect();
     let normals = normals(mesh, size);
-    let (edges, circles) = edges(mesh, &normals, camera, size, section.as_ref());
+    let (edges, circles, sharp) = edges(mesh, &normals, camera, size, section.as_ref());
     let ellipses: Vec<Option<usize>> = circles
         .iter()
         .map(|c| Ellipse::of(c, |p| camera.flat(p)).map(|e| work.ellipse(e)))
@@ -95,11 +98,8 @@ pub fn draw_solids(
     let round = edges.iter().any(|e| e.round.is_some());
     let surfaces = round.then(|| Surfaces::new(mesh, &normals));
     let (mut near, mut own) = (Vec::new(), Vec::new());
-    for e in edges
-        .iter()
-        .zip(nearest)
-        .filter_map(|(e, n)| n.then_some(e))
-    {
+    let shown = edges.iter().enumerate().zip(nearest);
+    for (i, e) in shown.filter_map(|(e, n)| n.then_some(e)) {
         let (a, b) = (mesh.vertices[e.a as usize], mesh.vertices[e.b as usize]);
         let (p, q) = (camera.flat(a), camera.flat(b));
         let length = p.distance(q);
@@ -117,7 +117,7 @@ pub fn draw_solids(
         }
         front.hides(p, q, depth, &mut near, |t| {
             let tri = mesh.triangles[t];
-            if let Some(beside) = e.round
+            if let Some((beside, _)) = e.round
                 && (tri.contains(&e.a) || tri.contains(&e.b))
                 // (The same way: the face a bore breaks out through at a slant may be
                 // near level with its wall, but looks the other way, and hides it.)
@@ -148,12 +148,16 @@ pub fn draw_solids(
             .collect();
         let light = less(&[(0.0, 1.0)], &dark, scrap);
         let dark = less(&[(0.0, 1.0)], &light, 0.0);
+        let beside = beside(mesh, camera, e.faces(i, &sharp), (p, q), size);
         let mut ink = |spans: &[(f64, f64)], ink: Ink| {
             for (s, t) in spans {
                 let (s, t) = (p.lerp(q, *s), p.lerp(q, *t));
                 match e.circle.and_then(|c| ellipses[c]) {
                     Some(k) => work.arc(k, s, t, ink),
-                    None => work.segment(s, t, ink),
+                    None => {
+                        work.segment(s, t, ink);
+                        work.beside(s, t, ink, beside);
+                    }
                 }
             }
         };
@@ -166,6 +170,18 @@ pub fn draw_solids(
         for (a, b, circle) in s.loops.iter().flat_map(|l| &l.sides) {
             work.cut(*a, *b, circle.as_ref());
         }
+        for l in &s.loops {
+            for (a, b, circle) in &l.sides {
+                let on = circle.as_ref().and_then(|c| work.round(c));
+                if on.is_none() {
+                    // (A face's cut is walked with the solid on its right.)
+                    work.beside(*a, *b, Ink::Cut, CurveOrigin::RIGHT);
+                }
+                if !parts.is_empty() {
+                    work.part_of(*a, *b, on, &[l.solid]);
+                }
+            }
+        }
         for own in s.loops.chunk_by(|a, b| a.solid == b.solid) {
             for (piece, material) in pieces(own, size) {
                 out.cut.push(piece);
@@ -174,11 +190,51 @@ pub fn draw_solids(
         }
         out.open_cut = s.open;
     }
-    out.shapes = work.shapes();
+    // (Every edge, those behind another or not drawn too: what is in front may be gone in the
+    // next model, and the line is then drawn for one of these.)
+    for (i, e) in edges.iter().enumerate().filter(|_| !parts.is_empty()) {
+        let [p, q] = [e.a, e.b].map(|v| camera.flat(mesh.vertices[v as usize]));
+        let from = |f: &u32| section.as_ref().map_or(*f, |s| s.from[*f as usize]);
+        let own = e.faces(i, &sharp).iter().map(|f| parts[from(f) as usize]);
+        let own: Vec<u32> = own.collect();
+        work.part_of(p, q, e.circle.and_then(|c| ellipses[c]), &own);
+    }
+    for (shape, ink, of) in work.drawn() {
+        out.shapes.push((shape, ink));
+        out.origins.push(of);
+    }
     if let Some(s) = &section {
         parted(&mut out, &s.loops, size);
     }
     out
+}
+
+impl Edge {
+    /// The triangles that meet in it, the edge at `i`: the sharp ones come first.
+    fn faces<'a>(&'a self, i: usize, sharp: &'a Sharp) -> &'a [u32] {
+        match &self.round {
+            Some((_, faces)) => faces,
+            None => sharp.faces(i),
+        }
+    }
+}
+
+/// Which side of the line from `p` to `q` these triangles beside it are on, as
+/// [`CurveOrigin::beside`] has it.
+fn beside(mesh: &Mesh, camera: &Camera, faces: &[u32], (p, q): (DVec2, DVec2), size: f64) -> u8 {
+    let along = (q - p).normalize_or_zero();
+    let corners = faces.iter().flat_map(|f| mesh.triangles[*f as usize]);
+    corners.fold(0, |beside, v| {
+        let off = along.perp_dot(camera.flat(mesh.vertices[v as usize]) - p);
+        // (A face seen edge-on is on neither.)
+        if off > size * 1e-6 {
+            beside | CurveOrigin::LEFT
+        } else if off < -size * 1e-6 {
+            beside | CurveOrigin::RIGHT
+        } else {
+            beside
+        }
+    })
 }
 
 /// Which triangles are on one surface: they run on into each other without an edge.
@@ -307,14 +363,14 @@ pub(super) fn normals(mesh: &Mesh, size: f64) -> Vec<DVec3> {
     normals
 }
 
-/// The edges to draw, and the circles some are facets of.
+/// The edges to draw, the circles some are facets of, and the sharp ones, which come first.
 fn edges(
     mesh: &Mesh,
     normals: &[DVec3],
     camera: &Camera,
     size: f64,
     section: Option<&Section>,
-) -> (Vec<Edge>, Vec<Circle>) {
+) -> (Vec<Edge>, Vec<Circle>, Sharp) {
     let side = |n: DVec3| {
         let d = n.dot(camera.toward);
         if d > 1e-6 {
@@ -331,19 +387,20 @@ fn edges(
         normals,
         // The cut's own outline is drawn as such.
         |a, b| section.is_some_and(|s| s.on_cut(a) && s.on_cut(b)),
-        |a, b, [n, m]| {
+        |a, b, faces, [n, m]| {
             if side(n) != side(m) {
                 round.push(Edge {
                     a,
                     b,
-                    round: Some([n, m]),
+                    round: Some(([n, m], faces)),
                     circle: None,
                 });
             }
         },
     );
-    let (circle_of, circles) = circled(&mesh.vertices, &sharp, size);
+    let (circle_of, circles) = circled(&mesh.vertices, &sharp.edges, size);
     let mut edges: Vec<Edge> = sharp
+        .edges
         .iter()
         .zip(circle_of)
         .map(|((a, b), circle)| Edge {
@@ -354,7 +411,7 @@ fn edges(
         })
         .collect();
     edges.extend(round);
-    (edges, circles)
+    (edges, circles, sharp)
 }
 
 /// How much of what is behind it a triangle hides.
@@ -661,6 +718,8 @@ struct Loop {
 struct Section {
     /// What is behind the cut.
     kept: Mesh,
+    /// Which of the mesh's triangles each of those is, or is a piece of.
+    from: Vec<u32>,
     /// Which of its vertices are on the cut.
     on: Vec<bool>,
     /// The outline of each solid as straight pieces.
@@ -691,6 +750,7 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
         vertices: mesh.vertices.clone(),
         triangles: Vec::new(),
     };
+    let mut from_triangle: Vec<u32> = Vec::new();
     let mut on: Vec<bool> = over.iter().map(|d| d.abs() <= size * 1e-9).collect();
     let mut cuts: HashMap<(u32, u32), u32> = HashMap::new();
     let mut next = Ways::new();
@@ -698,6 +758,7 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
         let ahead = t.iter().filter(|i| front(**i)).count();
         if ahead == 0 {
             kept.triangles.push(*t);
+            from_triangle.push(i as u32);
         }
         if ahead == 0 || ahead == 3 {
             continue;
@@ -722,6 +783,7 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
         let mut keep = |t: [u32; 3]| {
             if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
                 kept.triangles.push(t);
+                from_triangle.push(i as u32);
             }
         };
         let (from, to) = if ahead == 1 {
@@ -775,6 +837,7 @@ fn section(mesh: &Mesh, solids: &Solids, camera: &Camera, depth: f64, size: f64)
     }
     Section {
         kept,
+        from: from_triangle,
         on,
         outlines,
         loops,
@@ -1032,13 +1095,14 @@ fn parted(out: &mut Drawn, loops: &[Loop], size: f64) {
         let near = near.filter(|c| c.y >= b.min.y - tol && c.y <= b.max.y + tol);
         broken(shape, near.copied(), tol)
     };
-    for (shape, ink) in std::mem::take(&mut out.shapes) {
-        if ink == Ink::Cut {
-            let parts = broken(shape).into_iter();
-            out.shapes.extend(parts.map(|s| (s, ink)));
-        } else {
-            out.shapes.push((shape, ink));
-        }
+    let origins = std::mem::take(&mut out.origins);
+    for ((shape, ink), of) in std::mem::take(&mut out.shapes).into_iter().zip(origins) {
+        let parts = match ink {
+            Ink::Cut => broken(shape),
+            _ => vec![shape],
+        };
+        out.origins.extend(parts.iter().map(|_| of.clone()));
+        out.shapes.extend(parts.into_iter().map(|s| (s, ink)));
     }
     for side in out.cut.iter_mut().flatten() {
         *side = side.iter().flat_map(|s| broken(*s)).collect();

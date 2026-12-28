@@ -120,6 +120,15 @@ impl Model {
             .map(|m| self.materials[m as usize].as_str())
     }
 
+    /// Which part each triangle is of, or nothing for a model of one part, where that says
+    /// nothing.
+    pub(super) fn part_of(&self) -> Vec<u32> {
+        match self.parts.len() {
+            0 | 1 => Vec::new(),
+            _ => self.of.iter().map(|of| of.part).collect(),
+        }
+    }
+
     /// Its solids, to cut each by itself.
     pub(super) fn solids(&self) -> Solids {
         Solids {

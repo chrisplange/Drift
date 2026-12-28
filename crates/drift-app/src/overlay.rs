@@ -508,19 +508,25 @@ pub fn selection_lasso(
     }
 }
 
+/// The curvature combs' purple.
+fn comb_ink(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xd9, 0x8c, 0xff)
+    } else {
+        Color32::from_rgb(0x9b, 0x3c, 0xc8)
+    }
+}
+
 /// A curvature comb ([`drift_edit::combs`]): a soft band between the curve and the line
-/// through the quills' tips, hairline quills, and that line itself, crisp on top.
+/// through the quills' tips, hairline quills, that line itself, crisp on top, and a ring
+/// where the curve starts to bend the other way.
 pub fn curvature_comb(
     painter: &egui::Painter,
     map: &ScreenMap,
     comb: &drift_edit::combs::Comb,
     dark: bool,
 ) {
-    let ink = if dark {
-        Color32::from_rgb(0xd9, 0x8c, 0xff)
-    } else {
-        Color32::from_rgb(0x9b, 0x3c, 0xc8)
-    };
+    let ink = comb_ink(dark);
     let clip = painter.clip_rect().expand(2.0);
     // The band: faint at the curve, fuller at the tips, so depth reads at a glance.
     let (low, high) = (ink.gamma_multiply(0.03), ink.gamma_multiply(0.20));
@@ -552,6 +558,56 @@ pub fn curvature_comb(
     for strip in &comb.strips {
         let tips: Vec<Pos2> = strip.iter().map(|[_, tip]| map.to_screen(*tip)).collect();
         painter.add(egui::Shape::line(tips, line));
+    }
+    let mut last: Option<Pos2> = None;
+    for at in &comb.inflections {
+        let at = map.to_screen(*at);
+        if last.is_none_or(|l| l.distance(at) >= 6.0) {
+            painter.circle(at, 3.0, crate::theme::canvas(dark), line);
+            last = Some(at);
+        }
+    }
+}
+
+/// How smoothly the curves run on at their joints (G0 to G3), a small tag at each on the
+/// inside of the bend, where no comb is. G2 and G3, where the curvature matches, are in the
+/// accent. A tag too near one drawn before it is left out.
+pub fn continuity_tags(
+    painter: &egui::Painter,
+    map: &ScreenMap,
+    joints: &[drift_edit::continuity::Joint],
+    dark: bool,
+) {
+    use drift_edit::continuity::Continuity;
+    /// From the joint to the middle of its tag.
+    const OFF: f32 = 18.0;
+    const APART: f32 = 24.0;
+    let font = egui::FontId::new(crate::theme::size::CAPTION, crate::theme::bold());
+    let mut drawn: Vec<Pos2> = Vec::new();
+    for joint in joints {
+        let at = map.to_screen(joint.at);
+        // (The view may be turned, and its y goes down.)
+        let way = map.to_screen(joint.at + joint.inside / map.camera.scale) - at;
+        let middle = at + way.normalized() * OFF;
+        if !painter.clip_rect().contains(at) || drawn.iter().any(|d| d.distance(middle) < APART) {
+            continue;
+        }
+        drawn.push(middle);
+        let ink = if joint.grade >= Continuity::G2 {
+            crate::theme::accent(dark)
+        } else {
+            comb_ink(dark)
+        };
+        let text = painter.layout_no_wrap(joint.grade.label().to_owned(), font.clone(), ink);
+        let chip = Rect::from_center_size(middle, text.size() + vec2(8.0, 2.0));
+        painter.rect(
+            chip,
+            3.0,
+            crate::theme::canvas(dark),
+            Stroke::new(1.0, ink.gamma_multiply(0.6)),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(chip.center() - text.size() / 2.0, text, ink);
     }
 }
 

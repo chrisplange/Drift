@@ -694,8 +694,12 @@ impl DriftApp {
                     .on_hover_text("Walls always do. For an open plan divided by lines.");
             }
             ToolKind::Pen => {
-                crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs")
-                    .on_hover_text("On picked curves: quills as long as the curve is tight");
+                crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs").on_hover_text(
+                    "On picked curves: quills on the outside of the bend, as long as the \
+                         curve is tight. They cross over where it bends the other way (ring). \
+                         Where curves meet: G0 a corner, G1 one direction, G2 one curvature, \
+                         G3 as one curve.",
+                );
                 if self.show_combs {
                     crate::theme::checkbox(ui, &mut self.comb_normalize, "Normalize")
                         .on_hover_text(
@@ -1182,6 +1186,9 @@ impl DriftApp {
         // Spaced evenly, with no relation.
         if commands::When::Distributable.holds(self) {
             ui.menu_button("Distribute", |ui| self.distribute_items(ui));
+        }
+        if commands::When::EvenJoint.holds(self) {
+            self.command_item(ui, Command::EvenCurvature);
         }
         // Relations and dimensions that fit the selection.
         let relations = self.relations_offered();

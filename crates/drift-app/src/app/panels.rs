@@ -6,6 +6,7 @@ use crate::app::view::ShowRelations;
 use crate::commands::{self, Category};
 use crate::icons::{self, Glyph};
 use crate::*;
+use drift_edit::continuity::{Continuity, Joint, Meeting};
 
 /// What the Inspector shows for the picks that depends only on what is picked and on the
 /// drawing's make-up apart from its fills ([`Document::make_up`](drift_core::Document::make_up):
@@ -29,6 +30,8 @@ pub(crate) struct PickMemo {
     by_layer: Option<Option<crate::colour::Follows>>,
     unmarked: Option<std::rc::Rc<[drift_core::EntityId]>>,
     combed: Option<std::rc::Rc<[drift_core::EntityId]>>,
+    meetings: Option<std::rc::Rc<[Meeting]>>,
+    evenable: Option<bool>,
     curves_shown: Option<Option<drift_edit::parametric::PickedShown>>,
     /// How many times it was emptied (tests).
     made: usize,
@@ -211,6 +214,25 @@ impl PickMemo {
             .clone();
         debug_assert_eq!(*combed, *ed.combed_curves(), "the combed curves, kept");
         combed
+    }
+
+    /// Where the combed curves meet another ([`Editor::meetings`]).
+    pub(crate) fn meetings(&mut self, ed: &Editor) -> std::rc::Rc<[Meeting]> {
+        let combed = self.combed(ed);
+        let meetings = self
+            .meetings
+            .get_or_insert_with(|| ed.meetings(&combed).into())
+            .clone();
+        debug_assert_eq!(*meetings, *ed.meetings(&combed), "the joints, kept");
+        meetings
+    }
+
+    /// Whether Even curvature has a joint among the picks ([`Editor::joints_picked`]).
+    pub(crate) fn evenable(&mut self, ed: &Editor) -> bool {
+        *self
+            .for_picks(ed)
+            .evenable
+            .get_or_insert_with(|| !ed.joints_picked().is_empty())
     }
 
     /// When a block shows what is picked ([`Editor::picked_shown_when`]): the curves' part is
@@ -616,7 +638,12 @@ fn size_rows(ui: &mut egui::Ui, ed: &Editor, id: drift_core::EntityId) -> Option
             }
             position(ui, "Center", center);
         }
-        K::Point(_) => position(ui, "Position", id),
+        K::Point(_) => {
+            position(ui, "Position", id);
+            if let Some(joint) = ed.joint_at(id) {
+                joint_row(ui, &joint, units);
+            }
+        }
         K::Ellipse { center, .. } | K::EllipseArc { center, .. } => position(ui, "Center", center),
         K::Bezier { a, b, .. } => {
             position(ui, "Start", a);
@@ -624,6 +651,43 @@ fn size_rows(ui: &mut egui::Ui, ed: &Editor, id: drift_core::EntityId) -> Option
         }
     }
     out.into_inner()
+}
+
+/// How smoothly two curves run on where they meet, in the Inspector: G0 to G3, and the
+/// radius they bend with on either side.
+fn joint_row(ui: &mut egui::Ui, joint: &Joint, units: drift_core::Units) {
+    let bend = |k: f64| {
+        let radius = 1.0 / k.abs();
+        // (Past a kilometre, no drawing shows the bend.)
+        if radius < 1e6 {
+            format!("R {}", units.format_length(radius))
+        } else {
+            "straight".to_owned()
+        }
+    };
+    let grade = joint.grade.label();
+    let [a, b] = joint.bends.map(bend);
+    let shown = match joint.grade {
+        Continuity::G0 => format!("{grade} · corner"),
+        Continuity::G1 => format!("{grade} · {a} to {b}"),
+        _ => format!("{grade} · {a}"),
+    };
+    let about = match joint.grade {
+        Continuity::G0 => "The curves meet at a corner.",
+        Continuity::G1 => "The curves run on in one direction, and the curvature jumps.",
+        Continuity::G2 => "The curves run on in one direction with one curvature.",
+        Continuity::G3 => {
+            "The curves run on as one: the curvature matches, and so does how fast it changes."
+        }
+    };
+    theme::row(ui, "Joint", |ui| {
+        ui.add(
+            egui::Label::new(&shown)
+                .truncate()
+                .show_tooltip_when_elided(false),
+        )
+        .on_hover_text(format!("{shown}\n{about}"));
+    });
 }
 
 /// The window width from which the top bar has a search field; under it, a search button

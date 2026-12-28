@@ -115,6 +115,8 @@ pub(crate) enum Command {
     Distribute(Axis, Even),
     /// The window that spaces them by a typed gap.
     DistributeGap,
+    /// The handles at the picked joints moved until the curvature matches, once.
+    EvenCurvature,
     /// On a sheet: the picked views' and notes' edges or middles put in line.
     AlignOnSheet(AlignTo),
     /// On a sheet: the picked views and notes spaced evenly, across or down the page.
@@ -467,6 +469,8 @@ pub(crate) enum When {
     Tracing,
     /// Three or more objects picked.
     Distributable,
+    /// A joint of a pen curve and another curve picked.
+    EvenJoint,
     /// Two or more views and notes picked on the sheet shown.
     AlignableOnSheet,
     /// Three or more of them.
@@ -556,6 +560,7 @@ impl When {
             When::OtherAngle => app.other_angle_picked(),
             When::SheetChain => app.sheet_chain_picked(),
             When::Distributable => app.can_distribute(),
+            When::EvenJoint => app.can_even_curvature(),
             When::AlignableOnSheet => app.can_align_on_sheet().0,
             When::SpaceableOnSheet => app.can_align_on_sheet().1,
             When::PickedAnnotations => !app.picked_annotations().is_empty(),
@@ -627,6 +632,7 @@ impl When {
             When::OtherAngle => "Pick one angle by three points that no formula sets",
             When::SheetChain => "Pick a dimension along a line on a sheet",
             When::Distributable => "Pick three or more objects on the model",
+            When::EvenJoint => "Pick a point where a pen curve meets another curve",
             When::AlignableOnSheet => "Pick two or more views, notes or tables on a sheet",
             When::SpaceableOnSheet => "Pick three or more views, notes or tables on a sheet",
             When::PickedAnnotations => "Pick some dimensions or notes",
@@ -2299,7 +2305,8 @@ fn table() -> Vec<Spec> {
             C::View,
             K::Toggle(ViewFlag::Combs),
             "Curvature combs",
-            "Curvature combs on curves",
+            "Quills on the outside of picked curves' bends, as long as the curve is tight, a \
+             ring where it bends the other way, and how smoothly curves meet (G0 to G3)",
         ),
         Spec::new(
             "view.crops",
@@ -2841,6 +2848,17 @@ fn table() -> Vec<Spec> {
         .guard(Guard::Idle)
         .when(When::WeldPoints)
         .words("merge join points vertices collapse average centre center"),
+        Spec::new(
+            "modify.even_curvature",
+            C::Modify,
+            K::EvenCurvature,
+            "Even curvature",
+            "Move the handles where the picked curves meet until the curvature matches (G2). \
+             Nothing is stored.",
+        )
+        .guard(Guard::Idle)
+        .when(When::EvenJoint)
+        .words("continuity g2 smooth pen curve comb handle fair"),
         // Annotate.
         tool("annotate.dimension", C::Annotate, ToolKind::Dimension)
             .keys(const { &[plain(Key::D)] })

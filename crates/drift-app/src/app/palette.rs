@@ -353,6 +353,7 @@ impl DriftApp {
             Command::OtherAngle => self.dimension_other_angle(now),
             Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
             Command::DistributeGap => self.open_distribute(),
+            Command::EvenCurvature => self.even_curvature(now),
             Command::GridSystem => self.open_grid_system(),
             Command::AlignOnSheet(how) => self.align_on_sheet(ctx, how, now),
             Command::SpaceOnSheet(axis, even) => self.space_on_sheet(ctx, axis, even, now),

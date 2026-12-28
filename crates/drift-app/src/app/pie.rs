@@ -15,7 +15,7 @@ use drift_edit::editor::ConstraintOption;
 /// offers two from the same place.
 const PLACES: [&[&str]; 8] = [
     &["Horizontal"],
-    &["Parallel", "Tangent"],
+    &["Parallel", "Tangent", "Smooth"],
     &["Vertical"],
     &["Perpendicular", "Concentric"],
     &["Equal"],
@@ -25,7 +25,7 @@ const PLACES: [&[&str]; 8] = [
 ];
 
 /// While the ring is open, a key chooses a relation outright (Q then H: horizontal).
-const KEYS: [(Key, &str); 14] = [
+const KEYS: [(Key, &str); 15] = [
     (Key::H, "Horizontal"),
     (Key::V, "Vertical"),
     (Key::L, "Parallel"),
@@ -40,6 +40,7 @@ const KEYS: [(Key, &str); 14] = [
     (Key::I, "Coincident"),
     (Key::N, "Collinear"),
     (Key::O, "On curve"),
+    (Key::G, "Smooth"),
 ];
 
 /// The key that chooses a relation while the ring is open.
@@ -64,6 +65,7 @@ pub(crate) fn glyph(label: &str) -> GlyphKind {
         "Collinear" => GlyphKind::Collinear,
         "Symmetric" => GlyphKind::Symmetric,
         "Corner" => GlyphKind::Corner,
+        "Smooth" => GlyphKind::Smooth,
         _ => GlyphKind::OnCurve,
     }
 }

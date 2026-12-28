@@ -376,3 +376,27 @@ fn the_pickers_and_the_drop_agree_on_what_drift_reads() {
     }
     assert!(!holds_blocks("a.svg") && !importable("dxf") && !importable("a.dxf.txt"));
 }
+
+/// Choosing what it comes in as makes the dialog taller or shorter, and leaves the choices
+/// under the pointer.
+#[test]
+fn the_choices_stay_put_as_the_dialog_grows_and_shrinks() {
+    let Some(mut h) = harness_sized(1280.0, 800.0) else {
+        return;
+    };
+    begin(&mut h, "shop.dxf", &shop(), ImportAs::Geometry);
+    let at = |h: &Harness<'static, DriftApp>| h.get_by_label("New drawing").rect();
+    let foot = |h: &Harness<'static, DriftApp>| h.get_by_label("Cancel").rect().bottom();
+    let (before, tall) = (at(&h), foot(&h));
+    for label in ["Block to place", "Underlay to trace", "Editable geometry"] {
+        h.get_by_label(label).click();
+        for frame in 0..5 {
+            h.run_steps(1);
+            assert_eq!(at(&h), before, "{label}, frame {frame}");
+        }
+        assert!(foot(&h) <= tall, "all of it in the window");
+    }
+    h.get_by_label("Block to place").click();
+    h.run_steps(3);
+    assert!(foot(&h) < tall - 40.0, "shorter, with less to choose");
+}

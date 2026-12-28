@@ -1647,6 +1647,53 @@ pub fn menu_check(ui: &mut egui::Ui, on: bool, label: &str, keys: &str) -> egui:
     response
 }
 
+/// Where a dialog in the middle of the window is up and down: centered as it opens, and from
+/// then on its top stays put as its contents grow and shrink (while there is room under it), so
+/// what is clicked or dragged in it doesn't move from under the pointer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DialogTop {
+    /// The size of the window it is in, and how tall it was drawn last.
+    window: Vec2,
+    tall: f32,
+    /// Its top, once it has found its height.
+    top: Option<f32>,
+}
+
+impl DialogTop {
+    /// The dialog `id`, placed in `ctx`'s window.
+    pub fn modal(&self, ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+        let area = egui::Modal::default_area(id);
+        egui::Modal::new(id).area(match self.top {
+            Some(top) if self.window == ctx.content_rect().size() => {
+                area.anchor(egui::Align2::CENTER_TOP, vec2(0.0, top))
+            }
+            _ => area,
+        })
+    }
+
+    /// Note where it was drawn. It takes a few frames to find its height, and one more to move
+    /// up when it has grown past the bottom of the window: drawn until it has, or its buttons
+    /// would move from under the next click.
+    pub fn drawn(&mut self, ctx: &egui::Context, rect: egui::Rect) {
+        const MARGIN: f32 = 8.0;
+        let window = ctx.content_rect();
+        let tall = rect.height();
+        let settled = self.window == window.size() && (tall - self.tall).abs() < 0.5;
+        if self.window != window.size() {
+            self.top = None;
+        }
+        (self.window, self.tall) = (window.size(), tall);
+        let was = self.top;
+        self.top = match was {
+            Some(top) => Some(top.min(window.height() - tall - MARGIN).max(0.0)),
+            None => settled.then_some(((window.height() - tall) * 0.5).max(0.0)),
+        };
+        if !settled || (was.is_some() && was != self.top) {
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// The frame every dialog shares (windows and modal prompts alike).
 pub fn dialog_frame(style: &egui::Style) -> egui::Frame {
     egui::Frame::window(style).inner_margin(style.spacing.window_margin)

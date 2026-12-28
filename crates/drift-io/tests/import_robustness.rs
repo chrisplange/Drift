@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use drift_core::Document;
-use drift_io::{dxf, pdf_import, svg_import, vector};
+use drift_io::{ai, dxf, pdf_import, svg_import, vector};
 use lopdf::{Dictionary, Object, Stream, dictionary};
 use proptest::prelude::*;
 
@@ -529,6 +529,71 @@ fn svgs_that_are_odd_or_broken_come_in_or_fail_cleanly() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Illustrator (PostScript)
+
+fn import_ai(bytes: Vec<u8>) {
+    let _ = ai::is_postscript(&bytes);
+    if let Ok(art) = ai::read(&bytes, "art") {
+        take_artwork(&art);
+    }
+}
+
+fn ai_file(body: &str) -> Vec<u8> {
+    format!(
+        "%!PS-Adobe-3.0 \n%%Creator: Adobe Illustrator(R) 8.0\n%%BoundingBox: 0 0 200 200\n\
+         %%EndComments\n%%BeginProlog\n%%EndProlog\n%%BeginSetup\n%%EndSetup\n{body}\n\
+         %%PageTrailer\n%%Trailer\n%%EOF\n"
+    )
+    .into_bytes()
+}
+
+fn ai_corpus() -> Vec<(&'static str, Vec<u8>)> {
+    let layered = "%AI5_BeginLayer\n1 1 1 1 0 0 1 0 79 128 255 0 50 Lb\n(Layer 1) Ln\n0 A\n\
+        0 R 0 0 0 1 K 1 w [4 2]0 d\n10 10 m\n100 10 L\n100 100 50 150 10 100 C\n10 10 L\nb\n\
+        *u\n0 0.5 1 Xa\n20 20 m 80 20 L 80 80 L 20 20 L f\n30 30 m 40 30 L 40 40 L 30 30 L f\n*U\n\
+        q\n0 0 m 50 0 L 50 50 L h W n\n5 5 m 60 60 l S\nQ\n\
+        0 To\n1 0 0 1 20 150 0 Tp\nTP\n/_Helvetica 12 Tf\n(Two\\rlines) Tx\nTO\nLB\n%AI5_EndLayer--";
+    vec![
+        ("layered", ai_file(layered)),
+        ("nothing drawn", ai_file("")),
+        ("operators with nothing given", ai_file("m L C c v y V Y S s f F b B n N *u *U Lb Ln LB To Tp Tf Tx TO d w k K g G x X Xx XX Xa XA Bb BB p P Xy W h")),
+        ("huge and odd numbers", ai_file("1e308 -1e308 m 1e999 0 L nan inf L 1e-320 5 L S\n1e300 w [1e300 -5]1e300 d 0 0 m 5 5 L S")),
+        ("layers never ended", ai_file(&"1 1 1 1 Lb (deep) Ln 0 0 m 1 1 L S\n".repeat(3000))),
+        ("compound never ended", ai_file(&"*u 0 0 m 1 1 L 1 0 L f\n".repeat(3000))),
+        ("text never ended", ai_file(&"0 To (a) Tx\n".repeat(3000))),
+        ("string never ended", ai_file("0 0 m 5 5 L S (((((((")),
+        ("a stack that only grows", ai_file(&"1 2 3 (x) [1 2] /n ".repeat(20_000))),
+        ("data counted past the end", ai_file("%%BeginData: 999999999 Binary Bytes\nxx\n0 0 m 5 5 L S")),
+        ("sections never ended", ai_file("0 0 m 5 5 L S\n%%BeginSetup\n0 0 m 9 9 L S")),
+        ("packed, but not", {
+            let mut b = ai_file("");
+            b.extend(b"%AI12_CompressedData not deflate at all");
+            b
+        }),
+        ("a zero-size page", b"%!PS-Adobe-3.0 \n%%Creator: Adobe Illustrator(R) 8.0\n%%BoundingBox: 5 5 5 5\n%%EndComments\n3 3 m 3 3 L S 0 0 m 0 0 L f\n".to_vec()),
+        ("zero-size text and matrix", ai_file("0 To 0 0 0 0 0 0 0 Tp /_F 0 Tf (x) Tx TO 0 To 1 0 0 1 0 0 0 Tp /_F -5 Tf (x) Tx TO")),
+        ("binary", {
+            let mut b = b"%!PS-Adobe-3.0 \n%AI5_FileFormat 3\n".to_vec();
+            b.extend((0u32..4000).map(|k| (k.wrapping_mul(2654435761) >> 13) as u8));
+            b
+        }),
+    ]
+}
+
+#[test]
+fn illustrator_files_that_are_odd_or_broken_come_in_or_fail_cleanly() {
+    for (name, bytes) in ai_corpus() {
+        survives(name, move || import_ai(bytes));
+    }
+    survives("empty", || import_ai(Vec::new()));
+    let whole = ai_corpus().remove(0).1;
+    for end in (0..whole.len()).step_by(3) {
+        let cut = whole[..end].to_vec();
+        survives(&format!("cut at {end}"), move || import_ai(cut));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // DXF
 
 fn dxf_doc(entities: &str, blocks: &str) -> String {
@@ -825,6 +890,14 @@ proptest! {
             pdf(&content, A4, 0, |_| dictionary! {})
         };
         survives(name, move || import_pdf(bytes));
+    }
+
+    #[test]
+    fn mutated_illustrator_file_never_panics(which in 0usize..64, edits in edits()) {
+        let corpus = ai_corpus();
+        let (name, bytes) = &corpus[which % corpus.len()];
+        let bytes = mutate(bytes.clone(), &edits);
+        survives(name, move || import_ai(bytes));
     }
 
     #[test]

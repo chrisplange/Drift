@@ -72,11 +72,13 @@ pub(crate) enum Command {
     Import,
     ExportPdf,
     ExportSvg,
+    ExportAi,
     ExportDxf,
     ExportProfiles,
     /// Keep a file of the drawing beside it for Blender to follow, or stop.
     BlenderLink,
     ExportModelSvg,
+    ExportModelAi,
     ExportModelPdf,
     ExportPng,
     CopyPng,
@@ -1280,6 +1282,17 @@ fn table() -> Vec<Spec> {
         )
         .menu("SVG…"),
         Spec::new(
+            "file.export_ai",
+            C::File,
+            K::ExportAi,
+            "Export Illustrator…",
+            "The sheets you choose, an Adobe Illustrator file each (or, with no sheets, the \
+             drawing at true size): the drawing's layers as Illustrator's layers, with paths \
+             and text to edit there",
+        )
+        .menu("Illustrator…")
+        .words("ai adobe illustrator layers vector"),
+        Spec::new(
             "file.export_dxf",
             C::File,
             K::ExportDxf,
@@ -1300,6 +1313,16 @@ fn table() -> Vec<Spec> {
              group per layer",
         )
         .menu("Model as SVG…"),
+        Spec::new(
+            "file.export_model_ai",
+            C::File,
+            K::ExportModelAi,
+            "Export model as Illustrator…",
+            "The selection (or everything that prints) at true size as an Adobe Illustrator \
+             file, a layer for each of the drawing's",
+        )
+        .menu("Model as Illustrator…")
+        .words("ai adobe illustrator layers vector"),
         Spec::new(
             "file.export_model_pdf",
             C::File,

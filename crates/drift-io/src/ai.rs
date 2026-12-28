@@ -1,0 +1,1877 @@
+//! Adobe Illustrator's own file format in its PostScript form, which Illustrator 3 to 8
+//! saved and every Illustrator since opens as a native document: real layers (their names,
+//! colours, and hidden, locked and non-printing states) holding real paths and point text,
+//! not a picture of them.
+//!
+//! [`write`] makes one from a [`Drawing`]: a layer for each of the drawing's layers, bottom
+//! first, curves that meet joined into one path, arcs and circles as Bézier curves (an eighth
+//! of a turn a piece at most, so they are true to within a few millionths of their radius and
+//! come back into Drift as arcs), fills as compound paths, a sheet's views inside clipping
+//! masks, and text as point text. Lengths are true: a millimetre on the page is a millimetre
+//! in Illustrator.
+//!
+//! [`read`] brings one in as [`Artwork`]: files from Illustrator 8 and earlier, and the same
+//! format as other programs export it (Rhino, CorelDRAW, CAD and GIS tools). Illustrator 9 and
+//! later save a PDF with this inside it, which [`crate::pdf_import`] reads.
+// Reads files from anywhere: bad input is an error or is skipped, never a panic
+// (tests/import_robustness.rs). Tests may unwrap.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
+use std::f64::consts::{FRAC_PI_4, TAU};
+use std::fmt::Write as _;
+
+use drift_core::{Bounds, DVec2, Rgb, TextAlign};
+use drift_draft::page::{Align, CAP_HEIGHT, Drawing, Item, Pen, Prim, dash_pattern};
+
+use crate::svg::{Piece, chains, dashed, pieces, stretches};
+use crate::vector::{Artwork, LayerFlags, Painted, Seg, Stroke, Subpath, Text};
+
+/// Points (Illustrator's unit) in a millimetre.
+const PT: f64 = 72.0 / 25.4;
+
+/// The longest piece of an arc written as one Bézier curve: an eighth of a turn, which is
+/// within 4.3 millionths of the radius (a quarter, as Illustrator draws its own circles, is
+/// out by 270, more than [`crate::vector`] takes for an arc).
+const ARC_STEP: f64 = FRAC_PI_4;
+
+/// A font's reach over and under the baseline, in ems, where the font itself isn't known
+/// (Helvetica's).
+const ASCENT: f64 = 0.718;
+const DESCENT: f64 = -0.207;
+
+/// More rings than this in one fill and they are written the way round they are.
+const ORIENTED: usize = 400;
+
+/// Whether `bytes` are an Illustrator file in its PostScript form (not the PDF kind).
+pub fn is_postscript(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%!PS-Adobe")
+        && bytes.get(..bytes.len().min(4096)).is_some_and(|head| {
+            find(head, b"Adobe Illustrator").is_some() || find(head, b"%AI").is_some()
+        })
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn num(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_owned() }
+}
+
+/// What Windows-1252 has at 128 to 159 (0 where it has nothing).
+const C1: [char; 32] = [
+    '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0', '‘',
+    '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
+];
+
+/// The glyphs of Windows-1252 from 128 on, by the names fonts know them by.
+const HIGH: &str = "Euro .notdef quotesinglbase florin quotedblbase ellipsis dagger daggerdbl \
+    circumflex perthousand Scaron guilsinglleft OE .notdef Zcaron .notdef .notdef quoteleft \
+    quoteright quotedblleft quotedblright bullet endash emdash tilde trademark scaron \
+    guilsinglright oe .notdef zcaron Ydieresis space exclamdown cent sterling currency yen \
+    brokenbar section dieresis copyright ordfeminine guillemotleft logicalnot hyphen registered \
+    macron degree plusminus twosuperior threesuperior acute mu paragraph periodcentered cedilla \
+    onesuperior ordmasculine guillemotright onequarter onehalf threequarters questiondown Agrave \
+    Aacute Acircumflex Atilde Adieresis Aring AE Ccedilla Egrave Eacute Ecircumflex Edieresis \
+    Igrave Iacute Icircumflex Idieresis Eth Ntilde Ograve Oacute Ocircumflex Otilde Odieresis \
+    multiply Oslash Ugrave Uacute Ucircumflex Udieresis Yacute Thorn germandbls agrave aacute \
+    acircumflex atilde adieresis aring ae ccedilla egrave eacute ecircumflex edieresis igrave \
+    iacute icircumflex idieresis eth ntilde ograve oacute ocircumflex otilde odieresis divide \
+    oslash ugrave uacute ucircumflex udieresis yacute thorn ydieresis";
+
+/// The encoding the file's strings are in, as its setup gives it: Windows-1252.
+fn encoding() -> String {
+    let mut out = String::from("39/quotesingle 96/grave 128");
+    for (k, name) in HIGH.split_whitespace().enumerate() {
+        if k > 0 && k % 8 == 0 {
+            out.push('\n');
+        }
+        out.push('/');
+        out.push_str(name);
+    }
+    out
+}
+
+/// A PostScript string in Windows-1252, with what needs it escaped.
+fn string(s: &str) -> String {
+    let mut out = String::from("(");
+    for c in s.chars() {
+        match c {
+            '(' | ')' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ' '..='~' => out.push(c),
+            c if (0xA0..=0xFF).contains(&u32::from(c)) => {
+                let _ = write!(out, "\\{:03o}", u32::from(c));
+            }
+            c => match C1.iter().position(|x| *x == c && c != '\0') {
+                Some(k) => {
+                    let _ = write!(out, "\\{:03o}", 0x80 + k);
+                }
+                None => out.push('?'),
+            },
+        }
+    }
+    out.push(')');
+    out
+}
+
+fn rgb(c: Rgb) -> String {
+    let [r, g, b] = c.0.map(|v| num(f64::from(v) / 255.0));
+    format!("{r} {g} {b}")
+}
+
+/// The Bézier curves of an arc of `centre + u cos t + v sin t`, from `t0` over `sweep`.
+fn arc_cubics(centre: DVec2, u: DVec2, v: DVec2, t0: f64, sweep: f64) -> Vec<[DVec2; 3]> {
+    let n = (sweep.abs() / ARC_STEP - 1e-9).ceil().max(1.0);
+    let step = sweep / n;
+    let k = 4.0 / 3.0 * (step / 4.0).tan();
+    let at = |t: f64| centre + u * t.cos() + v * t.sin();
+    let along = |t: f64| v * t.cos() - u * t.sin();
+    (0..n as usize)
+        .map(|i| {
+            let a = t0 + step * i as f64;
+            let b = a + step;
+            [at(a) + along(a) * k, at(b) - along(b) * k, at(b)]
+        })
+        .collect()
+}
+
+/// The centre of a circular arc from `a` to `b`, radius `r`, turning by `sweep`.
+fn arc_centre(a: DVec2, b: DVec2, r: f64, sweep: f64) -> Option<DVec2> {
+    let chord = b - a;
+    let len = chord.length();
+    if len < 1e-12 {
+        return None;
+    }
+    let left = DVec2::new(-chord.y, chord.x) / len;
+    Some((a + b) / 2.0 + left * (r * (sweep / 2.0).cos() * sweep.signum()))
+}
+
+/// What a path is made of, in page mm.
+#[derive(Clone, Copy)]
+enum Step {
+    Line(DVec2),
+    Cubic(DVec2, DVec2, DVec2),
+}
+
+/// A joined run of pieces as lines and curves.
+fn steps(start: DVec2, path: &[Piece]) -> Vec<Step> {
+    let mut out = Vec::new();
+    let mut from = start;
+    for piece in path {
+        let to = piece.end();
+        match *piece {
+            Piece::Line(p) => out.push(Step::Line(p)),
+            Piece::Cubic(c1, c2, p) => out.push(Step::Cubic(c1, c2, p)),
+            Piece::Arc(r, sweep, p) => match arc_centre(from, p, r, sweep) {
+                Some(c) => {
+                    let d = from - c;
+                    let t0 = d.y.atan2(d.x);
+                    let (u, v) = (DVec2::X * r, DVec2::Y * r);
+                    out.extend(
+                        arc_cubics(c, u, v, t0, sweep)
+                            .into_iter()
+                            .map(|[a, b, e]| Step::Cubic(a, b, e)),
+                    );
+                    // (Exactly where the next piece starts.)
+                    if let Some(Step::Cubic(_, _, e)) = out.last_mut() {
+                        *e = p;
+                    }
+                }
+                None => out.push(Step::Line(p)),
+            },
+            Piece::Ellipse(rx, ry, rot, sweep, p) => {
+                // In the ellipse's own frame, scaled to a unit circle, it is a circular arc.
+                let (sin, cos) = rot.sin_cos();
+                let (ux, uy) = (DVec2::new(cos, sin), DVec2::new(-sin, cos));
+                let unit = |q: DVec2| DVec2::new(q.dot(ux) / rx, q.dot(uy) / ry);
+                let (a, b) = (unit(from), unit(p));
+                match arc_centre(a, b, 1.0, sweep).filter(|_| rx > 1e-12 && ry > 1e-12) {
+                    Some(c) => {
+                        let d = a - c;
+                        let centre = ux * (c.x * rx) + uy * (c.y * ry);
+                        out.extend(
+                            arc_cubics(centre, ux * rx, uy * ry, d.y.atan2(d.x), sweep)
+                                .into_iter()
+                                .map(|[a, b, e]| Step::Cubic(a, b, e)),
+                        );
+                        if let Some(Step::Cubic(_, _, e)) = out.last_mut() {
+                            *e = p;
+                        }
+                    }
+                    None => out.push(Step::Line(p)),
+                }
+            }
+        }
+        from = to;
+    }
+    out
+}
+
+/// A whole circle or ellipse, from angle 0 anticlockwise, back to its start.
+fn round(centre: DVec2, u: DVec2, v: DVec2, t0: f64) -> (DVec2, Vec<Step>) {
+    let start = centre + u * t0.cos() + v * t0.sin();
+    let mut out: Vec<Step> = arc_cubics(centre, u, v, t0, TAU)
+        .into_iter()
+        .map(|[a, b, e]| Step::Cubic(a, b, e))
+        .collect();
+    if let Some(Step::Cubic(_, _, e)) = out.last_mut() {
+        *e = start;
+    }
+    (start, out)
+}
+
+/// Twice a ring's area: positive when it runs anticlockwise.
+fn area2(ring: &[DVec2]) -> f64 {
+    let mut sum = 0.0;
+    let mut prev = match ring.last() {
+        Some(p) => *p,
+        None => return 0.0,
+    };
+    for p in ring {
+        sum += prev.x * p.y - p.x * prev.y;
+        prev = *p;
+    }
+    sum
+}
+
+fn inside(ring: &[DVec2], p: DVec2) -> bool {
+    let mut hit = false;
+    let mut a = match ring.last() {
+        Some(a) => *a,
+        None => return false,
+    };
+    for &b in ring {
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            hit = !hit;
+        }
+        a = b;
+    }
+    hit
+}
+
+/// A fill's rings turned so that holes run against what they are cut from: the area filled
+/// is then the same by Illustrator's non-zero rule as by the even–odd one it was made with.
+fn oriented(rings: &[Vec<DVec2>]) -> Vec<Vec<DVec2>> {
+    let mut out: Vec<Vec<DVec2>> = rings.iter().filter(|r| r.len() >= 3).cloned().collect();
+    if out.len() < 2 || out.len() > ORIENTED {
+        return out;
+    }
+    let depth: Vec<usize> = (0..out.len())
+        .map(|i| {
+            let Some(p) = out.get(i).and_then(|r| r.first()).copied() else {
+                return 0;
+            };
+            out.iter()
+                .enumerate()
+                .filter(|(j, r)| *j != i && inside(r, p))
+                .count()
+        })
+        .collect();
+    for (ring, depth) in out.iter_mut().zip(depth) {
+        if (area2(ring) > 0.0) != depth.is_multiple_of(2) {
+            ring.reverse();
+        }
+    }
+    out
+}
+
+struct Writer<'a> {
+    out: String,
+    lts: f64,
+    font: Option<&'a drift_draft::font::DrawingFont>,
+    /// The stroke and fill last set, so each is written only when it changes.
+    stroke: String,
+    fill: String,
+    fonts: Vec<String>,
+}
+
+impl Writer<'_> {
+    fn forget(&mut self) {
+        self.stroke.clear();
+        self.fill.clear();
+    }
+
+    fn set_stroke(&mut self, pen: &Pen) {
+        let dashes: Vec<String> = dash_pattern(pen.line_type)
+            .iter()
+            .map(|v| num(v * self.lts * PT))
+            .collect();
+        let offset = if dashes.is_empty() {
+            0.0
+        } else {
+            pen.dash_offset * PT
+        };
+        let state = format!(
+            "0 R\n{} XA\n1 J 1 j {} w 10 M [{}]{} d\n",
+            rgb(pen.color),
+            num(pen.width.max(0.05) * PT),
+            dashes.join(" "),
+            num(offset)
+        );
+        if state != self.stroke {
+            self.out.push_str(&state);
+            self.stroke = state;
+        }
+    }
+
+    fn set_fill(&mut self, color: Rgb) {
+        let state = format!("0 O\n{} Xa\n", rgb(color));
+        if state != self.fill {
+            self.out.push_str(&state);
+            self.fill = state;
+        }
+    }
+
+    /// A point, to a third of a millionth of a millimetre: at four places a large circle's
+    /// pieces no longer close a whole turn when read back.
+    fn point(&mut self, p: DVec2) {
+        let coord = |v: f64| {
+            let s = format!("{:.6}", v * PT);
+            let s = s.trim_end_matches('0').trim_end_matches('.');
+            if s == "-0" {
+                "0".to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
+        let _ = write!(self.out, "{} {} ", coord(p.x), coord(p.y));
+    }
+
+    /// A path's points, without what paints it.
+    fn outline(&mut self, start: DVec2, steps: &[Step]) {
+        self.point(start);
+        self.out.push_str("m\n");
+        for step in steps {
+            match *step {
+                Step::Line(p) => {
+                    self.point(p);
+                    self.out.push_str("L\n");
+                }
+                Step::Cubic(a, b, p) => {
+                    self.point(a);
+                    self.point(b);
+                    self.point(p);
+                    self.out.push_str("C\n");
+                }
+            }
+        }
+    }
+
+    /// A stroked path, closed where it comes back to its start.
+    fn stroked(&mut self, start: DVec2, steps: &[Step], pen: &Pen) {
+        if steps.is_empty() {
+            return;
+        }
+        self.set_stroke(pen);
+        self.outline(start, steps);
+        let end = match steps.last() {
+            Some(Step::Line(p) | Step::Cubic(_, _, p)) => *p,
+            None => start,
+        };
+        let closed = steps.len() > 1 && end.distance(start) < 1e-4;
+        self.out.push_str(if closed { "s\n" } else { "S\n" });
+    }
+
+    fn filled(&mut self, rings: &[Vec<DVec2>], color: Rgb) {
+        let rings = oriented(rings);
+        if rings.is_empty() {
+            return;
+        }
+        self.set_fill(color);
+        let compound = rings.len() > 1;
+        if compound {
+            self.out.push_str("*u\n");
+        }
+        for ring in &rings {
+            let Some((first, rest)) = ring.split_first() else {
+                continue;
+            };
+            let mut steps: Vec<Step> = rest.iter().map(|p| Step::Line(*p)).collect();
+            if rest.last().is_some_and(|p| p.distance(*first) > 1e-9) {
+                steps.push(Step::Line(*first));
+            }
+            self.outline(*first, &steps);
+            self.out.push_str("f\n");
+        }
+        if compound {
+            self.out.push_str("*U\n");
+        }
+    }
+
+    fn item(&mut self, item: &Item) {
+        let pen = &item.pen;
+        match &item.prim {
+            Prim::Polyline { points, closed } => {
+                let Some((first, rest)) = points.split_first() else {
+                    return;
+                };
+                let mut steps: Vec<Step> = rest.iter().map(|p| Step::Line(*p)).collect();
+                if *closed {
+                    steps.push(Step::Line(*first));
+                }
+                self.stroked(*first, &steps, pen);
+            }
+            Prim::Circle { center, radius } => {
+                let (start, steps) = round(*center, DVec2::X * *radius, DVec2::Y * *radius, 0.0);
+                self.stroked(start, &steps, pen);
+            }
+            Prim::Arc { center, radius, .. } => {
+                // (Only a whole turn comes here: the rest are pieces.)
+                let (start, steps) = round(*center, DVec2::X * *radius, DVec2::Y * *radius, 0.0);
+                self.stroked(start, &steps, pen);
+            }
+            Prim::Ellipse {
+                center,
+                major,
+                minor,
+                start,
+                ..
+            } => {
+                let len = major.length();
+                if len < 1e-12 {
+                    return;
+                }
+                let v = DVec2::new(-major.y, major.x) / len * *minor;
+                let (from, steps) = round(*center, *major, v, *start);
+                self.stroked(from, &steps, pen);
+            }
+            Prim::Fill { rings, mask, .. } => {
+                let color = if *mask {
+                    Rgb([255, 255, 255])
+                } else {
+                    pen.color
+                };
+                self.filled(rings, color);
+            }
+            Prim::Text {
+                at,
+                height,
+                angle,
+                align,
+                text,
+                style,
+                font: sketch,
+            } => {
+                if text.is_empty() {
+                    return;
+                }
+                let cap = match sketch {
+                    Some(f) => height / drift_draft::outline::em_size(f, *height),
+                    None => self
+                        .font
+                        .map_or(CAP_HEIGHT, |f| f.face(style.bold).cap_ratio()),
+                };
+                let em = height / cap;
+                let name = font_name(sketch.as_ref(), self.font, style.bold, style.italic);
+                if !self.fonts.contains(&name) {
+                    self.fonts.push(name.clone());
+                }
+                let (sin, cos) = angle.sin_cos();
+                let _ = writeln!(
+                    self.out,
+                    "0 To\n{} {} {} {} {} {} 0 Tp\nTP\n0 Tr",
+                    num(cos),
+                    num(sin),
+                    num(-sin),
+                    num(cos),
+                    num(at.x * PT),
+                    num(at.y * PT)
+                );
+                // (Inside a text object the fill is its own.)
+                self.fill.clear();
+                self.set_fill(pen.color);
+                // The font, its size, and how far it reaches over and under the baseline.
+                let size = em * PT;
+                let _ = writeln!(
+                    self.out,
+                    "/_{name} {} {} {} Tf",
+                    num(size),
+                    num(size * ASCENT),
+                    num(size * DESCENT)
+                );
+                let _ = writeln!(
+                    self.out,
+                    "0 Ts\n100 100 Tz\n{} Tt\n1 TA\n{} 0 Tl\n{} Ta",
+                    num(style.tracking * 1000.0),
+                    num(size * 1.2),
+                    match align {
+                        Align::Left => 0,
+                        Align::Center => 1,
+                        Align::Right => 2,
+                    }
+                );
+                let _ = writeln!(self.out, "{} Tx\nTO", string(text));
+                self.fill.clear();
+            }
+            Prim::Hatch(hatch) => {
+                for part in item.hatch_parts(hatch) {
+                    self.part(&part);
+                }
+            }
+            Prim::Line(..) | Prim::Bezier { .. } | Prim::Insert { .. } => {}
+        }
+    }
+
+    /// One item, whatever it is.
+    fn part(&mut self, item: &Item) {
+        match open_pieces(&item.prim) {
+            Some((start, path)) => self.stroked(start, &steps(start, &path), &item.pen),
+            None => self.item(item),
+        }
+    }
+}
+
+/// [`pieces`], but a whole turn written as an arc is drawn as the circle it is.
+fn open_pieces(prim: &Prim) -> Option<(DVec2, Vec<Piece>)> {
+    match prim {
+        Prim::Arc { sweep, .. } if *sweep >= TAU - 1e-9 => None,
+        _ => pieces(prim),
+    }
+}
+
+/// The PostScript name Illustrator looks a font up by.
+fn font_name(
+    sketch: Option<&drift_core::TextFont>,
+    drawing: Option<&drift_draft::font::DrawingFont>,
+    bold: bool,
+    italic: bool,
+) -> String {
+    let style = |plain: &str, slanted: &str| match (bold, italic) {
+        (false, false) => plain.to_owned(),
+        (true, false) => "-Bold".to_owned(),
+        (false, true) => format!("-{slanted}"),
+        (true, true) => format!("-Bold{slanted}"),
+    };
+    let family = match sketch {
+        Some(drift_core::TextFont::Mono) => return format!("Courier{}", style("", "Oblique")),
+        Some(drift_core::TextFont::System(f)) => Some(f.as_str()),
+        Some(drift_core::TextFont::Sans) => Some("Ubuntu"),
+        None => drawing.map(|f| f.regular.family.as_str()),
+    };
+    let family: String = family
+        .unwrap_or("Helvetica")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if family.is_empty() || family == "Helvetica" {
+        format!("Helvetica{}", style("", "Oblique"))
+    } else {
+        format!("{family}{}", style("-Regular", "Italic"))
+    }
+}
+
+/// A drawing as an Illustrator file.
+pub fn write(d: &Drawing) -> Vec<u8> {
+    let d = &d.exploded();
+    let mut w = Writer {
+        out: String::new(),
+        lts: d.line_type_scale,
+        font: d.font.as_deref(),
+        stroke: String::new(),
+        fill: String::new(),
+        fonts: Vec::new(),
+    };
+    let mut layers = 0;
+    for (layer, items) in stretches(d).into_iter().flatten() {
+        layers += 1;
+        let color = d
+            .layers
+            .iter()
+            .find(|l| l.name == layer)
+            .map_or(Rgb([79, 128, 255]), |l| l.color);
+        let [r, g, b] = color.0;
+        let _ = writeln!(
+            w.out,
+            "%AI5_BeginLayer\n1 1 1 1 0 0 -1 {r} {g} {b} Lb\n{} Ln\n0 A",
+            string(layer)
+        );
+        w.forget();
+        let mut window: Option<Bounds> = None;
+        let mut run: Vec<(DVec2, Vec<Piece>)> = Vec::new();
+        let mut run_pen: Option<Pen> = None;
+        let flush = |w: &mut Writer, run: &mut Vec<(DVec2, Vec<Piece>)>, pen: &Pen| {
+            for (start, path) in chains(&std::mem::take(run)) {
+                w.stroked(start, &steps(start, &path), pen);
+            }
+        };
+        for item in items {
+            let piece = open_pieces(&item.prim);
+            if let Some(pen) = run_pen
+                && (pen != item.pen || item.clip != window || piece.is_none())
+            {
+                run_pen = None;
+                flush(&mut w, &mut run, &pen);
+            }
+            if item.clip != window {
+                if window.is_some() {
+                    w.out.push_str("Q\n");
+                }
+                // What is seen through a view's frame is masked by it.
+                if let Some(c) = item.clip {
+                    w.out.push_str("q\n");
+                    let corners = [
+                        DVec2::new(c.max.x, c.min.y),
+                        c.max,
+                        DVec2::new(c.min.x, c.max.y),
+                        c.min,
+                    ];
+                    w.outline(c.min, &corners.map(Step::Line));
+                    w.out.push_str("h\nW\nn\n");
+                }
+                w.forget();
+                window = item.clip;
+            }
+            match piece {
+                // A dashed stroke is a path of its own, starting its dashes afresh (#346).
+                Some((start, path)) if dashed(&item.pen) => {
+                    w.stroked(start, &steps(start, &path), &item.pen);
+                }
+                Some(p) => {
+                    run.push(p);
+                    run_pen = Some(item.pen);
+                }
+                None => w.item(item),
+            }
+        }
+        if let Some(pen) = run_pen {
+            flush(&mut w, &mut run, &pen);
+        }
+        if window.is_some() {
+            w.out.push_str("Q\n");
+        }
+        w.out.push_str("LB\n%AI5_EndLayer--\n");
+    }
+    let (width, height) = (d.size.x * PT, d.size.y * PT);
+    let title = d.sheet.as_ref().map_or("Drift drawing".to_owned(), |s| {
+        format!("{} {}", s.label, s.title)
+    });
+    let mut head = String::new();
+    let _ = writeln!(head, "%!PS-Adobe-3.0 ");
+    let _ = writeln!(head, "%%Creator: Adobe Illustrator(R) 7.0");
+    let _ = writeln!(head, "%%For: (Drift) ()");
+    let _ = writeln!(head, "%%Title: {}", string(title.trim()));
+    let _ = writeln!(
+        head,
+        "%%BoundingBox: 0 0 {} {}",
+        width.ceil() as i64,
+        height.ceil() as i64
+    );
+    let _ = writeln!(
+        head,
+        "%%HiResBoundingBox: 0 0 {} {}",
+        num(width),
+        num(height)
+    );
+    let _ = writeln!(head, "%%DocumentProcessColors: Cyan Magenta Yellow Black");
+    if !w.fonts.is_empty() {
+        let _ = writeln!(head, "%%DocumentFonts: {}", w.fonts.join("\n%%+ "));
+    }
+    let _ = writeln!(head, "%AI5_FileFormat 3");
+    let _ = writeln!(head, "%AI3_ColorUsage: Color");
+    let _ = writeln!(
+        head,
+        "%AI3_TemplateBox: {0} {1} {0} {1}",
+        num(width / 2.0),
+        num(height / 2.0)
+    );
+    let _ = writeln!(head, "%AI3_TileBox: 0 0 {} {}", num(width), num(height));
+    let _ = writeln!(head, "%AI3_DocumentPreview: None");
+    let _ = writeln!(head, "%AI5_ArtSize: {} {}", num(width), num(height));
+    let _ = writeln!(head, "%AI5_RulerUnits: 1");
+    let _ = writeln!(head, "%AI5_NumLayers: {layers}");
+    let _ = writeln!(head, "%%EndComments");
+    let _ = writeln!(head, "%%BeginProlog\n%%EndProlog");
+    let _ = writeln!(head, "%%BeginSetup");
+    // The fonts the text is in, each under the name the text asks for it by (`_name`), in the
+    // encoding the strings are in.
+    if !w.fonts.is_empty() {
+        for name in &w.fonts {
+            let _ = writeln!(head, "%%IncludeFont: {name}");
+        }
+        let pairs = encoding();
+        let _ = writeln!(head, "[{pairs}\nTE");
+        for name in &w.fonts {
+            let _ = writeln!(head, "%AI3_BeginEncoding: _{name} {name}");
+            let _ = writeln!(head, "[{pairs}\n/_{name}/{name} 0 0 0 TZ");
+            let _ = writeln!(head, "%AI3_EndEncoding TrueType");
+        }
+    }
+    let _ = writeln!(head, "%%EndSetup");
+    head.push_str(&w.out);
+    head.push_str("%%PageTrailer\ngsave annotatepage grestore showpage\n%%Trailer\n%%EOF\n");
+    head.replace('\n', "\r\n").into_bytes()
+}
+
+// ---------------------------------------------------------------------------------------
+// Reading.
+
+/// The most a packed file is unpacked to.
+const UNPACKED: usize = 512 << 20;
+
+/// What an operator is given.
+#[derive(Clone, Debug)]
+enum Val {
+    Num(f64),
+    Str(Vec<u8>),
+    Name,
+    Array(Vec<f64>),
+}
+
+/// A colour as the file gives it.
+fn gray(g: f64) -> Rgb {
+    let v = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Rgb([v, v, v])
+}
+
+fn rgb_of(c: &[f64]) -> Rgb {
+    let v = |k: usize| (c.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Rgb([v(0), v(1), v(2)])
+}
+
+fn cmyk(c: &[f64]) -> Rgb {
+    let v = |k: usize| c.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+    let k = v(3);
+    rgb_of(&[
+        (1.0 - v(0)) * (1.0 - k),
+        (1.0 - v(1)) * (1.0 - k),
+        (1.0 - v(2)) * (1.0 - k),
+    ])
+}
+
+/// A colour at a tint: 0 is all of it, 1 is white.
+fn tinted(c: Rgb, tint: f64) -> Rgb {
+    let t = tint.clamp(0.0, 1.0);
+    Rgb(c
+        .0
+        .map(|v| (f64::from(v) + (255.0 - f64::from(v)) * t).round() as u8))
+}
+
+/// Text as the file's bytes give it: UTF-8 where it is that, otherwise Windows-1252.
+fn text_of(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => bytes
+            .iter()
+            .map(|b| match b {
+                0x80..=0x9F => C1
+                    .get(usize::from(b - 0x80))
+                    .copied()
+                    .filter(|c| *c != '\0')
+                    .unwrap_or('?'),
+                _ => char::from(*b),
+            })
+            .collect(),
+    }
+}
+
+/// A text object being read.
+#[derive(Default)]
+struct TextRun {
+    matrix: [f64; 6],
+    size: f64,
+    leading: Option<f64>,
+    align: TextAlign,
+    lines: Vec<String>,
+}
+
+/// A compound path being gathered.
+struct Compound {
+    subpaths: Vec<Subpath>,
+    fill: bool,
+    stroke: bool,
+}
+
+struct Reader {
+    art: Artwork,
+    stack: Vec<Val>,
+    /// The layers being read, innermost last (one not yet named has only its flags), and
+    /// the name for what is in none.
+    layers: Vec<(Option<String>, LayerFlags)>,
+    loose: String,
+    /// The layer names taken, and the number the next of each name gets.
+    taken: std::collections::HashSet<String>,
+    numbered: std::collections::HashMap<String, usize>,
+    path: Option<Subpath>,
+    compound: Option<Compound>,
+    clip_next: bool,
+    gradient: bool,
+    fill: Rgb,
+    stroke: Rgb,
+    opacity: f64,
+    width: f64,
+    dashes: Vec<f64>,
+    text: Option<TextRun>,
+    font_size: f64,
+    leading: Option<f64>,
+    align: TextAlign,
+    done: bool,
+}
+
+impl Reader {
+    fn nums(&mut self, n: usize) -> Option<Vec<f64>> {
+        let at = self.stack.len().checked_sub(n)?;
+        let out: Option<Vec<f64>> = self
+            .stack
+            .get(at..)?
+            .iter()
+            .map(|v| match v {
+                Val::Num(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        if out.is_some() {
+            self.stack.truncate(at);
+        }
+        out
+    }
+
+    fn one(&mut self) -> Option<f64> {
+        self.nums(1).and_then(|v| v.first().copied())
+    }
+
+    fn point(&mut self) -> Option<DVec2> {
+        let v = self.nums(2)?;
+        Some(DVec2::new(*v.first()?, *v.get(1)?))
+    }
+
+    /// The layer what is drawn now goes on.
+    fn layer(&mut self) -> String {
+        match self.layers.last() {
+            None => {
+                let name = self.loose.clone();
+                self.art.layer(&name)
+            }
+            Some((Some(name), _)) => name.clone(),
+            // (A layer with no name of its own.)
+            Some((None, _)) => self.name_layer("Layer"),
+        }
+    }
+
+    /// Give the layer being read its name, told apart from one the file already has, and
+    /// add it to the artwork's.
+    fn name_layer(&mut self, wanted: &str) -> String {
+        let wanted = if wanted.trim().is_empty() {
+            "Layer"
+        } else {
+            wanted.trim()
+        };
+        let mut name = wanted.to_owned();
+        let n = self.numbered.entry(wanted.to_owned()).or_insert(2);
+        while self.taken.contains(&name) {
+            name = format!("{wanted} ({n})");
+            *n += 1;
+        }
+        self.taken.insert(name.clone());
+        self.art.layers.push(name.clone());
+        if let Some((slot, flags)) = self.layers.last_mut() {
+            *slot = Some(name.clone());
+            self.art.layer_flags.insert(name.clone(), *flags);
+        }
+        name
+    }
+
+    fn painted(&mut self, subpaths: Vec<Subpath>, fill: bool, stroke: bool) {
+        if subpaths.is_empty() || !(fill || stroke) {
+            return;
+        }
+        let layer = self.layer();
+        let fill_color = if self.gradient {
+            self.art.note(
+                "Gradient fills come in as a flat grey: Drift's fills are one colour".to_owned(),
+            );
+            Rgb([128, 128, 128])
+        } else {
+            self.fill
+        };
+        self.art.paths.push(Painted {
+            layer,
+            subpaths,
+            stroke: stroke.then(|| Stroke {
+                color: self.stroke,
+                width: self.width,
+                dashes: self.dashes.clone(),
+            }),
+            fill: fill.then_some(fill_color),
+            fill_opacity: self.opacity,
+        });
+    }
+
+    /// The path drawn so far is finished: painted, kept for its compound path, or used up
+    /// as a mask.
+    fn finish(&mut self, close: bool, fill: bool, stroke: bool) {
+        let Some(mut path) = self.path.take() else {
+            return;
+        };
+        if close {
+            path.closed = true;
+            // A closed path ends where it started: that last line is its closing.
+            if path.segs.len() > 1
+                && matches!(path.segs.last(), Some(Seg::Line(p)) if p.distance(path.start) < 1e-6)
+            {
+                path.segs.pop();
+            }
+        }
+        if path.segs.is_empty() {
+            return;
+        }
+        if self.clip_next {
+            self.clip_next = false;
+            self.art
+                .skip("clipping masks (what they hide comes in whole)");
+            return;
+        }
+        match &mut self.compound {
+            Some(c) => {
+                c.fill |= fill;
+                c.stroke |= stroke;
+                c.subpaths.push(path);
+            }
+            None => self.painted(vec![path], fill, stroke),
+        }
+    }
+
+    fn seg(&mut self, seg: Seg) {
+        if let Some(path) = &mut self.path {
+            path.segs.push(seg);
+        }
+    }
+
+    fn here(&self) -> Option<DVec2> {
+        let path = self.path.as_ref()?;
+        Some(path.segs.last().map_or(path.start, Seg::end))
+    }
+
+    fn end_text(&mut self) {
+        let Some(run) = self.text.take() else {
+            return;
+        };
+        let [a, b, c, d, tx, ty] = run.matrix;
+        let scale = a.hypot(b);
+        if run.size <= 0.0 || scale <= 0.0 {
+            return;
+        }
+        let size = run.size * scale;
+        let leading = run.leading.filter(|l| *l > 0.0).unwrap_or(run.size * 1.2);
+        // Each line a leading under the one before, along the matrix's own down.
+        let down = DVec2::new(c, d) * -leading;
+        let layer = self.layer();
+        for (k, line) in run.lines.iter().enumerate() {
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.trim().is_empty() {
+                continue;
+            }
+            self.art.texts.push(Text {
+                layer: layer.clone(),
+                text: line.to_owned(),
+                at: DVec2::new(tx, ty) + down * k as f64,
+                size,
+                angle: b.atan2(a).to_degrees(),
+                color: Some(self.fill),
+                align: run.align,
+            });
+        }
+    }
+
+    /// Text shown: on the line being written, a return starting the next.
+    fn show(&mut self, bytes: &[u8]) {
+        let (size, leading, align) = (self.font_size, self.leading, self.align);
+        let Some(run) = &mut self.text else {
+            return;
+        };
+        run.size = size;
+        run.leading = leading;
+        run.align = align;
+        for (k, part) in text_of(bytes).split(['\r', '\n']).enumerate() {
+            if k > 0 || run.lines.is_empty() {
+                run.lines.push(String::new());
+            }
+            if let Some(line) = run.lines.last_mut() {
+                line.push_str(part);
+            }
+        }
+    }
+
+    fn string(&mut self) -> Option<Vec<u8>> {
+        let at = self.stack.iter().rposition(|v| matches!(v, Val::Str(_)))?;
+        match self.stack.get(at) {
+            Some(Val::Str(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn op(&mut self, op: &str) {
+        match op {
+            "m" => {
+                if let Some(start) = self.point() {
+                    self.path = Some(Subpath {
+                        start,
+                        segs: Vec::new(),
+                        closed: false,
+                    });
+                }
+            }
+            "l" | "L" => {
+                if let Some(p) = self.point() {
+                    self.seg(Seg::Line(p));
+                }
+            }
+            "c" | "C" => {
+                if let Some(v) = self.nums(6)
+                    && let [a, b, c, d, e, f] = v[..]
+                {
+                    self.seg(Seg::Cubic(
+                        DVec2::new(a, b),
+                        DVec2::new(c, d),
+                        DVec2::new(e, f),
+                    ));
+                }
+            }
+            // The first handle is where the path is; the second, where it ends.
+            "v" | "V" => {
+                if let Some(v) = self.nums(4)
+                    && let [a, b, c, d] = v[..]
+                    && let Some(from) = self.here()
+                {
+                    self.seg(Seg::Cubic(from, DVec2::new(a, b), DVec2::new(c, d)));
+                }
+            }
+            "y" | "Y" => {
+                if let Some(v) = self.nums(4)
+                    && let [a, b, c, d] = v[..]
+                {
+                    let end = DVec2::new(c, d);
+                    self.seg(Seg::Cubic(DVec2::new(a, b), end, end));
+                }
+            }
+            "h" => {
+                if let Some(path) = &mut self.path {
+                    path.closed = true;
+                }
+            }
+            "W" => self.clip_next = true,
+            "N" => self.finish(false, false, false),
+            "n" => self.finish(true, false, false),
+            "S" => self.finish(false, false, true),
+            "s" => self.finish(true, false, true),
+            "F" => self.finish(false, true, false),
+            "f" => self.finish(true, true, false),
+            "B" => self.finish(false, true, true),
+            "b" => self.finish(true, true, true),
+            "*u" => {
+                self.compound = Some(Compound {
+                    subpaths: Vec::new(),
+                    fill: false,
+                    stroke: false,
+                })
+            }
+            "*U" => {
+                if let Some(c) = self.compound.take() {
+                    self.painted(c.subpaths, c.fill, c.stroke);
+                }
+            }
+            "Q" | "U" => self.clip_next = false,
+            "w" => {
+                if let Some(w) = self.one() {
+                    self.width = w.max(0.0);
+                }
+            }
+            "d" => {
+                let _phase = self.one();
+                if let Some(Val::Array(a)) = self.stack.pop() {
+                    self.dashes = if a.iter().any(|v| *v > 0.0) {
+                        a.into_iter().map(|v| v.max(0.0)).collect()
+                    } else {
+                        Vec::new()
+                    };
+                }
+            }
+            "g" | "G" => {
+                if let Some(v) = self.one() {
+                    self.paint(op == "g", gray(v));
+                }
+            }
+            "k" | "K" => {
+                if let Some(v) = self.nums(4) {
+                    self.paint(op == "k", cmyk(&v));
+                }
+            }
+            "Xa" | "XA" | "Xk" | "XK" => {
+                if let Some(v) = self.nums(3) {
+                    self.paint(op == "Xa" || op == "Xk", rgb_of(&v));
+                }
+            }
+            // A named colour: its CMYK, its name, and how far to white it is tinted.
+            "x" | "X" => {
+                let tint = self.one().unwrap_or(0.0);
+                let _name = self.stack.pop();
+                if let Some(v) = self.nums(4) {
+                    self.paint(op == "x", tinted(cmyk(&v), tint));
+                }
+            }
+            // The same, in CMYK (0) or RGB (1).
+            "Xx" | "XX" => {
+                let kind = self.one().unwrap_or(0.0);
+                let tint = self.one().unwrap_or(0.0);
+                let _name = self.stack.pop();
+                let color = if kind == 1.0 {
+                    self.nums(3).map(|v| rgb_of(&v))
+                } else {
+                    self.nums(4).map(|v| cmyk(&v))
+                };
+                if let Some(c) = color {
+                    self.paint(op == "Xx", tinted(c, tint));
+                }
+            }
+            "p" | "P" => {
+                self.art.note(
+                    "Pattern fills and strokes come in as a flat grey: Drift has its own hatches"
+                        .to_owned(),
+                );
+                self.paint(op == "p", Rgb([128, 128, 128]));
+            }
+            // Transparency (Illustrator 9 on): a blend mode, then how opaque.
+            "Xy" => {
+                if let Some(Val::Num(o)) = self.stack.get(1) {
+                    self.opacity = o.clamp(0.0, 1.0);
+                }
+            }
+            "Bb" => self.gradient = true,
+            "BB" => {
+                // What outlines a gradient: 1 strokes it, 2 closes and strokes it.
+                let how = self.one().unwrap_or(0.0);
+                if self.path.is_some() {
+                    self.finish(how == 2.0, true, how >= 1.0);
+                }
+                self.gradient = false;
+            }
+            "XI" => self.art.skip("images"),
+            "Lb" => {
+                let flags: Vec<f64> = self
+                    .stack
+                    .iter()
+                    .filter_map(|v| match v {
+                        Val::Num(n) => Some(*n),
+                        _ => None,
+                    })
+                    .collect();
+                let on = |k: usize| flags.get(k).is_none_or(|v| *v != 0.0);
+                // (Its name comes next.)
+                self.layers.push((
+                    None,
+                    LayerFlags {
+                        visible: on(0),
+                        locked: !on(2),
+                        printable: on(3),
+                    },
+                ));
+            }
+            "Ln" => {
+                if let Some(wanted) = self.string().map(|s| text_of(&s))
+                    && matches!(self.layers.last(), Some((None, _)))
+                {
+                    self.name_layer(&wanted);
+                }
+            }
+            "LB" => {
+                // (An empty layer is still a layer.)
+                if matches!(self.layers.last(), Some((None, _))) {
+                    self.name_layer("Layer");
+                }
+                self.layers.pop();
+            }
+            "To" => {
+                self.text = Some(TextRun {
+                    matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    ..TextRun::default()
+                });
+            }
+            "Tp" | "Tm" => {
+                let nums: Vec<f64> = self
+                    .stack
+                    .iter()
+                    .filter_map(|v| match v {
+                        Val::Num(n) => Some(*n),
+                        _ => None,
+                    })
+                    .collect();
+                if let (Some(run), Some(m)) = (&mut self.text, nums.get(..6))
+                    && let Ok(m) = <[f64; 6]>::try_from(m)
+                {
+                    run.matrix = m;
+                }
+            }
+            "Tf" => {
+                // The font, its size, and (from Illustrator 5) its ascent and descent.
+                let named = self
+                    .stack
+                    .iter()
+                    .position(|v| matches!(v, Val::Name))
+                    .map_or(0, |k| k + 1);
+                if let Some(Val::Num(size)) = self.stack.get(named) {
+                    self.font_size = *size;
+                }
+            }
+            "Tl" => {
+                if let Some(Val::Num(l)) = self.stack.first() {
+                    self.leading = Some(*l);
+                }
+            }
+            "Ta" => {
+                self.align = match self.one() {
+                    Some(1.0) => TextAlign::Center,
+                    Some(2.0) => TextAlign::Right,
+                    _ => TextAlign::Left,
+                };
+            }
+            "Tx" | "Tj" => {
+                if let Some(s) = self.string() {
+                    self.show(&s);
+                }
+            }
+            "T*" => {
+                if let Some(run) = &mut self.text {
+                    run.lines.push(String::new());
+                }
+            }
+            "TO" => self.end_text(),
+            _ => {}
+        }
+        self.stack.clear();
+    }
+
+    fn paint(&mut self, fill: bool, color: Rgb) {
+        if fill {
+            self.fill = color;
+        } else {
+            self.stroke = color;
+        }
+    }
+}
+
+/// What a comment line asks for next.
+enum Skip {
+    No,
+    /// Leave out everything up to a line starting with this.
+    Until(&'static str),
+    Bytes(usize),
+}
+
+/// The four numbers after a comment's colon.
+fn four(line: &str) -> Option<[f64; 4]> {
+    let v: Vec<f64> = line
+        .split_once(':')?
+        .1
+        .split_whitespace()
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    <[f64; 4]>::try_from(v.get(..4)?).ok()
+}
+
+/// Read an Illustrator file in its PostScript form. What is in no layer goes on one named
+/// `name`.
+pub fn read(bytes: &[u8], name: &str) -> Result<Artwork, String> {
+    if bytes.starts_with(b"%PDF") {
+        return Err("it is the PDF kind of Illustrator file".into());
+    }
+    if !is_postscript(bytes) {
+        return Err("it isn't an Illustrator file Drift can read".into());
+    }
+    // Illustrator CS packs all after its header.
+    const PACKED: &[u8] = b"%AI12_CompressedData";
+    let unpacked;
+    let bytes = match find(bytes, PACKED) {
+        Some(at) => {
+            let (head, tail) = bytes.split_at(at);
+            let data = tail.get(PACKED.len()..).unwrap_or_default();
+            let body = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, UNPACKED)
+                .map_err(|_| "its packed artwork can't be unpacked".to_owned())?;
+            unpacked = [head, &body].concat();
+            &unpacked[..]
+        }
+        None => bytes,
+    };
+    let mut r = Reader {
+        art: Artwork::default(),
+        stack: Vec::new(),
+        layers: Vec::new(),
+        loose: name.to_owned(),
+        taken: std::collections::HashSet::new(),
+        numbered: std::collections::HashMap::new(),
+        path: None,
+        compound: None,
+        clip_next: false,
+        gradient: false,
+        fill: Rgb([0, 0, 0]),
+        stroke: Rgb([0, 0, 0]),
+        opacity: 1.0,
+        width: 1.0,
+        dashes: Vec::new(),
+        text: None,
+        font_size: 12.0,
+        leading: None,
+        align: TextAlign::Left,
+        done: false,
+    };
+    let mut bbox: Option<[f64; 4]> = None;
+    let mut hires: Option<[f64; 4]> = None;
+    let mut i = 0;
+    let mut skip_until: Option<&'static str> = None;
+    let at = |k: usize| bytes.get(k).copied();
+    while let Some(b) = at(i) {
+        if r.done {
+            break;
+        }
+        // A comment: to the end of its line.
+        if b == b'%' || skip_until.is_some() {
+            let end = bytes
+                .get(i..)
+                .and_then(|rest| rest.iter().position(|c| *c == b'\n' || *c == b'\r'))
+                .map_or(bytes.len(), |n| i + n);
+            let line = String::from_utf8_lossy(bytes.get(i..end).unwrap_or_default()).into_owned();
+            i = end;
+            if let Some(until) = skip_until {
+                if line.starts_with(until) {
+                    skip_until = None;
+                }
+                i += 1;
+                continue;
+            }
+            let skip = if line.starts_with("%%HiResBoundingBox:") {
+                hires = four(&line).or(hires);
+                Skip::No
+            } else if line.starts_with("%%BoundingBox:") {
+                bbox = four(&line).or(bbox);
+                Skip::No
+            } else if line.starts_with("%%BeginProlog") {
+                Skip::Until("%%EndProlog")
+            } else if line.starts_with("%%BeginSetup") {
+                Skip::Until("%%EndSetup")
+            } else if line.starts_with("%AI5_Begin_NonPrinting") {
+                Skip::Until("%AI5_End_NonPrinting")
+            } else if line.starts_with("%AI5_BeginPalette") {
+                Skip::Until("%AI5_EndPalette")
+            } else if line.starts_with("%%BeginData:") || line.starts_with("%%BeginBinary:") {
+                // Only a count of bytes is skipped by number: lines of hex are comments.
+                let mut words = line.split_whitespace().skip(1);
+                let count = words.next().and_then(|n| n.parse::<usize>().ok());
+                match count {
+                    Some(n) if !line.contains("Hex") && !line.contains("Lines") => Skip::Bytes(n),
+                    _ => Skip::No,
+                }
+            } else if line.starts_with("%%PageTrailer") || line.starts_with("%%Trailer") {
+                r.done = true;
+                Skip::No
+            } else {
+                Skip::No
+            };
+            match skip {
+                Skip::No => {}
+                Skip::Until(end) => skip_until = Some(end),
+                Skip::Bytes(n) => {
+                    // (After the line's own ending.)
+                    if at(i) == Some(b'\r') && at(i + 1) == Some(b'\n') {
+                        i += 1;
+                    }
+                    i = i.saturating_add(1).saturating_add(n).min(bytes.len());
+                }
+            }
+            continue;
+        }
+        match b {
+            b' ' | b'\t' | b'\r' | b'\n' | 0 | 12 => i += 1,
+            b'(' => {
+                let mut depth = 1;
+                let mut s = Vec::new();
+                i += 1;
+                while let Some(c) = at(i) {
+                    i += 1;
+                    match c {
+                        b'\\' => {
+                            let Some(e) = at(i) else { break };
+                            i += 1;
+                            match e {
+                                b'n' => s.push(b'\n'),
+                                b'r' => s.push(b'\r'),
+                                b't' => s.push(b'\t'),
+                                b'b' => s.push(8),
+                                b'f' => s.push(12),
+                                b'0'..=b'7' => {
+                                    let mut v = u32::from(e - b'0');
+                                    for _ in 0..2 {
+                                        match at(i) {
+                                            Some(d @ b'0'..=b'7') => {
+                                                v = v * 8 + u32::from(d - b'0');
+                                                i += 1;
+                                            }
+                                            _ => break,
+                                        }
+                                    }
+                                    s.push((v & 0xFF) as u8);
+                                }
+                                // A line carried on.
+                                b'\r' => {
+                                    if at(i) == Some(b'\n') {
+                                        i += 1;
+                                    }
+                                }
+                                b'\n' => {}
+                                other => s.push(other),
+                            }
+                        }
+                        b'(' => {
+                            depth += 1;
+                            s.push(c);
+                        }
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            s.push(c);
+                        }
+                        _ => s.push(c),
+                    }
+                }
+                r.stack.push(Val::Str(s));
+            }
+            b'[' => {
+                let end = bytes
+                    .get(i..)
+                    .and_then(|rest| rest.iter().position(|c| *c == b']' || *c == b'\n'))
+                    .map_or(bytes.len(), |n| i + n);
+                let inner = String::from_utf8_lossy(bytes.get(i + 1..end).unwrap_or_default());
+                r.stack.push(Val::Array(
+                    inner
+                        .split_whitespace()
+                        .filter_map(|s| s.parse().ok())
+                        .collect(),
+                ));
+                i = end + 1;
+            }
+            b'<' => {
+                // Hex, or a dictionary: neither is drawn.
+                let end = bytes
+                    .get(i..)
+                    .and_then(|rest| rest.iter().position(|c| *c == b'>' || *c == b'\n'))
+                    .map_or(bytes.len(), |n| i + n);
+                i = end + 1;
+            }
+            b']' | b'>' | b'{' | b'}' | b')' => i += 1,
+            _ => {
+                let start = i;
+                // (A name's slash is part of it.)
+                i += 1;
+                while let Some(c) = at(i) {
+                    if c.is_ascii_whitespace() || b"()[]<>{}/%".contains(&c) || c == 0 {
+                        break;
+                    }
+                    i += 1;
+                }
+                let word = String::from_utf8_lossy(bytes.get(start..i).unwrap_or_default());
+                if word.starts_with('/') {
+                    r.stack.push(Val::Name);
+                } else if let Some(n) = word.parse::<f64>().ok().filter(|n| n.is_finite()) {
+                    r.stack.push(Val::Num(n));
+                } else {
+                    r.op(&word);
+                }
+                // What nothing took: a file can't make the stack grow without end.
+                if r.stack.len() > 4096 {
+                    r.stack.clear();
+                }
+            }
+        }
+    }
+    let mut art = r.art;
+    // The page: the artwork's box as the file gives it, else what was drawn.
+    let drawn = || {
+        let points = art
+            .paths
+            .iter()
+            .flat_map(|p| &p.subpaths)
+            .flat_map(|s| std::iter::once(s.start).chain(s.segs.iter().map(Seg::end)))
+            .chain(art.texts.iter().map(|t| t.at));
+        let mut b: Option<(DVec2, DVec2)> = None;
+        for p in points {
+            b = Some(b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))));
+        }
+        b.map(|(lo, hi)| [lo.x, lo.y, hi.x, hi.y])
+    };
+    let sized = |b: &[f64; 4]| b[2] > b[0] && b[3] > b[1];
+    let [x0, y0, x1, y1] = hires
+        .filter(sized)
+        .or(bbox.filter(sized))
+        .or_else(drawn)
+        .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+    let origin = DVec2::new(x0, y0);
+    let mm = |p: DVec2| (p - origin) / PT;
+    art.size = DVec2::new(x1 - x0, y1 - y0) / PT;
+    for path in &mut art.paths {
+        if let Some(s) = &mut path.stroke {
+            s.width /= PT;
+            for d in &mut s.dashes {
+                *d /= PT;
+            }
+        }
+        for sub in &mut path.subpaths {
+            sub.start = mm(sub.start);
+            for seg in &mut sub.segs {
+                *seg = match *seg {
+                    Seg::Line(p) => Seg::Line(mm(p)),
+                    Seg::Cubic(a, b, p) => Seg::Cubic(mm(a), mm(b), mm(p)),
+                };
+            }
+        }
+    }
+    for t in &mut art.texts {
+        t.at = mm(t.at);
+        t.size /= PT;
+    }
+    if art.paths.is_empty() && art.texts.is_empty() {
+        return Err("it has no artwork Drift can read".into());
+    }
+    let hidden = art.layer_flags.values().filter(|f| !f.visible).count();
+    if hidden > 0 {
+        art.note(format!(
+            "{hidden} layer{} hidden in the file, and come{} in hidden",
+            if hidden == 1 { " is" } else { "s are" },
+            if hidden == 1 { "s" } else { "" }
+        ));
+    }
+    Ok(art)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vector::shapes_of;
+    use drift_core::{LineType, Shape};
+    use drift_draft::page::LayerInfo;
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    /// Two layers: joined lines and a half circle; a circle, a fill with a hole and text.
+    fn drawing() -> Drawing {
+        let v = DVec2::new;
+        let mut d = Drawing::new(v(200.0, 100.0));
+        d.layer(LayerInfo {
+            name: "Walls (new)".into(),
+            color: Rgb([255, 0, 0]),
+            width: 0.35,
+            line_type: LineType::Continuous,
+        });
+        let red = Pen::new(0.35).with_color(Rgb([255, 0, 0]));
+        let corners = [v(10.0, 10.0), v(60.0, 10.0), v(60.0, 40.0), v(10.0, 40.0)];
+        for k in 0..4 {
+            d.line("Walls (new)", red, corners[k], corners[(k + 1) % 4]);
+        }
+        d.push(
+            "Walls (new)",
+            red.with_type(LineType::Dashed),
+            Prim::Arc {
+                center: v(100.0, 50.0),
+                radius: 20.0,
+                start: 0.0,
+                sweep: std::f64::consts::PI,
+            },
+        );
+        let blue = Pen::new(0.18).with_color(Rgb([0, 0, 255]));
+        d.push(
+            "Furniture",
+            blue,
+            Prim::Circle {
+                center: v(150.0, 50.0),
+                radius: 12.5,
+            },
+        );
+        let square = |lo: f64, hi: f64| vec![v(lo, lo), v(hi, lo), v(hi, hi), v(lo, hi)];
+        d.push(
+            "Furniture",
+            blue,
+            Prim::Fill {
+                rings: vec![square(70.0, 90.0), square(75.0, 85.0)],
+                triangles: Vec::new(),
+                mask: false,
+            },
+        );
+        d.text(
+            "Furniture",
+            blue,
+            v(20.0, 80.0),
+            3.5,
+            Align::Center,
+            "Ø6 (THRU) – 2”",
+        );
+        d
+    }
+
+    #[test]
+    fn writes_layers_paths_and_text_illustrator_reads() {
+        let ai = text(&write(&drawing()));
+        assert!(ai.starts_with("%!PS-Adobe-3.0 \r\n%%Creator: Adobe Illustrator(R) 7.0\r\n"));
+        // 200 × 100 mm in points.
+        assert!(
+            ai.contains("%%HiResBoundingBox: 0 0 566.9291 283.4646\r\n"),
+            "{ai}"
+        );
+        assert!(ai.contains("%AI5_NumLayers: 2\r\n"));
+        // The layer in its own colour, its name escaped.
+        assert!(
+            ai.contains("1 1 1 1 0 0 -1 255 0 0 Lb\r\n(Walls \\(new\\)) Ln\r\n"),
+            "{ai}"
+        );
+        // The four lines are one closed path.
+        assert!(
+            ai.contains(
+                "28.346457 28.346457 m\r\n170.07874 28.346457 L\r\n170.07874 113.385827 L\r\n\
+                 28.346457 113.385827 L\r\n28.346457 28.346457 L\r\ns\r\n"
+            ),
+            "{ai}"
+        );
+        assert!(
+            ai.contains("1 0 0 XA\r\n1 J 1 j 0.9921 w 10 M []0 d\r\n"),
+            "{ai}"
+        );
+        // The fill is a compound path; the text is text, its Ø in Latin-1.
+        assert!(ai.contains("*u\r\n") && ai.contains("f\r\n*U\r\n"));
+        assert!(
+            ai.contains("(\\3306 \\(THRU\\) \\226 2\\224) Tx\r\nTO\r\n"),
+            "{ai}"
+        );
+        assert!(ai.contains("1 Ta\r\n") && ai.contains("/_Helvetica "));
+        assert!(ai.contains("%%IncludeFont: Helvetica\r\n"));
+        assert!(ai.contains("/_Helvetica/Helvetica 0 0 0 TZ\r\n%AI3_EndEncoding TrueType\r\n"));
+        assert!(ai.contains("216/") || ai.contains("/Oslash/"));
+        assert!(ai.ends_with("%%EOF\r\n"));
+        assert!(ai.is_ascii());
+    }
+
+    #[test]
+    fn what_is_written_reads_back_the_same() {
+        let d = drawing();
+        let art = read(&write(&d), "loose").unwrap();
+        assert_eq!(art.layers, ["Walls (new)", "Furniture"]);
+        assert!((art.size - d.size).length() < 1e-3);
+        // The outline: one closed path of four lines.
+        let outline = &art.paths[0];
+        assert_eq!(outline.layer, "Walls (new)");
+        assert_eq!(outline.subpaths.len(), 1);
+        assert!(outline.subpaths[0].closed);
+        assert_eq!(outline.subpaths[0].segs.len(), 3);
+        let stroke = outline.stroke.as_ref().unwrap();
+        assert_eq!(stroke.color, Rgb([255, 0, 0]));
+        assert!((stroke.width - 0.35).abs() < 1e-3);
+        assert!(outline.fill.is_none());
+        // The half circle is an arc again, dashed.
+        let arc = &art.paths[1];
+        assert!(!arc.stroke.as_ref().unwrap().dashes.is_empty());
+        match shapes_of(&arc.subpaths[0])[..] {
+            [
+                Shape::Arc {
+                    center,
+                    radius,
+                    sweep,
+                    ..
+                },
+            ] => {
+                assert!(center.distance(DVec2::new(100.0, 50.0)) < 1e-3);
+                assert!((radius - 20.0).abs() < 1e-3);
+                assert!((sweep - std::f64::consts::PI).abs() < 1e-3);
+            }
+            ref other => panic!("{other:?}"),
+        }
+        // The circle is a circle.
+        let circle = &art.paths[2];
+        assert_eq!(circle.layer, "Furniture");
+        match shapes_of(&circle.subpaths[0])[..] {
+            [Shape::Circle { center, radius }] => {
+                assert!(center.distance(DVec2::new(150.0, 50.0)) < 1e-3);
+                assert!((radius - 12.5).abs() < 1e-3);
+            }
+            ref other => panic!("{other:?}"),
+        }
+        // The fill and its hole are one path.
+        let fill = &art.paths[3];
+        assert_eq!(fill.fill, Some(Rgb([0, 0, 255])));
+        assert_eq!(fill.subpaths.len(), 2);
+        assert!(fill.stroke.is_none());
+        let t = &art.texts[0];
+        assert_eq!(t.text, "Ø6 (THRU) – 2”");
+        assert_eq!(t.layer, "Furniture");
+        assert_eq!(t.align, TextAlign::Center);
+        assert!(t.at.distance(DVec2::new(20.0, 80.0)) < 1e-3);
+        assert_eq!(t.color, Some(Rgb([0, 0, 255])));
+    }
+
+    #[test]
+    fn a_fills_hole_runs_against_its_outline() {
+        let v = DVec2::new;
+        let square = |lo: f64, hi: f64| vec![v(lo, lo), v(hi, lo), v(hi, hi), v(lo, hi)];
+        // Both anticlockwise as given: the hole is turned.
+        let rings = oriented(&[square(0.0, 10.0), square(2.0, 8.0)]);
+        assert!(area2(&rings[0]) > 0.0 && area2(&rings[1]) < 0.0);
+        // An island in the hole runs with the outline again.
+        let rings = oriented(&[square(2.0, 8.0), square(4.0, 6.0), square(0.0, 10.0)]);
+        assert!(area2(&rings[0]) < 0.0 && area2(&rings[1]) > 0.0 && area2(&rings[2]) > 0.0);
+    }
+
+    #[test]
+    fn an_ellipses_arc_is_true() {
+        // A quarter of an ellipse turned 30°, checked against the ellipse itself.
+        let (c, rot) = (DVec2::new(40.0, 30.0), 30f64.to_radians());
+        let major = DVec2::from_angle(rot) * 20.0;
+        let prim = Prim::Ellipse {
+            center: c,
+            major,
+            minor: 8.0,
+            start: 0.4,
+            sweep: 1.9,
+        };
+        let (start, path) = pieces(&prim).unwrap();
+        let steps = steps(start, &path);
+        assert_eq!(steps.len(), 3);
+        let at = |t: f64| drift_core::shape::ellipse_point(c, major, 8.0, t);
+        assert!(start.distance(at(0.4)) < 1e-9);
+        let mut from = start;
+        for step in steps {
+            let Step::Cubic(a, b, p) = step else {
+                panic!("a line")
+            };
+            // Its middle is on the ellipse: at unit radius, the point is 1 from the centre.
+            let mid = (from + a * 3.0 + b * 3.0 + p) / 8.0 - c;
+            let (ux, uy) = (DVec2::from_angle(rot), DVec2::from_angle(rot).perp());
+            let unit = DVec2::new(mid.dot(ux) / 20.0, mid.dot(uy) / 8.0);
+            assert!((unit.length() - 1.0).abs() < 1e-5, "{unit:?}");
+            from = p;
+        }
+        assert!(from.distance(at(2.3)) < 1e-9);
+    }
+
+    /// A file as Illustrator 8 saved it, cut down: a hidden locked layer, a CMYK stroke, a
+    /// spot fill at a tint, a compound path, a mask, and two lines of text.
+    const ILLUSTRATOR_8: &str = "%!PS-Adobe-3.0 \r%%Creator: Adobe Illustrator(R) 8.0\r\
+%%BoundingBox: 100 200 300 500\r%%HiResBoundingBox: 100 200 300 500\r\
+%AI5_FileFormat 4.0\r%%EndComments\r\
+%%BeginProlog\rthis is skipped 1 2 m 3 4 L S\r%%EndProlog\r\
+%%BeginSetup\r%AI5_BeginPalette\r0 0 Pb\r1 1 1 1 k\rPB\r%AI5_EndPalette\r%%EndSetup\r\
+%AI5_BeginLayer\r0 1 0 0 0 0 1 0 79 128 255 0 50 Lb\r(Guides) Ln\r0 A\r\
+0 R\r0 0 0 1 K\r0 J 0 j 2.8346 w 4 M [5.6693 2.8346]0 d\r\
+100 200 m\r300 200 L\r300 500 l\rS\r\
+LB\r%AI5_EndLayer--\r\
+%AI5_BeginLayer\r1 1 1 1 0 0 1 1 255 79 79 0 50 Lb\r(Guides) Ln\r0 A\r\
+0 O\r0 1 1 0 (PANTONE Red) 0.5 x\r\
+*u\r110 210 m\r190 210 L\r190 290 L\r110 290 L\r110 210 L\rf\r\
+130 230 m\r130 270 L\r170 270 L\r170 230 L\r130 230 L\rf\r*U\r\
+q\r100 200 m\r200 200 L\r200 300 L\r100 300 L\rh\rW\rn\r\
+0 g\r150 250 m\r150 260 160 270 170 270 c\r160 240 150 250 V\r170 270 150 250 y\rb\rQ\r\
+0 To\r0 1 -1 0 120 400 0 Tp\rTP\r0 Tr\r0 O\r1 0 0 Xa\r\
+/_Helvetica-Bold 28.3465 27 -6 Tf\r34.0158 0 Tl\r2 Ta\r(Plan \\050A\\051\\r) Tx 1 0 Tk\r(1:50) Tx\r(\\r) TX\rTO\r\
+LB\r%AI5_EndLayer--\r%%PageTrailer\rgsave annotatepage grestore showpage\r%%Trailer\r%%EOF\r";
+
+    #[test]
+    fn reads_what_illustrator_8_saved() {
+        assert!(is_postscript(ILLUSTRATOR_8.as_bytes()));
+        let art = read(ILLUSTRATOR_8.as_bytes(), "loose").unwrap();
+        // The page is the bounding box: 200 × 300 pt.
+        assert!((art.size - DVec2::new(200.0, 300.0) / PT).length() < 1e-9);
+        // Two layers of one name are two layers; the first hidden, locked and not printed.
+        assert_eq!(art.layers, ["Guides", "Guides (2)"]);
+        assert_eq!(
+            art.layer_flags["Guides"],
+            LayerFlags {
+                visible: false,
+                locked: true,
+                printable: false
+            }
+        );
+        assert_eq!(art.layer_flags["Guides (2)"], LayerFlags::default());
+        assert!(art.notes.iter().any(|n| n.contains("1 layer is hidden")));
+        // Nothing of the prolog or the palette.
+        assert_eq!(art.paths.len(), 3, "{:#?}", art.paths);
+        let line = &art.paths[0];
+        assert_eq!(line.layer, "Guides");
+        let stroke = line.stroke.as_ref().unwrap();
+        assert_eq!(stroke.color, Rgb([0, 0, 0]));
+        assert!((stroke.width - 1.0).abs() < 1e-4);
+        assert!((stroke.dashes[0] - 2.0).abs() < 1e-4 && (stroke.dashes[1] - 1.0).abs() < 1e-4);
+        assert_eq!(line.subpaths[0].start, DVec2::ZERO);
+        assert!(!line.subpaths[0].closed);
+        assert!(
+            line.subpaths[0].segs[1]
+                .end()
+                .distance(DVec2::new(200.0, 300.0) / PT)
+                < 1e-9
+        );
+        // The spot colour (red) at half tint, as one path with its hole.
+        let fill = &art.paths[1];
+        assert_eq!(fill.layer, "Guides (2)");
+        assert_eq!(fill.fill, Some(Rgb([255, 128, 128])));
+        assert_eq!(fill.subpaths.len(), 2);
+        assert!(fill.subpaths.iter().all(|s| s.closed && s.segs.len() == 3));
+        // The mask isn't drawn; what it masks is, filled and stroked, with all three curves.
+        let masked = &art.paths[2];
+        assert_eq!(masked.fill, Some(Rgb([0, 0, 0])));
+        assert!(masked.stroke.is_some());
+        assert_eq!(masked.subpaths[0].segs.len(), 3);
+        assert!(art.skipped.keys().any(|k| k.starts_with("clipping masks")));
+        // Two lines of text, turned a quarter, the second a leading on (to the right, turned).
+        assert_eq!(art.texts.len(), 2);
+        let (a, b) = (&art.texts[0], &art.texts[1]);
+        assert_eq!((a.text.as_str(), b.text.as_str()), ("Plan (A)", "1:50"));
+        assert!((a.size - 10.0).abs() < 1e-3 && (a.angle - 90.0).abs() < 1e-9);
+        assert_eq!(a.align, TextAlign::Right);
+        assert_eq!(a.color, Some(Rgb([255, 0, 0])));
+        assert!(a.at.distance(DVec2::new(20.0, 200.0) / PT) < 1e-9);
+        assert!(
+            (b.at - a.at).distance(DVec2::new(12.0, 0.0)) < 1e-3,
+            "{:?}",
+            b.at - a.at
+        );
+    }
+
+    #[test]
+    fn reads_a_packed_file() {
+        // Illustrator CS: the header, then everything else deflated.
+        let (head, body) = ILLUSTRATOR_8.split_once("%%BeginProlog").unwrap();
+        let mut packed = format!("{head}%AI12_CompressedData").into_bytes();
+        let body = format!("\r%%BeginProlog{body}");
+        packed.extend(miniz_oxide::deflate::compress_to_vec_zlib(
+            body.as_bytes(),
+            6,
+        ));
+        assert_eq!(
+            read(&packed, "loose").unwrap(),
+            read(ILLUSTRATOR_8.as_bytes(), "loose").unwrap()
+        );
+    }
+
+    #[test]
+    fn what_isnt_an_illustrator_file_is_said_so() {
+        assert!(read(b"%PDF-1.5\n", "x").unwrap_err().contains("PDF"));
+        assert!(read(b"%!PS-Adobe-3.0\n%%Creator: dvips\n", "x").is_err());
+        assert!(read(b"", "x").is_err());
+        // An Illustrator file with nothing in it.
+        let empty = b"%!PS-Adobe-3.0 \n%%Creator: Adobe Illustrator(R) 8.0\n%%EndComments\n%%EOF\n";
+        assert!(read(empty, "x").unwrap_err().contains("no artwork"));
+        // Cut off mid string, mid array, mid operator: read as far as it goes.
+        for cut in [
+            "%!PS-Adobe-3.0 \n%AI5_FileFormat 3\n0 0 m\n10 10 L\nS\n(unfinished",
+            "%!PS-Adobe-3.0 \n%AI5_FileFormat 3\n0 0 m\n10 10 L\nS\n[1 2",
+            "%!PS-Adobe-3.0 \n%AI5_FileFormat 3\n0 0 m\n10 10 L\nS\n1 2 3 c 4 L *U LB TO Tx",
+        ] {
+            assert_eq!(read(cut.as_bytes(), "x").unwrap().paths.len(), 1);
+        }
+    }
+}

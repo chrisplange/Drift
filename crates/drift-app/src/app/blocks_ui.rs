@@ -459,6 +459,11 @@ fn drawing_pick(name: &str) -> String {
     format!("drawing/{name}")
 }
 
+/// A category of the built-in library as the Blocks tab's picker names it, or all of them.
+fn category_label(c: Option<library::Category>) -> &'static str {
+    c.map_or("All categories", library::Category::label)
+}
+
 impl DriftApp {
     /// Space in the Place block tool stepped to the block's next type: it is said.
     pub(crate) fn placing_type_stepped(&mut self, now: f64) {
@@ -600,13 +605,10 @@ impl DriftApp {
         let pinned = ui.cursor().top() - top;
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         // Another search or category is read from its first block.
-        let shown = (
-            self.block_search.trim().to_owned(),
-            self.library_category.map(library::Category::label),
-        );
+        let shown = (self.block_search.trim().to_owned(), self.library_said());
         let key = egui::Id::new("blocks_panel_shown");
         let before = ui.data_mut(|d| {
-            let before = d.get_temp::<(String, Option<&'static str>)>(key);
+            let before = d.get_temp::<(String, String)>(key);
             d.insert_temp(key, shown.clone());
             before
         });
@@ -627,8 +629,63 @@ impl DriftApp {
         shown
     }
 
+    /// Whether the Blocks tab shows one of the library folders, or a category of one, and
+    /// nothing else (until something is searched for).
+    fn one_folder_shown(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let one = self.block_folders.only().is_some();
+        #[cfg(target_arch = "wasm32")]
+        let one = false;
+        one
+    }
+
+    /// What the Blocks tab's picker says is shown.
+    fn library_said(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pick) = self.block_folders.only() {
+            return pick.label();
+        }
+        let category = self.library_category.filter(|_| self.built_in_shown());
+        category_label(category).to_owned()
+    }
+
+    /// The Blocks tab's picker of what is shown: the built-in library's categories, and the
+    /// library folders with theirs.
+    fn library_picker(&mut self, ui: &mut egui::Ui) {
+        let one = self.one_folder_shown();
+        let built_in = self.built_in_shown();
+        let mut pick = |ui: &mut egui::Ui, c: Option<library::Category>| {
+            // (With the built-in library hidden, there is all or a folder.)
+            let on = !one && (self.library_category == c || !built_in);
+            if ui.selectable_label(on, category_label(c)).clicked() {
+                self.library_category = c;
+                #[cfg(not(target_arch = "wasm32"))]
+                self.block_folders.show_only(None);
+            }
+        };
+        pick(ui, None);
+        if built_in {
+            for c in library::Category::ALL {
+                pick(ui, Some(c));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let picks = self.block_folders.picks();
+            if !picks.is_empty() {
+                ui.separator();
+            }
+            for p in picks {
+                let on = self.block_folders.only() == Some(&p);
+                if ui.selectable_label(on, p.label()).clicked() {
+                    self.block_folders.show_only(Some(p));
+                }
+            }
+        }
+    }
+
     /// The pinned top of the Blocks tab: the search, with the tab's options beside it, and
-    /// the built-in library's categories.
+    /// the picker of what is shown.
     fn blocks_header(&mut self, ui: &mut egui::Ui) {
         use crate::icons::{self, Glyph};
         ui.add_space(4.0);
@@ -642,31 +699,27 @@ impl DriftApp {
             .on_hover_text("Blocks from files, and the size of the thumbnails");
             egui::Popup::menu(&button).show(|ui| self.blocks_menu(ui));
         });
-        if self.built_in_shown() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let folders = !self.block_folders.folders.is_empty();
+        #[cfg(target_arch = "wasm32")]
+        let folders = false;
+        if self.built_in_shown() || folders {
             let searching = !self.block_search.trim().is_empty();
-            let label =
-                |c: Option<library::Category>| c.map_or("All categories", library::Category::label);
             // (A search is of every category.)
             let said = if searching {
-                label(None)
+                category_label(None).to_owned()
             } else {
-                label(self.library_category)
+                self.library_said()
             };
             ui.add_enabled_ui(!searching, |ui| {
                 egui::ComboBox::from_id_salt("library_category")
                     .icon(crate::theme::combo_icon)
                     .selected_text(said)
                     .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.library_category, None, label(None));
-                        for c in library::Category::ALL {
-                            ui.selectable_value(
-                                &mut self.library_category,
-                                Some(c),
-                                label(Some(c)),
-                            );
-                        }
-                    })
+                    .truncate()
+                    // (Every category and a few folders without scrolling.)
+                    .height(420.0)
+                    .show_ui(ui, |ui| self.library_picker(ui))
                     .response
                     .on_hover_text("What the library shows")
                     .on_disabled_hover_text("A search looks in every category");
@@ -696,8 +749,9 @@ impl DriftApp {
         {
             self.show_preferences(ui.ctx(), crate::app::start_ui::PrefsPage::Blocks);
         }
-        if self.built_in_shown() {
-            let entries = self.library_shown(self.block_search.trim());
+        let search = self.block_search.trim();
+        if self.built_in_shown() && !(search.is_empty() && self.one_folder_shown()) {
+            let entries = self.library_shown(search);
             // (The types of a parametric family share one block.)
             let missing = entries
                 .iter()
@@ -759,7 +813,7 @@ impl DriftApp {
             });
         }
         let found = !search.is_empty() && self.drawing_blocks_section(ui, search, now);
-        if self.built_in_shown() {
+        if self.built_in_shown() && !(search.is_empty() && self.one_folder_shown()) {
             // (Straight under its picker it needs no heading.)
             if picked || found {
                 theme::section(ui, "Library");

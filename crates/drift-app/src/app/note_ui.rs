@@ -753,7 +753,7 @@ impl DriftApp {
             }
             Some(_) => {
                 self.drawing.editor.selected_annotation = Some(id);
-                self.show_panel(crate::dock::Panel::Inspector);
+                self.open_panel(crate::dock::Panel::Inspector);
             }
             None => {}
         }

@@ -6,7 +6,8 @@ in sight. A window too short for both shows the Inspector as a tab like the rest
 
 - Click a tab's icon to bring that panel to the front.
 - Drag the line between the Inspector and the tabs to share the height differently;
-  double-click it to reset.
+  double-click it to reset. Click the Inspector's header to fold it away and give the tabs
+  the height; click it again, or choose it in **View → Panels**, to open it.
 - **Keep above the tabs**, in a docked panel's **⋯** menu, keeps that panel over its dock's
   tabs in place of the one kept there; untick it and the dock is tabs only.
 - Drag a tab along its tab bar to reorder the tabs: the tab follows the pointer and the
@@ -152,6 +153,8 @@ Geometry takes its colour, weight and line type from its layer unless you set th
 geometry itself (in the **Inspector**, or the top bar's **Stroke** menus).
 
 ## Sheets
+
+Click the **Sheets** or **Views** heading to fold that list and leave the height to the other.
 
 - **Sheets:** the drawing's sheets, by number and name, in print order (click one to show
   it, drag one to reorder, right-click to duplicate, move, group, export, print or delete it), and **New sheet**.

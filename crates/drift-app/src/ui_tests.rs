@@ -2403,7 +2403,9 @@ fn a_tab_dropped_on_another_docks_tabs_goes_there() {
     h.run();
     // The Layers tab from the right dock onto the left dock's tab bar, just before Sheets.
     let from = h.get_by_label("Layers").rect().center();
-    let sheets = h.get_by_label("Sheets").rect();
+    // (The tab is over the list's heading of the same name.)
+    let named = h.get_all_by_label("Sheets").map(|n| n.rect());
+    let sheets = named.min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let to = egui::pos2(sheets.left() + 4.0, sheets.center().y);
     drag_steps(&mut h, from, to, 12, Some("drift_ui_tab_to_dock.png"));
     assert_eq!(
@@ -11826,9 +11828,9 @@ fn saved_preferences_read_back_unchanged() {
         .replace("merge=0;", "")
         .replace("dock_spots=;", "")
         // (And the panel a dock keeps over its tabs since #425: a layout saved as it came
-        // gets the Inspector kept over the Layers.)
+        // gets the Inspector kept over the Layers, open.)
         .replace(
-            "dock_top=,inspector;dock_low=,layers;dock_share=0.52,0.52;",
+            "dock_top=,inspector;dock_low=,layers;dock_share=0.42,0.42;dock_shut=00;",
             "",
         )
         .replace("snapoff=0;", "")

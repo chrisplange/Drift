@@ -161,11 +161,13 @@ fn stem(name: &str) -> &str {
 fn svg_underlay(name: &str, art: &drift_io::vector::Artwork, scale: f64) -> Result<Drawn, String> {
     let prims = drift_io::vector::outlines(art);
     let glyphs = drift_io::vector::text_outlines(art);
-    if prims.is_empty() && glyphs.is_empty() {
+    if prims.is_empty() && glyphs.is_empty() && art.images.is_empty() {
         return Err(format!("{name} has no drawing to trace over"));
     }
     let mut u = Underlay::new(stem(name), name, prims);
     u.glyphs = std::sync::Arc::new(glyphs);
+    // (The pictures it holds, where the file draws them: #755.)
+    u.images = std::sync::Arc::new(art.images.clone());
     u.scale = scale;
     let skipped: Vec<String> = art
         .skipped

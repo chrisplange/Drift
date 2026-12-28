@@ -661,7 +661,7 @@ impl DriftApp {
         self.command_item_in(ui, command, false)
     }
 
-    /// Where X and Y go in moves, if the coordinate base is still there.
+    /// Where X and Y go, moving and drawing, if the coordinate base is still there.
     pub(crate) fn base_axes(&self) -> Option<[DVec2; 2]> {
         let ed = &self.drawing.editor;
         self.drawing.coordinate_base.and_then(|d| d.axes(ed))
@@ -674,7 +674,7 @@ impl DriftApp {
         picked.filter(|d| self.drawing.coordinate_base != Some(*d))
     }
 
-    /// Set as coordinate base: moves follow the picked line or block copy, or global coordinates again.
+    /// Set as coordinate base: X and Y follow the picked line or block copy, or global coordinates again.
     pub(crate) fn set_coordinate_base(&mut self, now: f64) {
         let to = self.base_to_set();
         if to.is_none() && self.base_axes().is_none() {
@@ -2640,14 +2640,14 @@ impl DriftApp {
                             self.select_overlapping(_now);
                         }
                     }
-                    // Moves follow the coordinate base until this is clicked.
+                    // X and Y follow the coordinate base until this is clicked.
                     if let Some([x, _]) = self.base_axes() {
                         let angle = x.to_angle().to_degrees();
                         let units = self.drawing.editor.doc.units();
                         let text = format!("Base at {}", units.format_angle(angle));
                         let color = ui.visuals().weak_text_color();
-                        let hover = "Coordinate base: moves go along it with X and square to \
-                                     it with Y. Click to go back to global coordinates";
+                        let hover = "Coordinate base: moving or drawing, X goes along it and Y \
+                                     square to it. Click to go back to global coordinates";
                         if pill_button(ui, "coordinate_base", &text, color, hover) {
                             self.drawing.coordinate_base = None;
                         }

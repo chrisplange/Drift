@@ -451,3 +451,57 @@ fn smoke_drawing_smart_guides_turn_off_and_stay_off() {
     assert!(!h.state().smart_guides.on, "kept");
     assert!(h.state().smart_guides.points && h.state().smart_guides.objects);
 }
+
+/// With a coordinate base set, X goes along it while drawing, whose axes stay lit; the line gets
+/// a Parallel relation to it with automatic relations on.
+#[test]
+fn smoke_drawing_x_goes_along_the_coordinate_base() {
+    use crate::commands::Command;
+    let Some(mut h) = harness() else { return };
+    let v = DVec2::new;
+    view(&mut h, v(-20.0, -20.0), v(100.0, 70.0));
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ends = [v(20.0, 20.0), v(60.0, 50.0)].map(|p| ed.doc.add_point(p));
+    let base = ed.doc.add_line(ends[0], ends[1]).unwrap();
+    ed.commit("Line");
+    let ctx = h.ctx.clone();
+    h.state_mut().drawing.editor.selection = [base].into();
+    h.state_mut().run_command(&ctx, Command::CoordinateBase);
+    h.run();
+    for (relate, from) in [(true, v(20.0, 0.0)), (false, v(50.0, 0.0))] {
+        let ed = &mut h.state_mut().drawing.editor;
+        ed.prefs.auto_relations = relate;
+        let related = ed.doc.constraints().count();
+        let before = ids(&h);
+        h.key_press(Key::L);
+        h.run();
+        hover_world(&mut h, from);
+        click_world(&mut h, from);
+        h.key_press(Key::X);
+        h.run();
+        hover_world(&mut h, from + v(20.0, 4.0));
+        let tool = &h.state().tool;
+        assert!(tool.follows_base() && tool.axis_lock().is_some());
+        save_png("drift_ui_coordinate_base_line.png", &mut h);
+        type_text(&mut h, "25");
+        h.key_press(Key::Enter);
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        let drawn = curves(&h, &added(&h, &before));
+        let [new] = drawn[..] else {
+            panic!("{drawn:?}")
+        };
+        let doc = &h.state().drawing.editor.doc;
+        let Some(drift_core::Shape::Line { a, b }) = doc.shape(new) else {
+            panic!("not a line")
+        };
+        assert!((b - a).distance(v(20.0, 15.0)) < 1e-6, "{:?}", b - a);
+        let parallel = doc
+            .constraints()
+            .skip(related)
+            .any(|(_, c)| matches!(c, Constraint::Parallel { a, b } if (*a, *b) == (new, base)));
+        assert_eq!(parallel, relate);
+    }
+}

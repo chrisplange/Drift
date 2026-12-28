@@ -122,7 +122,8 @@ pub use self::{
     tangent_arc::{ArcMode, TangentArcTool},
     three_point_arc::ThreePointArcTool,
 };
-pub use local_axes::{CoordinateBase, GLOBAL};
+use local_axes::DrawLock;
+pub use local_axes::{BaseAxes, CoordinateBase, GLOBAL};
 
 pub(crate) use self::picking::Pick;
 
@@ -269,7 +270,19 @@ pub enum ToolKey {
     P,
 }
 
-/// A world axis a drawing tool can lock the segment being drawn to (Blender-style X / Y keys).
+impl ToolKey {
+    /// The axis the key locks to.
+    fn axis(self) -> Option<Axis> {
+        match self {
+            Self::X => Some(Axis::X),
+            Self::Y => Some(Axis::Y),
+            _ => None,
+        }
+    }
+}
+
+/// The axis a move or the segment being drawn is locked to (Blender-style X / Y keys): the global
+/// one, or the coordinate base's ([`Tool::axis_dirs`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
     X,
@@ -281,14 +294,6 @@ impl Axis {
         match self {
             Axis::X => DVec2::X,
             Axis::Y => DVec2::Y,
-        }
-    }
-
-    /// The relation a segment locked to this axis gets.
-    fn relation(self) -> GuideKind {
-        match self {
-            Axis::X => GuideKind::Horizontal,
-            Axis::Y => GuideKind::Vertical,
         }
     }
 }
@@ -755,15 +760,21 @@ pub trait Tool {
         None
     }
 
-    /// The directions X and Y go in: the global ones, the coordinate base's, or during a move
-    /// locked to a line rested on, along it and square to it.
+    /// The directions X and Y go in: the global ones, the coordinate base's (for a tool that
+    /// follows it), or during a move locked to a line rested on, along it and square to it.
     fn axis_dirs(&self) -> [DVec2; 2] {
         local_axes::GLOBAL
     }
 
-    /// The directions X and Y follow in the moves to come (the coordinate base's); none: the
-    /// global ones.
-    fn set_base_axes(&mut self, _axes: Option<[DVec2; 2]>) {}
+    /// The coordinate base, whose directions X and Y follow in the moves and segments to come;
+    /// none: the global ones.
+    fn set_base_axes(&mut self, _base: Option<BaseAxes>) {}
+
+    /// Whether X and Y go the coordinate base's way now (or would, in the next move or segment):
+    /// its axes are then lit, else dim.
+    fn follows_base(&self) -> bool {
+        false
+    }
 
     /// Where the axes of a line rested on are drawn, while the move is locked to it (X or Y
     /// pressed again): at the base point, where it has been moved to. (The coordinate base's
@@ -1144,11 +1155,11 @@ fn holds_as_drawn(ed: &Editor, relation: ConstraintId) -> bool {
 }
 
 /// Where a chain's next point goes (Line, Wall): typed length/angle from the `last` point,
-/// else the pointer. `lock` is the axis the segment is locked to.
+/// else the pointer. `lock` is the direction the segment is locked to.
 fn chain_target(
     last: Option<DVec2>,
     typed: [Option<f64>; 2],
-    lock: Option<Axis>,
+    lock: Option<DrawLock>,
     p: &Pointer,
 ) -> DVec2 {
     let Some(last) = last else {
@@ -1161,9 +1172,9 @@ fn chain_target(
     let len = typed[0].unwrap_or(d.length());
     let dir = match (typed[1], lock) {
         (Some(degrees), _) => exact_rotor(degrees),
-        // Locked: along the axis, towards the pointer's side.
-        (None, Some(axis)) => {
-            let u = axis.dir();
+        // Locked: along that way, towards the pointer's side.
+        (None, Some(lock)) => {
+            let u = lock.dir();
             if d.dot(u) < 0.0 { -u } else { u }
         }
         (None, None) if d.length() > 0.0 => d.normalize(),

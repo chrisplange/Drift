@@ -59,7 +59,7 @@ does the last command or tool again, as in AutoCAD.
 | F2 | **Rename block or group…** | Rename the picked group, or the block of the picked copies |
 | Alt+T | **Change type…** | Pick another of the block's types for the picked copies |
 | Shift+Alt+T | **Edit types…** | The types of the picked copies' block, as a table |
-| Shift+B | **Set as coordinate base** | Moves follow the picked line or block copy until this is cleared: X goes along it, Y square to it. |
+| Shift+B | **Set as coordinate base** | Moves and drawing follow the picked line or block copy until this is cleared: X goes along it, Y square to it. |
 | Ctrl+A | **Select all** | Pick everything the Selection filter lets through |
 | Shift+Alt+C | **Click picks whole chain** | A click takes all the curves joined end to end with the one under the pointer, not that curve alone. Tab takes the other for one click |
 | Ctrl+F | **Find and replace…** | Find words in texts, notes and the text around dimensions' values, in the model and on every sheet, and replace them in one step. Also lists the dimensions whose value is replaced by text. |
@@ -169,7 +169,7 @@ With no key (use the Annotate menu or the command palette): **Angle by three poi
 
 | Key | Does |
 |---|---|
-| X / Y | Lock the segment to the X or Y axis (press again to unlock) |
+| X / Y | Lock the segment to the X or Y axis, or along or square to the coordinate base (press again to unlock) |
 | 0–9 . - ( | Start typing a value |
 | = | Start typing with a variable name or expression, such as `=width/2` |
 | Tab | Next field (length → angle, width → height…) |

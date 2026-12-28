@@ -1168,7 +1168,7 @@ impl DriftApp {
         )
         .on_hover_text(
             "With the Select tool, Shift+right-click a straight line, a wall or a block copy and \
-             moves follow it; on empty canvas it clears the base. Off: it opens the menu, as a \
+             X and Y follow it; on empty canvas it clears the base. Off: it opens the menu, as a \
              right-click does",
         );
     }

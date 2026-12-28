@@ -630,10 +630,8 @@ impl DriftApp {
             ToolKey::Scale => self.drawing.view.pointer,
             _ => self.drawing.view.pointer.or(self.drawing.view.last_pointer),
         };
-        if !self
-            .tool
-            .key(key, pointer.as_ref(), &mut self.drawing.editor)
-        {
+        // (As the keys do, so that a move follows the coordinate base.)
+        if !self.tool_modal_key_at(key, pointer) {
             let text = match key {
                 ToolKey::G => "Move: point at the canvas and press G".to_owned(),
                 ToolKey::Scale => {

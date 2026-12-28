@@ -424,7 +424,7 @@ pub fn local_axes(
 }
 
 /// The coordinate base's very point, where its axes meet: a ring with a dot in it, clear of the
-/// line or the block it is on. `lit`: moves follow it now.
+/// line or the block it is on. `lit`: X and Y follow it now.
 pub fn base_centre(painter: &egui::Painter, map: &ScreenMap, at: DVec2, dark: bool, lit: bool) {
     let c = map.to_screen(at);
     let ink = Color32::from_gray(if dark { 0xff } else { 0x18 });

@@ -38,7 +38,7 @@ become dimensions when **Auto relations** is on.
 
 | Tool | Key | Steps | Typed values |
 |---|---|---|---|
-| **Line** | L | Click point after point; Enter, Esc or right-click ends the chain. X / Y lock the segment to an axis. A switches to a tangent arc from the last point, L back to lines. | Length, Tab, angle. |
+| **Line** | L | Click point after point; Enter, Esc or right-click ends the chain. X / Y lock the segment to an axis (the coordinate base's, with one set). A switches to a tangent arc from the last point, L back to lines. | Length, Tab, angle. |
 | **Pen** | P | Click for a corner point, press and drag for a smooth one (Alt while dragging breaks the handle). Click the first point to close; Enter or Esc ends an open path. Alt-click a point between two curves to make it smooth or a corner. Top bar: **Curvature combs**. | — |
 | **Rectangle** | R | Two opposite corners. (With a selection and the **Select** tool, R rotates instead.) | Width, Tab, height. |
 | **Polygon** | K | Centre, then a corner (or the middle of a side, circumscribed). X switches inscribed / circumscribed. Top bar: **Sides** (3 to 64) and **Inscribed** / **Circumscribed**. | Radius (centre to corner; centre to the middle of a side when circumscribed), Tab, sides. It becomes the construction circle's diameter dimension, or a centre-to-side distance. |

@@ -72,6 +72,7 @@ fn pass_label(pass: Pass) -> &'static str {
         Pass::Overlaps => "Overlapping curves",
         Pass::Join => "Pieces end to end",
         Pass::Arcs => "Arcs from segments",
+        Pass::Curves => "Smooth curves from segments",
         Pass::Gaps => "Ends that miss",
     }
 }
@@ -83,6 +84,7 @@ fn pass_on(options: &mut Options, pass: Pass) -> &mut bool {
         Pass::Overlaps => &mut options.overlaps,
         Pass::Join => &mut options.join,
         Pass::Arcs => &mut options.arcs,
+        Pass::Curves => &mut options.curves,
         Pass::Gaps => &mut options.gaps,
     }
 }
@@ -92,7 +94,7 @@ fn pass_count(plan: &Plan, pass: Pass) -> String {
     let (made, removed) = (plan.made(pass), plan.removed(pass));
     match pass {
         _ if made == 0 => "none".into(),
-        Pass::Arcs => format!("{made} from {}", removed + made),
+        Pass::Arcs | Pass::Curves => format!("{made} from {}", removed + made),
         _ => removed.to_string(),
     }
 }
@@ -483,7 +485,7 @@ impl DriftApp {
                                 if let Some(sag) = &sag_text {
                                     theme::hint(
                                         ui,
-                                        &format!("Arcs stand up to {sag} off their segments."),
+                                        &format!("Curves stand up to {sag} off their segments."),
                                     );
                                 }
                             }

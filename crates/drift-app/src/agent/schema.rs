@@ -41,6 +41,14 @@ For a part that repeats (a fixture, a door leaf, a profile), draw it once, make 
 blocks, and place copies of the block instead of drawing it again. Copies are not solved: each \
 sits where it is placed, at its angle and scale.
 
+A drawing or block from another program (a manufacturer's DWG, an exported PDF) usually comes \
+with faults: curves chopped into short segments, lines drawn twice or over each other, ends that \
+miss by a hair, stray points. blocks insert_file with `simplify`: true turns such a file into \
+one clean block in a single call (then blocks place puts copies of it); import_file with \
+`simplify`: true brings it in mended as plain curves, and simplify mends what is already drawn. \
+Each says what it did and what is still open, with a before-and-after picture. Check the size \
+it reports: a file that says no unit may need `unit`.
+
 Every change is one undo step and all or nothing: a failed call changes nothing. Use undo to \
 step back, and batch to make several calls one step. Save with save_drawing.";
 
@@ -630,7 +638,7 @@ A parametric block can have types: named sets of values (a bed's Twin, Queen, Ki
 explode {copies, to_group?}: turn copies (i..) back into ordinary curves, which are returned as `created`; with `to_group`, each copy becomes a group named after its block (`groups`). The block stays, for other copies. \
 from_group {group}: turn a group (id or name) into a block named after it, with one copy in its place. \
 save_file {block, path, type?}: save a block to a file of its own, to use in other drawings: a .drift drawing keeps all it has (fills, relations, dimensions, variables, types, limits); .dwg and .dxf keep only its shape. The copy in the file shows `type`, or the block as drawn. An existing file is kept as .bak. \
-insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. With `link`: true the block follows the file (a linked file, as an XREF is: `follows`): Drift draws it again, every copy in place, when the file is saved again while the drawing is open there, and such a block is changed in its file, not here. \
+insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. With `simplify`: true (.dwg and .dxf) the whole drawing is mended first, as the simplify tool does it, and becomes one clean block named after the file: one call from a faulty CAD block to a block to place. `simplified` says what was done, with the drawing `before` and `after` (curves, closed `regions`, `open_ends`), and a picture comes back with the result in black and what changed, as it was, dashed in amber. `notes` says the size it came in at and the unit it was read in: a file that says no unit is read in `unit` (mm, cm, m, in or ft) if given, in inches if the file is set up for imperial drawing, else in the drawing's unit. With `link`: true the block follows the file (a linked file, as an XREF is: `follows`): Drift draws it again, every copy in place, when the file is saved again while the drawing is open there, and such a block is changed in its file, not here. \
 update_link {block, force?}: draw a block that follows a file again from the file as it is now, every copy where it is. When that would lose something of the drawing's (a type copies are of, a dimension on a curve that is gone) it is refused and says what, unless `force` is true. \
 unlink {block}: the block follows no file from now on and keeps what it has, a block like any other. \
 drawing_info lists the blocks (with the file each `follows`) and groups, list_entities the copies (a parametric block's with their `values`: each variable's value and whether it is the copy's `own`). Copies are not solved and take no relations or dimensions; delete removes one by its id. A block's own curves, relations and values are edited in Drift (Edit block), not here.",
@@ -642,6 +650,10 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "base": coord(),
                     "block": id("place, save_file, update_link, unlink: block id (\"b1\") or name"),
                     "link": { "type": "boolean", "description": "insert_file: the block follows the file (default false: it is a copy of the file's)" },
+                    "simplify": { "type": "boolean", "description": "insert_file: mend the file's drawing first and make it one block (default false)" },
+                    "tolerance": { "type": "number", "description": "insert_file with `simplify`: how far apart is the same place, in mm (default: a thousandth of the drawing's size, at most 1)" },
+                    "unit": { "type": "string", "enum": ["mm", "cm", "m", "in", "ft"], "description": "insert_file: what one unit of a .dwg or .dxf file that says no unit is" },
+                    "picture": { "type": "boolean", "description": "insert_file with `simplify`: return the before-and-after picture (default true)" },
                     "force": { "type": "boolean", "description": "update_link: update even when something of the drawing's is lost by it (default false)" },
                     "library": { "type": "string", "description": "place: a piece of the built-in library by name, in place of `block` (\"Bed Queen\", \"Sink Base Double Door\")" },
                     "at": coord(),
@@ -664,16 +676,33 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
         },
         ToolSpec {
             name: "import_file",
-            description: "Import an SVG, PDF, Illustrator (.ai), DXF or DWG file as editable geometry or as an underlay to trace over. `scale` is model mm per paper mm (50 or \"1:50\" for a plan drawn at 1:50); for DXF and DWG it multiplies the file's own units.",
+            description: "Import an SVG, PDF, Illustrator (.ai), DXF or DWG file as editable geometry or as an underlay to trace over. `scale` is model mm per paper mm (50 or \"1:50\" for a plan drawn at 1:50); for DXF and DWG it multiplies the file's own units. A DXF or DWG that says no unit is read in `unit` (mm, cm, m, in or ft) if given, in inches if the file is set up for imperial drawing, else in the drawing's unit; `notes` says which, and `size` what it came to. As geometry it returns the `ids` of the curves that came in. With `simplify`: true what came in is mended as the simplify tool does it (segmented curves made arcs and smooth curves, duplicates and stray points removed, gaps closed), within `tolerance`; `simplified` says what was done, and a picture comes back with the result in black and what changed, as it was, dashed in amber.",
             schema: object(
                 json!({
                     "path": { "type": "string" },
                     "scale": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
                     "as": { "type": "string", "enum": ["geometry", "underlay"] },
                     "page": { "type": "integer", "description": "PDF/AI page (default 1)" },
+                    "simplify": { "type": "boolean", "description": "Geometry only: mend what came in (default false)" },
+                    "unit": { "type": "string", "enum": ["mm", "cm", "m", "in", "ft"], "description": "What one unit of a DXF or DWG that says no unit is" },
+                    "picture": { "type": "boolean", "description": "With `simplify`: return the before-and-after picture (default true)" },
+                    "tolerance": { "type": "number", "description": "With `simplify`: how far apart is the same place, in mm (default: a thousandth of the size of what came in, at most 1)" },
                     "offset": coord(), "layer": layer
                 }),
                 &["path"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "simplify",
+            description: "Mend a drawing made in another program (Drift's Simplify), as one undo step: the curves `ids`, or the whole drawing. Curves with no length, curves drawn twice and points nothing uses go; lines along each other or end to end, and arcs of one circle, become one; runs of short segments become the arc they are on, or a few smooth Bézier curves through their corners; ends within the tolerance of each other meet, and an end that stops just short of a curve (or runs just past it) is put on it, so outlines close and can be filled. Where the drawing is the same on both sides of a horizontal or vertical line (`symmetric_about`), both halves come out the same and meet on that line. `tolerance` (mm) is how far apart is the same place: by default a thousandth of the size of what is simplified, at most 1 mm; a smaller one changes less. Only curves alike in layer, look and line kind merge, and anything a relation, dimension, note, wall or array depends on is left as it is. Returns what was done, the farthest anything moved (`moved`), how far the new curves stand off the segments they replace (`sag`), and the drawing `before` and `after`: its curves, closed areas (`regions`) and the ends that still meet nothing (`open_ends`, each with the `gap` to the nearest curve: close those by hand, or with a larger `tolerance`). A picture comes back with the result in black and what changed, as it was, dashed in amber (`picture`: false leaves it out). To turn a faulty CAD block from a file into a clean block in one call, use blocks insert_file with `simplify`: true.",
+            schema: object(
+                json!({
+                    "ids": ids("The curves to simplify (default: the whole drawing)"),
+                    "tolerance": { "type": "number", "description": "How far apart is the same place, in mm (default: a thousandth of the size of what is simplified, at most 1)" },
+                    "picture": { "type": "boolean", "description": "Return the before-and-after picture (default true)" }
+                }),
+                &[],
             ),
             read_only: false,
         },

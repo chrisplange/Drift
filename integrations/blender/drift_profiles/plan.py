@@ -352,6 +352,9 @@ class Update:
         self.objects = of_plan(bpy.data.objects, self.plan)
         self.collections = of_plan(bpy.data.collections, self.plan)
         self.materials = of_plan(bpy.data.materials, self.plan)
+        # (An object's own ``users_collection`` looks through every collection there is.)
+        self.linked = {o for c in bpy.data.collections for o in c.objects}
+        self.linked.update(o for s in bpy.data.scenes for o in s.collection.objects)
         self.layers = {}
         self.colors = {}
         self.seen = set()
@@ -571,7 +574,7 @@ class Update:
     def place(self, obj, layer):
         """Put an object in its layer's collection, when it is new or Drift has moved it to
         another layer."""
-        if obj.get(LAYER) == layer and obj.users_collection:
+        if obj.get(LAYER) == layer and obj in self.linked:
             return
         if not self.may_refer():
             return
@@ -581,6 +584,7 @@ class Update:
         new = self.layers.get(layer, self.home)
         if obj.name not in new.objects:
             new.objects.link(obj)
+            self.linked.add(obj)
         obj[LAYER] = layer
 
     def draw(self, obj, loops):
@@ -723,16 +727,19 @@ class Update:
             else:
                 disown(obj)
         records = self.data["walls"]
+        record_of_wall = {}
+        for k, record in enumerate(records):
+            for w in record["walls"]:
+                record_of_wall.setdefault(w, set()).add(k)
         here = {w for o in objects for w in own_walls(o)}
         # Joining and parting walls makes other runs of them: each object goes on with the
         # run that has most of its walls.
         pairs = []
         for i, obj in enumerate(objects):
             mine = set(own_walls(obj))
-            for k, record in enumerate(records):
-                shared = len(mine & set(record["walls"]))
-                if shared:
-                    pairs.append((mine != set(record["walls"]), -shared, i, k))
+            for k in set().union(*(record_of_wall.get(w, ()) for w in mine)):
+                theirs = set(records[k]["walls"])
+                pairs.append((mine != theirs, -len(mine & theirs), i, k))
         run_of, taken = {}, set()
         for _, _, i, k in sorted(pairs):
             if i not in run_of and k not in taken:
@@ -1095,12 +1102,12 @@ def gone(root):
     """What isn't in the drawing any more: the objects that are hidden for it, and the
     collections nothing needs."""
     plan = root[PLAN]
-    objects = [
+    objects = {
         o for part, objs in of_plan(bpy.data.objects, plan).items() for o in objs
         if part != "root" and o.get(MISSING)
         # (Ceilings that aren't wanted are hidden for that.)
         and (root.drift_plan_settings.ceilings or not rooms.is_ceiling(part))
-    ]
+    }
     used = {
         o.instance_collection
         for o in bpy.data.objects
@@ -1119,22 +1126,23 @@ def gone(root):
                     collections.append(c)
             elif all(o in objects for o in c.objects):
                 collections.append(c)
-    return objects + collections
+    return list(objects) + collections
 
 
 def clear_gone(root):
     """Delete what :func:`gone` finds. Returns how many."""
     found = gone(root)
-    objects = [x for x in found if isinstance(x, bpy.types.Object)]
+    objects = {x for x in found if isinstance(x, bpy.types.Object)}
     collections = [x for x in found if isinstance(x, bpy.types.Collection)]
-    symbols = [o for c in collections for o in c.objects if o not in objects]
-    for obj in objects:
-        for child in obj.children:
+    symbols = {o for c in collections for o in c.objects} - objects
+    # (Each object's own ``children`` looks through every object there is.)
+    for child in bpy.data.objects:
+        if child.parent in objects:
             # What the user hung on it stays where it is.
             where = child.matrix_world.copy()
             child.parent = None
             child.matrix_world = where
-    data = {o.data for o in objects + symbols if o.data is not None}
-    bpy.data.batch_remove(objects + symbols + collections)
+    data = {o.data for o in objects | symbols if o.data is not None}
+    bpy.data.batch_remove([*objects, *symbols, *collections])
     bpy.data.batch_remove([d for d in data if d.users == 0])
     return len(found)

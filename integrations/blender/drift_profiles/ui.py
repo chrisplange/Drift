@@ -157,8 +157,11 @@ def level_changed(self, _context):
 
 def walls_changed(self, _context):
     obj = self.id_data
+    # (Looking for the root takes a while: not for each height an update shows.)
+    if plan._quiet or not plan.is_walls(obj):
+        return
     root = plan.root_of(obj)
-    if plan._quiet or root is None or not plan.is_walls(obj):
+    if root is None:
         return
     if isinstance(self, DRIFT_PG_window):
         plan.keep_sill(root, self)

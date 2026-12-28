@@ -772,6 +772,87 @@ def undone_references():
     shutil.rmtree(f.dir)
 
 
+def moved(x, by):
+    """A link file's data, or a part of it, this far along X."""
+    if isinstance(x, list):
+        return [moved(v, by) for v in x]
+    if not isinstance(x, dict):
+        return x
+    return {
+        k: [v[0] + by, v[1]] if k in ("at", "co", "left", "right") else moved(v, by)
+        for k, v in x.items()
+    }
+
+
+def grows():
+    """Twice the plan takes twice the work, and not four times: counted in lines of Python run, as
+    it isn't the same time twice. (Every update was as the square of the openings.)"""
+    from collections import Counter
+
+    with open(PLAN, encoding="utf-8") as f:
+        house = json.load(f)
+    names = {w for g in house["walls"] for w in g["walls"]}
+    names |= {x["id"] for g in house["walls"] for x in g["openings"]}
+    names |= {x["id"] for x in house["rooms"] + house["copies"]}
+
+    def street(count, joined):
+        """This many of the house, with walls of their own or all in the same runs."""
+        data = json.loads(json.dumps(house))
+        for n in range(1, count):
+            text = json.dumps(moved(house, 20.0 * n))
+            for name in names:
+                text = text.replace('"{}"'.format(name), '"{}x{}"'.format(name, n))
+            more = json.loads(text)
+            data["copies"] += more["copies"]
+            data["rooms"] += more["rooms"]
+            if joined:
+                for a, b in zip(data["walls"], more["walls"]):
+                    for key in ("walls", "regions", "openings"):
+                        a[key] += b[key]
+            else:
+                data["walls"] += more["walls"]
+        return data
+
+    def lines(action):
+        """How many lines each function ran."""
+        ran = Counter()
+
+        def trace(frame, event, _arg):
+            if event == "line":
+                ran[frame.f_code.co_filename, frame.f_code.co_name] += 1
+            return trace
+
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            action()
+        finally:
+            sys.settrace(before)
+        return ran
+
+    for joined in (False, True):
+        runs = []
+        for count in (5, 10):
+            f = Following(street(count, joined))
+            settings = f.root.drift_plan_settings
+            rewrite(f.path, lambda d: d["walls"][0]["openings"][0].update(height=1.9))
+            ran = {
+                "update": lines(ui.auto_reload),
+                "height": lines(lambda: setattr(settings, "wall_height", 2.7)),
+                "panel": lines(lambda: panel(f.part("opening o4"))),
+            }
+            assert len(plan.of_plan(bpy.data.objects, f.root[plan.PLAN])) > 20 * count
+            # Most of it deleted in Drift, and cleared out here.
+            rewrite(f.path, lambda d: d.update(copies=[], rooms=[], walls=d["walls"][:1]))
+            ui.auto_reload()
+            ran["gone"] = lines(lambda: plan.clear_gone(f.root))
+            runs.append(ran)
+            shutil.rmtree(f.dir)
+        for what, once in runs[0].items():
+            for name, twice in runs[1][what].items():
+                assert twice < 2.5 * once[name] + 100, (what, joined, name, once[name], twice)
+
+
 def owned():
     """What is the user's stays theirs."""
     f = Following()
@@ -2359,6 +2440,7 @@ def everything():
         drawing()
         undo()
         undone_references()
+        grows()
         owned()
         kept()
         heights()

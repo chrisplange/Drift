@@ -10,6 +10,7 @@ family (``plan.BASE``). So one rule finds the model for blocks and for these.
 They stand where a copy would, but on their sill. A plain or a cased opening has nothing in it.
 """
 
+import functools
 import json
 
 import bpy
@@ -20,11 +21,11 @@ from . import fittings, materials, plan, solids, source
 def update(u):
     """Bring what is in a plan's openings up to date, its walls being so already."""
     held = set(u.data.get("held", []))
-    walls = by_wall(u.seen)
+    levels = levels_by_wall(u.seen, u.root)
     for group in u.data["walls"]:
         for o in group["openings"]:
             if o["kind"] != "opening" and "symbol" in o:
-                opening(u, o, walls.get(o.get("wall")))
+                opening(u, o, levels(o.get("wall")))
     u.stay_with(held, "opening ")
     # (Those that stay go on being shown what they are.)
     for part in [p for p in u.parts if p.startswith("opening ")]:
@@ -40,7 +41,15 @@ def by_wall(objects):
     return {w: o for o in objects if plan.is_walls(o) for w in plan.own_walls(o)}
 
 
-def opening(u, record, walls):
+def levels_by_wall(objects, root):
+    """A function that gives what ``plan.levels_of`` does for the walls object, of those among
+    ``objects``, that a wall is in. (Once for each: a run can have a building's openings in it.)"""
+    walls = by_wall(objects)
+    levels = functools.lru_cache(maxsize=None)(lambda obj: plan.levels_of(obj, root))
+    return lambda wall: levels(walls.get(wall))
+
+
+def opening(u, record, levels):
     part = "opening {}".format(record["id"])
     if part not in u.objects and part in u.known and not u.always:
         # Deleted here.
@@ -61,7 +70,7 @@ def opening(u, record, walls):
     if own is not None:
         for drawn in drawings(own, record["id"]):
             u.dress(drawn, [u.layer_material(symbol["layer"])] * 2)
-        size(obj, own, plan.levels_of(walls, u.root), u.scale, u.always)
+        size(obj, own, levels, u.scale, u.always)
         if obj.type == "EMPTY":
             plan.show_model(obj, own, u.collections, u.may_refer)
     u.place(obj, symbol["layer"])
@@ -112,7 +121,7 @@ def size(obj, own, levels, scale, always=False):
 def resize(root, objects, scale):
     """The plan's doors and windows again, after a change to its heights. ``objects`` are the
     plan's, by part."""
-    walls = by_wall(objects.get("walls", []))
+    levels = levels_by_wall(objects.get("walls", []), root)
     collections = plan.of_plan(bpy.data.collections, root[plan.PLAN])
     for part, objs in objects.items():
         if not part.startswith("opening "):
@@ -120,7 +129,7 @@ def resize(root, objects, scale):
         own = collections.get("symbol {}".format(objs[0].get(plan.SYMBOL)))
         if own:
             wall = json.loads(objs[0].get(plan.OF, "[null]"))[0]
-            size(objs[0], own[0], plan.levels_of(walls.get(wall), root), scale)
+            size(objs[0], own[0], levels(wall), scale)
 
 
 def is_opening(obj):

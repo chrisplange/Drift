@@ -51,6 +51,7 @@ pub(super) enum Key {
     Underlay(UnderlayId),
     Text(TextId),
     Wall(WallId),
+    WallHeight,
     PropertyDim(PropertyDimId),
     Opening(OpeningId),
     Offset(OffsetId),
@@ -103,6 +104,7 @@ pub(super) enum Record {
     Underlay(Box<Underlay>),
     Text(Box<SketchText>),
     Wall(Box<Wall>),
+    WallHeight(crate::Amount),
     PropertyDim(PropertyDim),
     Opening(Box<Opening>),
     Offset(Box<Offset>),
@@ -1032,6 +1034,7 @@ impl Document {
             Key::Patterns => Some(Record::Patterns(self.patterns.clone())),
             Key::Logo => Some(Record::Logo(self.logo.clone())),
             Key::Rules => Some(Record::Rules(self.rules)),
+            Key::WallHeight => self.wall_height.clone().map(Record::WallHeight),
             Key::Project => Some(Record::Project(Box::new(self.project.clone()))),
             Key::Issues => Some(Record::Issues(self.issues.clone())),
             Key::LegendWords => Some(Record::LegendWords(self.legend_words.clone())),
@@ -1287,6 +1290,8 @@ impl Document {
             (Key::Logo, _) => {}
             (Key::Rules, Some(Record::Rules(r))) => self.rules = r,
             (Key::Rules, _) => {}
+            (Key::WallHeight, Some(Record::WallHeight(h))) => self.wall_height = Some(h),
+            (Key::WallHeight, _) => self.wall_height = None,
             (Key::Project, Some(Record::Project(p))) => self.project = *p,
             (Key::Project, _) => {}
             (Key::Issues, Some(Record::Issues(i))) => self.issues = i,
@@ -1455,6 +1460,9 @@ impl Document {
         keys.push(Key::Patterns);
         keys.push(Key::Logo);
         keys.push(Key::Rules);
+        if self.wall_height.is_some() {
+            keys.push(Key::WallHeight);
+        }
         keys.push(Key::Project);
         keys.push(Key::Issues);
         keys.push(Key::LegendWords);

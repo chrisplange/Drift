@@ -1218,6 +1218,21 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             let jamb_depth = ((version, addition) >= (47, 1)).then_some(5.5 * 25.4);
             assert_eq!(door.jamb_depth, jamb_depth, "{}", at("jamb depth"));
             assert_eq!(door.jamb_width, None, "{}", at("jamb width"));
+            // (54.24) How high the walls and the openings in them are; before, not said.
+            let heights = fixture_heights();
+            let of =
+                |want: &drift_core::Amount| ((version, addition) >= (54, 24)).then(|| want.clone());
+            assert_eq!(
+                doc.wall_height(),
+                of(&heights[0]).as_ref(),
+                "{}",
+                at("height")
+            );
+            let own: Vec<_> = doc.walls().map(|(_, w)| w.height.clone()).collect();
+            let want = [None, of(&heights[1]), None, None];
+            assert_eq!(own, want, "{}", at("walls' own heights"));
+            let sills: Vec<_> = doc.openings().map(|(_, o)| o.sill.clone()).collect();
+            assert_eq!(sills, [of(&heights[2]), None], "{}", at("sills"));
             // (51.1) A driving dimension between the door's two jambs: its width.
             let corners = door_jamb_corners(&doc);
             let held: Vec<_> = doc
@@ -1395,6 +1410,19 @@ fn every_fixture_opens_keeps_its_contents_and_saves_as_current() {
             at("deterministic save")
         );
     }
+}
+
+/// How high the fixture's walls are, how high its second one is, and the door's sill (54.24).
+fn fixture_heights() -> [drift_core::Amount; 3] {
+    let linked = |value: f64, expr: &str| drift_core::Amount {
+        value,
+        expr: Some(expr.into()),
+    };
+    [
+        linked(2700.0, "2400 + 300"),
+        1100.0.into(),
+        linked(37.5, "75 / 2"),
+    ]
 }
 
 /// The layers the fixture's bench was made of (54.23).
@@ -2566,6 +2594,19 @@ fn fixture_drawing() -> Document {
         standard: drift_core::Standard::Architectural,
         ..doc.draft_style()
     });
+    // (54.24) How high the walls are, one of them lower, and the door up a step.
+    let [height, lower, sill] = fixture_heights();
+    doc.set_wall_height(Some(height)).unwrap();
+    let (id, wall) = doc.walls().nth(1).map(|(id, w)| (id, w.clone())).unwrap();
+    let height = Some(lower);
+    doc.set_wall(id, drift_core::Wall { height, ..wall })
+        .unwrap();
+    let (id, door) = (doc.openings().next())
+        .map(|(id, o)| (id, o.clone()))
+        .unwrap();
+    let sill = Some(sill);
+    doc.set_opening(id, drift_core::Opening { sill, ..door })
+        .unwrap();
     doc
 }
 

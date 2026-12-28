@@ -580,6 +580,8 @@ struct Drawing {
     sketch_check: Option<app::checker_ui::SketchCheck>,
     /// The Inspector's thickness field being typed into, for the walls it was opened on.
     wall_thickness_text: Option<(Vec<drift_core::WallId>, String)>,
+    /// The height or sill being typed into a field, and whose it is.
+    height_text: Option<(app::heights_ui::HeightOf, String)>,
     /// The Inspector's offset distance field while it is being typed into, for these offsets.
     offset_distance_text: Option<(Vec<drift_core::OffsetId>, String)>,
     /// The picked opening's offset (0) or width (1) being typed in the Inspector.

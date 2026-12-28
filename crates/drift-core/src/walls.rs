@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::arrays::ArrayId;
+use crate::arrays::{Amount, ArrayId};
 use crate::blocks::InstanceId;
 use crate::document::EntityId;
 use crate::drafting::{FillId, FillStyle};
@@ -110,6 +110,9 @@ pub struct Wall {
     /// Thickness in mm, and the expression it comes from, if any ("t_ext", "W / 20").
     pub thickness: f64,
     pub thickness_expr: Option<String>,
+    /// How high it is (mm), where it has a height of its own: the drawing's walls' if not
+    /// ([`Document::wall_height`](crate::Document::wall_height)). Not drawn in plan.
+    pub height: Option<Amount>,
     pub justify: Justify,
     /// None: faces only, no fill.
     pub poche: Option<FillStyle>,
@@ -132,6 +135,7 @@ impl Wall {
             centre,
             thickness,
             thickness_expr: None,
+            height: None,
             justify: Justify::Centre,
             poche: Some(FillStyle::solid()),
             layer,

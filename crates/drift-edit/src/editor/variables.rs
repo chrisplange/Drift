@@ -47,7 +47,8 @@ impl Editor {
         self.apply_wall_thickness()?;
         self.apply_offset_distance()?;
         self.apply_array_amounts()?;
-        self.apply_opening_sizes()
+        self.apply_opening_sizes()?;
+        self.apply_heights()
     }
 
     /// Apply parameters, solve and commit the open transaction, or roll it back.

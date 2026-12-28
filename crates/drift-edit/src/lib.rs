@@ -61,6 +61,9 @@ pub mod fonts;
 pub mod frame_items;
 pub mod grids;
 pub mod guides;
+pub mod heights;
+#[cfg(test)]
+mod heights_tests;
 pub mod keynotes;
 pub mod labels;
 pub mod legends;

@@ -232,7 +232,8 @@ pub const EXTENSION: &str = "drift";
 /// 54.19 the file a block follows (`link`); 54.20 a block's text (`texts`);
 /// 54.21 arrays along a path (`path`);
 /// 54.22 a drawing drawn by architectural practice (`practice` in `drafting`);
-/// 54.23 the layers a block was made of (`layers`, `item_layers`, `fill_layers`, `text_layers`).
+/// 54.23 the layers a block was made of (`layers`, `item_layers`, `fill_layers`, `text_layers`);
+/// 54.24 how high walls are (`wall_height`, and `height` on a wall) and an opening's `sill`.
 /// Breaking: `reader` is 54 too.
 pub const FORMAT_VERSION: u32 = 54;
 /// The oldest version that reads what this build writes: the last breaking change, written as
@@ -1263,6 +1264,9 @@ struct FileRecord {
     /// Runs of wall and what they made (an addition at 42: fixture v42.1).
     #[serde(default)]
     walls: Vec<walls::WallRecord>,
+    /// How high those without a height of their own are (54.24).
+    #[serde(default)]
+    wall_height: Option<arrays::AmountRecord>,
     /// Dimensions showing a wall's thickness (an addition at 42: fixture v42.1).
     #[serde(default)]
     property_dims: Vec<walls::PropertyDimRecord>,
@@ -1670,6 +1674,8 @@ struct FileOut<'a> {
     // (After the entities, paths and fills they name.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     walls: Vec<walls::WallRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_height: Option<arrays::AmountRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     property_dims: Vec<walls::PropertyDimRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2012,6 +2018,7 @@ fn file_out_as_read<'a>(doc: &'a Document, meta: &'a Metadata, as_read: &AsRead)
             .texts()
             .map(|(id, t)| texts::text_record(id, t))
             .collect(),
+        wall_height: doc.wall_height().and_then(arrays::amount),
         walls: doc
             .walls()
             .map(|(id, w)| {
@@ -2217,6 +2224,8 @@ fn load_value_as_read(value: serde_json::Value) -> Result<Loaded, LoadError> {
     read_groups_and_paths(&mut doc, file.groups, file.stack, file.paths)?;
     insert_figures(&mut doc, file.figures)?;
     said.extend(walls::insert_walls(&mut doc, file.walls)?);
+    doc.set_wall_height(file.wall_height.map(arrays::read_amount))
+        .map_err(|_| LoadError::NonFinite("wall_height".into()))?;
     said.extend(offsets::insert_all(&mut doc, file.offsets)?);
     said.extend(arrays::insert_all(&mut doc, file.arrays)?);
     walls::insert_property_dims(&mut doc, file.property_dims)?;

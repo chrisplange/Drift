@@ -160,7 +160,7 @@ Also in the menus:
 
 **File → Drawing settings…** (also in the command palette) holds what is saved in the open
 drawing rather than as a preference. Its pages are down the left: **Project** and **Sheets**
-(title block masters, revisions, keynotes); **Units**, **Drafting** and **Areas and fills**;
+(title block masters, revisions, keynotes); **Units**, **Drafting**, **Areas and fills** and **Walls**;
 and **Styles** (named styles and view templates). Point at a section's heading (the **ⓘ** at
 its right) for what it is.
 
@@ -174,6 +174,9 @@ its right) for what it is.
 - **Units:** **Metric** or **Imperial**, the **Format**, **Decimals** or the fraction to
   **Round to**, and **Angles** decimals. See [Units and length formats](units.md).
 - **Closed areas and fills:** see [below](#closed-areas-and-fills).
+- **Walls and openings:** the **Wall height** of walls without a height of their own (a length or an
+  expression of variables; empty when it isn't said), and the **Size set** doors and windows come
+  from. See [How high walls are](../tutorials/14-walls.md#how-high-walls-are).
 - **Drafting:** **ISO 129**, **ASME Y14.5** or **Architectural** (ticks and smaller text,
   2.5 mm or 3/32" by the drawing's units; a new drawing in feet and inches starts on it),
   then **Annotation scale** (the scale the

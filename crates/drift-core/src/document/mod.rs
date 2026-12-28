@@ -158,6 +158,8 @@ pub struct Document {
     texts: Shared<BTreeMap<TextId, SketchText>>,
     /// Runs of wall, and the entities, paths and fills they made.
     walls: Shared<BTreeMap<WallId, Wall>>,
+    /// How high walls without a height of their own are.
+    wall_height: Option<crate::Amount>,
     /// Dimensions that show a wall's property (its thickness).
     property_dims: Shared<BTreeMap<PropertyDimId, PropertyDim>>,
     /// Doors, windows and openings in walls, and what their symbols made.
@@ -403,6 +405,7 @@ impl PartialEq for Document {
             && self.underlays == other.underlays
             && self.texts == other.texts
             && self.walls == other.walls
+            && self.wall_height == other.wall_height
             && self.property_dims == other.property_dims
             && self.openings == other.openings
             && self.offsets == other.offsets
@@ -459,6 +462,7 @@ impl Default for Document {
             underlays: BTreeMap::new().into(),
             texts: BTreeMap::new().into(),
             walls: BTreeMap::new().into(),
+            wall_height: None,
             property_dims: BTreeMap::new().into(),
             openings: BTreeMap::new().into(),
             offsets: BTreeMap::new().into(),

@@ -771,6 +771,7 @@ impl DriftApp {
             DrawingPage::Units => self.units_section(ui),
             DrawingPage::Drafting => self.drafting_section(ui),
             DrawingPage::Areas => self.rules_section(ui),
+            DrawingPage::Walls => self.walls_section(ui),
             DrawingPage::Styles => {
                 self.named_styles_section(ui);
                 self.view_templates_section(ui);
@@ -1248,6 +1249,8 @@ pub(crate) enum DrawingPage {
     Drafting,
     /// Closed areas and fills.
     Areas,
+    /// How high its walls are, and the sizes its openings come in.
+    Walls,
     /// Named styles and view templates.
     Styles,
 }
@@ -1264,6 +1267,7 @@ impl DrawingPage {
             DrawingPage::Units,
             DrawingPage::Drafting,
             DrawingPage::Areas,
+            DrawingPage::Walls,
         ],
         &[DrawingPage::Styles],
     ];
@@ -1275,6 +1279,7 @@ impl DrawingPage {
             DrawingPage::Units => "Units",
             DrawingPage::Drafting => "Drafting",
             DrawingPage::Areas => "Areas and fills",
+            DrawingPage::Walls => "Walls",
             DrawingPage::Styles => "Styles",
         }
     }

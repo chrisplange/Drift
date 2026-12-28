@@ -2,7 +2,7 @@
 //! offsets.
 
 use super::*;
-use crate::PropertyRef;
+use crate::{Amount, PropertyRef};
 
 impl Document {
     pub fn walls(&self) -> impl Iterator<Item = (WallId, &Wall)> {
@@ -17,6 +17,28 @@ impl Document {
         !self.walls.is_empty()
     }
 
+    /// How high the drawing's walls are (mm), but for those with a height of their own. None:
+    /// not said, as in a drawing from before there were heights.
+    pub fn wall_height(&self) -> Option<&Amount> {
+        self.wall_height.as_ref()
+    }
+
+    pub fn set_wall_height(&mut self, height: Option<Amount>) -> Result<(), DocumentError> {
+        if !height.as_ref().is_none_or(Amount::is_height) {
+            return Err(DocumentError::InvalidValue);
+        }
+        if self.wall_height != height {
+            self.touch_key(Key::WallHeight);
+            self.wall_height = height;
+        }
+        Ok(())
+    }
+
+    /// How high `wall` is (mm): its own height, else the drawing's walls'.
+    pub fn height_of(&self, wall: &Wall) -> Option<f64> {
+        wall.height.as_ref().or(self.wall_height()).map(|h| h.value)
+    }
+
     pub(super) fn check_wall(&self, wall: &Wall) -> Result<(), DocumentError> {
         if !self.paths.contains_key(&wall.centre) {
             return Err(DocumentError::BadName(
@@ -26,7 +48,9 @@ impl Document {
         if self.layer(wall.layer).is_none() {
             return Err(DocumentError::MissingLayer(wall.layer));
         }
-        if !(wall.thickness > 0.0 && wall.thickness.is_finite()) {
+        if !(wall.thickness > 0.0 && wall.thickness.is_finite())
+            || !wall.height.as_ref().is_none_or(Amount::is_height)
+        {
             return Err(DocumentError::InvalidValue);
         }
         Ok(())
@@ -208,6 +232,9 @@ impl Document {
             return Err(DocumentError::Degenerate("opening without its wall"));
         }
         if !(o.width > 0.0 && o.width.is_finite() && o.leaf.is_finite() && o.height.is_finite()) {
+            return Err(DocumentError::InvalidValue);
+        }
+        if !o.sill.as_ref().is_none_or(Amount::is_sill) {
             return Err(DocumentError::InvalidValue);
         }
         let jamb_ok = |v: Option<f64>| v.is_none_or(|v| v.is_finite() && v >= 0.0);

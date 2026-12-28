@@ -5167,6 +5167,27 @@ mod tests {
         (doc, walls, door)
     }
 
+    #[cfg(feature = "dwg")]
+    #[test]
+    fn heights_and_sills_change_nothing_exported() {
+        let (doc, walls, door) = corner();
+        let mut high = doc.clone();
+        high.set_wall_height(Some(2700.0.into())).unwrap();
+        let mut wall = high.wall(walls[1]).unwrap().clone();
+        wall.height = Some(1100.0.into());
+        high.set_wall(walls[1], wall).unwrap();
+        let mut o = high.opening(door).unwrap().clone();
+        o.sill = Some(900.0.into());
+        high.set_opening(door, o).unwrap();
+        assert_ne!(high, doc);
+        let (mut was, mut now) = (Editor::new(doc), Editor::new(high));
+        let patterns = PatternLibrary::default();
+        for format in [CadFormat::Dwg, CadFormat::Dxf, CadFormat::DxfR12] {
+            let write = |ed| cad_file(ed, &patterns, &painter(), format).unwrap();
+            assert!(write(&mut was) == write(&mut now), "{format:?}");
+        }
+    }
+
     #[test]
     fn a_hidden_wall_takes_its_door_and_its_part_of_the_fill() {
         use drift_core::ViewThing;

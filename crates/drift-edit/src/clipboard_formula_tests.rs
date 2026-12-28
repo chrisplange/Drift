@@ -71,6 +71,8 @@ fn copy_all(ed: &mut Editor) -> String {
 enum What {
     Width,
     Thickness,
+    Height,
+    Sill,
     Distance,
 }
 
@@ -84,6 +86,16 @@ fn newest(ed: &Editor, what: What) -> (f64, Option<String>) {
             let (_, w) = ed.doc.walls().max_by_key(|(id, _)| *id).unwrap();
             (w.thickness, w.thickness_expr.clone())
         }
+        What::Height => {
+            let (_, w) = ed.doc.walls().max_by_key(|(id, _)| *id).unwrap();
+            let h = w.height.clone().unwrap();
+            (h.value, h.expr)
+        }
+        What::Sill => {
+            let (_, o) = ed.doc.openings().max_by_key(|(id, _)| *id).unwrap();
+            let s = o.sill.clone().unwrap();
+            (s.value, s.expr)
+        }
         What::Distance => {
             let (_, o) = ed.doc.offsets().max_by_key(|(id, _)| *id).unwrap();
             (o.distance, o.distance_expr.clone())
@@ -94,12 +106,14 @@ fn newest(ed: &Editor, what: What) -> (f64, Option<String>) {
 /// A drawing with `what` set to the formula `x` (= `size`), copied whole.
 fn copied(what: What, size: f64) -> (Editor, String) {
     let mut ed = match what {
-        What::Width | What::Thickness => {
+        What::Width | What::Thickness | What::Height | What::Sill => {
             let (mut ed, w, o) = door();
             ed.add_variable("x", &size.to_string(), Kind::Length)
                 .unwrap();
             match what {
                 What::Width => ed.set_opening_width(o, "x").unwrap(),
+                What::Height => ed.set_wall_height(&[w], "x").unwrap(),
+                What::Sill => ed.set_opening_sill(&[o], "x").unwrap(),
                 _ => ed.set_wall_thickness(&[w], "x").unwrap(),
             }
             ed
@@ -117,9 +131,11 @@ fn copied(what: What, size: f64) -> (Editor, String) {
     (ed, text)
 }
 
-const CASES: [(What, f64, f64); 3] = [
+const CASES: [(What, f64, f64); 5] = [
     (What::Width, 1000.0, 600.0),
     (What::Thickness, 150.0, 200.0),
+    (What::Height, 2700.0, 2400.0),
+    (What::Sill, 900.0, 600.0),
     (What::Distance, 3.0, 5.0),
 ];
 

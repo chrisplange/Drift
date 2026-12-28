@@ -50,9 +50,13 @@
 //!   counter-clockwise and a hole clockwise). Each opening's `sides` are the two stretches of
 //!   face it took out, which with the jambs between them go round the gap counter-clockwise,
 //!   for the wall over (and under) it. An opening's `height` is left out where Drift doesn't
-//!   know it. Drift has no wall heights or sills: those are Blender's. Its `rooms` (left out
-//!   when empty) are those on either side of it. The walls' `fill` is the color of a solid fill
-//!   that has one of its own (left out for one in its layer's color, a hatch or none).
+//!   know it, and its `sill` (how far over the floor it starts) where none was set. Its `rooms`
+//!   (left out when empty) are those on either side of it. The walls' `fill` is the color of a
+//!   solid fill that has one of its own (left out for one in its layer's color, a hatch or
+//!   none).
+//! - How high walls are is `wall_height`, and by wall in `heights` for those of an entry with a
+//!   height of their own; each of that entry's regions then says which `walls` are round it.
+//!   What the drawing doesn't say is left out, and is Blender's.
 //! - **Inside and outside**: a wall face is inside where it bounds a room or an area the walls
 //!   close round (openings and all, a courtyard too), and outside anywhere else. `faces` says
 //!   which, a letter for each piece of an outline (from a knot to the next one), `i` or `o`: a
@@ -124,6 +128,9 @@ pub struct LinkFile {
     pub rooms: Vec<LinkRoom>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<LinkMark>,
+    /// How high they are, but for those with a height of their own. None: not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_height: Option<f64>,
     /// Walls that can't be made as they are now (an arc tighter than its wall is thick, half-way
     /// through a drag): Drift goes on showing them as they were, and so should Blender. And rooms
     /// with no closed area now (a wall round one deleted, to be drawn again).
@@ -188,6 +195,9 @@ pub struct LinkCopy {
 pub struct LinkWalls {
     /// Which walls, in id order.
     pub walls: Vec<String>,
+    /// The heights of those with one of their own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub heights: BTreeMap<String, f64>,
     pub layer: String,
     /// The color of their solid fill, if it has its own (sRGB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +208,9 @@ pub struct LinkWalls {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LinkRegion {
+    /// The walls round it, in id order, where one of the entry's has a height of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub walls: Vec<String>,
     pub outer: Loop,
     pub holes: Vec<Loop>,
     /// Of walls: which of each loop's pieces are inside faces (`i`), and which outside (`o`).
@@ -218,6 +231,9 @@ pub struct LinkOpening {
     /// None where Drift doesn't know it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
+    /// How far over the floor it starts. None where that isn't set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sill: Option<f64>,
     /// The wall's faces across the gap (open loops): the first from one jamb to the other, the
     /// second back again.
     pub sides: [Loop; 2],
@@ -335,6 +351,7 @@ pub fn link_file(doc: &Document, source: &str) -> LinkFile {
         walls,
         rooms: rooms(doc, &shapes, &arcs),
         marks: marks(doc),
+        wall_height: doc.wall_height().map(|h| metres(h.value)),
         held,
     }
 }
@@ -551,7 +568,8 @@ fn wall_groups(
             continue;
         };
         let inner: Vec<_> = holes.iter().filter_map(|h| g.loop_of(h)).collect();
-        let region = LinkRegion {
+        let mut region = LinkRegion {
+            walls: Vec::new(),
             outer: closed(&l),
             holes: inner.iter().map(closed).collect(),
             faces: std::iter::once(&l)
@@ -561,7 +579,9 @@ fn wall_groups(
         };
         let round = std::iter::once(outer).chain(holes);
         let ids = round.flat_map(|l| l.edges.iter().map(|(w, _)| *w));
-        found.push((ids.collect(), region));
+        let ids: BTreeSet<WallId> = ids.collect();
+        region.walls = ids.iter().map(WallId::to_string).collect();
+        found.push((ids, region));
     }
     // An opening parts a wall into regions of their own: those sharing a wall go together.
     let mut groups: Vec<(BTreeSet<WallId>, Vec<LinkRegion>)> = Vec::new();
@@ -586,43 +606,55 @@ fn wall_groups(
     let first = |ids: &BTreeSet<WallId>| ids.first().and_then(|w| doc.wall(*w));
     let groups = groups
         .into_iter()
-        .map(|(ids, regions)| LinkWalls {
-            layer: first(&ids)
-                .map_or(LayerId::DEFAULT, |w| w.layer)
-                .to_string(),
-            // (The same for all of them: others don't join.)
-            fill: first(&ids).and_then(|w| {
-                let solid = w.poche.as_ref().filter(|f| f.kind == FillKind::Solid);
-                Some(solid?.color?.0)
-            }),
-            regions,
-            openings: doc
-                .openings()
-                .filter(|(id, o)| ids.contains(&o.wall) && !g.unfit.contains(id))
-                .filter_map(|(id, o)| {
-                    let wall = by_id.get(&o.wall)?;
-                    let seg = wall.segs.get(usize::from(o.seg))?;
-                    let sides = sides(&g, id, o.wall, o.seg, seg)?;
-                    Some(LinkOpening {
-                        id: id.to_string(),
-                        wall: o.wall.to_string(),
-                        kind: match o.kind() {
-                            FamilyKind::Door => "door",
-                            FamilyKind::Window => "window",
-                            FamilyKind::Opening => "opening",
-                        }
-                        .into(),
-                        mark: o.mark.clone(),
-                        width: metres(o.width),
-                        height: (o.height > 0.0).then(|| metres(o.height)),
-                        faces: sides.iter().map(|s| indoors.face(s)).collect(),
-                        sides: sides.map(|s| knots_open(&s)),
-                        rooms: beside(rooms, seg, wall.offsets, o.span_on(seg.length())),
-                        symbol: symbol(doc, o, seg, wall.offsets),
+        .map(|(ids, mut regions)| {
+            let own = |id: &WallId| {
+                let height = doc.wall(*id)?.height.as_ref()?;
+                Some((id.to_string(), metres(height.value)))
+            };
+            let heights: BTreeMap<String, f64> = ids.iter().filter_map(own).collect();
+            if heights.is_empty() {
+                regions.iter_mut().for_each(|r| r.walls.clear());
+            }
+            LinkWalls {
+                layer: first(&ids)
+                    .map_or(LayerId::DEFAULT, |w| w.layer)
+                    .to_string(),
+                // (The same for all of them: others don't join.)
+                fill: first(&ids).and_then(|w| {
+                    let solid = w.poche.as_ref().filter(|f| f.kind == FillKind::Solid);
+                    Some(solid?.color?.0)
+                }),
+                regions,
+                openings: doc
+                    .openings()
+                    .filter(|(id, o)| ids.contains(&o.wall) && !g.unfit.contains(id))
+                    .filter_map(|(id, o)| {
+                        let wall = by_id.get(&o.wall)?;
+                        let seg = wall.segs.get(usize::from(o.seg))?;
+                        let sides = sides(&g, id, o.wall, o.seg, seg)?;
+                        Some(LinkOpening {
+                            id: id.to_string(),
+                            wall: o.wall.to_string(),
+                            kind: match o.kind() {
+                                FamilyKind::Door => "door",
+                                FamilyKind::Window => "window",
+                                FamilyKind::Opening => "opening",
+                            }
+                            .into(),
+                            mark: o.mark.clone(),
+                            width: metres(o.width),
+                            height: (o.height > 0.0).then(|| metres(o.height)),
+                            sill: o.sill.as_ref().map(|s| metres(s.value)),
+                            faces: sides.iter().map(|s| indoors.face(s)).collect(),
+                            sides: sides.map(|s| knots_open(&s)),
+                            rooms: beside(rooms, seg, wall.offsets, o.span_on(seg.length())),
+                            symbol: symbol(doc, o, seg, wall.offsets),
+                        })
                     })
-                })
-                .collect(),
-            walls: ids.iter().map(WallId::to_string).collect(),
+                    .collect(),
+                walls: ids.iter().map(WallId::to_string).collect(),
+                heights,
+            }
         })
         .collect();
     (groups, held, arcs)
@@ -703,6 +735,7 @@ fn rooms(doc: &Document, shapes: &RoomShapes, arcs: &[Edge]) -> Vec<LinkRoom> {
                 name: r.name.clone(),
                 number: r.number.clone(),
                 outline: LinkRegion {
+                    walls: Vec::new(),
                     outer: outline(&region.outer),
                     holes: region.holes.iter().map(outline).collect(),
                     faces: Vec::new(),
@@ -1687,6 +1720,57 @@ mod tests {
         unlink(&drawing).unwrap();
         assert!(!is_linked(&drawing));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn heights_and_sills_go_along_where_they_are_set() {
+        let mut doc = plan();
+        let plain = write(&doc, "Plan.drift");
+        assert!(!plain.contains("sill") && !plain.contains("\"wall_height\""));
+        assert!(!plain.contains("\"heights\""));
+        doc.set_wall_height(Some(2700.0.into())).unwrap();
+        // The wall across the room has another door, and is lower; the curved one is as high as the drawing says.
+        let across = doc.walls().nth(1).map(|(id, w)| (id, w.clone())).unwrap();
+        let lower = drift_core::Wall {
+            height: Some(1100.0.into()),
+            ..across.1
+        };
+        doc.set_wall(across.0, lower).unwrap();
+        opening(
+            &mut doc,
+            across.0,
+            0,
+            "door.single",
+            (2500.0, 800.0, 2100.0),
+        );
+        walls::regenerate(&mut doc);
+        let window = (doc.openings())
+            .find(|(_, o)| o.kind() == FamilyKind::Window)
+            .map(|(id, o)| (id, o.clone()))
+            .unwrap();
+        let raised = Opening {
+            sill: Some(900.0.into()),
+            ..window.1
+        };
+        doc.set_opening(window.0, raised).unwrap();
+
+        let text = write(&doc, "Plan.drift");
+        let file = parse(&text).unwrap();
+        assert_eq!(file, link_file(&doc, "Plan.drift"));
+        assert_eq!(file.wall_height, Some(2.7));
+        let across = across.0.to_string();
+        let house = &file.walls[0];
+        assert_eq!(house.heights, BTreeMap::from([(across.clone(), 1.1)]));
+        // What is between the wall's two doors is its own alone.
+        let alone = |r: &&LinkRegion| r.walls == [across.as_str()];
+        assert_eq!(house.regions.iter().filter(alone).count(), 1);
+        assert!(house.regions.iter().all(|r| !r.walls.is_empty()));
+        assert!(file.walls[1].heights.is_empty());
+        assert!(file.walls[1].regions.iter().all(|r| r.walls.is_empty()));
+        for o in file.walls.iter().flat_map(|w| &w.openings) {
+            let set = (o.id == window.0.to_string()).then_some(0.9);
+            assert_eq!(o.sill, set, "{}", o.id);
+        }
     }
 
     /// The add-on's tests read this file: it must be exactly what Drift writes.

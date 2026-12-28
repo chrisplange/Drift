@@ -33,6 +33,7 @@ pub(crate) mod grid_ui;
 mod groups_ui;
 pub(crate) mod guard;
 pub(crate) mod hatch_ui;
+pub(crate) mod heights_ui;
 pub(crate) mod import_ui;
 pub(crate) mod inspector;
 pub(crate) mod issue_set;

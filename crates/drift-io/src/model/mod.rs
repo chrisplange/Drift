@@ -139,7 +139,7 @@ impl Side {
 
     /// Its column and row, the front view at the middle, or `None` for one that goes after
     /// the others.
-    fn cell(self, angle: Angle) -> Option<(i32, i32)> {
+    pub fn cell(self, angle: Angle) -> Option<(i32, i32)> {
         let side = if angle == Angle::Third { 1 } else { -1 };
         match self {
             Side::Front => Some((0, 0)),
@@ -313,9 +313,12 @@ pub fn views(mesh: &Mesh, options: &Options) -> Result<ViewSet, String> {
     Ok(set)
 }
 
+/// The room between two views laid out side by side, of the model's longest side.
+pub const VIEW_GAP: f64 = 0.35;
+
 fn lay_out(set: &mut ViewSet, drawn: Vec<(Side, DVec2, Drawn)>, angle: Angle, longest: f64) {
     // Room for dimensions between the views.
-    let gap = longest * 0.35;
+    let gap = longest * VIEW_GAP;
     // The others after the last column, in the front view's row.
     let mut last = drawn
         .iter()
@@ -424,10 +427,9 @@ pub struct Placement {
     pub scale: f64,
 }
 
-/// Add the views to a document, moved by `at`, inside the caller's transaction: curves, a hatch
-/// in what sections cut, and a view round each at 1 : `scale`.
-pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64) -> Placement {
-    let layer = |name: &str, line_type, weight| DxfLayer {
+/// A layer views are drawn on.
+fn layer(name: &str, line_type: LineType, weight: f64) -> DxfLayer {
+    DxfLayer {
         name: name.into(),
         color: None,
         line_type,
@@ -435,7 +437,38 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
         visible: true,
         locked: false,
         printable: true,
-    };
+    }
+}
+
+/// A curve of a view, on the layer called `on`.
+fn drawn_on(on: &str, shape: Shape) -> DxfEntity {
+    DxfEntity {
+        layer: on.into(),
+        shape,
+        line_type: None,
+        color: None,
+        weight: None,
+    }
+}
+
+/// Curves drawn from a model (all that is seen of it, no hidden lines or sections), each
+/// moved by its own `DVec2`, as a drawing to import: on the layer [`add_to_document`] puts
+/// them on.
+pub fn edges(shapes: impl IntoIterator<Item = (Shape, DVec2)>) -> DxfImport {
+    DxfImport {
+        entities: shapes
+            .into_iter()
+            .map(|(s, by)| drawn_on(VISIBLE_LAYER, shifted(&s, by)))
+            .collect(),
+        layers: vec![layer(VISIBLE_LAYER, LineType::Continuous, 0.35)],
+        says_unit: true,
+        ..Default::default()
+    }
+}
+
+/// Add the views to a document, moved by `at`, inside the caller's transaction: curves, a hatch
+/// in what sections cut, and a view round each at 1 : `scale`.
+pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64) -> Placement {
     let mut import = DxfImport {
         layers: vec![
             layer(VISIBLE_LAYER, LineType::Continuous, 0.35),
@@ -448,18 +481,12 @@ pub fn add_to_document(doc: &mut Document, set: &ViewSet, at: DVec2, scale: f64)
     };
     for v in &set.views {
         import.entities.extend(v.shapes.iter().map(|(shape, ink)| {
-            DxfEntity {
-                layer: match ink {
-                    Ink::Cut => CUT_LAYER,
-                    Ink::Visible => VISIBLE_LAYER,
-                    Ink::Hidden => HIDDEN_LAYER,
-                }
-                .into(),
-                shape: shifted(shape, at),
-                line_type: None,
-                color: None,
-                weight: None,
-            }
+            let on = match ink {
+                Ink::Cut => CUT_LAYER,
+                Ink::Visible => VISIBLE_LAYER,
+                Ink::Hidden => HIDDEN_LAYER,
+            };
+            drawn_on(on, shifted(shape, at))
         }));
         import.hatches.extend(v.cut.iter().map(|piece| {
             DxfHatch {

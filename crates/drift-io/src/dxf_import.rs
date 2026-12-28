@@ -2220,6 +2220,51 @@ impl DxfImport {
         by_name
     }
 
+    /// The block copies place under `name`, as a drawing of its own with its base point at the
+    /// origin: its curves, hatches and text, loose, to be edited or traced as any others.
+    /// What is on the layer "0" in it (the layer of whichever copy shows it) goes on the
+    /// layer of its first copy. What the drawing leaves out and says of itself isn't of the
+    /// block, so that isn't kept. None if there is no such block.
+    pub fn only_block(&self, name: &str) -> Option<DxfImport> {
+        let block = self.blocks.iter().find(|b| b.name == name)?;
+        let on = self.inserts.iter().find(|i| i.block == name);
+        let on = on.map_or("0", |i| i.layer.as_str());
+        let layer = |own: &str| if own == "0" { on } else { own }.to_owned();
+        let mut only = DxfImport {
+            entities: (block.entities.iter())
+                .map(|e| DxfEntity {
+                    layer: layer(&e.layer),
+                    ..e.clone()
+                })
+                .collect(),
+            texts: (block.texts.iter())
+                .map(|t| DxfText {
+                    layer: layer(&t.layer),
+                    ..t.clone()
+                })
+                .collect(),
+            hatches: (block.hatches.iter())
+                .map(|h| DxfHatch {
+                    layer: layer(&h.layer),
+                    ..h.clone()
+                })
+                .collect(),
+            fill_edges_construction: self.fill_edges_construction,
+            sheet_rounded: self.sheet_rounded,
+            says_unit: self.says_unit,
+            says_imperial: self.says_imperial,
+            ..Default::default()
+        };
+        let mut used: BTreeSet<&str> = BTreeSet::new();
+        used.extend(only.entities.iter().map(|e| e.layer.as_str()));
+        used.extend(only.texts.iter().map(|t| t.layer.as_str()));
+        used.extend(only.hatches.iter().map(|h| h.layer.as_str()));
+        let layers = self.layers.iter();
+        let layers = layers.filter(|l| used.iter().any(|u| u.eq_ignore_ascii_case(&l.name)));
+        only.layers = layers.cloned().collect();
+        Some(only)
+    }
+
     /// The drawing as [`read_at`] reads it at 1 : `k` times what it was read at, without
     /// reading the file again. (Block copies keep their own scales, as there.)
     pub fn scaled(mut self, k: f64) -> Self {
@@ -5984,5 +6029,33 @@ mod probe {
         for note in &report.notes {
             println!("  note: {note}");
         }
+    }
+
+    /// A block brought in by itself is its curves loose, with its base point at the origin;
+    /// what it has on layer 0 goes on the layer of its copy.
+    #[test]
+    fn one_block_comes_out_of_a_drawing() {
+        use crate::dxf::read;
+        use drift_core::{DVec2, Shape};
+        let text = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+            0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n2\nDOORS\n70\n0\n62\n1\n6\nCONTINUOUS\n\
+            0\nLAYER\n2\nWALLS\n70\n0\n62\n2\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+            0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nDOOR\n10\n5\n20\n0\n\
+            0\nLINE\n8\n0\n10\n5\n20\n0\n11\n85\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
+            0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALLS\n10\n0\n20\n0\n11\n999\n21\n0\n\
+            0\nINSERT\n8\nDOORS\n2\nDOOR\n10\n400\n20\n300\n50\n90\n0\nENDSEC\n0\nEOF\n";
+        let import = read(text, 1.0).unwrap();
+        let only = import.only_block("DOOR").unwrap();
+        let shapes: Vec<Shape> = only.entities.iter().map(|e| e.shape).collect();
+        let line = Shape::Line {
+            a: DVec2::ZERO,
+            b: DVec2::new(80.0, 0.0),
+        };
+        assert_eq!(shapes, [line]);
+        assert_eq!(only.entities[0].layer, "DOORS");
+        let layers: Vec<&str> = only.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(layers, ["DOORS"]);
+        assert!(only.inserts.is_empty() && only.blocks.is_empty() && only.says_unit);
+        assert!(import.only_block("WINDOW").is_none());
     }
 }

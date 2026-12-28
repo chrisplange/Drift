@@ -731,6 +731,23 @@ impl Editor {
         Ok(self.add_drawn(cad_underlay(name, import, scale)?))
     }
 
+    /// Part of a DXF or DWG drawing (`import`: a block of it, or a view of the 3D model it
+    /// holds), called `part`, as an underlay drawn at 1 : `scale`. It says which part it is,
+    /// and so isn't taken for the file's whole drawing: a newer version of the file, which
+    /// is all of it, can't replace it.
+    pub fn import_cad_part_underlay(
+        &mut self,
+        name: &str,
+        part: &str,
+        import: &drift_io::dxf::DxfImport,
+        scale: f64,
+    ) -> Result<UnderlayReport, String> {
+        let mut drawn = cad_underlay(name, import, scale)?;
+        drawn.underlay.name = part.to_owned();
+        drawn.underlay.source = format!("{name} ({part})");
+        Ok(self.add_drawn(drawn))
+    }
+
     fn add_drawn(&mut self, drawn: Drawn) -> UnderlayReport {
         let id = self.add_underlay(drawn.underlay);
         UnderlayReport {
@@ -1084,6 +1101,25 @@ pub fn read_dwg_at(
     drawn_at: f64,
 ) -> Result<drift_io::dxf::DxfImport, String> {
     drift_io::dwg_import::read_at(bytes, mm_per_unit, drawn_at)
+}
+
+/// [`read_dwg`], and the DXF text the file was read as (see
+/// `drift_io::dwg_import::read_with_text`).
+#[cfg(feature = "dwg")]
+pub(crate) fn read_dwg_with_text(
+    bytes: &[u8],
+    mm_per_unit: f64,
+) -> Result<(drift_io::dxf::DxfImport, String), String> {
+    drift_io::dwg_import::read_with_text(bytes, mm_per_unit, 1.0)
+}
+
+/// [`read_dwg`], and its text: not in builds without the `dwg` feature.
+#[cfg(not(feature = "dwg"))]
+pub(crate) fn read_dwg_with_text(
+    bytes: &[u8],
+    mm_per_unit: f64,
+) -> Result<(drift_io::dxf::DxfImport, String), String> {
+    read_dwg(bytes, mm_per_unit).map(|import| (import, String::new()))
 }
 
 /// Read a DWG drawing: not in builds without the `dwg` feature.

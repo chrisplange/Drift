@@ -659,3 +659,145 @@ fn smooth_is_offered_where_curves_meet_and_never_makes_a_cusp() {
         assert!(labels(&ed).is_empty());
     }
 }
+
+/// The four points of a pen curve.
+fn point_ids(ed: &Editor, id: EntityId) -> [EntityId; 4] {
+    match ed.doc.get(id).unwrap().kind {
+        EntityKind::Bezier { a, c1, c2, b } => [a, c1, c2, b],
+        kind => panic!("a pen curve, not {kind:?}"),
+    }
+}
+
+/// Two pen curves in line at the origin, one a good deal tighter there.
+const UNEVEN: [[DVec2; 4]; 2] = [
+    [
+        DVec2::new(-60.0, 20.0),
+        DVec2::new(-40.0, 5.0),
+        DVec2::new(-10.0, 0.0),
+        DVec2::ZERO,
+    ],
+    [
+        DVec2::ZERO,
+        DVec2::new(20.0, 0.0),
+        DVec2::new(30.0, 60.0),
+        DVec2::new(60.0, 90.0),
+    ],
+];
+
+#[test]
+fn a_dimensioned_handle_keeps_its_length_and_the_other_evens() {
+    let [a, b] = UNEVEN;
+    let mut ed = Editor::default();
+    let ids = draw(&mut ed, &[Draw::Pen(a), Draw::Pen(b)]);
+    let sized = |ed: &mut Editor, curve: EntityId, [h, p]: [usize; 2], value| {
+        let at = point_ids(ed, curve);
+        let (a, b) = (at[h], at[p]);
+        ed.add_constraints("Distance", &[Constraint::Distance { a, b, value }])
+            .unwrap();
+    };
+    sized(&mut ed, ids[0], [2, 3], 10.0);
+    assert_eq!(even(&mut ed, ids[0], ids[1]), Ok(Aligned::Moved));
+    assert!(apart(&ed, ids[0], ids[1]) < 1e-9);
+    for (now, was) in points(&ed, ids[0]).iter().zip(a) {
+        assert!(now.distance(was) < 1e-9, "{now} {was}");
+    }
+    // Both set: nothing left to give.
+    ed.undo();
+    sized(&mut ed, ids[1], [1, 0], 20.0);
+    let before = everything(&ed);
+    assert_eq!(even(&mut ed, ids[0], ids[1]), Err(HELD.into()));
+    assert_eq!(everything(&ed), before);
+}
+
+#[test]
+fn a_mirrored_outline_is_evened_on_both_sides() {
+    // The solve shares a move between a handle and its mirror image, so once isn't enough.
+    let m = |q: DVec2| v(q.x, -40.0 - q.y);
+    let [a, b] = UNEVEN;
+    let mut ed = Editor::default();
+    let ids = draw(
+        &mut ed,
+        &[
+            Draw::Pen(a),
+            Draw::Pen(b),
+            Draw::Pen(a.map(m)),
+            Draw::Pen(b.map(m)),
+            Draw::Line(v(-80.0, -20.0), v(80.0, -20.0)),
+        ],
+    );
+    let mut mirrored = Vec::new();
+    for (x, y, from) in [(0, 2, 0), (1, 3, 1)] {
+        let (p, q) = (point_ids(&ed, ids[x]), point_ids(&ed, ids[y]));
+        mirrored.extend((from..4).map(|k| Constraint::Symmetric {
+            a: p[k],
+            b: q[k],
+            axis: ids[4],
+        }));
+    }
+    ed.add_constraints("Symmetric", &mirrored).unwrap();
+    assert_eq!(even(&mut ed, ids[0], ids[1]), Ok(Aligned::Moved));
+    for (x, y) in [(0, 1), (2, 3)] {
+        assert!(apart(&ed, ids[x], ids[y]) < 1e-5);
+    }
+    for (id, was) in ids[..4].iter().zip([a, b, a.map(m), b.map(m)]) {
+        let now = points(&ed, *id);
+        assert!(now[0].distance(was[0]) < 1e-7 && now[3].distance(was[3]) < 1e-7);
+    }
+}
+
+#[test]
+fn an_arrays_copy_is_evened_at_its_source() {
+    let [a, b] = UNEVEN;
+    let mut ed = Editor::default();
+    let ids = draw(&mut ed, &[Draw::Pen(a), Draw::Pen(b)]);
+    let row = crate::arrays_tests::row(2.0, 200.0);
+    let array = crate::arrays_tests::array(&mut ed, &ids, row);
+    let copies: Vec<EntityId> = ed
+        .doc
+        .array(array)
+        .unwrap()
+        .made
+        .curves
+        .values()
+        .copied()
+        .collect();
+    let steps = ed.history.undo_depth();
+    assert_eq!(even(&mut ed, copies[0], copies[1]), Err(FOLLOWS.into()));
+    assert_eq!(ed.history.undo_depth(), steps, "no step that does nothing");
+    assert_eq!(even(&mut ed, ids[0], ids[1]), Ok(Aligned::Moved));
+    assert!(apart(&ed, copies[0], copies[1]) < 1e-9, "it follows");
+}
+
+#[test]
+fn smoothing_a_point_leaves_it_and_the_line_where_they_are() {
+    let line = [v(-50.0, 0.0), v(0.0, 0.0)];
+    // From a little off in line to doubling back, either side.
+    for step in -17..=17 {
+        let way = DVec2::from_angle(f64::from(step) * 0.18);
+        let pen = [v(0.0, 0.0), way * 20.0, v(40.0, 30.0), v(60.0, 60.0)];
+        for by_pen in [false, true] {
+            let mut ed = Editor::default();
+            let ids = draw(&mut ed, &[Draw::Line(line[0], line[1]), Draw::Pen(pen)]);
+            let p = shared(&ed, ids[0], ids[1]);
+            ed.selection = [p].into();
+            if by_pen {
+                assert_eq!(ed.toggle_smooth(p), Ok(true));
+            } else {
+                let option = ed.relation_options().remove(0);
+                assert_eq!(option.label, "Tangent");
+                ed.add_picked_constraints("Tangent", &option.constraints)
+                    .unwrap();
+            }
+            let Some(Shape::Line { a, b }) = ed.doc.shape(ids[0]) else {
+                panic!("a line")
+            };
+            assert!(
+                a.distance(line[0]) < 1e-9 && b.distance(line[1]) < 1e-9,
+                "{step}: {a} {b}"
+            );
+            let now = points(&ed, ids[1]);
+            assert!(now[1].distance(v(20.0, 0.0)) < 1e-6, "{step}: {}", now[1]);
+            assert_eq!(now[2..], pen[2..]);
+        }
+    }
+}

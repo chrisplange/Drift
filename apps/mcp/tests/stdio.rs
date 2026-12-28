@@ -157,6 +157,7 @@ fn lists_its_tools() {
         "render",
         "analyze",
         "import_file",
+        "simplify",
         "blocks",
         "batch",
         "run_script",

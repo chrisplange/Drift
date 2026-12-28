@@ -417,7 +417,34 @@ fn what_is_not_round_stays_segments() {
         let y = |k: usize| if k.is_multiple_of(2) { 100.0 } else { 100.4 };
         s.line(v(k as f64, y(k)), v(k as f64 + 1.0, y(k + 1)));
     }
-    assert!(s.plan().is_empty());
+    // Without the pass for smooth curves, both stay as they are.
+    let arcs_only = Options::new(TOL).with(Pass::Curves, false);
+    assert!(plan(&s.curves, &HashSet::new(), &arcs_only).is_empty());
+    // With it the parabola is a few Béziers, each through every corner it replaces; the
+    // zigzag is no curve.
+    let p = s.plan();
+    assert!(p.changes.iter().all(|c| c.pass == Pass::Curves));
+    assert!(
+        (1..=12).contains(&p.made(Pass::Curves)),
+        "{}",
+        p.made(Pass::Curves)
+    );
+    assert!(
+        p.changes
+            .iter()
+            .all(|c| c.removed.iter().all(|id| id.0 < 40))
+    );
+    assert!(p.moved() <= TOL);
+    let after = s.after(&p);
+    assert_eq!(after.iter().filter(|(id, _)| id.0 >= 40).count(), 20);
+    for (_, shape) in after.iter().filter(|(id, _)| id.0 < 40) {
+        let Shape::Bezier { p } = shape else { continue };
+        for k in 0..=40 {
+            let (on, _) = crate::primitives::nearest_on_bezier(p, at(k));
+            let inside = at(k).x >= p[0].x - 1e-9 && at(k).x <= p[3].x + 1e-9;
+            assert!(!inside || on.distance(at(k)) <= TOL + 1e-9, "corner {k}");
+        }
+    }
 }
 
 #[test]
@@ -771,7 +798,9 @@ fn nothing_moves_farther_than_the_tolerance() {
         }
         let p = s.plan();
         assert!(!p.is_empty());
-        assert!(p.moved() <= TOL, "round {round}: moved {}", p.moved());
+        // (An end that was on a segment follows onto the curve made of it.)
+        let most = TOL + 1.05 * p.sag();
+        assert!(p.moved() <= most, "round {round}: moved {}", p.moved());
         let after = s.after(&p);
         for c in &p.changes {
             let Some(keep) = c.keep else { continue };
@@ -854,10 +883,272 @@ fn a_shallow_bend_and_an_ellipse_stay_segments() {
     for k in 0..64 {
         s.line(at(k), at(k + 1));
     }
-    assert!(s.plan().is_empty());
+    let arcs_only = Options::new(TOL).with(Pass::Curves, false);
+    assert!(plan(&s.curves, &HashSet::new(), &arcs_only).is_empty());
+    // As smooth curves, the bend is the arc its corners are on, and the ellipse a few
+    // Béziers.
+    let p = s.plan();
+    assert!(p.changes.iter().all(|c| c.pass == Pass::Curves));
+    let of_bend = |c: &&Change| c.removed.iter().all(|id| id.0 < 8);
+    let bend: Vec<&Change> = p.changes.iter().filter(of_bend).collect();
+    assert_eq!(bend.len(), 1);
+    assert!(matches!(
+        bend[0].becomes,
+        Some(Becomes { shape: Shape::Arc { radius, .. }, .. }) if (radius - 500.0).abs() < 1e-6
+    ));
+    assert!(
+        (2..=32).contains(&(p.changes.len() - 1)),
+        "{}",
+        p.changes.len()
+    );
     // Asked for less of a circle, the bend is an arc.
-    let mut options = Options::new(TOL);
+    let mut options = arcs_only;
     options.min_sweep = 0.05;
     let p = plan(&s.curves[..8], &HashSet::new(), &options);
     assert_eq!((p.made(Pass::Arcs), p.removed(Pass::Arcs)), (1, 7));
+}
+
+/// Corners along `f` at `n + 1` even places from 0 to 1, as lines end to end.
+fn drawn_in_segments(s: &mut Sketch, n: usize, f: impl Fn(f64) -> DVec2) {
+    for k in 0..n {
+        s.line(f(k as f64 / n as f64), f((k + 1) as f64 / n as f64));
+    }
+}
+
+#[test]
+fn a_smooth_curve_in_segments_becomes_a_few_beziers_through_its_corners() {
+    let mut s = Sketch::default();
+    // A seat's front edge, as another program wrote it: 120 short lines along a curve that
+    // is no arc, running into a long straight line at each end.
+    let edge = |t: f64| v(300.0 * t, 60.0 * (PI * t).sin().powi(2));
+    drawn_in_segments(&mut s, 120, edge);
+    s.line(v(-200.0, 0.0), v(0.0, 0.0));
+    s.line(v(300.0, 0.0), v(500.0, 0.0));
+    let tol = 0.3;
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(tol));
+    assert!(p.changes.iter().all(|c| c.pass == Pass::Curves));
+    assert!(
+        (1..=6).contains(&p.made(Pass::Curves)),
+        "{}",
+        p.made(Pass::Curves)
+    );
+    assert_eq!(p.removed(Pass::Curves) + p.made(Pass::Curves), 120);
+    assert!(p.moved() <= tol);
+    // Every corner that was there is within the tolerance of a curve that is there now,
+    // and the straight lines are as they were.
+    let after = s.after(&p);
+    assert_eq!(after.len(), 2 + p.made(Pass::Curves));
+    for k in 0..=120 {
+        let at = edge(k as f64 / 120.0);
+        let off = after
+            .iter()
+            .map(|(_, shape)| crate::primitives::nearest_point(shape, at).distance(at))
+            .fold(f64::MAX, f64::min);
+        assert!(off <= tol + 1e-9, "corner {k} is {off} off");
+    }
+    // Each curve carries on where the last one ended, in the same direction.
+    let mut beziers: Vec<[DVec2; 4]> = after
+        .iter()
+        .filter_map(|(_, s)| match s {
+            Shape::Bezier { p } => Some(*p),
+            _ => None,
+        })
+        .collect();
+    beziers.sort_by(|a, b| a[0].x.total_cmp(&b[0].x));
+    for pair in beziers.windows(2) {
+        assert_eq!(pair[0][3], pair[1][0]);
+        let (d0, d1) = (pair[0][3] - pair[0][2], pair[1][1] - pair[1][0]);
+        assert!(d0.normalize().perp_dot(d1.normalize()).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_polygon_and_a_bent_line_are_no_curves() {
+    let mut s = Sketch::default();
+    // An octagon: corners on a circle, but all the way round.
+    let corner = |k: usize| DVec2::from_angle(TAU * (k % 8) as f64 / 8.0) * 50.0;
+    for k in 0..8 {
+        s.line(corner(k), corner(k + 1));
+    }
+    // A bracket: four long sides at gentle angles.
+    let bracket = [
+        v(200.0, 0.0),
+        v(260.0, 5.0),
+        v(300.0, 30.0),
+        v(310.0, 90.0),
+        v(300.0, 160.0),
+    ];
+    for pair in bracket.windows(2) {
+        s.line(pair[0], pair[1]);
+    }
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(0.3));
+    assert!(p.is_empty(), "{p:?}");
+}
+
+#[test]
+fn an_arc_drawn_coarsely_is_an_arc() {
+    let mut s = Sketch::default();
+    // A notch: two lines into a half circle of six segments (half a radian a corner).
+    let round = |k: usize| v(0.0, 0.0) + DVec2::from_angle(FRAC_PI_2 + PI * k as f64 / 6.0) * 8.0;
+    for k in 0..6 {
+        s.line(round(k), round(k + 1));
+    }
+    s.line(v(40.0, 8.0), round(0));
+    s.line(round(6), v(40.0, -8.0));
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(0.05));
+    assert_eq!((p.made(Pass::Curves), p.removed(Pass::Curves)), (1, 5));
+    let Some(Becomes {
+        shape:
+            Shape::Arc {
+                center,
+                radius,
+                sweep,
+                ..
+            },
+        ..
+    }) = p.changes[0].becomes
+    else {
+        panic!("{:?}", p.changes[0]);
+    };
+    assert!(center.length() < 1e-9 && (radius - 8.0).abs() < 1e-9 && (sweep - PI).abs() < 1e-9);
+    assert_eq!(s.after(&p).len(), 3);
+}
+
+/// One half of a shape that is the same above and below `y = 0`, as lines: an outline that
+/// ends `gap` short of that line at both ends, with a curved side in `n` segments.
+fn half(s: &mut Sketch, up: f64, gap: f64, n: usize) {
+    let side = |t: f64| {
+        v(
+            100.0 + 30.0 * (PI * t / 2.0).sin(),
+            up * (80.0 - 80.0 * t).max(gap),
+        )
+    };
+    drawn_in_segments(s, n, side);
+    s.line(v(100.0, up * 80.0), v(0.0, up * 80.0));
+    s.line(v(0.0, up * 80.0), v(0.0, up * 40.0));
+    s.line(v(0.0, up * 40.0), v(-20.0, up * 40.0));
+    s.line(v(-20.0, up * 40.0), v(-20.0, up * gap));
+}
+
+#[test]
+fn halves_drawn_a_hair_apart_meet_on_the_line_they_are_the_same_on_both_sides_of() {
+    let mut s = Sketch {
+        apart: true,
+        ..Sketch::default()
+    };
+    half(&mut s, 1.0, 0.02, 40);
+    half(&mut s, -1.0, 0.02, 40);
+    // (Farther apart than the tolerance: only knowing the line brings them together.)
+    let tol = 0.03;
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(tol));
+    assert_eq!(
+        p.mirror,
+        Some(Mirror {
+            level: true,
+            at: 0.0
+        })
+    );
+    let on_line: Vec<&Snap> = p.snaps.iter().filter(|s| s.onto.is_none()).collect();
+    assert_eq!(on_line.len(), 4);
+    assert!(
+        on_line
+            .iter()
+            .all(|s| s.at.y == 0.0 && (s.moved - 0.02).abs() < 1e-12)
+    );
+    // The curved sides become the same curves, seen in the line.
+    let after = s.after(&p);
+    let beziers = |up: f64| -> Vec<[DVec2; 4]> {
+        let mut found: Vec<[DVec2; 4]> = after
+            .iter()
+            .filter_map(|(_, s)| match s {
+                Shape::Bezier { p } if p[1].y * up > 0.0 => Some(*p),
+                _ => None,
+            })
+            .map(|p| {
+                if p[0].y * up > p[3].y * up {
+                    p
+                } else {
+                    [p[3], p[2], p[1], p[0]]
+                }
+            })
+            .collect();
+        found.sort_by(|a, b| (a[0].y * up).total_cmp(&(b[0].y * up)));
+        found
+    };
+    let (above, below) = (beziers(1.0), beziers(-1.0));
+    assert!(!above.is_empty() && above.len() == below.len());
+    for (a, b) in above.iter().zip(&below) {
+        for k in 0..4 {
+            assert!(a[k].distance(v(b[k].x, -b[k].y)) < 1e-9, "{a:?} {b:?}");
+        }
+    }
+    // Without it they stay apart.
+    let mut alone = Options::new(tol);
+    alone.symmetry = false;
+    let p = plan(&s.curves, &HashSet::new(), &alone);
+    assert!(p.mirror.is_none() && p.snaps.iter().all(|s| s.onto.is_some()));
+}
+
+#[test]
+fn a_corner_only_one_half_has_goes() {
+    let mut s = Sketch::default();
+    half(&mut s, 1.0, 0.0, 40);
+    half(&mut s, -1.0, 0.0, 40);
+    // The left edge, x = -20 from 40 down to -40, is two lines that meet on the line of
+    // symmetry. Bend the upper one a little, at a corner the lower one doesn't have.
+    let upper = s
+        .curves
+        .iter()
+        .position(|c| {
+            c.shape
+                == Shape::Line {
+                    a: v(-20.0, 40.0),
+                    b: v(-20.0, 0.0),
+                }
+        })
+        .unwrap();
+    let (a, b) = (v(-20.0, 40.0), v(-20.08, 15.0));
+    s.curves[upper].shape = Shape::Line { a, b };
+    s.curves[upper].ends = Some([s.point(a), s.point(b)]);
+    s.line(b, v(-20.0, 0.0));
+    let tol = 0.03;
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(tol));
+    assert!(p.mirror.is_some());
+    let after = s.after(&p);
+    let edge = Shape::Line {
+        a: v(-20.0, 40.0),
+        b: v(-20.0, -40.0),
+    };
+    let flipped = Shape::Line {
+        a: v(-20.0, -40.0),
+        b: v(-20.0, 40.0),
+    };
+    assert!(
+        after.iter().any(|(_, s)| *s == edge || *s == flipped),
+        "{after:?}"
+    );
+    assert!(p.moved() <= LONE_CORNER * tol);
+}
+
+#[test]
+fn an_end_just_short_of_a_curve_is_put_on_it() {
+    let mut s = Sketch::default();
+    s.line(v(0.0, 0.0), v(100.0, 0.0));
+    // Short of it, and past it.
+    s.line(v(30.0, 50.0), v(30.0, 0.02));
+    s.line(v(60.0, 50.0), v(60.0, -0.02));
+    // Two ends that make a corner, each just past the other's line.
+    s.line(v(200.0, 0.0), v(250.04, 0.0));
+    s.line(v(250.0, -0.04), v(250.0, 40.0));
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(0.05));
+    assert!(p.changes.is_empty() && p.welds.is_empty());
+    let mut at: Vec<DVec2> = p.snaps.iter().map(|s| s.at).collect();
+    at.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(
+        at,
+        [v(30.0, 0.0), v(60.0, 0.0), v(250.0, 0.0), v(250.0, 0.0)]
+    );
+    // Farther off than the tolerance, an end is left.
+    let p = plan(&s.curves, &HashSet::new(), &Options::new(0.01));
+    assert!(p.is_empty());
 }

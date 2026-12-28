@@ -508,6 +508,14 @@ impl BlockFile {
 
     /// The blocks of a DWG or DXF drawing, as importing it brings them in.
     pub fn of_cad(import: &DxfImport, units: Units, name: &str) -> Result<BlockFile, String> {
+        let (ed, skipped) = Self::cad_drawing(import, units)?;
+        Self::of_cad_drawing(&ed.doc, &skipped, name)
+    }
+
+    /// A DWG or DXF drawing brought into a drawing of its own, in an editor, with what
+    /// the import left out: for whoever changes it (mends it, say) before
+    /// [`of_cad_drawing`](Self::of_cad_drawing) makes its blocks.
+    pub fn cad_drawing(import: &DxfImport, units: Units) -> Result<(Editor, Vec<String>), String> {
         let mut doc = Document::new();
         doc.set_units(units);
         let mut ed = Editor::new(doc);
@@ -516,16 +524,25 @@ impl BlockFile {
         if !ed.commit_import("Import") {
             return Err("it could not be drawn".into());
         }
-        let mut file = Self::of_drawing(&ed.doc, name)?;
+        let skipped = report
+            .skipped
+            .iter()
+            .map(|(what, n)| format!("{n} × {what}"))
+            .collect();
+        Ok((ed, skipped))
+    }
+
+    /// The blocks of a drawing that [`cad_drawing`](Self::cad_drawing) made.
+    pub fn of_cad_drawing(
+        doc: &Document,
+        skipped: &[String],
+        name: &str,
+    ) -> Result<BlockFile, String> {
+        let mut file = Self::of_drawing(doc, name)?;
         for b in &mut file.blocks {
             b.lasting_ids = false;
         }
-        file.left_out.extend(
-            report
-                .skipped
-                .iter()
-                .map(|(what, n)| format!("{n} × {what}")),
-        );
+        file.left_out.extend(skipped.iter().cloned());
         Ok(file)
     }
 

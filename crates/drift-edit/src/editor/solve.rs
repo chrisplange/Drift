@@ -1290,16 +1290,19 @@ impl Editor {
 
     /// Put back relations removed by [`rotate_geometry`](Self::rotate_geometry) after a turn by
     /// a multiple of 90° (horizontal and vertical swap on a quarter turn), each as the one it
-    /// was, a dimension with all it said (#950). Dimensions take the geometry's current values,
-    /// and leave their variable where that is another (the outbox says so). One with an end on a locked layer, which didn't turn, is put
-    /// back only where what turned still meets it, a dimension at its own value: held to it,
-    /// the rest would leave where the turn put it. The outbox says how many weren't.
+    /// was, a dimension with all it said (#950). Dimensions take the geometry's current values.
+    /// One that goes by a variable keeps it unless something else bent what was turned (see
+    /// [`keep_to_variables`](Self::keep_to_variables)). One with an end on a locked layer, which
+    /// didn't turn, is put back only where what turned still meets it, a dimension at its own
+    /// value: held to it, the rest would leave where the turn put it. (One that only measures
+    /// holds nothing, and always is.) The outbox says what was lost.
     pub fn restore_after_rotation(&mut self, removed: &[Lifted], degrees: f64) {
         let turn = exact_rotor(degrees);
         let quarters = (degrees / 90.0).round() as i64;
         let swap = quarters.rem_euclid(2) == 1;
         let locked = self.doc.held_entities();
-        let (mut left_off, mut unlinked) = (0, 0);
+        let (mut left_off, mut gone) = (0, 0);
+        let mut linked = Vec::new();
         for lifted in removed {
             let c = lifted.constraint;
             let c = if swap {
@@ -1320,17 +1323,31 @@ impl Editor {
                 c
             };
             let turned = |p: &EntityId| !locked.contains(p);
-            if !self.doc.defining_points(c.entities()).iter().all(turned) && !self.drawn_as(&c) {
+            if !lifted.driven
+                && !self.doc.defining_points(c.entities()).iter().all(turned)
+                && !self.drawn_as(&c)
+            {
                 left_off += 1;
                 continue;
             }
+            // (At its variable's size for now: see below.)
+            let by_variable = lifted.expression.is_some() && !lifted.driven;
             let c = match drift_solver::measure(&self.doc, &c) {
-                Some(v) if c.is_dimension() => c.with_value(v),
+                // (Nothing across isn't a size: one that only measures shows it all the same.)
+                Some(v) if c.is_dimension() && !by_variable && !(lifted.driven && v <= 0.0) => {
+                    c.with_value(v)
+                }
                 _ => c,
             };
-            unlinked += usize::from(Self::left_its_variable(lifted, &c));
-            self.put_lifted(lifted, c, turn);
+            match self.put_lifted(lifted, c, turn) {
+                true if by_variable => linked.push(lifted.id),
+                true => {}
+                false if c.is_dimension() => gone += 1,
+                false => left_off += 1,
+            }
         }
+        let (unlinked, sizeless) = self.keep_to_variables(&linked);
+        gone += sizeless;
         let mut said: Vec<String> = Vec::new();
         if left_off > 0 {
             said.push(format!(
@@ -1344,9 +1361,111 @@ impl Editor {
                  what was turned, which changed their size"
             ));
         }
+        if gone > 0 {
+            said.push(format!(
+                "{gone} dimension(s) came out with no size and were removed: something else holds \
+                 what was turned"
+            ));
+        }
         if !said.is_empty() {
             self.out.inform(said.join(". "));
         }
+    }
+
+    /// Of the dimensions `linked`, put back at their variables' sizes after a turn, let go of the
+    /// variables of those that something else holds at another size, however near: left on it,
+    /// one would conflict at every later change to any variable. They take the size they came
+    /// out at. Gives back how many, and how many had none to take and were removed.
+    ///
+    /// Each goes by what it measures itself. (Whether the solver finds it met says less: where
+    /// the turn bent something, the level and plumb relations put back with it aren't yet, and
+    /// it is read through them.)
+    fn keep_to_variables(&mut self, linked: &[ConstraintId]) -> (usize, usize) {
+        /// Off by at most this many of the solver's bars, a size may just be where a solve
+        /// landed (a turn solves without the dimensions it took off, to finer bars): in some
+        /// 6,000 random turns those were within 8, and what was bent over 100. Whether the
+        /// drawing can have it exactly is then tried.
+        const LANDED: f64 = 16.0;
+        let ends: Vec<EntityId> = linked
+            .iter()
+            .filter_map(|id| self.doc.constraint(*id))
+            .flat_map(|c| c.entities())
+            .collect();
+        if ends.is_empty() {
+            return (0, 0);
+        }
+        // Only what the dimensions are joined to has a say, or is solved.
+        let scope = self.drag_scope(&ends);
+        let places = scope.iter().filter_map(|id| self.doc.point(*id).ok());
+        let (min, max) = places.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p), hi.max(p))
+        });
+        // What storing coordinates this big leaves a size off by.
+        let rounding =
+            |far: DVec2| drift_solver::FLOOR_ULPS * f64::EPSILON * far.abs().max_element();
+        let across = drift_solver::BAR * min.distance(max) / 4.0;
+        let landed = LANDED * across.max(rounding(min.abs().max(max.abs())));
+        let (mut near, mut bent) = (Vec::new(), Vec::new());
+        for &id in linked {
+            let Some(c) = self.doc.constraint(id) else {
+                continue;
+            };
+            let off = drift_solver::measure(&self.doc, c)
+                .zip(c.value())
+                .map_or(f64::INFINITY, |(is, was)| (is - was).abs());
+            let far = c.entities().filter_map(|p| self.doc.ref_point(p));
+            if off <= rounding(far.fold(DVec2::ZERO, |far, p| far.max(p.abs()))) {
+                // It is that size.
+            } else if off <= landed {
+                near.push(id);
+            } else {
+                bent.push(id);
+            }
+        }
+        let (mut unlinked, mut sizeless) = (0, 0);
+        loop {
+            for id in std::mem::take(&mut bent) {
+                self.doc.set_expression(id, None);
+                let c = self.doc.constraint(id).copied();
+                let now = c.and_then(|c| Some(c.with_value(drift_solver::measure(&self.doc, &c)?)));
+                if now.is_some_and(|c| self.doc.set_constraint(id, c).is_ok()) {
+                    unlinked += 1;
+                } else {
+                    self.doc.remove_constraint(id);
+                    sizeless += 1;
+                }
+            }
+            if near.is_empty() {
+                break;
+            }
+            let start = self.geometry_of(&scope);
+            // (Not as the commit solves: keeping shapes too, that has coarser bars than the
+            // drawing's analysis, which would then show what it leaves as a conflict.)
+            let report = self.solve_in(&[], scope.clone());
+            let conflicts = self.new_conflicts(&report);
+            // More than a last step is the commit's to take, which keeps shapes: a wall that
+            // ends on what was turned hasn't followed it yet, and this would bend the two to
+            // meet (Opus's review of #978).
+            let settled = report.converged
+                && start.points.iter().all(|&(id, was)| {
+                    let now = self.doc.point(id);
+                    now.is_ok_and(|now| now.distance(was) <= landed)
+                });
+            if conflicts || !settled {
+                self.restore_geometry(&start);
+            }
+            if !conflicts {
+                break;
+            }
+            // Only those in what conflicts, if it says which; then the others are tried again.
+            bent = near
+                .extract_if(.., |id| report.conflicts.contains(id))
+                .collect();
+            if bent.is_empty() {
+                bent = std::mem::take(&mut near);
+            }
+        }
+        (unlinked, sizeless)
     }
 
     /// Whether the drawing meets a horizontal or vertical relation or dimension as it stands.

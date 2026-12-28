@@ -362,7 +362,7 @@ fn the_summary_counts_each_fault_and_says_how_far_things_moved() {
     assert_eq!(
         text,
         "Simplified: 1 curve drawn twice removed, 1 piece joined, 1 arc made from 64 \
-         segments. Arcs stand up to 0.012 mm off the segments they replace."
+         segments. Curves stand up to 0.012 mm off the segments they replace."
     );
     assert_eq!(
         summary(&Plan::default(), |_| String::new()),
@@ -780,4 +780,63 @@ fn an_imported_fill_stays_an_area_fill_when_its_outline_is_simplified() {
     let shapes = ed.fill_shapes();
     assert!(!shapes[&fill].lost);
     assert!((shapes[&fill].region.area - PI * 400.0).abs() < 0.5);
+}
+
+#[test]
+fn segments_along_a_curve_become_beziers_and_what_ended_on_them_still_does() {
+    use std::f64::consts::PI;
+    let edge = |k: usize| {
+        let t = k as f64 / 60.0;
+        v(300.0 * t, 60.0 * (PI * t).sin().powi(2))
+    };
+    let mut ed = drawn(|doc| {
+        // A closed shape whose top is a curve in 60 segments, and a rib up to that curve,
+        // ending on one of its segments.
+        let corners: Vec<EntityId> = (0..=60).map(|k| point(doc, edge(k))).collect();
+        for pair in corners.windows(2) {
+            doc.add_line(pair[0], pair[1]).unwrap();
+        }
+        let (a, b) = (point(doc, v(0.0, -50.0)), point(doc, v(300.0, -50.0)));
+        doc.add_line(corners[0], a).unwrap();
+        doc.add_line(a, b).unwrap();
+        doc.add_line(b, corners[60]).unwrap();
+        let on = (edge(22) + edge(23)) / 2.0;
+        line(doc, v(on.x, -50.0), on);
+        // A point on its own.
+        point(doc, v(500.0, 500.0));
+    });
+    let regions = ed.regions().len();
+    assert_eq!(regions, 2);
+    let options = Options {
+        strays: true,
+        ..Options::new(0.3)
+    };
+    let done = ed.simplify(None, &options).unwrap();
+    assert_eq!(done.strays, 1);
+    assert_eq!(
+        done.plan.removed(Pass::Curves) + done.plan.made(Pass::Curves),
+        60
+    );
+    let shapes = curves(&ed);
+    let beziers = shapes
+        .iter()
+        .filter(|(_, s)| matches!(s, Shape::Bezier { .. }))
+        .count();
+    assert_eq!(beziers, done.plan.made(Pass::Curves));
+    assert_eq!(shapes.len(), 4 + beziers);
+    // Every point left is used: the handles the curves were given, and no stray.
+    let unused = ed
+        .doc
+        .iter()
+        .filter(|(id, e)| e.kind.is_point() && ed.doc.users_of(*id).next().is_none());
+    assert_eq!(unused.count(), 0);
+    // The rib's end was put on the curve: the shape is still two areas.
+    assert_eq!(done.plan.snaps.len(), 1);
+    assert_eq!(ed.regions().len(), 2);
+    // One step, and undo gives the drawing as it was.
+    let after = state(&ed);
+    ed.undo();
+    assert_eq!(curves(&ed).len(), 64);
+    ed.redo();
+    assert_eq!(state(&ed), after);
 }

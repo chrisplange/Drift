@@ -8,11 +8,12 @@ use super::*;
 
 /// A level or plumb relation or dimension that a turn took off.
 pub struct Lifted {
-    id: ConstraintId,
+    pub(crate) id: ConstraintId,
     pub(crate) constraint: Constraint,
     /// It only measures.
     pub(crate) driven: bool,
-    expression: Option<String>,
+    /// What it goes by, if by a variable.
+    pub(crate) expression: Option<String>,
     note: Option<DimNote>,
     label: Option<DVec2>,
     starts: [Option<f64>; 2],
@@ -36,20 +37,8 @@ impl Editor {
         Some(lifted)
     }
 
-    /// Whether a dimension that was lifted, now `c`, no longer goes by the variable it did: held
-    /// by something else, the geometry didn't keep its size, and its variable says another.
-    pub(crate) fn left_its_variable(lifted: &Lifted, c: &Constraint) -> bool {
-        let (Some(was), Some(is)) = (lifted.constraint.value(), c.value()) else {
-            return false;
-        };
-        // (A turn lands within the solver's bar of a size, not on it.)
-        let same = drift_core::tolerance::NEAR * was.abs().max(1.0);
-        lifted.expression.is_some() && (is.abs() - was.abs()).abs() > same
-    }
-
     /// Put back what was lifted as `c`, which takes its place where the geometry was turned by
-    /// `turn`: its label turns with it. It goes by its variable as long as that is its size
-    /// ([`left_its_variable`](Self::left_its_variable)). False if the drawing won't have it.
+    /// `turn`: its label turns with it. False if the drawing won't have it.
     pub(crate) fn put_lifted(&mut self, lifted: &Lifted, c: Constraint, turn: DVec2) -> bool {
         let id = lifted.id;
         if self.doc.insert_constraint(id, c).is_err() {
@@ -59,9 +48,7 @@ impl Editor {
             return true;
         }
         let _ = self.doc.set_driven(id, lifted.driven);
-        if !Self::left_its_variable(lifted, &c) {
-            self.doc.set_expression(id, lifted.expression.clone());
-        }
+        self.doc.set_expression(id, lifted.expression.clone());
         self.doc.set_dim_note(id, lifted.note.clone());
         if let Some(label) = lifted.label {
             let _ = self.doc.set_placement(id, turn.rotate(label));

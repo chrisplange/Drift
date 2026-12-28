@@ -31,7 +31,7 @@ pub(super) fn label(a: &Value) -> &'static str {
     }
 }
 
-pub(super) fn blocks(s: &mut Session, a: &Value) -> Res {
+pub(super) fn blocks(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     let op = args::str_(a, "op")?;
     // (A copy made while a block is edited in place becomes that block's curves, and a
     // block can't be made inside one.)
@@ -48,7 +48,7 @@ pub(super) fn blocks(s: &mut Session, a: &Value) -> Res {
         "explode" => explode(s, a),
         "from_group" => from_group(s, a),
         "save_file" => super::files::save_block(s, a),
-        "insert_file" => insert_file(s, a),
+        "insert_file" => insert_file(s, a, image),
         "update_link" => update_link(s, a),
         "unlink" => unlink(s, a),
         other => Err(format!(
@@ -204,13 +204,29 @@ fn make(s: &mut Session, a: &Value) -> Res {
 }
 
 /// Insert block from file…: a file's block put in the drawing, for `place` to place.
-fn insert_file(s: &mut Session, a: &Value) -> Res {
+fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
     let raw = args::str_(a, "path")?;
     let linked = args::opt_bool(a, "link")?.unwrap_or(false);
     if linked && super::files::is_own_file(s, raw) {
         return Err("a drawing can't follow itself".into());
     }
-    let (at, sum, file) = super::files::read_blocks_at(s, raw)?;
+    let simplify = args::opt_bool(a, "simplify")?.unwrap_or(false);
+    if simplify && linked {
+        return Err(
+            "a block that follows a file is drawn as the file has it: `simplify` and `link` \
+             don't go together"
+                .into(),
+        );
+    }
+    if simplify && a.get("name").is_some_and(|n| !n.is_null()) {
+        return Err("`simplify` mends the whole drawing as one block: leave out `name`".into());
+    }
+    let (at, sum, file, mended) = if simplify || a.get("unit").is_some_and(|u| !u.is_null()) {
+        super::files::read_blocks_mended(s, raw, a, image)?
+    } else {
+        let (at, sum, file) = super::files::read_blocks_at(s, raw)?;
+        (at, sum, file, None)
+    };
     // (Linked, a whole drawing is its plain shape.)
     let file = if linked { file.as_linked() } else { file };
     let path = super::files::shown(&at);
@@ -267,6 +283,12 @@ fn insert_file(s: &mut Session, a: &Value) -> Res {
     }
     if b.link.is_some() {
         v["follows"] = json!(path);
+    }
+    if !file.notes.is_empty() {
+        v["notes"] = json!(file.notes);
+    }
+    if let Some(mended) = mended {
+        v["simplified"] = mended;
     }
     if whole {
         v["whole_drawing"] = json!(true);

@@ -4,31 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use drift_core::{
-    Anchor, Bounds, DVec2, EntityId, LineKind, Room, RoomId, Shape, SheetAnnotation, TagHost,
+use drift_core::{Anchor, Bounds, DVec2, EntityId, Room, RoomId, Shape, SheetAnnotation, TagHost};
+use drift_geom::rooms::{
+    RoomArea, RoomEdge, RoomLines, RoomWalls, Search, point_inside, room_shapes,
 };
-use drift_geom::rooms::{RoomArea, RoomEdge, RoomLines, RoomWalls, Search, point_inside};
+pub use drift_geom::rooms::{RoomShape, RoomShapes};
 
 use crate::editor::Editor;
-
-/// A room as it is in the drawing.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RoomShape {
-    /// Its area. None: no closed area is round its point.
-    pub area: Option<RoomArea>,
-    /// The room, made before it, that has this same area: it is that one's, counted once.
-    pub shares: Option<RoomId>,
-}
-
-impl RoomShape {
-    /// Its area in mm², if it is its own.
-    pub fn own(&self) -> Option<f64> {
-        let own = self.area.as_ref().filter(|_| self.shares.is_none());
-        own.map(|a| a.region.exact_area())
-    }
-}
-
-pub type RoomShapes = BTreeMap<RoomId, RoomShape>;
 
 /// What the rooms' areas come from: the drawing's curves, and each room's point and what bounds
 /// it.
@@ -109,12 +91,7 @@ impl Editor {
             return lines.clone();
         }
         let walls = self.room_walls();
-        let owners = self.doc.wall_owners();
-        let drawn = self.doc.iter().filter(|(id, e)| {
-            !e.kind.is_point() && e.style == LineKind::Solid && owners.wall(*id).is_none()
-        });
-        let lines = drawn.filter_map(|(id, _)| Some((id, self.doc.shape(id)?)));
-        let lines = Rc::new(RoomLines::new(&walls, lines));
+        let lines = Rc::new(RoomLines::of(&self.doc, &walls));
         self.room_curves = Some((geometry, lines.clone()));
         lines
     }
@@ -184,40 +161,10 @@ impl Editor {
         {
             return shapes.clone();
         }
-        let shapes = Rc::new(self.find_rooms());
+        let rooms: Vec<(RoomId, Room)> = self.doc.rooms().map(|(id, r)| (id, r.clone())).collect();
+        let shapes = Rc::new(room_shapes(&rooms, |p, lines| self.room_area_at(p, lines)));
         self.room_shapes = Some((key, shapes.clone()));
         shapes
-    }
-
-    fn find_rooms(&mut self) -> RoomShapes {
-        let rooms: Vec<(RoomId, Room)> = self.doc.rooms().map(|(id, r)| (id, r.clone())).collect();
-        if rooms.is_empty() {
-            return RoomShapes::new();
-        }
-        // One room divided by lines divides the whole of what its walls enclose: the rest of
-        // it is what the lines leave.
-        let divided: Vec<RoomArea> = rooms
-            .iter()
-            .filter(|(_, r)| r.lines)
-            .filter_map(|(_, r)| self.room_area_at(r.at, false))
-            .collect();
-        let mut out = RoomShapes::new();
-        for (id, r) in &rooms {
-            let lines = r.lines || divided.iter().any(|a| a.region.contains(r.at));
-            let area = self.room_area_at(r.at, lines);
-            let shares = area.as_ref().and_then(|area| {
-                let same = |(id, s): (&RoomId, &RoomShape)| {
-                    let theirs = s.area.as_ref().filter(|_| s.shares.is_none())?;
-                    let one = theirs.region.bounds == area.region.bounds
-                        && theirs.region.contains(r.at)
-                        && theirs.edges == area.edges;
-                    one.then_some(*id)
-                };
-                out.iter().find_map(same)
-            });
-            out.insert(*id, RoomShape { area, shares });
-        }
-        out
     }
 
     /// Remember the rooms as they are, for the next edit to follow them from.
@@ -561,7 +508,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use drift_core::{Document, LayerId, Path, Wall, WallId};
+    use drift_core::{Document, LayerId, LineKind, Path, Wall, WallId};
 
     use super::*;
 

@@ -40,6 +40,7 @@ pub(super) enum Key {
     SheetMasters,
     Room(crate::RoomId),
     Keynote(crate::KeynoteId),
+    Model(crate::ModelId),
     LegendWords,
     Fonts,
     Sheet(SheetId),
@@ -51,6 +52,7 @@ pub(super) enum Key {
     Underlay(UnderlayId),
     Text(TextId),
     Wall(WallId),
+    WallHeight,
     PropertyDim(PropertyDimId),
     Opening(OpeningId),
     Offset(OffsetId),
@@ -93,6 +95,7 @@ pub(super) enum Record {
     SheetMasters(Shared<BTreeMap<crate::SheetMasterId, crate::SheetMaster>>),
     Room(Box<crate::Room>),
     Keynote(Box<crate::Keynote>),
+    Model(Shared<crate::ModelSource>),
     LegendWords(Shared<Vec<(crate::LegendKey, String)>>),
     Fonts(Shared<crate::fonts::FontSet>),
     Sheet(Box<Sheet>),
@@ -104,6 +107,7 @@ pub(super) enum Record {
     Underlay(Box<Underlay>),
     Text(Box<SketchText>),
     Wall(Box<Wall>),
+    WallHeight(crate::Amount),
     PropertyDim(PropertyDim),
     Opening(Box<Opening>),
     Offset(Box<Offset>),
@@ -178,6 +182,12 @@ impl Record {
             Record::Expression(e) => e.len(),
             Record::Room(r) => r.name.len() + r.number.len(),
             Record::Keynote(k) => k.key.len() + k.text.len() + k.group.len(),
+            // (A step that draws a model's views again keeps the record there was.)
+            Record::Model(m) => m
+                .views
+                .iter()
+                .map(|v| std::mem::size_of_val(v.curves.as_slice()))
+                .sum(),
             Record::LegendWords(all) => all.iter().map(|(k, t)| size_of_val(k) + t.len()).sum(),
             Record::SheetMasters(all) => all
                 .values()
@@ -1043,6 +1053,7 @@ impl Document {
             Key::Patterns => Some(Record::Patterns(self.patterns.clone())),
             Key::Logo => Some(Record::Logo(self.logo.clone())),
             Key::Rules => Some(Record::Rules(self.rules)),
+            Key::WallHeight => self.wall_height.clone().map(Record::WallHeight),
             Key::Project => Some(Record::Project(Box::new(self.project.clone()))),
             Key::Issues => Some(Record::Issues(self.issues.clone())),
             Key::LegendWords => Some(Record::LegendWords(self.legend_words.clone())),
@@ -1050,6 +1061,7 @@ impl Document {
             Key::ViewTemplates => Some(Record::ViewTemplates(self.view_templates.clone())),
             Key::SheetMasters => Some(Record::SheetMasters(self.sheet_masters.clone())),
             Key::Room(id) => self.rooms.get(&id).cloned().map(Box::new).map(Record::Room),
+            Key::Model(id) => self.models.get(&id).cloned().map(Record::Model),
             Key::Keynote(id) => {
                 let k = self.keynotes.get(&id).cloned();
                 k.map(Box::new).map(Record::Keynote)
@@ -1304,6 +1316,8 @@ impl Document {
             (Key::Logo, _) => {}
             (Key::Rules, Some(Record::Rules(r))) => self.rules = r,
             (Key::Rules, _) => {}
+            (Key::WallHeight, Some(Record::WallHeight(h))) => self.wall_height = Some(h),
+            (Key::WallHeight, _) => self.wall_height = None,
             (Key::Project, Some(Record::Project(p))) => self.project = *p,
             (Key::Project, _) => {}
             (Key::Issues, Some(Record::Issues(i))) => self.issues = i,
@@ -1327,6 +1341,12 @@ impl Document {
             }
             (Key::Keynote(id), _) => {
                 self.keynotes.remove(&id);
+            }
+            (Key::Model(id), Some(Record::Model(m))) => {
+                self.models.insert(id, m);
+            }
+            (Key::Model(id), _) => {
+                self.models.remove(&id);
             }
             (Key::Fonts, Some(Record::Fonts(f))) => self.fonts = f,
             (Key::Fonts, _) => {}
@@ -1478,6 +1498,9 @@ impl Document {
         keys.push(Key::Patterns);
         keys.push(Key::Logo);
         keys.push(Key::Rules);
+        if self.wall_height.is_some() {
+            keys.push(Key::WallHeight);
+        }
         keys.push(Key::Project);
         keys.push(Key::Issues);
         keys.push(Key::LegendWords);
@@ -1486,6 +1509,7 @@ impl Document {
         keys.push(Key::SheetMasters);
         keys.extend(self.rooms.keys().map(|id| Key::Room(*id)));
         keys.extend(self.keynotes.keys().map(|id| Key::Keynote(*id)));
+        keys.extend(self.models.keys().map(|id| Key::Model(*id)));
         keys.push(Key::Fonts);
         keys.extend(self.sheets.keys().map(|id| Key::Sheet(*id)));
         keys.extend(self.views.keys().map(|id| Key::View(*id)));

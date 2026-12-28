@@ -643,9 +643,9 @@ from **Insert field**, which lists what that thing has:
 
 | Points at | Fields |
 |---|---|
-| A door, window or opening | `{mark}`, `{type}`, `{kind}`, `{width}`, `{leaf}`, `{height}` |
+| A door, window or opening | `{mark}`, `{type}`, `{kind}`, `{width}`, `{leaf}`, `{height}`, `{sill}`, `{head}` |
 | A block | `{type}`, `{block}` |
-| A wall | `{thickness}` |
+| A wall | `{thickness}`, `{height}` |
 | A fill or hatch | `{area}` |
 | A [room](15-openings.md#rooms) | `{room}`, `{room_number}`, `{area}` |
 
@@ -799,7 +799,9 @@ and the tool is put down.
 - **View list:** each view placed on a sheet, by its number.
 - **Opening schedule:** the doors, windows and openings, a row for each type and size, with their
   marks, sizes and how many there are. **Shows** in the Inspector lists doors or windows alone,
-  and **A row for each** gives every opening its own.
+  and **A row for each** gives every opening its own. Tick **Sill** and **Head** among its columns
+  for how high each starts and ends; openings of one size at different heights then have a row
+  each. A cell is empty where the drawing doesn't say.
 - **Block schedule:** how many copies there are of each block and type.
 - **Area schedule:** the [rooms](15-openings.md#rooms), by number, with their areas and the total.
 - **Keynotes:** the keys and texts of the [keynotes](#keynotes) on this sheet.

@@ -56,6 +56,7 @@ impl DriftApp {
             || self.drawing.confirm_delete_block.is_some()
             || self.pending_import.is_some()
             || self.pending_model.is_some()
+            || self.model_update.is_some()
             || self.dropped.is_some()
             || self.lossy_save_open()
             || self.drawing.changed_save.is_some()
@@ -311,6 +312,8 @@ impl DriftApp {
         if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             return;
         }
+        // (It leaves a height being typed as it was, too, and nobody else sees it now.)
+        self.drawing.height_text = None;
         let top = ctx.memory(|m| m.areas().top_layer_id(egui::Order::Middle));
         let front = WINDOWS
             .iter()
@@ -354,6 +357,7 @@ impl DriftApp {
         self.drop_dialog(ctx);
         self.import_dialog(ctx);
         self.model_dialog(ctx);
+        self.model_update_dialog(ctx);
         self.start_panel(ctx);
         self.about_window(ctx);
         self.report_window(ctx);
@@ -392,6 +396,8 @@ impl DriftApp {
         self.simplify_review_window(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.update_notice(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.model_notice(ctx);
         self.picker_notice(ctx);
         self.swap_prompt(ctx);
 

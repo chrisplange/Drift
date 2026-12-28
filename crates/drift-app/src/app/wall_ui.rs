@@ -166,6 +166,7 @@ impl DriftApp {
                     self.drawing.editor.out.notice = Some(e.to_string());
                 }
             }
+            self.wall_height_row(ui, &walls);
             theme::wide_row(ui, "Justify", 180.0, |ui| {
                 if let Some(j) = theme::segmented(ui, first.justify, &JUSTIFY) {
                     self.drawing.editor.set_wall_justify(&walls, j);

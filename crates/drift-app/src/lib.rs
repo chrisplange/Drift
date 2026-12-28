@@ -389,6 +389,9 @@ struct Drawing {
     blender: app::blender_link::LiveFiles,
     /// The files its blocks follow, as seen since it was opened here.
     links: app::linked_files::Links,
+    /// The model that comes back from Blender.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_follow: app::model_follow::ModelFollow,
     /// Saving would leave out things from a newer Drift: the prompt asking first is up, for
     /// Save As (`true`) or Save.
     lossy_save: Option<bool>,
@@ -582,6 +585,8 @@ struct Drawing {
     sketch_check: Option<app::checker_ui::SketchCheck>,
     /// The Inspector's thickness field being typed into, for the walls it was opened on.
     wall_thickness_text: Option<(Vec<drift_core::WallId>, String)>,
+    /// The height or sill being typed into a field: whose it is, and the field.
+    height_text: Option<(app::heights_ui::HeightOf, egui::Id, String)>,
     /// The Inspector's offset distance field while it is being typed into, for these offsets.
     offset_distance_text: Option<(Vec<drift_core::OffsetId>, String)>,
     /// The picked opening's offset (0) or width (1) being typed in the Inspector.
@@ -1109,6 +1114,9 @@ pub struct DriftApp {
     pending_import: Option<app::import_ui::PendingImport>,
     /// A 3D model waiting for the dialog that asks which views of it to draw.
     pending_model: Option<app::model_ui::PendingModel>,
+    /// A 3D model's changed file, waiting for its dialog.
+    model_update: Option<app::model_update::ModelUpdate>,
+    model_paths: app::model_update::ModelPaths,
     /// A sketch dropped on a drawing, asking whether to open it or put it in as a block.
     dropped: Option<FilePath>,
     /// A dropped sketch to open once unsaved changes are dealt with.
@@ -1141,6 +1149,9 @@ pub struct DriftApp {
     /// The library folders the Blocks tab lists (#775).
     #[cfg(not(target_arch = "wasm32"))]
     block_folders: app::block_folders::BlockFolders,
+    /// Which Blender drawings are opened in.
+    #[cfg(not(target_arch = "wasm32"))]
+    blender_app: app::open_in_blender::BlenderApp,
     /// Maximise the window once its first frame is drawn (see [`DriftApp::maximize_when_shown`]).
     maximize: bool,
     /// Memory in use (bytes) as of the last check, when that was, and whether the user has
@@ -1155,6 +1166,12 @@ pub struct DriftApp {
     ai_link: bool,
     /// Import takes 3D models, to draw views of (a preference, off: experimental).
     model_views: bool,
+    /// The views at the drawing's marks are updated from Blender's model without asking (a
+    /// preference, off).
+    model_by_itself: bool,
+    /// It was said that there is a model from Blender while [`Self::model_views`] is off.
+    #[cfg(not(target_arch = "wasm32"))]
+    said_model_views_off: bool,
     /// The unit (in mm) of the last 3D model views were drawn from.
     model_unit: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1374,6 +1391,8 @@ impl DriftApp {
             import_as: None,
             pending_import: None,
             pending_model: None,
+            model_update: None,
+            model_paths: Default::default(),
             dropped: None,
             open_path: None,
             import_new: None,
@@ -1390,6 +1409,8 @@ impl DriftApp {
             link_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             block_folders: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            blender_app: app::open_in_blender::BlenderApp::new(),
             maximize: false,
             memory: (0, f64::NEG_INFINITY, false),
             soak: soak::Soak::from_env(),
@@ -1397,6 +1418,9 @@ impl DriftApp {
             updates: Default::default(),
             ai_link: false,
             model_views: false,
+            model_by_itself: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            said_model_views_off: false,
             model_unit: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
@@ -1435,6 +1459,8 @@ impl DriftApp {
             app.load_motion_pref(storage);
             #[cfg(not(target_arch = "wasm32"))]
             app.block_folders.load(storage);
+            #[cfg(not(target_arch = "wasm32"))]
+            app.blender_app.load(storage);
             colour::load_prefs(storage);
         }
         theme::apply(&cc.egui_ctx);
@@ -1678,6 +1704,8 @@ impl eframe::App for DriftApp {
         self.follow_in_blender(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.follow_linked_files(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_model(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1902,6 +1930,7 @@ impl eframe::App for DriftApp {
         self.follow_pick(now);
 
         self.dialogs(&ctx);
+        self.settle_height(&ctx);
         self.announce_view_changes(now);
         self.update_title(&ctx);
         self.text_was_focused = ctx.text_edit_focused();
@@ -1934,6 +1963,8 @@ impl eframe::App for DriftApp {
         self.save_motion_pref(storage);
         #[cfg(not(target_arch = "wasm32"))]
         self.block_folders.save(storage);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.blender_app.save(storage);
         // Every open drawing's file is among the recent ones: the next start brings back
         // only the drawing in front and unsaved work, and the rest are opened from there.
         let open: Vec<FilePath> = (0..self.drawing_count())

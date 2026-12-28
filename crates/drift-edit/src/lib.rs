@@ -65,14 +65,23 @@ pub mod fonts;
 pub mod frame_items;
 pub mod grids;
 pub mod guides;
+pub mod heights;
+#[cfg(test)]
+mod heights_tests;
 pub mod keynotes;
 pub mod labels;
 pub mod legends;
 pub mod library;
 pub mod match_props;
 pub mod measure;
+pub mod model_marks;
+#[cfg(test)]
+mod model_marks_tests;
 #[cfg(test)]
 mod model_section_tests;
+pub mod model_views;
+#[cfg(test)]
+mod model_views_tests;
 pub mod modify;
 pub mod named_styles;
 pub mod objects;

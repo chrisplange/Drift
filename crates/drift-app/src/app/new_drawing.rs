@@ -15,6 +15,8 @@ const KEY_LOGO: &str = "drift.default_logo";
 const KEY_TITLE_BLOCK: &str = "drift.default_title_block";
 /// How views from a 3D model are laid out ("third" or "first" angle).
 const KEY_PROJECTION: &str = "drift.projection";
+/// How sections of 3D models hatch their materials: a line each, the pattern and the material.
+const KEY_HATCHES: &str = "drift.material_hatches";
 
 /// The units a new drawing starts in: millimetres, or architectural feet and inches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -235,10 +237,53 @@ pub(crate) struct NewDrawing {
     pub(crate) title_block: Option<Arc<TitleBlockTemplate>>,
     /// How views from a 3D model are laid out: as they last were, or as set in Preferences.
     pub(crate) projection: Angle,
+    /// How a section of a 3D model hatches what is of each material: as it last did.
+    pub(crate) hatches: MaterialHatches,
     /// The logos chosen for drawings, newest last, and those whose choice was undone: undo
     /// and redo of the choice take the default back and forth with it.
     chosen: Vec<LogoChoice>,
     undone: Vec<LogoChoice>,
+}
+
+/// The hatch pattern last chosen for each material of a 3D model, by the material's name. The
+/// latest are last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MaterialHatches(Vec<(String, String)>);
+
+impl MaterialHatches {
+    /// More than this aren't kept: the oldest go.
+    const KEPT: usize = 300;
+
+    /// The pattern last chosen for `material`.
+    pub(crate) fn of(&self, material: &str) -> Option<&str> {
+        let kept = self.0.iter().find(|(name, _)| name == material);
+        kept.map(|(_, pattern)| pattern.as_str())
+    }
+
+    /// Keep the pattern chosen for `material`, or none for the usual one.
+    pub(crate) fn keep(&mut self, material: &str, pattern: Option<&str>) {
+        self.0.retain(|(name, _)| name != material);
+        // (A line each: a name that would break it isn't kept.)
+        let plain = |text: &str| !text.is_empty() && !text.contains(char::is_control);
+        if let Some(pattern) = pattern.filter(|p| plain(p) && plain(material)) {
+            self.0.push((material.to_owned(), pattern.to_owned()));
+        }
+        let over = self.0.len().saturating_sub(Self::KEPT);
+        self.0.drain(..over);
+    }
+
+    fn load(text: &str) -> Self {
+        let mut kept = Self::default();
+        for (pattern, material) in text.lines().filter_map(|line| line.split_once('\t')) {
+            kept.keep(material, Some(pattern));
+        }
+        kept
+    }
+
+    fn save(&self) -> String {
+        let line = |(material, pattern): &(String, String)| format!("{pattern}\t{material}\n");
+        self.0.iter().map(line).collect()
+    }
 }
 
 /// A logo chosen for a drawing, and the default it replaced.
@@ -275,11 +320,13 @@ impl NewDrawing {
                     .map(|l| projection_of(&l))
             })
             .unwrap_or_default();
+        let hatches = storage.get_string(KEY_HATCHES).unwrap_or_default();
         Self {
             units,
             logo,
             title_block,
             projection,
+            hatches: MaterialHatches::load(&hatches),
             ..Self::default()
         }
     }
@@ -328,6 +375,7 @@ impl NewDrawing {
         storage.set_string(KEY_UNITS, self.units.key().into());
         storage.set_string(KEY_LOGO, self.logo.clone());
         storage.set_string(KEY_PROJECTION, angle_key(self.projection).into());
+        storage.set_string(KEY_HATCHES, self.hatches.save());
         let title_block = self
             .title_block
             .as_deref()
@@ -423,6 +471,30 @@ impl crate::DriftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_materials_hatch_is_kept_by_its_name() {
+        let mut kept = MaterialHatches::default();
+        kept.keep("Brick, red #2", Some("BRICK"));
+        kept.keep("Steel", Some("ANSI32"));
+        kept.keep("Brick, red #2", Some("CMU-RUNNING"));
+        // (Nothing that would break its line.)
+        kept.keep("two\nlines", Some("SAND"));
+        kept.keep("Sand", Some(""));
+        let again = MaterialHatches::load(&kept.save());
+        assert_eq!(again, kept);
+        assert_eq!(again.of("Brick, red #2"), Some("CMU-RUNNING"));
+        assert_eq!((again.of("steel"), again.of("Sand")), (None, None));
+        kept.keep("Steel", None);
+        assert_eq!(kept.of("Steel"), None);
+        // The oldest go when there are very many.
+        for i in 0..1000 {
+            kept.keep(&format!("m{i}"), Some("SAND"));
+        }
+        assert_eq!(kept.0.len(), MaterialHatches::KEPT);
+        assert_eq!((kept.of("m0"), kept.of("m999")), (None, Some("SAND")));
+        assert_eq!(MaterialHatches::load("no tab\n\t\n"), Default::default());
+    }
 
     #[test]
     fn the_projection_angle_follows_the_region() {

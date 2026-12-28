@@ -593,6 +593,7 @@ impl Editor {
             .map(|(id, c)| (id, c.value()))
             .collect();
         editor.turned_angles.clear();
+        let unlinked = editor.unlink_lost_heights();
         if editor.apply_parameters().is_ok() {
             editor.solve_commit();
         }
@@ -629,6 +630,7 @@ impl Editor {
             };
             notices.push(format!("{angles} turned to what the formula says"));
         }
+        notices.extend(unlinked);
         if angles_gone > 0 {
             notices.push(crate::sandbox::ANGLES_GONE.to_owned());
         }

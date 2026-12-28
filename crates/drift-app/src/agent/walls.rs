@@ -2,7 +2,7 @@
 //! doors, windows and openings in them (#314).
 
 use drift_core::{
-    DVec2, Document, EntityId, FaceKey, Hand, Justify, Kind, LineKind, Opening, OpeningAt,
+    Amount, DVec2, Document, EntityId, FaceKey, Hand, Justify, Kind, LineKind, Opening, OpeningAt,
     OpeningId, Part, Path, SegEnd, Station, Symbol, Wall, WallFace, WallId,
 };
 use drift_edit::editor::Editor;
@@ -198,6 +198,26 @@ fn thickness(ed: &Editor, v: &Value) -> Result<Length, String> {
     Ok(t)
 }
 
+/// The `height` of a wall being added or changed: its own, or none where it is null (as the
+/// drawing's walls are).
+fn own_height(ed: &Editor, a: &Value) -> Result<Option<Option<Amount>>, String> {
+    match a.get("height") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => {
+            let h = length(ed, v, "height")?;
+            let h = Amount {
+                value: h.mm,
+                expr: h.text,
+            };
+            if !h.is_height() {
+                return Err("a wall's height must be more than 0".into());
+            }
+            Ok(Some(Some(h)))
+        }
+    }
+}
+
 fn refused(ed: &mut Editor, or: &str) -> String {
     ed.out.notice.take().unwrap_or_else(|| or.to_owned())
 }
@@ -224,6 +244,7 @@ fn add_wall(s: &mut Session, w: &Value) -> Result<(Value, usize), String> {
         &s.editor,
         w.get("thickness").ok_or("`thickness` is required")?,
     )?;
+    let height = own_height(&s.editor, w)?.flatten();
     let side = justify(args::opt_str(w, "side")?)?;
     let doc = &s.editor.doc;
     let mut layer = args::opt_layer(doc, w, "layer")?.unwrap_or(doc.current_layer());
@@ -308,6 +329,7 @@ fn add_wall(s: &mut Session, w: &Value) -> Result<(Value, usize), String> {
         })?;
         let mut wall = Wall::new(centre, t.mm, layer);
         wall.thickness_expr = t.text.clone();
+        wall.height = height;
         wall.justify = side;
         wall.poche = poche;
         for (end, host) in wall.ends.iter_mut().zip(hosts) {
@@ -379,8 +401,9 @@ pub(super) fn set_walls(s: &mut Session, a: &Value) -> Res {
         Some(f) if args::opt_str(f, "kind")? == Some("none") => Some(None),
         Some(f) => Some(Some(super::edit::fill_style(s, f)?)),
     };
-    if t.is_none() && side.is_none() && fill.is_none() {
-        return Err("give a `thickness`, a `side` or a `fill`".into());
+    let height = own_height(&s.editor, a)?;
+    if t.is_none() && height.is_none() && side.is_none() && fill.is_none() {
+        return Err("give a `thickness`, a `height`, a `side` or a `fill`".into());
     }
     let ed = &mut s.editor;
     ed.out.notice = None;
@@ -388,6 +411,9 @@ pub(super) fn set_walls(s: &mut Session, a: &Value) -> Res {
         if let Some(t) = &t {
             w.thickness = t.mm;
             w.thickness_expr = t.text.clone();
+        }
+        if let Some(h) = &height {
+            w.height = h.clone();
         }
         if let Some(j) = side {
             w.justify = j;
@@ -497,12 +523,27 @@ fn add_opening(s: &mut Session, o: &Value) -> Res {
         ));
     }
     let layer = args::opt_layer(&ed.doc, o, "layer")?;
+    let sill = match o.get("sill") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let l = length(ed, v, "sill")?;
+            let sill = Amount {
+                value: l.mm,
+                expr: l.text,
+            };
+            if !sill.is_sill() {
+                return Err("an opening's sill can't be below the floor".into());
+            }
+            Some(sill)
+        }
+    };
     let mut op = Opening::new(wall, seg, cut);
     // (The wall's own layer isn't set: the opening follows it.)
     op.layer = layer.filter(|l| ed.doc.wall(wall).is_some_and(|w| w.layer != *l));
     op.at = at;
     op.width_expr = cut_text;
     op.leaf = size.mm;
+    op.sill = sill;
     if let Some((r, exact)) = row {
         op.height = r.opening.1;
         op.symbol = Symbol::Library {
@@ -621,23 +662,31 @@ pub(super) fn list(ed: &Editor) -> (Vec<Value>, Vec<Value>) {
         .walls()
         .map(|(id, w)| {
             let centre: Vec<Value> = ed.wall_curves(id).iter().map(|e| args::id(*e)).collect();
-            json!({
+            let mut v = json!({
                 "id": id.to_string(), "thickness_mm": args::num(w.thickness),
                 "side": side_name(w.justify), "centreline": centre,
-            })
+            });
+            if let Some(h) = doc.height_of(w) {
+                v["height_mm"] = args::num(h);
+            }
+            v
         })
         .collect();
     let openings = doc
         .openings()
         .map(|(id, o)| {
-            json!({
+            let mut v = json!({
                 "id": id.to_string(), "wall": o.wall.to_string(), "segment": o.seg,
                 "width_mm": args::num(o.leaf), "cut_mm": args::num(o.width),
                 "family": match &o.symbol {
                     Symbol::Library { family, .. } => json!(family),
                     Symbol::Void => Value::Null,
                 },
-            })
+            });
+            if let Some(s) = &o.sill {
+                v["sill_mm"] = args::num(s.value);
+            }
+            v
         })
         .collect();
     (walls, openings)

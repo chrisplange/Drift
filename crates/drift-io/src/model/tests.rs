@@ -9,6 +9,8 @@ mod hiding;
 mod linework;
 #[path = "mesh_tests.rs"]
 mod mesh;
+#[path = "parts_tests.rs"]
+mod parts;
 #[path = "placing_tests.rs"]
 mod placing;
 #[path = "section_tests.rs"]
@@ -19,6 +21,8 @@ mod snap;
 mod solid;
 #[path = "turn_tests.rs"]
 mod turn;
+#[path = "update_tests.rs"]
+mod update;
 
 use super::test_models::{boxed, holed, placed_ok, plate, shaft};
 use super::*;

@@ -177,6 +177,8 @@ impl TableSource {
                 ("height", "Cut height", 28.0),
                 ("count", "Count", 23.0),
                 ("kind", "Kind", 22.0),
+                ("sill", "Sill", 22.0),
+                ("head", "Head", 22.0),
             ],
             TableSource::Blocks => &[
                 ("block", "Block", 60.0),
@@ -635,8 +637,16 @@ pub fn number_order(n: &str) -> (bool, u64, String) {
 }
 
 /// What openings on one row of a schedule share: their kind, family, type and sizes, these to a
-/// hundredth of a millimetre (a dimension holds a width to less than that, and they read alike).
-type OpeningRow<'a> = (FamilyKind, &'a str, &'a str, [i64; 3], Option<OpeningId>);
+/// hundredth of a millimetre (a dimension holds a width to less than that, and they read alike),
+/// and their sill where the schedule says it.
+type OpeningRow<'a> = (
+    FamilyKind,
+    &'a str,
+    &'a str,
+    [i64; 3],
+    Option<i64>,
+    Option<OpeningId>,
+);
 
 impl Document {
     /// The cells of the rows the drawing gives table `t`, on no sheet in particular
@@ -671,7 +681,10 @@ impl Document {
     /// How many rows [`Self::rows_on`] gives, without making them.
     pub fn row_count_on(&self, t: &PaperTable, on: &TableOn) -> usize {
         match t.source {
-            TableSource::Openings => self.opening_groups(t.openings, t.each).len(),
+            TableSource::Openings => {
+                let keys: Vec<&str> = t.columns.iter().map(|c| c.key.as_str()).collect();
+                self.opening_groups(t.openings, t.each, &keys).len()
+            }
             TableSource::Areas => self.rooms().len() + usize::from(self.total_row_of(t).is_some()),
             TableSource::Keynotes => self.rows_on(t, on).len(),
             source => self.table_row_count(source),
@@ -771,8 +784,15 @@ impl Document {
     }
 
     /// The openings of a schedule, those on one row together: doors, then windows, then the
-    /// rest, by their marks.
-    fn opening_groups(&self, shown: OpeningsShown, each: bool) -> Vec<Vec<&crate::Opening>> {
+    /// rest, by their marks. Those at different heights share a row until a column of `keys`
+    /// says how high they are.
+    fn opening_groups(
+        &self,
+        shown: OpeningsShown,
+        each: bool,
+        keys: &[&str],
+    ) -> Vec<Vec<&crate::Opening>> {
+        let by_sill = keys.iter().any(|k| matches!(*k, "sill" | "head"));
         // (To a millionth first: an odd eighth of an inch is right between two hundredths, and
         // what is worked out to be one falls a hair to either side.)
         let size = |v: f64| ((v * 1e6).round() / 1e4).round() as i64;
@@ -785,7 +805,8 @@ impl Document {
                 crate::Symbol::Void => ("", ""),
             };
             let sizes = [size(o.leaf), size(o.width), size(o.height)];
-            let row = (o.kind(), family, type_name, sizes, each.then_some(id));
+            let sill = o.sill_height().filter(|_| by_sill).map(size);
+            let row = (o.kind(), family, type_name, sizes, sill, each.then_some(id));
             rows.entry(row).or_default().push(o);
         }
         let mut rows: Vec<Vec<&crate::Opening>> = rows.into_values().collect();
@@ -821,6 +842,12 @@ impl Document {
             "leaf" => size(o.leaf),
             "width" => size(o.width),
             "height" => size(o.height),
+            // (On the floor is a height too.)
+            "sill" => o
+                .sill_height()
+                .map(|v| self.units().format_length(v))
+                .unwrap_or_default(),
+            "head" => o.head_height().map(size).unwrap_or_default(),
             "kind" => o.kind().label().to_owned(),
             _ => String::new(),
         }
@@ -833,7 +860,7 @@ impl Document {
             ("count", _) => row.len().to_string(),
             (_, Some(o)) => self.opening_cell(o, key),
         };
-        self.opening_groups(shown, each)
+        self.opening_groups(shown, each, keys)
             .iter()
             .map(|row| keys.iter().map(|k| cell(row, k)).collect())
             .collect()
@@ -969,7 +996,7 @@ impl Document {
                     s.viewports.iter().filter(there).count()
                 })
                 .sum(),
-            TableSource::Openings => self.opening_groups(OpeningsShown::All, false).len(),
+            TableSource::Openings => self.opening_groups(OpeningsShown::All, false, &[]).len(),
             TableSource::Blocks => self.block_groups().len(),
             _ => 0,
         }
@@ -1376,6 +1403,47 @@ mod tests {
         }
         assert_eq!(rows(&doc, &t).last().unwrap()[0], "O01");
         assert!(rows(&doc, &t).iter().any(|r| r[0] == "D101, D102"));
+    }
+
+    #[test]
+    fn a_schedule_says_sills_and_heads_when_asked() {
+        let mut doc = Document::new();
+        let w = wall(&mut doc);
+        let window = |sill: Option<f64>| crate::Opening {
+            sill: sill.map(Into::into),
+            ..opening(w, "window.casement", "", 600.0)
+        };
+        for o in [
+            opening(w, "door.single", "", 900.0),
+            window(Some(900.0)),
+            window(Some(1200.0)),
+            window(None),
+            // Of no known height.
+            crate::Opening::new(w, 0, 1200.0),
+        ] {
+            doc.add_opening(o).unwrap();
+        }
+        // Not among the columns a schedule starts with, and then heights part no rows.
+        let mut t = PaperTable::new(TableSource::Openings, V(0.0, 0.0));
+        assert!(t.columns.iter().all(|c| c.key != "sill" && c.key != "head"));
+        assert_eq!(doc.rows_of(&t).len(), 3);
+        assert_eq!(doc.row_count_on(&t, &TableOn::default()), 3);
+        while t.columns.len() > 1 {
+            t.remove_column(1);
+        }
+        assert!(t.insert_column(1, "sill", 20.0) && t.insert_column(2, "head", 20.0));
+        assert_eq!((t.heading(1), t.heading(2)), ("Sill", "Head"));
+        assert_eq!(
+            doc.rows_of(&t),
+            [
+                ["D01", "0", "2075"],
+                ["W01", "900", "2975"],
+                ["W02", "1200", "3275"],
+                ["W03", "", ""],
+                ["O01", "0", ""],
+            ]
+        );
+        assert_eq!(doc.row_count_on(&t, &TableOn::default()), 5);
     }
 
     #[test]

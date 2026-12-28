@@ -7,7 +7,8 @@ is off, the file pickers, the search and Preferences are as they were without it
 **What it does.** File → Import takes an OBJ or STL file, asks which views to draw, and brings them
 in as ordinary Drift curves, laid out in first or third angle, with a view of each on a new sheet.
 Sheets, dimensions, notes and every export then work on them as on anything drawn by hand.
-Drift keeps nothing of the model.
+Drift doesn't keep the model, only where the views came from, so that a changed file can
+[update them](#updating-the-views).
 
 ## How
 
@@ -193,6 +194,152 @@ Turned down:
 - **Cutting the 3D picture open** at the pane. It would show the section best, but hides the faces
   one clicks to choose the front.
 
+## Objects and materials
+
+*#942. Seen with a house of four objects: roof, walls and slab all hatched alike, and no way to draw
+it without the roof.*
+
+A model is a mesh and, for each triangle, the part it is of and its material (`Model` in
+`parts.rs`). For an OBJ file the parts are its objects (`o`), or its groups (`g`) if it names no
+objects; where it has both, the groups are pieces of the objects and are passed over. An STL file is
+one part without a name. A STEP file's parts list is to fill the same types.
+
+- **By name.** Names are all that lasts from one export to the next, so what is left out and what is
+  hatched how are kept by name (`Options::left_out`, `Options::hatches`), and can be stored as they
+  are. Two objects of one name are one. Names are cut to 200 letters, and past 5,000 of them the
+  rest are one part together: a file can say anything.
+- **Objects** are listed in the dialog where there are more than one. One that is unticked is taken
+  out before anything is drawn: its lines, hatch and shading go, what it hid shows, its faces can't
+  be clicked and don't catch a cut.
+- **Nothing else moves.** The size, the middle, the scale and the cuts stay those of the whole model
+  whatever is left out, so a roof ticked off leaves the walls where they were, on the sheet and in
+  the 3D picture. The cost: with something huge left out (the ground round a house), the rest stays
+  as small as it was. Export without it for that.
+- **Each object is cut by itself.** Two that touch, or pass through each other, are two hatched
+  pieces, each whole, with the line between them once. The cut's lines are broken where another
+  object's corner is on them, or the floor under a wall would be one line, which isn't a side of the
+  wall. Objects that are only pieces of one surface (some programs name each face of a solid a
+  group) are found by the open border they share, and cut as one. Inside one object, or in a file
+  that names none, solids that overlap still come out as before (#884).
+- **Hatch by material**, under the sections: a pattern for each material of what is shown. A piece is
+  of the material most of its outline is of, since a file gives materials to faces, not solids: a
+  painted wall is hatched as brick. A material goes on from object to object, as the format has it,
+  but not in a file from Blender, which writes nothing for an object without one. The usual hatch is ANSI31, as for all before.
+- **Offered again**: the pattern last drawn with is kept on this computer by the material's name (300 of
+  them), as the unit and the angle are. One the drawing hasn't (from an imported `.pat` file) isn't
+  offered, but stays kept.
+
+Not done: a layer for each object (they are all on the four Model layers), and a hatch's scale and
+angle in the dialog (they are set on the hatch afterwards). An update leaves out what the import did;
+a new import of the same file starts with everything.
+
+## Updating the views
+
+*#968, slice 1. Asked for by the owner as the first step of the Blender link.*
+
+**File → Update 3D views…** draws the views again from the model's changed file and changes the
+drawing to that in place, so what is on the views stays on them.
+
+- **What the drawing keeps** (`drift_core::ModelSource`, the `models` table): the file's name and a sum
+  of its bytes, its unit, the front, what in the file is at the views' middle, what was left out and
+  how materials are hatched; for each view, where it is, where it is cut, and its curves as they were
+  drawn. Never the file's folder: that is kept only while Drift runs.
+- **The same frame.** An import puts the middle of the model's box at the middle of the views, so a part
+  that grew on one side would shift every line. An update keeps the middle there was, and sections
+  keep their place in millimeters. If the whole model moved in its file, or is as much larger every
+  way, that would match nothing, so three ways of laying it over the old views are tried, and the one
+  that leaves the most curves as they were is taken.
+- **Which curve is which** (`matching.rs`), in steps, each with what the last left over: the same ends,
+  or the same circle; on the same line or circle, with an end or nearly all of its length in common;
+  between ends that are known by now; and another size about the same middle, or moved whole with
+  others that moved alike.
+- **What stops a wrong match.** Each line keeps which side of it the faces it is an edge of are on, so a
+  hole's left edge is never taken for its right one; each circle keeps whether it is solid inside or
+  outside, so a hole is never taken for a boss. Between two known ends, a line has to run much the
+  same way as it did: ends where something hides the rest go with what hides it. Where the file
+  names its objects, a line of one is never a line of another, unless neither name is in the other
+  file (it was given another). Of two that could each be it, neither is taken: a dimension that is lost is said to be.
+- **What can't be told.** In a mesh, a feature that moved to exactly where another like it was looks
+  as if nothing happened there. Nor does a view tell a boss made larger from one taken off with
+  another put about the same middle, but for one that would have to pass a circle still there. The
+  dialog says so, and makes no promise that every dimension kept is the right one.
+- **The model wins, and says so first.** A line changed by hand stays as it is where the model hasn't
+  changed, and is what the model says where it has. A driving dimension between the model's own
+  lines that it no longer meets only measures from then on; one off by no more than a file's rounding
+  goes on driving, at what it measures (one by a formula can't). What is related to the model is solved
+  round it, and moved along with it first, so a line held 30 off an edge is still on that side of it.
+- **Tried first.** The dialog's lists come from doing the update on a copy of the drawing, as only the
+  commit says what becomes of fills, guides and relations. If that is refused, it says why.
+- `Editor::update_model_from` does it with nobody to ask: what following a file is to call.
+
+Checked on edits with a known answer: the bracket moved whole by 2, 10 and 30 mm along each axis and
+askew (every one of 256 curves as it was, square and slanted fronts, in millimeters and inches);
+stretched past seven planes by 2 to 30 mm; a hole moved and bored larger; 40 heaps of boxes, some moved
+or resized; 602 sets of two to four boxes, square and turned, checked edge by edge; 300 stacks of rods
+and pipes. No line was taken for another, but for one that had come to lie exactly where the other
+was. Lost, and so named: up to 12 of some 190 for a stretch, and 39 for the worst of them.
+
+Not done: views drawn before this have no record and can't be updated, views can't be added in an
+update, and the views aren't laid out again when they grow into each other (it says so). Section marks stay
+where they are, which is right but when the whole model is another size. An update
+isn't offered when an imported file changes, only for the one [from Blender](#at-the-drawings-marks).
+
+## At the drawing's marks
+
+*#968, slice 4. The model the Blender add-on writes beside a drawing, drawn where the drawing's own
+section and elevation marks say.*
+
+**The file** (`beside.rs`) is `Plan.drift-model.obj`, known by its first lines: `# Drift model 1`, `# unit: m`,
+`# up: Z`. It is in the drawing's coordinates, so nothing is asked, and a mark says all there is to say. Every
+couple of seconds it is looked at, on a thread of its own that also reads it (`model_follow.rs`).
+
+**Cutting** (`marks.rs`, `project.rs`)
+
+- **One stretch at a time.** Seen square on, only the depth of the cut at a place matters there. So each stretch
+  of a jogged line is drawn by itself with the code a straight cut uses, across its own part of the view, and
+  the lines meet where the stretches do. A test compares 12 heaps of boxes with straight cuts on either side.
+- **Where it jogs** nothing is drawn, as is usual, if a solid is cut on both sides: its two outlines are made
+  one, so it is one hatch. Cut on one side only, its outline runs up the jog, since the solid is not cut past it.
+- **Not drawn, and said:** a line with a corner that isn't square (it has no one way it looks), and one that goes
+  back on itself (it would draw something twice).
+- **A section ends where its line does**, as its line in the plan says and as Make view crops it. Going on past
+  the ends was tried first: the test plan's curved wall, well outside the house, turned up in the house's section.
+- **An elevation is a cut where its mark stands**, without ends. Outside, that cuts nothing. In a room it cuts the
+  walls beside it, which is how an interior elevation is drawn. What is behind the mark isn't drawn either way.
+- **No hidden lines** in either. A floor without a thickness is a line where it is cut, not a gap to warn of.
+
+**Whose view it is** (`drift_edit::model_marks`)
+
+- A mark's way that points nowhere gets a view: right of all there is (notes, dimensions and what is on a
+  layer that is off too), in a row, at the drawing's scale if that
+  fits 180 × 120 mm of paper. All have one middle, so their floors are in line.
+- A view is its mark's while the mark points at it. A mark that points at a view the user made is left alone: what
+  is in it is theirs, and to point the mark elsewhere would change their sheets. It says so.
+- A deleted mark's view stays, said once. A mark pointed at that view later takes it over.
+- A mark that turned past 15° has its view drawn afresh, matching nothing: the back of a house has lines where the
+  front has, and a dimension on one isn't of the other.
+
+**When.** The notice comes when the file's sum isn't the record's, when a mark has no view, or when a mark isn't
+where the record has it; answered, not again until one of those changes. A mark the file has nothing for is kept in
+the record as such, so it isn't offered again either, also once the drawing is reopened. (If nothing at all could be
+drawn, nothing is recorded, and it is offered at the next opening.) By itself is a preference, off: then only where
+nothing is lost, and never in the middle of something of the user's. Nor where the user has undone to, however far
+back: it would do again what was undone and leave nothing to redo. There it is only offered, until a mark or the file
+changes.
+
+**Nothing to draw at.** If every mark points at a view of the user's, that is said when the model first comes, and
+again by File → Update 3D views…, which also says when there is no mark. Where the drawing has an imported model's views as
+well, the command does those at the marks first, if they are behind, and then asks for the other's file.
+
+**Not sent back.** The link file leaves out the curves of the record, and any other on their layers inside such a
+view: a line that was split is two, and the record has only the one.
+
+With the experiment off Drift says once where to turn it on.
+
+Not done: a mark that sees only so deep (Drift's marks have no depth), cutting at a slant, choosing objects or
+hatches for these views (a hatch changed by hand stays), and drawing off the interface's thread: a very large model
+holds the window up while its views are drawn.
+
 ## The panel
 
 *Owner: "The panel is visually cluttered and needs an apple-HIG review."* What was one column of
@@ -237,15 +384,16 @@ a part filed askew.
 ## What it doesn't do
 
 - **STEP, glTF.** STEP needs a solid-modelling kernel. glTF is a reader away.
-- **Follow the model.** A changed file is imported again, and dimensions on the old views don't
-  move over. This is the biggest open question: see below.
+- **Follow the model by itself.** A changed file updates the views when asked
+  ([above](#updating-the-views)), not when it is saved. The one that comes back from Blender beside its
+  drawing is offered, or [follows](#at-the-drawings-marks).
 - **Free-form outlines as smooth curves.** The outline of a sphere or a sculpted surface comes in as
   short lines. Only circles are recognised.
 - **True widths of round shapes seen from the side.** A cylinder's outline is where the mesh's
   corners are, so it can be narrower than the real one by up to r·(1 − cos(π/n)): 0.06 mm for
   r = 50 at 64 steps. The circle seen end-on is right.
 - **Lines where parts pass through each other** without being joined in the modeller.
-- **Center lines and center marks**, or sections that jog.
+- **Center lines and center marks**, or imported sections that jog (those at marks do).
 - **Keep the drawing true.** The curves are free: a driving dimension put on one would change it.
   Dimensions on the sheet only measure.
 - **Work in the background.** Views are drawn on the UI thread, so a mesh of several hundred
@@ -253,7 +401,8 @@ a part filed askew.
 
 ## Proposed next: a live link from Blender
 
-*Asked for by the owner; not agreed or started.* Save in Blender, and the views in Drift follow. Two
+*Asked for by the owner. Drift's side is done: [updating](#updating-the-views), and
+[following](#at-the-drawings-marks).* Save in Blender, and the views in Drift follow. Two
 slices, in this order:
 
 1. **Update the views in place**, from any changed OBJ or STL file. This is the hard part, and a link is
@@ -270,9 +419,7 @@ Not to begin with: views that follow while a mesh is being edited. Views are dra
 
 ## Questions for the owner
 
-1. **Updating.** To keep dimensions when the model changes, each curve needs an identity that lasts
-   from one import to the next. A mesh has none, so it would be matching by position (works for
-   small changes, and has to say what it lost). Is import-again enough for a first release?
+1. **Updating.** Answered: by position, saying what it lost ([above](#updating-the-views)).
 2. **Lock the layers?** That would keep the views true to the model, at the cost of not being able to
    tidy a line without unlocking.
 3. **Is 31° the right crease?** It could be a setting in the dialog, for low-poly models.

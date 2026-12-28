@@ -81,6 +81,11 @@ impl Default for Updates {
 }
 
 impl Updates {
+    /// The notice is up.
+    pub(crate) fn showing(&self) -> bool {
+        self.show && self.release.is_some() && !matches!(self.phase, Phase::Idle | Phase::Checking)
+    }
+
     fn busy(&self) -> bool {
         matches!(self.phase, Phase::Checking | Phase::Downloading { .. })
     }
@@ -322,7 +327,7 @@ impl DriftApp {
         let Some(release) = u.release.clone() else {
             return;
         };
-        if !u.show || matches!(u.phase, Phase::Idle | Phase::Checking) {
+        if !u.showing() {
             return;
         }
         let installable = u.installable();

@@ -1236,6 +1236,10 @@ impl DriftApp {
                     Some(C::LinkedFiles),
                 ],
             );
+            // (An experiment's: the menu has it once that is on, the palette says how.)
+            if self.model_views {
+                self.command_items(ui, &[Some(C::UpdateModelViews)]);
+            }
             ui.menu_button("Export", |ui| {
                 self.command_items(
                     ui,
@@ -1255,6 +1259,7 @@ impl DriftApp {
                 self.command_items(
                     ui,
                     &[
+                        Some(C::OpenInBlender),
                         Some(C::BlenderLink),
                         Some(C::ExportProfiles),
                         Some(C::ExportLibrary),

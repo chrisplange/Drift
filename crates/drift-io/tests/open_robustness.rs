@@ -512,3 +512,33 @@ fn a_wall_corner_with_a_stray_character_is_refused() {
         assert!(drift_io::load(&odd).is_err(), "{bad}");
     }
 }
+
+/// Heights and sills no wall or opening can have are refused, as a thickness is.
+#[test]
+fn heights_that_cannot_be_are_refused() {
+    let text = include_str!("fixtures/v54.24.drift");
+    assert!(drift_io::load(text).is_ok());
+    let own = "\"height\":1100.0";
+    let all = "\"wall_height\": {\"value\":2700.0";
+    let sill = "\"sill\":{\"value\":37.5";
+    for (was, now) in [
+        (own, "\"height\":0.0"),
+        (own, "\"height\":-1.0"),
+        (own, "\"height\":\"high\""),
+        (own, "\"height\":{\"value\":-5.0,\"expr\":\"W\"}"),
+        (all, "\"wall_height\": {\"value\":0.0"),
+        (all, "\"wall_height\": {\"value\":1e999"),
+        (sill, "\"sill\":{\"value\":-0.5"),
+        (sill, "\"sill\":{\"value\":1e999"),
+    ] {
+        assert_eq!(text.matches(was).count(), 1, "{was}");
+        assert!(drift_io::load(&text.replace(was, now)).is_err(), "{now}");
+    }
+    // On the floor is a sill; an expression nothing can be made of is kept, as a thickness's.
+    for (was, now) in [
+        (sill, "\"sill\":{\"value\":0.0"),
+        ("\"2400 + 300\"", "\"gone + 1\""),
+    ] {
+        assert!(drift_io::load(&text.replace(was, now)).is_ok(), "{now}");
+    }
+}

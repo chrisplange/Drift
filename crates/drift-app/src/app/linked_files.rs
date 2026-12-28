@@ -885,7 +885,7 @@ impl DriftApp {
 
     /// Whether the drawing can be changed from a file right now: not in the middle of
     /// something of the user's.
-    fn may_follow_now(&self) -> bool {
+    pub(super) fn may_follow_now(&self) -> bool {
         let ed = &self.drawing.editor;
         !self.tool.is_busy()
             && !ed.doc.in_transaction()

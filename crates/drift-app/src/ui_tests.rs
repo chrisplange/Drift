@@ -53,6 +53,7 @@ mod grids;
 mod guard;
 /// Aligning a hatch on a shape: handles, Pattern alignment, Align to edge, Alt-click.
 mod hatch_align;
+mod heights;
 mod hostile_values;
 /// One way in for drawings: Import…, its presets and dropped files.
 mod import;
@@ -91,6 +92,10 @@ mod mark_styles;
 /// Jogged sections and elevations that look several ways (#805).
 mod mark_ways;
 mod measure;
+/// The model that comes back from Blender, drawn at the marks (#968).
+mod model_follow;
+/// Views of a 3D model changed to what its changed file draws (#968).
+mod model_update;
 /// Views drawn from a 3D model (drift-releases#35).
 mod model_views;
 /// Several texts and notes at once; typing as one undo step (#643, #604).
@@ -102,6 +107,9 @@ mod new_drawing;
 /// Notes typed live on the canvas, as in a design app (#431).
 mod note_typing;
 mod nudge;
+/// File → Export → Open in Blender (#970).
+#[cfg(not(target_arch = "wasm32"))]
+mod open_in_blender;
 /// CAD files Drift can't read: what is said of each (#886).
 mod other_cad;
 /// The drawing's own blocks with no copy picked: found, placed, deleted, purged (#615).
@@ -11826,7 +11834,8 @@ fn saved_preferences_read_back_unchanged() {
     // (And where temporary dimensions measure from since #777: faces and middles, its default.)
     // (And the smart guides switch since: all on, its default. Perpendicular & tangent went
     // into it and the snap pie, so its key is read and no longer written.)
-    // (And views from 3D models since: off, its default.)
+    // (And views from 3D models since: off, its default. And their following Blender since #968:
+    // off too.)
     // (And what a click picks since #924: the one curve, its default.)
     // (And what sheets' paper looks like on screen since: white, its default.)
     // (And sheets' guide lines since #805: shown, their default.)
@@ -11847,6 +11856,7 @@ fn saved_preferences_read_back_unchanged() {
         .replace("snapoff=0;", "")
         .replace("tdcentre=0;tdjambs=0;", "")
         .replace("models=0;", "")
+        .replace("modelfollows=0;", "")
         .replace("chainpick=0;", "")
         .replace("paper=white;", "")
         .replace("sheetguides=1;", "")

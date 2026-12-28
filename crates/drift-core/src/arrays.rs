@@ -24,8 +24,8 @@ impl std::fmt::Display for ArrayId {
     }
 }
 
-/// A number an array is set by (mm, degrees or a count), and the expression it comes from,
-/// if any.
+/// A number an array is set by (mm, degrees or a count), or a wall's height or an opening's
+/// sill (mm), and the expression it comes from, if any.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Amount {
     pub value: f64,
@@ -35,6 +35,16 @@ pub struct Amount {
 impl Amount {
     pub fn new(value: f64) -> Self {
         Self { value, expr: None }
+    }
+
+    /// Whether it can be a wall's height.
+    pub fn is_height(&self) -> bool {
+        self.value > 0.0 && self.value.is_finite()
+    }
+
+    /// Whether it can be an opening's sill: on the floor or over it.
+    pub fn is_sill(&self) -> bool {
+        self.value >= 0.0 && self.value.is_finite()
     }
 }
 

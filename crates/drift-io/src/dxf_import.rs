@@ -3615,7 +3615,7 @@ fn flatten(shape: &Shape, out: &mut Vec<DVec2>) {
 
 /// A point inside a hatch: one of the file's seed points if it is inside, else the middle
 /// of the widest stretch of a line across it. Also the index of its largest loop.
-fn interior(hatch: &DxfHatch) -> Option<(DVec2, usize)> {
+pub(crate) fn interior(hatch: &DxfHatch) -> Option<(DVec2, usize)> {
     // Each loop as a closed run of points, by joining its curves end to end.
     let polygons: Vec<Vec<DVec2>> = hatch
         .loops

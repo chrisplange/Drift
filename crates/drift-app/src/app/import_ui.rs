@@ -466,12 +466,12 @@ impl DriftApp {
 
     /// [`DriftApp::begin_import`], unguarded.
     fn read_import(&mut self, name: &str, bytes: Vec<u8>, as_: Option<ImportAs>, now: f64) {
-        let path = self.import_path.take();
         if drift_io::model::is_model(name) {
-            // A 3D model has views to choose: a dialog of its own.
+            // A 3D model has views to choose: a dialog of its own, which keeps the path.
             self.begin_model(name, &bytes, as_, now);
             return;
         }
+        let path = self.import_path.take();
         let lower = name.to_ascii_lowercase();
         let illustrator = lower.ends_with(".ai");
         if illustrator && !bytes.starts_with(b"%PDF") {

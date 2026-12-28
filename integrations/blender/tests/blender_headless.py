@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
 import drift_profiles  # noqa: E402
-from drift_profiles import convert, curves, openings, plan, source, ui  # noqa: E402
+from drift_profiles import convert, curves, materials, openings, plan, source, ui  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "Trim.drift-profiles.json")
 PLAN = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
@@ -409,7 +409,7 @@ def drawing():
 
     # Changed here: a material, a bed raised, a renamed bed, and a model for the queen beds.
     paint = bpy.data.materials.new("Paint")
-    house.data.materials.append(paint)
+    house.data.materials[0] = paint
     bed.location.z = 0.5
     flipped.name = "Guest bed"
     model = bpy.data.collections.new("Bed model")
@@ -1066,7 +1066,7 @@ def doors():
     # Taller and wider in Drift: the same object and mesh, its material kept.
     drawn = plan.symbol_of(window).objects[0]
     mesh, paint = drawn.data, bpy.data.materials.new("Paint")
-    mesh.materials.append(paint)
+    mesh.materials[0] = paint
 
     def taller(data):
         data["walls"][0]["openings"][2]["height"] = 1.4
@@ -1166,6 +1166,224 @@ def doors():
     shutil.rmtree(f.dir)
 
 
+def painted(obj):
+    """Where each of an object's materials is: the middles of its faces, by its name."""
+    out = {}
+    for p in obj.data.polygons:
+        material = obj.material_slots[p.material_index].material
+        out.setdefault(material and material.name, []).append((*p.center, *p.normal))
+    return out
+
+
+def surfaces():
+    """Materials from layers, a slot for each side of a wall, and UVs."""
+    from drift_profiles import solids
+
+    f = Following()
+    ctx = bpy.context
+    house, studio = f.walls("w1", "w2"), f.walls("w8")
+    slots = lambda o: [s.material and s.material.name for s in o.material_slots]  # noqa: E731
+
+    # One for each layer, on what is new on it, and the walls' tops in their fill's color.
+    assert slots(house) == ["Layer 1"] * 4, slots(house)
+    assert slots(studio) == ["Layer 1", "Layer 1", "Wall fill", "Layer 1"], slots(studio)
+    assert slots(f.part("lines l1")) == ["Furniture"]
+    window = plan.symbol_of(f.part("opening o6")).objects[0]
+    assert slots(window) == ["Layer 1"] * 2
+    assert {p.material_index for p in window.data.polygons} == {0, 1}
+    furniture = bpy.data.materials["Furniture"]
+    orange = [((c / 255.0 + 0.055) / 1.055) ** 2.4 for c in (200, 80, 20)]
+    base = lambda m: m.node_tree.nodes["Principled BSDF"].inputs["Base Color"]  # noqa: E731
+    assert near(furniture.diffuse_color, orange) and near(base(furniture).default_value, orange)
+    assert "Outside" in panel(house) and "Reveals" in panel(house), panel(house)
+
+    # As Drift has it, and its own from when it is changed here.
+    def restyle(name, color):
+        return lambda d: d["layers"][1].update(name=name, color=color)
+
+    f.drift(restyle("Chairs", [0, 255, 0]))
+    assert furniture.name == "Chairs" and near(furniture.diffuse_color, (0.0, 1.0, 0.0))
+    furniture.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.1
+    f.drift(restyle("Tables", [0, 0, 255]))
+    assert furniture.name == "Chairs" and near(base(furniture).default_value, (0.0, 1.0, 0.0))
+    count = len(bpy.data.materials)
+    f.back()
+    assert len(bpy.data.materials) == count and furniture.name == "Chairs"
+
+    # Each side of the walls painted apart, and a slot of the user's own.
+    paints = [bpy.data.materials.new(n) for n in ("Brick", "Plaster", "Cap", "Trim", "Own")]
+    brick, plaster, cap, trim, own = paints
+    for k, m in enumerate(paints[:4]):
+        house.material_slots[k].material = m
+    house.data.materials.append(own)
+    before = painted(house)
+    # The front door is in the wall along y = 0, and its room is above that.
+    y = lambda name: {round(p[1], 6) for p in before[name] if abs(p[1]) < 0.11}  # noqa: E731
+    assert y("Brick") == {-0.1} and y("Plaster") == {0.1}, (y("Brick"), y("Plaster"))
+    assert all(abs(p[5]) > 0.99 for p in before["Cap"])
+
+    def slide(data):
+        door = data["walls"][0]["openings"][0]
+        jambs = {k["co"][0] for side in door["sides"] for k in side["knots"]}
+        loops = [r["outer"] for r in data["walls"][0]["regions"]] + door["sides"]
+        for k in [k for loop in loops for k in loop["knots"]]:
+            if abs(k["co"][1]) < 0.11 and k["co"][0] in jambs:
+                for key in ("co", "left", "right"):
+                    k[key][0] += 0.3
+
+    def sides_hold():
+        """Each paint on the faces it was given, by where they are and the way they face."""
+        got = painted(house)
+        assert set(got) == {"Brick", "Plaster", "Cap", "Trim"}, set(got)
+        assert volume(house) > 0.0
+        for x, y_, z, nx, ny, nz in got["Brick"]:
+            assert abs(nz) < 1e-6 and (x < 0 or y_ < 0 or x > 5 or y_ > 4), "round the outside"
+        for x, y_, z, nx, ny, nz in got["Plaster"]:
+            assert abs(nz) < 1e-6 and 0 < x < 5 and 0 < y_ < 4
+        for x, y_, z, nx, ny, nz in got["Cap"]:
+            assert abs(nz) > 0.99 and (z < 1e-6 or z > 2.399)
+        return got
+
+    sides_hold()
+    was = volume(house)
+    f.drift(slide)
+    got = sides_hold()
+    assert abs(volume(house) - was) < 1e-5 and sorted(got["Brick"]) != sorted(before["Brick"])
+    assert slots(house) == ["Brick", "Plaster", "Cap", "Trim", "Own"]
+    # An opening filled in, and one put back.
+    f.drift(lambda d: d["walls"][0]["openings"].pop(0))
+    assert slots(house) == ["Brick", "Plaster", "Cap", "Trim", "Own"]
+    f.back()
+    assert {n: sorted(ps) for n, ps in painted(house).items()} == {
+        n: sorted(ps) for n, ps in before.items()
+    }
+
+    # Joined to another run and parted from it: each keeps its own.
+    bow = f.walls("w3")
+    bow.material_slots[0].material = trim
+
+    def join(data):
+        a, b, *rest = data["walls"]
+        for key in ("walls", "regions", "openings"):
+            a[key] += b[key]
+        data["walls"] = [a] + rest
+
+    f.drift(join)
+    assert slots(house)[:4] == ["Brick", "Plaster", "Cap", "Trim"]
+    f.back()
+    assert slots(house)[0] == "Brick" and slots(bow) == ["Trim", "Layer 1", "Layer 1", "Layer 1"]
+    sides_hold()
+    # Faces the user gave to a slot of their own go back when the walls change.
+    house.data.polygons[0].material_index = 4
+    f.drift(lambda d: d["copies"][0].update(at=[1.0, 1.0]))
+    assert house.data.polygons[0].material_index == 4, "not before that"
+    f.root.drift_plan_settings.wall_height = 2.5
+    f.root.drift_plan_settings.wall_height = 2.4
+    sides_hold()
+
+    # A layer's material deleted here stays so, for what is new too, until Reload All.
+    bpy.ops.ed.undo_push(message="Painted")
+    bpy.data.materials.remove(bpy.data.materials["Layer 1"])
+
+    def another(data):
+        data["walls"].append(dict(data["walls"][1], walls=["w99"], openings=[]))
+        data["layers"].append({"id": "l9", "name": "New", "color": [255, 0, 0], "visible": True})
+        data["curves"].append(dict(data["curves"][0], layer="l9"))
+
+    f.drift(another)
+    assert slots(f.walls("w99")) == [None] * 4 and "Layer 1" not in bpy.data.materials
+    red = bpy.data.materials["New"]
+    assert slots(f.part("lines l9")) == ["New"] and near(red.diffuse_color, (1.0, 0.0, 0.0))
+    # One of its own to undo, with what it is on.
+    bpy.ops.ed.undo()
+    ctx.view_layer.update()
+    for _ in range(3):
+        ui.auto_reload()
+    assert not f.parts("lines l9") and "New" not in bpy.data.materials
+    (f.root,) = plan.roots()
+    f.drift(lambda d: d["copies"][0].update(at=[1.5, 1.0]))
+    assert slots(f.part("lines l9")) == ["New"]
+    house, bow = f.walls("w1", "w2"), f.walls("w3")
+    if "Layer 1" in bpy.data.materials:
+        bpy.data.materials.remove(bpy.data.materials["Layer 1"])
+    assert bpy.ops.drift.reload_profiles() == {"FINISHED"}
+    assert slots(f.walls("w99")) == ["Layer 1"] * 4 and slots(bow)[1] == "Layer 1"
+    assert slots(house)[:4] == ["Brick", "Plaster", "Cap", "Trim"]
+    # A copy of it made here is the user's.
+    copied = bpy.data.materials["Layer 1"].copy()
+    f.drift(lambda d: d["layers"][0].update(color=[255, 255, 255]))
+    assert plan.PLAN not in copied and near(copied.diffuse_color, (0.8, 0.8, 0.8))
+    assert near(bpy.data.materials["Layer 1"].diffuse_color, (1.0, 1.0, 1.0))
+
+    # Walls from before they had slots, with one material: it goes on covering them.
+    f = Following()
+    house, bow = f.walls("w1", "w2"), f.walls("w3")
+    one = bpy.data.materials.new("One")
+    for obj in (house, bow):
+        obj.data.materials.clear()
+        del obj.data[materials.SLOTS]
+    house.data.materials.append(one)
+    f.root.drift_plan_settings.wall_height = 2.5
+    assert slots(house) == ["One"] * 4 and slots(bow) == [None] * 4
+    f.drift(slide)
+    assert set(painted(house)) == {"One"} and slots(bow) == [None] * 4
+    # Told by a file that doesn't say which faces are inside: all of them outside.
+    house.material_slots[1].material = bpy.data.materials.new("Two")
+
+    def older(data):
+        for group in data["walls"]:
+            for region in group["regions"]:
+                del region["faces"]
+            for o in group["openings"]:
+                del o["faces"]
+
+    f.drift(older)
+    assert set(painted(house)) == {"One"}
+
+    # UVs in metres: a wall 5 m long, in a scene in millimetres, with a UV map renamed here.
+    def plain(data):
+        corners = [[0.0, 0.0], [5.0, 0.0], [5.0, 0.2], [0.0, 0.2]]
+        knots = [{"co": p, "left": p, "right": p} for p in corners]
+        region = {"outer": {"closed": True, "knots": knots}, "holes": [], "faces": ["oooo"]}
+        data["walls"][0].update(regions=[region], openings=[])
+
+    house.data.uv_layers[0].name = "Bricks"
+    ctx.scene.unit_settings.scale_length = 0.001
+    f.drift(plain)
+    mesh = house.data
+    assert [u.name for u in mesh.uv_layers] == ["Bricks"]
+    uv = lambda m, p: [tuple(m.uv_layers.active.data[i].uv) for i in p.loop_indices]  # noqa: E731
+    size = lambda uvs: [max(c) - min(c) for c in zip(*uvs)]  # noqa: E731
+    front = next(p for p in mesh.polygons if p.normal.y < -0.9)
+    assert near(size(uv(mesh, front)), (5.0, 2.5)), uv(mesh, front)
+    top = next(p for p in mesh.polygons if p.normal.z > 0.9)
+    assert near(size(uv(mesh, top)), (5.0, 0.2))
+    # Round the curved wall, each face goes on where the last stopped.
+    mesh = bow.data
+    ends = {}
+    for p in mesh.polygons:
+        if p.material_index in (solids.OUTSIDE, solids.INSIDE):
+            for i, place in zip(p.vertices, uv(mesh, p)):
+                ends.setdefault(tuple(round(c, 3) for c in mesh.vertices[i].co[:2]), set()).add(
+                    round(place[0], 4)
+                )
+    assert len(ends) > 20 and sum(len(us) > 1 for us in ends.values()) == 1, ends
+    # And on floors, ceilings and what is in the openings.
+    f.root.drift_plan_settings.ceilings = True
+    kitchen = f.first["rooms"][0]["id"]
+    for obj in (f.part("floor " + kitchen), f.part("ceiling " + kitchen)):
+        (p,) = obj.data.polygons
+        assert near(size(uv(obj.data, p)), (2.85, 3.8))
+    door = plan.symbol_of(f.part("opening o10")).objects[0].data
+    leaf = max(door.polygons, key=lambda p: p.area)
+    corners = [tuple(door.vertices[i].co / 1000.0) for i in leaf.vertices]
+    x, _, z = size(corners)
+    assert near(size(uv(door, leaf)), (x, z)) and x > 0.7 and leaf.material_index == 1, (
+        size(uv(door, leaf)), size(corners), leaf.material_index
+    )
+    shutil.rmtree(f.dir)
+
+
 def faults():
     """One bad file is said once, and nothing else stops following."""
     f = Following()
@@ -1199,6 +1417,10 @@ def faults():
         lambda d: d["walls"][0]["openings"][0]["symbol"].update(jamb=[0.1]),
         lambda d: d["walls"][0]["openings"][0]["symbol"].pop("mirror"),
         lambda d: d["walls"][0]["openings"][1]["symbol"].update(type=5),
+        lambda d: d["layers"][1].update(color="red"),
+        lambda d: d["walls"][2].update(fill=[1, 2]),
+        lambda d: d["walls"][0]["regions"][0].update(faces=["io"]),
+        lambda d: d["walls"][0]["openings"][0].update(faces="i"),
     )
     for change in breaks:
         f.back()
@@ -1316,6 +1538,7 @@ def everything():
         kept()
         floors()
         doors()
+        surfaces()
         faults()
     finally:
         drift_profiles.unregister()

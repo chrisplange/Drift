@@ -132,6 +132,24 @@ def check_symbol(symbol, what):
         raise ProfileError("the symbol of {} has no name for its type".format(what))
 
 
+def check_color(color, what):
+    if color is not None and not (
+        isinstance(color, list) and len(color) == 3 and all(number(c) and 0 <= c <= 255 for c in color)
+    ):
+        raise ProfileError("the color of {} isn't one".format(what))
+
+
+def check_faces(faces, pieces, what):
+    """Which faces are inside and which outside: for each of these numbers of pieces, a text of as
+    many letters. (Not in a file from before Drift wrote them.)"""
+    if faces is not None and not (
+        strings(faces)
+        and [len(f) for f in faces] == pieces
+        and all(c in "io" for f in faces for c in f)
+    ):
+        raise ProfileError("the faces of {} aren't as they should be".format(what))
+
+
 def parse_link(text):
     """The link file's contents, checked."""
     data = load(text)
@@ -140,6 +158,8 @@ def parse_link(text):
     check(data, LINK_VERSION)
     real = (int, float)
     check_records(data.get("layers"), "layers", id=str, name=str, visible=bool)
+    for layer in data["layers"]:
+        check_color(layer.get("color"), "layer {}".format(layer["id"]))
     check_records(data.get("curves"), "curves", layer=str, loops=list)
     for c in data["curves"]:
         check_loops(c["loops"], "layer {}".format(c["layer"]))
@@ -164,14 +184,18 @@ def parse_link(text):
         raise ProfileError("the walls and rooms held aren't a list")
     check_records(data.get("walls"), "walls", walls=list, layer=str, regions=list, openings=list)
     for w in data["walls"]:
+        check_color(w.get("fill"), "a wall's fill")
         check_records(w["regions"], "outlines of a wall", outer=dict, holes=list)
         for region in w["regions"]:
-            check_loops([region["outer"]] + region["holes"], "a wall")
+            loops = [region["outer"]] + region["holes"]
+            check_loops(loops, "a wall")
+            check_faces(region.get("faces"), [len(r["knots"]) for r in loops], "a wall")
         check_records(w["openings"], "openings", id=str, kind=str, sides=list)
         for o in w["openings"]:
             check_loops(o["sides"], "opening {}".format(o["id"]))
             if len(o["sides"]) != 2 or not number(o.get("height", 0.0)):
                 raise ProfileError("opening {} isn't as it should be".format(o["id"]))
+            check_faces([o["faces"]] if "faces" in o else None, [2], "opening {}".format(o["id"]))
             if not strings(o.get("rooms", [])):
                 raise ProfileError("opening {} has no list of rooms".format(o["id"]))
             if "symbol" in o:

@@ -13,9 +13,11 @@
 //!   "copies": [{"id": "i4", "block": "b2", "set": "3", "at": [1.0, 2.0], "angle": 90.0,
 //!               "scale": 1.0, "mirror": false, "layer": "l0"}],
 //!   "walls": [{"walls": ["w1", "w2"], "layer": "l0",
-//!              "regions": [{"outer": …, "holes": […]}],
+//!              "fill": [90, 90, 90],
+//!              "regions": [{"outer": …, "holes": […], "faces": ["oooi", …]}],
 //!              "openings": [{"id": "o3", "wall": "w1", "kind": "door", "mark": "D01",
 //!                            "width": 0.9, "height": 2.1, "sides": […, …],
+//!                            "faces": "oi",
 //!                            "rooms": ["h1", "h2"],
 //!                            "symbol": {"family": "door.single", "name": "Door – Single Swing",
 //!                                       "type": "3′0″ × 6′8″", "layer": "l0",
@@ -46,7 +48,13 @@
 //!   face it took out, which with the jambs between them go round the gap counter-clockwise,
 //!   for the wall over (and under) it. An opening's `height` is left out where Drift doesn't
 //!   know it. Drift has no wall heights or sills: those are Blender's. Its `rooms` (left out
-//!   when empty) are those on either side of it.
+//!   when empty) are those on either side of it. The walls' `fill` is the color of a solid fill
+//!   that has one of its own (left out for one in its layer's color, a hatch or none).
+//! - **Inside and outside**: a wall face is inside where it bounds a room or an area the walls
+//!   close round (openings and all, a courtyard too), and outside anywhere else. `faces` says
+//!   which, a letter for each piece of an outline (from a knot to the next one), `i` or `o`: a
+//!   text for the outer loop and one for each hole, and for an opening's `sides` one letter each.
+//!   A jamb is in the wall, so an `o`.
 //! - **What is in an opening**: its `symbol` (none for a plain cut). Its family as Drift's
 //!   library has it, its type if it was placed as one, its leaf (a window's nominal width), and a
 //!   door's jamb, its face along the wall and its depth across it. It stands as a copy does (`at`,
@@ -71,11 +79,11 @@ use std::path::{Path, PathBuf};
 use drift_core::blocks::AS_DRAWN;
 use drift_core::openings::FamilyKind;
 use drift_core::{
-    BlockId, DVec2, Document, EntityId, FaceKey, Hand, LayerId, LineKind, Opening, OpeningId, Part,
-    Shape, Station, Symbol, WallFace, WallId, arc_shape,
+    BlockId, DVec2, Document, EntityId, FaceKey, FillKind, Hand, LayerId, LineKind, Opening,
+    OpeningId, Part, Shape, Station, Symbol, WallFace, WallId, arc_shape,
 };
-use drift_geom::regions::{Edge, Loop as EdgeLoop};
-use drift_geom::rooms::{RoomShapes, room_shapes_of};
+use drift_geom::regions::{Edge, Loop as EdgeLoop, Region};
+use drift_geom::rooms::{RoomEdge, RoomShapes, RoomWalls, room_shapes_of};
 use drift_geom::walls::{self, Frame, Generated, Seg, WallIn};
 use serde::{Deserialize, Serialize};
 
@@ -167,6 +175,9 @@ pub struct LinkWalls {
     /// Which walls, in id order.
     pub walls: Vec<String>,
     pub layer: String,
+    /// The color of their solid fill, if it has its own (sRGB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[u8; 3]>,
     pub regions: Vec<LinkRegion>,
     pub openings: Vec<LinkOpening>,
 }
@@ -175,6 +186,9 @@ pub struct LinkWalls {
 pub struct LinkRegion {
     pub outer: Loop,
     pub holes: Vec<Loop>,
+    /// Of walls: which of each loop's pieces are inside faces (`i`), and which outside (`o`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -193,6 +207,9 @@ pub struct LinkOpening {
     /// The wall's faces across the gap (open loops): the first from one jamb to the other, the
     /// second back again.
     pub sides: [Loop; 2],
+    /// Whether each of those is an inside face (`i`) or an outside one (`o`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub faces: String,
     /// The rooms on either side of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<String>,
@@ -240,8 +257,9 @@ pub struct LinkRoom {
 
 /// The drawing as a link file. `source` is its file's name.
 pub fn link_file(doc: &Document, source: &str) -> LinkFile {
-    let shapes = room_shapes_of(doc);
-    let (walls, mut held, arcs) = wall_groups(doc, &shapes);
+    let enclosed = RoomWalls::of(doc);
+    let shapes = room_shapes_of(doc, &enclosed);
+    let (walls, mut held, arcs) = wall_groups(doc, &shapes, &Indoors::of(&enclosed, &shapes));
     let lost = shapes.iter().filter(|(_, s)| s.area.is_none());
     held.extend(lost.map(|(id, _)| id.to_string()));
     LinkFile {
@@ -407,9 +425,59 @@ fn blocks(doc: &Document) -> Vec<LinkBlock> {
         .collect()
 }
 
+/// Where inside faces look out on: the areas walls close round, and the rooms that drawn lines
+/// close.
+struct Indoors<'a> {
+    walls: &'a RoomWalls,
+    lined: Vec<&'a Region>,
+}
+
+impl<'a> Indoors<'a> {
+    fn of(walls: &'a RoomWalls, rooms: &'a RoomShapes) -> Self {
+        let own = rooms.values().filter_map(|s| s.own_area());
+        let lined = own.filter(|a| a.edges.iter().any(|e| matches!(e, RoomEdge::Curve(_))));
+        Self {
+            walls,
+            lined: lined.map(|a| &a.region).collect(),
+        }
+    }
+
+    fn at(&self, p: DVec2) -> bool {
+        self.walls.enclose(p) || self.lined.iter().any(|r| r.contains(p))
+    }
+
+    /// The letter of a face, which runs with its wall on its left.
+    fn face(&self, face: &Chain) -> char {
+        const OFF: f64 = 1.0;
+        // (Not the middle alone: a wall may stand against it there, or a line part a room off.)
+        let beside = |[a, b, c, d]: &[DVec2; 4], t: f64| {
+            let (ab, bc, cd) = (a.lerp(*b, t), b.lerp(*c, t), c.lerp(*d, t));
+            let (from, to) = (ab.lerp(bc, t), bc.lerp(cd, t));
+            from.lerp(to, t) - (to - from).normalize_or_zero().perp() * OFF
+        };
+        let mut off = face
+            .iter()
+            .flat_map(|c| [0.5, 0.05, 0.95].map(|t| beside(c, t)));
+        if off.any(|p| self.at(p)) { 'i' } else { 'o' }
+    }
+
+    /// The letters of a loop's pieces.
+    fn faces(&self, l: &EdgeLoop) -> String {
+        l.edges
+            .iter()
+            .map(chain_of)
+            .flat_map(|c| std::iter::repeat_n(self.face(&c), c.len()))
+            .collect()
+    }
+}
+
 /// The walls, each run of joined ones an entry, in the order of their first walls. Those that
 /// can't be made. And the arcs their outlines run along.
-fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<String>, Vec<Edge>) {
+fn wall_groups(
+    doc: &Document,
+    rooms: &RoomShapes,
+    indoors: &Indoors,
+) -> (Vec<LinkWalls>, Vec<String>, Vec<Edge>) {
     if !doc.has_walls() {
         return Default::default();
     }
@@ -437,15 +505,17 @@ fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<Strin
             .iter()
             .filter(|h| h.lead == outer.lead && h.key.outer == outer.key.outer && h.key.hole > 0)
             .collect();
-        let Some(region) = g.loop_of(outer).map(|l| LinkRegion {
-            outer: closed(&l),
-            holes: holes
-                .iter()
-                .filter_map(|h| g.loop_of(h))
-                .map(|l| closed(&l))
-                .collect(),
-        }) else {
+        let Some(l) = g.loop_of(outer) else {
             continue;
+        };
+        let inner: Vec<_> = holes.iter().filter_map(|h| g.loop_of(h)).collect();
+        let region = LinkRegion {
+            outer: closed(&l),
+            holes: inner.iter().map(closed).collect(),
+            faces: std::iter::once(&l)
+                .chain(&inner)
+                .map(|l| indoors.faces(l))
+                .collect(),
         };
         let round = std::iter::once(outer).chain(holes);
         let ids = round.flat_map(|l| l.edges.iter().map(|(w, _)| *w));
@@ -471,14 +541,18 @@ fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<Strin
     }
     groups.sort_by_key(|(ids, _)| ids.first().copied());
     let by_id: BTreeMap<WallId, &WallIn> = inputs.iter().map(|w| (w.id, w)).collect();
+    let first = |ids: &BTreeSet<WallId>| ids.first().and_then(|w| doc.wall(*w));
     let groups = groups
         .into_iter()
         .map(|(ids, regions)| LinkWalls {
-            layer: ids
-                .first()
-                .and_then(|w| doc.wall(*w))
+            layer: first(&ids)
                 .map_or(LayerId::DEFAULT, |w| w.layer)
                 .to_string(),
+            // (The same for all of them: others don't join.)
+            fill: first(&ids).and_then(|w| {
+                let solid = w.poche.as_ref().filter(|f| f.kind == FillKind::Solid);
+                Some(solid?.color?.0)
+            }),
             regions,
             openings: doc
                 .openings()
@@ -486,6 +560,7 @@ fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<Strin
                 .filter_map(|(id, o)| {
                     let wall = by_id.get(&o.wall)?;
                     let seg = wall.segs.get(usize::from(o.seg))?;
+                    let sides = sides(&g, id, o.wall, o.seg, seg)?;
                     Some(LinkOpening {
                         id: id.to_string(),
                         wall: o.wall.to_string(),
@@ -498,7 +573,8 @@ fn wall_groups(doc: &Document, rooms: &RoomShapes) -> (Vec<LinkWalls>, Vec<Strin
                         mark: o.mark.clone(),
                         width: metres(o.width),
                         height: (o.height > 0.0).then(|| metres(o.height)),
-                        sides: sides(&g, id, o.wall, o.seg, seg)?,
+                        faces: sides.iter().map(|s| indoors.face(s)).collect(),
+                        sides: sides.map(|s| knots_open(&s)),
                         rooms: beside(rooms, seg, wall.offsets, o.span_on(seg.length())),
                         symbol: symbol(doc, o, seg, wall.offsets),
                     })
@@ -587,6 +663,7 @@ fn rooms(doc: &Document, shapes: &RoomShapes, arcs: &[Edge]) -> Vec<LinkRoom> {
                 outline: LinkRegion {
                     outer: outline(&region.outer),
                     holes: region.holes.iter().map(outline).collect(),
+                    faces: Vec::new(),
                 },
             })
         })
@@ -641,7 +718,7 @@ fn metres(mm: f64) -> f64 {
 }
 
 /// The two stretches of face an opening took out of its wall.
-fn sides(g: &Generated, id: OpeningId, wall: WallId, seg: u16, along: &Seg) -> Option<[Loop; 2]> {
+fn sides(g: &Generated, id: OpeningId, wall: WallId, seg: u16, along: &Seg) -> Option<[Chain; 2]> {
     // Each jamb runs with the wall on its left, so with the gap on its right: round the gap
     // counter-clockwise, a side starts where one jamb starts and stops where the other ends.
     let jamb = |n: u8| {
@@ -654,13 +731,12 @@ fn sides(g: &Generated, id: OpeningId, wall: WallId, seg: u16, along: &Seg) -> O
         Some((g.point(piece.from)?, g.point(piece.to)?))
     };
     let (first, second) = (jamb(0)?, jamb(1)?);
-    let face = |a: DVec2, b: DVec2, forward: bool| {
-        let chain: Chain = match *along {
+    let face = |a: DVec2, b: DVec2, forward: bool| -> Chain {
+        match *along {
             Seg::Line { .. } => cubics(&Shape::Line { a, b }),
             Seg::Arc { center, ccw, .. } if ccw == forward => cubics(&arc_shape(center, a, b)),
             Seg::Arc { center, .. } => reversed(&cubics(&arc_shape(center, b, a))),
-        };
-        knots_open(&chain)
+        }
     };
     Some([
         face(first.0, second.1, true),
@@ -668,33 +744,34 @@ fn sides(g: &Generated, id: OpeningId, wall: WallId, seg: u16, along: &Seg) -> O
     ])
 }
 
-/// A loop of lines and arcs, run the way it goes.
-fn closed(l: &EdgeLoop) -> Loop {
-    let chain: Chain = l
-        .edges
-        .iter()
-        .flat_map(|e| match *e {
-            Edge::Line { a, b } => cubics(&Shape::Line { a, b }),
-            Edge::Arc {
+/// A line or an arc, run the way it goes.
+fn chain_of(e: &Edge) -> Chain {
+    match *e {
+        Edge::Line { a, b } => cubics(&Shape::Line { a, b }),
+        Edge::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => {
+            let shape = Shape::Arc {
                 center,
                 radius,
-                start,
-                sweep,
-            } => {
-                let shape = Shape::Arc {
-                    center,
-                    radius,
-                    start: start.min(start + sweep),
-                    sweep: sweep.abs(),
-                };
-                if sweep < 0.0 {
-                    reversed(&cubics(&shape))
-                } else {
-                    cubics(&shape)
-                }
+                start: start.min(start + sweep),
+                sweep: sweep.abs(),
+            };
+            if sweep < 0.0 {
+                reversed(&cubics(&shape))
+            } else {
+                cubics(&shape)
             }
-        })
-        .collect();
+        }
+    }
+}
+
+/// A loop of lines and arcs.
+fn closed(l: &EdgeLoop) -> Loop {
+    let chain: Chain = l.edges.iter().flat_map(chain_of).collect();
     if chain.is_empty() {
         return Loop {
             closed: true,
@@ -707,7 +784,8 @@ fn closed(l: &EdgeLoop) -> Loop {
 #[cfg(test)]
 mod tests {
     use drift_core::{
-        Appearance, Block, BlockItem, Instance, Layer, OpeningAt, Rgb, Room, RoomId, ValueSet, Wall,
+        Appearance, Block, BlockItem, FillStyle, Instance, Layer, OpeningAt, Rgb, Room, RoomId,
+        ValueSet, Wall,
     };
 
     use super::*;
@@ -877,6 +955,12 @@ mod tests {
         ];
         // (Its faces are where Blender's single precision has them exactly.)
         let studio = wall(&mut doc, &c, true, None, 250.0, LayerId::DEFAULT);
+        let mut filled = doc.wall(studio).unwrap().clone();
+        filled.poche = Some(FillStyle {
+            color: Some(Rgb([90, 90, 90])),
+            ..FillStyle::solid()
+        });
+        doc.set_wall(studio, filled).unwrap();
         let column = [v(2000.0, -7000.0), v(2500.0, -7000.0)];
         wall(&mut doc, &column, false, None, 250.0, LayerId::DEFAULT);
         let double = opening(&mut doc, studio, 0, "door.double", (1000.0, 1600.0, 2100.0));
@@ -907,6 +991,120 @@ mod tests {
             });
         }
         doc
+    }
+
+    /// How far a loop's `i` pieces go and how far its `o` ones do, in m (straight ones).
+    fn lengths(l: &Loop, faces: &str) -> [f64; 2] {
+        assert_eq!(l.knots.len(), faces.len());
+        let mut out = [0.0; 2];
+        for (k, c) in faces.chars().enumerate() {
+            let (a, b) = (l.knots[k].co, l.knots[(k + 1) % l.knots.len()].co);
+            out[usize::from(c == 'o')] += (a[0] - b[0]).hypot(a[1] - b[1]);
+        }
+        out.map(|x| (x * 1e6).round() / 1e6)
+    }
+
+    #[test]
+    fn faces_that_bound_a_room_or_what_walls_enclose_are_inside() {
+        let mut doc = plan();
+        let of = |file: &LinkFile, w: usize| {
+            let mut sum = [0.0; 2];
+            for r in &file.walls[w].regions {
+                for (l, faces) in std::iter::once(&r.outer).chain(&r.holes).zip(&r.faces) {
+                    let [i, o] = lengths(l, faces);
+                    sum = [sum[0] + i, sum[1] + o];
+                }
+            }
+            sum.map(|x| (x * 1e6).round() / 1e6)
+        };
+        let file = link_file(&doc, "Plan.drift");
+        // Round both rooms inside, less the front door, the window, and the door between
+        // (which has a room on each face); all round outside less two, and every jamb.
+        let round = 2.0 * (2.85 + 3.8) + 2.0 * (1.85 + 3.8) - 0.9 - 1.2 - 2.0 * 0.8;
+        let out = 2.0 * (5.2 + 4.2) - 0.9 - 1.2 + 4.0 * 0.2 + 2.0 * 0.1;
+        let near = |got: [f64; 2], want: [f64; 2]| {
+            let off = (got[0] - want[0]).abs() + (got[1] - want[1]).abs();
+            assert!(off < 1e-6, "{got:?} for {want:?}");
+        };
+        near(of(&file, 0), [round, out]);
+        let on = |w: usize| file.walls[w].openings.iter().map(|o| o.faces.clone());
+        let doors: Vec<String> = on(0).collect();
+        assert!(
+            ["io", "oi"].contains(&doors[0].as_str()) && doors[1] == "ii",
+            "{doors:?}"
+        );
+        // The curved wall stands free, and the column in a room.
+        assert_eq!(of(&file, 1)[0], 0.0);
+        assert_eq!(on(1).collect::<Vec<_>>(), ["oo"]);
+        near(of(&file, 3), [1.5, 0.0]);
+        // With no rooms placed, what the walls enclose is inside all the same.
+        let rooms: Vec<RoomId> = doc.rooms().map(|(id, _)| id).collect();
+        for id in rooms {
+            doc.remove_room(id);
+        }
+        let bare = link_file(&doc, "Plan.drift");
+        assert_eq!(bare.walls, {
+            let mut walls = file.walls.clone();
+            for o in walls.iter_mut().flat_map(|w| &mut w.openings) {
+                o.rooms.clear();
+            }
+            walls
+        });
+        // Three walls and a drawn line: inside once that is a room.
+        let mut doc = Document::new();
+        let c = [
+            v(4000.0, 0.0),
+            v(0.0, 0.0),
+            v(0.0, 3000.0),
+            v(4000.0, 3000.0),
+        ];
+        wall(&mut doc, &c, false, None, 200.0, LayerId::DEFAULT);
+        walls::regenerate(&mut doc);
+        let ends = [v(4000.0, 100.0), v(4000.0, 2900.0)].map(|p| doc.add_point(p));
+        doc.add_line(ends[0], ends[1]).unwrap();
+        assert_eq!(of(&link_file(&doc, "Plan.drift"), 0)[0], 0.0);
+        doc.add_room(Room {
+            at: v(2000.0, 1500.0),
+            lines: true,
+            ..Room::default()
+        });
+        assert_eq!(of(&link_file(&doc, "Plan.drift"), 0)[0], 2.0 * 3.9 + 2.8);
+    }
+
+    #[test]
+    fn walls_have_the_color_of_a_solid_fill_of_their_own() {
+        let mut doc = plan();
+        let ids: Vec<WallId> = doc.walls().map(|(id, _)| id).collect();
+        let grey = Some(Rgb([90, 90, 90]));
+        let hatch = FillStyle::default();
+        for (id, fill) in [
+            (
+                ids[2],
+                Some(FillStyle {
+                    color: grey,
+                    ..FillStyle::solid()
+                }),
+            ),
+            (
+                ids[3],
+                Some(FillStyle {
+                    color: grey,
+                    ..hatch
+                }),
+            ),
+            (ids[4], None),
+        ] {
+            let mut w = doc.wall(id).unwrap().clone();
+            w.poche = fill;
+            doc.set_wall(id, w).unwrap();
+        }
+        walls::regenerate(&mut doc);
+        let fills: Vec<_> = link_file(&doc, "Plan.drift")
+            .walls
+            .iter()
+            .map(|w| w.fill)
+            .collect();
+        assert_eq!(fills, [None, Some([90, 90, 90]), None, None]);
     }
 
     /// The area a loop goes round, in m² (its straight pieces only, from knot to knot).
@@ -988,7 +1186,7 @@ mod tests {
         let ids: Vec<String> = doc.rooms().map(|(id, _)| id.to_string()).collect();
         let had: Vec<&str> = file.rooms.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(had, ids);
-        let shapes = room_shapes_of(&doc);
+        let shapes = room_shapes_of(&doc, &RoomWalls::of(&doc));
         let sizes = [
             2.85 * 3.8,
             1.85 * 3.8,
@@ -1087,6 +1285,17 @@ mod tests {
         }
         for r in room {
             assert!(along.iter().any(|k| near(&r.co, &k.co)), "{:?}", r.co);
+        }
+        // Each piece of the arcs says which side it is on.
+        for (l, faces) in (w.regions.iter()).flat_map(|r| {
+            let loops = std::iter::once(&r.outer).chain(&r.holes);
+            loops.zip(&r.faces)
+        }) {
+            assert!(l.knots.len() == faces.len() && faces.len() > 8, "{faces}");
+            let next = l.knots.iter().cycle().skip(1);
+            for ((a, b), face) in l.knots.iter().zip(next).zip(faces.chars()) {
+                assert_eq!(face == 'i', inside(&a) && inside(&b), "{:?}", a.co);
+            }
         }
     }
 

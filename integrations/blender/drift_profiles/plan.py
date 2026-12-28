@@ -8,7 +8,7 @@ one for each of Drift's layers. In those, moving with the root:
 - the block copies, as instances of a collection for the block (and for its type). Those
   collections are in ``<plan> blocks``, left out of the view. Giving one a model (another
   collection) shows that in place of the symbol, on every copy;
-- each run of joined walls, as a solid with its openings cut;
+- each run of joined walls, as a solid with its openings cut (see ``materials`` for its slots);
 - what is in each door and window, simple or a model of the user's (see ``openings``);
 - a floor for each room, one under each doorway, and ceilings if they are wanted (see ``rooms``).
 
@@ -36,7 +36,7 @@ import uuid
 import bpy
 from mathutils.geometry import tessellate_polygon
 
-from . import convert, openings, rooms, solids, source
+from . import convert, materials, openings, rooms, solids, source
 from .source import MISSING, MTIME, SHAPE, SOURCE
 
 # Custom properties. Which plan it belongs to, on everything of a plan's.
@@ -45,7 +45,8 @@ PLAN = "drift_plan"
 # "walls", "home", "layer l0", "floor h2", "ceiling h2", "doorway o3", "opening o3", "floors",
 # "ceilings", "openings", "blocks", "symbol b2/3" (a type), "symbol b2/own i4" (the values of that
 # copy's own, by the copy: Drift numbers them anew at each change), "symbol door.single" and
-# "symbol o3" (what is in an opening).
+# "symbol o3" (what is in an opening). On materials: "material l0" (a layer's) and
+# "material fill 5a5a5a" (a wall fill's, by its color).
 PART = "drift_part"
 # The name it was given here, and the one Drift has for it.
 NAME = "drift_name"
@@ -78,10 +79,11 @@ HIDDEN = "drift_hidden"
 
 OURS = (
     PLAN, PART, NAME, WANTED, PLACE, SYMBOL, LIFT, BASE, WALLS, RECORD, OF, VISIBLE, LAYER, SCALE,
-    KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE,
+    KNOWN, SILLS, HOME, HIDDEN, MISSING, MTIME, SOURCE, source.RELATIVE, materials.COLOR,
+    materials.LOOK,
 )
 
-#: How many objects, meshes and collections updates have made.
+#: How many objects, meshes, collections and materials updates have made.
 made = 0
 
 # What each plan was last brought up to date with (its file's modification time), in this session
@@ -150,7 +152,7 @@ def is_copy(obj):
 
 
 def of_plan(ids, plan):
-    """The objects or collections of a plan, by what they are. All its walls are "walls"."""
+    """The objects, collections or materials of a plan, by what they are. All its walls are "walls"."""
     out = {}
     for x in source.local(ids):
         if x.get(PLAN) == plan and PART in x:
@@ -168,7 +170,7 @@ def disown(x):
 def disown_duplicates():
     """What was duplicated in Blender has everything its original says of itself. Only the
     first made goes on following; the others are the user's."""
-    for ids in (bpy.data.objects, bpy.data.collections):
+    for ids in (bpy.data.objects, bpy.data.collections, bpy.data.materials):
         first = {}
         # (One that is showing before one hidden for being gone.)
         for x in sorted(source.local(ids), key=lambda x: (bool(x.get(MISSING)), x.session_uid)):
@@ -337,7 +339,9 @@ class Update:
         self.scale = source.unit_scale(self.scene)
         self.objects = of_plan(bpy.data.objects, self.plan)
         self.collections = of_plan(bpy.data.collections, self.plan)
+        self.materials = of_plan(bpy.data.materials, self.plan)
         self.layers = {}
+        self.colors = {}
         self.seen = set()
         # What the file has, what it had when last loaded, and how much wasn't made.
         self.parts = set()
@@ -352,8 +356,11 @@ class Update:
         self.home = self.home_collection()
         if self.home is None:
             return
+        # (Those deleted here aren't made again.)
+        self.parts |= {p for p in self.known if p.startswith("material ")}
         for layer in self.data["layers"]:
             self.layer(layer)
+            self.color(layer)
         for c in self.data["curves"]:
             self.lines(c)
         self.symbols()
@@ -436,6 +443,46 @@ class Update:
                 collection.hide_render = not layer["visible"]
             collection[VISIBLE] = layer["visible"]
         self.layers[layer["id"]] = collection
+
+    def color(self, layer):
+        """Keep a layer's material as Drift has the layer, until it is changed here: from then on
+        it follows nothing."""
+        name, color = layer["name"], layer.get("color")
+        self.colors[layer["id"]] = (name, color)
+        for m in self.materials.get("material {}".format(layer["id"]), []):
+            if m.get(WANTED) == name and list(m.get(materials.COLOR, [])) == (color or []):
+                continue
+            if m.name == m.get(NAME) and materials.look(m) == m.get(materials.LOOK):
+                rename(m, name)
+                materials.paint(m, color)
+
+    def layer_material(self, layer):
+        """How to get a layer's material: see :meth:`dress`."""
+        name, color = self.colors.get(layer, ("Drift", None))
+        return functools.partial(self.material, "material {}".format(layer), name, color)
+
+    def material(self, part, name, color):
+        """A material of the plan's, made if there never was one, or None."""
+        global made
+        found = self.materials.get(part)
+        if not found:
+            if not self.may_make(part):
+                return None
+            made += 1
+            found = self.materials[part] = [materials.new(name, color)]
+            tag(found[0], self.plan, part)
+            rename(found[0], name)
+        self.parts.add(part)
+        return found[0]
+
+    def dress(self, obj, wanted):
+        """See that an object has its slots, each with its material (a function that gets it) if it
+        is new. ``always``, those that are empty get theirs too."""
+        materials.ready(obj, len(wanted))
+        if self.always or SHAPE not in obj.data:
+            for slot, material in zip(obj.material_slots, wanted):
+                if slot.material is None:
+                    slot.material = material()
 
     def group(self, part, name):
         """A collection of the plan's own beside its layers, for :meth:`place` to put things in
@@ -526,6 +573,7 @@ class Update:
                 return
             obj = self.add(part, name, bpy.data.meshes.new(name))
         rename(obj, name)
+        self.dress(obj, [self.layer_material(record["layer"])])
         self.draw(obj, record["loops"])
         self.place(obj, record["layer"])
 
@@ -684,6 +732,13 @@ class Update:
             obj[WALLS] = json.dumps(record["walls"])
             obj[RECORD] = text
             obj[SCALE] = self.scale
+        layer = self.layer_material(record["layer"])
+        fill = record.get("fill")
+        tops = layer
+        if fill:
+            part = "material fill {:02x}{:02x}{:02x}".format(*fill)
+            tops = functools.partial(self.material, part, "Wall fill", fill)
+        self.dress(obj, [layer, layer, tops, layer])
         raise_solid(obj, self.root, self.always)
         self.place(obj, record["layer"])
 
@@ -854,7 +909,7 @@ def levels_of(walls, root):
 
 def raise_solid(obj, root, always=False):
     """Make a walls object's solid from its record, at the height it is to have, if that isn't
-    what it has (or ``always``). Its materials stay."""
+    what it has (or ``always``). Its materials stay, each on the faces its slot is for."""
     text = obj.get(RECORD, "")
     try:
         record = json.loads(text)
@@ -863,18 +918,18 @@ def raise_solid(obj, root, always=False):
     scale = obj.get(SCALE, 1.0) or 1.0
     height, sills, usual = heights_of(obj, root)
     height *= scale
-    shape = source.digest(text, height, sorted(sills.items()), scale)
+    # (With what a wall from before it had slots and UVs doesn't have.)
+    shape = source.digest("slots", text, height, sorted(sills.items()), scale)
     if obj.data.get(SHAPE) == shape and not always:
         return
 
-    vertices, faces = solids.raise_walls(record, height, levels_of(obj, root), tessellate)
-    mesh = obj.data
-    mesh.clear_geometry()
-    mesh.from_pydata([tuple(v / scale for v in p) for p in vertices], [], faces)
-    # (Walls drawn over each other can give the same face twice.)
-    mesh.validate()
-    mesh.update()
-    mesh[SHAPE] = shape
+    vertices, faces, slots, uvs = solids.raise_walls(
+        record, height, levels_of(obj, root), tessellate
+    )
+    materials.ready(obj, len(materials.WALL_SLOTS))
+    vertices = [tuple(v / scale for v in p) for p in vertices]
+    materials.give(obj.data, vertices, faces, uvs, slots)
+    obj.data[SHAPE] = shape
 
 
 def raise_all(root):

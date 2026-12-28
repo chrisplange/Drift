@@ -14,7 +14,7 @@ import json
 
 import bpy
 
-from . import fittings, plan, solids, source
+from . import fittings, materials, plan, solids, source
 
 
 def update(u):
@@ -59,6 +59,8 @@ def opening(u, record, walls):
     obj[plan.RECORD] = json.dumps(record)
     obj[plan.SYMBOL] = record["id"]
     if own is not None:
+        for drawn in drawings(own, record["id"]):
+            u.dress(drawn, [u.layer_material(symbol["layer"])] * 2)
         size(obj, own, plan.levels_of(walls, u.root), u.scale, u.always)
         if obj.type == "EMPTY":
             plan.show_model(obj, own, u.collections)
@@ -77,6 +79,12 @@ def kind(u, symbol):
     return key
 
 
+def drawings(own, opening):
+    """The meshes in an opening's own collection that are its simple door or window."""
+    part = "drawn {}".format(opening)
+    return [o for o in own.objects if o.get(plan.PART) == part and o.type == "MESH"]
+
+
 def size(obj, own, levels, scale, always=False):
     """Set an opening's object on its sill, and make its simple door or window as tall as it is to
     be. ``levels`` are what ``plan.levels_of`` gives."""
@@ -89,16 +97,15 @@ def size(obj, own, levels, scale, always=False):
         obj[plan.LIFT] = lift
     boxes = fittings.fitting(record, high - low) if high - low >= solids.SAME else []
     shape = source.digest(boxes, scale)
-    for drawn in own.objects:
-        if drawn.get(plan.PART) != "drawn {}".format(record["id"]) or drawn.type != "MESH":
-            continue
+    for drawn in drawings(own, record["id"]):
         mesh = drawn.data
         if mesh.get(source.SHAPE) == shape and not always:
             continue
-        vertices, faces, _parts = fittings.surface(boxes)
-        mesh.clear_geometry()
-        mesh.from_pydata([tuple(v / scale for v in p) for p in vertices], [], faces)
-        mesh.update()
+        vertices, faces, parts = fittings.surface(boxes)
+        uvs = solids.flat_uvs(vertices, faces)
+        vertices = [tuple(v / scale for v in p) for p in vertices]
+        materials.ready(drawn, 2)
+        materials.give(mesh, vertices, faces, uvs, [materials.FITTING_SLOTS[p] for p in parts])
         mesh[source.SHAPE] = shape
 
 

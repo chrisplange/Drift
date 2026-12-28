@@ -198,6 +198,9 @@ drawing's coordinates. It holds:
   of it. A door or a window also has a `symbol`: its family, type and layer, its leaf and jamb sizes, its
   hand and the face it swings to, and where it stands: the hinge jamb on that face, the angle of the wall
   there (a curved wall's chord), whether it is mirrored, and the opening's width and depth.
+  `faces` says which faces are inside (`i`) and which outside (`o`), a letter for each piece of each
+  outline and one for each of an opening's two stretches: a face is inside where it bounds a room or an
+  area the walls close round. `fill` is the color of a solid wall fill that has a color of its own.
 - `rooms`: each room's id, name, number and outline to the wall faces (or to drawn lines, where they bound
   it), with a hole for each column in it. Two rooms in one area have one outline, the first's.
 - `held`: walls that can't be made as they are just now, and rooms with no closed area just now, which

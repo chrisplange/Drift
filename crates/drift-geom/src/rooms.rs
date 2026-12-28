@@ -99,20 +99,19 @@ pub fn room_shapes(
 }
 
 /// [`room_shapes`] found afresh, for a drawing nothing is kept for: the walls once, and the
-/// lines only if a room asks for them.
-pub fn room_shapes_of(doc: &Document) -> RoomShapes {
+/// lines only if a room asks for them. `walls` are the drawing's.
+pub fn room_shapes_of(doc: &Document, walls: &RoomWalls) -> RoomShapes {
     let rooms: Vec<(RoomId, Room)> = doc.rooms().map(|(id, r)| (id, r.clone())).collect();
     if rooms.is_empty() {
         return RoomShapes::new();
     }
-    let walls = RoomWalls::of(doc);
     let drawn = OnceCell::new();
     room_shapes(&rooms, |p, lines| {
         if !lines {
             return walls.at(p);
         }
-        let drawn = drawn.get_or_init(|| RoomLines::of(doc, &walls));
-        drawn.area(&drawn.at(&walls, p), p)
+        let drawn = drawn.get_or_init(|| RoomLines::of(doc, walls));
+        drawn.area(&drawn.at(walls, p), p)
     })
 }
 
@@ -252,6 +251,17 @@ impl RoomWalls {
     /// Whether `p` is inside a wall.
     pub fn in_wall(&self, p: DVec2) -> bool {
         self.areas.at(p).is_some_and(|i| self.material[i])
+    }
+
+    /// Whether the walls alone enclose `p`, and it isn't inside one.
+    pub fn enclose(&self, p: DVec2) -> bool {
+        // (Not asked of the walls' own insides: their outline is slow to look through.)
+        let mut on = self
+            .areas
+            .index
+            .near(&Bounds { min: p, max: p })
+            .into_iter();
+        on.any(|i| !self.material[i] && self.areas.all[i].contains(p))
     }
 
     /// The area the walls alone enclose round `p`.

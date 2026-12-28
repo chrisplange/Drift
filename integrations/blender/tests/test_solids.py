@@ -34,10 +34,37 @@ def bridged(loops):
     return out
 
 
-def raised(group, height=HEIGHT, sill=SILL, tessellate=no_holes):
+def faced(group, height=HEIGHT, sill=SILL, tessellate=no_holes):
     return solids.raise_walls(
         group, height, lambda o: solids.levels(o, height, sill), tessellate
     )
+
+
+def raised(*args, **kwargs):
+    return faced(*args, **kwargs)[:2]
+
+
+def wall(points, faces=""):
+    """A run of walls round these corners, with nothing cut out of it."""
+    knots = [{"co": list(p), "left": list(p), "right": list(p)} for p in points]
+    region = {"outer": {"closed": True, "knots": knots}, "holes": []}
+    if faces:
+        region["faces"] = [faces]
+    return {"regions": [region], "openings": []}
+
+
+def runs(raising, slot, on):
+    """How far the UVs of the faces of a slot go each way, for those whose corners are all
+    ``on``."""
+    vertices, faces, slots, uvs = raising
+    found = [
+        uv
+        for f, s, corners_ in zip(faces, slots, uvs)
+        if s == slot and all(on(vertices[i]) for i in f)
+        for uv in corners_
+    ]
+    us, vs = zip(*found)
+    return (min(us), max(us)), (min(vs), max(vs))
 
 
 def volume(vertices, faces):
@@ -70,6 +97,17 @@ def plan_area(group):
         for region in group["regions"]
         for loop in [region["outer"]] + region["holes"]
     )
+
+
+def shift_door(group, by):
+    """Slide the front door (in the wall along y = 0) along its wall, as Drift would."""
+    door = group["openings"][0]
+    jambs = {round(k["co"][0], 6) for side in door["sides"] for k in side["knots"]}
+    loops = [r["outer"] for r in group["regions"]] + door["sides"]
+    for k in (k for loop in loops for k in loop["knots"]):
+        if abs(k["co"][1]) < 0.11 and round(k["co"][0], 6) in jambs:
+            for key in ("co", "left", "right"):
+                k[key][0] += by
 
 
 def corners(points):
@@ -110,6 +148,96 @@ class SolidTest(unittest.TestCase):
         self.assertAlmostEqual(
             volume(vertices, faces), self.expect(self.bow, HEIGHT, SILL), places=6
         )
+
+    def test_a_wall_face_has_uvs_as_long_and_as_tall_as_it_is(self):
+        made = faced(wall([(0, 0), (5, 0), (5, 0.2), (0, 0.2)]))
+        (left, right), (low, high) = runs(made, solids.OUTSIDE, lambda p: p[1] == 0.0)
+        self.assertAlmostEqual(right - left, 5.0)
+        self.assertEqual((low, high), (0.0, HEIGHT))
+        for group, tessellate in ((self.house, no_holes), (self.bow, no_holes)):
+            vertices, faces, slots, uvs = faced(group, tessellate=tessellate)
+            self.assertTrue(len(vertices) and len(faces) == len(slots) == len(uvs))
+            for f, uv in zip(faces, uvs):
+                # As big and the same way round as the face, with nothing stretched.
+                self.assertEqual(len(f), len(uv))
+                for i in range(len(f)):
+                    p, q = vertices[f[i - 1]], vertices[f[i]]
+                    real = sum((a - b) ** 2 for a, b in zip(p, q)) ** 0.5
+                    self.assertAlmostEqual(solids.distance(uv[i - 1], uv[i]), real)
+
+    def test_uvs_go_on_over_openings_and_round_curves(self):
+        """Each point of a wall face has one place in its texture, but at the one corner it is
+        measured from."""
+        for group in (self.house, self.bow):
+            vertices, faces, slots, uvs = faced(group)
+            at = {}
+            for f, slot, uv in zip(faces, slots, uvs):
+                if slot in (solids.OUTSIDE, solids.INSIDE):
+                    for i, (u, v) in zip(f, uv):
+                        self.assertEqual(v, vertices[i][2])
+                        at.setdefault(vertices[i][:2], set()).add(round(u, 6))
+            seams = [p for p, us in at.items() if len(us) > 1]
+            # The house has a way round outside and one in each room.
+            self.assertEqual(len(seams), 3 if group is self.house else 1)
+        # Along the curved wall's outer face, all of it.
+        made = faced(self.bow)
+        outer = lambda p: (p[0] - 7.0) ** 2 + p[1] ** 2 > 2.05**2  # noqa: E731
+        (left, right), _ = runs(made, solids.OUTSIDE, outer)
+        self.assertAlmostEqual(right - left, 2.075 * 3.14159265 / 2.0, delta=5e-3)
+
+    def test_uvs_stay_where_they_are_when_a_door_moves(self):
+        def outside(group):
+            vertices, faces, slots, uvs = faced(group)
+            out = {}
+            for f, slot, uv in zip(faces, slots, uvs):
+                if slot == solids.OUTSIDE:
+                    for i, (u, _) in zip(f, uv):
+                        out.setdefault(tuple(round(x, 6) for x in vertices[i][:2]), set()).add(round(u, 6))
+            return out
+
+        moved = json.loads(json.dumps(self.house))
+        shift_door(moved, 0.3)
+        self.assertEqual(open_edges(raised(moved)[1]), [])
+        was, now = outside(self.house), outside(moved)
+        both = set(was) & set(now)
+        self.assertGreaterEqual(len(both), 4)
+        self.assertEqual({p: was[p] for p in both}, {p: now[p] for p in both})
+        self.assertNotEqual(set(was), set(now))
+
+    def test_each_face_is_of_a_slot(self):
+        area_of = lambda vs, f: volume([(*p[:2], 1.0) for p in vs], [f]) * 3.0  # noqa: E731
+        vertices, faces, slots, _ = faced(self.house)
+        sizes = Counter()
+        for f, slot in zip(faces, slots):
+            a, b = vertices[f[0]], vertices[f[1]]
+            if len({vertices[i][2] for i in f}) == 1:
+                self.assertIn(slot, (solids.TOP, solids.REVEAL))
+                sizes[slot] += abs(area_of(vertices, f))
+            else:
+                x, y = zip(*(vertices[i][:2] for i in f))
+                z = [vertices[i][2] for i in f]
+                wide = ((max(x) - min(x)) ** 2 + (max(y) - min(y)) ** 2) ** 0.5
+                sizes[slot] += wide * (max(z) - min(z))
+        round_, inner = 2.0 * (5.2 + 4.2), 2.0 * (2.85 + 3.8) + 2.0 * (1.85 + 3.8)
+        cut = 0.9 * 2.1 + 1.2 * 1.2
+        self.assertAlmostEqual(sizes[solids.OUTSIDE], round_ * HEIGHT - cut)
+        self.assertAlmostEqual(sizes[solids.INSIDE], inner * HEIGHT - cut - 2.0 * 0.8 * 2.1)
+        door = lambda w, t, h: 2.0 * t * h + w * t  # noqa: E731
+        reveals = door(0.9, 0.2, 2.1) + door(0.8, 0.1, 2.1) + door(1.2, 0.2, 1.2) + 1.2 * 0.2
+        self.assertAlmostEqual(sizes[solids.REVEAL], reveals)
+        plan = 18.0 * 0.2 + 3.8 * 0.1
+        self.assertAlmostEqual(sizes[solids.TOP], 2.0 * plan - 0.9 * 0.2 - 0.8 * 0.1)
+        # The letters go by piece, and a file without them has all its faces outside.
+        square = [(0, 0), (5, 0), (5, 1), (0, 1)]
+        _, _, slots, _ = faced(wall(square, "oioo"))
+        self.assertEqual(slots[:4], [solids.OUTSIDE, solids.INSIDE, solids.OUTSIDE, solids.OUTSIDE])
+        for region in self.house["regions"]:
+            del region["faces"]
+        for o in self.house["openings"]:
+            del o["faces"]
+        _, _, slots, _ = faced(self.house)
+        self.assertNotIn(solids.INSIDE, slots)
+        self.assertIn(solids.REVEAL, slots)
 
     def test_openings_start_and_stop_where_they_should(self):
         door = {"kind": "door", "height": 2.1}
@@ -201,6 +329,10 @@ class LinkFileTest(unittest.TestCase):
             {"walls": [dict(good["walls"][0], openings=[dict(door, rooms="h1")])]},
             {"walls": [dict(good["walls"][0], openings=[dict(door, symbol={"family": "door.single"})])]},
             {"held": [3]},
+            {"layers": [dict(good["layers"][1], color=[200, 80])]},
+            {"walls": [dict(good["walls"][0], fill="red")]},
+            {"walls": [dict(good["walls"][0], openings=[dict(door, faces="io?")])]},
+            {"walls": [dict(good["walls"][0], regions=[dict(good["walls"][0]["regions"][0], faces=["i"])])]},
         ):
             with self.assertRaises(convert.ProfileError):
                 convert.parse_link(json.dumps(dict(good, **change)))
@@ -212,7 +344,11 @@ class LinkFileTest(unittest.TestCase):
         old = json.loads(self.text())
         del old["rooms"]
         for group in old["walls"]:
+            group.pop("fill", None)
+            for region in group["regions"]:
+                del region["faces"]
             for o in group["openings"]:
+                del o["faces"]
                 o.pop("rooms", None)
                 o.pop("symbol", None)
         self.assertEqual(convert.parse_link(json.dumps(old)), old)

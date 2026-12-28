@@ -15,7 +15,7 @@ import json
 
 import bpy
 
-from . import plan, solids, source
+from . import materials, plan, solids, source
 
 
 def update(u):
@@ -141,8 +141,6 @@ def lay(obj, loops, z, up, scale, always=False):
     if mesh.get(source.SHAPE) == shape and not always:
         return
     vertices, faces = solids.sheet(loops, z, up, plan.tessellate)
-    mesh.clear_geometry()
-    mesh.from_pydata([tuple(v / scale for v in p) for p in vertices], [], faces)
-    mesh.validate()
-    mesh.update()
+    uvs = solids.flat_uvs(vertices, faces)
+    materials.give(mesh, [tuple(v / scale for v in p) for p in vertices], faces, uvs)
     mesh[source.SHAPE] = shape

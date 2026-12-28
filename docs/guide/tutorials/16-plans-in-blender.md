@@ -49,6 +49,8 @@ In Blender, choose **File → Import → Drift (.drift-link.json, .drift-profile
   its mark (`D01`). Doors are closed. A plain or a cased opening has nothing in it.
 - **A floor for each [room](14-walls.md)**, named as the room is (`101 Kitchen`), and a piece of floor under
   each doorway (`D01 floor`), in a collection of their own.
+- **A material for each layer**, in the layer's color and with its name, on the walls, lines, doors and
+  windows of that layer.
 
 ## 3. Set the heights
 
@@ -96,6 +98,25 @@ own a model of that size. An opening no model fits is best left with the simple 
 To give the simple ones materials, show the **Plan openings** collection in the Outliner and select them
 there. They keep them.
 
+### Paint the walls
+
+A wall object has four material slots, in this order. Set them in the **Drift** tab with the walls
+selected, or in **Properties → Material**:
+
+| Slot | Its faces |
+|---|---|
+| **Outside** | Wall faces that look out |
+| **Inside** | Wall faces that look into a room, or into any area the walls close round |
+| **Tops** | The tops and the undersides. Starts in the color of the wall's **Fill**, if that is solid and has a color of its own |
+| **Reveals** | The sides, heads and sills of openings |
+
+All four start with the layer's material, so make a new one for a side before you change it. What you put
+in a slot stays on the same side through every change in Drift. Keep the four in their order: you
+can add slots after them, and Drift leaves those alone.
+
+Image textures need no setup: walls, floors, ceilings and the simple doors and windows have UVs where 1 is
+1 m. On a wall, they run along it, over its openings and round its curves and corners.
+
 ## 5. Change the plan
 
 Move a wall, slide a door or add a chair in Drift: Blender follows as you work.
@@ -129,11 +150,20 @@ moved sideways, shapes you edited and parts you deleted.
   unit scale.
 - If you delete the **Plan** empty, import the file again: it takes up the parts that are left.
 - Curved walls are cut into straight pieces of 7.5° or less.
-- Wall faces have no UVs. Materials with generated or object coordinates work.
+- A courtyard that walls close round counts as inside, and so does a free-standing wall in a room. A
+  free-standing wall outdoors is all outside. A stretch of wall that a room bounds only in part is inside
+  for all of its length.
+- Going round a building, the UVs meet at one corner, where a pattern may not match up.
+- A layer's material follows the layer's name and color in Drift until you change it. From then on it
+  follows nothing. Delete it and it stays deleted. **Reload All** makes it again, for slots that are
+  empty. Block copies don't get one: give your models their own. The color of the walls' **Fill** is
+  taken when the walls are first made.
 - A floor is flat, with no thickness, and stops at the wall faces. The piece under a doorway is an object of
   its own, so it can have either room's material or a threshold's.
 - An opening as tall as the walls leaves a gap between the ceilings on either side of it.
-- One material covers a wall object. A second one given to some faces is lost when the walls change.
+- Faces you give to a slot of your own in Edit Mode go back to theirs when the walls change. For
+  something that lasts, use the four slots.
+- Walls imported with an older add-on that had one material keep it on every side.
 - Drift writes the file at most ten times a second, and less often in a very big drawing.
 - A drawing far from its origin (site coordinates) loses precision in Blender. Draw near the origin.
 

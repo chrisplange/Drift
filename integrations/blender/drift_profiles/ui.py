@@ -16,7 +16,7 @@ from bpy.props import (
 from bpy.app.handlers import persistent
 from bpy_extras.io_utils import ImportHelper
 
-from . import convert, curves, openings, plan, rooms, source
+from . import convert, curves, materials, openings, plan, rooms, source
 
 ORIENTATION_ITEMS = (
     ("XY", "XY · sweep", "Lay the profile flat, to sweep along a curve as its bevel object"),
@@ -539,6 +539,9 @@ class DRIFT_PT_profiles(bpy.types.Panel):
         self.draw_own(box, own, "own_height", "height", "Height")
         for w in own.windows:
             self.draw_own(box, w, "own_sill", "sill", "{} Sill".format(w.mark))
+        if materials.SLOTS in obj.data:
+            for slot, text in zip(obj.material_slots, materials.WALL_SLOTS):
+                box.prop(slot, "material", text=text)
 
     def draw_own(self, box, of, own, value, text):
         row = box.row(align=True)

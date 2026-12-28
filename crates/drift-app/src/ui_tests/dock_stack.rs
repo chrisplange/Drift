@@ -153,7 +153,10 @@ fn a_command_that_sends_the_user_to_a_folded_panel_opens_it() {
     // The bar over the canvas, for the view picked: Sheets…
     h.state_mut().drawing.picked_view = Some(id);
     h.run();
-    h.get_by_label("Sheets\u{2026}").click_accesskit();
+    let button = h.get_by_label("Sheets\u{2026}").rect();
+    let filter = h.get_by_label("Curve").rect();
+    assert!(button.right() < filter.left(), "{button:?} {filter:?}");
+    h.get_by_label("Sheets\u{2026}").click();
     h.run();
     h.run();
     assert!(h.state().layout.is_shown(Panel::Sheets));

@@ -339,6 +339,18 @@ impl Document {
             self.touch_key(Key::Array(id));
             self.arrays.insert(id, a);
         }
+        // (And what they were set by as another kind.)
+        let kinds: Vec<(ArrayId, ArrayKinds)> = (self.array_kinds.iter())
+            .map(|(id, k)| (*id, k.clone()))
+            .collect();
+        for (id, mut k) in kinds {
+            for was in k.0.values_mut() {
+                for (v, _) in was.layout.amounts_mut() {
+                    v.expr = v.expr.as_deref().map(rename);
+                }
+            }
+            self.set_array_kinds(id, k);
+        }
         let variants: Vec<_> = self.variants.keys().copied().collect();
         for k in variants {
             let mut variant = self.variants[&k].clone();
@@ -354,7 +366,7 @@ impl Document {
     }
 
     /// What uses variable `id`: names of other variables, and ids of dimensions, walls,
-    /// openings and offsets.
+    /// openings, offsets and arrays (as they are now, not as another kind they were).
     pub fn users_of_variable(&self, id: VariableId) -> Vec<String> {
         let Some(name) = self.variables.get(&id).map(|v| v.name.as_str()) else {
             return Vec::new();

@@ -9,8 +9,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use drift_core::{
-    Array, ArrayBase, ArrayId, ArrayLayout, ArrayMade, DVec2, Document, EntityId, InstanceId, Kind,
-    Sizing, Steps,
+    Array, ArrayBase, ArrayId, ArrayKind, ArrayKinds, ArrayLayout, ArrayMade, DVec2, Document,
+    EntityId, InstanceId, Kind, Sizing, Steps,
 };
 
 use crate::editor::{EditError, Editor};
@@ -22,7 +22,7 @@ pub(crate) const FOLLOWS: &str =
 /// An array being moved or turned whole, as it was when that began.
 #[derive(Clone, Debug)]
 pub struct MovingArray {
-    id: ArrayId,
+    pub(crate) id: ArrayId,
     layout: ArrayLayout,
     /// How long its source is along its row, and along a grid's second direction.
     own: [f64; 2],
@@ -32,6 +32,11 @@ pub struct MovingArray {
     blocks: Vec<(InstanceId, DVec2)>,
     base: ArrayBase,
     base_at: DVec2,
+    /// What it was as other kinds, how long its source is along the row it was, and the box
+    /// round the source.
+    pub(crate) kinds: Option<ArrayKinds>,
+    pub(crate) kinds_own: [f64; 2],
+    pub(crate) source_box: [DVec2; 2],
 }
 
 /// How arrays are moved whole.
@@ -592,10 +597,11 @@ impl Editor {
             .filter_map(|(id, a)| {
                 let points = self.doc.defining_points(a.source.iter().copied());
                 let at = |i: &InstanceId| Some((*i, self.doc.instance(*i)?.at));
+                let kinds = self.doc.array_kinds(id);
                 Some(MovingArray {
                     id,
                     layout: a.layout.clone(),
-                    own: self.own_along(a),
+                    own: self.own_along(a, &a.layout),
                     middle: drift_geom::arrays::middle(&self.doc, a)?,
                     points: points
                         .into_iter()
@@ -604,6 +610,10 @@ impl Editor {
                     blocks: a.blocks.iter().filter_map(at).collect(),
                     base: a.base,
                     base_at: self.array_base(a)?,
+                    kinds: kinds.cloned(),
+                    kinds_own: (kinds.and_then(|k| k.0.get(&ArrayKind::Linear)))
+                        .map_or([0.0; 2], |row| self.own_along(a, &row.layout)),
+                    source_box: drift_geom::arrays::source_box(&self.doc, a)?,
                 })
             })
             .collect()
@@ -624,11 +634,11 @@ impl Editor {
         went
     }
 
-    /// How long the source of `a` is along each of its directions.
-    fn own_along(&self, a: &Array) -> [f64; 2] {
+    /// How long the source of `a` is along each direction of the row `layout`.
+    fn own_along(&self, a: &Array, layout: &ArrayLayout) -> [f64; 2] {
         let ArrayLayout::Linear {
             direction, across, ..
-        } = &a.layout
+        } = layout
         else {
             return [0.0; 2];
         };
@@ -723,62 +733,8 @@ impl Editor {
             };
             let source = a.clone();
             let own = |along| drift_geom::arrays::source_extent(&self.doc, &source, along);
-            if let Some(to) = to_center {
-                match (&mut a.layout, motion) {
-                    (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
-                        if degrees != 0.0 =>
-                    {
-                        *direction = (((direction.value + degrees) * 1e9).round() / 1e9).into();
-                    }
-                    (
-                        ArrayLayout::Linear {
-                            direction,
-                            sizing,
-                            clear,
-                            across,
-                        },
-                        ArrayMotion::Scale {
-                            scale, dimensions, ..
-                        },
-                    ) => {
-                        let mut second = across
-                            .as_ref()
-                            .map(|x| drift_core::Amount::from(direction.value + x.angle.value));
-                        if let (Some(x), Some(to)) = (across.as_mut(), second.as_mut()) {
-                            let gap = x.clear.then_some((was.own[1], &own as &dyn Fn(_) -> _));
-                            scale_row(to, &mut x.sizing, scale, dimensions, gap);
-                        }
-                        let gap = clear.then_some((was.own[0], &own as &dyn Fn(_) -> _));
-                        scale_row(direction, sizing, scale, dimensions, gap);
-                        if let (Some(x), Some(to)) = (across, second) {
-                            turn_to(&mut x.angle, to.value - direction.value);
-                        }
-                    }
-                    (ArrayLayout::Linear { .. }, _) => {}
-                    // (A path goes its own way; the spacing along it is scaled with the rest.)
-                    (
-                        ArrayLayout::Path { sizing, .. },
-                        ArrayMotion::Scale {
-                            scale, dimensions, ..
-                        },
-                    ) if scale.x.abs() == scale.y.abs() => {
-                        if let Some(v) = sizing.spacing_mut()
-                            && (dimensions || v.expr.is_none())
-                        {
-                            *v = (v.value * scale.x.abs()).into();
-                        }
-                    }
-                    (ArrayLayout::Path { .. }, _) => {}
-                    (ArrayLayout::Circular { center, .. }, _) => {
-                        let c = to(DVec2::new(center[0].value, center[1].value));
-                        // (A coordinate that stays keeps its expression.)
-                        for (v, to) in center.iter_mut().zip(c.to_array()) {
-                            if (to - v.value).abs() > 1e-9 {
-                                *v = to.into();
-                            }
-                        }
-                    }
-                }
+            if let Some(to) = &to_center {
+                carry(&mut a.layout, motion, &to, was.own, &own);
                 if let ArrayBase::Middle(from) = was.base {
                     let off = to(was.base_at) - middle;
                     if off.distance(from) > 1e-6 {
@@ -787,6 +743,7 @@ impl Editor {
                 }
             }
             let _ = self.doc.set_array(was.id, a);
+            self.carry_array_kinds(was, motion, to_center.as_deref());
         }
         self.follow_arrays_live();
     }
@@ -1026,15 +983,35 @@ impl Editor {
                 *to = None;
             }
         }
+        self.change_array(id, label, &was, a, &[])
+    }
+
+    /// Make array `id`, which is `was`, into `a`, with the dimensions `dims`, one undo step.
+    /// False if that is what it is; an error, and nothing changed, if it can't be made so.
+    pub(crate) fn change_array(
+        &mut self,
+        id: ArrayId,
+        label: &str,
+        was: &Array,
+        mut a: Array,
+        dims: &[drift_core::PropertyDim],
+    ) -> Result<bool, EditError> {
         a.ties = drift_geom::arrays::live_ties(&self.doc, &a);
         a.layout = drift_geom::arrays::tied_layout(&self.doc, &a);
-        if a == was {
+        if a == *was {
             return Ok(false);
         }
         check(&self.doc, &a)?;
         let picked = self.selected_arrays().contains(&id);
         self.doc.begin();
+        self.keep_array_kind(id, was, &a.layout);
         let _ = self.doc.set_array(id, a);
+        for d in dims {
+            // (One of something it no longer has is refused.)
+            if !self.doc.property_dims().any(|(_, x)| x.target == d.target) {
+                let _ = self.doc.add_property_dim(*d);
+            }
+        }
         let ok = self.commit(label);
         if ok && picked {
             let doc = &self.doc;
@@ -1501,6 +1478,73 @@ impl Editor {
     }
 }
 
+/// Take a layout along by the `motion` its array is moved whole by, `to` where that takes a
+/// point: a row's direction and lengths, a ring's center, the spacing along a path. `was` is how
+/// long the source was along each of a row's directions, `own` how long it is now along any.
+pub(crate) fn carry(
+    layout: &mut ArrayLayout,
+    motion: ArrayMotion,
+    to: &dyn Fn(DVec2) -> DVec2,
+    was: [f64; 2],
+    own: &dyn Fn(DVec2) -> f64,
+) {
+    match (layout, motion) {
+        (ArrayLayout::Linear { direction, .. }, ArrayMotion::Turn { degrees, .. })
+            if degrees != 0.0 =>
+        {
+            *direction = (((direction.value + degrees) * 1e9).round() / 1e9).into();
+        }
+        (
+            ArrayLayout::Linear {
+                direction,
+                sizing,
+                clear,
+                across,
+            },
+            ArrayMotion::Scale {
+                scale, dimensions, ..
+            },
+        ) => {
+            let mut second = across
+                .as_ref()
+                .map(|x| drift_core::Amount::from(direction.value + x.angle.value));
+            if let (Some(x), Some(to)) = (across.as_mut(), second.as_mut()) {
+                let gap = x.clear.then_some((was[1], own));
+                scale_row(to, &mut x.sizing, scale, dimensions, gap);
+            }
+            let gap = clear.then_some((was[0], own));
+            scale_row(direction, sizing, scale, dimensions, gap);
+            if let (Some(x), Some(to)) = (across, second) {
+                turn_to(&mut x.angle, to.value - direction.value);
+            }
+        }
+        (ArrayLayout::Linear { .. }, _) => {}
+        // (A path goes its own way; the spacing along it is scaled with the rest.)
+        (
+            ArrayLayout::Path { sizing, .. },
+            ArrayMotion::Scale {
+                scale, dimensions, ..
+            },
+        ) if scale.x.abs() == scale.y.abs() => {
+            if let Some(v) = sizing.spacing_mut()
+                && (dimensions || v.expr.is_none())
+            {
+                *v = (v.value * scale.x.abs()).into();
+            }
+        }
+        (ArrayLayout::Path { .. }, _) => {}
+        (ArrayLayout::Circular { center, .. }, _) => {
+            let c = to(DVec2::new(center[0].value, center[1].value));
+            // (A coordinate that stays keeps its expression.)
+            for (v, to) in center.iter_mut().zip(c.to_array()) {
+                if (to - v.value).abs() > 1e-9 {
+                    *v = to.into();
+                }
+            }
+        }
+    }
+}
+
 /// Set an angle to `degrees`, as one from -180° to 180°, unless it is that already: the same way said otherwise (270° for
 /// -90°), or by an expression, stays.
 fn turn_to(angle: &mut drift_core::Amount, degrees: f64) {
@@ -1562,7 +1606,7 @@ fn center(k: &drift_core::EntityKind) -> Option<EntityId> {
 }
 
 /// Whether an array can be made as it is set.
-fn check(doc: &Document, a: &Array) -> Result<(), EditError> {
+pub(crate) fn check(doc: &Document, a: &Array) -> Result<(), EditError> {
     if a.source.is_empty() && a.blocks.is_empty() {
         return Err(EditError::Invalid("select geometry to array first".into()));
     }

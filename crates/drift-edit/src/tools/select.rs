@@ -89,6 +89,9 @@ pub(super) struct Grab {
     /// Along the line rested on last during the move, and square to it: what X or Y pressed
     /// again goes by.
     line_axes: Option<[DVec2; 2]>,
+    /// Those of the line B's new base point was clicked on, and the line rested on last by then:
+    /// it counts as rested on, until another is.
+    base_line: Option<([DVec2; 2], Option<crate::guides::LineSource>)>,
     /// The coordinate base's, which X and Y follow (none: global), as when the move began (what
     /// moves may be what they come from).
     base_axes: Option<[DVec2; 2]>,
@@ -146,6 +149,7 @@ impl Grab {
             picking_base: false,
             lock: None,
             line_axes: None,
+            base_line: None,
             base_axes: None,
             typed: [None; 2],
             applied: DVec2::ZERO,
@@ -236,7 +240,10 @@ impl Grab {
     fn note_line(&mut self, p: &Pointer) {
         if !p.alt {
             let last = p.lines.iter().flatten().last();
-            self.line_axes = last.and_then(local_axes::along_line);
+            self.line_axes = match self.base_line {
+                Some((axes, before)) if last.is_none() || last == before.as_ref() => Some(axes),
+                _ => last.and_then(local_axes::along_line),
+            };
         }
     }
 
@@ -1722,6 +1729,9 @@ impl SelectTool {
                     grab.start = p.raw;
                     grab.delta = DVec2::ZERO;
                     grab.picking_base = false;
+                    let last = p.lines.iter().flatten().last();
+                    grab.base_line = local_axes::at_base_point(&p, ed).map(|a| (a, last.copied()));
+                    grab.note_line(&p);
                 } else {
                     grab.delta = crate::modify::move_offset(grab.start, grab.base, &p);
                     self.confirm_grab(ed);

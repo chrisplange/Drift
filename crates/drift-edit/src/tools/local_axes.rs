@@ -34,6 +34,31 @@ pub(super) fn along_line(line: &LineSource) -> Option<[DVec2; 2]> {
     Some([forward(u), forward(u.perp())].map(|d| d + DVec2::ZERO))
 }
 
+/// The directions of the straight line a move's new base point was clicked on: along it and square
+/// to it. At a corner, of a slanted line there if there is one (the global ones are had anyway),
+/// and of several, the one nearest level: a rectangle's sides then all say the same.
+pub(super) fn at_base_point(p: &Pointer, ed: &Editor) -> Option<[DVec2; 2]> {
+    let on = p.exact_snap()?;
+    let ends = match on.entity {
+        Some(id) if ed.doc.get(id).is_some_and(|e| e.kind.is_point()) => ed
+            .doc
+            .users_of(id)
+            .filter_map(|line| ed.doc.shape(line))
+            .collect(),
+        _ => Vec::from_iter(ed.curve_snapped(on)),
+    };
+    let rank = |[u, _]: &[DVec2; 2]| (u.x != 0.0 && u.y != 0.0, u.x.abs());
+    ends.into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Line { a, b } => along_line(&LineSource { a, b, entity: None }),
+            _ => None,
+        })
+        .max_by(|a, b| {
+            let (a, b) = (rank(a), rank(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })
+}
+
 /// What moves and segments drawn follow, one after another (Set as coordinate base): a line, or a
 /// block copy's own turn.
 /// It is looked up each time, so it follows edits, and counts for nothing while it is deleted.

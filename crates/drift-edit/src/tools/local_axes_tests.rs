@@ -3,6 +3,7 @@
 use super::select::SelectTool;
 use super::*;
 use crate::guides::LineSource;
+use drift_geom::{Snap, SnapKind};
 
 fn v(x: f64, y: f64) -> DVec2 {
     DVec2::new(x, y)
@@ -594,4 +595,65 @@ fn a_move_says_whether_it_follows_the_base() {
     assert!(tool.follows_base());
     tool.key(ToolKey::X, None, &mut ed);
     assert!(tool.local_axes().is_some() && !tool.follows_base());
+}
+
+/// B, and the new base point clicked on a line: the line counts as rested on, until another is.
+#[test]
+fn a_base_point_on_a_line_gives_its_direction() {
+    let (mut ed, _) = drawn();
+    ed.doc.begin();
+    // A slanted line, with a level and a steeper one from its lower end.
+    let [low, high, right, up] = [
+        v(100.0, 100.0),
+        v(140.0, 130.0),
+        v(150.0, 100.0),
+        v(70.0, 140.0),
+    ]
+    .map(|p| ed.doc.add_point(p));
+    let slanted = ed.doc.add_line(low, high).unwrap();
+    ed.doc.add_line(low, right).unwrap();
+    ed.doc.add_line(low, up).unwrap();
+    ed.commit("Lines");
+    let snap = |at: DVec2, kind, entity| Snap {
+        at,
+        kind,
+        entity: Some(entity),
+    };
+    let on = snap(v(116.0, 112.0), SnapKind::OnCurve, slanted);
+    let middle = snap(v(120.0, 115.0), SnapKind::Midpoint, slanted);
+    let corner = snap(v(100.0, 100.0), SnapKind::Endpoint, low);
+    let elsewhere = snap(v(150.0, 100.0), SnapKind::Endpoint, right);
+    for (base, along) in [
+        (Some(on), Some(ALONG)),
+        (Some(middle), Some(ALONG)),
+        (Some(corner), Some(ALONG)),
+        // (Level: the first press goes that way.)
+        (Some(elsewhere), None),
+        (None, None),
+    ] {
+        let mut tool = SelectTool::default();
+        let p = pointer(&tool, &ed, v(0.0, 0.0), None);
+        assert!(tool.key(ToolKey::G, Some(&p), &mut ed));
+        assert!(tool.key(ToolKey::B, None, &mut ed));
+        let mut p = Pointer::new(base.map_or(v(50.0, 50.0), |s| s.at), 0.5);
+        p.snap = base;
+        tool.handle(Input::Click(p, Modifiers::default()), &mut ed);
+        // Moving on, the first press is global all the same.
+        hover(&mut tool, &mut ed, v(117.0, 119.0), None);
+        tool.key(ToolKey::X, None, &mut ed);
+        assert_eq!(tool.axis_dirs(), local_axes::GLOBAL, "{base:?}");
+        tool.key(ToolKey::X, None, &mut ed);
+        let now = tool.axis_lock().map(|_| tool.axis_dirs()[0]);
+        assert_eq!(now.is_some(), along.is_some(), "{base:?}: {now:?}");
+        if let (Some(now), Some(along)) = (now, along) {
+            assert!(now.distance(along) < 1e-9, "{base:?}: {now}");
+            // A line rested on since comes before it.
+            tool.key(ToolKey::X, None, &mut ed);
+            hover(&mut tool, &mut ed, v(118.0, 119.0), Some(OTHER));
+            twice(&mut tool, ToolKey::X, &mut ed);
+            let now = tool.axis_dirs()[0];
+            assert!(now.distance(v(0.6, 0.8)) < 1e-9, "{now}");
+        }
+        tool.cancel(&mut ed);
+    }
 }

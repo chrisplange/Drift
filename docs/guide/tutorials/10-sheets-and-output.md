@@ -222,7 +222,8 @@ Crops and their names are for working on the canvas. They never print or export.
 
 The **Views** section of the Sheets panel lists every view in the drawing, with its scale
 and the sheets it's on (or **not placed**). Each sheet in the list above also shows the
-views on it, under its name.
+views on it, under its name. With many sheets, click the **Sheets** heading to fold that list
+and bring the views up.
 
 - **Filter views** narrows the list to the names containing what you type (any case; the
   **×** or Esc clears it). **Not placed** lists only the views on no sheet yet.

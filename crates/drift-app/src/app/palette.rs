@@ -500,10 +500,10 @@ impl DriftApp {
             Command::Scale => self.start_transform(ToolKey::Scale, now),
             Command::Array(circular) => {
                 self.arrays.open(circular);
-                self.show_panel(Panel::Inspector);
+                self.open_panel(Panel::Inspector);
             }
             Command::PathArray => {
-                self.show_panel(Panel::Inspector);
+                self.open_panel(Panel::Inspector);
                 self.start_path_array(now);
             }
             Command::SaveOption(whole) => {
@@ -511,7 +511,7 @@ impl DriftApp {
                 self.drawing
                     .editor
                     .save_option(&format!("Option {n}"), whole);
-                self.show_panel(Panel::Parameters);
+                self.open_panel(Panel::Parameters);
             }
             Command::ApplyOption(id) => {
                 if let Err(e) = self.drawing.editor.apply_variant(id) {

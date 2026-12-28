@@ -1610,3 +1610,77 @@ fn stop_tracing_clears_it() {
     // None of it was an undo step but the delete.
     assert_eq!(undo_depth(&h), depth + 1);
 }
+
+/// The header of the panel's `list`, which folds it (the tab of the same name is above).
+fn list_header(h: &Harness<'_, DriftApp>, list: &str) -> egui::Rect {
+    let named = h.get_all_by_label(list).map(|n| n.rect());
+    named.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+}
+
+fn click_list_header(h: &mut Harness<'_, DriftApp>, list: &str) {
+    let at = list_header(h, list).left_center() + egui::vec2(8.0, 0.0);
+    click_at(h, at);
+}
+
+#[test]
+fn a_long_sheets_list_folds_away_for_the_views_and_the_views_for_it() {
+    let Some(mut h) = harness_sized(1440.0, 900.0) else {
+        return;
+    };
+    let views = loose_views(&mut h, &["North elevation", "South elevation"]);
+    for _ in 0..40 {
+        h.state_mut().add_sheet();
+    }
+    h.state_mut().show_sheet(None);
+    h.state_mut().show_panel(Panel::Sheets);
+    h.run();
+    h.run();
+    let bottom = h.ctx.content_rect().bottom();
+    assert!(
+        h.query_by_label("North elevation")
+            .is_none_or(|n| n.rect().top() > bottom),
+        "forty sheets push the views out of sight"
+    );
+    let doc = &h.state().drawing.editor.doc;
+    let first = crate::app::sheet_editor::sheet_label(doc.sheets().next().unwrap().1);
+    let rows = h.query_all_by_label(&first).count();
+    click_list_header(&mut h, "Sheets");
+    assert_eq!(h.query_all_by_label(&first).count(), rows - 1, "its row");
+    assert!(listed(&h, "South elevation").y < bottom, "in sight");
+
+    // Two picked, then folded away: they are let go of, so Delete can't take what isn't
+    // listed, and the drawing's picked view stays.
+    let at = listed(&h, "North elevation");
+    click_at(&mut h, at);
+    let at = listed(&h, "South elevation");
+    click_with(&mut h, at, EguiModifiers::COMMAND);
+    assert!(h.state().listed_views_picked().is_some());
+    click_list_header(&mut h, "Views");
+    assert!(h.query_by_label("North elevation").is_none(), "folded");
+    assert!(h.state().listed_views_picked().is_none());
+    assert_eq!(h.state().drawing.picked_view, Some(views[1]));
+    // Opened again, it is still what is picked.
+    click_list_header(&mut h, "Views");
+    assert_eq!(h.state().drawing.picked_view, Some(views[1]));
+    assert_eq!(selected_rows(&h, "South elevation"), 1);
+}
+
+#[test]
+fn a_floating_stack_counts_the_row_over_the_sheets_lists() {
+    let Some(mut h) = harness() else { return };
+    h.state_mut().new_sheet();
+    let layout = &mut h.state_mut().layout;
+    layout.move_to(Panel::Sheets, crate::dock::Place::Float, None);
+    layout.stack(Panel::Parameters, Panel::Sheets, true);
+    // (A window appearing animates for a few frames.)
+    h.run_steps(8);
+    // The stack shares its height by what each holds: with room for all of the Sheets
+    // panel, it isn't cut short by the row that stays put.
+    let held = h.state().panel_height_held(Panel::Sheets);
+    let first = h.get_by_label("New sheet").rect().top();
+    let last = list_header(&h, "Views").bottom();
+    assert!(
+        held >= last - first,
+        "holds {held}, {first} to {last} drawn"
+    );
+}

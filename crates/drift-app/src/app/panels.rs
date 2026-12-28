@@ -1427,7 +1427,7 @@ impl DriftApp {
         }
         let n = conflicts.len();
         self.drawing.picked_relations = Some((conflicts, self.drawing.editor.selection.clone()));
-        self.show_panel(crate::dock::Panel::Inspector);
+        self.open_panel(crate::dock::Panel::Inspector);
         self.set_status(
             format!(
                 "Picked {n} conflicting relation{}: delete or change one in the Relations list",

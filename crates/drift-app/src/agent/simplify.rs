@@ -95,6 +95,7 @@ pub(super) fn report(ed: &mut Editor, done: &Simplified, tolerance: f64) -> Valu
                 + plan.removed(Pass::Curves) + plan.made(Pass::Curves),
         },
         "ends_joined": plan.removed(Pass::Gaps),
+        "ends_stretched": plan.stretched,
         "moved": num(plan.moved()),
         "sag": num(plan.sag()),
     });
@@ -127,10 +128,7 @@ pub(super) fn counts(ed: &mut Editor) -> Value {
 
 /// The options a tool simplifies with: every pass, stray points too, within `tolerance`.
 pub(super) fn options(tolerance: f64) -> Options {
-    Options {
-        strays: true,
-        ..Options::new(tolerance)
-    }
+    drift_edit::simplify::repair_options(tolerance)
 }
 
 /// `a.tolerance`, if it is given: a length in mm, more than nothing.

@@ -134,8 +134,9 @@ meet on that line. A panel at the top right of the canvas then says what each of
 for each and a **Tolerance** slider (how far apart is the same place): change one and the
 drawing follows, still as one undo step. **Repair** is for a drawing or block made in another
 program, whose curves come as hundreds of short lines with ends that miss: it sets a tolerance
-wide enough to mend them (a thousandth of the drawing's size, at most 1 mm) and removes points
-nothing uses; **Reset** goes back. While Repair would do more than has been done, the panel
+wide enough to mend them (a thousandth of the drawing's size, at most 1 mm), removes points
+nothing uses, and looks a little farther (three tolerances) for the few ends that still meet
+nothing; **Reset** goes back. While Repair would do more than has been done, the panel
 says how many curves it would leave. **Keep** closes the panel; **Use as drawn** undoes the
 Simplify. A circle whose points were written to few decimals is only recognised with the
 tolerance raised to cover the rounding. What it changed stays on the canvas as it was, dashed

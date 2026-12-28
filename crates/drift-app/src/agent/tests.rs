@@ -3780,3 +3780,65 @@ fn a_quarter_turn_keeps_a_dimensions_variable() {
         assert!((along - 12.0).abs() < 1e-7, "{degrees}: {across}");
     }
 }
+
+/// A block for placing is its outlines alone: with `flatten`, what a file has on several
+/// layers is one layer's, so that what was drawn twice on two of them is one curve, and
+/// its text is gone.
+#[test]
+fn a_file_is_flattened_before_it_is_mended() {
+    let dir = std::env::temp_dir().join(format!("drift-agent-flat-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |layer: &str, a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "0\nLINE\n8\n{layer}\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let c = [(0.0, 0.0), (400.0, 0.0), (400.0, 300.0), (0.0, 300.0)];
+    let mut entities = String::new();
+    for k in 0..4 {
+        entities += &line("OUTLINE", c[k], c[(k + 1) % 4]);
+    }
+    // One side again, on another layer; and a label.
+    entities += &line("HIDDEN", c[0], c[1]);
+    entities += "0\nTEXT\n8\nNOTES\n10\n100\n20\n100\n40\n30\n1\nSEAT\n";
+    let dxf = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(dir.join("panel.dxf"), dxf).unwrap();
+    let insert = |flatten: bool| {
+        let mut s = Session::new().with_root(dir.clone());
+        let v = ok(
+            &mut s,
+            "blocks",
+            json!({ "op": "insert_file", "path": "panel.dxf", "simplify": true,
+                    "flatten": flatten, "picture": false }),
+        );
+        let texts = s
+            .editor
+            .doc
+            .blocks()
+            .next()
+            .map_or(0, |(_, b)| b.texts.len());
+        (v, texts)
+    };
+    // As the file has it: the side drawn twice stays two, and the label comes along.
+    let (v, texts) = insert(false);
+    assert_eq!((v["curves"].as_u64(), texts), (Some(5), 1), "{v}");
+    assert!(v["simplified"]["flattened"].is_null());
+    // Flattened: four sides, no label.
+    let (v, texts) = insert(true);
+    assert_eq!((v["curves"].as_u64(), texts), (Some(4), 0), "{v}");
+    let flat = &v["simplified"]["flattened"];
+    assert_eq!(flat["texts_removed"], 1, "{v}");
+    assert!(flat["layers"].as_u64().unwrap() >= 2, "{v}");
+    assert_eq!(v["simplified"]["removed"]["drawn_twice"], 1, "{v}");
+    assert_eq!(v["simplified"]["after"]["regions"], 1, "{v}");
+    // Only with `simplify`.
+    let mut s = Session::new().with_root(dir.clone());
+    let e = err(
+        &mut s,
+        "blocks",
+        json!({ "op": "insert_file", "path": "panel.dxf", "flatten": true }),
+    );
+    assert!(e.contains("goes with `simplify`"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

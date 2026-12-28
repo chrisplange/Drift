@@ -129,7 +129,7 @@ def ceilings_changed(root, make):
     u = plan.Update(root, {}, bpy.context.scene, False, True)
     u.home = u.home_collection()
     ceilings(u, [r for r in records if r])
-    u.remember(u.known | u.parts)
+    plan.remember(root, u.known | u.parts)
 
 
 def lay(obj, loops, z, up, scale, always=False):

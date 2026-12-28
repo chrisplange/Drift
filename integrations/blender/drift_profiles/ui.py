@@ -798,13 +798,20 @@ def on_load(*_):
 def on_save(*_):
     # Which of two is the duplicate is only sure while the .blend stays open.
     plan.disown_duplicates()
+    plan.before_save()
 
 
 @persistent
 def on_saved(*_):
+    plan.after_save()
     text = model.send_all()
     if text:
         set_status(text)
+
+
+@persistent
+def on_save_failed(*_):
+    plan.after_save()
 
 
 HANDLERS = (
@@ -813,6 +820,7 @@ HANDLERS = (
     ("load_post", on_load),
     ("save_pre", on_save),
     ("save_post", on_saved),
+    ("save_post_fail", on_save_failed),
 )
 
 

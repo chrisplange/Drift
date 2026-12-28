@@ -1857,6 +1857,30 @@ def surfaces():
     assert plan.PLAN not in copied and near(copied.diffuse_color, (0.8, 0.8, 0.8))
     assert near(bpy.data.materials["Layer 1"].diffuse_color, (1.0, 1.0, 1.0))
 
+    # One that nothing uses isn't saved, which isn't deleting it. (What was deleted stays so.)
+    f = Following()
+    mine = bpy.data.materials.new("Mine")
+    for obj in bpy.data.objects:
+        for slot in obj.material_slots:
+            if slot.material.name in ("Layer 1", "Furniture"):
+                slot.material = mine
+    bpy.data.materials.remove(bpy.data.materials["Furniture"])
+    blend = os.path.join(f.dir, "Scene.blend")
+    known = f.root[plan.KNOWN]
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
+    assert f.root[plan.KNOWN] == known, "still here, it can be deleted yet"
+    bpy.ops.wm.open_mainfile(filepath=blend)
+    assert "Layer 1" not in bpy.data.materials
+
+    def add_two(data):
+        for wall, layer in (("w98", "l0"), ("w99", "l1")):
+            data["walls"].append(dict(data["walls"][1], walls=[wall], openings=[], layer=layer))
+            data["walls"][-1].pop("fill", None)
+
+    f.drift(add_two)
+    assert slots(f.walls("w98")) == ["Layer 1"] * 4 and slots(f.walls("w99")) == [None] * 4
+    shutil.rmtree(f.dir)
+
     # Walls from before they had slots, with one material: it goes on covering them.
     f = Following()
     house, bow = f.walls("w1", "w2"), f.walls("w3")

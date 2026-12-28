@@ -105,6 +105,8 @@ made = 0
 _applied = {}
 _partial = {}
 _again = set()
+# The materials each plan has that weren't saved, while the .blend is: see before_save.
+_unsaved = {}
 
 #: Usual sizes, in metres, for walls and windows neither Drift nor anyone here says the height of.
 WALL_HEIGHT = 2.4
@@ -360,10 +362,7 @@ class Update:
         self.seen = set()
         # What the file has, what it had when last loaded, and how much wasn't made.
         self.parts = set()
-        try:
-            self.known = set(json.loads(root.get(KNOWN, "[]")))
-        except (TypeError, ValueError):
-            self.known = set()
+        self.known = known_of(root)
         self.left = 0
 
     def run(self):
@@ -389,12 +388,7 @@ class Update:
         storeys.stack()
         self.hide_the_rest()
         if self.make:
-            self.remember(self.parts)
-
-    def remember(self, parts):
-        known = json.dumps(sorted(parts))
-        if self.root.get(KNOWN) != known:
-            self.root[KNOWN] = known
+            remember(self.root, self.parts)
 
     def may_make(self, part):
         """Whether to make a part there isn't one of. Not one that was deleted here."""
@@ -810,6 +804,40 @@ def hide(obj):
         obj[HIDDEN] = [obj.hide_viewport, obj.hide_render]
         obj.hide_viewport = obj.hide_render = True
         obj[MISSING] = True
+
+
+def known_of(root):
+    """What a plan's file had when it was last loaded."""
+    try:
+        return set(json.loads(root.get(KNOWN, "[]")))
+    except (TypeError, ValueError):
+        return set()
+
+
+def remember(root, parts):
+    known = json.dumps(sorted(parts))
+    if root.get(KNOWN) != known:
+        root[KNOWN] = known
+
+
+def before_save():
+    """Blender doesn't save a material that nothing uses. That isn't deleting it, so the .blend is not
+    to say that there was one: opened again, it is made for what is new."""
+    global _unsaved
+    _unsaved = {}
+    for root in roots():
+        found = of_plan(bpy.data.materials, root[PLAN]).items()
+        unused = known_of(root) & {part for part, ms in found if not any(m.users for m in ms)}
+        if unused:
+            _unsaved[root[PLAN]] = unused
+            remember(root, known_of(root) - unused)
+
+
+def after_save():
+    """They are all still here, and may yet be deleted."""
+    for root in roots():
+        if root[PLAN] in _unsaved:
+            remember(root, known_of(root) | _unsaved.pop(root[PLAN]))
 
 
 def ask_again(root):

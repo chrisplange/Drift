@@ -218,6 +218,9 @@ fn insert_file(s: &mut Session, a: &Value, image: &mut Option<Vec<u8>>) -> Res {
                 .into(),
         );
     }
+    if !simplify && args::opt_bool(a, "flatten")?.unwrap_or(false) {
+        return Err("`flatten` goes with `simplify`".into());
+    }
     if simplify && a.get("name").is_some_and(|n| !n.is_null()) {
         return Err("`simplify` mends the whole drawing as one block: leave out `name`".into());
     }

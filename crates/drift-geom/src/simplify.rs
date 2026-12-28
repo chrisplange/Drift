@@ -129,6 +129,12 @@ pub struct Options {
     /// whoever carries the plan out sees to it.) Off unless asked for: a point on its own
     /// can be meant.
     pub strays: bool,
+    /// How many tolerances an end that still meets nothing, once everything else is
+    /// done, may be moved to meet something: another such end, or a curve. 1 (as
+    /// [`new`](Self::new) has it): no farther than any other end. More is for mending a
+    /// drawing whose few last gaps are a little wider than the rest ([`Plan::stretched`]
+    /// says how many ends that moved).
+    pub stretch: f64,
     /// Keep what is the same on both sides of a line the same (see [`Mirror`]).
     pub symmetry: bool,
     /// See [`MAX_TURN`].
@@ -150,6 +156,7 @@ impl Options {
             curves: true,
             gaps: true,
             strays: false,
+            stretch: 1.0,
             symmetry: true,
             max_turn: MAX_TURN,
             min_sweep: MIN_SWEEP,
@@ -241,6 +248,9 @@ pub struct Plan {
     pub snaps: Vec<Snap>,
     /// The line the curves are the same on both sides of, if they are.
     pub mirror: Option<Mirror>,
+    /// How many of the ends in `snaps` were moved farther than the tolerance because they
+    /// met nothing otherwise ([`Options::stretch`]).
+    pub stretched: usize,
 }
 
 /// A line across or up the drawing that it is the same on both sides of: `y = at`
@@ -2088,7 +2098,11 @@ impl<'a> State<'a> {
     /// are as far off that curve as it stands off the segment, and are put on it. Only a
     /// line's end or a Bézier's is moved (see [`welds`](Self::welds)); where ends meet, all
     /// of them or none.
-    fn snaps(&self, welds: &[Weld]) -> Vec<Snap> {
+    ///
+    /// Last, with `stretch` over 1: an end that still meets nothing is looked round up to
+    /// that many tolerances for another such end (the two meet half way) or a curve (it is
+    /// put on it). The second number is how many ends that moved.
+    fn snaps(&self, welds: &[Weld], stretch: f64) -> (Vec<Snap>, usize) {
         let tol = self.tol;
         // The ends at each node: the point, whether it may be moved, and its curve.
         let mut at_node: Vec<Vec<(EntityId, bool, usize)>> = vec![Vec::new(); self.nodes.len()];
@@ -2296,6 +2310,166 @@ impl<'a> State<'a> {
                 break;
             }
         }
+        let mut stretched = 0;
+        if more(stretch, 1.0) {
+            let far = stretch * tol;
+            // The ends that still meet nothing, by place: lone, to be moved, not moved yet.
+            let open: Vec<usize> = (0..at_node.len())
+                .filter(|n| lone_end(*n).is_some() && !moved_to.contains_key(n))
+                .collect();
+            let mut ends = Grid::new(far);
+            for &n in &open {
+                if let Some((p, _)) = lone_end(n) {
+                    ends.add(self.place(p), n);
+                }
+            }
+            for &n in &open {
+                let Some((p, i)) = lone_end(n) else { continue };
+                if moved_to.contains_key(&n) {
+                    continue;
+                }
+                let at = self.place(p);
+                let same = drift_core::tolerance::same(at.abs().max_element());
+                let length = |k: usize| {
+                    let ends = self.work[k].ends;
+                    ends.map_or(0.0, |[a, b]| self.place(a).distance(self.place(b)))
+                };
+                let reach = grow(
+                    {
+                        let mut b = Bounds::EMPTY;
+                        b.include(at);
+                        b
+                    },
+                    far,
+                );
+                // The nearest curve, and the nearest other end that meets nothing.
+                let curve = index
+                    .near(&reach)
+                    .into_iter()
+                    .map(|k| alive[k])
+                    .filter(|&j| j != i)
+                    .map(|j| {
+                        let q = crate::primitives::nearest_point(&shapes[j], at);
+                        (q.distance(at), j, q)
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                // (On a curve already: it meets that.)
+                if curve.is_some_and(|(d, ..)| d <= same) {
+                    continue;
+                }
+                let end = ends
+                    .near(at)
+                    .filter(|&m| m != n && !moved_to.contains_key(&m))
+                    .filter_map(|m| {
+                        let (q, j) = lone_end(m)?;
+                        (j != i).then(|| (self.place(q).distance(at), m, q, j))
+                    })
+                    .filter(|(d, ..)| *d <= far)
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                // Two ends meet half way, where neither is nearer something else; else
+                // the end goes onto the nearest curve. (Neither is moved by more than half
+                // its curve's length.)
+                let to_end = end.filter(|(d, _, _, j)| {
+                    curve.is_none_or(|(dc, ..)| *d <= dc + tol)
+                        && length(i) >= *d
+                        && length(*j) >= *d
+                });
+                if let Some((_, m, q, j)) = to_end {
+                    let there = self.place(q);
+                    let to = (at + there) / 2.0;
+                    for (node, point, own, was, onto) in [(n, p, i, at, j), (m, q, j, there, i)] {
+                        let e = usize::from(self.work[own].ends.is_some_and(|e| e[0] != point));
+                        put(&mut shapes, own, e, to);
+                        moved_to.insert(node, (to, Some(self.work[onto].id), to.distance(was)));
+                    }
+                    stretched += 2;
+                } else if let Some((d, j, q)) = curve.filter(|(d, ..)| *d <= far)
+                    && length(i) >= 2.0 * d
+                {
+                    let e = usize::from(self.work[i].ends.is_some_and(|e| e[0] != p));
+                    put(&mut shapes, i, e, q);
+                    moved_to.insert(n, (q, Some(self.work[j].id), d));
+                    stretched += 1;
+                }
+            }
+        }
+        // An arc's end is never moved off its circle; but one that still meets nothing is
+        // run on (or back) round that circle to where it crosses a curve it stops short of:
+        // the arc is as it was, a little longer or shorter.
+        if more(stretch, 1.0) {
+            let far = stretch * tol;
+            for (n, ends) in at_node.iter().enumerate() {
+                let [(p, false, i)] = ends[..] else {
+                    continue;
+                };
+                let Shape::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                } = shapes[i]
+                else {
+                    continue;
+                };
+                if !self.free(i) || self.fixed.contains(&p) || moved_to.contains_key(&n) {
+                    continue;
+                }
+                let at = self.place(p);
+                let same = drift_core::tolerance::same(at.abs().max_element());
+                let reach = grow(
+                    {
+                        let mut b = Bounds::EMPTY;
+                        b.include(at);
+                        b
+                    },
+                    far,
+                );
+                let near: Vec<usize> = index
+                    .near(&reach)
+                    .into_iter()
+                    .map(|k| alive[k])
+                    .filter(|&j| j != i)
+                    .collect();
+                let on = |j: &usize| {
+                    crate::primitives::nearest_point(&shapes[*j], at).distance(at) <= same
+                };
+                if near.iter().any(on) {
+                    continue;
+                }
+                let round = Shape::Circle { center, radius };
+                let best = near
+                    .iter()
+                    .flat_map(|&j| {
+                        let crossings = crate::intersect::intersect(&round, &shapes[j]);
+                        crossings
+                            .into_iter()
+                            .map(move |x| (x.at.distance(at), j, x.at))
+                    })
+                    .filter(|(d, ..)| *d <= far && *d > same)
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let Some((d, j, x)) = best else { continue };
+                // How far round, the short way; and the arc must stay an arc.
+                let first = self.work[i].ends.is_some_and(|e| e[0] == p);
+                let was = if first { start } else { start + sweep };
+                let turn = ((x - center).to_angle() - was + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
+                let (start, sweep) = if first {
+                    (start + turn, sweep - turn)
+                } else {
+                    (start, sweep + turn)
+                };
+                if !(sweep > 0.0 && sweep < TAU) || radius * sweep <= far {
+                    continue;
+                }
+                shapes[i] = Shape::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                };
+                moved_to.insert(n, (x, Some(self.work[j].id), d));
+                stretched += 1;
+            }
+        }
         let mut snaps = Vec::new();
         for (n, (at, onto, moved)) in moved_to {
             let mut points: Vec<EntityId> = at_node[n].iter().map(|e| e.0).collect();
@@ -2308,7 +2482,7 @@ impl<'a> State<'a> {
                 moved,
             }));
         }
-        snaps
+        (snaps, stretched)
     }
 }
 
@@ -2722,10 +2896,14 @@ pub fn plan(curves: &[Curve], fixed: &HashSet<EntityId>, options: &Options) -> P
         Vec::new()
     };
     let mut snaps = std::mem::take(&mut state.onto_mirror);
+    let mut stretched = 0;
     if options.gaps {
-        snaps.extend(state.snaps(&welds));
+        let (onto, far) = state.snaps(&welds, options.stretch);
+        snaps.extend(onto);
+        stretched = far;
     }
     Plan {
+        stretched,
         mirror: state.mirror,
         changes: state.changes,
         welds,

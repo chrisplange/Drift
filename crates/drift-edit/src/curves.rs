@@ -204,24 +204,31 @@ impl Editor {
         self.curvature_combs_of(&self.combed_curves(), view)
     }
 
-    /// The picked curves that take a comb (pen curves, arcs, circles, ellipses and arcs of them),
-    /// as many as it takes to tell there are too many to comb: what
-    /// [`curvature_combs`](Self::curvature_combs) draws. It depends only on what is picked
-    /// and the drawing's make-up, not on where anything is.
+    /// The picked curves that take a comb, as many as it takes to tell there are too many
+    /// to comb: what [`curvature_combs`](Self::curvature_combs) draws. Pen curves and
+    /// ellipses (whole or part) always; arcs and circles only when one of those is picked
+    /// with them, to be read against it: on their own their comb is a ring that says
+    /// nothing. It depends only on what is picked and the drawing's make-up, not on where
+    /// anything is.
     pub fn combed_curves(&self) -> Vec<EntityId> {
+        let kind = |id: &EntityId| self.doc.get(*id).map(|e| e.kind);
+        let varies = |k: EntityKind| {
+            matches!(
+                k,
+                EntityKind::Bezier { .. }
+                    | EntityKind::Ellipse { .. }
+                    | EntityKind::EllipseArc { .. }
+            )
+        };
+        if !self.selection.iter().filter_map(kind).any(varies) {
+            return Vec::new();
+        }
         self.selection
             .iter()
             .copied()
             .filter(|id| {
-                self.doc.get(*id).is_some_and(|e| {
-                    matches!(
-                        e.kind,
-                        EntityKind::Bezier { .. }
-                            | EntityKind::Arc { .. }
-                            | EntityKind::Circle { .. }
-                            | EntityKind::Ellipse { .. }
-                            | EntityKind::EllipseArc { .. }
-                    )
+                kind(id).is_some_and(|k| {
+                    varies(k) || matches!(k, EntityKind::Arc { .. } | EntityKind::Circle { .. })
                 })
             })
             .take(MAX_COMBED_CURVES + 1)
@@ -313,6 +320,37 @@ mod tests {
         let comb = ed.curvature_combs(&CombView::all(4.0));
         assert_eq!(comb.strips.len(), 1);
         assert!(comb.quills.len() > 8);
+    }
+
+    #[test]
+    fn arcs_and_circles_are_combed_only_beside_a_curve_whose_curvature_varies() {
+        let mut ed = Editor::default();
+        let (_, [c1, _]) = s_curve(&mut ed);
+        ed.doc.begin();
+        let [c, a, b, major, minor] = [
+            v(100.0, 0.0),
+            v(110.0, 0.0),
+            v(100.0, 10.0),
+            v(130.0, 50.0),
+            v(100.0, 60.0),
+        ]
+        .map(|q| ed.doc.add_point(q));
+        let arc = ed.doc.add_arc(c, a, b).unwrap();
+        let circle = ed.doc.add_circle(c, 4.0).unwrap();
+        let centre = ed.doc.add_point(v(100.0, 50.0));
+        let ellipse = ed.doc.add_ellipse(centre, major, minor).unwrap();
+        ed.commit("Rounds");
+        let combed = |ed: &mut Editor, picks: &[EntityId]| {
+            ed.selection = picks.iter().copied().collect();
+            ed.combed_curves().len()
+        };
+        // On their own, a ring that says nothing: none.
+        assert_eq!(combed(&mut ed, &[arc]), 0);
+        assert_eq!(combed(&mut ed, &[arc, circle]), 0);
+        // Beside a pen curve or an ellipse, to be read against it.
+        assert_eq!(combed(&mut ed, &[arc, circle, c1]), 3);
+        assert_eq!(combed(&mut ed, &[arc, ellipse]), 2);
+        assert_eq!(combed(&mut ed, &[ellipse]), 1);
     }
 
     #[test]

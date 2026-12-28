@@ -113,6 +113,13 @@ pub(super) enum ArrayKind {
     },
     By(Expr, Pos),
     Around(Expr, Pos, Option<Expr>),
+    /// So many along a curve, evenly or a spacing apart; `level`, not turned with it.
+    Along {
+        count: Expr,
+        spacing: Option<Expr>,
+        path: Path,
+        level: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -263,6 +270,8 @@ pub(super) enum Stmt {
         name: String,
         of: Path,
         kind: ArrayKind,
+        /// Copies of their own, that don't follow what they are of.
+        plain: bool,
     },
     Relation {
         rel: Rel,
@@ -1401,11 +1410,27 @@ fn statement(line: &Line) -> R<Statement> {
                 } else {
                     None
                 };
-                let up = p.eat("up");
-                ArrayKind::Grid {
-                    first: (count, step),
-                    second,
-                    up,
+                if second.is_none() && p.eat("along") {
+                    ArrayKind::Along {
+                        count,
+                        spacing: Some(step),
+                        path: p.path("a curve to go along")?,
+                        level: p.eat("level"),
+                    }
+                } else {
+                    let up = p.eat("up");
+                    ArrayKind::Grid {
+                        first: (count, step),
+                        second,
+                        up,
+                    }
+                }
+            } else if p.eat("along") {
+                ArrayKind::Along {
+                    count,
+                    spacing: None,
+                    path: p.path("a curve to go along")?,
+                    level: p.eat("level"),
                 }
             } else if p.eat("by") {
                 ArrayKind::By(count, p.pos()?)
@@ -1418,10 +1443,18 @@ fn statement(line: &Line) -> R<Statement> {
                 };
                 ArrayKind::Around(count, about, angle)
             } else {
-                return Err(p.expected("`x` and a spacing, `by dx, dy`, or `around` a centre"));
+                return Err(p.expected(
+                    "`x` and a spacing, `by dx, dy`, `around` a centre, or `along` a curve",
+                ));
             };
-            p.done("write it as: array cols of col 5 x 6 m [, 4 x 7.2 m] | 5 by 6000, 0 | 8 around 0,0")?;
-            Stmt::Array { name, of, kind }
+            let plain = p.eat("plain");
+            p.done("write it as: array cols of col 5 x 6 m [, 4 x 7.2 m] | 5 by 6000, 0 | 8 around 0,0 | 6 [x 2 m] along road [level]; `plain` last for copies that don't follow")?;
+            Stmt::Array {
+                name,
+                of,
+                kind,
+                plain,
+            }
         }
         "parallel" | "perpendicular" | "equal" | "collinear" | "tangent" | "concentric"
         | "coincident" | "horizontal" | "vertical" | "symmetric" | "midpoint" | "on" | "fix" => {

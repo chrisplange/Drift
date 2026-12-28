@@ -60,6 +60,7 @@ WORKFLOW.md
 scripts/tier.py
 scripts/review_gate.py
 scripts/auto_merge.py
+scripts/already_tested.py
 scripts/protect-main.ps1
 scripts/tests/**
 

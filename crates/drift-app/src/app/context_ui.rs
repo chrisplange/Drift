@@ -768,30 +768,7 @@ impl DriftApp {
                     .on_hover_text("Walls always do. For an open plan divided by lines.");
             }
             ToolKind::Pen => {
-                crate::theme::checkbox(ui, &mut self.show_combs, "Curvature combs").on_hover_text(
-                    "On picked curves: quills on the outside of the bend, as long as the \
-                         curve is tight. They cross over where it bends the other way (ring). \
-                         Where curves meet: G0 a corner, G1 one direction, G2 one curvature, \
-                         G3 as one curve.",
-                );
-                if self.show_combs {
-                    crate::theme::checkbox(ui, &mut self.comb_normalize, "Normalize")
-                        .on_hover_text(
-                            "Stop every quill at half the curves' usual length, so a sharp \
-                             spot or a small fillet can't run off the screen",
-                        );
-                    ui.add(
-                        egui::DragValue::new(&mut self.comb_gain)
-                            .range(super::COMB_GAIN.0..=super::COMB_GAIN.1)
-                            .speed(0.02)
-                            .max_decimals(2)
-                            .prefix("Comb scale ×"),
-                    )
-                    .on_hover_text(
-                        "How tall the combs stand. They keep their size in the drawing, \
-                         so they zoom with the curve.",
-                    );
-                }
+                self.comb_controls(ui);
             }
             ToolKind::Dimension | ToolKind::Ordinate | ToolKind::Note | ToolKind::Callout => {
                 if kind == ToolKind::Dimension {

@@ -49,8 +49,29 @@ jobs:
             cargo clippy --target wasm32-unknown-unknown -p "$crate"
           done
 
+  # On main only: whether the macOS tests already passed on exactly these contents, on the
+  # pull request just merged (scripts/already_tested.py says when that counts).
+  tested:
+    name: Already tested on macOS
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      macos: ${{ steps.look.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/already_tested.py
+
   test:
     name: Test (${{ matrix.os }})
+    # A pull request skips `tested`, and if that job fails the tests all run.
+    needs: tested
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -58,8 +79,9 @@ jobs:
     # ubuntu-latest became Ubuntu 26.04 (Mesa 26.0.8), where drift-app's UI tests segfault
     # under lavapipe (#450). Run them on 24.04 until that is fixed; the check keeps its name.
     # The repository variable MACOS_CI_RUNNER sends the macOS tests to a self-hosted Mac instead
-    # (docs/releasing.md); the check keeps its name.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os == 'macos-latest' && vars.MACOS_CI_RUNNER || matrix.os }}
+    # (docs/releasing.md); the check keeps its name. Where they already passed on the same
+    # contents, the check only says so, from Linux, and takes no Mac.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os == 'macos-latest' && (needs.tested.outputs.macos && 'ubuntu-24.04' || vars.MACOS_CI_RUNNER) || matrix.os }}
     env:
       # The UI and smoke tests fail without a graphics adapter instead of skipping. Each test
       # log says which adapter they rendered on: lavapipe on Linux, WARP on Windows, Metal on
@@ -74,8 +96,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TESTED: ${{ matrix.os == 'macos-latest' && needs.tested.outputs.macos || '' }}
         run: |
           code=true
+          if [ -n "$TESTED" ]; then
+            code=false
+            echo "::notice::The macOS tests passed on $TESTED, which has the same contents; not run again."
+          fi
           if [ "${{ github.event_name }}" = pull_request ] && command -v gh >/dev/null; then
             files=$(gh pr diff ${{ github.event.pull_request.number }} --name-only -R "${{ github.repository }}")
             if [ -n "$files" ] && ! echo "$files" | grep -qv '\.md$'; then
@@ -111,9 +138,10 @@ jobs:
         env:
           DRIFT_LOG_UI_TESTS: "1"
         run: cargo test --workspace
-      # The editor, edits and tools without a window (no GPU; also part of the line above).
-      - run: cargo test -p drift-edit
-        if: steps.changes.outputs.code == 'true'
+      # drift-edit's tests run in the line above. Built there, it gets features drift-app turns
+      # on, so check that it and its tests still build by themselves. One system is enough.
+      - run: cargo check -p drift-edit --all-targets
+        if: runner.os == 'Linux' && steps.changes.outputs.code == 'true'
       - name: Upload render test images
         if: always() && steps.changes.outputs.code == 'true'
         uses: actions/upload-artifact@v4

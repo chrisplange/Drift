@@ -352,8 +352,8 @@ impl DriftApp {
             "fillalone={}",
             self.drawing.editor.prefs.fill_alone_picks
         ));
-        // Curvature combs: held to a height, and the user's factor on it.
-        prefs.push(format!("combnorm={}", u8::from(self.comb_normalize)));
+        // Curvature combs: the user's factor on their height. (Builds that had a Normalize
+        // switch wrote combnorm too; quills are always held now, and it is passed over.)
         prefs.push(format!("combscale={}", self.comb_gain));
         prefs.extend(self.crosshair.prefs());
         #[cfg(not(target_arch = "wasm32"))]
@@ -434,7 +434,6 @@ impl DriftApp {
                 "crops" => self.show_view_crops = on,
                 "sheetguides" => self.show_sheet_guides = on,
                 "combs" => self.show_combs = on,
-                "combnorm" => self.comb_normalize = on,
                 "combscale" => {
                     if let Ok(gain) = value.parse::<f32>()
                         && gain.is_finite()

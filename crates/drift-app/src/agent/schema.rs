@@ -76,6 +76,20 @@ fn value() -> Value {
             "anyOf": [{ "type": "number" }, { "type": "string" }] })
 }
 
+/// The rows of a grid.
+fn array_rows(what: &str) -> Value {
+    json!({ "description": format!("{what}: two of count (rows, the first too), spacing and length; angle from the first direction (default 90)"),
+            "type": "object", "properties": {
+                "count": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
+                "spacing": value(), "length": value(), "angle": value(), "clear": { "type": "boolean" }
+            } })
+}
+
+/// A place of an array.
+fn place() -> Value {
+    json!({ "anyOf": [{ "type": "integer" }, { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }] })
+}
+
 fn object(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required })
 }
@@ -504,17 +518,44 @@ horizontal / vertical {a, b} or {line}; point_line {point, line}; radius / diame
         ToolSpec {
             name: "transform",
             description: "Move, rotate, scale or mirror curves, or array them. ops: move {by}; rotate {angle, about?}; scale {factor (or [fx, fy]), about?} (about defaults to the centre); \
-mirror {axis line, keep_original (default true)}; linear_array {by, count}; circular_array {about, count, angle (total, default 360)}. `copy` transforms a copy (move, rotate, scale).",
+mirror {axis line, keep_original (default true)}; linear_array {count, by} or {two of count, spacing, length; direction?, clear?}, rows? for a grid; circular_array {about, count, angle (total, default 360)}; path_array {along (a curve; those joined to it end to end too), count and spacing (as many as fit), or count alone (evenly), or spacing alone (at most that, evenly); align (default true: turned with the path), reverse (the other way than it goes by itself: towards the longer part)}. What an op has no use for is refused. \
+An array (`array`: its id) follows its original: change the original and every copy changes, and count, spacing, length and angles take variables. Its copies take no relations, dimensions or trims of their own; `plain: true` makes copies that do. Change it with edit_array. `copy` transforms a copy (move, rotate, scale).",
             schema: object(
                 json!({
-                    "op": { "type": "string", "enum": ["move", "rotate", "scale", "mirror", "linear_array", "circular_array"] },
+                    "op": { "type": "string", "enum": ["move", "rotate", "scale", "mirror", "linear_array", "circular_array", "path_array"] },
                     "ids": ids("Curves to transform"),
-                    "by": coord(), "angle": { "type": "number" }, "about": coord(),
+                    "by": coord(), "angle": value(), "about": coord(),
                     "factor": { "anyOf": [{ "type": "number" }, { "type": "array", "items": { "type": "number" } }] },
                     "axis": id("Mirror line"), "keep_original": { "type": "boolean" },
-                    "count": { "type": "integer" }, "copy": { "type": "boolean" }
+                    "count": { "description": "How many, the original too: a number, or text with variables", "anyOf": [{ "type": "number" }, { "type": "string" }] },
+                    "spacing": value(), "length": value(), "direction": value(),
+                    "clear": { "type": "boolean", "description": "The spacing is the gap left between copies, not center to center" },
+                    "rows": array_rows("A grid's second direction"),
+                    "along": id("A curve of the path"), "align": { "type": "boolean" }, "reverse": { "type": "boolean" },
+                    "dimension": { "type": "boolean", "description": "Also show the spacing as a dimension" },
+                    "plain": { "type": "boolean" }, "copy": { "type": "boolean" }
                 }),
                 &["op", "ids"],
+            ),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "edit_array",
+            description: "Change an array (its id, \"A1\", from transform or drawing_info): only what is given changes. Linear: count, spacing, length (two of them size it), direction, clear, rows (false for none); circular: about, count, angle; path: count, spacing, along, align, reverse. \
+leave_out / put_back: places counted from 1, the original's (in a grid [place, row]). reverse: true turns a path's array round, or with `along` sends it the other way than it would go. detach (by itself): its copies become plain geometry. A center or an end tied to a point is let go when it is set here.",
+            schema: object(
+                json!({
+                    "id": id("Array id"),
+                    "count": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
+                    "spacing": value(), "length": value(), "direction": value(), "clear": { "type": "boolean" },
+                    "rows": { "anyOf": [array_rows("A grid's second direction"), { "type": "boolean" }] },
+                    "about": coord(), "angle": value(),
+                    "along": id("A curve of another path"), "align": { "type": "boolean" }, "reverse": { "type": "boolean" },
+                    "leave_out": { "type": "array", "items": place() }, "put_back": { "type": "array", "items": place() },
+                    "dimension": { "type": "boolean", "description": "Show the spacing (or a ring's angle) as a dimension, or hide it; not along a path" },
+                    "detach": { "type": "boolean" }
+                }),
+                &["id"],
             ),
             read_only: false,
         },
@@ -638,7 +679,7 @@ A parametric block can have types: named sets of values (a bed's Twin, Queen, Ki
 explode {copies, to_group?}: turn copies (i..) back into ordinary curves, which are returned as `created`; with `to_group`, each copy becomes a group named after its block (`groups`). The block stays, for other copies. \
 from_group {group}: turn a group (id or name) into a block named after it, with one copy in its place. \
 save_file {block, path, type?}: save a block to a file of its own, to use in other drawings: a .drift drawing keeps all it has (fills, relations, dimensions, variables, types, limits); .dwg and .dxf keep only its shape. The copy in the file shows `type`, or the block as drawn. An existing file is kept as .bak. \
-insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. With `simplify`: true (.dwg and .dxf) the whole drawing is mended first, as the simplify tool does it, and becomes one clean block named after the file: one call from a faulty CAD block to a block to place. `simplified` says what was done, with the drawing `before` and `after` (curves, closed `regions`, `open_ends`), and a picture comes back with the result in black and what changed, as it was, dashed in amber. `notes` says the size it came in at and the unit it was read in: a file that says no unit is read in `unit` (mm, cm, m, in or ft) if given, in inches if the file is set up for imperial drawing, else in the drawing's unit. With `link`: true the block follows the file (a linked file, as an XREF is: `follows`): Drift draws it again, every copy in place, when the file is saved again while the drawing is open there, and such a block is changed in its file, not here. \
+insert_file {path, name?}: put a block from a .drift, .dwg or .dxf file in this drawing, to `place`: the file's only block, or the whole drawing as one block (`whole_drawing`; the blocks it holds are listed in `blocks_in_it`), or the block called `name`. A block the drawing already has is used as it is; a different one of the same name leaves the new one `Name (2)`. With `simplify`: true (.dwg and .dxf) the whole drawing is mended first, as the simplify tool does it, and becomes one clean block named after the file: one call from a faulty CAD block to a block to place. With `flatten`: true too, everything is first put on one layer with one look and the file's text (labels such as a part's name) is removed: `flattened` says how many layers, own looks and texts there were. `simplified` says what was done, with the drawing `before` and `after` (curves, closed `regions`, `open_ends`), and a picture comes back with the result in black and what changed, as it was, dashed in amber. `notes` says the size it came in at and the unit it was read in: a file that says no unit is read in `unit` (mm, cm, m, in or ft) if given, in inches if the file is set up for imperial drawing, else in the drawing's unit. With `link`: true the block follows the file (a linked file, as an XREF is: `follows`): Drift draws it again, every copy in place, when the file is saved again while the drawing is open there, and such a block is changed in its file, not here. \
 update_link {block, force?}: draw a block that follows a file again from the file as it is now, every copy where it is. When that would lose something of the drawing's (a type copies are of, a dimension on a curve that is gone) it is refused and says what, unless `force` is true. \
 unlink {block}: the block follows no file from now on and keeps what it has, a block like any other. \
 drawing_info lists the blocks (with the file each `follows`) and groups, list_entities the copies (a parametric block's with their `values`: each variable's value and whether it is the copy's `own`). Copies are not solved and take no relations or dimensions; delete removes one by its id. A block's own curves, relations and values are edited in Drift (Edit block), not here.",
@@ -651,6 +692,7 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
                     "block": id("place, save_file, update_link, unlink: block id (\"b1\") or name"),
                     "link": { "type": "boolean", "description": "insert_file: the block follows the file (default false: it is a copy of the file's)" },
                     "simplify": { "type": "boolean", "description": "insert_file: mend the file's drawing first and make it one block (default false)" },
+                    "flatten": { "type": "boolean", "description": "insert_file with `simplify`: first put everything on one layer with that layer's look and remove the file's text, so that curves drawn twice on different layers become one and the block is its outlines alone (default false)" },
                     "tolerance": { "type": "number", "description": "insert_file with `simplify`: how far apart is the same place, in mm (default: a thousandth of the drawing's size, at most 1)" },
                     "unit": { "type": "string", "enum": ["mm", "cm", "m", "in", "ft"], "description": "insert_file: what one unit of a .dwg or .dxf file that says no unit is" },
                     "picture": { "type": "boolean", "description": "insert_file with `simplify`: return the before-and-after picture (default true)" },
@@ -695,7 +737,7 @@ drawing_info lists the blocks (with the file each `follows`) and groups, list_en
         },
         ToolSpec {
             name: "simplify",
-            description: "Mend a drawing made in another program (Drift's Simplify), as one undo step: the curves `ids`, or the whole drawing. Curves with no length, curves drawn twice and points nothing uses go; lines along each other or end to end, and arcs of one circle, become one; runs of short segments become the arc they are on, or a few smooth Bézier curves through their corners; ends within the tolerance of each other meet, and an end that stops just short of a curve (or runs just past it) is put on it, so outlines close and can be filled. Where the drawing is the same on both sides of a horizontal or vertical line (`symmetric_about`), both halves come out the same and meet on that line. `tolerance` (mm) is how far apart is the same place: by default a thousandth of the size of what is simplified, at most 1 mm; a smaller one changes less. Only curves alike in layer, look and line kind merge, and anything a relation, dimension, note, wall or array depends on is left as it is. Returns what was done, the farthest anything moved (`moved`), how far the new curves stand off the segments they replace (`sag`), and the drawing `before` and `after`: its curves, closed areas (`regions`) and the ends that still meet nothing (`open_ends`, each with the `gap` to the nearest curve: close those by hand, or with a larger `tolerance`). A picture comes back with the result in black and what changed, as it was, dashed in amber (`picture`: false leaves it out). To turn a faulty CAD block from a file into a clean block in one call, use blocks insert_file with `simplify`: true.",
+            description: "Mend a drawing made in another program (Drift's Simplify), as one undo step: the curves `ids`, or the whole drawing. Curves with no length, curves drawn twice and points nothing uses go; lines along each other or end to end, and arcs of one circle, become one; runs of short segments become the arc they are on, or a few smooth Bézier curves through their corners; ends within the tolerance of each other meet, and an end that stops just short of a curve (or runs just past it) is put on it, so outlines close and can be filled. An end that still meets nothing after all that is looked round up to 3 tolerances for another such end or a curve (`ends_stretched` says how many). Where the drawing is the same on both sides of a horizontal or vertical line (`symmetric_about`), both halves come out the same and meet on that line. `tolerance` (mm) is how far apart is the same place: by default a thousandth of the size of what is simplified, at most 1 mm; a smaller one changes less. Only curves alike in layer, look and line kind merge, and anything a relation, dimension, note, wall or array depends on is left as it is. Returns what was done, the farthest anything moved (`moved`), how far the new curves stand off the segments they replace (`sag`), and the drawing `before` and `after`: its curves, closed areas (`regions`) and the ends that still meet nothing (`open_ends`, each with the `gap` to the nearest curve: close those by hand, or with a larger `tolerance`). A picture comes back with the result in black and what changed, as it was, dashed in amber (`picture`: false leaves it out). To turn a faulty CAD block from a file into a clean block in one call, use blocks insert_file with `simplify`: true.",
             schema: object(
                 json!({
                     "ids": ids("The curves to simplify (default: the whole drawing)"),

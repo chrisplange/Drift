@@ -457,6 +457,54 @@ fn a_line_that_turns_back_or_slants_is_not_drawn() {
     assert!(ed.update_at_marks(&model, &file(b"1")).is_err());
 }
 
+/// The views go clear of what is written and of what is on a layer that is off.
+#[test]
+fn a_new_view_is_clear_of_notes_texts_and_hidden_layers() {
+    let model = obj(&[("Block", "", block(1.0))]);
+    let left = |put: &dyn Fn(&mut Document)| {
+        let (mut ed, ids) = marked(vec![section(P(-1.0, 500.0), &[], P(5000.0, 500.0), "A")]);
+        ed.doc.begin();
+        put(&mut ed.doc);
+        ed.commit("Put");
+        update(&mut ed, &model, b"1");
+        let to = view_of(&ed, ids[0], 0).view.unwrap();
+        ed.doc.view(to).unwrap().crop().min.x
+    };
+    assert!(left(&|_| ()) < 8000.0);
+    let note = |at: DVec2, text: &str| Annotation::Note {
+        text: text.into(),
+        at,
+        leaders: Vec::new(),
+        style: Default::default(),
+    };
+    let small = left(&|doc| {
+        doc.add_annotation(note(P(9000.0, 1250.0), "Brick"))
+            .unwrap();
+    });
+    assert!(small > 9000.0, "{small}");
+    // (3.5 mm capitals at 1 : 100, forty of them.)
+    let wide = left(&|doc| {
+        let style = drift_core::DraftStyle {
+            scale: 100.0,
+            ..doc.draft_style()
+        };
+        doc.set_draft_style(style);
+        doc.add_annotation(note(P(9000.0, 0.0), &"M".repeat(40)))
+            .unwrap();
+    });
+    assert!(wide > 9000.0 + 40.0 * 350.0 / 2.0, "{wide}");
+    let hidden = |doc: &mut Document| {
+        let off = doc.add_layer(drift_core::Layer {
+            visible: false,
+            ..drift_core::Layer::new("Survey")
+        });
+        let ends = [P(7000.0, 0.0), P(12000.0, 3000.0)].map(|p| doc.add_point(p));
+        let line = doc.add_line(ends[0], ends[1]).unwrap();
+        doc.set_entity_layer(line, off).unwrap();
+    };
+    assert!(left(&hidden) > 12000.0);
+}
+
 /// An elevation mark looks from where it stands: what is behind it isn't drawn, and what it
 /// stands in is cut.
 #[test]

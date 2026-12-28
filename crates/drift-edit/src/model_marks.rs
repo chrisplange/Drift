@@ -15,9 +15,11 @@ use drift_core::{
     Annotation, AnnotationId, Bounds, DVec2, Document, DocumentError, MarkCut, ModelId,
     ModelSource, ModelView, View, ViewId, sheets,
 };
+use drift_draft::page::text_width;
 use drift_io::model::{AtMark, Model, ModelFile, VIEW_MARGIN, Wanted};
 
 use crate::editor::Editor;
+use crate::labels::{dimension_anchor, label_world};
 use crate::model_views::ModelReport;
 
 /// The paper (mm) a view made from a mark is scaled to fit.
@@ -204,6 +206,40 @@ impl Editor {
         self.put_model_views(known.map(|(id, _)| id), &to)
     }
 
+    /// About where there is text: the drawing's own, its notes' and other labels', and its
+    /// dimensions'. (No less than it takes, whichever way it is set or turned.)
+    fn written(&self) -> Vec<Bounds> {
+        let doc = &self.doc;
+        let style = doc.draft_style();
+        let round = |at: DVec2, text: &str, height: f64, wrap: Option<f64>| {
+            let lines = text.lines().map(|l| {
+                let wide = text_width(l, height).max(height);
+                wrap.map_or(wide, |w| wide.min(w))
+            });
+            let wide = lines.fold(height, f64::max);
+            Bounds::from_center_half_size(at, DVec2::splat(wide + 2.0 * height))
+        };
+        let usual = style.text_world_height();
+        let own = doc
+            .texts()
+            .map(|(_, t)| round(t.at, &t.text, t.height, t.wrap));
+        let labels = doc.annotations().filter_map(|(_, a)| {
+            let at = label_world(doc, a)?;
+            Some(match a {
+                Annotation::Note { text, style: s, .. } => {
+                    let height = s.height.map_or(usual, |h| h * style.scale);
+                    round(at, text, height, s.wrap.map(|w| w * style.scale))
+                }
+                _ => round(at, SOME_LABEL, usual, None),
+            })
+        });
+        let dimensions = doc.constraints().filter_map(|(id, c)| {
+            let at = dimension_anchor(doc, c)? + doc.model_placement(id)?;
+            Some(round(at, SOME_LABEL, usual, None))
+        });
+        own.chain(labels).chain(dimensions).collect()
+    }
+
     /// Say where views there were none of go: in a row to the right of all there is, on the level
     /// of those there are, so floors line up.
     fn set_out(&self, source: &ModelSource, new: &mut [drift_io::model::ViewNow]) {
@@ -219,6 +255,19 @@ impl Editor {
         for (id, a) in doc.annotations() {
             let points = MarkCut::of(id, a).into_iter().flat_map(|c| c.line);
             points.for_each(|p| all.include(p));
+        }
+        // (Hidden, it is there all the same.)
+        for b in doc
+            .iter()
+            .filter_map(|(id, _)| doc.shape(id))
+            .map(|s| s.bounds())
+        {
+            all.include(b.min);
+            all.include(b.max);
+        }
+        for b in self.written() {
+            all.include(b.min);
+            all.include(b.max);
         }
         let mut right = if all.is_empty() { 0.0 } else { all.max.x };
         let mut level = source.views.first().map(|v| v.at.y);
@@ -243,6 +292,9 @@ impl Editor {
         }
     }
 }
+
+/// As long as what a dimension or a callout says.
+const SOME_LABEL: &str = "00000 mm";
 
 /// Millimeters to one unit of the file the add-on writes.
 const METER: f64 = 1000.0;

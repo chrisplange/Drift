@@ -62,17 +62,22 @@ fn click_label(h: &mut Harness<'_, DriftApp>, label: &str) {
     h.run();
 }
 
-/// Type `text` into the window's field on the row called `row`.
-fn type_in(h: &mut Harness<'_, DriftApp>, row: &str, text: &str) {
+/// The window's `role` widget on the row called `row`: the nearest to the right of its name.
+/// (The Inspector is further right, with rows of its own that may be as high up.)
+fn on_row<'h>(h: &'h Harness<'_, DriftApp>, row: &str, role: Role) -> egui_kittest::Node<'h> {
     let label = h.get_by_label(row).rect();
-    let field = h
-        .query_all(egui_kittest::kittest::by().role(Role::TextInput))
-        .find(|n| {
+    h.query_all(egui_kittest::kittest::by().role(role))
+        .filter(|n| {
             let r = n.rect();
             (r.center().y - label.center().y).abs() < 8.0 && r.left() > label.left()
         })
-        .unwrap_or_else(|| panic!("the {row} field"));
-    field.focus();
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap_or_else(|| panic!("the {row} {role:?}"))
+}
+
+/// Type `text` into the window's field on the row called `row`.
+fn type_in(h: &mut Harness<'_, DriftApp>, row: &str, text: &str) {
+    on_row(h, row, Role::TextInput).focus();
     h.run();
     type_text(h, text);
     h.run();
@@ -80,11 +85,7 @@ fn type_in(h: &mut Harness<'_, DriftApp>, row: &str, text: &str) {
 
 /// Choose where the window looks.
 fn look_in(h: &mut Harness<'_, DriftApp>, item: &str) {
-    let label = h.get_by_label("Look in").rect();
-    h.query_all(egui_kittest::kittest::by().role(Role::ComboBox))
-        .find(|n| (n.rect().center().y - label.center().y).abs() < 8.0)
-        .expect("the Look in menu")
-        .click();
+    on_row(h, "Look in", Role::ComboBox).click();
     h.run();
     h.run();
     click_label(h, item);

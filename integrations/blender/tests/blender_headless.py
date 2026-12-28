@@ -11,6 +11,8 @@ bevel object, the Screw modifier and the transforms survive, and the swept shape
 the same for a whole plan: its walls, block copies and curves.
 """
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -28,6 +30,9 @@ from drift_profiles import convert, curves, plan, source, ui  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "Trim.drift-profiles.json")
 PLAN = os.path.join(HERE, "fixtures", "Plan.drift-link.json")
+OPEN_IN_BLENDER = os.path.join(
+    HERE, "..", "..", "..", "crates", "drift-app", "src", "app", "open_in_blender.py"
+)
 
 
 def extent(obj):
@@ -875,6 +880,77 @@ def faults():
     shutil.rmtree(f.dir)
 
 
+def opened_from_drift():
+    """File → Export → Open in Blender: what Drift has Blender run, with the add-on installed as
+    the extension it is, too old, and not at all."""
+    import addon_utils
+
+    with open(OPEN_IN_BLENDER, encoding="utf-8") as f:
+        script = compile(f.read(), "<--python-expr>", "exec")
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "-it's a \"plan\", Büro 図.drift-link.json")
+    shutil.copy(PLAN, path)
+    repos = bpy.context.preferences.extensions.repos
+
+    def installed(repo, change=None):
+        """The add-on in a repository of its own: its module's name."""
+        folder = os.path.join(tmp, repo)
+        addon = os.path.join(folder, "drift_profiles")
+        shutil.copytree(os.path.dirname(drift_profiles.__file__), addon)
+        if change:
+            with open(os.path.join(addon, "ui.py"), "r+", encoding="utf-8") as f:
+                text = f.read()
+                f.seek(0)
+                f.truncate()
+                f.write(change(text))
+        repos.new(name=repo, module=repo, custom_directory=folder)
+        return "bl_ext.{}.drift_profiles".format(repo)
+
+    def run_script():
+        """Run it as Blender does: what it says is wrong."""
+        argv, sys.argv = sys.argv, ["blender", "--python-expr", "…", "--", path]
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(said):
+                exec(script, {"__name__": "__main__"})
+        finally:
+            sys.argv = argv
+        return said.getvalue()
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    assert "isn't installed" in run_script()
+
+    # From before link files.
+    old = installed("drift_old", lambda text: text.replace("convert.LINK_FILTER_GLOB", '""'))
+    assert "too old" in run_script()
+    assert plan.roots() == []
+    addon_utils.disable(old)
+    repos.remove(repos["drift_old"])
+
+    name = installed("drift_new")
+    assert run_script() == ""
+    (root,) = plan.roots()
+    assert root.name == os.path.basename(path)[: -len(".drift-link.json")], root.name
+    assert root.drift_plan_settings.wall_height > 0.0
+    assert bpy.context.scene.drift_auto_reload
+    assert volume(next(o for o in bpy.data.objects if plan.is_walls(o))) > 1.0
+    # It is on for this session, whatever is opened: the preferences stay as they were.
+    assert name not in bpy.context.preferences.addons
+    blend = os.path.join(tmp, "Scene.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
+    bpy.ops.wm.open_mainfile(filepath=blend)
+    assert addon_utils.check(name)[1]
+    assert bpy.context.scene.drift_auto_reload
+
+    rewrite(path, lambda data: data.update(version=99))
+    assert "update the Drift profiles add-on" in run_script()
+    os.remove(path)
+    assert "No such file" in run_script()
+    addon_utils.disable(name)
+    repos.remove(repos["drift_new"])
+    shutil.rmtree(tmp)
+
+
 def everything():
     run()
     drift_profiles.register()
@@ -887,6 +963,7 @@ def everything():
         faults()
     finally:
         drift_profiles.unregister()
+    opened_from_drift()
 
 
 try:

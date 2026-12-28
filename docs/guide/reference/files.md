@@ -146,7 +146,7 @@ handle gives an error and leaves the drawing as it was. See [Underlays and DXF i
 | Export | One block | A `.drift` with all it has, or a DWG or DXF of its shape: **Object → Save block as…**. |
 | Export | The built-in block library | A folder of `.drift` files: **File → Export → Export block library…** (desktop only). |
 | Export | Blender profiles (`.drift-profiles.json`) | The blocks marked as **Blender profile**, for the Drift Profiles add-on: **File → Export → Blender profiles…**. They are kept beside the drawing too. See below. |
-| Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). See below. |
+| Export | Blender link (`.drift-link.json`) | The whole drawing, kept up to date beside it for the same add-on: **File → Export → Link to Blender** (desktop only). **File → Export → Open in Blender** links the drawing and starts Blender with it. See below. |
 
 Exports never replace the `.drift` file: Ctrl+S always saves the sketch. See
 [Sheets and output](../tutorials/10-sheets-and-output.md#6-output).

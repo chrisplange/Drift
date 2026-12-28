@@ -1330,6 +1330,10 @@ impl DriftApp {
                     Some(FolderFor::Library) => drop(path),
                     None => {}
                 },
+                #[cfg(not(target_arch = "wasm32"))]
+                FileEvent::Program(path) => self.choose_blender(&path),
+                #[cfg(target_arch = "wasm32")]
+                FileEvent::Program(_) => {}
                 FileEvent::Failed(message) => {
                     // (A file that was to be picked for something couldn't be read.)
                     self.picking = None;

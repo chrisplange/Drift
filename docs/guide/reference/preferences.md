@@ -94,6 +94,13 @@ and **Remove** takes it off the list (its files stay). See
 library…** writes that library into a folder as drawings you can edit. It never writes over a
 file that has changed.
 
+## Blender
+
+Desktop only, on the **General** page. The Blender that **File → Export → Open in Blender** starts: the
+newest one Drift finds (5.0 or later), or one you choose with **Browse…** (on a Mac, the Blender app).
+**Clear** goes back to the one found. See
+[Plans in Blender](../tutorials/16-plans-in-blender.md#in-one-click).
+
 ## Updates
 
 **Check for updates when Drift starts**, **Check now**, and a skipped version to offer

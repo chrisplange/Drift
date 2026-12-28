@@ -1136,6 +1136,9 @@ pub struct DriftApp {
     /// The library folders the Blocks tab lists (#775).
     #[cfg(not(target_arch = "wasm32"))]
     block_folders: app::block_folders::BlockFolders,
+    /// Which Blender drawings are opened in.
+    #[cfg(not(target_arch = "wasm32"))]
+    blender_app: app::open_in_blender::BlenderApp,
     /// Maximise the window once its first frame is drawn (see [`DriftApp::maximize_when_shown`]).
     maximize: bool,
     /// Memory in use (bytes) as of the last check, when that was, and whether the user has
@@ -1383,6 +1386,8 @@ impl DriftApp {
             link_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             block_folders: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            blender_app: app::open_in_blender::BlenderApp::new(),
             maximize: false,
             memory: (0, f64::NEG_INFINITY, false),
             soak: soak::Soak::from_env(),
@@ -1428,6 +1433,8 @@ impl DriftApp {
             app.load_motion_pref(storage);
             #[cfg(not(target_arch = "wasm32"))]
             app.block_folders.load(storage);
+            #[cfg(not(target_arch = "wasm32"))]
+            app.blender_app.load(storage);
             colour::load_prefs(storage);
         }
         theme::apply(&cc.egui_ctx);
@@ -1927,6 +1934,8 @@ impl eframe::App for DriftApp {
         self.save_motion_pref(storage);
         #[cfg(not(target_arch = "wasm32"))]
         self.block_folders.save(storage);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.blender_app.save(storage);
         // Every open drawing's file is among the recent ones: the next start brings back
         // only the drawing in front and unsaved work, and the rest are opened from there.
         let open: Vec<FilePath> = (0..self.drawing_count())

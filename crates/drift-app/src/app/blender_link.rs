@@ -381,6 +381,19 @@ impl DriftApp {
         }
     }
 
+    /// Start keeping the link file beside the drawing, which is saved at `path`, if it isn't kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn link_to_blender(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        use drift_io::blender_link;
+        self.drawing.blender.finish();
+        // (It may have been deleted by hand.)
+        if !self.drawing.blender.linked || !blender_link::is_linked(path) {
+            blender_link::write_beside(path, &self.drawing.editor.doc_as_saved())?;
+            self.drawing.blender.linked = true;
+        }
+        Ok(())
+    }
+
     /// File → Export → Link to Blender: start keeping the link file beside the drawing, or
     /// stop, and delete it.
     pub(crate) fn toggle_blender_link(&mut self) {
@@ -396,7 +409,7 @@ impl DriftApp {
             // (As the menu shows it: the file may have been deleted by hand.)
             let start = !self.drawing.blender.linked;
             let done = if start {
-                blender_link::write_beside(&path, &self.drawing.editor.doc_as_saved())
+                self.link_to_blender(&path)
             } else {
                 blender_link::unlink(&path)
             };

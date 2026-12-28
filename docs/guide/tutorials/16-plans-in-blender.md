@@ -8,6 +8,20 @@ Time: about 10 minutes. You need Blender 5.0 or later, the desktop version of Dr
 from [Profiles in Blender](13-profiles-in-blender.md#3-install-the-add-on). Start from any plan with
 [walls](14-walls.md) and [openings](15-openings.md).
 
+## In one click
+
+1. Save the drawing.
+2. Choose **File → Export → Open in Blender**.
+
+Drift links the drawing and starts Blender with the plan in it, as steps 1 and 2 below do by hand. A
+click closes Blender's splash screen. Each time you choose it, Blender opens anew: to go on with a plan
+you have worked on in Blender, open its .blend instead.
+
+- **Which Blender:** Drift starts the newest one it finds. To choose another, or if none is found, go
+  to **Edit → Preferences → General → Blender** and click **Browse…**.
+- **The add-on** has to be installed in it. If it isn't, or is too old, a message in Blender says so.
+  If it is turned off, Drift turns it on for that session only.
+
 ## 1. Link the drawing
 
 1. Save the drawing.
@@ -91,6 +105,16 @@ moved sideways, shapes you edited and parts you deleted.
 - One material covers a wall object. A second one given to some faces is lost when the walls change.
 - Drift writes the file at most ten times a second, and less often in a very big drawing.
 - A drawing far from its origin (site coordinates) loses precision in Blender. Draw near the origin.
+
+## If the plan doesn't come in
+
+| What you see | What to do |
+|---|---|
+| **Drift Profiles add-on is too old to open plans**, or, importing by hand, **not a Drift profiles file** | The add-on is from before plans. [Install](13-profiles-in-blender.md#3-install-the-add-on) the one that matches your copy of Drift over it |
+| Blender's **File → Import** says only **Drift Profiles (.drift-profiles.json)** | The same |
+| **update the Drift profiles add-on** | Your Drift is newer than the add-on. Install the matching one |
+| **Drift Profiles add-on isn't installed** | Install it in the Blender that opened: each version of Blender has its own add-ons |
+| **This is Blender 4…** | Choose Blender 5.0 or later in Drift's Preferences |
 
 ## Next
 

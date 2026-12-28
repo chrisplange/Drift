@@ -57,6 +57,8 @@ pub(crate) mod note_look;
 pub(crate) mod note_ui;
 pub(crate) mod nudge;
 pub(crate) mod offset_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod open_in_blender;
 pub(crate) mod opening_ui;
 pub(crate) mod other_cad;
 pub(crate) mod palette;

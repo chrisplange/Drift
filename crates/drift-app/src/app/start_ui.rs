@@ -783,7 +783,10 @@ impl DriftApp {
             PrefsPage::General => {
                 self.new_drawing_prefs(ui);
                 #[cfg(not(target_arch = "wasm32"))]
-                self.updates_section(ui);
+                {
+                    self.blender_prefs(ui);
+                    self.updates_section(ui);
+                }
             }
             PrefsPage::Interface => self.interface_prefs(ui),
             PrefsPage::Editing => self.editing_prefs(ui),

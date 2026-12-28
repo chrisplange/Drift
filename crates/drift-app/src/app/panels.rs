@@ -1191,6 +1191,7 @@ impl DriftApp {
                 self.command_items(
                     ui,
                     &[
+                        Some(C::OpenInBlender),
                         Some(C::BlenderLink),
                         Some(C::ExportProfiles),
                         Some(C::ExportLibrary),

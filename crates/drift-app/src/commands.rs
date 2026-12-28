@@ -76,6 +76,8 @@ pub(crate) enum Command {
     ExportProfiles,
     /// Keep a file of the drawing beside it for Blender to follow, or stop.
     BlenderLink,
+    /// Link the drawing, and start Blender with it.
+    OpenInBlender,
     ExportModelSvg,
     ExportModelPdf,
     ExportPng,
@@ -1319,6 +1321,16 @@ fn table() -> Vec<Spec> {
         .menu("PNG…")
         .aliases(&["PNGOUT"])
         .words("png image picture raster transparent canva slides"),
+        Spec::new(
+            "file.open_in_blender",
+            C::File,
+            K::OpenInBlender,
+            "Open in Blender",
+            "Start Blender with the drawing in it, its walls in 3D, following the drawing as you \
+             work. It needs the Drift Profiles add-on",
+        )
+        .when(When::Desktop)
+        .words("start launch blender 3d walls add-on"),
         Spec::new(
             "file.blender_link",
             C::File,

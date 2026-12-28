@@ -3328,3 +3328,66 @@ fn perf_small_chains_in_a_big_drawing() {
         );
     }
 }
+
+/// Turning a small rectangle with a width on a variable in a drawing of 30,000 lines: putting
+/// its dimensions back looks at what was turned, not at the drawing (Fable's review of #978).
+#[test]
+#[ignore = "torture test: run with --release --ignored --nocapture"]
+fn perf_quarter_turn_in_a_big_drawing() {
+    println!();
+    let mut doc = Document::new();
+    for i in 0..30_000 {
+        let at = v((i % 500) as f64 * 10.0, (i / 500) as f64 * 10.0);
+        let (a, b) = (doc.add_point(at), doc.add_point(at + v(6.0, 3.0)));
+        doc.add_line(a, b).unwrap();
+        if i % 10 == 0 {
+            let value = v(6.0, 3.0).length();
+            doc.add_constraint(Constraint::Distance { a, b, value })
+                .unwrap();
+        }
+    }
+    let at = [v(0.0, 0.0), v(30.0, 0.0), v(30.0, 20.0), v(0.0, 20.0)];
+    let p = at.map(|at| doc.add_point(at + v(-100.0, -100.0)));
+    let sides: Vec<EntityId> = (0..4)
+        .map(|k| doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+        .collect();
+    for (k, &line) in sides.iter().enumerate() {
+        doc.add_constraint(if k % 2 == 0 {
+            Constraint::Horizontal { line }
+        } else {
+            Constraint::Vertical { line }
+        })
+        .unwrap();
+    }
+    let (a, b) = (p[0], p[1]);
+    let wide = Constraint::HorizontalDistance { a, b, value: 30.0 };
+    let wide = doc.add_constraint(wide).unwrap();
+    let mut ed = Editor::new(doc);
+    ed.add_variable("w", "30 mm", drift_core::Kind::Length)
+        .unwrap();
+    ed.set_dimension_text(wide, "w").unwrap();
+    let points = ed.doc.defining_points(sides.iter().copied());
+    let (mut turn, mut put_back, mut commit) = (Vec::new(), Vec::new(), Vec::new());
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    for _ in 0..7 {
+        ed.doc.begin();
+        let t = Instant::now();
+        let (ok, removed) = ed.rotate_geometry(&sides, &points, v(-85.0, -90.0), 90.0);
+        assert!(ok);
+        turn.push(ms(t));
+        let t = Instant::now();
+        ed.restore_after_rotation(&removed, 90.0);
+        put_back.push(ms(t));
+        let t = Instant::now();
+        assert!(ed.commit("Rotate"));
+        commit.push(ms(t));
+        assert_eq!(ed.doc.expression(wide), Some("w"));
+    }
+    for (what, mut took) in [("turn", turn), ("put back", put_back), ("commit", commit)] {
+        took.sort_by(f64::total_cmp);
+        println!(
+            "a rectangle turned in 30,000 lines: {what} {:.2} ms",
+            took[3]
+        );
+    }
+}

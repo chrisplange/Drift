@@ -53,8 +53,8 @@ fn tol_for(shape: &Shape) -> f64 {
     intersect::tolerance(b.min.abs().max(b.max.abs()).max_element())
 }
 
-/// How many joints of a chain are looked up by going through the drawing. (Listing it costs
-/// about five of them; a long chain would go through it for every curve it has.)
+/// How many joints of a chain are looked up by going through the drawing, each once. (Listing
+/// it costs about five of them; a long chain would go through it for every curve it has.)
 const FEW_JOINTS: usize = 8;
 
 /// Each point and each curve with ends that is on it (an arc's centre too, as
@@ -84,17 +84,22 @@ pub fn chain_through(doc: &Document, id: EntityId) -> (Vec<(EntityId, bool)>, bo
         );
     };
     // The other curve at `point` (with its ends) when exactly two meet there.
-    let (mut joints, mut on) = (0, None);
+    // (Walking back and then forward passes most joints twice.)
+    let (mut met, mut on) = (Vec::<(EntityId, Vec<EntityId>)>::new(), None);
     let mut next_from = |point: EntityId, from: EntityId| {
-        joints += 1;
-        let users: Vec<EntityId> = if joints > FEW_JOINTS {
+        let known = met.iter().find(|(p, _)| *p == point);
+        let users: Vec<EntityId> = if let Some((_, users)) = known {
+            users.clone()
+        } else if met.len() < FEW_JOINTS {
+            let curves = doc.users_of(point);
+            let users: Vec<EntityId> = curves.filter(|u| ends(*u).is_some()).collect();
+            met.push((point, users.clone()));
+            users
+        } else {
             let on = on.get_or_insert_with(|| curves_on_points(doc));
             let first = on.partition_point(|(p, _)| *p < point);
             let its = on[first..].iter().take_while(|(p, _)| *p == point);
             its.map(|(_, c)| *c).collect()
-        } else {
-            let curves = doc.users_of(point);
-            curves.filter(|u| ends(*u).is_some()).collect()
         };
         if users.len() != 2 {
             return None;

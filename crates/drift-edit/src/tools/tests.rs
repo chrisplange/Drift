@@ -11076,6 +11076,346 @@ fn quarter_turns_keep_what_dimensions_say() {
     }
 }
 
+/// A dimension bent by a hair, but by more than the solver holds a size to, leaves its variable
+/// too, at any size: on it still, every change to any variable was refused, and the drawing
+/// moved when next opened (Opus's review of #975).
+#[test]
+fn a_quarter_turn_that_bends_a_hair_leaves_the_variable() {
+    for size in [10.0, 10_000.0] {
+        for hair in [5e-7, 5e-8, 5e-9] {
+            let tall = size * (1.0 + hair);
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let [a, b, c, d] = [
+                v(0.0, 0.0),
+                v(size, tall),
+                v(-size, 0.0),
+                v(3.0 * size, tall),
+            ]
+            .map(|at| ed.doc.add_point(at));
+            let line = ed.doc.add_line(a, b).unwrap();
+            let wide = |a, b, value| Constraint::HorizontalDistance { a, b, value };
+            let dim = Constraint::VerticalDistance { a, b, value: tall };
+            let [_, _, dim] = [wide(c, a, size), wide(b, d, 2.0 * size), dim]
+                .map(|c| ed.doc.add_constraint(c).unwrap());
+            for point in [c, d] {
+                let at = ed.doc.point(point).unwrap();
+                let fix = Constraint::Fix { point, at };
+                ed.doc.add_constraint(fix).unwrap();
+            }
+            assert!(ed.commit("Draw"));
+            ed.sync();
+            let length = drift_core::Kind::Length;
+            ed.add_variable("w", &format!("{tall} mm"), length).unwrap();
+            let z = ed.add_variable("z", "1 mm", length).unwrap();
+            ed.set_dimension_text(dim, "w").unwrap();
+            ed.selection = [line].into();
+
+            let mut tool = SelectTool::default();
+            let start = ptr(&ed, &tool, v(9.0 * size, 0.5 * size));
+            assert!(tool.key(ToolKey::R, Some(&start), &mut ed));
+            tool.set_typed([Some(90.0), None]);
+            tool.commit_typed(&start, &mut ed);
+
+            let said = ed.out.info.take().unwrap_or_default();
+            let told = format!("{size} {hair}: {said}");
+            assert!(ed.set_variable(z, "2 mm").is_ok(), "{told}");
+            assert_eq!(ed.doc.expression(dim), None, "{told}");
+            assert!(said.contains("variable"), "{told}");
+            let turned = [a, b].map(|p| ed.doc.point(p).unwrap());
+            let again = Editor::new(ed.doc.clone());
+            assert!(again.analysis().conflicts.is_empty(), "{told}");
+            assert_eq!([a, b].map(|p| again.doc.point(p).unwrap()), turned);
+        }
+    }
+}
+
+/// Where a turn bends a shape, only the dimensions that came out another size leave their
+/// variables (Fable's review of #978): the level and plumb relations put back on it aren't met
+/// yet, which says nothing of a side that is as long as it was.
+#[test]
+fn a_quarter_turn_that_bends_one_side_leaves_the_others_on_their_variables() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.doc.begin();
+    let at = [v(0.0, 0.0), v(30.0, 0.0), v(30.0, 20.0), v(0.0, 20.0)];
+    let p = at.map(|at| ed.doc.add_point(at));
+    let sides: Vec<EntityId> = (0..4)
+        .map(|k| ed.doc.add_line(p[k], p[(k + 1) % 4]).unwrap())
+        .collect();
+    for (k, &line) in sides.iter().enumerate() {
+        let level = Constraint::Horizontal { line };
+        let plumb = Constraint::Vertical { line };
+        ed.doc
+            .add_constraint(if k % 2 == 0 { level } else { plumb })
+            .unwrap();
+    }
+    let wide = Constraint::HorizontalDistance {
+        a: p[0],
+        b: p[1],
+        value: 30.0,
+    };
+    let tall = Constraint::VerticalDistance {
+        a: p[1],
+        b: p[2],
+        value: 20.0,
+    };
+    let dims = [wide, tall].map(|c| ed.doc.add_constraint(c).unwrap());
+    let far = v(50.0, 50.0);
+    let loose = ed.doc.add_point(far);
+    ed.doc.add_line(p[2], loose).unwrap();
+    let arm = Constraint::Distance {
+        a: p[2],
+        b: loose,
+        value: far.distance(at[2]),
+    };
+    for c in [
+        arm,
+        Constraint::Fix {
+            point: loose,
+            at: far,
+        },
+    ] {
+        ed.doc.add_constraint(c).unwrap();
+    }
+    assert!(ed.commit("Draw"));
+    ed.sync();
+    let length = drift_core::Kind::Length;
+    for (name, dim) in ["w", "u"].into_iter().zip(dims) {
+        let size = ed.doc.constraint(dim).unwrap().value().unwrap();
+        ed.add_variable(name, &format!("{size} mm"), length)
+            .unwrap();
+        ed.set_dimension_text(dim, name).unwrap();
+    }
+    let ends = ed.doc.defining_points(sides.iter().copied());
+    ed.doc.begin();
+    let (ok, removed) = ed.rotate_geometry(&sides, &ends, v(5.0, 40.0), 90.0);
+    assert!(ok);
+    let across = |ed: &Editor, a, b| (ed.doc.point(b).unwrap() - ed.doc.point(a).unwrap()).abs();
+    let came_out = [across(&ed, p[0], p[1]).y, across(&ed, p[1], p[2]).x];
+    ed.restore_after_rotation(&removed, 90.0);
+    let bent = [30.0, 20.0].map(f64::from);
+    let bent = [0, 1].map(|k| (came_out[k] - bent[k]).abs() > 1e-6);
+    assert!(
+        bent.contains(&true) && bent.contains(&false),
+        "{came_out:?}"
+    );
+    for (k, dim) in dims.into_iter().enumerate() {
+        assert_eq!(
+            ed.doc.expression(dim).is_none(),
+            bent[k],
+            "{k}: {came_out:?}"
+        );
+    }
+    let said = ed.out.info.take().unwrap_or_default();
+    assert!(said.contains("1 dimension(s) no longer go by"), "{said}");
+}
+
+/// A wall turned by quarters keeps its shape where another ends on it, with its length a hair off
+/// its variable's: finding out whether it can have that length bent it (Opus's review of #978).
+#[test]
+fn a_quarter_turn_leaves_a_wall_that_another_ends_on_its_shape() {
+    let mut ed = Editor::default();
+    ed.prefs.auto_relations = false;
+    ed.doc.begin();
+    let mut wall = |at: &[DVec2]| {
+        let points: Vec<EntityId> = at.iter().map(|at| ed.doc.add_point(*at)).collect();
+        let curves: Vec<EntityId> = points
+            .windows(2)
+            .map(|p| ed.doc.add_line(p[0], p[1]).unwrap())
+            .collect();
+        for &line in &curves {
+            ed.doc.set_style(line, drift_core::LineKind::Construction);
+        }
+        let path = drift_core::Path {
+            curves: curves.clone(),
+            closed: false,
+        };
+        let path = ed.doc.add_path(path).unwrap();
+        let wall = drift_core::Wall::new(path, 100.0, drift_core::LayerId::DEFAULT);
+        (ed.doc.add_wall(wall).unwrap(), points, curves)
+    };
+    let (host, p, run) = wall(&[v(0.0, 0.0), v(4000.0, 0.0), v(4000.0, 3000.0)]);
+    let (branch, _, _) = wall(&[v(2000.0, 0.0), v(2000.0, -2000.0)]);
+    assert!(ed.commit("Walls"));
+    assert!(ed.join_walls(&[host, branch]));
+    let tee = ed.doc.wall(branch).unwrap().ends[0].tee;
+    assert_eq!(tee.map(|t| t.0), Some(host));
+    let wide = Constraint::HorizontalDistance {
+        a: p[0],
+        b: p[1],
+        value: 4000.0,
+    };
+    ed.add_constraints("Relate", &[wide]).unwrap();
+    let dim = ed.doc.constraints().map(|(id, _)| id).last().unwrap();
+    let length = drift_core::Kind::Length;
+    let w = ed.add_variable("w", "4000 mm", length).unwrap();
+    ed.set_dimension_text(dim, "w").unwrap();
+
+    ed.doc.begin();
+    ed.doc.set_point(p[1], v(4_000.000_005, 0.0)).unwrap();
+    let ends = ed.doc.defining_points(run.iter().copied());
+    let (ok, removed) = ed.rotate_geometry(&run, &ends, DVec2::ZERO, 90.0);
+    assert!(ok);
+    ed.restore_after_rotation(&removed, 90.0);
+    assert!(ed.commit("Rotate"), "{:?}", ed.out.notice);
+    let at = [0, 1, 2].map(|k| ed.doc.point(p[k]).unwrap());
+    let (first, second) = (at[1] - at[0], at[2] - at[1]);
+    assert!(first.distance(v(0.0, 4000.0)) < 1e-3, "{at:?}");
+    assert!(second.distance(v(-3000.0, 0.0)) < 1e-3, "{at:?}");
+    assert_eq!(ed.doc.expression(dim), Some("w"));
+    assert!(ed.analysis().conflicts.is_empty());
+    assert!(ed.set_variable(w, "4100 mm").is_ok());
+}
+
+/// Random drawings turned by quarters. One turned whole keeps every dimension on its variable:
+/// a size a few of the solver's bars off is where a solve landed, not bent. However one is
+/// turned, a variable that could be changed still can.
+#[test]
+fn random_quarter_turns_keep_variables_that_can_change() {
+    let mut seed = 11u64;
+    let mut random = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    };
+    let length = drift_core::Kind::Length;
+    let on_variables = |ed: &Editor| {
+        let ids = ed.doc.constraints().map(|(id, _)| id);
+        ids.filter(|id| ed.doc.expression(*id).is_some()).count()
+    };
+    let mut kept = 0;
+    for case in 0..300 {
+        let size = 10f64.powf(random() * 4.0);
+        let from = v(random(), random()) * [0.0, 1e3, 1e8][case % 3];
+        let mut ed = Editor::default();
+        ed.prefs.auto_relations = false;
+        ed.doc.begin();
+        let n = 2 + (random() * 5.0) as usize;
+        let points: Vec<EntityId> = (0..n)
+            .map(|_| ed.doc.add_point(from + v(random(), random()) * size))
+            .collect();
+        let lines: Vec<EntityId> = points
+            .windows(2)
+            .map(|p| ed.doc.add_line(p[0], p[1]).unwrap())
+            .collect();
+        assert!(ed.commit("Draw"));
+        ed.sync();
+        for name in ["w", "u"] {
+            let value = format!("{:.6} mm", size * (0.1 + random()));
+            ed.add_variable(name, &value, length).unwrap();
+        }
+        let free = ed.add_variable("z", "1 mm", length).unwrap();
+        for _ in 0..7 {
+            let [a, b] = [0; 2].map(|_| points[(random() * n as f64) as usize]);
+            let across = (ed.doc.point(b).unwrap() - ed.doc.point(a).unwrap()).abs();
+            let (value, which) = (random(), (random() * 6.0) as usize);
+            let c = match which {
+                0 | 1 => Constraint::HorizontalDistance {
+                    a,
+                    b,
+                    value: across.x,
+                },
+                2 | 3 => Constraint::VerticalDistance {
+                    a,
+                    b,
+                    value: across.y,
+                },
+                4 => Constraint::Distance {
+                    a,
+                    b,
+                    value: across.length(),
+                },
+                _ => Constraint::Fix {
+                    point: a,
+                    at: ed.doc.point(a).unwrap(),
+                },
+            };
+            let before: BTreeSet<_> = ed.doc.constraints().map(|(id, _)| id).collect();
+            if a == b || ed.add_constraints("Relate", &[c]).is_err() || !c.is_dimension() {
+                continue;
+            }
+            let added = ed.doc.constraints().map(|(id, _)| id);
+            let added: Vec<_> = added.filter(|id| !before.contains(id)).collect();
+            for id in added {
+                // (Refused where it can't have that size: then it stays as drawn.)
+                let _ = ed.set_dimension_text(id, if value < 0.5 { "w" } else { "u" });
+            }
+        }
+        let had = on_variables(&ed);
+        if had == 0 || ed.set_variable(free, "3 mm").is_err() {
+            continue;
+        }
+        let whole = random() < 0.7;
+        let turned = if whole { &lines[..] } else { &lines[..1] };
+        let ends = ed.doc.defining_points(turned.iter().copied());
+        let degrees = [90.0, 180.0, 270.0][(random() * 3.0) as usize];
+        ed.doc.begin();
+        let (ok, removed) = ed.rotate_geometry(turned, &ends, from, degrees);
+        if ok {
+            ed.restore_after_rotation(&removed, degrees);
+        }
+        if !ok || !ed.commit("Rotate") {
+            assert!(!whole, "{case}: refused");
+            continue;
+        }
+        if whole {
+            assert_eq!(on_variables(&ed), had, "{case}: {:?}", ed.out.info);
+            kept += 1;
+        }
+        assert!(ed.set_variable(free, "2 mm").is_ok(), "{case}, {whole}");
+    }
+    assert!(kept > 80, "{kept}");
+}
+
+/// A dimension that only measures holds nothing, so a turn by quarters always keeps it: with an
+/// end that is locked and stays where it was, and measuring nothing across once turned.
+#[test]
+fn quarter_turns_keep_every_dimension_that_measures() {
+    for degrees in [90.0, 180.0, 270.0] {
+        for (to, locked) in [(v(40.0, 17.0), true), (v(40.0, 5.0), false)] {
+            let mut ed = Editor::default();
+            ed.doc.begin();
+            let [a, b, far] =
+                [v(10.0, 5.0), v(40.0, 17.0), v(10.0, -30.0)].map(|at| ed.doc.add_point(at));
+            let line = ed.doc.add_line(a, b).unwrap();
+            let wide = Constraint::HorizontalDistance { a, b, value: 30.0 };
+            let tall = Constraint::VerticalDistance { a, b, value: 12.0 };
+            let dims = [wide, tall].map(|c| ed.doc.add_constraint(c).unwrap());
+            for dim in dims {
+                ed.doc.set_driven(dim, true).unwrap();
+            }
+            if locked {
+                let held = ed.doc.add_line(a, far).unwrap();
+                let layer = ed.doc.add_layer(drift_core::Layer {
+                    locked: true,
+                    ..drift_core::Layer::new("Locked")
+                });
+                ed.doc.set_entity_layer(held, layer).unwrap();
+            }
+            ed.doc.set_point(b, to).unwrap();
+            assert!(ed.commit("Draw"));
+            ed.sync();
+            ed.selection = [line].into();
+
+            let mut tool = SelectTool::default();
+            let start = ptr(&ed, &tool, v(90.0, 5.0));
+            assert!(tool.key(ToolKey::R, Some(&start), &mut ed));
+            tool.set_typed([Some(degrees), None]);
+            tool.commit_typed(&start, &mut ed);
+
+            let told = format!("{degrees}, locked {locked}: {:?}", ed.out.info);
+            assert_ne!(ed.doc.point(b).unwrap(), to, "{told}");
+            for dim in dims {
+                assert!(ed.doc.constraint(dim).is_some(), "{told}");
+                assert!(ed.doc.is_driven(dim), "{told}");
+            }
+            assert_eq!(ed.out.info, None, "{told}");
+        }
+    }
+}
+
 /// Where something else holds what is turned, a turn by quarters may bend it: a dimension that
 /// comes out another size than its variable leaves it, and says so. (On it still, the drawing
 /// would move when next opened, and refuse every change to a variable.)

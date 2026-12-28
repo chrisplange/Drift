@@ -3419,9 +3419,18 @@ fn a_quarter_turn_keeps_a_dimensions_variable() {
         let tall = Constraint::VerticalDistance { a, b, value: 4.0 };
         let [width, height] = [wide, tall].map(|c| doc.add_constraint(c).unwrap());
         doc.set_driven(height, true).unwrap();
+        let note = drift_core::DimNote {
+            suffix: "TYP".into(),
+            ..Default::default()
+        };
+        let label = DVec2::new(2.0, -6.0);
+        doc.set_dim_note(width, Some(note.clone()));
+        doc.set_placement(width, label).unwrap();
+        doc.set_extension_start(width, 1, Some(2.5)).unwrap();
         assert!(s.editor.commit("Draw"));
         s.editor.sync();
-        s.editor
+        let w = s
+            .editor
             .add_variable("w", "10 mm", drift_core::Kind::Length)
             .unwrap();
         s.editor.set_dimension_text(width, "w").unwrap();
@@ -3431,5 +3440,16 @@ fn a_quarter_turn_keeps_a_dimensions_variable() {
         assert_eq!(doc.expression(width), Some("w"), "{degrees}");
         assert!(doc.is_driven(height) && !doc.is_driven(width), "{degrees}");
         assert_eq!(doc.constraints().count(), 2, "{degrees}");
+        assert_eq!(doc.dim_note(width), Some(&note), "{degrees}");
+        assert_eq!(doc.extension_starts(width), [None, Some(2.5)], "{degrees}");
+        let turned = drift_core::blocks::exact_rotor(f64::from(degrees)).rotate(label);
+        let now = doc.placement(width).unwrap();
+        assert!(now.distance(turned) < 1e-9, "{degrees}: {now}");
+        // The variable goes on sizing it.
+        s.editor.set_variable(w, "12 mm").unwrap();
+        let at = |p| s.editor.doc.point(p).unwrap();
+        let across = (at(b) - at(a)).abs();
+        let along = if degrees == 180 { across.x } else { across.y };
+        assert!((along - 12.0).abs() < 1e-7, "{degrees}: {across}");
     }
 }

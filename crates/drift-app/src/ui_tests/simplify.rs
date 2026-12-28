@@ -377,3 +377,114 @@ fn a_clean_import_shows_nothing_and_the_preference_turns_it_off() {
     assert_eq!(curves(&h), 32 + 3);
     assert!(h.state().simplify_review().is_none());
 }
+
+/// Repair, in the review panel: the tolerance that mends a drawing made in another program,
+/// every kind of fault, and points on their own. Reset goes back; one undo step throughout.
+#[test]
+fn repair_mends_what_the_chosen_tolerance_leaves() {
+    let Some(mut h) = harness() else { return };
+    rounded_circle_and_pieces(&mut h);
+    // A point on its own.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.add_point(DVec2::new(80.0, 80.0));
+    assert!(ed.commit("Point"));
+    run(&mut h, Command::ZoomToFit);
+    let depth = h.state().drawing.editor.history.undo_depth();
+    let lone_points = |h: &Harness<'_, DriftApp>| {
+        let doc = &h.state().drawing.editor.doc;
+        doc.iter()
+            .filter(|(id, e)| e.kind.is_point() && doc.users_of(*id).next().is_none())
+            .count()
+    };
+    run(&mut h, Command::Simplify);
+    // As chosen: the line's pieces joined, the circle's rounded corners on no one circle,
+    // the point left. The panel says Repair would do more.
+    assert_eq!((curves(&h), lone_points(&h)), (32 + 1, 1));
+    let review = h.state().simplify_review().expect("the panel is open");
+    assert!(!review.options.strays);
+    assert!(
+        h.query_by_label("Repair would make 2 curves of these 35.")
+            .is_some()
+    );
+    h.get_by_label("Repair").click();
+    h.run();
+    assert_eq!((curves(&h), lone_points(&h)), (1 + 1, 0));
+    let review = h.state().simplify_review().expect("the panel stays");
+    assert!(review.options.strays);
+    assert_eq!(review.strays, 1);
+    assert!(
+        (review.options.tolerance - 0.06).abs() < 1e-9,
+        "{}",
+        review.options.tolerance
+    );
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    assert!(
+        status(&h).contains("1 point on its own removed."),
+        "{}",
+        status(&h)
+    );
+    assert!(h.query_by_label("1 point on its own removed.").is_some());
+    assert!(
+        h.query_by_label("Repair would make 2 curves of these 35.")
+            .is_none()
+    );
+    // Reset: as chosen again, and the point is back.
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!((curves(&h), lone_points(&h)), (32 + 1, 1));
+    assert!(!h.state().simplify_review().unwrap().options.strays);
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    // Repaired again, then as drawn: everything back, and no step.
+    h.get_by_label("Repair").click();
+    h.run();
+    h.get_by_label("Use as drawn").click();
+    h.run();
+    assert_eq!((curves(&h), lone_points(&h)), (32 + 3, 1));
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth);
+}
+
+/// A DXF in millimetres whose only fault is one Simplify leaves at the tolerance it
+/// chooses: a circle of radius 10 as 32 lines, their ends written to three decimals.
+fn rounded_circle_dxf() -> String {
+    let mut entities = String::new();
+    let at = |k: usize| DVec2::from_angle(TAU * (k % 32) as f64 / 32.0) * 10.0;
+    for k in 0..32 {
+        let (a, b) = (at(k), at(k + 1));
+        entities.push_str(&format!(
+            "0\nLINE\n8\n0\n10\n{:.3}\n20\n{:.3}\n11\n{:.3}\n21\n{:.3}\n",
+            a.x, a.y, b.x, b.y
+        ));
+    }
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+/// A file that comes in made of pieces, with nothing Simplify mends on its own account, is
+/// left as drawn (one step), and Repair is offered: the panel opens and the message says
+/// what it would do.
+#[test]
+fn repair_is_offered_for_a_file_that_comes_in_in_pieces() {
+    let Some(mut h) = harness() else { return };
+    let depth = h.state().drawing.editor.history.undo_depth();
+    import_dxf(&mut h, "pieces", &rounded_circle_dxf());
+    assert_eq!(curves(&h), 32, "as drawn");
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 1);
+    let review = h.state().simplify_review().expect("the panel is open");
+    assert!(review.plan.is_empty());
+    assert!(
+        status(&h).contains("Repair (in the Simplify panel) would make 1 curve of its 32 curves"),
+        "{}",
+        status(&h)
+    );
+    h.run_steps(2);
+    h.get_by_label("Repair").click();
+    h.run();
+    assert_eq!(curves(&h), 1, "a circle");
+    assert_eq!(h.state().drawing.editor.history.undo_depth(), depth + 2);
+    // Undo: the file as drawn.
+    run(&mut h, Command::Undo);
+    assert_eq!(curves(&h), 32);
+}

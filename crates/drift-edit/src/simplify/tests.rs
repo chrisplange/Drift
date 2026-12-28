@@ -840,3 +840,50 @@ fn segments_along_a_curve_become_beziers_and_what_ended_on_them_still_does() {
     ed.redo();
     assert_eq!(state(&ed), after);
 }
+
+/// Repair's tolerance mends what the chosen one leaves: a circle whose corners were written
+/// to three decimals, a line in pieces, and (asked) a point on its own.
+#[test]
+fn the_repair_tolerance_mends_what_the_chosen_one_leaves() {
+    let mut ed = drawn(|doc| {
+        let round = |x: f64| (x * 1e3).round() / 1e3;
+        let corners: Vec<EntityId> = (0..32)
+            .map(|k| {
+                let p = DVec2::from_angle(TAU * k as f64 / 32.0) * 10.0;
+                point(doc, v(round(p.x), round(p.y)))
+            })
+            .collect();
+        for k in 0..32 {
+            doc.add_line(corners[k], corners[(k + 1) % 32]).unwrap();
+        }
+        let ends: Vec<EntityId> = [-30.0, -10.0, 5.0, 30.0]
+            .iter()
+            .map(|x| point(doc, v(*x, -20.0)))
+            .collect();
+        for k in 0..3 {
+            doc.add_line(ends[k], ends[k + 1]).unwrap();
+        }
+        point(doc, v(80.0, 80.0));
+    });
+    let (subject, _) = ed.simplify_curves(None);
+    let chosen = Editor::simplify_tolerance(&subject);
+    let repair = Editor::repair_tolerance(&subject);
+    // (A thousandth of the 60 mm the curves span: the point on its own is no part of it.)
+    assert!(
+        (repair - 0.06).abs() < 1e-12 && chosen < 1e-4,
+        "{repair} {chosen}"
+    );
+    let taken = |plan: &Plan| -> usize { plan.changes.iter().map(|c| c.removed.len()).sum() };
+    assert_eq!(taken(&ed.simplify_plan(None, &Options::new(chosen))), 2);
+    let options = Options {
+        strays: true,
+        ..Options::new(repair)
+    };
+    assert_eq!(taken(&ed.simplify_plan(None, &options)), 33);
+    // What a file brought in, among itself alone: the same.
+    let all: BTreeSet<EntityId> = subject.iter().map(|c| c.id).collect();
+    assert_eq!(taken(&ed.simplify_alone_plan(&all, &options)), 33);
+    let done = ed.simplify(None, &options).unwrap();
+    assert_eq!((curves(&ed).len(), done.strays), (2, 1));
+    assert!(matches!(curves(&ed)[0].1, Shape::Circle { .. }));
+}

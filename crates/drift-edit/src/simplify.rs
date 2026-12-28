@@ -220,6 +220,12 @@ impl Editor {
         plan(&curves, &fixed, options)
     }
 
+    /// What [`simplify_alone`](Self::simplify_alone) would change; nothing is changed.
+    pub fn simplify_alone_plan(&self, only: &BTreeSet<EntityId>, options: &Options) -> Plan {
+        let (curves, fixed) = self.curves_to_simplify(Some(only), true);
+        plan(&curves, &fixed, options)
+    }
+
     /// Simplify the curves of `only` (all, if none is given), as one undo step, and say
     /// what was done: the plan as it was carried out. Nothing to do is no step. A change the
     /// drawing won't take is left out and the rest is made; if the drawing's relations

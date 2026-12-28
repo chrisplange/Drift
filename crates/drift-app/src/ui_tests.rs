@@ -11835,8 +11835,8 @@ fn saved_preferences_read_back_unchanged() {
         .replace("chainpick=0;", "")
         .replace("paper=white;", "")
         .replace("sheetguides=1;", "")
-        // (And the combs' Normalize and scale since: on and 1, their defaults.)
-        .replace("combnorm=1;combscale=1;", "")
+        // (And the combs' scale since: 1, its default.)
+        .replace("combscale=1;", "")
         .replace("guides=1;gpoints=1;gobjects=1;", "ptsnap=1;");
     assert_eq!(
         h.state().drawing.editor.prefs.snap_kinds,

@@ -2398,8 +2398,8 @@ impl<'a> State<'a> {
         // the arc is as it was, a little longer or shorter.
         if more(stretch, 1.0) {
             let far = stretch * tol;
-            for n in 0..at_node.len() {
-                let [(p, false, i)] = at_node[n][..] else {
+            for (n, ends) in at_node.iter().enumerate() {
+                let [(p, false, i)] = ends[..] else {
                     continue;
                 };
                 let Shape::Arc {

@@ -242,6 +242,21 @@ impl DriftApp {
         }
     }
 
+    /// A picture picked on the canvas, in the Inspector: its placement, look and actions, as
+    /// its row in the Layers panel has them.
+    pub(crate) fn picture_inspector(&mut self, ui: &mut egui::Ui, id: UnderlayId) {
+        let Some(u) = self.drawing.editor.doc.underlay(id).cloned() else {
+            return;
+        };
+        let mut edited = u.clone();
+        self.underlay_details(ui, id, &u, &mut edited);
+        if edited != u {
+            self.drawing
+                .editor
+                .update_underlay(id, "Edit picture", |x| *x = edited);
+        }
+    }
+
     /// Placement, scale and actions for the picked underlay.
     fn underlay_details(
         &mut self,
@@ -268,19 +283,23 @@ impl DriftApp {
                 edited.opacity = percent / 100.0;
             }
         });
-        theme::row(ui, "Color", |ui| {
-            if let Some(c) = crate::layers_ui::color_choice(
-                ui,
-                "Underlay color",
-                u.color,
-                "Gray",
-                Some(crate::colour::Follows::Colour(drift_core::Rgb(
-                    drift_edit::underlays::default_color(dark),
-                ))),
-                dark,
-            ) {
-                edited.color = c;
-            }
+        // (A picture alone has its own colours, no 1 : n and no curves to convert.)
+        let picture = is_picture(u);
+        (!picture).then(|| {
+            theme::row(ui, "Color", |ui| {
+                if let Some(c) = crate::layers_ui::color_choice(
+                    ui,
+                    "Underlay color",
+                    u.color,
+                    "Gray",
+                    Some(crate::colour::Follows::Colour(drift_core::Rgb(
+                        drift_edit::underlays::default_color(dark),
+                    ))),
+                    dark,
+                ) {
+                    edited.color = c;
+                }
+            })
         });
         // Where its pictures stack: beneath the drawing, or on a layer among its fills (an
         // import's pictures go over the fills that came in with them).
@@ -333,17 +352,19 @@ impl DriftApp {
             let per = if is_pdf(&u.source) { MM_PER_POINT } else { 1.0 };
             let n = u.scale / per;
             let imperial = self.imperial();
-            theme::row(ui, "Scale", |ui| {
-                let mut shown = n;
-                if crate::app::scale_menu::scale_menu(
-                    ui,
-                    ("underlay_scale", id.0),
-                    &mut shown,
-                    imperial,
-                    130.0,
-                ) {
-                    edited.scale = shown * per;
-                }
+            (!picture).then(|| {
+                theme::row(ui, "Scale", |ui| {
+                    let mut shown = n;
+                    if crate::app::scale_menu::scale_menu(
+                        ui,
+                        ("underlay_scale", id.0),
+                        &mut shown,
+                        imperial,
+                        130.0,
+                    ) {
+                        edited.scale = shown * per;
+                    }
+                })
             });
             let unit = units.length.mm_per_unit();
             // A picture's width (what its crop leaves of it), scaling it about its origin.
@@ -499,13 +520,14 @@ impl DriftApp {
                     self.drawing.view.fit_target = Some(b);
                 }
             }
-            if ui
-                .button("Convert to geometry")
-                .on_hover_text(
-                    "Replace the underlay with lines, arcs and circles you can edit (on the \
+            if !picture
+                && ui
+                    .button("Convert to geometry")
+                    .on_hover_text(
+                        "Replace the underlay with lines, arcs and circles you can edit (on the \
                      current layer)",
-                )
-                .clicked()
+                    )
+                    .clicked()
             {
                 let n = self.drawing.editor.convert_underlay(id);
                 let now = ui.input(|i| i.time);

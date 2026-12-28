@@ -636,3 +636,44 @@ fn a_picture_chosen_in_the_picker_is_placed_at_a_typed_width() {
     assert_eq!(app.tool.kind(), ToolKind::Select);
     let _ = std::fs::remove_file(&path);
 }
+
+/// #755: a placed picture is picked by a click on the canvas, scaled with S and deleted
+/// with Delete, as geometry is.
+#[test]
+fn a_placed_picture_is_picked_scaled_and_deleted_on_the_canvas() {
+    let Some(mut h) = harness() else { return };
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("chair.png", picture, DVec2::new(10.0, 10.0), 40.0)
+        .unwrap();
+    h.state_mut().drawing.editor.selected_underlay = None;
+    h.run();
+    // A click on it picks it; one on nothing lets it go.
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    save_png("drift_ui_picture_picked.png", &mut h);
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, None);
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    // S: from 5 off its middle (30, 20) out to 10 off it is twice the size.
+    h.hover_at(screen(&h, DVec2::new(35.0, 20.0)));
+    h.run();
+    h.key_press(egui::Key::S);
+    h.run();
+    assert!(h.state().tool.is_modal(), "S scales the picked picture");
+    click_world(&mut h, DVec2::new(40.0, 20.0));
+    let b = h.state().drawing.editor.doc.underlay(id).unwrap().bounds();
+    assert!((b.max.x - b.min.x - 80.0).abs() < 1.0, "{b:?}");
+    assert!(b.center().distance(DVec2::new(30.0, 20.0)) < 1e-6, "{b:?}");
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    // Delete takes it away, and Undo brings it back.
+    h.key_press(egui::Key::Delete);
+    h.run();
+    assert!(h.state().drawing.editor.doc.underlay(id).is_none());
+    assert!(h.state_mut().drawing.editor.undo());
+    assert!(h.state().drawing.editor.doc.underlay(id).is_some());
+}

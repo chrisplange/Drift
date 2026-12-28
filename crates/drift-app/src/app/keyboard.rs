@@ -203,7 +203,11 @@ impl DriftApp {
         // B picks a move's base point.
         // S scales picked geometry (with the select tool), as Blender's G / R / S; with
         // nothing picked it's the Select tool (and S again, Lasso).
-        let s_scales = (!self.drawing.editor.selection.is_empty() || self.tool.is_modal())
+        let ed = &self.drawing.editor;
+        let picture = ed
+            .selected_underlay
+            .is_some_and(|id| ed.is_placed_picture(id));
+        let s_scales = (!ed.selection.is_empty() || picture || self.tool.is_modal())
             && self.tool.kind() == ToolKind::Select;
         let mut claimed = |key, tool_key| pressed(key) && self.tool_modal_key(tool_key);
         claimed(Key::X, ToolKey::X);
@@ -711,6 +715,24 @@ impl DriftApp {
             && let Some(view) = self.drawing.picked_view
         {
             self.delete_picked_view(view);
+            return;
+        }
+        // A picture picked on the canvas, with nothing else picked: it goes (#755).
+        let ed = &self.drawing.editor;
+        if let Some(id) = ed.selected_underlay
+            && ed.is_placed_picture(id)
+            && ed.selection.is_empty()
+            && ed.selected_texts.is_empty()
+            && ed.selected_instances.is_empty()
+            && ed.selected_fills.is_empty()
+            && ed.annotation_picks.is_empty()
+            && self.drawing.selected_constraint.is_none()
+        {
+            if ed.doc.underlay(id).is_some_and(|u| u.locked) {
+                self.status_error_next = Some("The picture is locked".into());
+            } else {
+                self.drawing.editor.remove_underlay(id);
+            }
             return;
         }
         // Everything picked goes together: geometry, text, annotations and dimensions.

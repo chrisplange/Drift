@@ -751,6 +751,80 @@ impl Editor {
         Ok(id)
     }
 
+    /// Whether an underlay is a picture placed on the drawing: it has pictures and is on a
+    /// layer (one beneath the drawing is a reference, picked in the Layers panel only).
+    pub fn is_placed_picture(&self, id: UnderlayId) -> bool {
+        self.doc
+            .underlay(id)
+            .is_some_and(|u| u.layer.is_some() && !u.images.is_empty())
+    }
+
+    /// The placed picture at `p`, for a click to pick: the topmost one that shows there
+    /// (by its layer's place, then its order in the layer), not locked, on a layer that
+    /// shows and isn't locked.
+    pub fn picture_at(&self, p: DVec2) -> Option<UnderlayId> {
+        let ranks = self.doc.layer_ranks();
+        self.doc
+            .underlays()
+            .filter(|(_, u)| u.visible && !u.locked && !u.images.is_empty())
+            .filter_map(|(id, u)| {
+                let layer = u.layer?;
+                let on = self.doc.layer(layer)?;
+                if !on.visible || on.locked {
+                    return None;
+                }
+                let local = u.to_local(p);
+                let hit = u.images.iter().any(|image| {
+                    let shown = image.shown(u.crop);
+                    shown.len() >= 3 && {
+                        // Inside a convex outline: on one side of every edge.
+                        let sides = (0..shown.len()).map(|k| {
+                            let (a, b) = (shown[k], shown[(k + 1) % shown.len()]);
+                            (b - a).perp_dot(local - a)
+                        });
+                        let (mut left, mut right) = (false, false);
+                        for s in sides {
+                            left |= s > 0.0;
+                            right |= s < 0.0;
+                        }
+                        !(left && right)
+                    }
+                });
+                hit.then(|| ((ranks.get(&layer).copied().unwrap_or(0), u.order, id), id))
+            })
+            .max_by_key(|(key, _)| *key)
+            .map(|(_, id)| id)
+    }
+
+    /// The outline of the picked picture (what shows of each of its pictures), drawn as
+    /// picked: nothing for an underlay that isn't a placed picture.
+    pub fn picked_picture_outline(&self) -> Vec<SketchItem> {
+        let Some(u) = self
+            .selected_underlay
+            .filter(|id| self.is_placed_picture(*id))
+            .and_then(|id| self.doc.underlay(id))
+            .filter(|u| u.visible)
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for image in u.images.iter() {
+            let shown: Vec<DVec2> = image
+                .shown(u.crop)
+                .into_iter()
+                .map(|p| u.to_world(p))
+                .collect();
+            for k in 0..shown.len() {
+                let line = Shape::Line {
+                    a: shown[k],
+                    b: shown[(k + 1) % shown.len()],
+                };
+                out.push(SketchItem::new(line).with_emphasis(drift_core::Emphasis::Selected));
+            }
+        }
+        out
+    }
+
     /// Cut an underlay's pictures to the rectangle with opposite corners `a` and `b` (in
     /// the sketch; the rectangle lies along the underlay, turned as it is), or show all of
     /// them again with `None`. One undo step.
@@ -1954,5 +2028,147 @@ mod tests {
             ed.place_picture("c.png", read(), v(0.0, 0.0), f64::NAN)
                 .is_err()
         );
+    }
+
+    /// Two pictures 10 square, the second over the first from (5, 0).
+    fn two_pictures() -> (Editor, UnderlayId, UnderlayId) {
+        let mut ed = Editor::new(Document::new());
+        let file = drift_io::picture::png_file(2, 2, &FOUR, None);
+        let read = || drift_io::picture::read_picture(&file).unwrap();
+        let a = ed
+            .place_picture("a.png", read(), v(0.0, 0.0), 10.0)
+            .unwrap();
+        let b = ed
+            .place_picture("b.png", read(), v(5.0, 0.0), 10.0)
+            .unwrap();
+        ed.selected_underlay = None;
+        (ed, a, b)
+    }
+
+    /// #755: a click on a picture picks the topmost one there; a click on nothing lets it
+    /// go; a locked one, one on a locked layer or one cropped away there isn't picked.
+    #[test]
+    fn a_click_picks_the_picture_on_top() {
+        let (mut ed, a, b) = two_pictures();
+        let mut tool = ToolKind::Select.create();
+        click(&mut ed, tool.as_mut(), v(2.0, 5.0));
+        assert_eq!(ed.selected_underlay, Some(a));
+        assert_eq!(ed.picked_picture_outline().len(), 4);
+        click(&mut ed, tool.as_mut(), v(7.0, 5.0));
+        assert_eq!(
+            ed.selected_underlay,
+            Some(b),
+            "the one on top where they overlap"
+        );
+        click(&mut ed, tool.as_mut(), v(50.0, 50.0));
+        assert_eq!(ed.selected_underlay, None);
+        assert!(ed.picked_picture_outline().is_empty());
+        // Cropped to its right half, the top one isn't there at x = 7.
+        ed.crop_underlay(b, Some((v(10.0, 0.0), v(15.0, 10.0))))
+            .unwrap();
+        click(&mut ed, tool.as_mut(), v(7.0, 5.0));
+        assert_eq!(ed.selected_underlay, Some(a));
+        // Locked, a picture is passed over.
+        ed.update_underlay(a, "lock", |u| u.locked = true);
+        click(&mut ed, tool.as_mut(), v(2.0, 5.0));
+        assert_eq!(ed.selected_underlay, None);
+        // A curve picked afterwards lets the picture go, and a curve over a picture is
+        // what a click there takes.
+        ed.update_underlay(a, "unlock", |u| u.locked = false);
+        ed.doc.begin();
+        let (p, q) = (ed.doc.add_point(v(0.0, 5.0)), ed.doc.add_point(v(4.0, 5.0)));
+        let line = ed.doc.add_line(p, q).unwrap();
+        ed.commit("line");
+        click(&mut ed, tool.as_mut(), v(2.0, 8.0));
+        assert_eq!(ed.selected_underlay, Some(a));
+        // (Off the line's middle, which is a pick of its own.)
+        click(&mut ed, tool.as_mut(), v(1.0, 5.0));
+        assert_eq!(ed.selected_underlay, None);
+        assert!(ed.selection.contains(&line));
+    }
+
+    /// #755: a picked picture is dragged by its body, moved with G, turned with R and
+    /// scaled with S about its middle, each one undo step; Esc puts it back.
+    #[test]
+    fn a_picked_picture_is_dragged_moved_turned_and_scaled() {
+        use crate::tools::ToolKey;
+        let (mut ed, a, _) = two_pictures();
+        let mut tool = ToolKind::Select.create();
+        let at = |ed: &Editor| ed.doc.underlay(a).unwrap().clone();
+        // Not picked yet, a drag over it is a selection box: it stays.
+        tool.handle(
+            Input::DragStart(ptr(&ed, v(2.0, 5.0)), Modifiers::default()),
+            &mut ed,
+        );
+        tool.handle(Input::Drag(ptr(&ed, v(3.0, 6.0))), &mut ed);
+        tool.handle(
+            Input::DragEnd(ptr(&ed, v(3.0, 6.0)), Modifiers::default()),
+            &mut ed,
+        );
+        assert_eq!(at(&ed).at, v(0.0, 0.0));
+        // Picked, it moves with the drag.
+        click(&mut ed, tool.as_mut(), v(2.0, 5.0));
+        tool.handle(
+            Input::DragStart(ptr(&ed, v(2.0, 5.0)), Modifiers::default()),
+            &mut ed,
+        );
+        tool.handle(Input::Drag(ptr(&ed, v(-18.0, 15.0))), &mut ed);
+        tool.handle(
+            Input::DragEnd(ptr(&ed, v(-18.0, 15.0)), Modifiers::default()),
+            &mut ed,
+        );
+        assert!(at(&ed).at.distance(v(-20.0, 10.0)) < 1e-9);
+        assert!(ed.undo());
+        assert_eq!(at(&ed).at, v(0.0, 0.0));
+        ed.selected_underlay = Some(a);
+
+        // G: it follows the pointer until a click.
+        assert!(tool.key(ToolKey::G, Some(&ptr(&ed, v(1.0, 1.0))), &mut ed));
+        assert!(tool.is_modal());
+        tool.handle(Input::Hover(ptr(&ed, v(-29.0, 1.0))), &mut ed);
+        assert!(at(&ed).at.distance(v(-30.0, 0.0)) < 1e-9);
+        click(&mut ed, tool.as_mut(), v(-29.0, 1.0));
+        assert!(!tool.is_modal());
+        assert!(at(&ed).at.distance(v(-30.0, 0.0)) < 1e-9);
+        assert_eq!(ed.selected_underlay, Some(a), "still picked");
+
+        // R: about its middle, (-25, 5), by the angle the pointer goes round it.
+        assert!(tool.key(ToolKey::R, Some(&ptr(&ed, v(-15.0, 5.0))), &mut ed));
+        tool.handle(Input::Hover(ptr(&ed, v(-25.0, 15.0))), &mut ed);
+        let u = at(&ed);
+        assert!((u.angle - 90.0).abs() < 1e-9, "{}", u.angle);
+        assert!(u.bounds().center().distance(v(-25.0, 5.0)) < 1e-9);
+        // Esc puts it back.
+        assert!(tool.cancel(&mut ed));
+        assert_eq!(at(&ed).angle, 0.0);
+        // A typed angle, kept with Enter.
+        assert!(tool.key(ToolKey::R, Some(&ptr(&ed, v(-15.0, 5.0))), &mut ed));
+        assert_eq!(tool.fields(), ["Angle"]);
+        tool.set_typed([Some(30.0), None]);
+        tool.commit_typed(&ptr(&ed, v(-15.0, 6.0)), &mut ed);
+        let u = at(&ed);
+        assert!((u.angle - 30.0).abs() < 1e-9);
+        assert!(u.bounds().center().distance(v(-25.0, 5.0)) < 1e-9);
+        assert!(ed.undo());
+        assert_eq!(at(&ed).angle, 0.0);
+
+        // S: twice as far from its middle is twice the size, the middle staying.
+        assert!(tool.key(ToolKey::Scale, Some(&ptr(&ed, v(-20.0, 5.0))), &mut ed));
+        assert_eq!(tool.fields(), ["Factor"]);
+        tool.handle(Input::Hover(ptr(&ed, v(-15.0, 5.0))), &mut ed);
+        click(&mut ed, tool.as_mut(), v(-15.0, 5.0));
+        let b = at(&ed).bounds();
+        assert!(b.min.distance(v(-35.0, -5.0)) < 1e-9, "{b:?}");
+        assert!(b.max.distance(v(-15.0, 15.0)) < 1e-9, "{b:?}");
+        assert!(ed.undo());
+        let b = at(&ed).bounds();
+        assert!(b.max.distance(v(-20.0, 10.0)) < 1e-9, "{b:?}");
+
+        // Locked, it says so and stays.
+        ed.update_underlay(a, "lock", |u| u.locked = true);
+        ed.selected_underlay = Some(a);
+        assert!(tool.key(ToolKey::G, Some(&ptr(&ed, v(-25.0, 5.0))), &mut ed));
+        assert!(!tool.is_modal());
+        assert!(ed.out.notice.take().is_some());
     }
 }

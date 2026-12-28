@@ -236,6 +236,9 @@ update together. Keep a copy of anything you may need in an older version.
   **Simplify** (command palette) does the same to anything picked: duplicates and overlaps go,
   pieces join, segments become arcs and smooth curves, ends meet, and a drawing that is the same
   on both sides of a line stays so. A panel shows what was done and lets you change it.
+- **Repair**, in that panel, mends a block from another program in one click: hundreds of
+  short lines become a few arcs and curves, gaps close and stray points go. Drift offers it
+  when a file comes in drawn in pieces.
 - **A faulty CAD block becomes a clean one over the AI link, in one call.** `blocks`
   `insert_file` with `simplify` turns a manufacturer's DWG of hundreds of short lines into one
   block of a few arcs and curves with closed areas that can be filled, says what is still

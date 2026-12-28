@@ -3,8 +3,10 @@
 //! and arrays along a path. What is kept is the document's ([`drift_core::ArrayKinds`]), so it
 //! is undone with the rest.
 
+use std::collections::HashSet;
+
 use drift_core::{
-    Array, ArrayId, ArrayKind, ArrayKinds, ArrayLayout, ArrayWas, DVec2, PropertyDim,
+    Array, ArrayId, ArrayKind, ArrayKinds, ArrayLayout, ArrayWas, DVec2, EntityId, PropertyDim,
 };
 
 use crate::arrays::{ArrayMotion, MovingArray, carry, check};
@@ -109,6 +111,39 @@ impl Editor {
             }
         }
         self.doc.set_array_kinds(was.id, kinds);
+    }
+
+    /// The paths arrays went along as another kind, where the open transaction cut or rounded
+    /// them, have what took its place, as those they go along now do. (With a part deleted they
+    /// stay as they are: another is to be picked.)
+    pub(crate) fn settle_kept_paths(&mut self, touched: &HashSet<EntityId>) {
+        let cut: Vec<(ArrayId, ArrayLayout)> = (self.doc.arrays())
+            .filter_map(|(id, a)| {
+                let was = self.doc.array_kinds(id)?.0.get(&ArrayKind::Path)?;
+                let path = was.layout.path();
+                if !path.iter().any(|c| touched.contains(c)) {
+                    return None;
+                }
+                let a = Array {
+                    layout: was.layout.clone(),
+                    ..a.clone()
+                };
+                let all = self.path_taken_over(&a, touched);
+                if all.len() == path.len() {
+                    return None;
+                }
+                Some((id, self.settled_path(&a, &all)?))
+            })
+            .collect();
+        for (id, layout) in cut {
+            let Some(mut kinds) = self.doc.array_kinds(id).cloned() else {
+                continue;
+            };
+            if let Some(was) = kinds.0.get_mut(&ArrayKind::Path) {
+                was.layout = layout;
+            }
+            self.doc.set_array_kinds(id, kinds);
+        }
     }
 
     /// Bring what an array was up to date for its source in the box `now`: its expressions as

@@ -58,8 +58,8 @@ settings. Everyone who shares drawings should update together. Beta 2.0.6 and ea
 - **A relation made once.** The new **Keep / Once** switch on the quick bar and in the Inspector: Once
   moves what is picked into place and stores no relation. It takes over from **Flush once** and
   **Parallel once**.
-- **Click picks: Whole chain** (Preferences › Editing) lights and picks all the curves joined end to end
-  at once; Tab takes the one curve. Single curve stays the default.
+- **Curve | Chain** on the top bar, left of the Selection filter (Shift+Alt+C): on Chain, a click lights
+  and picks all the curves joined end to end at once; Tab takes the one curve. Curve stays the default.
 - **Angle by three points**, up to 360°: a corner and a point on each side, no lines needed.
 - **Curvature combs** are smooth, zoom with their curves, and work on arcs, circles and ellipses. The Pen
   tool's bar sets their scale.

@@ -1,5 +1,6 @@
 //! Click picks: Single curve or Whole chain (#924), through the app: what lights up under the
-//! pointer, clicks, double-clicks, drags and right-clicks, and the preference itself.
+//! pointer, clicks, double-clicks, drags and right-clicks, the bar's Curve | Chain switch with its key and
+//! menu item, and the preference itself.
 
 use std::collections::BTreeSet;
 
@@ -362,4 +363,148 @@ fn click_picks_whole_chain_is_chosen_and_reads_back() {
     assert!(!h.state().drawing.editor.prefs.pick_chains);
     fresh.state_mut().apply_view_prefs(&h.state().view_prefs());
     assert!(!fresh.state().drawing.editor.prefs.pick_chains);
+}
+
+/// The Curve | Chain switch on the options bar.
+#[test]
+fn the_bars_switch_sets_what_a_click_takes() {
+    let Some(mut h) = harness() else { return };
+    let sides = rectangle(&mut h);
+    let press = |h: &mut Harness<'_, DriftApp>, label: &str| {
+        let at = h.get_by_label(label).rect().center();
+        h.hover_at(at);
+        h.run();
+        button(h, at, true);
+        h.run();
+        button(h, at, false);
+        h.run();
+    };
+    press(&mut h, "Curve");
+    assert!(!h.state().drawing.editor.prefs.pick_chains);
+    h.hover_at(screen(&h, BOTTOM));
+    h.run();
+    assert_eq!(lit(&h), 0);
+    click_world(&mut h, BOTTOM);
+    assert_eq!(picked(&h), [sides[0]].into());
+    press(&mut h, "Chain");
+    assert!(h.state().drawing.editor.prefs.pick_chains);
+    assert_eq!(picked(&h), [sides[0]].into(), "what is picked stays");
+    h.hover_at(screen(&h, BOTTOM));
+    h.run();
+    assert_eq!(lit(&h), 4);
+    // Clear of the last click, or it would be the next of the click-again cycle.
+    click_world(&mut h, DVec2::new(40.0, 20.0));
+    assert_eq!(picked(&h), sides.into());
+    save_png("drift_ui_chain_switch.png", &mut h);
+}
+
+/// The bar's switches say what they do, and their keys, wherever on them the pointer rests.
+#[test]
+fn the_bars_switches_have_tooltips() {
+    let Some(mut h) = harness() else { return };
+    let rest = |h: &mut Harness<'_, DriftApp>, label: &str| {
+        let at = h.get_by_label(label).rect().center();
+        h.hover_at(at);
+        h.run_steps(6);
+    };
+    for label in ["Curve", "Chain"] {
+        rest(&mut h, label);
+        let tip = h.query_by_label_contains("What a click takes: the curve");
+        assert!(tip.is_some(), "{label}");
+    }
+    save_png("drift_ui_chain_switch_tip.png", &mut h);
+    h.state_mut().switch_tool(ToolKind::Line);
+    h.run_steps(3);
+    rest(&mut h, "Construction");
+    let tip = h.query_by_label_contains("construction guides that don't print (Alt+C)");
+    assert!(tip.is_some());
+}
+
+/// Shift+Alt+C, and Edit → Click picks whole chain; what Tab lit goes with the switch.
+#[test]
+fn the_key_and_the_edit_menu_switch_it_too() {
+    let Some(mut h) = harness() else { return };
+    rectangle(&mut h);
+    let key = |h: &mut Harness<'_, DriftApp>| {
+        h.key_press_modifiers(EguiModifiers::SHIFT | EguiModifiers::ALT, Key::C);
+        h.run();
+    };
+    key(&mut h);
+    assert!(!h.state().drawing.editor.prefs.pick_chains);
+    assert_eq!(status(&h), "Clicks pick one curve · Tab: its chain");
+    assert_eq!(h.state().tool.kind(), ToolKind::Select, "not C, the circle");
+    // On one curve, Tab lights the chain for one click; the switch lets it go, both ways.
+    h.hover_at(screen(&h, BOTTOM));
+    h.run();
+    h.key_press(Key::Tab);
+    h.run();
+    assert!(h.state().drawing.editor.chain_preview.is_some());
+    key(&mut h);
+    assert!(h.state().drawing.editor.prefs.pick_chains);
+    assert_eq!(status(&h), "Clicks pick the whole chain · Tab: one curve");
+    assert!(h.state().drawing.editor.chain_preview.is_none());
+    h.key_press(Key::Tab);
+    h.run();
+    assert!(h.state().drawing.editor.tab_took_one_curve());
+    key(&mut h);
+    assert!(!h.state().drawing.editor.tab_took_one_curve());
+    assert!(picked(&h).is_empty());
+    // The menu.
+    let item = |h: &mut Harness<'_, DriftApp>| {
+        h.get_by_label("Edit").click();
+        h.run();
+        h.get_by_label_contains("Click picks whole chain").click();
+        h.run();
+        h.state().drawing.editor.prefs.pick_chains
+    };
+    assert!(item(&mut h));
+    assert!(!item(&mut h));
+}
+
+/// The switch is Select's alone, on the model: the Selection filter beside it never moves.
+#[test]
+fn the_switch_shows_with_select_only_and_moves_nothing() {
+    let Some(mut h) = harness() else { return };
+    let filter = |h: &Harness<'_, DriftApp>| h.get_by_label("Selection filter").rect();
+    let there = |h: &Harness<'_, DriftApp>| h.query_by_label("Curve").is_some();
+    let place = filter(&h);
+    assert!(there(&h));
+    assert!(h.get_by_label("Chain").rect().right() < place.left());
+    for kind in [ToolKind::Line, ToolKind::Dimension] {
+        h.state_mut().switch_tool(kind);
+        h.run_steps(3);
+        assert!(!there(&h), "{kind:?}");
+        assert_eq!(filter(&h), place);
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::commands::Command::LassoSelect);
+    h.run_steps(3);
+    assert!(there(&h), "Lasso picks chains too");
+    if let Some((h, _)) = super::sheet_annotations::on_sheet() {
+        assert!(!there(&h), "not on a sheet");
+    }
+}
+
+/// With something picked in a narrow window the switch is one button, so the selection's
+/// controls keep the room.
+#[test]
+fn in_a_narrow_window_the_switch_is_one_button() {
+    let Some(mut h) = harness_sized(740.0, 800.0) else {
+        return;
+    };
+    let sides = rectangle(&mut h);
+    let small = "Click picks whole chain";
+    assert!(h.query_by_label("Chain").is_some());
+    assert!(h.query_by_label(small).is_none());
+    h.state_mut().drawing.editor.selection = [sides[0]].into();
+    h.run();
+    assert!(h.query_by_label("Chain").is_none());
+    let filter = h.get_by_label("Selection filter").rect();
+    let at = h.get_by_label(small).rect();
+    assert!(at.right() < filter.left() && at.width() < 25.0, "{at:?}");
+    h.get_by_label(small).click();
+    h.run();
+    assert!(!h.state().drawing.editor.prefs.pick_chains);
+    assert_eq!(h.get_by_label("Selection filter").rect(), filter);
 }

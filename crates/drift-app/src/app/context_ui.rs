@@ -9,14 +9,10 @@ use drift_edit::tools::SlotMode;
 
 use crate::theme::{bar_caption as caption, group_divider as divider};
 
-/// A segmented choice sized to its labels (for the bar, where the full width isn't ours).
-pub(super) fn choice<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    current: T,
-    options: &[(T, &str)],
-) -> Option<T> {
+/// How wide [`choice`] is.
+fn choice_width<T>(ui: &egui::Ui, options: &[(T, &str)]) -> f32 {
     let font = egui::FontId::proportional(12.0);
-    let width: f32 = options
+    let labels: f32 = options
         .iter()
         .map(|(_, l)| {
             ui.painter()
@@ -26,11 +22,16 @@ pub(super) fn choice<T: Copy + PartialEq>(
                 + 22.0
         })
         .sum();
-    let mut out = None;
-    ui.allocate_ui(egui::vec2(width + 4.0, 24.0), |ui| {
-        out = theme::segmented(ui, current, options);
-    });
-    out
+    labels + 4.0
+}
+
+/// A segmented choice sized to its labels (for the bar, where the full width isn't ours).
+pub(super) fn choice<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: T,
+    options: &[(T, &str)],
+) -> Option<T> {
+    choice_tipped(ui, current, options, None)
 }
 
 /// [`choice`], with a tooltip on the whole control (for the key that switches it).
@@ -40,10 +41,20 @@ fn keyed_choice<T: Copy + PartialEq>(
     options: &[(T, &str)],
     tip: &str,
 ) -> Option<T> {
+    choice_tipped(ui, current, options, Some(tip))
+}
+
+fn choice_tipped<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: T,
+    options: &[(T, &str)],
+    tip: Option<&str>,
+) -> Option<T> {
+    let width = choice_width(ui, options);
     let mut out = None;
-    ui.scope(|ui| out = choice(ui, current, options))
-        .response
-        .on_hover_text(tip);
+    ui.allocate_ui(egui::vec2(width, 24.0), |ui| {
+        out = theme::segmented_tipped(ui, current, options, tip);
+    });
     out
 }
 
@@ -457,12 +468,25 @@ impl DriftApp {
                 self.set_pick_filter(f);
             }
             // A hairline before it; the tool's options stop short of it.
-            let x = area.left() - 9.0;
-            theme::paint_bar_divider(
-                ui,
-                egui::Rect::from_center_size(egui::pos2(x, row.center().y), egui::vec2(1.0, 16.0)),
-            );
-            egui::Rect::from_min_max(row.min, egui::pos2(x - 6.0, row.bottom()))
+            let hairline = |ui: &egui::Ui, left: f32| {
+                let x = left - 9.0;
+                theme::paint_bar_divider(
+                    ui,
+                    egui::Rect::from_center_size(
+                        egui::pos2(x, row.center().y),
+                        egui::vec2(1.0, 16.0),
+                    ),
+                );
+                x
+            };
+            let mut right = hairline(ui, area.left());
+            // With Select, left of the filter: whether a click takes a curve or its chain.
+            if kind == ToolKind::Select {
+                let small = picked && row.width() < 1100.0;
+                let left = self.pick_chains_switch(ui, row, right - 8.0, small);
+                right = hairline(ui, left);
+            }
+            egui::Rect::from_min_max(row.min, egui::pos2(right - 6.0, row.bottom()))
         };
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -520,6 +544,56 @@ impl DriftApp {
                 }
             },
         );
+    }
+
+    /// The bar's Curve | Chain switch, ending at `right`: what a click with Select takes. Only
+    /// a lit or unlit button when `small`. Returns its left edge.
+    fn pick_chains_switch(
+        &mut self,
+        ui: &mut egui::Ui,
+        row: egui::Rect,
+        right: f32,
+        small: bool,
+    ) -> f32 {
+        const OPTIONS: [(bool, &str); 2] = [(false, "Curve"), (true, "Chain")];
+        let chains = self.drawing.editor.prefs.pick_chains;
+        let width = if small {
+            24.0
+        } else {
+            choice_width(ui, &OPTIONS)
+        };
+        let area = egui::Rect::from_min_max(
+            egui::pos2(right - width, row.top()),
+            egui::pos2(right, row.bottom()),
+        );
+        let tip = format!(
+            "What a click takes: the curve under the pointer, or all the curves joined end to \
+             end with it. Tab takes the other for one click{}",
+            crate::commands::key_suffix("edit.pick_chains")
+        );
+        let mut set = None;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                if small {
+                    let name = "Click picks whole chain";
+                    let button = icons::button(ui, 24.0, chains, name, |p, r, c| {
+                        icons::glyph(p, r, Glyph::Chain, c);
+                    });
+                    if button.on_hover_text(tip).clicked() {
+                        set = Some(!chains);
+                    }
+                } else {
+                    set = keyed_choice(ui, chains, &OPTIONS, &tip);
+                }
+            },
+        );
+        if let Some(on) = set {
+            self.set_pick_chains(on, ui.input(|i| i.time));
+        }
+        area.left()
     }
 
     /// Options for the active tool.
@@ -789,6 +863,24 @@ impl DriftApp {
         {
             theme::paint_bar_divider(ui, line);
         }
+    }
+
+    /// Set whether a click takes the whole chain of the curve under the pointer, or the curve
+    /// alone. What is picked stays; what Tab had lit for the next click doesn't.
+    pub(crate) fn set_pick_chains(&mut self, on: bool, now: f64) {
+        let ed = &mut self.drawing.editor;
+        if ed.prefs.pick_chains == on {
+            return;
+        }
+        ed.prefs.pick_chains = on;
+        ed.chain_preview = None;
+        ed.forget_chain_hover();
+        let text = if on {
+            "Clicks pick the whole chain · Tab: one curve"
+        } else {
+            "Clicks pick one curve · Tab: its chain"
+        };
+        self.set_status(text.to_owned(), false, now);
     }
 
     /// Set what the select tool picks; what is picked now keeps only what the filter allows.

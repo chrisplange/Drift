@@ -62,6 +62,7 @@ impl DriftApp {
             ViewFlag::SheetGuides => &mut self.show_sheet_guides,
             ViewFlag::Centrelines => &mut self.show_wall_centrelines,
             ViewFlag::AutoRelations => &mut self.drawing.editor.prefs.auto_relations,
+            ViewFlag::PickChains => &mut self.drawing.editor.prefs.pick_chains,
             ViewFlag::AutoMerge => &mut self.drawing.editor.prefs.auto_merge,
         }
     }
@@ -254,6 +255,9 @@ impl DriftApp {
                 let state = if self.object_snaps() { "on" } else { "off" };
                 self.set_status(format!("Object snaps {state}"), false, now);
             }
+            Command::Toggle(ViewFlag::PickChains) => {
+                self.set_pick_chains(!self.drawing.editor.prefs.pick_chains, now);
+            }
             Command::Toggle(f) => {
                 let v = self.flag(f);
                 *v = !*v;
@@ -354,6 +358,7 @@ impl DriftApp {
             Command::Distribute(axis, even) => self.distribute_evenly(axis, even, now),
             Command::DistributeGap => self.open_distribute(),
             Command::GridSystem => self.open_grid_system(),
+            Command::MakeGridLines => self.make_picked_grid_lines(now),
             Command::AlignOnSheet(how) => self.align_on_sheet(ctx, how, now),
             Command::SpaceOnSheet(axis, even) => self.space_on_sheet(ctx, axis, even, now),
             Command::HideAnnotations => {

@@ -1090,7 +1090,7 @@ impl DriftApp {
         let picks = self.drawing.editor.prefs.pick_chains;
         let options = [(false, "Single curve"), (true, "Whole chain")];
         if let Some(chains) = theme::segmented(ui, picks, &options) {
-            self.drawing.editor.prefs.pick_chains = chains;
+            self.set_pick_chains(chains, ui.input(|i| i.time));
         }
         ui.label(
             egui::RichText::new(

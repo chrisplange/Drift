@@ -1,5 +1,5 @@
-//! Grid lines in the Inspector, and the Grid system window: a whole grid at once from the
-//! spaces between its lines.
+//! Grid lines in the Inspector, picked lines made grid lines, and the Grid system window: a
+//! whole grid at once from the spaces between its lines.
 
 use drift_core::{Annotation, EntityId, GRID_SHIFT_MAX, Kind};
 use drift_edit::grids::{GridSystem, parse_spaces};
@@ -80,8 +80,8 @@ pub(crate) fn grid_rows(
 }
 
 impl DriftApp {
-    /// For one picked line: its grid line's rows, if it is one; for lines that aren't, a
-    /// button that makes them grid lines.
+    /// For one picked line that is a grid line: its rows, and the button that leaves it a
+    /// plain line.
     pub(crate) fn grid_line_section(&mut self, ui: &mut egui::Ui) {
         let ed = &self.drawing.editor;
         if let [line] = ed.selection.iter().copied().collect::<Vec<EntityId>>()[..]
@@ -101,24 +101,18 @@ impl DriftApp {
                 self.commit_typing("Edit grid line", Some(&format!("grid {}", id.0)));
             }
             self.not_a_grid_line(ui, id);
-            return;
         }
-        let lines = ed.lines_for_grid();
-        if lines.is_empty() {
-            return;
-        }
-        ui.add_space(6.0);
-        let label = match lines.len() {
-            1 => "Make grid line".to_owned(),
-            n => format!("Make {n} grid lines"),
+    }
+
+    /// Annotate → Make grid lines: the picked lines, named on from those there are.
+    pub(crate) fn make_picked_grid_lines(&mut self, now: f64) {
+        let lines = self.drawing.editor.lines_for_grid();
+        let text = match self.drawing.editor.make_grid_lines(&lines).len() {
+            0 => return,
+            1 => "Made 1 grid line".to_owned(),
+            n => format!("Made {n} grid lines"),
         };
-        if ui
-            .button(label)
-            .on_hover_text("A center line with its name in a bubble")
-            .clicked()
-        {
-            self.drawing.editor.make_grid_lines(&lines);
-        }
+        self.set_status(text, false, now);
     }
 
     /// The button that leaves a grid line a plain line.

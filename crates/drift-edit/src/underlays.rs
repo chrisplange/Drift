@@ -78,6 +78,9 @@ fn mix(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
     std::array::from_fn(|i| (f64::from(a[i]) * t + f64::from(b[i]) * (1.0 - t)).round() as u8)
 }
 
+/// Said when a pinned picture is asked to move, turn, scale or go.
+pub const PINNED: &str = "The picture is pinned: unpin it first (Unpin, UP, or in the Inspector)";
+
 /// What an import brought in: its curves and points, its text, and the underlay its
 /// pictures came in on.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -759,14 +762,31 @@ impl Editor {
             .is_some_and(|u| u.layer.is_some() && !u.images.is_empty())
     }
 
+    /// Pin a placed picture where it is, or unpin it (as Revit pins things): pinned, it is
+    /// still picked by a click, but nothing moves, turns, scales, crops or deletes it, and a
+    /// drag over it starts a selection box. One undo step.
+    pub fn pin_picture(&mut self, id: UnderlayId, pinned: bool) {
+        let label = if pinned {
+            "Pin picture"
+        } else {
+            "Unpin picture"
+        };
+        self.update_underlay(id, label, |u| u.locked = pinned);
+    }
+
+    /// Whether a picture is pinned.
+    pub fn picture_pinned(&self, id: UnderlayId) -> bool {
+        self.doc.underlay(id).is_some_and(|u| u.locked)
+    }
+
     /// The placed picture at `p`, for a click to pick: the topmost one that shows there
-    /// (by its layer's place, then its order in the layer), not locked, on a layer that
+    /// (by its layer's place, then its order in the layer), pinned or not, on a layer that
     /// shows and isn't locked.
     pub fn picture_at(&self, p: DVec2) -> Option<UnderlayId> {
         let ranks = self.doc.layer_ranks();
         self.doc
             .underlays()
-            .filter(|(_, u)| u.visible && !u.locked && !u.images.is_empty())
+            .filter(|(_, u)| u.visible && !u.images.is_empty())
             .filter_map(|(id, u)| {
                 let layer = u.layer?;
                 let on = self.doc.layer(layer)?;
@@ -2068,13 +2088,28 @@ mod tests {
             .unwrap();
         click(&mut ed, tool.as_mut(), v(7.0, 5.0));
         assert_eq!(ed.selected_underlay, Some(a));
-        // Locked, a picture is passed over.
-        ed.update_underlay(a, "lock", |u| u.locked = true);
+        // Pinned, a picture is still picked by a click (to unpin it); on a locked layer it
+        // is passed over.
+        ed.pin_picture(a, true);
+        click(&mut ed, tool.as_mut(), v(2.0, 5.0));
+        assert_eq!(ed.selected_underlay, Some(a));
+        assert!(ed.picture_pinned(a));
+        ed.pin_picture(a, false);
+        let layer = ed.doc.current_layer();
+        let mut locked = ed.doc.layer(layer).unwrap().clone();
+        locked.locked = true;
+        ed.doc.begin();
+        ed.doc.set_layer(layer, locked.clone());
+        ed.commit("lock layer");
+        ed.selected_underlay = None;
         click(&mut ed, tool.as_mut(), v(2.0, 5.0));
         assert_eq!(ed.selected_underlay, None);
+        locked.locked = false;
+        ed.doc.begin();
+        ed.doc.set_layer(layer, locked);
+        ed.commit("unlock layer");
         // A curve picked afterwards lets the picture go, and a curve over a picture is
         // what a click there takes.
-        ed.update_underlay(a, "unlock", |u| u.locked = false);
         ed.doc.begin();
         let (p, q) = (ed.doc.add_point(v(0.0, 5.0)), ed.doc.add_point(v(4.0, 5.0)));
         let line = ed.doc.add_line(p, q).unwrap();
@@ -2095,28 +2130,23 @@ mod tests {
         let (mut ed, a, _) = two_pictures();
         let mut tool = ToolKind::Select.create();
         let at = |ed: &Editor| ed.doc.underlay(a).unwrap().clone();
-        // Not picked yet, a drag over it is a selection box: it stays.
-        tool.handle(
-            Input::DragStart(ptr(&ed, v(2.0, 5.0)), Modifiers::default()),
-            &mut ed,
-        );
-        tool.handle(Input::Drag(ptr(&ed, v(3.0, 6.0))), &mut ed);
-        tool.handle(
-            Input::DragEnd(ptr(&ed, v(3.0, 6.0)), Modifiers::default()),
-            &mut ed,
-        );
-        assert_eq!(at(&ed).at, v(0.0, 0.0));
-        // Picked, it moves with the drag.
-        click(&mut ed, tool.as_mut(), v(2.0, 5.0));
-        tool.handle(
-            Input::DragStart(ptr(&ed, v(2.0, 5.0)), Modifiers::default()),
-            &mut ed,
-        );
-        tool.handle(Input::Drag(ptr(&ed, v(-18.0, 15.0))), &mut ed);
-        tool.handle(
-            Input::DragEnd(ptr(&ed, v(-18.0, 15.0)), Modifiers::default()),
-            &mut ed,
-        );
+        let drag = |ed: &mut Editor, tool: &mut dyn Tool, from: DVec2, to: DVec2| {
+            tool.handle(Input::DragStart(ptr(ed, from), Modifiers::default()), ed);
+            tool.handle(Input::Drag(ptr(ed, to)), ed);
+            tool.handle(Input::DragEnd(ptr(ed, to), Modifiers::default()), ed);
+        };
+        // Pinned, a drag over it is a selection box: it stays, picked or not.
+        ed.pin_picture(a, true);
+        for picked in [false, true] {
+            ed.selected_underlay = picked.then_some(a);
+            drag(&mut ed, tool.as_mut(), v(2.0, 5.0), v(3.0, 6.0));
+            assert_eq!(at(&ed).at, v(0.0, 0.0));
+        }
+        // Unpinned, a drag from its body picks it and moves it, as a drag moves a curve.
+        ed.pin_picture(a, false);
+        ed.selected_underlay = None;
+        drag(&mut ed, tool.as_mut(), v(2.0, 5.0), v(-18.0, 15.0));
+        assert_eq!(ed.selected_underlay, Some(a));
         assert!(at(&ed).at.distance(v(-20.0, 10.0)) < 1e-9);
         assert!(ed.undo());
         assert_eq!(at(&ed).at, v(0.0, 0.0));
@@ -2164,8 +2194,8 @@ mod tests {
         let b = at(&ed).bounds();
         assert!(b.max.distance(v(-20.0, 10.0)) < 1e-9, "{b:?}");
 
-        // Locked, it says so and stays.
-        ed.update_underlay(a, "lock", |u| u.locked = true);
+        // Pinned, it says so and stays.
+        ed.pin_picture(a, true);
         ed.selected_underlay = Some(a);
         assert!(tool.key(ToolKey::G, Some(&ptr(&ed, v(-25.0, 5.0))), &mut ed));
         assert!(!tool.is_modal());

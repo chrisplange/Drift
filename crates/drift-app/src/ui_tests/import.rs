@@ -677,3 +677,48 @@ fn a_placed_picture_is_picked_scaled_and_deleted_on_the_canvas() {
     assert!(h.state_mut().drawing.editor.undo());
     assert!(h.state().drawing.editor.doc.underlay(id).is_some());
 }
+
+/// #755: a pinned picture is still picked by a click, but a drag over it is a selection
+/// box and S, G and Delete leave it; Unpin lets it move again by a drag from its body.
+#[test]
+fn a_pinned_picture_stays_where_it_is() {
+    use crate::commands::Command;
+    let Some(mut h) = harness() else { return };
+    let ctx = h.ctx.clone();
+    let file = drift_io::picture::png_file(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255], None);
+    let picture = drift_io::picture::read_picture(&file).unwrap();
+    let id = h
+        .state_mut()
+        .drawing
+        .editor
+        .place_picture("site.png", picture, DVec2::new(10.0, 10.0), 40.0)
+        .unwrap();
+    h.run();
+    let offered = |h: &mut Harness<'_, DriftApp>, c: Command| {
+        crate::commands::spec(c).unwrap().when.holds(h.state_mut())
+    };
+    let at = |h: &Harness<'_, DriftApp>| h.state().drawing.editor.doc.underlay(id).unwrap().at;
+    // Pin is offered for it picked, Unpin not; pinned, the other way round.
+    assert!(offered(&mut h, Command::PinPicture));
+    assert!(!offered(&mut h, Command::UnpinPicture));
+    h.state_mut().run_command(&ctx, Command::PinPicture);
+    assert!(h.state().drawing.editor.picture_pinned(id));
+    assert!(offered(&mut h, Command::UnpinPicture));
+    // A click still picks it; a drag from its body moves nothing; Delete leaves it.
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+    drag_world(&mut h, DVec2::new(20.0, 20.0), DVec2::new(40.0, 30.0));
+    assert_eq!(at(&h), DVec2::new(10.0, 10.0));
+    click_world(&mut h, DVec2::new(20.0, 20.0));
+    h.key_press(egui::Key::Delete);
+    h.run();
+    assert!(h.state().drawing.editor.doc.underlay(id).is_some());
+    // Unpinned, a drag from its body moves it, picked or not.
+    h.state_mut().run_command(&ctx, Command::UnpinPicture);
+    click_world(&mut h, DVec2::new(80.0, 60.0));
+    assert_eq!(h.state().drawing.editor.selected_underlay, None);
+    drag_world(&mut h, DVec2::new(20.0, 20.0), DVec2::new(40.0, 30.0));
+    assert!(at(&h).distance(DVec2::new(30.0, 20.0)) < 0.5, "{}", at(&h));
+    assert_eq!(h.state().drawing.editor.selected_underlay, Some(id));
+}

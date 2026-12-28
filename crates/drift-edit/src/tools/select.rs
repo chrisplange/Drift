@@ -693,7 +693,7 @@ impl SelectTool {
             return false;
         };
         if was.locked {
-            ed.out.notice = Some("The picture is locked: unlock it in the Layers tab".into());
+            ed.out.notice = Some(crate::underlays::PINNED.into());
             return true;
         }
         let pivot = was.to_world(was.local_bounds().center());
@@ -2197,14 +2197,19 @@ impl SelectTool {
                     self.grab_area(ids, centre, p, ed);
                 }
             }
-            // The picked picture, dragged by its body with nothing else under the pointer:
-            // it moves. (One not picked lets a box start over it: a click picks it first.)
+            // A picture dragged by its body, with nothing else under the pointer: it is
+            // picked and moves, as a curve does. A pinned one stays, and a box starts over
+            // it (a background to draw on is pinned, as in Revit).
             None if target.is_none()
                 && is_plain(mods)
-                && let Some(id) = ed.selected_underlay
-                && ed.picture_at(p.raw) == Some(id)
+                && let Some(id) = ed.picture_at(p.raw)
+                && !ed.picture_pinned(id)
                 && let Some(from) = ed.doc.underlay(id).map(|u| u.at) =>
             {
+                if ed.selected_underlay != Some(id) {
+                    clear_all_picks(ed);
+                    ed.selected_underlay = Some(id);
+                }
                 ed.doc.begin();
                 self.drag = Some(SelectDrag::Picture {
                     id,

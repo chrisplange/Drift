@@ -157,6 +157,8 @@ pub(crate) enum Command {
     /// A block from a file, to place (#775).
     InsertBlock,
     InsertPicture,
+    PinPicture,
+    UnpinPicture,
     /// A drawing, or a block of one, placed as a block that follows its file (an XREF).
     LinkFile,
     /// The blocks that follow files, and how they stand.
@@ -446,6 +448,10 @@ pub(crate) enum When {
     LockedOnSheet,
     ConvertibleGroup,
     Copies,
+    /// A picture picked that isn't pinned.
+    UnpinnedPicture,
+    /// A pinned picture picked.
+    PinnedPicture,
     /// Copies of one parametric block picked (and nothing else).
     TypedCopies,
     /// The drawing has a block with no copies.
@@ -537,6 +543,10 @@ impl When {
             When::Grouped => ed.selection.iter().any(|id| ed.doc.group_of(*id).is_some()),
             When::ConvertibleGroup => ed.convertible_group().is_some(),
             When::Copies => !ed.selected_instances.is_empty(),
+            When::UnpinnedPicture | When::PinnedPicture => ed
+                .selected_underlay
+                .filter(|id| ed.is_placed_picture(*id))
+                .is_some_and(|id| ed.picture_pinned(id) == (self == When::PinnedPicture)),
             When::TypedCopies => ed.picked_parametric_block().is_some(),
             When::UnusedBlocks => !ed.unused_blocks().is_empty(),
             When::Clipboard if app.drawing.view.sheet_preview => {
@@ -614,6 +624,8 @@ impl When {
             When::Grouped => "Pick something in a group",
             When::ConvertibleGroup => "Pick a group",
             When::Copies => "Pick a block copy",
+            When::UnpinnedPicture => "Pick a picture that isn't pinned",
+            When::PinnedPicture => "Pick a pinned picture",
             When::TypedCopies => "Pick copies of one parametric block",
             When::UnusedBlocks => "Every block in the drawing is in use",
             When::Clipboard => "Nothing copied yet",
@@ -1847,6 +1859,27 @@ fn table() -> Vec<Spec> {
         )
         .aliases(&["IMAGEATTACH", "IMAGE"])
         .words("image photo png jpeg jpg raster bitmap logo place attach scan"),
+        Spec::new(
+            "modify.pin_picture",
+            C::Modify,
+            K::PinPicture,
+            "Pin picture",
+            "Hold the picked picture where it is: a click still picks it, but it can't be moved, \
+             turned, scaled, cropped or deleted, and a drag over it starts a selection box",
+        )
+        .when(When::UnpinnedPicture)
+        .aliases(&["PIN", "PN"])
+        .words("lock hold fix background image photo"),
+        Spec::new(
+            "modify.unpin_picture",
+            C::Modify,
+            K::UnpinPicture,
+            "Unpin picture",
+            "Let the picked picture move again",
+        )
+        .when(When::PinnedPicture)
+        .aliases(&["UNPIN", "UP"])
+        .words("unlock release free image photo"),
         Spec::new(
             "file.link_file",
             C::File,

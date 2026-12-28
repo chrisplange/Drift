@@ -729,7 +729,7 @@ impl DriftApp {
             && self.drawing.selected_constraint.is_none()
         {
             if ed.doc.underlay(id).is_some_and(|u| u.locked) {
-                self.status_error_next = Some("The picture is locked".into());
+                self.status_error_next = Some(drift_edit::underlays::PINNED.into());
             } else {
                 self.drawing.editor.remove_underlay(id);
             }

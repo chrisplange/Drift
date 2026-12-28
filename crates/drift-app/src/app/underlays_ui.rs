@@ -249,6 +249,14 @@ impl DriftApp {
             return;
         };
         let mut edited = u.clone();
+        // Pinned or not, first: it is what decides whether the rest can change.
+        theme::row(ui, "Pinned", |ui| {
+            theme::checkbox(ui, &mut edited.locked, "").on_hover_text(
+                "Pinned, a picture stays where it is: a click still picks it, but it can't be \
+                 moved, turned, scaled, cropped or deleted, and a drag over it starts a \
+                 selection box (Pin, PN; Unpin, UP)",
+            );
+        });
         self.underlay_details(ui, id, &u, &mut edited);
         if edited != u {
             self.drawing

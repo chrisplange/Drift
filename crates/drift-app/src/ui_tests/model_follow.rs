@@ -255,6 +255,189 @@ fn it_updates_by_itself_only_when_asked_to_and_only_what_loses_nothing() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+fn move_mark(h: &mut Harness<'_, DriftApp>, mark: AnnotationId, y: f64) {
+    let ed = &mut h.state_mut().drawing.editor;
+    let mut moved = section(y);
+    *moved.links_mut()[0].0 = ed.doc.annotation(mark).unwrap().view();
+    ed.doc.begin();
+    ed.doc.set_annotation(mark, moved).unwrap();
+    ed.commit("Move mark");
+}
+
+/// Undone and redone past any number of updates it did by itself, the drawing is what it was.
+#[test]
+fn what_it_did_by_itself_can_be_undone_and_redone_throughout() {
+    let Some((mut h, path, mark)) = harness("follow-undo") else {
+        return;
+    };
+    h.state_mut().model_by_itself = true;
+    let mut states = vec![h.state().drawing.editor.doc.clone()];
+    let look = |h: &mut Harness<'_, DriftApp>| {
+        h.state_mut().look_at_model_now();
+        h.run_steps(4);
+    };
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    states.push(h.state().drawing.editor.doc.clone());
+    for (k, y) in [2000.0, 3000.0].into_iter().enumerate() {
+        move_mark(&mut h, mark, y);
+        states.push(h.state().drawing.editor.doc.clone());
+        // (Another file too, so what was drawn first was never of this one.)
+        comes(&mut h, &path, &walls(Some(6.0 + k as f64)), 2 + k as u64);
+        states.push(h.state().drawing.editor.doc.clone());
+    }
+    assert_eq!(views(&h)[0].mark.as_ref().unwrap().line[0].y, 3000.0);
+    let last = states.len() - 1;
+    for k in (0..last).rev() {
+        assert!(h.state_mut().drawing.editor.undo());
+        look(&mut h);
+        assert_eq!(h.state().drawing.editor.doc, states[k], "undone to {k}");
+    }
+    for (k, state) in states.iter().enumerate().skip(1) {
+        assert!(h.state_mut().drawing.editor.redo(), "{k}");
+        look(&mut h);
+        assert_eq!(&h.state().drawing.editor.doc, state, "redone to {k}");
+    }
+    // Drawing on from where it was undone to doesn't do it again either: it is offered.
+    for _ in 0..3 {
+        h.state_mut().drawing.editor.undo();
+        look(&mut h);
+    }
+    let was = views(&h);
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.add_point(DVec2::new(-5.0, -5.0));
+    ed.commit("Point");
+    look(&mut h);
+    assert_eq!(views(&h), was);
+    assert!(offered(&h));
+    assert!(
+        h.query_by_label("Not done by itself after an undo.")
+            .is_some()
+    );
+    // A mark moved after that is followed.
+    move_mark(&mut h, mark, 2500.0);
+    look(&mut h);
+    assert_eq!(views(&h)[0].mark.as_ref().unwrap().line[0].y, 2500.0);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// A mark that can't be drawn is said to be once, not offered from then on.
+#[test]
+fn a_mark_with_nothing_to_draw_is_not_offered_again() {
+    let Some((mut h, path, mark)) = harness("follow-slant") else {
+        return;
+    };
+    let mut slants = section(1000.0);
+    if let Annotation::Section { b, via, label, .. } = &mut slants {
+        (*via, *b) = (vec![DVec2::new(1500.0, 1000.0)], DVec2::new(3000.0, 1900.0));
+        *label = "S".into();
+    }
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.set_annotation(mark, slants).unwrap();
+    ed.doc.add_annotation(section(1000.0)).unwrap();
+    ed.commit("Marks");
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    let why = "Section S: no view of it was drawn: its line has a corner that isn't square";
+    assert!(!offered(&h) && h.query_by_label(why).is_some());
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    // Nor by itself, nor once the drawing is opened again; asked, it says why again.
+    let app = h.state_mut();
+    app.model_by_itself = true;
+    app.drawing.model_follow = Default::default();
+    app.look_at_model_now();
+    h.run_steps(4);
+    assert!(!offered(&h) && h.query_by_label(why).is_none());
+    let before = h.state().drawing.editor.doc.clone();
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run_steps(4);
+    assert!(h.query_by_label(why).is_some());
+    assert!(h.query_by_label("The views are up to date").is_some());
+    assert_eq!(h.state().drawing.editor.doc, before);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// With an imported model's views in the drawing too, the command does those at the marks and
+/// goes on to the other's file.
+#[test]
+fn the_command_does_the_marks_views_beside_an_imported_models() {
+    let Some((mut h, path, _)) = harness("follow-both") else {
+        return;
+    };
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    h.get_by_label("Update views").click();
+    h.run_steps(8);
+    let wide = dimensioned(&mut h);
+    // (Another of the drawing's curves, said to be an imported model's.)
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let ends = [DVec2::ZERO, DVec2::new(50.0, 0.0)].map(|p| ed.doc.add_point(p));
+    let line = ed.doc.add_line(ends[0], ends[1]).unwrap();
+    let mut other = ed.doc.models().next().unwrap().1.clone();
+    other.file = "bracket.stl".into();
+    other.views.truncate(1);
+    let v = &mut other.views[0];
+    (v.side, v.mark, v.view) = ("front".into(), None, None);
+    v.curves.truncate(1);
+    v.curves[0].id = Some(line);
+    v.hatches.clear();
+    ed.doc.add_model(other).unwrap();
+    ed.commit("Import");
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    h.get_by_label("Not now").click();
+    h.run_steps(4);
+    assert_eq!(read(&h, wide), 5250);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    assert_eq!(read(&h, wide), 6250);
+    assert!(
+        h.state().picking.is_some(),
+        "and the other's file is asked for"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Marks that all point at views of the user's: nothing is drawn, and that is said.
+#[test]
+fn with_no_mark_to_draw_at_it_says_why() {
+    let Some((mut h, path, mark)) = harness("follow-linked") else {
+        return;
+    };
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    let frame = drift_core::Bounds::from_center_half_size(DVec2::ZERO, DVec2::splat(500.0));
+    let own = ed.doc.add_view(drift_core::View::new("Mine", frame, 1.0));
+    let mut linked = section(1000.0);
+    *linked.links_mut()[0].0 = Some(own);
+    ed.doc.set_annotation(mark, linked).unwrap();
+    ed.commit("Make view");
+    let why = "Section A points at the view \u{201c}Mine\u{201d} already";
+    comes(&mut h, &path, &walls(Some(5.0)), 1);
+    assert!(!offered(&h));
+    assert!(said(&h).0.contains(why), "{:?}", said(&h));
+    // Once; and again when asked.
+    h.state_mut().status = None;
+    comes(&mut h, &path, &walls(Some(6.0)), 2);
+    assert!(h.state().status.is_none());
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run();
+    assert!(said(&h).0.contains(why) && said(&h).0.contains("in the Inspector"));
+    // Without a mark at all, that is what it says.
+    let ed = &mut h.state_mut().drawing.editor;
+    ed.doc.begin();
+    ed.doc.remove_annotation(mark);
+    ed.commit("Delete mark");
+    h.state_mut().run_command(&ctx, Command::UpdateModelViews);
+    h.run();
+    assert!(said(&h).0.contains("no section or elevation mark"));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[test]
 fn a_broken_file_changes_nothing_and_is_said_once() {
     let Some((mut h, path, _)) = harness("follow-broken") else {

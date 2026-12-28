@@ -250,7 +250,8 @@ lines are on the layers **Model edges** and **Model cut**, and what a section cu
 After that, **Update views** draws the same views again in place. Dimensions and notes stay on what is still
 there, and what can't be kept is listed. It is one undo step. Move or turn a mark and Drift offers to cut
 its view again there. **Not now** leaves things as they are until the next change;
-**File → Update 3D views…** does it at any time.
+**File → Update 3D views…** does it at any time. (If the drawing also has views of a model you imported, it
+goes on to ask for that model's file.)
 
 - **A section shows what its line passes**, from one end to the other, so run the line out past the walls.
   Along a jogged line each stretch is cut at its own depth and they are drawn as one, with no line where it
@@ -264,8 +265,9 @@ its view again there. **Not now** leaves things as they are until the next chang
 - **Delete a mark** and its view stays as it was last drawn. Delete the view and its lines but not the mark, and
   the next update draws them again.
 - **To have it done without asking**, tick **Update the views from Blender by itself** under the same
-  preference. Drift still asks when a dimension or a note would be lost.
-- The sections and elevations aren't sent to Blender with the plan.
+  preference. Drift still asks when a dimension or a note would be lost, and after you have undone an update.
+- The sections and elevations aren't sent to Blender with the plan. Nor is anything you draw inside such a
+  view on the model's layers.
 
 ## Good to know
 

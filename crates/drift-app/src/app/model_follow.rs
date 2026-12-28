@@ -29,6 +29,15 @@ const LARGEST: u64 = 512 * 1024 * 1024;
 /// The preference that lets it do so by itself.
 pub(crate) const BY_ITSELF: &str = "Update the views from Blender by itself";
 
+/// What there is to draw: the model's sum, and where the marks have it cut.
+type Offer = (u64, Vec<MarkCut>);
+
+fn same(a: &Offer, b: &Offer) -> bool {
+    let (was, now) = (&a.1, &b.1);
+    let one = |(a, b): (&MarkCut, &MarkCut)| (a.mark, a.arm) == (b.mark, b.arm) && a.is_as(b);
+    a.0 == b.0 && was.len() == now.len() && was.iter().zip(now).all(one)
+}
+
 /// The model beside one drawing, as seen since it was opened here.
 #[derive(Default)]
 pub(crate) struct ModelFollow {
@@ -41,7 +50,10 @@ pub(crate) struct ModelFollow {
     /// What the marks ask for, as of a revision of the drawing: worked out once for each.
     behind: Option<(u64, u64, Option<Vec<MarkCut>>)>,
     /// What was offered and answered, or done by itself: undone, it isn't done again.
-    settled: Option<(u64, Vec<MarkCut>)>,
+    settled: Option<Offer>,
+    /// What there was to draw where the user undid to: offered, but not done by itself, which
+    /// would do again what was undone, and leave nothing to redo.
+    undone: Option<Offer>,
     /// Why it wasn't done by itself.
     held: Vec<String>,
     /// What the last update has to say.
@@ -213,7 +225,15 @@ impl DriftApp {
         follow.time = Some(time);
         follow.held.clear();
         match model {
-            Ok(model) => follow.model = Some((file, Arc::new(model))),
+            Ok(model) => {
+                let first = follow.model.is_none();
+                // (With marks and nothing to offer at them, it would seem not to have come.)
+                let why = self.drawing.editor.no_marks_to_draw();
+                if let Some(why) = why.filter(|_| first && has_marks) {
+                    self.status_next = Some(nothing_to_draw(&file, &why));
+                }
+                follow.model = Some((file, Arc::new(model)));
+            }
             Err(e) => {
                 follow.model = None;
                 self.status_error_next = Some(format!(
@@ -246,19 +266,13 @@ impl DriftApp {
     }
 
     /// The same, if it wasn't answered already.
-    fn model_offer(&mut self) -> Option<(u64, Vec<MarkCut>)> {
+    fn model_offer(&mut self) -> Option<Offer> {
         let cuts = self.model_behind()?;
         let follow = &self.drawing.model_follow;
         let hash = follow.model.as_ref()?.0.hash;
-        let answered = follow.settled.as_ref().is_some_and(|(sum, was)| {
-            *sum == hash
-                && was.len() == cuts.len()
-                && was
-                    .iter()
-                    .zip(&cuts)
-                    .all(|(a, b)| (a.mark, a.arm) == (b.mark, b.arm) && a.is_as(b))
-        });
-        (!answered).then_some((hash, cuts))
+        let offer = (hash, cuts);
+        let answered = follow.settled.as_ref().is_some_and(|s| same(s, &offer));
+        (!answered).then_some(offer)
     }
 
     /// Update the views without being asked, if that is what the user wants, and it loses nothing.
@@ -272,6 +286,13 @@ impl DriftApp {
         let Some(offer) = self.model_offer() else {
             return;
         };
+        if self.drawing.editor.history.can_redo() {
+            self.drawing.model_follow.undone = Some(offer);
+            return;
+        }
+        if self.is_undone(&offer) {
+            return;
+        }
         let Some((file, model)) = self.drawing.model_follow.model.clone() else {
             return;
         };
@@ -287,22 +308,50 @@ impl DriftApp {
         }
     }
 
+    fn is_undone(&self, offer: &Offer) -> bool {
+        let undone = self.drawing.model_follow.undone.as_ref();
+        undone.is_some_and(|u| same(u, offer))
+    }
+
     /// File → Update 3D views, for a drawing whose views are at its marks: whether or not they are
     /// behind, and whatever was answered before.
     pub(crate) fn update_at_marks_now(&mut self) {
         self.drawing.model_follow.settled = None;
-        match self.model_offer() {
-            Some(offer) => self.draw_at_marks(offer),
-            None => {
-                let name = self.drawing.model_follow.model.as_ref();
-                let name = name.map_or("the model", |(f, _)| f.name.as_str());
-                self.status_next = Some(format!("The views are as {name} has them"));
+        if let Some(offer) = self.model_offer() {
+            self.draw_at_marks(offer);
+            return;
+        }
+        let Some((file, model)) = self.drawing.model_follow.model.clone() else {
+            return;
+        };
+        let ed = &self.drawing.editor;
+        if let Some(why) = ed.no_marks_to_draw() {
+            self.status_next = Some(nothing_to_draw(&file, &why));
+            return;
+        }
+        // (Why a mark got nothing is said again, and what is in the way may be gone by now.)
+        if ed.marks_undrawn() {
+            match reading(|| ed.plan_at_marks(&model, &file)) {
+                Ok(plan) if plan.is_nothing() => self.drawing.model_follow.report = Some(plan),
+                Ok(_) => return self.draw_at_marks((file.hash, Vec::new())),
+                Err(e) => {
+                    self.status_error_next = Some(not_drawn(&file, &e));
+                    return;
+                }
             }
+        }
+        self.status_next = Some(format!("The views are as {} has them", file.name));
+    }
+
+    /// The same where there is another model's views to go on to: nothing to say if they aren't.
+    pub(crate) fn update_at_marks_if_behind(&mut self) {
+        if self.model_behind().is_some() {
+            self.update_at_marks_now();
         }
     }
 
     /// Draw the model at the marks, in one step.
-    fn draw_at_marks(&mut self, offer: (u64, Vec<MarkCut>)) {
+    fn draw_at_marks(&mut self, offer: Offer) {
         let Some((file, model)) = self.drawing.model_follow.model.clone() else {
             return;
         };
@@ -354,6 +403,7 @@ impl DriftApp {
         if offer.is_none() && self.drawing.model_follow.report.is_none() {
             return;
         }
+        let undone = self.model_by_itself && offer.as_ref().is_some_and(|o| self.is_undone(o));
         let first = !self.drawing.editor.doc.models().any(|(_, m)| m.at_marks());
         let follow = &self.drawing.model_follow;
         let name = follow.model.as_ref().map_or("", |(f, _)| f.name.as_str());
@@ -371,7 +421,10 @@ impl DriftApp {
                 let most = (room.y * 0.4).max(80.0);
                 let Some((_, cuts)) = &offer else {
                     if let Some(report) = &follow.report {
-                        ui.heading("The views are updated");
+                        ui.heading(match report.is_nothing() {
+                            true => "The views are up to date",
+                            false => "The views are updated",
+                        });
                         egui::ScrollArea::vertical()
                             .max_height(most)
                             .show(ui, |ui| show_lists(ui, report));
@@ -396,6 +449,10 @@ impl DriftApp {
                 ui.heading(title);
                 ui.add_space(4.0);
                 ui.label(said);
+                if undone {
+                    ui.add_space(4.0);
+                    ui.label("Not done by itself after an undo.");
+                }
                 if !follow.held.is_empty() {
                     ui.add_space(4.0);
                     ui.label("Not done by itself, as these can\u{2019}t be kept:");
@@ -433,6 +490,10 @@ impl DriftApp {
             _ => {}
         }
     }
+}
+
+fn nothing_to_draw(file: &ModelFile, why: &str) -> String {
+    format!("Nothing is drawn from {}: {why}", file.name)
 }
 
 fn not_drawn(file: &ModelFile, why: &str) -> String {

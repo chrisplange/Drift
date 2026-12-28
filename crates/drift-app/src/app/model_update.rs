@@ -95,9 +95,13 @@ impl DriftApp {
     /// Read the model's file again if it is known where that is, or ask for it.
     pub(crate) fn start_model_update(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.drawing.model_follow.is_there() && self.drawn_models().is_empty() {
-            self.update_at_marks_now();
-            return;
+        if self.drawing.model_follow.is_there() {
+            if self.drawn_models().is_empty() {
+                self.update_at_marks_now();
+                return;
+            }
+            // (Those of an imported model come after: its file is asked for.)
+            self.update_at_marks_if_behind();
         }
         let what = Picking::Model {
             of: self.drawing.id,

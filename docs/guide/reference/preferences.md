@@ -117,7 +117,7 @@ With it on:
 
 | Setting | What it does |
 |---|---|
-| **Update the views from Blender by itself** | Off (the default): when that model or a section or elevation mark changes, a notice offers to draw the views again. On: they are drawn without asking, unless a dimension or a note on them would be lost (desktop only). |
+| **Update the views from Blender by itself** | Off (the default): when that model or a section or elevation mark changes, a notice offers to draw the views again. On: they are drawn without asking, unless a dimension or a note on them would be lost, or you have just undone something (desktop only). |
 | **Layout** | Whether imported views are set out in third angle or in first. |
 
 ## Labs

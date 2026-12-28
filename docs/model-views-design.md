@@ -310,7 +310,8 @@ couple of seconds it is looked at, on a thread of its own that also reads it (`m
 
 **Whose view it is** (`drift_edit::model_marks`)
 
-- A mark's way that points nowhere gets a view: right of all there is, in a row, at the drawing's scale if that
+- A mark's way that points nowhere gets a view: right of all there is (notes, dimensions and what is on a
+  layer that is off too), in a row, at the drawing's scale if that
   fits 180 × 120 mm of paper. All have one middle, so their floors are in line.
 - A view is its mark's while the mark points at it. A mark that points at a view the user made is left alone: what
   is in it is theirs, and to point the mark elsewhere would change their sheets. It says so.
@@ -319,9 +320,21 @@ couple of seconds it is looked at, on a thread of its own that also reads it (`m
   front has, and a dimension on one isn't of the other.
 
 **When.** The notice comes when the file's sum isn't the record's, when a mark has no view, or when a mark isn't
-where the record has it; answered, or undone, not again until one of those changes. By itself is a preference, off:
-then only where nothing is lost, and never in the middle of something of the user's. With the experiment off Drift
-says once where to turn it on.
+where the record has it; answered, not again until one of those changes. A mark the file has nothing for is kept in
+the record as such, so it isn't offered again either, also once the drawing is reopened. (If nothing at all could be
+drawn, nothing is recorded, and it is offered at the next opening.) By itself is a preference, off: then only where
+nothing is lost, and never in the middle of something of the user's. Nor where the user has undone to, however far
+back: it would do again what was undone and leave nothing to redo. There it is only offered, until a mark or the file
+changes.
+
+**Nothing to draw at.** If every mark points at a view of the user's, that is said when the model first comes, and
+again by File → Update 3D views…, which also says when there is no mark. Where the drawing has an imported model's views as
+well, the command does those at the marks first, if they are behind, and then asks for the other's file.
+
+**Not sent back.** The link file leaves out the curves of the record, and any other on their layers inside such a
+view: a line that was split is two, and the record has only the one.
+
+With the experiment off Drift says once where to turn it on.
 
 Not done: a mark that sees only so deep (Drift's marks have no depth), cutting at a slant, choosing objects or
 hatches for these views (a hatch changed by hand stays), and drawing off the interface's thread: a very large model

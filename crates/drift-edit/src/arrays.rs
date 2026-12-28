@@ -431,56 +431,72 @@ impl Editor {
             .map(|(id, a)| (id, a.clone()))
             .collect();
         for (id, mut a) in cut {
-            let base = self.array_base(&a);
-            let had = a.layout.clone();
-            let ArrayLayout::Path { path, reverse, .. } = &mut a.layout else {
-                continue;
-            };
-            // As it was, for the way it went.
-            let before = |c| self.doc.entity_before_transaction(c).map(|e| e.kind);
-            let was = drift_geom::arrays::runs(path, before).into_iter().next();
-            let mut all = self.taken_over(path, path.clone(), touched);
-            all.retain(|c| path.contains(c) || !a.source.contains(c));
-            let base = base.unwrap_or(DVec2::ZERO);
-            let Some(mut run) = drift_geom::arrays::path_run(&self.doc, &all, base) else {
+            let all = self.path_taken_over(&a, touched);
+            let Some(layout) = self.settled_path(&a, &all) else {
                 self.doc.remove_array(id);
                 self.out.notice.get_or_insert_with(|| {
                     "The path of an array is gone: its copies are plain now".into()
                 });
                 continue;
             };
-            // (By the points it went between: what is stored the other way round now, as a wall's
-            // line may be, goes as it did.)
-            let went = |(c, forward): &(EntityId, bool)| {
-                let (_, had) = was.as_ref()?.curves.iter().find(|(o, _)| o == c)?;
-                let way = |kind: Option<drift_core::EntityKind>, forward: bool| {
-                    let [a, b] = kind?.ends()?;
-                    Some(if forward { [a, b] } else { [b, a] })
-                };
-                let now = way(self.doc.get(*c).map(|e| e.kind), *forward);
-                Some(match (way(before(*c), *had), now) {
-                    (Some([a, b]), Some([c, d])) if a == c || b == d => false,
-                    (Some([a, b]), Some([c, d])) if a == d || b == c => true,
-                    _ => had != forward,
-                })
-            };
-            let turned = run.curves.iter().find_map(went);
-            if turned == Some(true) {
-                run.curves.reverse();
-                run.curves.iter_mut().for_each(|(_, f)| *f = !*f);
-            }
-            let on: Vec<EntityId> = run.curves.iter().map(|(c, _)| *c).collect();
-            // (One curve, or two both ways joined, is walked as it is stored.)
-            let now = |c| self.doc.get(c).map(|e| e.kind);
-            let read = drift_geom::arrays::runs(&on, now);
-            if read.first().is_some_and(|r| r.curves[0] != run.curves[0]) {
-                *reverse = !*reverse;
-            }
-            *path = on;
-            if a.layout != had {
+            if a.layout != layout {
+                a.layout = layout;
                 let _ = self.doc.set_array(id, a);
             }
         }
+        self.settle_kept_paths(touched);
+    }
+
+    /// The curves of the path `a` goes along, with those that took the place of what the open
+    /// transaction cut or rounded of it.
+    pub(crate) fn path_taken_over(&self, a: &Array, touched: &HashSet<EntityId>) -> Vec<EntityId> {
+        let path = a.layout.path();
+        let mut all = self.taken_over(path, path.to_vec(), touched);
+        all.retain(|c| path.contains(c) || !a.source.contains(c));
+        all
+    }
+
+    /// The layout of `a`, which goes along a path, along `all` of it there is now, the way it
+    /// went before the open transaction. None if there is none of it.
+    pub(crate) fn settled_path(&self, a: &Array, all: &[EntityId]) -> Option<ArrayLayout> {
+        let mut layout = a.layout.clone();
+        let ArrayLayout::Path { path, reverse, .. } = &mut layout else {
+            return None;
+        };
+        // As it was, for the way it went.
+        let before = |c| self.doc.entity_before_transaction(c).map(|e| e.kind);
+        let was = drift_geom::arrays::runs(path, before).into_iter().next();
+        let base = self.array_base(a).unwrap_or(DVec2::ZERO);
+        let mut run = drift_geom::arrays::path_run(&self.doc, all, base)?;
+        // (By the points it went between: what is stored the other way round now, as a wall's
+        // line may be, goes as it did.)
+        let went = |(c, forward): &(EntityId, bool)| {
+            let (_, had) = was.as_ref()?.curves.iter().find(|(o, _)| o == c)?;
+            let way = |kind: Option<drift_core::EntityKind>, forward: bool| {
+                let [a, b] = kind?.ends()?;
+                Some(if forward { [a, b] } else { [b, a] })
+            };
+            let now = way(self.doc.get(*c).map(|e| e.kind), *forward);
+            Some(match (way(before(*c), *had), now) {
+                (Some([a, b]), Some([c, d])) if a == c || b == d => false,
+                (Some([a, b]), Some([c, d])) if a == d || b == c => true,
+                _ => had != forward,
+            })
+        };
+        let turned = run.curves.iter().find_map(went);
+        if turned == Some(true) {
+            run.curves.reverse();
+            run.curves.iter_mut().for_each(|(_, f)| *f = !*f);
+        }
+        let on: Vec<EntityId> = run.curves.iter().map(|(c, _)| *c).collect();
+        // (One curve, or two both ways joined, is walked as it is stored.)
+        let now = |c| self.doc.get(c).map(|e| e.kind);
+        let read = drift_geom::arrays::runs(&on, now);
+        if read.first().is_some_and(|r| r.curves[0] != run.curves[0]) {
+            *reverse = !*reverse;
+        }
+        *path = on;
+        Some(layout)
     }
 
     /// `all`, with the curves that took the place of those of `of` that the open transaction

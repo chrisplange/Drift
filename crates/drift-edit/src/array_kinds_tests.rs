@@ -6,6 +6,7 @@ use drift_core::{
     Kind, PathSizing, PropertyRef, Sizing,
 };
 
+use crate::array_path_tests::centers;
 use crate::arrays_tests::{
     array, hole, move_by, near, one_step, ring, ring_center, row, set_layout, square, starts,
     turn_by, up_to_date, v,
@@ -415,6 +416,48 @@ fn a_path_comes_back_while_it_is_there() {
     };
     assert!(path.is_empty() && !align);
     assert_eq!(sizing, PathSizing::Even { count: 5.0.into() });
+}
+
+/// Cut or rounded while the array is a row, the path it went along is still all there, the way
+/// it went; and undone, it is what it was.
+#[test]
+fn a_path_cut_while_it_is_a_row_comes_back_whole() {
+    let mut ed = Editor::default();
+    let (k, _) = hole(&mut ed, v(0.0, 0.0));
+    ed.doc.begin();
+    let ends = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 100.0)].map(|p| ed.doc.add_point(p));
+    let lines: Vec<EntityId> = (ends.windows(2))
+        .map(|w| ed.doc.add_line(w[0], w[1]).unwrap())
+        .collect();
+    ed.commit("Path");
+    let along = ArrayLayout::Path {
+        path: lines.clone(),
+        reverse: false,
+        sizing: PathSizing::Even { count: 5.0.into() },
+        align: false,
+    };
+    let id = array(&mut ed, &[k], along.clone());
+    let at = centers(&ed, id);
+    set_layout(&mut ed, id, row(3.0, 20.0));
+    let as_path = |ed: &Editor| ed.array_as(id, ArrayKind::Path).unwrap().layout;
+    // Split, by the source: both halves.
+    one_step(&mut ed, |ed| {
+        ed.split_at(lines[0], v(40.0, 0.0)).unwrap();
+    });
+    assert_eq!(as_path(&ed).path().len(), 3);
+    one_step(&mut ed, |ed| back(ed, id, ArrayKind::Path));
+    assert!(near(&centers(&ed, id), &at), "{:?}", centers(&ed, id));
+    ed.undo();
+    ed.undo();
+    assert_eq!(as_path(&ed), along);
+    // Its corner rounded: the arc is of it, and it goes on to its end.
+    one_step(&mut ed, |ed| {
+        ed.fillet(ends[1], 20.0).unwrap();
+    });
+    assert_eq!(as_path(&ed).path().len(), 3);
+    one_step(&mut ed, |ed| back(ed, id, ArrayKind::Path));
+    let last = *centers(&ed, id).last().unwrap();
+    assert!(last.distance(*at.last().unwrap()) < 1e-6, "{last}");
 }
 
 /// A place left out is left out whatever the kind, and the base point picked is kept.

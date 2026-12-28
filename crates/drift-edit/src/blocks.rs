@@ -159,6 +159,15 @@ fn drop_unused_variables(doc: &mut drift_core::Document, variables: &[drift_core
 /// don't come up over another's fill.
 type Levels = BTreeMap<drift_core::LayerId, i32>;
 
+/// Whether two blocks are drawn with the same curves, one for one, wherever each is: a door
+/// in two widths.
+fn same_curves(a: &Block, b: &Block) -> bool {
+    let kind = std::mem::discriminant::<Shape>;
+    a.items.len() == b.items.len()
+        && (a.items.iter().zip(&b.items).enumerate())
+            .all(|(k, (x, y))| kind(&x.shape) == kind(&y.shape) && a.curve_id(k) == b.curve_id(k))
+}
+
 impl Editor {
     /// A copy's extent in the world (worked out for every copy at once, and kept while the
     /// document's structure is unchanged: hover and snapping ask for them all each move).
@@ -1548,14 +1557,21 @@ impl Editor {
     /// Change the picked copies' block.
     pub fn replace_block(&mut self, block: BlockId) {
         self.doc.begin();
-        self.put_block(block);
+        self.put_block(block, false);
         self.commit("Replace block");
     }
 
     /// Change the picked copies' block to a library entry's, added if the drawing doesn't
-    /// have it: another size of the same door, say. One undo step.
+    /// have it: another size of the same door, say. One undo step. Dimensions on the copies
+    /// stay, and measure the new size, where it is drawn with the same curves.
     pub fn replace_with_library(&mut self, entry: &crate::library::Entry) {
         if self.selected_instances.is_empty() {
+            return;
+        }
+        // (An array's copies alone would be put back, the size left in the drawing unused.)
+        let mut picked = self.selected_instances.iter();
+        if picked.all(|id| self.array_of_copy(*id).is_some()) {
+            self.out.notice = Some(crate::arrays::FOLLOWS.into());
             return;
         }
         self.doc.begin();
@@ -1563,18 +1579,23 @@ impl Editor {
             let block = crate::library::par::localized(&entry.block, self.doc.units());
             self.doc.add_block(block)
         });
-        self.put_block(block);
+        self.put_block(block, true);
         self.commit("Change size");
     }
 
     /// Make the picked copies copies of `block`, where they are (inside an open transaction).
-    fn put_block(&mut self, block: BlockId) {
+    /// `size`: it is another size of what they are.
+    fn put_block(&mut self, block: BlockId, size: bool) {
         let copies: Vec<InstanceId> = self.selected_instances.iter().copied().collect();
         for id in copies {
             if let Some(mut i) = self.doc.instance(id).copied() {
                 if i.block != block {
-                    // (Dimensions on it measure the curves of the block it was.)
-                    self.doc.remove_copy_dimensions(id);
+                    // (Dimensions on it measure the curves of the block it was, which
+                    // another size may have too.)
+                    let blocks = self.doc.block(i.block).zip(self.doc.block(block));
+                    if !(size && blocks.is_some_and(|(a, b)| same_curves(a, b))) {
+                        self.doc.remove_copy_dimensions(id);
+                    }
                     // (A set of values is of the block it was made for.)
                     i.set = drift_core::blocks::AS_DRAWN;
                 }

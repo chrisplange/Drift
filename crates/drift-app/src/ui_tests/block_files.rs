@@ -345,6 +345,35 @@ fn library_folders_are_listed_searched_and_placed_from() {
     h.get_by_label("trestle · Wide");
     assert!(h.query_by_label("bar").is_none());
     h.state_mut().block_search = String::new();
+    h.run();
+    // The panel's one picker, over the blocks however far they are scrolled, has the folder
+    // and its categories too: one picked is all that is shown, from its first block.
+    let title = drift_platform::file_name(&dir);
+    h.get_by_value("Doors").click();
+    h.run();
+    h.get_by_label(&format!("{title} / Shop")).click();
+    h.run();
+    h.run();
+    h.get_by_value(&format!("{title} / Shop"));
+    h.get_by_label("trestle");
+    assert!(h.query_by_label("bar").is_none());
+    assert!(h.query_by_label("Door – Single Swing").is_none());
+    save_png("drift_ui_block_folder_picked.png", &mut h);
+    // A search is still of everything; the category picked is back after it.
+    h.state_mut().block_search = "bar".into();
+    h.run();
+    h.get_by_label("bar");
+    h.get_by_label("Grab Bar");
+    h.state_mut().block_search = String::new();
+    h.run();
+    h.get_by_value(&format!("{title} / Shop")).click();
+    h.run();
+    h.get_by_label("Windows").click();
+    h.run();
+    h.run();
+    h.get_by_label("Window – Fixed");
+    h.get_by_label("bar");
+    h.get_by_label("trestle");
     // A file added is found on Refresh, and one gone is gone.
     std::fs::remove_file(dir.join("bar.dxf")).unwrap();
     write(dir.join("rod.dxf"), line_dxf(50.0).as_bytes());
@@ -363,6 +392,8 @@ fn library_folders_are_listed_searched_and_placed_from() {
     h.state_mut().block_folders.load(&storage);
     folders_read(&mut h);
     assert_eq!(h.state().block_folders.folders, [dir]);
+    // (The picker is there for the folders alone.)
+    h.get_by_value("All categories");
     h.get_by_label_contains("This folder can't be read");
     assert!(h.query_by_label("Add all").is_none(), "no built-in library");
 }

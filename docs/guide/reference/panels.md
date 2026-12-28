@@ -217,7 +217,8 @@ The search field and the library's category stay at the top while the blocks scr
   - **Add all** adds every library block shown, in every size, without placing them.
   - **Thumbnails**: **Small** (a list), **Medium** or **Large**.
 - The library's category (**Doors**, **Windows**, **Kitchen**, **Bath**, **Furniture**,
-  **Lighting**, **Laundry and utility**, or all of them).
+  **Lighting**, **Laundry and utility**, or all of them). Your library folders and their
+  categories are on the same menu: pick one to see only that.
 
 Under them:
 

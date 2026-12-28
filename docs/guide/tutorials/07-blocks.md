@@ -83,6 +83,9 @@ so replacing a copy with another size (**Size** in the **Inspector**) keeps it i
 | Beds, sofas, chairs, desks, dressers | The middle of the back (a bed's head wall). |
 | Tables, islands, stools, free-standing tub | The centre. |
 
+Dimensions on the copy stay too, and measure the new size, unless it is drawn with other
+lines (a wide bifold door has two pairs of panels, a narrow one one).
+
 Blocks face down in the block (the wall at the top), so turn them with R to face the
 room.
 
@@ -305,7 +308,8 @@ Keep your blocks in a folder and the **Blocks** panel lists them beside the buil
 2. Click **Add folder…** and pick the folder.
 
 Every `.drift`, DWG and DXF file in it is a tile; a block's types are on the tile's own menu.
-The folders inside it are its categories. The search field looks through them all. Click a
+The folders inside it are its categories: pick the folder or one of them on the menu under the
+search field to see only that. The search field looks through them all. Click a
 tile to place the block. After changing the files in another program, click **Refresh**. A
 file that can't be read is left out, and a note says how many; hover over it to see why.
 

@@ -684,8 +684,9 @@ impl<'a> Work<'a> {
     // ----- Relations -------------------------------------------------------------------------
 
     /// Let go of the relations that only tie the model to itself and that it no longer meets: a
-    /// dimension measures it from now on, and another relation goes. Returns the model's
-    /// curves, which the rest is solved round.
+    /// dimension measures it from now on, and another relation goes. A dimension that is off by no
+    /// more than a file's rounding stays, and is what it measures. Returns the model's curves,
+    /// which the rest is solved round.
     fn settle_relations(
         &mut self,
         doc: &mut Document,
@@ -700,9 +701,10 @@ impl<'a> Work<'a> {
         if doc.constraint_count() == 0 {
             return Vec::new();
         }
+        let mut model: BTreeSet<EntityId> = curves.iter().copied().collect();
+        model.extend(doc.defining_points(curves.iter().copied()));
         let mut fixed: BTreeSet<EntityId> = doc.locked_entities();
-        fixed.extend(curves.iter().copied());
-        fixed.extend(doc.defining_points(curves.iter().copied()));
+        fixed.extend(&model);
         // (By their points, whoever drew them: a line between two corners of the model is as
         // set as they are.)
         let set = |e: EntityId| {
@@ -712,14 +714,41 @@ impl<'a> Work<'a> {
                         && e.kind.points().all(|p| fixed.contains(&p))
                 })
         };
-        let unmet = drift_solver::unmet(doc, MET);
         let mut own: Vec<(ConstraintId, Constraint)> = doc
             .constraints()
-            .filter(|(id, _)| unmet.contains(id) && !doc.is_driven(*id))
-            .filter(|(_, c)| c.entities().all(set))
+            .filter(|(id, c)| !doc.is_driven(*id) && c.entities().all(set))
             .map(|(id, c)| (id, *c))
             .collect();
         own.sort_by_key(|(id, _)| *id);
+        if !own.is_empty() {
+            let far = drift_solver::unmet(doc, MET);
+            // (By the bar the commit has for what is fixed, which nothing can be moved to meet.)
+            doc.set_constants(curves.iter().copied());
+            let refused = |doc: &Document| -> HashSet<ConstraintId> {
+                let refused = drift_solver::analyze(doc).conflicts.into_iter();
+                let of_it = |c: &Constraint| c.entities().any(|e| model.contains(&e));
+                refused
+                    .filter(|id| doc.constraint(*id).is_some_and(of_it))
+                    .collect()
+            };
+            let mut unmet = refused(doc);
+            let mut off = false;
+            for (id, c) in own.iter().filter(|(id, _)| unmet.contains(id)) {
+                // (One by a formula is what that says.)
+                if !far.contains(id)
+                    && c.is_dimension()
+                    && doc.expression(*id).is_none()
+                    && let Some(is) = drift_solver::measure(doc, c)
+                {
+                    off |= doc.set_constraint(*id, c.with_value(is)).is_ok();
+                }
+            }
+            if off {
+                unmet = refused(doc);
+            }
+            doc.set_constants([]);
+            own.retain(|(id, _)| far.contains(id) || unmet.contains(id));
+        }
         let mut dropped: BTreeMap<&str, usize> = BTreeMap::new();
         for (id, c) in own {
             if c.is_dimension() {

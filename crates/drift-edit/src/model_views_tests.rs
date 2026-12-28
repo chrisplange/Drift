@@ -441,6 +441,93 @@ fn relations_with_the_model_are_solved_round_it() {
     assert!(ed.analysis().conflicts.is_empty());
 }
 
+/// A file's rounding, and Drift's own of where one line goes behind another, has a dimension off
+/// by next to nothing: far too little to see, and more than a solve allows. That stops no update.
+#[test]
+fn a_dimension_off_by_the_files_rounding_is_what_it_measures_and_still_drives() {
+    let tower = |to: f64, high: f64| {
+        Model::from(together(&[
+            boxed(DVec3::ZERO, V(100.0, 40.0, 20.0)),
+            boxed(V(10.0, 0.0, 20.0), V(to, 40.0, high)),
+        ]))
+    };
+    let o = options(&[Side::Front]);
+    for (off, drives) in [
+        (0.0, true),
+        (1e-9, true),
+        (1e-7, true),
+        (1e-6, true),
+        (3e-6, true),
+        (1e-5, true),
+        (1e-4, false),
+    ] {
+        let (mut ed, id, _) = imported(&tower(40.0, 50.0), &o);
+        let left = curve(&ed, id, Side::Front, upright(-40.0, -5.0, 25.0));
+        let right = curve(&ed, id, Side::Front, upright(-10.0, -5.0, 25.0));
+        let wide = across(&mut ed, left, right, true);
+        let report = update(&mut ed, id, &tower(40.0 + off, 60.0));
+        assert_eq!(!ed.doc.is_driven(wide), drives, "{off}");
+        assert_eq!(report.released.len(), usize::from(!drives), "{off}");
+        assert!(report.lost.is_empty(), "{off}: {report:?}");
+        let is = drift_solver::measure(&ed.doc, ed.doc.constraint(wide).unwrap()).unwrap();
+        assert!((reads(&ed, wide) - is).abs() < 1e-9, "{off}");
+        assert!((is - 30.0 - off).abs() < 2e-7, "{off}: {is}");
+        assert!(ed.analysis().conflicts.is_empty(), "{off}");
+        // And back, from what it was made.
+        update(&mut ed, id, &tower(40.0, 50.0));
+        assert_eq!(!ed.doc.is_driven(wide), drives, "{off}");
+    }
+}
+
+/// What has no value to change, or one that a formula says, can't be met then: it goes, or only
+/// measures, and is named.
+#[test]
+fn a_relation_off_by_the_files_rounding_stops_no_update() {
+    let wedge = |skew: f64, high: f64| {
+        let block = boxed(DVec3::ZERO, V(100.0, 40.0, 20.0));
+        let tower = boxed(V(10.0, 0.0, 20.0), V(40.0, 40.0, high));
+        let skewed =
+            tower.mapped(|v| v + V(if v.x > 20.0 && v.z > 30.0 { skew } else { 0.0 }, 0.0, 0.0));
+        Model::from(together(&[block, skewed]))
+    };
+    let o = options(&[Side::Front]);
+    let (mut ed, id, _) = imported(&wedge(0.0, 50.0), &o);
+    let left = curve(&ed, id, Side::Front, upright(-40.0, -5.0, 25.0));
+    let right = curve(&ed, id, Side::Front, upright(-10.0, -5.0, 25.0));
+    let wide = across(&mut ed, right, left, true);
+    let ends: Vec<EntityId> = ed.doc.get(right).unwrap().kind.points().collect();
+    ed.doc.begin();
+    ed.doc
+        .add_constraint(Constraint::Vertical { line: right })
+        .unwrap();
+    // (By a formula: the top's end, which goes by the skew.)
+    let top = ends
+        .into_iter()
+        .max_by(|a, b| {
+            let y = |p: &EntityId| ed.doc.point(*p).unwrap().y;
+            y(a).total_cmp(&y(b))
+        })
+        .unwrap();
+    let said = ed
+        .doc
+        .add_constraint(Constraint::PointLineDistance {
+            point: top,
+            line: left,
+            value: 30.0,
+        })
+        .unwrap();
+    ed.doc.set_expression(said, Some("15 * 2".into()));
+    assert!(ed.commit("Relations"));
+    let report = update(&mut ed, id, &wedge(1e-6, 60.0));
+    assert_eq!(report.released, ["30 mm in the Front view"]);
+    assert_eq!(
+        report.lost,
+        ["A relation the model no longer has: vertical"]
+    );
+    assert!(ed.doc.is_driven(said) && !ed.doc.is_driven(wide));
+    assert!(ed.analysis().conflicts.is_empty());
+}
+
 /// [`as_recorded`], but for this many curves that aren't the model's.
 #[track_caller]
 fn as_recorded_but(ed: &Editor, id: ModelId, more: usize) {

@@ -265,7 +265,8 @@ drawing to that in place, so what is on the views stays on them.
   dialog says so, and makes no promise that every dimension kept is the right one.
 - **The model wins, and says so first.** A line changed by hand stays as it is where the model hasn't
   changed, and is what the model says where it has. A driving dimension between the model's own
-  lines that it no longer meets only measures from then on. What is related to the model is solved
+  lines that it no longer meets only measures from then on; one off by no more than a file's rounding
+  goes on driving, at what it measures (one by a formula can't). What is related to the model is solved
   round it, and moved along with it first, so a line held 30 off an edge is still on that side of it.
 - **Tried first.** The dialog's lists come from doing the update on a copy of the drawing, as only the
   commit says what becomes of fills, guides and relations. If that is refused, it says why.
